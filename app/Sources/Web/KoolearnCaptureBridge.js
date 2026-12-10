@@ -91,8 +91,94 @@
   const isEl = (n) => Boolean(n && n.nodeType === 1);
   const isConnectedEl = (n) => isEl(n) && n.isConnected !== false;
   const upperTag = (el) => String(el?.tagName || "").toUpperCase();
-  const tryRun = (fn, fallback) => {
-    try { return fn(); } catch (_) { return fallback; }
+  const MAX_RECENT_BRIDGE_ERRORS = 5;
+  const GLOBAL_ERROR_WINDOW_MS = 5000;
+  const GLOBAL_ERROR_MAX_PER_WINDOW = 3;
+  const COOKIE_HEADER_RE = /(^|[\s"'{(])((?:set-)?cookie\s*:\s*)[^"'\r\n}]+/gi;
+  const BEARER_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+  const CREDENTIAL_KV_RE =
+    /((?:^|[\s&,;?"'{(])(?:cookie|set-cookie|authorization|proxy-authorization|access_?token|refresh_?token|id_?token|auth_?token|token|ticket|secret|password|passwd|pwd|session(?:id)?|sid|jsessionid|sign(?:ature)?|api_?key|app_?key|xdf_?sid|koo_?token|phone|mobile|tel|email|user(?:name|id)?|account)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s&,;}"')]+)/gi;
+  const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+  const CN_MOBILE_RE = /(^|[^\d])1[3-9]\d{9}(?=[^\d]|$)/g;
+  const BRIDGE_ERROR_FILE_RE = /KoolearnCaptureBridge|ieltsWorkbench|ielts_wb/i;
+  const BRIDGE_ERROR_SYM_RE =
+    /(?:KoolearnCaptureBridge|__ieltsWorkbench|__ieltsWb|ieltsWorkbench(?:AutoCapture|LoginState|Selection|QuickSaveSelection|QuickHighlight|MediaDiscovered)|wrappedFetch|wrappedOpen|wrappedSend|wrappedHistoryState|wrappedMediaPlay|dispatchSharedMutations|attemptAutoCapture|postAutoCaptureMessage|emitAutoCaptureFailed|handleRouteChange|syncRouteFromHost|detectLoginState|checkAndReportLoginState|pushCacheEntry|enforceCacheHeapBudget|pruneMemoryCaches)/i;
+
+  const sanitizeErrorText = (raw, maxLen = 160) => {
+    const collapsed = String(raw || "").replace(/\s+/g, " ").trim();
+    if (!collapsed) return "";
+    return collapsed
+      .replace(COOKIE_HEADER_RE, "$1$2[redacted]")
+      .replace(BEARER_TOKEN_RE, "$1 [redacted]")
+      .replace(CREDENTIAL_KV_RE, "$1[redacted]")
+      .replace(EMAIL_RE, "[redacted]")
+      .replace(CN_MOBILE_RE, "$1[redacted]")
+      .slice(0, maxLen);
+  };
+  const recentBridgeErrors = [];
+  const bridgeDiagnostics = {
+    js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0,
+    total_js_errors: 0, total_trimmed_excerpt: 0, total_evicted_result_api: 0,
+  };
+  const resetRouteBridgeDiagnostics = () => {
+    bridgeDiagnostics.js_errors = 0;
+    bridgeDiagnostics.trimmed_excerpt = 0;
+    bridgeDiagnostics.evicted_result_api = 0;
+    recentBridgeErrors.length = 0;
+  };
+  const recordTrimmedExcerpt = () => {
+    bridgeDiagnostics.trimmed_excerpt += 1;
+    bridgeDiagnostics.total_trimmed_excerpt += 1;
+  };
+  const recordEvictedResultApi = () => {
+    bridgeDiagnostics.evicted_result_api += 1;
+    bridgeDiagnostics.total_evicted_result_api += 1;
+  };
+  const extractErrorInfo = (stage, err) => {
+    const cleanStage = String(stage || "unknown").replace(/\s+/g, "_").slice(0, 48) || "unknown";
+    let name = "Error";
+    let rawMsg = "";
+    try {
+      if (err && typeof err === "object") {
+        if (typeof err.name === "string" && err.name.trim()) name = err.name.trim().slice(0, 48);
+        if (typeof err.message === "string") rawMsg = err.message;
+        else if (typeof err.reason === "string") rawMsg = err.reason;
+        else rawMsg = String(err);
+      } else if (err !== undefined && err !== null) {
+        rawMsg = String(err);
+      }
+    } catch (_) {
+      rawMsg = "unserializable_error";
+    }
+    return { stage: cleanStage, name, msg: sanitizeErrorText(rawMsg, 160) };
+  };
+  const recordBridgeError = (stage, err) => {
+    bridgeDiagnostics.js_errors += 1;
+    bridgeDiagnostics.total_js_errors += 1;
+    let resolvedStage = stage;
+    let resolvedErr = err;
+    if (
+      resolvedErr === undefined &&
+      (resolvedStage instanceof Error || (isObj(resolvedStage) && ("message" in resolvedStage || "stack" in resolvedStage)))
+    ) {
+      resolvedErr = resolvedStage;
+      resolvedStage = "unknown";
+    }
+    recentBridgeErrors.push(extractErrorInfo(resolvedStage, resolvedErr));
+    if (recentBridgeErrors.length > MAX_RECENT_BRIDGE_ERRORS) {
+      recentBridgeErrors.splice(0, recentBridgeErrors.length - MAX_RECENT_BRIDGE_ERRORS);
+    }
+  };
+  const snapshotRecentErrors = () => recentBridgeErrors.map((e) => ({ stage: e.stage, name: e.name, msg: e.msg }));
+  const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
+  const tryRun = (fn, fallback, stage) => {
+    try { return fn(); } catch (err) {
+      if (stage) recordBridgeError(stage, err);
+      return fallback;
+    }
+  };
+  const safeRun = (fn, stage) => {
+    try { fn(); } catch (err) { recordBridgeError(stage || "safe_run", err); }
   };
   const entryRid = (e) => normalizeEntityToken(e?.__resultId || e?.result_id || "");
   const entryPKey = (e) => lower(e?.__passageKey || e?.passage_key);
@@ -181,6 +267,24 @@
   const isQuestionEndpointUrl = (u, includeNextData) =>
     u.includes("getquestiondata") || u.includes("getquestionbycode") || u.includes("getquestioninfosby") ||
     (includeNextData && u.includes("/_next/data/"));
+  const isResultApiEntry = (entry) => {
+    if (!entry) return false;
+    const eu = lower(entry.url);
+    return Boolean(eu && (
+      isObjectiveResultUrl(eu) || isWritingReadUrl(eu, false) || isSpeakingResultApiUrl(eu) || isWritingSubmitEntry(entry, eu)
+    ));
+  };
+  const countEvictedResultEntry = (entry, seen) => {
+    if (!entry || !isResultApiEntry(entry)) return;
+    if (seen) {
+      if (seen.has(entry)) return;
+      seen.add(entry);
+    }
+    recordEvictedResultApi();
+  };
+  const countEvictedBucketResults = (bucket, seen) => {
+    bucket?.forEach((entry) => countEvictedResultEntry(entry, seen));
+  };
   const isNumStatus = (v, n) => v === n || v === String(n);
 
   const timers = Object.create(null);
@@ -199,12 +303,14 @@
     }, ms);
   }
 
-  function evictLruExcept(coll, maxSize, keepPred) {
+  function evictLruExcept(coll, maxSize, keepPred, onEvict) {
     while (coll.size > maxSize) {
       const victim = keepPred ? Array.from(coll.keys()).find((k) => !keepPred(k)) : undefined;
       const delKey = victim !== undefined ? victim : coll.keys().next().value;
       if (delKey === undefined) break;
+      const delVal = typeof coll.get === "function" ? coll.get(delKey) : delKey;
       coll.delete(delKey);
+      if (onEvict) onEvict(delVal, delKey);
     }
   }
   const capCollectionSize = (coll, maxSize) => evictLruExcept(coll, maxSize, null);
@@ -217,6 +323,44 @@
     const val = typeof performance !== "undefined" ? performance?.now?.() : 0;
     return Number.isFinite(val) ? val : 0;
   }, 0);
+  const roundMs = (raw) => {
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : 0;
+  };
+  let attemptGroupCounter = 0;
+  const nextAttemptGroupId = () => {
+    attemptGroupCounter += 1;
+    const ts = tryRun(() => Date.now(), 0).toString(36);
+    const rand = Math.floor(Math.random() * 0x1000000).toString(36).padStart(5, "0");
+    return `ag_${ts}_${attemptGroupCounter}_${rand}`;
+  };
+  let globalErrorWindowStart = 0;
+  let globalErrorWindowCount = 0;
+  let lastGlobalErrorSig = "";
+  const isBridgeRelatedGlobalError = (filename, message, stack) => {
+    const file = String(filename || "");
+    if (BRIDGE_ERROR_FILE_RE.test(file)) return true;
+    return BRIDGE_ERROR_SYM_RE.test(`${String(message || "")}\n${String(stack || "")}`);
+  };
+  const sampleGlobalError = (stage, errLike, filename, fallbackMsg) => {
+    try {
+      const msg = strVal(errLike?.message) || strVal(fallbackMsg) || (errLike != null ? String(errLike) : "");
+      const stack = strVal(errLike?.stack);
+      if (!isBridgeRelatedGlobalError(filename, msg, stack)) return;
+      const now = tryRun(() => Date.now(), 0);
+      if (!globalErrorWindowStart || now - globalErrorWindowStart >= GLOBAL_ERROR_WINDOW_MS) {
+        globalErrorWindowStart = now;
+        globalErrorWindowCount = 0;
+        lastGlobalErrorSig = "";
+      }
+      if (globalErrorWindowCount >= GLOBAL_ERROR_MAX_PER_WINDOW) return;
+      const sig = `${stage}:${strVal(errLike?.name) || "Error"}:${msg.slice(0, 80)}`;
+      if (sig === lastGlobalErrorSig && globalErrorWindowCount > 0) return;
+      globalErrorWindowCount += 1;
+      lastGlobalErrorSig = sig;
+      recordBridgeError(stage, errLike || msg);
+    } catch (_) {}
+  };
 
   const networkCache = [];
   const pinnedCacheByPassage = new Map();
@@ -229,7 +373,8 @@
   let lastPassageKey = null;
 
   const freshRoute = (enteredSeq = 0, triggerSource = "unknown") => ({
-    enteredSeq, ready: false, writingSubmit: false, speakingSubmit: false,
+    enteredSeq, enteredPerfMs: safePerfNow(), attemptGroupId: nextAttemptGroupId(),
+    ready: false, writingSubmit: false, speakingSubmit: false,
     accepted: false, dispatchedFp: "", triggerSource,
   });
   let route = freshRoute();
@@ -245,12 +390,6 @@
   const incompleteRetryCountByFp = new Map();
   const autoCaptureFailureEmittedKeys = new Set();
   const AUTO_CAPTURE_FAILURE_REASONS = new Set(["dom_observer_timeout", "readiness_timeout", "incomplete_exhausted", "bridge_exception"]);
-  const bridgeDiagnostics = { js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0 };
-  const recordBridgeError = () => { bridgeDiagnostics.js_errors += 1; };
-  const safeRun = (fn) => {
-    try { fn(); } catch (_) { recordBridgeError(); }
-  };
-  const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
   const FP_RESET_MAPS = [
     dispatchedTierByFp, acceptedFingerprints, lastDispatchedCoverageByFp,
     lastPostedSnapshotHashByFp, incompleteRetryCountByFp,
@@ -331,7 +470,7 @@
   const containerObserverEntries = new Map();
 
   const notifyMutationCallbacks = (callbacks, recs) => {
-    if (recs?.length) for (const cb of callbacks) safeRun(() => cb(recs));
+    if (recs?.length) for (const cb of callbacks) safeRun(() => cb(recs), "dom_observer_cb");
   };
   const isChildListRec = (r) => Boolean(r && (!r.type || r.type === "childList"));
 
@@ -380,12 +519,12 @@
       return sharedDomObserverPendingReady;
     }
     if (sharedMutationObserver) tryRun(() => sharedMutationObserver.disconnect());
-    else if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null))) return false;
+    else if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null, "dom_observer_create"))) return false;
     let observedAny = false;
     const obs = (target, opts) => tryRun(() => {
       sharedMutationObserver.observe(target, opts);
       observedAny = true;
-    });
+    }, undefined, "dom_observer_observe");
     if (body && (needsSub || needsPortal)) obs(body, { childList: true, subtree: needsSub });
     containerObserverEntries.forEach((spec) => spec?.elements?.forEach((el) => obs(el, spec.options)));
     if (!observedAny) tryRun(() => sharedMutationObserver.disconnect());
@@ -443,14 +582,14 @@
     return relevant ? parsedUrl : null;
   }
 
-  function tryParseJson(rawText) {
+  function tryParseJson(rawText, stage) {
     if (typeof rawText !== "string" || !rawText.length || rawText.length > MAX_PAYLOAD_BYTES) return null;
     const trimmed = rawText.trim();
     if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
     return tryRun(() => {
       const parsed = JSON.parse(trimmed);
       return isObj(parsed) ? parsed : null;
-    }, null);
+    }, null, stage);
   }
 
   function parseRequestBody(rawBody) {
@@ -462,12 +601,13 @@
         if (stringOnly && typeof val !== "string") return;
         hasKey = true;
         out[key] = key === "status" && /^\d+$/.test(val) ? parseInt(val, 10) : val;
-      }));
+      }), undefined, "net_parse_req_body");
       return !requireKey || hasKey ? out : null;
     };
     if (typeof rawBody === "string") {
       const parsed = tryParseJson(rawBody);
-      return parsed !== null || !rawBody.includes("=") ? parsed : tryRun(() => collect(new URLSearchParams(rawBody), false, true), null);
+      return parsed !== null || !rawBody.includes("=")
+        ? parsed : tryRun(() => collect(new URLSearchParams(rawBody), false, true), null, "net_parse_req_body");
     }
     const isFD = typeof FormData !== "undefined" && rawBody instanceof FormData;
     if (isFD || (typeof URLSearchParams !== "undefined" && rawBody instanceof URLSearchParams)) return collect(rawBody, isFD);
@@ -691,25 +831,40 @@
     return total;
   }
 
-  function enforceCacheHeapBudget(activePassageKey) {
+  function enforceCacheHeapBudget(activePassageKey, seenEvicted) {
+    const seen = seenEvicted || new Set();
     const keepKey = activePassageKey || lastPassageKey || canonicalPageIdentity(safeHref()) || "";
-    evictLruExcept(pinnedCacheByPassage, MAX_PINNED_PASSAGES, (k) => k === keepKey || k === lastPassageKey);
+    evictLruExcept(
+      pinnedCacheByPassage,
+      MAX_PINNED_PASSAGES,
+      (k) => k === keepKey || k === lastPassageKey,
+      (bucket) => countEvictedBucketResults(bucket, seen)
+    );
     const overBudget = () => computeTotalCacheApproxBytes() > MAX_CACHE_TOTAL_BYTES;
     if (!overBudget()) return;
-    const dropKeys = (map, canDrop, minSize) => {
+    const dropKeys = (map, canDrop, minSize, onDrop) => {
       for (const k of Array.from(map.keys())) {
         if (!overBudget() || map.size <= minSize) break;
-        if (canDrop(k)) map.delete(k);
+        if (canDrop(k)) {
+          const val = map.get(k);
+          map.delete(k);
+          if (onDrop) onDrop(val, k);
+        }
       }
     };
-    dropKeys(pinnedCacheByPassage, (k) => k !== keepKey, 0);
+    dropKeys(pinnedCacheByPassage, (k) => k !== keepKey, 0, (bucket) => countEvictedBucketResults(bucket, seen));
     for (let i = 0; i < networkCache.length && overBudget(); ) {
       if (!networkCache[i] || (keepKey && networkCache[i].__passageKey === keepKey)) i += 1;
-      else networkCache.splice(i, 1);
+      else {
+        const [removed] = networkCache.splice(i, 1);
+        countEvictedResultEntry(removed, seen);
+      }
     }
-    while (networkCache.length > 1 && overBudget()) networkCache.shift();
+    while (networkCache.length > 1 && overBudget()) countEvictedResultEntry(networkCache.shift(), seen);
     const activeBucket = keepKey && overBudget() ? pinnedCacheByPassage.get(keepKey) : null;
-    if (activeBucket) dropKeys(activeBucket, (slotKey) => !/^(?:result|writing|speak):/.test(slotKey), 1);
+    if (activeBucket) {
+      dropKeys(activeBucket, (slotKey) => !/^(?:result|writing|speak):/.test(slotKey), 1, (entry) => countEvictedResultEntry(entry, seen));
+    }
   }
 
   const entryMatchesCtxIds = (entry, ctx, includeResultId2) => Boolean(entry && ctx && (
@@ -742,6 +897,7 @@
   }
 
   function pruneMemoryCaches() {
+    const seen = new Set();
     const activeHref = safeHref();
     const activeCtx = buildCurrentRouteContext(activeHref);
     const activeKey = activeCtx?.key || canonicalPageIdentity(activeHref) || lastPassageKey || "";
@@ -750,11 +906,21 @@
     );
     for (const [k, bucket] of Array.from(pinnedCacheByPassage.entries())) {
       if (k === activeKey) continue;
-      bucket?.forEach((entry, slotKey) => { if (!belongs(entry)) bucket.delete(slotKey); });
+      bucket?.forEach((entry, slotKey) => {
+        if (!belongs(entry)) {
+          bucket.delete(slotKey);
+          countEvictedResultEntry(entry, seen);
+        }
+      });
       if (!bucket?.size) pinnedCacheByPassage.delete(k);
     }
-    for (let i = networkCache.length - 1; i >= 0; i -= 1) if (!belongs(networkCache[i])) networkCache.splice(i, 1);
-    enforceCacheHeapBudget(activeKey);
+    for (let i = networkCache.length - 1; i >= 0; i -= 1) {
+      if (!belongs(networkCache[i])) {
+        const [removed] = networkCache.splice(i, 1);
+        countEvictedResultEntry(removed, seen);
+      }
+    }
+    enforceCacheHeapBudget(activeKey, seen);
     return getCacheStats();
   }
 
@@ -773,7 +939,7 @@
     const bucket = pinnedCacheByPassage.get(passageKey) || new Map();
     touchLru(pinnedCacheByPassage, passageKey, bucket);
     bucket.set(slotKey, entry);
-    capCollectionSize(bucket, MAX_PINNED_SLOTS_PER_PASSAGE);
+    evictLruExcept(bucket, MAX_PINNED_SLOTS_PER_PASSAGE, null, (evicted) => countEvictedResultEntry(evicted));
     enforceCacheHeapBudget(passageKey);
   }
 
@@ -816,10 +982,7 @@
     while (insertAt > 0 && networkCache[insertAt - 1].__seq > seq) insertAt -= 1;
     networkCache.splice(insertAt, 0, entry);
     while (networkCache.length > MAX_CACHE_ENTRIES) {
-      const eu = lower(networkCache.shift()?.url);
-      if (eu && (isObjectiveResultUrl(eu) || isWritingReadUrl(eu, false) || isSpeakingResultApiUrl(eu))) {
-        bridgeDiagnostics.evicted_result_api += 1;
-      }
+      countEvictedResultEntry(networkCache.shift());
     }
     enforceCacheHeapBudget(canonicalPageIdentity(safeHref()) || owningPassageKey);
     discoverAndReportMediaFromNetworkBody(entry.url, body, meta, requestBody, requestPassageKey);
@@ -849,7 +1012,7 @@
   const getMessageHandler = (name) => tryRun(() => {
     const h = window.webkit?.messageHandlers?.[name];
     return typeof h?.postMessage === "function" ? h : null;
-  }, null);
+  }, null, "ipc_handler_lookup");
 
   const lowerPathnameOf = (rawUrl) => lower(resolveUrl(rawUrl || safeHref())?.pathname);
   const isEndSummaryRoute = (rawUrl) => /\/end(\/|$)/.test(lowerPathnameOf(rawUrl));
@@ -921,28 +1084,31 @@
         : strVal(errorDetail?.message)
           ? `${strVal(errorDetail.name) && errorDetail.name !== "Error" ? `${errorDetail.name}: ` : ""}${errorDetail.message}`
           : String(errorDetail);
-      return msg.replace(/\s+/g, " ").trim().slice(0, 240);
+      return sanitizeErrorText(msg, 240);
     }, "");
     const payload = {
       event: "autoCaptureFailed",
       reason: AUTO_CAPTURE_FAILURE_REASONS.has(reason) ? reason : "incomplete_exhausted",
       url: String(currentUrl || ""), pageKind: String(pageKind || ""),
       fingerprint: fp, retries: Number(retries || 0),
+      attempt_group_id: route.attemptGroupId,
+      route_to_dispatch_ms: roundMs(safePerfNow() - route.enteredPerfMs),
       trigger_source: String(route.triggerSource || "unknown"),
+      recent_errors: snapshotRecentErrors(),
       diagnostics: snapshotBridgeDiagnostics(),
       ...(detail ? { detail } : {}),
     };
     try {
       handler.postMessage(payload);
       return true;
-    } catch (_) {
-      recordBridgeError();
+    } catch (err) {
+      recordBridgeError("ipc_auto_capture_failed", err);
       return false;
     }
   }
 
-  function reportBridgeException(err, fallbackRetries = 0) {
-    recordBridgeError();
+  function reportBridgeException(err, fallbackRetries = 0, stage = "bridge_exception") {
+    recordBridgeError(stage, err);
     if (!isEligibleForAutoCaptureFailure(safeHref())) return;
     const fp = route.dispatchedFp || "";
     const retries = fp ? incompleteRetryCountByFp.get(fp) || 0 : fallbackRetries;
@@ -1258,44 +1424,59 @@
         wSig, extractSpeakingRecordingSig(payload), `${cov.partCount}:${cov.questionCount}:${cov.partKeys.join(",")}`,
         asArr(dom.observed_audio_urls).length, net.length, fmt(net), pinned.length, fmt(pinned),
       ].join("\u001F"));
-    }, "");
+    }, "", "payload_hash");
   }
 
   function postAutoCaptureMessage(handler, fingerprint, payload, telemetryMeta) {
     const structuralHash = computePayloadStructuralHash(fingerprint, payload);
     if (structuralHash && lastPostedSnapshotHashByFp.get(fingerprint) === structuralHash) return "deduped";
+    const baseCaptureMs = Math.max(0, Number(telemetryMeta?.js_capture_ms ?? payload?.bridge_telemetry?.js_capture_ms ?? 0));
     const tel = {
+      attempt_group_id: route.attemptGroupId,
       js_retries: Number(telemetryMeta?.js_retries || 0),
       trigger_source: String(telemetryMeta?.trigger_source || route.triggerSource || "unknown"),
       completeness_tier: Number(telemetryMeta?.completeness_tier || 0),
-      payload_bytes: 0, diagnostics: snapshotBridgeDiagnostics(),
+      route_to_dispatch_ms: 0,
+      js_capture_ms: roundMs(baseCaptureMs),
+      payload_bytes: 0,
+      recent_errors: snapshotRecentErrors(),
+      diagnostics: snapshotBridgeDiagnostics(),
     };
     const send = (msg) => {
       handler.postMessage(msg);
       if (fingerprint && structuralHash) touchLru(lastPostedSnapshotHashByFp, fingerprint, structuralHash, 64);
       return "posted";
     };
+    const stringifyStartMs = safePerfNow();
     try {
       let payloadJson = JSON.stringify(payload);
       if (payloadJson.length > MAX_POST_MESSAGE_BYTES && payload?.dom) {
-        bridgeDiagnostics.trimmed_excerpt += 1;
+        recordTrimmedExcerpt();
         payloadJson = JSON.stringify({
           ...payload,
           dom: { ...payload.dom, text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000) },
         });
       }
+      const nowPerf = safePerfNow();
       tel.payload_bytes = payloadJson.length;
+      tel.js_capture_ms = roundMs(baseCaptureMs + Math.max(0, nowPerf - stringifyStartMs));
+      tel.route_to_dispatch_ms = roundMs(nowPerf - route.enteredPerfMs);
+      tel.recent_errors = snapshotRecentErrors();
       tel.diagnostics = snapshotBridgeDiagnostics();
       return send(
         `{"source_fingerprint":${JSON.stringify(fingerprint)},"bridge_telemetry":${JSON.stringify(tel)},"payload":${payloadJson}}`
       );
-    } catch (_) {
-      recordBridgeError();
+    } catch (err) {
+      recordBridgeError("ipc_serialize_or_post", err);
+      const nowPerf = safePerfNow();
+      tel.js_capture_ms = roundMs(baseCaptureMs + Math.max(0, nowPerf - stringifyStartMs));
+      tel.route_to_dispatch_ms = roundMs(nowPerf - route.enteredPerfMs);
+      tel.recent_errors = snapshotRecentErrors();
       tel.diagnostics = snapshotBridgeDiagnostics();
       try {
         return send({ source_fingerprint: fingerprint, bridge_telemetry: tel, payload });
-      } catch (_) {
-        recordBridgeError();
+      } catch (postErr) {
+        recordBridgeError("ipc_post_fallback", postErr);
         return "error";
       }
     }
@@ -1338,7 +1519,10 @@
           if (isAutoCaptureResultRoute(safeHref()) && !route.accepted) startResultDomObserverIfNeeded();
         };
         try { d.addEventListener("DOMContentLoaded", resultDomObserverPendingReadyHandler, { once: true }); }
-        catch (_) { resultDomObserverPendingReadyHandler = null; }
+        catch (err) {
+          recordBridgeError("result_observer_ready", err);
+          resultDomObserverPendingReadyHandler = null;
+        }
       }
       return;
     }
@@ -1369,8 +1553,8 @@
         }
         if (collected) setTimer("resultDomDebounce", RESULT_DOM_OBSERVER_DEBOUNCE_MS, flushMutations);
       });
-    } catch (_) {
-      recordBridgeError();
+    } catch (err) {
+      recordBridgeError("result_observer_start", err);
       stopFlaggedSub("resultDom", "result_dom");
     }
   }
@@ -1383,7 +1567,7 @@
 
   const hasQuickStructuredDomReadinessHint = () =>
     Boolean(extractCurrentNextDataResult()) ||
-    Boolean(doc() && tryRun(() => safeQueryFirst(QUICK_STRUCTURED_DOM_SELECTOR) || safeQueryFirst("table tr td"), null));
+    Boolean(doc() && tryRun(() => safeQueryFirst(QUICK_STRUCTURED_DOM_SELECTOR) || safeQueryFirst("table tr td"), null, "dom_readiness_hint"));
 
   function scheduleBackoffOrStop(allowBackoff, currentUrl, effectiveRetryIndex) {
     if (allowBackoff && isAutoCaptureResultRoute(currentUrl) && effectiveRetryIndex < AUTO_CAPTURE_BACKOFF_DELAYS.length) {
@@ -1411,7 +1595,9 @@
       if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) {
         return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
       }
+      const captureStartMs = safePerfNow();
       const payload = capture();
+      const captureExecMs = Math.max(0, safePerfNow() - captureStartMs);
       const dom = payload.dom;
       const domReady = isObj(dom) && (domHasFullObjectiveRows(dom) || Boolean(dom.writing?.prompt_text && dom.writing?.essay_text));
       const ready = route.ready || hasCachedResultResponse(route.enteredSeq) ||
@@ -1454,7 +1640,7 @@
       if (isManual || improved) lastPostedSnapshotHashByFp.delete(fp);
       const jsRetries = Math.max(retryIdx, incompleteRetryCountByFp.get(fp) || 0);
       const st = postAutoCaptureMessage(handler, fp, payload, {
-        js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier,
+        js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier, js_capture_ms: captureExecMs,
       });
       if (st === "error") {
         route.dispatchedFp = "";
@@ -1465,7 +1651,7 @@
       settleObs(nextTier);
     } catch (err) {
       clearTimer("autoCapture");
-      reportBridgeException(err, retryIdx);
+      reportBridgeException(err, retryIdx, "attempt_auto_capture");
     }
   }
 
@@ -1590,17 +1776,18 @@
     try {
       const before = String(prevHref || lastObservedHref || "");
       const after = String(nextHref || safeHref() || "");
-      if (after !== before) safeRun(flushPendingAutoCaptureBeforeLeave);
+      if (after !== before) safeRun(flushPendingAutoCaptureBeforeLeave, "route_leave_flush");
       lastObservedHref = after;
       safeRun(() => {
         clearSelectionAll(false);
         clearTimer("highlightPostAction");
-      });
+      }, "route_clear_selection");
       if (after !== before) {
         clearTimers("autoCapture", "mediaDiscovery", "loginDomDebounce");
         pendingVis.hlRestore = false;
         pendingVis.loginDom = false;
         stopResultDomObserver(true);
+        resetRouteBridgeDiagnostics();
         route = freshRoute(nextSequence, effectiveTrigger);
         autoCaptureFailureEmittedKeys.clear();
         reportedMediaUrls.clear();
@@ -1611,16 +1798,19 @@
           scheduleHighlightRestoreForCurrentPage();
           startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, lastPostedLoginValue !== true || loginRoute.dxPortalOpen);
           scheduleDebouncedLoginDomCheck(effectiveTrigger);
-        });
+        }, "route_reset_state");
       }
       if (isAutoCaptureResultRoute(after)) armResultRouteCapture(effectiveTrigger, false);
       else {
         clearTimer("autoCapture");
         stopResultDomObserver();
       }
-      safeRun(() => isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery"));
+      safeRun(
+        () => (isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery")),
+        "route_media_discovery"
+      );
     } catch (err) {
-      reportBridgeException(err);
+      reportBridgeException(err, 0, "route_change");
     }
   }
 
@@ -1643,7 +1833,7 @@
       handleRouteChange(lastObservedHref, targetHref, "host_route_sync");
       return true;
     } catch (err) {
-      reportBridgeException(err);
+      reportBridgeException(err, 0, "host_route_sync");
       return false;
     }
   }
@@ -1692,7 +1882,14 @@
         unsubscribeObserver(containerObserverEntries, "login_containers");
         stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
       });
-    });
+      window.addEventListener?.("error", (evt) => {
+        sampleGlobalError("window_error", evt?.error || null, evt?.filename, evt?.message);
+      });
+      window.addEventListener?.("unhandledrejection", (evt) => {
+        const reason = evt?.reason;
+        sampleGlobalError("unhandled_rejection", reason, "", typeof reason === "string" ? reason : "");
+      });
+    }, undefined, "lifecycle_install");
   }
 
   const isAllowedPracticeHostNow = () =>
@@ -1728,7 +1925,19 @@
   const numericField = (val) => typeof val === "number" && Number.isFinite(val) ? val
     : typeof val === "string" && /^\d+$/.test(val.trim()) ? parseInt(val.trim(), 10) : null;
   const hasLoginFlag = (obj, val) => obj.isLogin === val || obj.login === val || obj.loggedIn === val;
-  const makeLoginResult = (logged_in, state, confidence, source) => ({ logged_in, state, confidence, source });
+  const ALLOWED_LOGIN_REASONS = new Set([
+    "api_401", "api_7206", "api_logout", "api_not_login", "api_auth_info",
+    "dom_logged_in", "dom_logged_out", "dom_api_conflict", "dom_loading", "dom_unknown",
+    "non_koolearn", "poll_unresolved", "cookie_change",
+  ]);
+  const normalizeLoginReason = (raw, fallback = "unknown") => {
+    const key = lower(String(raw || "")).trim();
+    return ALLOWED_LOGIN_REASONS.has(key) ? key : fallback;
+  };
+  const makeLoginResult = (logged_in, state, confidence, source, reason) => ({
+    logged_in, state, confidence, source,
+    reason: normalizeLoginReason(reason, logged_in === true ? "dom_logged_in" : logged_in === false ? "dom_logged_out" : "dom_unknown"),
+  });
 
   function evaluateAuthInfoPayload(body, endpointKind) {
     if (!isPlainObj(body)) return null;
@@ -1736,21 +1945,29 @@
     const cd = numericField(body.code);
     const data = isPlainObj(body.data) ? body.data : null;
     const nonZero = (st !== null && st !== 0 && st !== 200) || (cd !== null && cd !== 0 && cd !== 200);
+    if (st === 7206 || cd === 7206) return { loggedIn: false, reason: "api_7206" };
+    if (st === 401 || cd === 401) return { loggedIn: false, reason: "api_401" };
     if (
-      st === 7206 || cd === 7206 || st === 401 || cd === 401 || hasLoginFlag(body, false) ||
-      (data && hasLoginFlag(data, false)) || (nonZero && NOT_LOGIN_MESSAGE_RE.test(String(body.message || body.msg || "")))
-    ) return false;
+      hasLoginFlag(body, false) || (data && hasLoginFlag(data, false)) ||
+      (nonZero && NOT_LOGIN_MESSAGE_RE.test(String(body.message || body.msg || "")))
+    ) return { loggedIn: false, reason: "api_not_login" };
     if (endpointKind !== "auth_info") return null;
     const isTransient = (v) => v === 601 || v === 602 || v === 403 || (v !== null && v >= 500);
     const isOkCode = (st === null && cd === null) || st === 0 || st === 200 || cd === 0 || cd === 200;
     if (isTransient(st) || isTransient(cd) || !isOkCode) return null;
-    if (hasLoginFlag(body, true)) return true;
-    if (data) return hasLoginFlag(data, true) || hasPositiveUserIdentity(data) ? true : Object.keys(data).length === 0 ? false : null;
-    if (Object.prototype.hasOwnProperty.call(body, "data") && (body.data === null || body.data === "")) return false;
-    return hasPositiveUserIdentity(body) ? true : null;
+    if (hasLoginFlag(body, true)) return { loggedIn: true, reason: "api_auth_info" };
+    if (data) {
+      return hasLoginFlag(data, true) || hasPositiveUserIdentity(data)
+        ? { loggedIn: true, reason: "api_auth_info" }
+        : Object.keys(data).length === 0 ? { loggedIn: false, reason: "api_not_login" } : null;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, "data") && (body.data === null || body.data === "")) {
+      return { loggedIn: false, reason: "api_not_login" };
+    }
+    return hasPositiveUserIdentity(body) ? { loggedIn: true, reason: "api_auth_info" } : null;
   }
 
-  function postLoginStateToHost(loggedIn, confidence, source) {
+  function postLoginStateToHost(loggedIn, confidence, source, reason) {
     if (typeof loggedIn !== "boolean") return;
     const isFinalFalse =
       !loggedIn && (confidence === "authoritative" || confidence === "dom_header_logout" || confidence === "dom_logout_transition");
@@ -1760,29 +1977,42 @@
     if (!handler) return;
     lastPostedLoginValue = loggedIn;
     lastPostedLoginWasFinalFalse = isFinalFalse;
-    const msg = { logged_in: loggedIn, confidence: String(confidence || "none"), source: String(source || "bridge") };
-    tryRun(() => handler.postMessage(msg));
+    const fallbackReason = loggedIn ? "dom_logged_in" : "dom_logged_out";
+    const msg = {
+      logged_in: loggedIn,
+      confidence: String(confidence || "none"),
+      source: String(source || "bridge"),
+      reason: normalizeLoginReason(reason, fallbackReason),
+    };
+    tryRun(() => handler.postMessage(msg), undefined, "ipc_login_state");
   }
 
-  function recordApiAuthSignal(loggedIn, source) {
+  function recordApiAuthSignal(loggedIn, source, reason) {
     if (typeof loggedIn !== "boolean") return;
     authSignalSeq += 1;
-    authApiState = { logged_in: loggedIn, source: String(source || "api_auth"), routeKey: currentAuthRouteKey(), seq: authSignalSeq };
+    let resolvedReason = normalizeLoginReason(reason, loggedIn ? "api_auth_info" : "api_not_login");
     if (!loggedIn) {
       loginRoute.everDomPositive = false;
       if (detectLoginStateFromDOM().confidence === "dom_positive") {
         loginRoute.domPositive = true;
         loginRoute.domPositiveSeq = authSignalSeq - 1;
+        if (resolvedReason === "api_not_login") resolvedReason = "dom_api_conflict";
       }
     }
-    postLoginStateToHost(loggedIn, "authoritative", authApiState.source);
+    authApiState = {
+      logged_in: loggedIn, source: String(source || "api_auth"), reason: resolvedReason,
+      routeKey: currentAuthRouteKey(), seq: authSignalSeq,
+    };
+    postLoginStateToHost(loggedIn, "authoritative", authApiState.source, resolvedReason);
     if (loggedIn && !loginRoute.dxPortalOpen) stopLoginHydrationObserver();
   }
 
   function inspectAuthJsonBody(parsedUrl, authKind, statusCode, jsonBody) {
     if (!authKind || handleNonRelevantAuthStatus(authKind, Number(statusCode || 0)) || !isObj(jsonBody)) return;
     const verdict = evaluateAuthInfoPayload(jsonBody, authKind);
-    if (verdict !== null) recordApiAuthSignal(verdict, authKind === "auth_info" ? "api_auth_info" : "api_not_login");
+    if (verdict !== null) {
+      recordApiAuthSignal(verdict.loggedIn, authKind === "auth_info" ? "api_auth_info" : "api_not_login", verdict.reason);
+    }
   }
 
   function isElementHiddenBySite(el) {
@@ -1810,47 +2040,62 @@
     '[class*="login-box__"] a[href*="/ielts/my/"]';
 
   function detectLoginStateFromDOM() {
-    if (!isAllowedPracticeHostNow()) return makeLoginResult(null, "unknown", "none", "non_koolearn");
+    if (!isAllowedPracticeHostNow()) return makeLoginResult(null, "unknown", "none", "non_koolearn", "non_koolearn");
     if (
       hasVisibleElementMatch(LOGIN_POSITIVE_SELECTOR) || hasVisibleElementMatch(LOGIN_BOX_POSITIVE_SELECTOR) ||
       hasVisibleElementMatch('[class*="login-box__"]', (box) => cleanText(box.textContent || "").includes("退出登录"))
-    ) return makeLoginResult(true, "logged_in", "dom_positive", "dom_positive");
-    if (hasVisibleElementMatch(LOGIN_LOADING_SELECTOR)) return makeLoginResult(null, "loading", "none", "dom_loading_placeholder");
+    ) return makeLoginResult(true, "logged_in", "dom_positive", "dom_positive", "dom_logged_in");
+    if (hasVisibleElementMatch(LOGIN_LOADING_SELECTOR)) {
+      return makeLoginResult(null, "loading", "none", "dom_loading_placeholder", "dom_loading");
+    }
     const isLoginText = (el) => LOGIN_TEXT_RE.test(cleanText(el.textContent || "").replace(/\s+/g, ""));
     if (hasVisibleElementMatch(LOGIN_HEADER_EXPLICIT_LOGOUT_SELECTOR) ||
       hasVisibleElementMatch(LOGIN_HEADER_GENERIC_LOGOUT_SELECTOR, isLoginText)) {
-      return makeLoginResult(false, "logged_out", "dom_header_logout", "dom_header_logout");
+      return makeLoginResult(false, "logged_out", "dom_header_logout", "dom_header_logout", "dom_logged_out");
     }
     return hasVisibleElementMatch(LOGIN_SIDEBAR_LOGOUT_SELECTOR)
-      ? makeLoginResult(false, "logged_out", "dom_sidebar_logout", "dom_sidebar_logout")
-      : makeLoginResult(null, "unknown", "none", "dom_unknown");
+      ? makeLoginResult(false, "logged_out", "dom_sidebar_logout", "dom_sidebar_logout", "dom_logged_out")
+      : makeLoginResult(null, "unknown", "none", "dom_unknown", "dom_unknown");
   }
 
   function detectLoginState() {
     const dom = detectLoginStateFromDOM();
     if (dom.source === "non_koolearn") return dom;
     const apiVal = authApiState && authApiState.routeKey === currentAuthRouteKey() ? authApiState.logged_in : null;
-    const authRes = (val) => makeLoginResult(val, val ? "logged_in" : "logged_out", "authoritative", authApiState.source);
+    const authRes = (val, reasonOverride) => makeLoginResult(
+      val, val ? "logged_in" : "logged_out", "authoritative", authApiState.source, reasonOverride || authApiState.reason
+    );
     const isPositiveNow = dom.confidence === "dom_positive";
     if (isPositiveNow) {
       if (!loginRoute.domPositive) loginRoute.domPositiveSeq = (authSignalSeq += 1);
       loginRoute.everDomPositive = true;
     }
     loginRoute.domPositive = isPositiveNow;
-    if (isPositiveNow) return apiVal === false && authApiState.seq > loginRoute.domPositiveSeq ? authRes(false) : dom;
+    if (isPositiveNow) return apiVal === false && authApiState.seq > loginRoute.domPositiveSeq ? authRes(false, "dom_api_conflict") : dom;
     if (loginRoute.everDomPositive && (dom.confidence === "dom_header_logout" || dom.confidence === "dom_sidebar_logout")) {
       loginRoute.everDomPositive = false;
       if (apiVal === true) authApiState = null;
-      return makeLoginResult(false, "logged_out", "dom_logout_transition", "dom_logout_transition");
+      return makeLoginResult(false, "logged_out", "dom_logout_transition", "dom_logout_transition", "dom_logged_out");
     }
-    return apiVal !== null ? authRes(apiVal) : dom;
+    if (apiVal !== null) {
+      const domDisagrees = apiVal === true && (dom.confidence === "dom_header_logout" || dom.confidence === "dom_sidebar_logout");
+      return authRes(apiVal, domDisagrees ? "dom_api_conflict" : authApiState.reason);
+    }
+    return dom;
   }
 
-  function checkAndReportLoginState(reason) {
+  function checkAndReportLoginState(trigger) {
     const result = detectLoginState();
     attachLoginContainerObservers();
     if (typeof result.logged_in === "boolean") {
-      postLoginStateToHost(result.logged_in, result.confidence, reason ? `${result.source}:${reason}` : result.source);
+      const triggerReason = normalizeLoginReason(trigger, "");
+      const diagReason = triggerReason === "cookie_change" || triggerReason === "poll_unresolved" ? triggerReason : result.reason;
+      postLoginStateToHost(
+        result.logged_in,
+        result.confidence,
+        trigger ? `${result.source}:${trigger}` : result.source,
+        diagReason
+      );
       if (!loginRoute.dxPortalOpen && isSettledLoginConfidence(result.confidence)) stopLoginHydrationObserver();
     }
     if ((result.confidence === "dom_sidebar_logout" || result.state === "loading") && !activeObs.loginHydration) {
@@ -1973,7 +2218,10 @@
         }
       });
       if (ok) armLoginHydrationStopTimer();
-    } catch (_) { stopLoginHydrationObserver(); }
+    } catch (err) {
+      recordBridgeError("login_observer_start", err);
+      stopLoginHydrationObserver();
+    }
   }
 
   function armLoginWatch() {
@@ -1997,7 +2245,9 @@
           const prev = safeHref();
           const argUrl = isReplace && arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
           const candNext = argUrl ? resolveUrl(argUrl)?.href || prev : prev;
-          if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) safeRun(flushPendingAutoCaptureBeforeLeave);
+          if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) {
+            safeRun(flushPendingAutoCaptureBeforeLeave, "history_leave_flush");
+          }
           const result = origFn.apply(this, arguments);
           const after = safeHref();
           if (isReplace && isSpeakingQueryOnlyReplace(prev, after)) {
@@ -2009,13 +2259,13 @@
       }
     }
     window.addEventListener?.("popstate", () => handleRouteChange(lastObservedHref, safeHref()));
-  });
+  }, undefined, "route_history_patch");
 
   function handleNonRelevantAuthStatus(authKind, statusCode) {
     const src = authKind === "logout" && statusCode >= 200 && statusCode < 400 ? "api_logout"
       : authKind && statusCode === 401 ? "api_401" : "";
     if (!src) return false;
-    recordApiAuthSignal(false, src);
+    recordApiAuthSignal(false, src, src);
     return true;
   }
 
@@ -2069,15 +2319,15 @@
             tryRun(() => {
               const reqClone = input.clone();
               if (typeof reqClone?.text === "function") {
-                reqBodyPromise = reqClone.text().then(parseRequestBody).catch(() => {
-                  recordBridgeError();
+                reqBodyPromise = reqClone.text().then(parseRequestBody).catch((err) => {
+                  recordBridgeError("fetch_req_body", err);
                   return null;
                 });
               }
-            });
+            }, undefined, "net_fetch_req_clone");
           } else if ("body" in input) reqBody = parseRequestBody(input.body);
         }
-      });
+      }, undefined, "net_fetch_req");
 
       const resultPromise = originalFetch.apply(this, arguments);
       resultPromise?.then?.((response) => safeRun(() => {
@@ -2088,21 +2338,22 @@
             const len = Number(response.headers?.get?.("content-length") || 0);
             if (authKind === "chuguo_api" && Number.isFinite(len) && len > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
             response.clone()?.text?.()
-              .then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t)).catch(recordBridgeError);
+              .then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t))
+              .catch((err) => recordBridgeError("fetch_auth_sniff", err));
           },
           (parsedUrl, authUrl, authKind) => {
             const cloned = response.clone();
             if (typeof cloned?.text !== "function") return;
             const info = makeInterceptInfo(reqMethod, null, reqKey, authUrl, authKind, prefetch);
             const finish = (text, finalReq) =>
-              commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text), { ...info, reqBody: finalReq });
+              commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text, "net_parse_json"), { ...info, reqBody: finalReq });
             (reqBodyPromise !== null
               ? Promise.all([cloned.text(), reqBodyPromise]).then(([t, r]) => finish(t, r || reqBody))
               : cloned.text().then((t) => finish(t, reqBody))
-            ).catch(recordBridgeError);
+            ).catch((err) => recordBridgeError("fetch_read_body", err));
           }
         );
-      }), () => {});
+      }, "fetch_response"), () => {});
       return resultPromise;
     };
   }
@@ -2124,7 +2375,7 @@
         tryRun(() => {
           this.__ieltsWbMethod = String(method || "GET").toUpperCase();
           this.__ieltsWbUrl = url != null ? String(url) : "";
-        });
+        }, undefined, "net_xhr_open");
         return originalOpen.apply(this, arguments);
       };
       xhrProto.send = function wrappedSend(body) {
@@ -2147,8 +2398,8 @@
                 (parsedUrl, authUrl, authKind) => {
                   let jsonBody = null;
                   if (respType === "json" && isObj(this.response)) {
-                    try { jsonBody = cloneResponseShallow(this.response); } catch (_) { recordBridgeError(); }
-                  } else if (respType === "" || respType === "text") jsonBody = tryParseJson(this.responseText || "");
+                    try { jsonBody = cloneResponseShallow(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
+                  } else if (respType === "" || respType === "text") jsonBody = tryParseJson(this.responseText || "", "net_parse_json");
                   commitInterceptedResponse(
                     parsedUrl, this.status, jsonBody,
                     makeInterceptInfo(this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null,
@@ -2156,9 +2407,9 @@
                   );
                 }
               );
-            });
+            }, "xhr_load");
           });
-        });
+        }, undefined, "net_xhr_send");
         return originalSend.apply(this, arguments);
       };
     }
@@ -2167,9 +2418,9 @@
   const safeQueryAll = (selector) => tryRun(() => {
     const d = doc();
     return typeof d?.querySelectorAll === "function" ? Array.from(d.querySelectorAll(selector) || []) : [];
-  }, []);
+  }, [], "dom_query_all");
   const safeQueryFirst = (selector) =>
-    tryRun(() => (typeof doc()?.querySelector === "function" ? doc().querySelector(selector) : safeQueryAll(selector)[0] || null), null);
+    tryRun(() => (typeof doc()?.querySelector === "function" ? doc().querySelector(selector) : safeQueryAll(selector)[0] || null), null, "dom_query_first");
   const firstVisible = (selectors) => {
     for (const sel of selectors) {
       const node = safeQueryFirst(sel);
@@ -2203,12 +2454,12 @@
 
   function stripHiddenAndClutterFromClone(el) {
     if (!el || !isRealDomElement(el) || typeof el.cloneNode !== "function" || el.childElementCount === 0) return null;
-    if (tryRun(() => typeof el.querySelector === "function" && !el.querySelector(CLONE_NOISE_SELECTOR), false)) return null;
+    if (tryRun(() => typeof el.querySelector === "function" && !el.querySelector(CLONE_NOISE_SELECTOR), false, "dom_clone_strip")) return null;
     return tryRun(() => {
       const clone = el.cloneNode(true);
       for (const n of clone.querySelectorAll?.(CLONE_NOISE_SELECTOR) || []) n?.parentNode?.removeChild(n);
       return clone;
-    }, null);
+    }, null, "dom_clone_strip");
   }
 
   function fastText(el, maxChars) {
@@ -2238,7 +2489,7 @@
         return limit > 0 ? t.slice(0, limit) : t;
       }
       return "";
-    }, "");
+    }, "", "dom_fast_text");
   }
 
   const elementText = (el, maxChars) => (!el || isHiddenOrClutter(el) ? "" : cleanText(fastText(el, maxChars)));
@@ -2353,7 +2604,8 @@
     }
     if (!fresh.length) return;
     const msg = { type: "media_discovered", source_url: href, urls: fresh };
-    try { handler.postMessage(JSON.stringify(msg)); } catch (_) { tryRun(() => handler.postMessage(msg)); }
+    try { handler.postMessage(JSON.stringify(msg)); }
+    catch (_) { tryRun(() => handler.postMessage(msg), undefined, "ipc_media_discovered"); }
   }
 
   function createMediaCollector(isSpeakRoute) {
@@ -2446,7 +2698,7 @@
       if (typeof mp?.play === "function") {
         const origPlay = mp.play;
         mp.play = function wrappedMediaPlay() {
-          tryRun(() => recordDomAudio(this, this.currentSrc || this.src || ""));
+          tryRun(() => recordDomAudio(this, this.currentSrc || this.src || ""), undefined, "media_observer_capture");
           return origPlay.apply(this, arguments);
         };
       }
@@ -2455,7 +2707,7 @@
         Object.defineProperty(mp, "src", {
           configurable: true, enumerable: srcDesc.enumerable, get: srcDesc.get,
           set(val) {
-            tryRun(() => recordDomAudio(this, val));
+            tryRun(() => recordDomAudio(this, val), undefined, "media_observer_capture");
             return srcDesc.set.call(this, val);
           },
         });
@@ -2463,14 +2715,18 @@
       if (typeof window.Audio === "function") {
         const OrigAudio = window.Audio;
         const WrappedAudio = function Audio(src) {
-          tryRun(() => { if (typeof src === "string" && src && !isSpeakingRoute(safeHref())) recordObservedAudioUrl(src); });
+          tryRun(
+            () => { if (typeof src === "string" && src && !isSpeakingRoute(safeHref())) recordObservedAudioUrl(src); },
+            undefined,
+            "media_observer_capture"
+          );
           return arguments.length === 0 || src === undefined ? new OrigAudio() : new OrigAudio(src);
         };
         WrappedAudio.prototype = OrigAudio.prototype;
         tryRun(() => Object.setPrototypeOf(WrappedAudio, OrigAudio));
         window.Audio = WrappedAudio;
       }
-    });
+    }, undefined, "media_observer_install");
   }
 
   const isRealDomElement = (el) => tryRun(() => typeof Element !== "undefined" && el instanceof Element, false);
@@ -2481,7 +2737,7 @@
       const found = tryRun(() => {
         const child = el.querySelector(`.${className}`);
         return child ? elementText(child) : "";
-      }, null);
+      }, null, "dom_question_field");
       if (found !== null) return found;
     }
     return tryRun(() => {
@@ -2490,7 +2746,7 @@
         new RegExp(`<([a-z0-9]+)[^>]*class=["'][^"']*\\b${esc}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/[a-z0-9]+>`, "i")
       );
       return m ? cleanText(m[2].replace(/<[^>]+>/g, " ")) : "";
-    }, "");
+    }, "", "dom_question_field");
   }
 
   const SKILL_SPECS = [
@@ -2553,7 +2809,7 @@
         Number.isFinite(partNum) && partNum > 0 ? partNum : 0,
         extractInnerClassText(el, "question-text"), extractInnerClassText(el, "transcript-excerpt")
       );
-    }));
+    }, undefined, "dom_question_rows"));
     const ansSel = clsSel(["right-answer", "correct", "standard"]);
     for (const input of safeQueryAll('.analysis-click-wrapper input[id^="titleNum"], input[id^="titleNum"]')) {
       tryRun(() => {
@@ -2561,7 +2817,7 @@
         if (!qNum || seen.has(qNum)) return;
         const wrap = isRealDomElement(input) ? input.closest?.('.analysis-click-wrapper, [class*="answer-con"]') : null;
         pushRow(qNum, cleanText(input.value || input.getAttribute?.("value") || ""), readAns(wrap, ansSel));
-      });
+      }, undefined, "dom_question_rows");
     }
     const checkedSel = 'input[type="radio"]:checked, input[type="checkbox"]:checked, [class*="checked"], [class*="selected"]';
     for (const wrap of safeQueryAll('[class*="question-wrap"][data-qnum], [class*="choice-item"][data-qnum]')) {
@@ -2575,7 +2831,7 @@
           : "";
         const correctAns = readAns(wrap, clsSel(["right-answer", "correct-answer", "standard"]));
         if (userAns || correctAns) pushRow(qNum, userAns, correctAns);
-      });
+      }, undefined, "dom_question_rows");
     }
     return rows;
   }
@@ -2618,11 +2874,13 @@
         prompt_text: promptText, image_url: imageUrl, image_urls: images.items,
         essay_text: essayText, word_count: wordCount, duration_sec: durationSec,
       };
-    }, null);
+    }, null, "dom_writing");
   }
 
   const forEachAllowedDomAudioNode = (sel, href, isSpeak, fn) => {
-    for (const node of safeQueryAll(sel)) if (!isSpeak || isSpeakingAllowedDomAudioNode(node, href)) tryRun(() => fn(node));
+    for (const node of safeQueryAll(sel)) {
+      if (!isSpeak || isSpeakingAllowedDomAudioNode(node, href)) tryRun(() => fn(node), undefined, "dom_audio_node");
+    }
   };
 
   function extractSpeakingDom() {
@@ -2643,7 +2901,7 @@
         if (hasAncestorMatchingClass(node, /style_recorded__|style_record-list__|record-list__/i)) recordedAudio.add(norm);
         else if (hasAncestorMatchingClass(node, /style_question-header__|style_stem-audio__/i)) promptAudio.add(norm);
       });
-    });
+    }, undefined, "dom_speaking");
     return !stems.items.length && !promptAudio.items.length && !recordedAudio.items.length ? null
       : { stems: stems.items, prompt_audio_urls: promptAudio.items, recorded_audio_urls: recordedAudio.items };
   }
@@ -2673,21 +2931,25 @@
         bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle
       ) || bannerTitle || paperTitle || headings[0] || pageTitle;
     })();
-    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null);
+    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null, "dom_main_el");
     const nd = readRawNextData();
     return {
       title: resolvedDomTitle, headings,
       breadcrumbs: safeQueryAll('[class*="breadcrumb"]').map((n) => elementText(n)).filter(Boolean).slice(0, 5),
       score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]']
         .map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
-      text_excerpt: mainEl ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "") : "",
+      text_excerpt: mainEl
+        ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "", "dom_text_excerpt")
+        : "",
       question_rows: extractQuestionRows(), transcripts: transcriptCol.items,
       observed_audio_urls: extractObservedAudioUrls(), writing: extractWritingDom(), speaking: extractSpeakingDom(),
       next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
       next_data_question: nextDataQuestion, next_data_speaking_list: nextDataSpeakingList,
-      iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0),
+      iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0, "dom_iframe_count"),
       has_shadow_roots: tryRun(
-        () => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main")].some((el) => el?.shadowRoot)), false
+        () => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main")].some((el) => el?.shadowRoot)),
+        false,
+        "dom_shadow_roots"
       ),
     };
   }
@@ -2775,7 +3037,7 @@
         : /<(?:p|div|br|li|h[1-6]|blockquote)\b/i.test(html);
       if (html && isRich) return htmlToNormalizedText(html, paragraphMode);
       return paragraphMode ? normalizeWritingParagraphText(fastText(target)) : normalizeBlockPreservingNewlines(fastText(target));
-    }, paragraphMode ? normalizeWritingParagraphText(fastText(el)) : elementText(el));
+    }, paragraphMode ? normalizeWritingParagraphText(fastText(el)) : elementText(el), "dom_rich_text");
   }
   const extractWritingBlockText = (el) => extractRichBlockText(el, true);
 
@@ -2811,7 +3073,11 @@
       }
       if (!isLooseSource) addCandidate(node.getAttribute?.("data-audio-url") || node.dataset?.audioUrl || "");
     });
-    tryRun(() => (observedMediaByPassage.get(canonicalPageIdentity(href) || "__global__") || []).forEach(addCandidate));
+    tryRun(
+      () => (observedMediaByPassage.get(canonicalPageIdentity(href) || "__global__") || []).forEach(addCandidate),
+      undefined,
+      "dom_observed_audio"
+    );
     if (!isSpeakRoute) {
       tryRun(() => {
         for (const entry of (typeof performance !== "undefined" ? performance?.getEntriesByType?.("resource") : null) || []) {
@@ -2821,7 +3087,7 @@
           const isNonAudio = /\.(mp4|webm|mov|m3u8|ts|vtt|png|jpe?g|gif|webp|svg|css|js)(\?|#|$)/i.test(entry.name);
           if (initType === "audio" || (initType === "media" && !isNonAudio) || isMediaAudioUrl(entry.name)) addCandidate(entry.name);
         }
-      });
+      }, undefined, "dom_perf_audio");
     }
     return col.items;
   }
@@ -3020,7 +3286,11 @@
       if (compatibleEntries.length > 0) {
         const latest = compatibleEntries[compatibleEntries.length - 1];
         arr.push(prefixKey || String(latest.url || ""));
-        tryRun(() => arr.push(JSON.stringify((useReq && latest.request_body) || latest.body || {}).slice(0, 2000)));
+        tryRun(
+          () => arr.push(JSON.stringify((useReq && latest.request_body) || latest.body || {}).slice(0, 2000)),
+          undefined,
+          "payload_fingerprint"
+        );
       } else arr.push(prefixKey || String(sourceUrl || ""));
     };
 
@@ -3416,11 +3686,11 @@
       (isObj(pp.data?.question) && pp.data.question) || (isObj(pp.data?.questionInfo) && pp.data.questionInfo) || null;
 
   const readRawNextData = () =>
-    tryRun(() => (isObj(window.__NEXT_DATA__) ? window.__NEXT_DATA__ : null), null) ||
+    tryRun(() => (isObj(window.__NEXT_DATA__) ? window.__NEXT_DATA__ : null), null, "dom_next_data") ||
     tryRun(() => {
       const s = doc()?.getElementById?.("__NEXT_DATA__");
-      return s?.textContent ? tryParseJson(s.textContent) : null;
-    }, null);
+      return s?.textContent ? tryParseJson(s.textContent, "dom_next_data_json") : null;
+    }, null, "dom_next_data");
 
   function nextDataMatchesCurrentRoute(nd) {
     if (!isObj(nd)) return false;
@@ -3447,7 +3717,7 @@
   const readRouteMatchedNextDataPageProps = () => tryRun(() => {
     const nd = readRawNextData();
     return nd && nextDataMatchesCurrentRoute(nd) && isObj(nd.props?.pageProps) ? nd.props.pageProps : null;
-  }, null);
+  }, null, "dom_next_data_match");
 
   const AUDIO_SCALAR_KEYS = ["audioUrl", "audio_url", "audio", "mp3Url", "mp3_url", "mediaUrl", "voiceUrl", "listenUrl"];
   const AUDIO_INFO_KEYS = ["url", "src", "audioUrl", "audio_url", "mp3Url", "mp3_url", "duration", "audioDuration"];
@@ -3628,7 +3898,7 @@
         if (best) return { kind: "writing", record: best };
       }
       return null;
-    }, null);
+    }, null, "dom_next_data_result");
   }
 
   function extractNextDataTargetKey(rawUrl, body) {
@@ -3799,7 +4069,7 @@
         const isolatedSkill = meta.skillSeg || ctx.skillSeg;
         if (isolatedSkill) mergeStickyMeta(`${isolatedSkill}:${meta.entityId}`, meta);
       } else if (canAlsoMergeCur) mergeStickyMeta(ctx.key, meta);
-    });
+    }, undefined, "net_sticky_meta");
   }
 
   function networkEntryMatchesCurrentPage(entry, meta, ctx) {
@@ -3991,7 +4261,7 @@
         is_fully_highlighted: hlState.selection_is_fully_highlighted, overlaps_highlight: hlState.selection_is_fully_highlighted,
         page_highlight_count: hlState.count, rect,
       };
-    }, null);
+    }, null, "selection_extract");
   }
 
   const isPureModeActive = () => tryRun(() => Boolean(doc()?.documentElement?.classList?.contains("ielts-wb-pure")), false);
@@ -4002,7 +4272,7 @@
     if (payload === null) {
       lastSelectionWasActive = false;
       lastSelectionPayloadHash = "";
-      return tryRun(() => handler.postMessage(null));
+      return tryRun(() => handler.postMessage(null), undefined, "ipc_selection");
     }
     const r = isObj(payload.rect) ? payload.rect : {};
     const fullyHl = typeof payload.is_fully_highlighted === "boolean" ? payload.is_fully_highlighted : Boolean(payload.overlaps_highlight);
@@ -4014,7 +4284,7 @@
     if (lastSelectionWasActive && selHash === lastSelectionPayloadHash) return;
     lastSelectionWasActive = true;
     lastSelectionPayloadHash = selHash;
-    tryRun(() => handler.postMessage(payload));
+    tryRun(() => handler.postMessage(payload), undefined, "ipc_selection");
   }
 
   const clearSelectionNotification = () => {
@@ -4101,17 +4371,17 @@
           clearTimer("selection");
           lastSelectionWasActive = false;
           lastSelectionPayloadHash = "";
-          tryRun(() => quickSave.postMessage(clip));
+          tryRun(() => quickSave.postMessage(clip), undefined, "ipc_quick_save");
         } else if (k === "e") {
           const sel = window.getSelection?.();
           if (!sel || sel.isCollapsed) return;
           consume();
           const res = isSelectionFullyHighlighted() ? removeHighlightsInCurrentSelection() : highlightCurrentSelection();
-          if (res) tryRun(() => getMessageHandler("ieltsWorkbenchQuickHighlight")?.postMessage(res));
+          if (res) tryRun(() => getMessageHandler("ieltsWorkbenchQuickHighlight")?.postMessage(res), undefined, "ipc_quick_highlight");
         }
       }, true);
       on(d, "scroll", () => { if (lastSelectionWasActive) clearSelectionNotification(); });
-    });
+    }, undefined, "selection_install");
   }
 
   const HIGHLIGHT_BLOCK_TAGS = new Set([
@@ -4165,7 +4435,7 @@
       hlCache = { key, raw, items: filtered };
       setInMemoryHighlights(key, filtered);
       return filtered.slice();
-    }, null);
+    }, null, "highlight_load");
     return res !== null ? res : readMem();
   }
 
@@ -4185,7 +4455,8 @@
       if (!cleaned.length) ls.removeItem(key);
       else ls.setItem(key, (hlCache.raw = JSON.stringify(cleaned)));
       storageWriteFailedKeys.delete(key);
-    } catch (_) {
+    } catch (err) {
+      recordBridgeError("highlight_save", err);
       storageWriteFailedKeys.add(key);
       hlCache.raw = "";
     }
@@ -4209,7 +4480,7 @@
       if (typeof target?.appendChild !== "function") return false;
       target.appendChild(Object.assign(d.createElement("style"), { id: HIGHLIGHT_STYLE_ID, type: "text/css", textContent: cssText }));
       return true;
-    }, false);
+    }, false, "highlight_style");
   }
 
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
@@ -4279,7 +4550,7 @@
         offsets.pop();
       }
       return { text: chars.join(""), nodes, offsets, realIndices };
-    }, empty);
+    }, empty, "highlight_text_map");
   }
 
   function findBestTextMatchIndex(haystack, needle, prefix, suffix, preferredOcc) {
@@ -4465,7 +4736,7 @@
       if (applied && hl) CSS.highlights.set(HIGHLIGHT_NAME, hl);
       else CSS.highlights.delete(HIGHLIGHT_NAME);
       return { supported: true, applied };
-    }, { supported: hasCssHighlightApi(), applied: 0 });
+    }, { supported: hasCssHighlightApi(), applied: 0 }, "highlight_css_apply");
   }
 
   const clearRenderedHighlights = () => {
@@ -4521,7 +4792,7 @@
         text: item ? item.text : rawText, prefix: item ? item.prefix : "",
         suffix: item ? item.suffix : "", occ: item ? item.occ : undefined, timestamp: Date.now(),
       });
-    }, null);
+    }, null, "highlight_snapshot");
   }
 
   function resolveFallbackPayloadIntervalInMap(fallbackPayload, textMap) {
@@ -4674,7 +4945,10 @@
         renderHighlights(textMap);
       }
       return finishHighlightAction(nextItems, "added", hasDomText);
-    } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
+    } catch (err) {
+      recordBridgeError("highlight_add", err);
+      return fail("exception", loadHighlightsFromStorage().length, "error");
+    }
   }
 
   function removeHighlightsInCurrentSelection(fallbackPayload) {
@@ -4720,7 +4994,10 @@
       return finishHighlightAction(
         nextItems, "removed", nextItems.length > 0, { removed: Math.max(1, existing.length - nextItems.length) }
       );
-    } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
+    } catch (err) {
+      recordBridgeError("highlight_remove", err);
+      return fail("exception", loadHighlightsFromStorage().length, "error");
+    }
   }
 
   const clearPageHighlights = () => tryRun(() => {
@@ -4730,7 +5007,7 @@
     clearRenderedHighlights();
     clearSelectionAll(false);
     return { ok: true, action: "cleared", count: 0 };
-  }, { ok: false, action: "error", count: 0 });
+  }, { ok: false, action: "error", count: 0 }, "highlight_clear");
 
   const stopHighlightRestoreObserver = () => {
     clearTimers("highlightPostAction", "highlightRestore", "highlightRestoreStop");
@@ -4807,8 +5084,9 @@
   const getPinnedResponses = (excludeSeqs) => getPinnedEntriesRaw(excludeSeqs).map(serializeCacheEntry);
 
   function capture() {
+    const captureStartMs = safePerfNow();
     const sourceUrl = safeHref();
-    const pageTitle = tryRun(() => cleanText(doc()?.title || ""), "");
+    const pageTitle = tryRun(() => cleanText(doc()?.title || ""), "", "capture_page_title");
     const dom = extractDom();
     const skillHint = inferSkillHint(sourceUrl, pageTitle, dom.headings);
     const routeCtx = buildCurrentRouteContext(sourceUrl);
@@ -4844,10 +5122,16 @@
       },
       dom, network_cache: getCachedResponses(), pinned_cache: pinnedResponses,
     };
+    const tier = computeCompletenessTier(payload);
+    const nowPerf = safePerfNow();
     payload.bridge_telemetry = {
+      attempt_group_id: route.attemptGroupId,
       js_retries: sourceFingerprint ? incompleteRetryCountByFp.get(sourceFingerprint) || 0 : 0,
       trigger_source: String(route.triggerSource || "manual_capture"),
-      completeness_tier: computeCompletenessTier(payload),
+      completeness_tier: tier,
+      route_to_dispatch_ms: roundMs(nowPerf - route.enteredPerfMs),
+      js_capture_ms: roundMs(nowPerf - captureStartMs),
+      recent_errors: snapshotRecentErrors(),
       diagnostics: snapshotBridgeDiagnostics(),
     };
     return payload;
