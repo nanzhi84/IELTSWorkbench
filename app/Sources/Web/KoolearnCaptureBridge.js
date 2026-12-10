@@ -3731,8 +3731,6 @@
         serialNumber, treeName, questionName,
       });
     }
-    const pickSerial = (a, b, qKeys) =>
-      cleanText(a?.serialNumber || a?.questionCode || b?.serialNumber || b?.questionCode || qParam(qKeys) || "");
     const buildNamed = (kind, rawName, extra) => {
       const fullName = cleanSourceTestTitle(rawName || "");
       return fullName ? buildMeta(kind, {
@@ -3742,7 +3740,9 @@
     };
     if (isQuestionEndpointUrl(lowerUrl, false)) {
       const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
-      const serial = pickSerial(qInfo, data, ["questionCode"]);
+      const serial = cleanText(
+        qInfo.serialNumber || data.serialNumber || qInfo.questionCode || data.questionCode || qParam(["questionCode"]) || ""
+      );
       const entityId = queryEntityId || firstToken(ENTITY_ID_KEYS, qInfo, data);
       const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(data, rawUrl) ||
         inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
@@ -3759,7 +3759,10 @@
     if (isWritingApiUrl(lowerUrl) || lowerUrl.includes("getteachermodelessay")) {
       const records = extractWritingRecordsFromBody(body);
       const bestRec = selectBestWritingRecord(records) || records[0] || data;
-      const serial = pickSerial(bestRec, data, ["questionCode", "serialNumber"]);
+      const serial = cleanText(
+        bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode ||
+        qParam(["questionCode", "serialNumber"]) || ""
+      );
       const entityId = queryEntityId || firstToken(["questionId", "question_id"], bestRec, data);
       return buildFromPair("writing_api", bestRec, data, serial, {
         targetKey: entityId ? `write:${entityId}` : "", entityId,
@@ -3901,8 +3904,9 @@
     const pp = precomputedNextQ === undefined ? readRouteMatchedNextDataPageProps() : null;
     const pri = pp ? readPagePropsPrimary(pp) : null;
     const nextQ = precomputedNextQ !== undefined ? precomputedNextQ : pri && (pri.qObj || {
-      ...pri.firstSpk, paperName: pp.paperName, ieltsTreeName: pp.ieltsTreeName,
-      questionName: pp.questionName || pri.firstSpk.questionName, serialNumber: pri.serialNumber,
+      ieltsName: pri.firstSpk.ieltsName || pp.ieltsName, paperName: pp.paperName,
+      ieltsTreeName: pp.ieltsTreeName, questionName: pp.questionName || pri.firstSpk.questionName,
+      serialNumber: pri.serialNumber,
     });
     if (nextQ) {
       absorb({
