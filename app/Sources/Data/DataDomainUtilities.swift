@@ -364,7 +364,9 @@ internal enum DataDomainUtil {
 }
 
 internal extension KeyedDecodingContainer {
-    @inline(__always) func decStr(_ key: K, default fallback: String = "") -> String { (try? decodeIfPresent(String.self, forKey: key)) ?? fallback }
+    @inline(__always) func decStr(_ key: K, default fallback: String = "") -> String {
+        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
+    }
     @inline(__always) func decOptStr(_ key: K) -> String? { try? decodeIfPresent(String.self, forKey: key) }
     @inline(__always) func decInt(_ key: K) -> Int? { decodeLenientIntIfPresent(forKey: key) }
     @inline(__always) func decDbl(_ key: K) -> Double? { decodeLenientDoubleIfPresent(forKey: key) }

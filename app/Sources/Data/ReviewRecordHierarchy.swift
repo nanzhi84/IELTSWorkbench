@@ -112,8 +112,9 @@ public enum ReviewRecordHierarchy {
         func pair(_ a: Int, _ b: Int, _ sep: String, _ lbl: String, _ ord: Int) -> (NSRegularExpression?, String, Int) {
             (DataDomainUtil.rx("(?i)(?:\(p)\\s*\(a)\\s*(?:\(sep))\\s*\(o)\(b)\(e)|\(p)\(a)\(b)\(e))"), lbl, ord)
         }
+        let fullPat = "(?i)(?:\(p)\\s*1\\s*(?:[-–—~至]\\s*\(o)3|[,\\s&/]+\(o)2[,\\s&/]+\(o)3)\(e)|\(p)1(?:_2_3|23)\(e)|全套)"
         return [
-            (DataDomainUtil.rx("(?i)(?:\(p)\\s*1\\s*(?:[-–—~至]\\s*\(o)3|[,\\s&/]+\(o)2[,\\s&/]+\(o)3)\(e)|\(p)1(?:_2_3|23)\(e)|全套)"), "全套", 0),
+            (DataDomainUtil.rx(fullPat), "全套", 0),
             pair(2, 3, "&|and|\\/|_|[-–—]", "Part 2 & 3", 23),
             pair(1, 2, "&|and|\\/|_|[-–—]", "Part 1 & 2", 12),
             pair(1, 3, "&|and|\\/|_", "Part 1 & 3", 13),
@@ -134,7 +135,9 @@ public enum ReviewRecordHierarchy {
     ]
     private static let speakingScopeMap: [String: (String, Int)] = {
         let groups: [(String, Int, String)] = [
-            ("全套", 0, "full all 全套 part1_2_3 part1-3 part1–3 part1—3 part1~3 part1-part3 part1–part3 part123 p1_2_3 p1-3 p1–3 p1—3 p1~3 p123"),
+            ("全套", 0,
+                "full all 全套 part1_2_3 part1-3 part1–3 part1—3 part1~3 part1-part3 part1–part3 part123"
+                + " p1_2_3 p1-3 p1–3 p1—3 p1~3 p123"),
             ("Part 1", 10, "part1 p1"),
             ("Part 1 & 2", 12, "part1_2 part1-2 part1–2 part1&2 part1/2 part1&part2 part12 p1_2 p1-2 p1–2 p1&2 p1/2 p1&p2 p12"),
             ("Part 1 & 3", 13, "part1_3 part1&3 part1/3 part1&part3 part13 p1_3 p1&3 p1/3 p1&p3 p13"),
@@ -180,7 +183,9 @@ public enum ReviewRecordHierarchy {
                 id: "\(submenuIdPrefix)\(key.id)", title: key.title, trailingText: nil,
                 isSelected: groupEntries.contains { $0.recordId == selectedId },
                 preservesSingleChild: true,
-                children: buildDisambiguatedLeaves(entries: sorted, baseTitle: \.unitLabel, leafIdPrefix: leafIdPrefix, selectedId: selectedId)
+                children: buildDisambiguatedLeaves(
+                    entries: sorted, baseTitle: \.unitLabel, leafIdPrefix: leafIdPrefix, selectedId: selectedId
+                )
             )
         }
 
@@ -455,7 +460,7 @@ public enum ReviewRecordHierarchy {
     // MARK: - Formatting & Shared Parsing Helpers
 
     private static func objectiveMenuScoreText(for log: PracticeLog) -> String {
-        let ratio = (log.rawScore != nil && log.totalQuestions > 0) ? "\(log.rawScore!)/\(max(log.totalQuestions, log.rawScore!))" : nil
+        let ratio = log.rawScore.flatMap { log.totalQuestions > 0 ? "\($0)/\(max(log.totalQuestions, $0))" : nil }
         if log.isSingleSectionDrill { return ratio ?? log.rawScoreSummary ?? log.rawScore.map { "\($0) 题" } ?? "—" }
         return log.officialBandScore.map(formatBand) ?? ratio ?? "—"
     }

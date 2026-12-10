@@ -49,7 +49,9 @@ public enum LegacyReviewRecovery {
     private static let letterKeyRegexes = makeKeyRegexes(
         ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N"], ci: false
     )
-    private static let questionRangeRegex = DataDomainUtil.rx(#"(?:^|\b)Questions?\s+(\d+)\s*(?:[-–—]|\band\b)\s*(\d+)\b"#, [.caseInsensitive])
+    private static let questionRangeRegex = DataDomainUtil.rx(
+        #"(?:^|\b)Questions?\s+(\d+)\s*(?:[-–—]|\band\b)\s*(\d+)\b"#, [.caseInsensitive]
+    )
     private static let officialExplanationMarkerRegexes: [(key: String, regex: NSRegularExpression?)] = [
         ("keywords", DataDomainUtil.rx(#"定位词\s*[：:]"#)),
         ("location", DataDomainUtil.rx(#"文中对应点\s*[：:]"#)),
@@ -85,7 +87,9 @@ public enum LegacyReviewRecovery {
         #"(\b\d{1,2}(?::\d{2})?\s*(?:[Aa]\.?[Mm]\.?|[Pp]\.?[Mm]\.?))\s+(?=[A-Z])"#,
     ].compactMap { DataDomainUtil.rx($0) }
     private static let trailingUnderscoresRegex = DataDomainUtil.rx(#"\s*_{2,}\s*$"#)
-    private static let readingPassageSectionLabelRegex = DataDomainUtil.rx(#"^(?:reading\s+)?passage\s*\d+\s*[:.\-–—]?$"#, [.caseInsensitive])
+    private static let readingPassageSectionLabelRegex = DataDomainUtil.rx(
+        #"^(?:reading\s+)?passage\s*\d+\s*[:.\-–—]?$"#, [.caseInsensitive]
+    )
     private static let internalSentenceBreakRegex = DataDomainUtil.rx(#"[a-z]{2,}[.!?]["'”’)]?\s+[A-Z"'“‘]"#)
     private static let labelColonRegex = DataDomainUtil.rx(#"^[A-Z][A-Za-z0-9\s'\-–—()]{1,40}:\s+\S"#)
     private static let numberedBlankRegex = DataDomainUtil.rx(#"\b\d+\s*_{2,}"#)
@@ -365,7 +369,9 @@ public enum LegacyReviewRecovery {
         func popLeadingCandidate(_ accept: (String, ContentBlock) -> Bool) -> String? {
             guard working.count >= 2, let first = working.first, !isLetteredParagraphBlock(first) else { return nil }
             let text = collapse(first.text)
-            guard hasRealReadingBodyBlocks(Array(working.dropFirst()), comparedToLength: text.count), accept(text, working[1]) else { return nil }
+            guard hasRealReadingBodyBlocks(Array(working.dropFirst()), comparedToLength: text.count),
+                  accept(text, working[1])
+            else { return nil }
             working.removeFirst()
             return text
         }
@@ -558,7 +564,9 @@ public enum LegacyReviewRecovery {
                 rawType: first.questionType, questionText: leadText,
                 options: existingOpts, answerCount: normalizedShared ? cluster.count : 1
             )
-            let parsed = parseGroupComponents(leadText: leadText, cluster: cluster, groupType: refinedType, isSharedStemCluster: normalizedShared)
+            let parsed = parseGroupComponents(
+                leadText: leadText, cluster: cluster, groupType: refinedType, isSharedStemCluster: normalizedShared
+            )
             state.recordGroup(
                 QuestionGroup(
                     groupIndex: state.nextGroupIndex,
@@ -790,7 +798,9 @@ public enum LegacyReviewRecovery {
         var bestCount = 1
         for m in DataDomainUtil.matches(letterAStartRegex, in: text) {
             guard m.numberOfRanges >= 2, let r = Range(m.range(at: 1), in: text) else { continue }
-            let count = parseSequentialKeyedOptions(from: String(text[r.lowerBound...]), keySpecs: letterKeyRegexes, caseSensitive: true).count
+            let count = parseSequentialKeyedOptions(
+                from: String(text[r.lowerBound...]), keySpecs: letterKeyRegexes, caseSensitive: true
+            ).count
             if count > bestCount {
                 bestCount = count
                 bestStart = r.lowerBound

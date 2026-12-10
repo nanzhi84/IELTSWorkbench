@@ -182,7 +182,10 @@ extension WritingModelEssay {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let paras = c.decLossy(WritingModelParagraph.self, .paragraphs)
         let rawP = c.decInt(.paragraphCount) ?? 0
-        self = Self.make(title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0, paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras)
+        self = Self.make(
+            title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0,
+            paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras
+        )
     }
 }
 

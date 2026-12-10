@@ -300,7 +300,9 @@ public enum LocalDictionaryFormatter {
 
         if queriedTerm.split(whereSeparator: \.isWhitespace).count >= 2, line.utf8.count > 900, line.count > 900,
            baseHeadword.caseInsensitiveCompare(queriedTerm) != .orderedSame,
-           let slice = extractBilingualPhrasalSlice(from: line, phrase: queriedTerm, baseHeadword: baseHeadword, preferredAccent: preferredAccent)
+           let slice = extractBilingualPhrasalSlice(
+               from: line, phrase: queriedTerm, baseHeadword: baseHeadword, preferredAccent: preferredAccent
+           )
         {
             let sections = parseBilingualSections(body: slice.body, preferredAccent: preferredAccent, isPromotedMatch: true)
             if !sections.isEmpty {
@@ -632,7 +634,8 @@ public enum LocalDictionaryFormatter {
         }
         return sliceByMarkers(in: t, markers: markers, includePreamble: true).compactMap { block in
             let (def, examples) = splitBilingualExamples(from: block.content)
-            return (!def.isEmpty || !examples.isEmpty) ? LocalDictionarySense(marker: block.label, definition: def, examples: examples) : nil
+            return (!def.isEmpty || !examples.isEmpty)
+                ? LocalDictionarySense(marker: block.label, definition: def, examples: examples) : nil
         }
     }
 
@@ -695,7 +698,9 @@ public enum LocalDictionaryFormatter {
     private static func parseOxfordEnglish(raw: String, queriedTerm: String, preferredAccent: ClipSpeechAccent) -> LocalDictionaryEntry? {
         let line = collapseInlineSpaces(raw, collapseNewlines: true)
         guard !line.isEmpty else { return nil }
-        let headerIPA = PhoneticFormatter.extractStandardIPA(fromDefinition: raw, queriedTerm: queriedTerm, preferredAccent: preferredAccent)
+        let headerIPA = PhoneticFormatter.extractStandardIPA(
+            fromDefinition: raw, queriedTerm: queriedTerm, preferredAccent: preferredAccent
+        )
         let (headword, entryPron, mainStream) = splitOxfordHeader(from: line, fallbackIPA: headerIPA?.ipa)
         let (coreBody, tailSections) = splitOxfordMajorSections(from: mainStream)
 
@@ -727,7 +732,9 @@ public enum LocalDictionaryFormatter {
         )
     }
 
-    private static func splitOxfordHeader(from text: String, fallbackIPA: String?) -> (headword: String, pronunciation: String?, body: String) {
+    private static func splitOxfordHeader(
+        from text: String, fallbackIPA: String?
+    ) -> (headword: String, pronunciation: String?, body: String) {
         let tokens = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
         guard let first = tokens.first else { return ("", fallbackIPA, text) }
         let hw = cleanHeadwordDisplay(String(first))
@@ -749,7 +756,9 @@ public enum LocalDictionaryFormatter {
         return (hw, pron ?? fallbackIPA, rest)
     }
 
-    private static func splitOxfordMajorSections(from text: String) -> (coreBody: String, labeledSections: [(label: String, content: String)]) {
+    private static func splitOxfordMajorSections(
+        from text: String
+    ) -> (coreBody: String, labeledSections: [(label: String, content: String)]) {
         let markers = regexMarkers(oxfordMajorSectionRegex, in: text, labelGroup: 1)
         guard !markers.isEmpty else { return (text, []) }
         let labeled = sliceByMarkers(in: text, markers: markers, includePreamble: false).compactMap { m in m.label.map { ($0, m.content) } }

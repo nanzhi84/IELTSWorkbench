@@ -173,7 +173,8 @@ public enum StudyClipSourceOrganizer {
             guard i >= 3 else { return nil }
             let wordEnd = i + 1
             guard let m = sectionKindSpecs.first(where: {
-                wordEnd >= $0.word.utf8CodeUnitCount && DataDomainUtil.matchASCIIWord(buf, at: wordEnd - $0.word.utf8CodeUnitCount, lower: $0.word)
+                let len = $0.word.utf8CodeUnitCount
+                return wordEnd >= len && DataDomainUtil.matchASCIIWord(buf, at: wordEnd - len, lower: $0.word)
             }) else { return nil }
             let wordStart = wordEnd - m.word.utf8CodeUnitCount
             if wordStart == 0 { return (0, m.rank, m.bare, num) }
@@ -839,7 +840,9 @@ public enum StudyClipConsolidationEngine {
 
     public static func evaluateTypedAnswer(input: String, expected: String) -> TypedAnswerEvaluation {
         let (ni, ne) = (normalizeTypedAnswer(input), normalizeTypedAnswer(expected))
-        let segs = (ni == ne) ? (ne.isEmpty ? [] : [AnswerDiffSegment(text: ne, kind: .matched)]) : buildCharacterDiff(input: ni, expected: ne)
+        let segs = (ni == ne)
+            ? (ne.isEmpty ? [] : [AnswerDiffSegment(text: ne, kind: .matched)])
+            : buildCharacterDiff(input: ni, expected: ne)
         return TypedAnswerEvaluation(isCorrect: ni == ne, normalizedInput: ni, normalizedExpected: ne, diffSegments: segs)
     }
 
@@ -1018,7 +1021,9 @@ public enum StudyClipConsolidationEngine {
 
         func elapsedDays(from raw: String?) -> Int? {
             guard let raw else { return nil }
-            if let nowDay { return StudyClipConsolidationEngine.parseGregorianCivilDay(raw, calendar: calendar).map { max(0, nowDay - $0) } }
+            if let nowDay {
+                return StudyClipConsolidationEngine.parseGregorianCivilDay(raw, calendar: calendar).map { max(0, nowDay - $0) }
+            }
             guard let startNow, let parsed = StudyClipConsolidationEngine.parseLocalTimestamp(raw, calendar: calendar) else { return nil }
             return max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: parsed), to: startNow).day ?? 0)
         }
@@ -1115,7 +1120,10 @@ public enum StudyClipConsolidationEngine {
         let nowStamp = formatLocalTimestamp(now, calendar: calendar)
         if clip.isMastered {
             return passed
-                ? .init(recallStreak: masteryTargetStreak, lastRecalledAt: nowStamp, isMastered: true, masteredAt: clip.masteredAt ?? nowStamp)
+                ? .init(
+                    recallStreak: masteryTargetStreak, lastRecalledAt: nowStamp,
+                    isMastered: true, masteredAt: clip.masteredAt ?? nowStamp
+                )
                 : .init(recallStreak: 0, lastRecalledAt: nowStamp, shouldRequeueInSprint: true, demotedFromMastered: true)
         }
         if !passed { return .init(recallStreak: 0, lastRecalledAt: nowStamp, shouldRequeueInSprint: true) }

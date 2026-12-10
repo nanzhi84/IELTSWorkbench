@@ -249,7 +249,9 @@ extension SpeakingTurnAnalysisPayload {
         schemaVersion = c.decInt(.schemaVersion) ?? 1
         estimatedBand = DataDomainUtil.clampedBand(c.decDbl(.estimatedBand))
         summary = c.decStr(.summary)
-        inlineAnnotations = c.decLossyFallback(SpeakingInlineAnnotation.self, .inlineAnnotations, decoder, fallback: LegacyCodingKeys.inlineFixes)
+        inlineAnnotations = c.decLossyFallback(
+            SpeakingInlineAnnotation.self, .inlineAnnotations, decoder, fallback: LegacyCodingKeys.inlineFixes
+        )
         pronunciationNotes = c.decTrimmedStrings(.pronunciationNotes)
         fluencyNotes = c.decTrimmedStrings(.fluencyNotes)
         upgrades = c.decLossy(SpeakingUpgradeItem.self, .upgrades)

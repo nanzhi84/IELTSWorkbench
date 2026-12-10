@@ -85,9 +85,19 @@ public enum BandCalculator {
     public static func dashboardOverall(
         listening: [Double], reading: [Double], writing: [Double], speaking: [Double]
     ) throws -> DashboardOverallResult {
-        let (l, r, w, s) = (try recentAverage(listening), try recentAverage(reading), try recentAverage(writing), try recentAverage(speaking))
-        let overall = (l != nil && r != nil && w != nil && s != nil) ? try overallBand(scores: [l!, r!, w!, s!]) : nil
-        return DashboardOverallResult(overall: overall, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s))
+        let l = try recentAverage(listening)
+        let r = try recentAverage(reading)
+        let w = try recentAverage(writing)
+        let s = try recentAverage(speaking)
+        let overall: Double?
+        if let l, let r, let w, let s {
+            overall = try overallBand(scores: [l, r, w, s])
+        } else {
+            overall = nil
+        }
+        return DashboardOverallResult(
+            overall: overall, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
+        )
     }
 
     private static func validateBands(_ scores: [Double]) throws {

@@ -396,8 +396,14 @@ public enum CaptureQualityAuditor {
         }
         for q in questions {
             if isBlank(q.examinerQuestion) { missingQText += 1 }
-            tallyAudio(url: q.questionAudioUrl, local: q.questionAudioLocalPath, presentCount: &questionAudio, uncachedCount: &uncachedQAudio)
-            tallyAudio(url: q.userAudioUrl, local: q.userAudioLocalPath, presentCount: &recordedUserAudio, uncachedCount: &uncachedUserAudio)
+            tallyAudio(
+                url: q.questionAudioUrl, local: q.questionAudioLocalPath,
+                presentCount: &questionAudio, uncachedCount: &uncachedQAudio
+            )
+            tallyAudio(
+                url: q.userAudioUrl, local: q.userAudioLocalPath,
+                presentCount: &recordedUserAudio, uncachedCount: &uncachedUserAudio
+            )
         }
 
         if questions.isEmpty {

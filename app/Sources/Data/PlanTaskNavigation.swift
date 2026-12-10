@@ -220,7 +220,8 @@ public enum PlanTaskTestNameMatcher {
     }
 
     private static func canonicalizeCambridgePrefix(_ key: String) -> String {
-        DataDomainUtil.collapseWhitespace(DataDomainUtil.replaceMatches(cambridgePrefixRegex, in: normalizedPlainText(key), with: "cambridge$1"))
+        let replaced = DataDomainUtil.replaceMatches(cambridgePrefixRegex, in: normalizedPlainText(key), with: "cambridge$1")
+        return DataDomainUtil.collapseWhitespace(replaced)
     }
 
     private static func extractBookKey(from text: String) -> String? {
