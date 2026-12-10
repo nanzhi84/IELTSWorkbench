@@ -139,7 +139,7 @@ public enum StudyClipSourceOrganizer {
     ]
 
     private static func parseSuiteAndSection(from displayName: String) -> (suiteKey: String, rank: Int?, num: Int?) {
-        let trimmed = DataDomainUtil.trimWS(displayName)
+        let trimmed = displayName.trimmed
         if let fast = fastParseSuiteAndSection(trimmed) { return fast }
         let mayEndDigit = trimmed.unicodeScalars.last.map {
             let v = $0.value
@@ -185,7 +185,7 @@ public enum StudyClipSourceOrganizer {
         }
         guard let p = parsed else { return nil }
         if p.prefixEnd == 0 { return (p.bare, p.rank, p.num) }
-        let prefix = DataDomainUtil.trimWS(String(trimmed[..<trimmed.utf8.index(trimmed.startIndex, offsetBy: p.prefixEnd)]))
+        let prefix = trimmed[..<trimmed.utf8.index(trimmed.startIndex, offsetBy: p.prefixEnd)].trimmed
         return (prefix.isEmpty ? p.bare : prefix.lowercased(), p.rank, p.num)
     }
 }
@@ -411,7 +411,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     public static func hasDistinctContextSentence(_ clip: StudyClip, display: ResolvedClipDisplay) -> Bool {
-        let (sel, ctx) = (DataDomainUtil.trimWS(display.selectedText), DataDomainUtil.trimWS(clip.contextSentence))
+        let (sel, ctx) = (display.selectedText.trimmed, clip.contextSentence.trimmed)
         guard !ctx.isEmpty, !sel.isEmpty, sel.caseInsensitiveCompare(ctx) != .orderedSame else { return false }
         let (ns, nc) = (normalizeTypedAnswer(sel), normalizeTypedAnswer(ctx))
         return !(ns.isEmpty && nc.isEmpty) && ns != nc
@@ -427,7 +427,7 @@ public enum StudyClipConsolidationEngine {
     private static func isFullSentenceClip(
         _ clip: StudyClip, display: ResolvedClipDisplay, selectedWordCount: Int, hasDistinctContext: Bool
     ) -> Bool {
-        let (sel, ctx) = (DataDomainUtil.trimWS(display.selectedText), DataDomainUtil.trimWS(clip.contextSentence))
+        let (sel, ctx) = (display.selectedText.trimmed, clip.contextSentence.trimmed)
         if !hasDistinctContext {
             let text = sel.isEmpty ? ctx : sel
             return (sel.isEmpty ? text.split(whereSeparator: \.isWhitespace).count : selectedWordCount) > 3 || text.count >= 50
@@ -436,7 +436,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func selectedWordCount(from display: ResolvedClipDisplay) -> Int {
-        let s = DataDomainUtil.trimWS(display.selectedText)
+        let s = display.selectedText.trimmed
         return s.isEmpty ? 0 : s.split(whereSeparator: \.isWhitespace).count
     }
 
@@ -533,7 +533,7 @@ public enum StudyClipConsolidationEngine {
         else {
             return ClozePrompt(before: "", blankLength: max(display.selectedText.count, 3), after: "", cleanedSentence: cleaned.sentence)
         }
-        let target = DataDomainUtil.trimWS(display.selectedText)
+        let target = display.selectedText.trimmed
         return ClozePrompt(
             before: maskClozeSurroundings(in: String(chars[0..<cleaned.highlightStart]), target: target),
             blankLength: cleaned.highlightEnd - cleaned.highlightStart,
@@ -796,17 +796,13 @@ public enum StudyClipConsolidationEngine {
                     if let u = undoubleFinalConsonant(b), u.count >= 3 { found.insert(u) }
                     if b.hasSuffix("i") && b.count >= 4 { found.insert(String(b.dropLast()) + "y") }
                 }
-                if cur.hasSuffix("ual") && n >= 7 { found.insert(String(cur.dropLast(3))) }
-                else if cur.hasSuffix("ical") && n >= 7 {
-                    let b = String(cur.dropLast(4))
-                    found.formUnion([b, b + "y", b + "ic"])
-                } else if cur.hasSuffix("ial") && n >= 6 {
-                    let b = String(cur.dropLast(3))
-                    if b.count >= 4 { found.insert(b) }
-                    found.formUnion([b + "y", b + "e"])
-                } else if cur.hasSuffix("al") && n >= 6 {
-                    let b = String(cur.dropLast(2))
-                    if b.count >= 4 { found.formUnion([b, b + "e"]) }
+                for (suf, minL, restores, minBaseForBare) in [
+                    ("ual", 7, [""], 4), ("ical", 7, ["", "y", "ic"], 0),
+                    ("ial", 6, ["", "y", "e"], 4), ("al", 6, ["", "e"], 4),
+                ] where cur.hasSuffix(suf) && n >= minL {
+                    let b = String(cur.dropLast(suf.count))
+                    for r in restores where !r.isEmpty || b.count >= minBaseForBare { found.insert(b + r) }
+                    break
                 }
                 for rule in spoilerDerivationalSuffixes where cur.hasSuffix(rule.suffix) && n - rule.suffix.count >= rule.minBase {
                     let b = String(cur.dropLast(rule.suffix.count))

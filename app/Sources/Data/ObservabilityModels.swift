@@ -204,31 +204,13 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
         qualityJSON: String? = nil, anomaliesJSON: String? = nil,
         richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil
     ) {
-        self.init(
-            runId: runId, sessionId: sessionId, ts: ts, sourceUrl: sourceUrl, pageKind: pageKind,
-            captureFingerprint: captureFingerprint, rawOutcome: outcome.rawValue, jsRetries: jsRetries,
-            parseMs: parseMs, mediaMs: mediaMs, dbMs: dbMs, payloadBytes: payloadBytes,
-            errorCode: errorCode, errorDetail: errorDetail, rawCaptureId: rawCaptureId,
-            qualityJSON: qualityJSON, anomaliesJSON: anomaliesJSON,
-            richnessBefore: richnessBefore, richnessAfter: richnessAfter, metaJSON: metaJSON
-        )
-    }
-
-    public init(
-        runId: String = "", sessionId: String = "", ts: String = "",
-        sourceUrl: String, pageKind: String, captureFingerprint: String? = nil,
-        rawOutcome: String, jsRetries: Int = 0, parseMs: Double = 0, mediaMs: Double = 0, dbMs: Double = 0,
-        payloadBytes: Int = 0, errorCode: String? = nil, errorDetail: String? = nil, rawCaptureId: Int64? = nil,
-        qualityJSON: String? = nil, anomaliesJSON: String? = nil,
-        richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil
-    ) {
         self.runId = runId
         self.sessionId = sessionId
         self.ts = ts
         self.sourceUrl = sourceUrl
         self.pageKind = pageKind
         self.captureFingerprint = captureFingerprint
-        self.outcome = rawOutcome
+        self.outcome = outcome.rawValue
         self.jsRetries = jsRetries
         self.parseMs = parseMs
         self.mediaMs = mediaMs
@@ -258,19 +240,9 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,
         metricName: String, value: Double, unit: String, metaJSON: String? = nil
     ) {
-        self.init(
-            sessionId: sessionId, ts: ts, rawSampleKind: sampleKind.rawValue,
-            metricName: metricName, value: value, unit: unit, metaJSON: metaJSON
-        )
-    }
-
-    public init(
-        sessionId: String = "", ts: String = "", rawSampleKind: String,
-        metricName: String, value: Double, unit: String, metaJSON: String? = nil
-    ) {
         self.sessionId = sessionId
         self.ts = ts
-        self.sampleKind = rawSampleKind
+        self.sampleKind = sampleKind.rawValue
         self.metricName = metricName
         self.value = value
         self.unit = unit

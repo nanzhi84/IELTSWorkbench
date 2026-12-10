@@ -445,7 +445,7 @@ public enum ReviewRecordHierarchy {
     }
 
     private static func parseSpeakingPartUnit(partScope: String, normalizedTitle: String) -> (label: String, sortOrder: Int)? {
-        let compactScope = DataDomainUtil.trimWS(partScope).lowercased().replacingOccurrences(of: " ", with: "")
+        let compactScope = partScope.trimmed.lowercased().replacingOccurrences(of: " ", with: "")
         if let hit = speakingScopeMap[compactScope] { return hit }
         guard !normalizedTitle.isEmpty else { return nil }
         for (regex, label, order) in speakingMultiPartRules where DataDomainUtil.firstMatch(regex, in: normalizedTitle) != nil {
@@ -495,7 +495,7 @@ public enum ReviewRecordHierarchy {
             guard len >= 10, len == 10 || buf[s + 10] == 0x20 || buf[s + 10] == 0x54, isDatePrefix(buf, s) else { return nil }
             return String(decoding: UnsafeBufferPointer(rebasing: buf[(s + 5)..<(s + 10)]), as: UTF8.self)
         }) { return fast }
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = raw.trimmed
         let dateToken = trimmed.replacingOccurrences(of: "T", with: " ").split(separator: " ").first.map(String.init) ?? trimmed
         let parts = dateToken.split(separator: "-")
         return parts.count >= 3 ? "\(parts[1])-\(parts[2].prefix(2))" : dateToken
@@ -514,7 +514,7 @@ public enum ReviewRecordHierarchy {
                 buf[s + 11], buf[s + 12], 0x3A, buf[s + 14], buf[s + 15],
             ], as: UTF8.self)
         }) { return fast }
-        let comps = raw.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "T", with: " ").split(separator: " ")
+        let comps = raw.trimmed.replacingOccurrences(of: "T", with: " ").split(separator: " ")
         guard let datePart = comps.first else { return shortMonthDay(fallbackDate) }
         let mmdd = shortMonthDay(String(datePart))
         if comps.count >= 2 {

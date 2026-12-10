@@ -98,10 +98,14 @@ public struct CaptureQualityAuditResult: Codable, Equatable, Hashable, Sendable 
 /// Evaluates structural completeness, field coverage, media integrity, and overwrite richness
 /// regressions on parsed captures. Usable from both `IELTSData` and `IELTSWeb`.
 public enum CaptureQualityAuditor {
-    private static let visualDiagramTypes: Set<String> = ["map", "map_labeling", "diagram", "diagram_labeling"]
-
     private struct AuditCollector {
+        let richnessBefore: Int?
+        let failedMediaDownloads: Int
+        let attachmentStore: AttachmentStore?
+        let checkLocalMediaCache: Bool
         var anomalies: [CaptureQualityAnomaly] = []
+
+        func isCached(_ path: String) -> Bool { DataDomainUtil.isLocalCachedPath(path, in: attachmentStore) }
 
         mutating func add(_ code: String, _ severity: String, _ message: String, _ details: [String: String]? = nil) {
             anomalies.append(CaptureQualityAnomaly(code: code, severity: severity, message: message, details: details))
@@ -115,9 +119,13 @@ public enum CaptureQualityAuditor {
             if !parts.isEmpty { add(code, sev, msg(), ["parts": joinInts(parts)]) }
         }
 
-        mutating func addMediaFailures(_ count: Int, context: String) {
-            if count > 0 {
-                add("media_download_failed", "error", "\(count) media download(s) failed during \(context).", ["failed_count": "\(count)"])
+        mutating func addMediaFailures(context: String) {
+            if failedMediaDownloads > 0 {
+                add(
+                    "media_download_failed", "error",
+                    "\(failedMediaDownloads) media download(s) failed during \(context).",
+                    ["failed_count": "\(failedMediaDownloads)"]
+                )
             }
         }
 
@@ -143,28 +151,20 @@ public enum CaptureQualityAuditor {
         draft: CaptureDraft, richnessBefore: Int? = nil, failedMediaDownloads: Int = 0,
         attachmentStore: AttachmentStore? = nil, checkLocalMediaCache: Bool = true
     ) -> CaptureQualityAuditResult {
+        var col = AuditCollector(
+            richnessBefore: richnessBefore, failedMediaDownloads: failedMediaDownloads,
+            attachmentStore: attachmentStore, checkLocalMediaCache: checkLocalMediaCache
+        )
         switch draft {
-        case .objectiveTest(let o):
-            return auditObjective(o, richnessBefore: richnessBefore, failedMediaDownloads: failedMediaDownloads,
-                                  attachmentStore: attachmentStore, checkLocalMediaCache: checkLocalMediaCache)
-        case .writing(let w):
-            return auditWriting(w, richnessBefore: richnessBefore, failedMediaDownloads: failedMediaDownloads,
-                                attachmentStore: attachmentStore, checkLocalMediaCache: checkLocalMediaCache)
-        case .speaking(let s):
-            return auditSpeaking(s, richnessBefore: richnessBefore, failedMediaDownloads: failedMediaDownloads,
-                                 attachmentStore: attachmentStore, checkLocalMediaCache: checkLocalMediaCache)
-        case .snapshot(let snap):
-            return auditSnapshot(snap, richnessBefore: richnessBefore)
+        case .objectiveTest(let o): return auditObjective(o, col: &col)
+        case .writing(let w): return auditWriting(w, col: &col)
+        case .speaking(let s): return auditSpeaking(s, col: &col)
+        case .snapshot(let snap): return auditSnapshot(snap, richnessBefore: richnessBefore)
         }
     }
 
-    private static func auditObjective(
-        _ draft: CapturedObjectiveTestDraft, richnessBefore: Int?, failedMediaDownloads: Int,
-        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
-    ) -> CaptureQualityAuditResult {
-        var col = AuditCollector()
-        let items = draft.items
-        let materials = draft.materials
+    private static func auditObjective(_ draft: CapturedObjectiveTestDraft, col: inout AuditCollector) -> CaptureQualityAuditResult {
+        let items = draft.items, materials = draft.materials
         let distinctParts = Set(items.map(\.part)).filter { $0 > 0 }.sorted()
 
         var seenCounts = [Int: Int](minimumCapacity: items.count)
@@ -259,16 +259,16 @@ public enum CaptureQualityAuditor {
             for part in listeningParts {
                 let mats = materialsByPart[part] ?? []
                 let hasUrl = mats.contains { !isBlank($0.audioUrl) }
-                let cachedLocal = mats.contains { isLocalCachedPath($0.audioLocalPath, attachmentStore: attachmentStore) }
+                let cachedLocal = mats.contains { col.isCached($0.audioLocalPath) }
                 let anyLocal = mats.contains { !isBlank($0.audioLocalPath) }
                 if hasUrl { audioUrlCount += 1 }
                 if cachedLocal { audioLocalCachedCount += 1 }
                 if hasUrl || anyLocal { audioRichnessCount += 1 }
                 if !hasUrl && !anyLocal { missingAudio.append(part) }
-                else if checkLocalMediaCache && !cachedLocal { uncachedAudio.append(part) }
+                else if col.checkLocalMediaCache && !cachedLocal { uncachedAudio.append(part) }
             }
             col.addParts(missingAudio, "missing_listening_audio", "error", "Listening part(s) missing audio URL and local file.")
-            if checkLocalMediaCache {
+            if col.checkLocalMediaCache {
                 col.addParts(
                     uncachedAudio, "uncached_listening_audio", "warning",
                     "Listening part(s) have remote audio URL without cached local audio file."
@@ -278,7 +278,7 @@ public enum CaptureQualityAuditor {
             for m in materials {
                 let hasUrl = !isBlank(m.audioUrl)
                 if hasUrl { audioUrlCount += 1 }
-                if isLocalCachedPath(m.audioLocalPath, attachmentStore: attachmentStore) { audioLocalCachedCount += 1 }
+                if col.isCached(m.audioLocalPath) { audioLocalCachedCount += 1 }
                 if hasUrl || !isBlank(m.audioLocalPath) { audioRichnessCount += 1 }
             }
         }
@@ -288,12 +288,12 @@ public enum CaptureQualityAuditor {
             for g in m.questionGroups {
                 let urls = (g.imageUrls ?? []).compactMap(DataDomainUtil.nonEmpty)
                 let locals = (g.imageLocalPaths ?? []).compactMap(DataDomainUtil.nonEmpty)
-                let cachedCount = locals.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }.count
+                let cachedCount = locals.filter(col.isCached).count
                 let total = max(urls.count, locals.count)
                 imageRichnessCount += total
                 expectedImageCount += total
                 imageLocalCachedCount += cachedCount
-                if visualDiagramTypes.contains(DataDomainUtil.trimWS(g.questionType).lowercased()) && total == 0 {
+                if DataDomainUtil.isVisualDiagramType(g.questionType) && total == 0 {
                     missingDiagramGroups += 1
                     expectedImageCount += 1
                 } else if total > 0 && cachedCount < total {
@@ -305,13 +305,13 @@ public enum CaptureQualityAuditor {
             missingDiagramGroups, "missing_diagram_image", "error",
             "\(missingDiagramGroups) map/diagram question group(s) missing chart images."
         )
-        if checkLocalMediaCache {
+        if col.checkLocalMediaCache {
             col.addCount(
                 uncachedImageGroups, "uncached_group_image", "warning",
                 "\(uncachedImageGroups) question group(s) have uncached remote images."
             )
         }
-        col.addMediaFailures(failedMediaDownloads, context: "capture")
+        col.addMediaFailures(context: "capture")
 
         let hasMaterials = blockCount > 0 || groupCount > 0
         let hasMedia = audioRichnessCount > 0 || imageRichnessCount > 0
@@ -325,20 +325,14 @@ public enum CaptureQualityAuditor {
             missingTranscriptExcerptCount: missingExcerpt, missingOfficialExplanationCount: missingExplanation,
             materialCount: materials.count, contentBlockCount: blockCount, questionGroupCount: groupCount,
             expectedAudioParts: expectedAudioParts, audioUrlCount: audioUrlCount, audioLocalCachedCount: audioLocalCachedCount,
-            failedMediaDownloads: failedMediaDownloads, expectedImageCount: expectedImageCount,
+            failedMediaDownloads: col.failedMediaDownloads, expectedImageCount: expectedImageCount,
             imageLocalCachedCount: imageLocalCachedCount,
-            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: richnessBefore, richnessAfter: richnessScore
+            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: col.richnessBefore, richnessAfter: richnessScore
         ))
     }
 
-    private static func auditWriting(
-        _ draft: CapturedWritingDraft, richnessBefore: Int?, failedMediaDownloads: Int,
-        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
-    ) -> CaptureQualityAuditResult {
-        var col = AuditCollector()
-        let hasPrompt = !isBlank(draft.promptText)
-        let hasEssay = !isBlank(draft.essayText)
-        let wordCount = max(0, draft.wordCount)
+    private static func auditWriting(_ draft: CapturedWritingDraft, col: inout AuditCollector) -> CaptureQualityAuditResult {
+        let hasPrompt = !isBlank(draft.promptText), hasEssay = !isBlank(draft.essayText), wordCount = max(0, draft.wordCount)
 
         if !hasPrompt { col.add("missing_writing_prompt", "error", "Writing capture missing prompt_text.") }
         if !hasEssay {
@@ -349,61 +343,52 @@ public enum CaptureQualityAuditor {
 
         let remoteUrls = LenientJSON.dedupTrimmedStrings([draft.imageUrl] + draft.extraImageUrls)
         let localPaths = LenientJSON.dedupTrimmedStrings([draft.imagePath] + draft.extraImagePaths)
-        let cachedCount = localPaths.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }.count
+        let cachedCount = localPaths.filter(col.isCached).count
         let imageCount = max(remoteUrls.count, localPaths.count)
         let expectedImageCount = draft.taskType == .task1 ? max(1, imageCount) : imageCount
 
         if draft.taskType == .task1 && imageCount == 0 {
             col.add("missing_task1_chart_image", "error", "Academic Writing Task 1 capture missing chart/diagram image.")
-        } else if checkLocalMediaCache && imageCount > 0 && cachedCount < imageCount {
+        } else if col.checkLocalMediaCache && imageCount > 0 && cachedCount < imageCount {
             col.add(
                 "uncached_writing_image", "warning", "Writing chart image(s) not cached locally.",
                 ["expected": "\(imageCount)", "cached": "\(cachedCount)"]
             )
         }
-        col.addMediaFailures(failedMediaDownloads, context: "writing capture")
+        col.addMediaFailures(context: "writing capture")
 
         let richnessTier = (hasPrompt && hasEssay && imageCount > 0) ? 3 : ((hasPrompt && hasEssay) ? 2 : ((hasPrompt || hasEssay) ? 1 : 0))
         let richnessScore = wordCount + imageCount * 50 + (hasPrompt ? 20 : 0)
+        let before = col.richnessBefore ?? 0
         let checkReg = !hasPrompt || !hasEssay || (draft.taskType == .task1 && imageCount == 0)
-            || ((richnessBefore ?? 0) >= 100 && richnessScore < ((richnessBefore ?? 0) / 2))
+            || (before >= 100 && richnessScore < (before / 2))
         return col.finish(metrics: CaptureQualityMetrics(
-            kind: "writing_\(draft.taskType.rawValue)", failedMediaDownloads: failedMediaDownloads,
+            kind: "writing_\(draft.taskType.rawValue)", failedMediaDownloads: col.failedMediaDownloads,
             expectedImageCount: expectedImageCount, imageLocalCachedCount: cachedCount,
             wordCount: wordCount, hasPromptText: hasPrompt, hasEssayText: hasEssay,
-            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: richnessBefore, richnessAfter: richnessScore
+            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: col.richnessBefore, richnessAfter: richnessScore
         ), checkRegression: checkReg)
     }
 
-    private static func auditSpeaking(
-        _ draft: CapturedSpeakingDraft, richnessBefore: Int?, failedMediaDownloads: Int,
-        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
-    ) -> CaptureQualityAuditResult {
-        var col = AuditCollector()
+    private static func auditSpeaking(_ draft: CapturedSpeakingDraft, col: inout AuditCollector) -> CaptureQualityAuditResult {
         let questions = draft.questions
         let distinctParts = Set(questions.map(\.part)).filter { (1...3).contains($0) }.sorted()
 
         var (missingQText, recordedUserAudio, uncachedUserAudio, questionAudio) = (0, 0, 0, 0)
         var (uncachedQAudio, audioUrlCount, audioLocalCachedCount) = (0, 0, 0)
-        func tallyAudio(url: String, local: String, presentCount: inout Int, uncachedCount: inout Int) {
+        func tallyAudio(_ url: String, _ local: String, present: inout Int, uncached: inout Int) {
             let hasUrl = !isBlank(url)
             if hasUrl { audioUrlCount += 1 }
             if hasUrl || !isBlank(local) {
-                presentCount += 1
-                if isLocalCachedPath(local, attachmentStore: attachmentStore) { audioLocalCachedCount += 1 }
-                else if checkLocalMediaCache { uncachedCount += 1 }
+                present += 1
+                if col.isCached(local) { audioLocalCachedCount += 1 }
+                else if col.checkLocalMediaCache { uncached += 1 }
             }
         }
         for q in questions {
             if isBlank(q.examinerQuestion) { missingQText += 1 }
-            tallyAudio(
-                url: q.questionAudioUrl, local: q.questionAudioLocalPath,
-                presentCount: &questionAudio, uncachedCount: &uncachedQAudio
-            )
-            tallyAudio(
-                url: q.userAudioUrl, local: q.userAudioLocalPath,
-                presentCount: &recordedUserAudio, uncachedCount: &uncachedUserAudio
-            )
+            tallyAudio(q.questionAudioUrl, q.questionAudioLocalPath, present: &questionAudio, uncached: &uncachedQAudio)
+            tallyAudio(q.userAudioUrl, q.userAudioLocalPath, present: &recordedUserAudio, uncached: &uncachedUserAudio)
         }
 
         if questions.isEmpty {
@@ -417,7 +402,7 @@ public enum CaptureQualityAuditor {
                 "All \(questions.count) speaking question(s) lack examiner_question text."
             )
         }
-        if checkLocalMediaCache {
+        if col.checkLocalMediaCache {
             col.addCount(
                 uncachedUserAudio, "uncached_speaking_user_audio", "warning",
                 "\(uncachedUserAudio) recorded speaking answer(s) lack cached local audio files."
@@ -427,26 +412,28 @@ public enum CaptureQualityAuditor {
                 "\(uncachedQAudio) speaking question prompt(s) lack cached local audio files."
             )
         }
-        col.addMediaFailures(failedMediaDownloads, context: "speaking capture")
+        col.addMediaFailures(context: "speaking capture")
 
         let promptCount = questions.count - missingQText
         let richnessTier = (recordedUserAudio > 0 && questionAudio > 0 && promptCount > 0) ? 3
             : ((recordedUserAudio > 0 && promptCount > 0) ? 2 : (questions.isEmpty ? 0 : 1))
         let richnessScore = questions.count * 10 + recordedUserAudio * 40 + questionAudio * 20 + promptCount * 5
-        let scope = DataDomainUtil.trimWS(draft.partScope)
+        let scope = draft.partScope.trimmed
         return col.finish(metrics: CaptureQualityMetrics(
             kind: scope.isEmpty ? "speaking" : "speaking_\(scope)",
             isFullTest: distinctParts.count == 3, questionCount: questions.count,
             partCount: distinctParts.count, distinctParts: distinctParts,
             missingQuestionTextCount: missingQText, expectedAudioParts: recordedUserAudio + questionAudio,
             audioUrlCount: audioUrlCount, audioLocalCachedCount: audioLocalCachedCount,
-            failedMediaDownloads: failedMediaDownloads, hasPromptText: promptCount > 0,
-            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: richnessBefore, richnessAfter: richnessScore
+            failedMediaDownloads: col.failedMediaDownloads, hasPromptText: promptCount > 0,
+            richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: col.richnessBefore, richnessAfter: richnessScore
         ), checkRegression: questions.isEmpty || recordedUserAudio == 0)
     }
 
     public static func auditSnapshot(_ draft: RawSnapshotDraft, richnessBefore: Int? = nil) -> CaptureQualityAuditResult {
-        var col = AuditCollector()
+        var col = AuditCollector(
+            richnessBefore: richnessBefore, failedMediaDownloads: 0, attachmentStore: nil, checkLocalMediaCache: false
+        )
         col.add(
             "snapshot_fallback", "warning",
             "Capture fell back to raw snapshot (status=\(draft.status.rawValue)).", ["skill_hint": draft.skillHint]
@@ -458,11 +445,4 @@ public enum CaptureQualityAuditor {
 
     @inline(__always) private static func isBlank(_ value: String) -> Bool { DataDomainUtil.isBlank(value) }
     private static func joinInts(_ values: [Int]) -> String { values.map(String.init).joined(separator: ",") }
-
-    private static func isLocalCachedPath(_ value: String, attachmentStore: AttachmentStore?) -> Bool {
-        guard let trimmed = DataDomainUtil.nonEmpty(value) else { return false }
-        let lower = trimmed.lowercased()
-        guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return false }
-        return attachmentStore.map { $0.existingFileURL(forRelativePath: trimmed) != nil } ?? true
-    }
 }

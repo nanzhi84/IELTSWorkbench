@@ -2,11 +2,6 @@ import Darwin
 import Foundation
 import os
 
-private extension String {
-    @inline(__always)
-    var trimmed: String { DataDomainUtil.trimWS(self) }
-}
-
 /// Heap-anchored `os_unfair_lock` wrapper with stable memory address and minimal contention overhead.
 internal final class UnfairLock: @unchecked Sendable {
     private let storage: UnsafeMutablePointer<os_unfair_lock_s>
@@ -307,21 +302,21 @@ internal enum LenientJSON {
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: DynamicKey.self)
             var out: [String: Int] = [:]
-            for k in c.allKeys { if let v = c.decodeLenientIntIfPresent(forKey: k) { out[k.stringValue] = v } }
+            for k in c.allKeys { if let v = c.decInt(k) { out[k.stringValue] = v } }
             self.values = out
         }
     }
 }
 
 internal extension KeyedDecodingContainer {
-    func decodeLenientDoubleIfPresent(forKey key: K) -> Double? {
+    func decDbl(_ key: K) -> Double? {
         if let v = try? decodeIfPresent(Double.self, forKey: key) { return v.isFinite ? v : nil }
         if let v = try? decodeIfPresent(Int.self, forKey: key) { return Double(v) }
         if let raw = try? decodeIfPresent(String.self, forKey: key), let v = Double(raw.trimmed), v.isFinite { return v }
         return nil
     }
 
-    func decodeLenientIntIfPresent(forKey key: K) -> Int? {
+    func decInt(_ key: K) -> Int? {
         func rounded(_ d: Double) -> Int? {
             (d.isFinite && d >= Double(Int.min) && d <= Double(Int.max)) ? Int(d.rounded()) : nil
         }
@@ -334,7 +329,7 @@ internal extension KeyedDecodingContainer {
         return nil
     }
 
-    func decodeLenientBoolIfPresent(forKey key: K) -> Bool? {
+    func decBool(_ key: K) -> Bool? {
         if let v = try? decodeIfPresent(Bool.self, forKey: key) { return v }
         if let v = try? decodeIfPresent(Int.self, forKey: key) { return v != 0 }
         if let raw = try? decodeIfPresent(String.self, forKey: key) {
@@ -347,20 +342,28 @@ internal extension KeyedDecodingContainer {
         return nil
     }
 
-    func decodeLossyArrayIfPresent<T: Decodable>(_ type: T.Type, forKey key: K) -> [T] {
+    @inline(__always) func decStr(_ key: K, _ fallback: String = "") -> String {
+        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
+    }
+    @inline(__always) func decOptStr(_ key: K) -> String? { try? decodeIfPresent(String.self, forKey: key) }
+
+    func decLossy<T: Decodable>(_ type: T.Type, _ key: K) -> [T] {
         (try? decodeIfPresent(LenientJSON.LossyArray<T>.self, forKey: key))?.elements ?? []
     }
 
-    @inline(__always) func lossyStr(_ key: K, _ fallback: String = "") -> String {
-        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
+    func decTrimmedStrings(_ key: K) -> [String] {
+        decLossy(String.self, key).map(\.trimmed).filter { !$0.isEmpty }
     }
-}
 
-fileprivate extension KeyedDecodingContainer {
-    func decodeTrimmedStringsOrNil(forKey key: K) -> [String]? {
+    func decTrimmedStringsOrNil(_ key: K) -> [String]? {
         guard contains(key) else { return nil }
-        let values = decodeLossyArrayIfPresent(String.self, forKey: key).map(\.trimmed).filter { !$0.isEmpty }
+        let values = decTrimmedStrings(key)
         return values.isEmpty ? nil : values
+    }
+
+    func decLossyFallback<T: Decodable, L: CodingKey>(_ type: T.Type, _ key: K, _ decoder: Decoder, fallback: L) -> [T] {
+        let primary = decLossy(type, key)
+        return !primary.isEmpty ? primary : ((try? decoder.container(keyedBy: L.self))?.decLossy(type, fallback) ?? [])
     }
 
     @inline(__always) func req<T: Decodable>(_ key: K) throws -> T { try decode(T.self, forKey: key) }
@@ -369,14 +372,14 @@ fileprivate extension KeyedDecodingContainer {
 }
 
 internal extension KeyedEncodingContainer {
-    mutating func encodeNullable<T: Encodable>(_ value: T?, forKey key: K) throws {
+    mutating func encOrNil<T: Encodable>(_ value: T?, forKey key: K) throws {
         if let value { try encode(value, forKey: key) } else { try encodeNil(forKey: key) }
     }
 }
 
 fileprivate extension KeyedEncodingContainer where K == LenientJSON.DynamicKey {
     mutating func put<T: Encodable>(_ key: String, _ value: T) throws { try encode(value, forKey: .init(key)) }
-    mutating func putNil<T: Encodable>(_ key: String, _ value: T?) throws { try encodeNullable(value, forKey: .init(key)) }
+    mutating func putNil<T: Encodable>(_ key: String, _ value: T?) throws { try encOrNil(value, forKey: .init(key)) }
 }
 
 // MARK: - Structured Material & Review Anchor Models (v5.0)
@@ -407,10 +410,8 @@ public struct ContentBlock: Codable, Identifiable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            id: c.lossyStr(.id), label: c.lossyStr(.label), text: c.lossyStr(.text),
-            speaker: try? c.opt(.speaker),
-            startSec: c.decodeLenientDoubleIfPresent(forKey: .startSec),
-            endSec: c.decodeLenientDoubleIfPresent(forKey: .endSec)
+            id: c.decStr(.id), label: c.decStr(.label), text: c.decStr(.text),
+            speaker: c.decOptStr(.speaker), startSec: c.decDbl(.startSec), endSec: c.decDbl(.endSec)
         )
     }
 }
@@ -429,7 +430,7 @@ public struct QuestionOption: Codable, Identifiable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(key: c.lossyStr(.key), text: c.lossyStr(.text))
+        self.init(key: c.decStr(.key), text: c.decStr(.text))
     }
 }
 
@@ -478,16 +479,10 @@ public struct QuestionGroup: Codable, Identifiable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            groupIndex: c.decodeLenientIntIfPresent(forKey: .groupIndex) ?? 0,
-            qStart: c.decodeLenientIntIfPresent(forKey: .qStart) ?? 0,
-            qEnd: c.decodeLenientIntIfPresent(forKey: .qEnd) ?? 0,
-            questionType: c.lossyStr(.questionType),
-            instruction: c.lossyStr(.instruction),
-            sharedStem: c.lossyStr(.sharedStem),
-            options: c.decodeLossyArrayIfPresent(QuestionOption.self, forKey: .options),
-            allowReuse: c.decodeLenientBoolIfPresent(forKey: .allowReuse) ?? false,
-            imageUrls: c.decodeTrimmedStringsOrNil(forKey: .imageUrls),
-            imageLocalPaths: c.decodeTrimmedStringsOrNil(forKey: .imageLocalPaths)
+            groupIndex: c.decInt(.groupIndex) ?? 0, qStart: c.decInt(.qStart) ?? 0, qEnd: c.decInt(.qEnd) ?? 0,
+            questionType: c.decStr(.questionType), instruction: c.decStr(.instruction), sharedStem: c.decStr(.sharedStem),
+            options: c.decLossy(QuestionOption.self, .options), allowReuse: c.decBool(.allowReuse) ?? false,
+            imageUrls: c.decTrimmedStringsOrNil(.imageUrls), imageLocalPaths: c.decTrimmedStringsOrNil(.imageLocalPaths)
         )
     }
 }
@@ -544,12 +539,11 @@ extension EvidenceAnchor {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            version: c.decodeLenientIntIfPresent(forKey: .version) ?? 1,
-            blockId: c.lossyStr(.blockId), blockLabel: c.lossyStr(.blockLabel), evidenceQuote: c.lossyStr(.evidenceQuote),
-            secondaryQuotes: c.decodeLossyArrayIfPresent(String.self, forKey: .secondaryQuotes),
-            paraphrasePairs: c.decodeLossyArrayIfPresent(ParaphrasePair.self, forKey: .paraphrasePairs),
-            audioStartSec: c.decodeLenientDoubleIfPresent(forKey: .audioStartSec),
-            audioEndSec: c.decodeLenientDoubleIfPresent(forKey: .audioEndSec)
+            version: c.decInt(.version) ?? 1,
+            blockId: c.decStr(.blockId), blockLabel: c.decStr(.blockLabel), evidenceQuote: c.decStr(.evidenceQuote),
+            secondaryQuotes: c.decLossy(String.self, .secondaryQuotes),
+            paraphrasePairs: c.decLossy(ParaphrasePair.self, .paraphrasePairs),
+            audioStartSec: c.decDbl(.audioStartSec), audioEndSec: c.decDbl(.audioEndSec)
         )
     }
 }
@@ -959,6 +953,12 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
         hasUserAudio && userTranscript.trimmed.isEmpty && decodedAnalysis == nil && turnFeedback.trimmed.isEmpty
     }
     public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
+    internal var audioStamp: PersistedSpeakingTurnStamp {
+        PersistedSpeakingTurnStamp(
+            userAudioUrl: userAudioUrl.trimmed, userAudioLocalPath: userAudioLocalPath.trimmed,
+            questionAudioUrl: questionAudioUrl.trimmed, questionAudioLocalPath: questionAudioLocalPath.trimmed
+        )
+    }
 }
 
 public struct PlanTask: Codable, Identifiable, Hashable, Sendable {
@@ -1295,7 +1295,6 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
         """)
     private static let multiPeriodAbbrevRegex = DataDomainUtil.rx(#"(?:^|[\s(\["'“‘,/;-])(?:[A-Za-z]{1,2}\.){2,}$"#)
     private static let singleWordAbbrevRegex = DataDomainUtil.rx(#"(?:^|[\s(\["'“‘,/;-])([A-Za-z]{1,8})\.$"#)
-    private static let abbrevTokenTrimSet = CharacterSet(charactersIn: " \t\n\r([\"'“‘,/;-. ")
     private static let openToClose: [Character: Character] = ["“": "”", "‘": "’", "(": ")", "[": "]"]
     private static let closeToOpen: [Character: Character] = ["”": "“", "’": "‘", ")": "(", "]": "["]
 
@@ -1320,16 +1319,19 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
            isLatinLetter(chars[dotIndex + 1]) || (chars[dotIndex + 1].isASCII && chars[dotIndex + 1].isNumber) { return true }
         let prefix = String(chars[max(0, dotIndex - 24)...dotIndex])
         if DataDomainUtil.firstMatch(multiPeriodAbbrevRegex, in: prefix) != nil { return true }
-        guard let m = DataDomainUtil.firstMatch(singleWordAbbrevRegex, in: prefix), let r = Range(m.range, in: prefix) else { return false }
-        return singleWordAbbreviations.contains(prefix[r].trimmingCharacters(in: abbrevTokenTrimSet).lowercased())
+        return DataDomainUtil.firstCapture(singleWordAbbrevRegex, in: prefix).map { singleWordAbbreviations.contains($0.lowercased()) }
+            ?? false
     }
 
     private static func snapSelectionRange(in chars: [Character], rawStart: Int, rawEnd: Int) -> (start: Int, end: Int) {
         guard rawStart >= 0, rawEnd > rawStart, rawEnd <= chars.count else { return (rawStart, rawEnd) }
         var start = rawStart
         var end = rawEnd
-        while start < end && isWS(chars[start]) { start += 1 }
-        while end > start && isWS(chars[end - 1]) { end -= 1 }
+        func trimWSBounds() {
+            while start < end && isWS(chars[start]) { start += 1 }
+            while end > start && isWS(chars[end - 1]) { end -= 1 }
+        }
+        trimWSBounds()
         guard start < end else { return (rawStart, rawEnd) }
         func tokenBounds(around pivot: Int, loLimit: Int, hiLimit: Int) -> (Int, Int) {
             var ts = pivot
@@ -1354,42 +1356,34 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
             let inside = te - start
             start = (after < end && inside <= 2 && inside <= start - ts) ? after : ts
         }
-        let trimmed = trimStrayEdgePunctuation(in: chars, rawStart: start, rawEnd: end)
-        return trimmed.start < trimmed.end ? trimmed : (start < end ? (start, end) : (rawStart, rawEnd))
-    }
-
-    private static func trimStrayEdgePunctuation(in chars: [Character], rawStart: Int, rawEnd: Int) -> (start: Int, end: Int) {
-        var s = rawStart
-        var e = rawEnd
-        while s < e {
-            let prevS = s
-            let prevE = e
-            while s < e && isWS(chars[s]) { s += 1 }
-            while e > s && isWS(chars[e - 1]) { e -= 1 }
-            guard s < e else { break }
-            let slice = chars[s..<e]
-            let first = chars[s]
-            let last = chars[e - 1]
-            let pluralPoss = slice.count > 1 && (chars[e - 2] == "s" || chars[e - 2] == "S")
+        let snapped = (start, end)
+        while start < end {
+            let prev = (start, end)
+            trimWSBounds()
+            guard start < end else { break }
+            let slice = chars[start..<end]
+            let first = chars[start]
+            let last = chars[end - 1]
+            let pluralPoss = slice.count > 1 && (chars[end - 2] == "s" || chars[end - 2] == "S")
             if isEdgePunct(first) || (openToClose[first].map { !slice.contains($0) } ?? false)
                 || ((first == "\"" || first == "'") && !slice.dropFirst().contains(first))
             {
-                s += 1
+                start += 1
                 continue
             }
             let strayDot = last == "." && slice.count > 1 && !slice.contains(where: isWS)
-                && chars[e - 2] != "." && !isAbbreviationPeriod(chars, dotIndex: e - 1)
+                && chars[end - 2] != "." && !isAbbreviationPeriod(chars, dotIndex: end - 1)
             if isEdgePunct(last) || strayDot
                 || (closeToOpen[last].map { !slice.contains($0) && !(last == "’" && pluralPoss) } ?? false)
                 || (last == "\"" && !slice.dropLast().contains("\""))
                 || (last == "'" && !slice.dropLast().contains("'") && !pluralPoss)
             {
-                e -= 1
+                end -= 1
                 continue
             }
-            if s == prevS && e == prevE { break }
+            if (start, end) == prev { break }
         }
-        return s < e ? (s, e) : (rawStart, rawEnd)
+        return start < end ? (start, end) : (snapped.0 < snapped.1 ? snapped : (rawStart, rawEnd))
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -1422,9 +1416,9 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
         try c.encode(sourceTest, forKey: .sourceTest)
         try c.encode(sourceURL, forKey: .sourceURL)
         try c.encode(isMastered, forKey: .isMastered)
-        try c.encodeNullable(masteredAt, forKey: .masteredAt)
+        try c.encOrNil(masteredAt, forKey: .masteredAt)
         try c.encode(recallStreak, forKey: .recallStreak)
-        try c.encodeNullable(lastRecalledAt, forKey: .lastRecalledAt)
+        try c.encOrNil(lastRecalledAt, forKey: .lastRecalledAt)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
     }
@@ -1614,10 +1608,10 @@ public struct DashboardSkillAverages: Codable, Hashable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeNullable(listening, forKey: .listening)
-        try c.encodeNullable(reading, forKey: .reading)
-        try c.encodeNullable(writing, forKey: .writing)
-        try c.encodeNullable(speaking, forKey: .speaking)
+        try c.encOrNil(listening, forKey: .listening)
+        try c.encOrNil(reading, forKey: .reading)
+        try c.encOrNil(writing, forKey: .writing)
+        try c.encOrNil(speaking, forKey: .speaking)
     }
 }
 
@@ -1634,7 +1628,7 @@ public struct DashboardOverallResult: Codable, Hashable, Sendable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encodeNullable(overall, forKey: .overall)
+        try c.encOrNil(overall, forKey: .overall)
         try c.encode(skills, forKey: .skills)
     }
 }
@@ -2086,14 +2080,13 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            part: c.decodeLenientIntIfPresent(forKey: .part) ?? 1,
-            turnOrder: c.decodeLenientIntIfPresent(forKey: .turnOrder) ?? 1,
-            sourceQuestionKey: c.lossyStr(.sourceQuestionKey), examinerQuestion: c.lossyStr(.examinerQuestion),
-            questionAudioUrl: c.lossyStr(.questionAudioUrl), questionAudioLocalPath: c.lossyStr(.questionAudioLocalPath),
-            questionAudioDurationSec: c.decodeLenientDoubleIfPresent(forKey: .questionAudioDurationSec),
-            userAudioUrl: c.lossyStr(.userAudioUrl), userAudioLocalPath: c.lossyStr(.userAudioLocalPath),
-            userAudioDurationSec: c.decodeLenientDoubleIfPresent(forKey: .userAudioDurationSec),
-            userTranscript: c.lossyStr(.userTranscript), recordedAt: try? c.opt(.recordedAt)
+            part: c.decInt(.part) ?? 1, turnOrder: c.decInt(.turnOrder) ?? 1,
+            sourceQuestionKey: c.decStr(.sourceQuestionKey), examinerQuestion: c.decStr(.examinerQuestion),
+            questionAudioUrl: c.decStr(.questionAudioUrl), questionAudioLocalPath: c.decStr(.questionAudioLocalPath),
+            questionAudioDurationSec: c.decDbl(.questionAudioDurationSec),
+            userAudioUrl: c.decStr(.userAudioUrl), userAudioLocalPath: c.decStr(.userAudioLocalPath),
+            userAudioDurationSec: c.decDbl(.userAudioDurationSec),
+            userTranscript: c.decStr(.userTranscript), recordedAt: c.decOptStr(.recordedAt)
         )
     }
 }
@@ -2139,11 +2132,11 @@ public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            sourceSite: c.lossyStr(.sourceSite, "web"), topicTitle: c.lossyStr(.topicTitle), partScope: c.lossyStr(.partScope),
-            practicedDate: DataDomainUtil.nonEmpty(c.lossyStr(.practicedDate)) ?? DateFormatting.todayISODate(),
-            durationMin: c.decodeLenientIntIfPresent(forKey: .durationMin),
-            questions: c.decodeLossyArrayIfPresent(CapturedSpeakingQuestionDraft.self, forKey: .questions),
-            captureFingerprint: c.lossyStr(.captureFingerprint), sourceUrl: c.lossyStr(.sourceUrl)
+            sourceSite: c.decStr(.sourceSite, "web"), topicTitle: c.decStr(.topicTitle), partScope: c.decStr(.partScope),
+            practicedDate: DataDomainUtil.nonEmpty(c.decStr(.practicedDate)) ?? DateFormatting.todayISODate(),
+            durationMin: c.decInt(.durationMin),
+            questions: c.decLossy(CapturedSpeakingQuestionDraft.self, .questions),
+            captureFingerprint: c.decStr(.captureFingerprint), sourceUrl: c.decStr(.sourceUrl)
         )
     }
 }
@@ -2346,10 +2339,7 @@ public enum DateFormatting {
     internal static func parseGregorianISODateYMD(_ value: String) -> (year: Int, month: Int, day: Int)? {
         var copy = value
         let fast: (Int, Int, Int)? = copy.withUTF8 { buf in
-            var s = 0
-            var e = buf.count
-            while s < e && DataDomainUtil.isASCIIWhitespace(buf[s]) { s += 1 }
-            while e > s && DataDomainUtil.isASCIIWhitespace(buf[e - 1]) { e -= 1 }
+            let (s, e) = DataDomainUtil.trimASCIIBounds(buf)
             guard e - s >= 10, buf[s + 4] == 45, buf[s + 7] == 45,
                   let y = DataDomainUtil.parseASCIIInt(buf, start: s, length: 4),
                   let mo = DataDomainUtil.parseASCIIInt(buf, start: s + 5, length: 2),

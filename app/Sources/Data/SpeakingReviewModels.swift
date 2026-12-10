@@ -17,7 +17,7 @@ public enum SpeakingErrorCategory: String, Codable, CaseIterable, Identifiable, 
 
     public init(from decoder: Decoder) throws {
         let raw = (try? decoder.singleValueContainer().decode(String.self)) ?? ""
-        switch DataDomainUtil.trimWS(raw).lowercased() {
+        switch raw.trimmed.lowercased() {
         case "grammar", "gra": self = .grammar
         case "lexical", "lr", "vocab", "vocabulary", "collocation": self = .lexical
         case "pronunciation", "p", "phonetics", "phonetic", "stress", "intonation", "linking": self = .pronunciation
@@ -35,10 +35,6 @@ public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendabl
     public let note: String
     public let ipaOrTip: String
 
-    private static func derivedId(category: SpeakingErrorCategory, originalSlice: String, replacement: String) -> String {
-        "\(category.rawValue)|\(originalSlice)|\(replacement)"
-    }
-
     private enum CodingKeys: String, CodingKey {
         case id, replacement, category, note
         case originalSlice = "original_slice"
@@ -49,8 +45,8 @@ public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendabl
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let orig = c.decStr(.originalSlice)
         let rep = c.decStr(.replacement)
-        let cat = (try? c.decodeIfPresent(SpeakingErrorCategory.self, forKey: .category)) ?? .lexical
-        id = DataDomainUtil.nonEmpty(c.decOptStr(.id)) ?? Self.derivedId(category: cat, originalSlice: orig, replacement: rep)
+        let cat: SpeakingErrorCategory = (try? c.opt(.category)) ?? .lexical
+        id = DataDomainUtil.nonEmpty(c.decOptStr(.id)) ?? DataDomainUtil.derivedFixId(cat.rawValue, orig, rep)
         originalSlice = orig
         replacement = rep
         category = cat
@@ -60,7 +56,7 @@ public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendabl
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        if !id.isEmpty && id != Self.derivedId(category: category, originalSlice: originalSlice, replacement: replacement) {
+        if !id.isEmpty && id != DataDomainUtil.derivedFixId(category.rawValue, originalSlice, replacement) {
             try c.encode(id, forKey: .id)
         }
         try c.encode(originalSlice, forKey: .originalSlice)
@@ -220,11 +216,10 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
         let quoteSet = CharacterSet(charactersIn: "\"'`“”‘’* ")
         var upgrades: [SpeakingUpgradeItem] = []
         var summaryLines: [String] = []
-        for rawLine in raw.components(separatedBy: .newlines) {
-            var cleaned = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !cleaned.isEmpty else { continue }
+        for rawLine in DataDomainUtil.nonEmptyLines(raw) {
+            var cleaned = rawLine
             for prefix in ["- ", "* ", "• "] where cleaned.hasPrefix(prefix) {
-                cleaned = String(cleaned.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                cleaned = cleaned.dropFirst(prefix.count).trimmed
                 break
             }
             if let r = cleaned.range(of: "→") ?? cleaned.range(of: "->") {
@@ -286,7 +281,7 @@ public struct ReviewCriterionFeedback: Codable, Identifiable, Hashable, Sendable
 extension ReviewCriterionFeedback {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        code = DataDomainUtil.trimWS(c.decStr(.code)).uppercased()
+        code = c.decStr(.code).trimmed.uppercased()
         score = DataDomainUtil.clampedBand(c.decDbl(.score))
         summary = c.decStr(.summary)
         codeTokens = c.decLossyFallback(String.self, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
@@ -383,20 +378,20 @@ extension SpeakingTurnReviewUpdate {
             ?? (try? decoder.container(keyedBy: AliasCodingKeys.self))?.decInt(.id).map(Int64.init)
         part = c.decInt(.part)
         turnOrder = c.decInt(.turnOrder)
-        sourceQuestionKey = try c.decodeIfPresent(String.self, forKey: .sourceQuestionKey)
-        examinerQuestion = try c.decodeIfPresent(String.self, forKey: .examinerQuestion)
-        questionAudioUrl = try c.decodeIfPresent(String.self, forKey: .questionAudioUrl)
-        questionAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .questionAudioLocalPath)
+        sourceQuestionKey = try c.opt(.sourceQuestionKey)
+        examinerQuestion = try c.opt(.examinerQuestion)
+        questionAudioUrl = try c.opt(.questionAudioUrl)
+        questionAudioLocalPath = try c.opt(.questionAudioLocalPath)
         questionAudioDurationSec = c.decDbl(.questionAudioDurationSec)
-        userAudioUrl = try c.decodeIfPresent(String.self, forKey: .userAudioUrl)
-        userAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .userAudioLocalPath)
+        userAudioUrl = try c.opt(.userAudioUrl)
+        userAudioLocalPath = try c.opt(.userAudioLocalPath)
         userAudioDurationSec = c.decDbl(.userAudioDurationSec)
-        userTranscript = try c.decodeIfPresent(String.self, forKey: .userTranscript)
-        turnFeedback = try c.decodeIfPresent(String.self, forKey: .turnFeedback)
-        analysisPayload = try c.decodeIfPresent(SpeakingTurnAnalysisPayload.self, forKey: .analysisPayload)
-        analysisJSON = try c.decodeIfPresent(String.self, forKey: .analysisJSON)
-        modelAnswerText = try c.decodeIfPresent(String.self, forKey: .modelAnswerText)
-        modelAnswerAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .modelAnswerAudioLocalPath)
+        userTranscript = try c.opt(.userTranscript)
+        turnFeedback = try c.opt(.turnFeedback)
+        analysisPayload = try c.opt(.analysisPayload)
+        analysisJSON = try c.opt(.analysisJSON)
+        modelAnswerText = try c.opt(.modelAnswerText)
+        modelAnswerAudioLocalPath = try c.opt(.modelAnswerAudioLocalPath)
         modelAnswerAudioDurationSec = c.decDbl(.modelAnswerAudioDurationSec)
     }
 }
@@ -449,17 +444,17 @@ extension SpeakingSessionReviewUpdate {
         partScope = c.decOptStr(.partScope)
         practicedDate = c.decOptStr(.practicedDate)
         durationMin = c.decInt(.durationMin)
-        status = try? c.decodeIfPresent(SpeakingStatus.self, forKey: .status)
+        status = try? c.opt(.status)
         bandOverall = c.decDbl(.bandOverall)
         fcScore = c.decDbl(.fcScore)
         lrScore = c.decDbl(.lrScore)
         graScore = c.decDbl(.graScore)
         pScore = c.decDbl(.pScore)
         summaryMd = c.decOptStr(.summaryMd)
-        reviewPayload = try? c.decodeIfPresent(SpeakingSessionReviewPayload.self, forKey: .reviewPayload)
+        reviewPayload = try? c.opt(.reviewPayload)
         reviewJSON = c.decOptStr(.reviewJSON)
-        turns = try c.decodeIfPresent([SpeakingTurnReviewUpdate].self, forKey: .turns) ?? []
-        syncPracticeLog = c.decodeLenientBoolIfPresent(forKey: .syncPracticeLog) ?? true
+        turns = try c.def(.turns, [])
+        syncPracticeLog = c.decBool(.syncPracticeLog) ?? true
     }
 }
 

@@ -338,15 +338,6 @@ public enum KoolearnCaptureParser {
 
     // MARK: - Public Entry Points
 
-    public static func resolveReadingResultURL(
-        sourceUrl: String, captureFingerprint: String, relatedClipSourceUrl: String?
-    ) -> String? {
-        resolveObjectiveResultURL(
-            skill: .reading, testName: "", sourceUrl: sourceUrl,
-            captureFingerprint: captureFingerprint, relatedClipSourceUrl: relatedClipSourceUrl
-        )
-    }
-
     public static func resolveObjectiveResultURL(
         skill: Skill, testName: String, sourceUrl: String, captureFingerprint: String,
         relatedClipSourceUrl: String?, siblingClipEntries: [(sourceTest: String, sourceUrl: String)] = []

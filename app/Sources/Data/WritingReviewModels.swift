@@ -19,7 +19,7 @@ public enum WritingErrorCategory: String, Codable, CaseIterable, Identifiable, H
     }
 
     public init(from decoder: Decoder) throws {
-        switch DataDomainUtil.trimWS((try? decoder.singleValueContainer().decode(String.self)) ?? "").lowercased() {
+        switch ((try? decoder.singleValueContainer().decode(String.self)) ?? "").trimmed.lowercased() {
         case "spelling": self = .spelling
         case "grammar": self = .grammar
         case "lexical", "vocab", "vocabulary": self = .lexical
@@ -40,15 +40,11 @@ public struct WritingInlineFix: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: String? = nil, originalSlice: String, replacement: String, category: WritingErrorCategory = .lexical, note: String = ""
     ) {
-        self.id = DataDomainUtil.nonEmpty(id) ?? Self.derivedId(category: category, originalSlice: originalSlice, replacement: replacement)
+        self.id = DataDomainUtil.nonEmpty(id) ?? DataDomainUtil.derivedFixId(category.rawValue, originalSlice, replacement)
         self.originalSlice = originalSlice
         self.replacement = replacement
         self.category = category
         self.note = note
-    }
-
-    private static func derivedId(category: WritingErrorCategory, originalSlice: String, replacement: String) -> String {
-        "\(category.rawValue)|\(originalSlice)|\(replacement)"
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -60,13 +56,13 @@ public struct WritingInlineFix: Codable, Identifiable, Hashable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             id: c.decOptStr(.id), originalSlice: c.decStr(.originalSlice), replacement: c.decStr(.replacement),
-            category: (try? c.decodeIfPresent(WritingErrorCategory.self, forKey: .category)) ?? .lexical, note: c.decStr(.note)
+            category: (try? c.opt(.category)) ?? .lexical, note: c.decStr(.note)
         )
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        if !id.isEmpty && id != Self.derivedId(category: category, originalSlice: originalSlice, replacement: replacement) {
+        if !id.isEmpty && id != DataDomainUtil.derivedFixId(category.rawValue, originalSlice, replacement) {
             try c.encode(id, forKey: .id)
         }
         try c.encode(originalSlice, forKey: .originalSlice)
@@ -145,7 +141,7 @@ extension WritingModelParagraph {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         roleLabel = c.decStr(.roleLabel)
-        roleKind = c.decStr(.roleKind, default: "body1")
+        roleKind = c.decStr(.roleKind, "body1")
         text = c.decStr(.text)
         highlights = c.decLossy(HighlightElement.self, .highlights).map(\.phrase).filter { !DataDomainUtil.isBlank($0) }
     }
@@ -309,7 +305,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
         ]
 
         if sections.isEmpty {
-            exec = stripMD(rawMd)
+            exec = DataDomainUtil.stripMarkdown(rawMd)
         } else {
             for sec in sections {
                 guard let body = DataDomainUtil.nonEmpty(sec.body) else { continue }
@@ -324,7 +320,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
                 case "rules": nextRules.append(contentsOf: parseNextRulesSection(body))
                 default:
                     if kind == "exec" || exec.isEmpty {
-                        let cleaned = stripMD(body)
+                        let cleaned = DataDomainUtil.stripMarkdown(body)
                         if !cleaned.isEmpty { exec = exec.isEmpty ? cleaned : "\(exec)\n\(cleaned)" }
                     }
                 }
@@ -362,12 +358,6 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     private static func cap(_ m: NSTextCheckingResult, _ idx: Int, in text: String) -> String? {
         DataDomainUtil.capture(m, idx, in: text, trimmed: true)
     }
-    private static func stripMD(_ s: String) -> String {
-        DataDomainUtil.trimWS(s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: ""))
-    }
-    private static func nonEmptyLines(_ body: String) -> [String] {
-        body.components(separatedBy: .newlines).compactMap(DataDomainUtil.nonEmpty)
-    }
 
     private static func splitMarkdownSections(_ md: String) -> [(heading: String, body: String)] {
         var sections: [(String, String)] = []
@@ -379,7 +369,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
                 let joined = buf.joined(separator: "\n")
                 if let h = heading { sections.append((h, joined)) }
                 else if !DataDomainUtil.isBlank(joined) { sections.append(("总体诊断", joined)) }
-                heading = DataDomainUtil.trimWS(String(t.dropFirst(3)))
+                heading = t.dropFirst(3).trimmed
                 buf = []
             } else { buf.append(line) }
         }
@@ -388,7 +378,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     }
 
     private static func splitEssayIntoSentences(_ essay: String) -> [(paragraphIndex: Int, original: String)] {
-        nonEmptyLines(essay).enumerated().flatMap { off, para in splitParagraphSentences(para).map { (off + 1, $0) } }
+        DataDomainUtil.nonEmptyLines(essay).enumerated().flatMap { off, para in splitParagraphSentences(para).map { (off + 1, $0) } }
     }
 
     private static func splitParagraphSentences(_ para: String) -> [String] {
@@ -427,7 +417,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             "TA": submission.trScore, "TR": submission.trScore,
             "CC": submission.ccScore, "LR": submission.lrScore, "GRA": submission.graScore,
         ]
-        return nonEmptyLines(body).compactMap { line in
+        return DataDomainUtil.nonEmptyLines(body).compactMap { line in
             guard let m = DataDomainUtil.firstMatch(criteriaLineRegex, in: line) else { return nil }
             let code = (cap(m, 1, in: line) ?? "").uppercased()
             let score = (cap(m, 2, in: line).flatMap(Double.init) ?? (fb[code] ?? nil)).flatMap { $0.isFinite ? $0 : nil }
@@ -438,19 +428,19 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
                 let tok = cap(cm, 2, in: rawSum).flatMap { $0.isEmpty ? nil : "\(a) → \($0)" } ?? a
                 return seen.insert(tok).inserted ? tok : nil
             }
-            return WritingCriterionFeedback(code: code, score: score, summary: stripMD(rawSum), codeTokens: tokens)
+            return WritingCriterionFeedback(code: code, score: score, summary: DataDomainUtil.stripMarkdown(rawSum), codeTokens: tokens)
         }
     }
 
     private static func parseSentenceSection(
         _ body: String
     ) -> [(quoted: String, rewrite: String, rationale: String, rawRationale: String)] {
-        nonEmptyLines(body).compactMap { line in
+        DataDomainUtil.nonEmptyLines(body).compactMap { line in
             guard let m = DataDomainUtil.firstMatch(sentenceBulletRegex, in: line),
                   let q = cap(m, 1, in: line), !q.isEmpty, let r = cap(m, 2, in: line), !r.isEmpty
             else { return nil }
             let rawRat = cap(m, 3, in: line) ?? ""
-            return (q, r, stripMD(rawRat), rawRat)
+            return (q, r, DataDomainUtil.stripMarkdown(rawRat), rawRat)
         }
     }
 
@@ -516,12 +506,12 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             (["图二"], "body2", "图二主体"), (["主体二", "body 2", "body2"], "body2", "主体二"),
             (["结论", "conclusion"], "conclusion", "结论"),
         ]
-        let paragraphs: [WritingModelParagraph] = nonEmptyLines(body).enumerated().compactMap { idx, line in
+        let paragraphs: [WritingModelParagraph] = DataDomainUtil.nonEmptyLines(body).enumerated().compactMap { idx, line in
             let m = DataDomainUtil.firstMatch(modelParenLabelRegex, in: line)
                 ?? ((line.hasPrefix("**") || line.hasPrefix("Paragraph") || line.hasPrefix("P"))
                     ? DataDomainUtil.firstMatch(modelSimpleLabelRegex, in: line) : nil)
             let rawLbl = m.flatMap { cap($0, 1, in: line) } ?? ""
-            let txt = stripMD(m.flatMap { cap($0, 2, in: line) } ?? line)
+            let txt = DataDomainUtil.stripMarkdown(m.flatMap { cap($0, 2, in: line) } ?? line)
             guard !txt.isEmpty else { return nil }
             let low = rawLbl.lowercased()
             let role = roles.first { $0.0.contains(where: low.contains) }.map { ($0.1, $0.2) }
@@ -532,13 +522,14 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     }
 
     private static func parseNextRulesSection(_ body: String) -> [WritingNextRule] {
-        nonEmptyLines(body).compactMap { line in
+        DataDomainUtil.nonEmptyLines(body).compactMap { line in
             if let m = DataDomainUtil.firstMatch(nextRuleLineRegex, in: line) {
-                let (t, d) = (stripMD(cap(m, 1, in: line) ?? ""), stripMD(cap(m, 2, in: line) ?? ""))
+                let t = DataDomainUtil.stripMarkdown(cap(m, 1, in: line) ?? "")
+                let d = DataDomainUtil.stripMarkdown(cap(m, 2, in: line) ?? "")
                 return (!t.isEmpty || !d.isEmpty) ? WritingNextRule(title: t, detail: d) : nil
             }
             guard line.hasPrefix("- ") || line.hasPrefix("* ") else { return nil }
-            let txt = stripMD(String(line.dropFirst(2)))
+            let txt = DataDomainUtil.stripMarkdown(String(line.dropFirst(2)))
             return txt.isEmpty ? nil : WritingNextRule(title: "行动建议", detail: txt)
         }
     }
@@ -552,7 +543,7 @@ extension WritingReviewPayload {
         executiveDiagnosis = c.decStr(.executiveDiagnosis)
         criteria = c.decLossy(WritingCriterionFeedback.self, .criteria)
         sentences = c.decLossy(WritingSentenceReview.self, .sentences)
-        modelEssay = (try? c.decodeIfPresent(WritingModelEssay.self, forKey: .modelEssay)) ?? .empty
+        modelEssay = (try? c.opt(.modelEssay)) ?? .empty
         nextRules = c.decLossyFallback(WritingNextRule.self, .nextRules, decoder, fallback: LegacyCodingKeys.nextEssayRules)
     }
 }

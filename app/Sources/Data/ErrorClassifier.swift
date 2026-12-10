@@ -34,13 +34,13 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        qNum = try c.decode(Int.self, forKey: .qNum)
-        part = try c.decodeIfPresent(Int.self, forKey: .part) ?? 1
-        userAnswer = try c.decodeIfPresent(String.self, forKey: .userAnswer) ?? ""
-        correctAnswer = try c.decodeIfPresent(String.self, forKey: .correctAnswer) ?? ""
-        isCorrect = try c.decode(Bool.self, forKey: .isCorrect)
-        isGuessed = try c.decodeIfPresent(Bool.self, forKey: .isGuessed) ?? false
-        transcriptExcerpt = try c.decodeIfPresent(String.self, forKey: .transcriptExcerpt) ?? ""
+        qNum = try c.req(.qNum)
+        part = try c.def(.part, 1)
+        userAnswer = try c.def(.userAnswer, "")
+        correctAnswer = try c.def(.correctAnswer, "")
+        isCorrect = try c.req(.isCorrect)
+        isGuessed = try c.def(.isGuessed, false)
+        transcriptExcerpt = try c.def(.transcriptExcerpt, "")
     }
 }
 

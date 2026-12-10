@@ -56,7 +56,7 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
         }
         let resolvedPath: String? =
             (lower.hasPrefix("/ielts/") || lower == "/ielts") ? lower
-            : ((lower.hasPrefix("https://") || lower.hasPrefix("http://"))
+            : (DataDomainUtil.isRemoteURL(trimmed)
                 && isAllowedPracticeDestination(trimmed, allowedExternalHostCheck: allowedExternalHostCheck)
                 ? URL(string: trimmed)?.path.lowercased() : nil)
         guard let path = resolvedPath else { return .none }
@@ -140,10 +140,10 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
     }
 
     private static func isAllowedPracticeDestination(_ raw: String, allowedExternalHostCheck: ((String) -> Bool)?) -> Bool {
-        let trimmed = DataDomainUtil.trimWS(raw)
+        let trimmed = raw.trimmed
         let lower = trimmed.lowercased()
         if lower.hasPrefix("/ielts/") || lower == "/ielts" { return true }
-        guard lower.hasPrefix("https://") || lower.hasPrefix("http://"),
+        guard DataDomainUtil.isRemoteURL(trimmed),
               let host = URL(string: trimmed)?.host?.lowercased(), !host.isEmpty,
               let check = allowedExternalHostCheck
         else { return false }
