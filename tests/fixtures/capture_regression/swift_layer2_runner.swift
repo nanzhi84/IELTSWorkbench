@@ -10,25 +10,11 @@ struct Layer2TaskInput: Decodable {
     let persist: Bool?
     let allowClearGuessed: Bool?
     let checkLocalMediaCache: Bool?
-
-    private enum CodingKeys: String, CodingKey {
-        case taskId = "task_id"
-        case dbName = "db_name"
-        case payloadJson = "payload_json"
-        case persist
-        case allowClearGuessed = "allow_clear_guessed"
-        case checkLocalMediaCache = "check_local_media_cache"
-    }
 }
 
 struct Layer2BatchRequest: Decodable {
     let dbDir: String
     let tasks: [Layer2TaskInput]
-
-    private enum CodingKeys: String, CodingKey {
-        case dbDir = "db_dir"
-        case tasks
-    }
 }
 
 struct ObjectiveMaterialSummary: Encodable {
@@ -38,15 +24,6 @@ struct ObjectiveMaterialSummary: Encodable {
     let questionGroupCount: Int
     let audioUrl: String
     let imageUrls: [String]
-
-    private enum CodingKeys: String, CodingKey {
-        case part
-        case title
-        case contentBlockCount = "content_block_count"
-        case questionGroupCount = "question_group_count"
-        case audioUrl = "audio_url"
-        case imageUrls = "image_urls"
-    }
 }
 
 struct ObjectiveDraftSummary: Encodable {
@@ -65,24 +42,6 @@ struct ObjectiveDraftSummary: Encodable {
     let transcriptExcerptCount: Int
     let materialCount: Int
     let materials: [ObjectiveMaterialSummary]
-
-    private enum CodingKeys: String, CodingKey {
-        case skill
-        case testName = "test_name"
-        case captureFingerprint = "capture_fingerprint"
-        case sourceUrl = "source_url"
-        case rawScore = "raw_score"
-        case totalQuestions = "total_questions"
-        case bandScore = "band_score"
-        case questionCount = "question_count"
-        case qNums = "q_nums"
-        case distinctParts = "distinct_parts"
-        case questionTypes = "question_types"
-        case explanationCount = "explanation_count"
-        case transcriptExcerptCount = "transcript_excerpt_count"
-        case materialCount = "material_count"
-        case materials
-    }
 }
 
 struct WritingDraftSummary: Encodable {
@@ -98,21 +57,6 @@ struct WritingDraftSummary: Encodable {
     let extraImageUrls: [String]
     let essayText: String
     let promptText: String
-
-    private enum CodingKeys: String, CodingKey {
-        case taskType = "task_type"
-        case testName = "test_name"
-        case captureFingerprint = "capture_fingerprint"
-        case sourceUrl = "source_url"
-        case promptLength = "prompt_length"
-        case essayLength = "essay_length"
-        case wordCount = "word_count"
-        case paragraphCount = "paragraph_count"
-        case imageUrl = "image_url"
-        case extraImageUrls = "extra_image_urls"
-        case essayText = "essay_text"
-        case promptText = "prompt_text"
-    }
 }
 
 struct SpeakingQuestionSummary: Encodable {
@@ -122,15 +66,6 @@ struct SpeakingQuestionSummary: Encodable {
     let examinerQuestion: String
     let questionAudioUrl: String
     let userAudioUrl: String
-
-    private enum CodingKeys: String, CodingKey {
-        case part
-        case turnOrder = "turn_order"
-        case sourceQuestionKey = "source_question_key"
-        case examinerQuestion = "examiner_question"
-        case questionAudioUrl = "question_audio_url"
-        case userAudioUrl = "user_audio_url"
-    }
 }
 
 struct SpeakingDraftSummary: Encodable {
@@ -143,18 +78,6 @@ struct SpeakingDraftSummary: Encodable {
     let recordedQuestionCount: Int
     let promptAudioCount: Int
     let questions: [SpeakingQuestionSummary]
-
-    private enum CodingKeys: String, CodingKey {
-        case topicTitle = "topic_title"
-        case partScope = "part_scope"
-        case practicedDate = "practiced_date"
-        case captureFingerprint = "capture_fingerprint"
-        case sourceUrl = "source_url"
-        case questionCount = "question_count"
-        case recordedQuestionCount = "recorded_question_count"
-        case promptAudioCount = "prompt_audio_count"
-        case questions
-    }
 }
 
 struct SnapshotDraftSummary: Encodable {
@@ -162,13 +85,6 @@ struct SnapshotDraftSummary: Encodable {
     let pageTitle: String
     let skillHint: String
     let status: String
-
-    private enum CodingKeys: String, CodingKey {
-        case sourceUrl = "source_url"
-        case pageTitle = "page_title"
-        case skillHint = "skill_hint"
-        case status
-    }
 }
 
 struct DBPracticeLogRow: Encodable {
@@ -181,18 +97,6 @@ struct DBPracticeLogRow: Encodable {
     let sourceUrl: String
     let questionItemCount: Int
     let materialCount: Int
-
-    private enum CodingKeys: String, CodingKey {
-        case id
-        case skill
-        case testName = "test_name"
-        case rawScore = "raw_score"
-        case totalQuestions = "total_questions"
-        case captureFingerprint = "capture_fingerprint"
-        case sourceUrl = "source_url"
-        case questionItemCount = "question_item_count"
-        case materialCount = "material_count"
-    }
 }
 
 struct DBInspectionSummary: Encodable {
@@ -213,26 +117,6 @@ struct DBInspectionSummary: Encodable {
     let richnessAfterTier: Int?
     let richnessAfterScore: Int?
     let practiceLogs: [DBPracticeLogRow]
-
-    private enum CodingKeys: String, CodingKey {
-        case persisted
-        case savedId = "saved_id"
-        case dbError = "db_error"
-        case integrityOk = "integrity_ok"
-        case foreignKeysOk = "foreign_keys_ok"
-        case practiceLogCount = "practice_log_count"
-        case questionItemCount = "question_item_count"
-        case practiceMaterialCount = "practice_material_count"
-        case writingSubmissionCount = "writing_submission_count"
-        case speakingSessionCount = "speaking_session_count"
-        case speakingTurnCount = "speaking_turn_count"
-        case rawCaptureCount = "raw_capture_count"
-        case richnessBeforeTier = "richness_before_tier"
-        case richnessBeforeScore = "richness_before_score"
-        case richnessAfterTier = "richness_after_tier"
-        case richnessAfterScore = "richness_after_score"
-        case practiceLogs = "practice_logs"
-    }
 }
 
 struct Layer2TaskResult: Encodable {
@@ -255,68 +139,21 @@ struct Layer2TaskResult: Encodable {
     let speaking: SpeakingDraftSummary?
     let snapshot: SnapshotDraftSummary?
     let dbSummary: DBInspectionSummary
-
-    private enum CodingKeys: String, CodingKey {
-        case taskId = "task_id"
-        case dbName = "db_name"
-        case draftKind = "draft_kind"
-        case sourceUrl = "source_url"
-        case pageKind = "page_kind"
-        case outerFingerprint = "outer_fingerprint"
-        case resolvedFingerprint = "resolved_fingerprint"
-        case parseMs = "parse_ms"
-        case dbMs = "db_ms"
-        case errorCode = "error_code"
-        case errorDetail = "error_detail"
-        case diagnostics
-        case bridgeTelemetry = "bridge_telemetry"
-        case audit
-        case objective
-        case writing
-        case speaking
-        case snapshot
-        case dbSummary = "db_summary"
-    }
 }
 
 struct Layer2BatchResponse: Encodable {
     let results: [Layer2TaskResult]
 }
 
-func querySingleInt(_ db: OpaquePointer?, sql: String) -> Int {
+func withStmt<T>(_ db: OpaquePointer?, _ sql: String, fallback: T, _ body: (OpaquePointer?) -> T) -> T {
     var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return -1 }
+    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return fallback }
     defer { sqlite3_finalize(stmt) }
-    if sqlite3_step(stmt) == SQLITE_ROW {
-        return Int(sqlite3_column_int64(stmt, 0))
-    }
-    return 0
-}
-
-func querySingleString(_ db: OpaquePointer?, sql: String) -> String {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return "" }
-    defer { sqlite3_finalize(stmt) }
-    if sqlite3_step(stmt) == SQLITE_ROW, let cstr = sqlite3_column_text(stmt, 0) {
-        return String(cString: cstr)
-    }
-    return ""
-}
-
-func queryRowCount(_ db: OpaquePointer?, sql: String) -> Int {
-    var stmt: OpaquePointer?
-    guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return -1 }
-    defer { sqlite3_finalize(stmt) }
-    var count = 0
-    while sqlite3_step(stmt) == SQLITE_ROW {
-        count += 1
-    }
-    return count
+    return body(stmt)
 }
 
 func columnString(_ stmt: OpaquePointer?, _ idx: Int32) -> String {
-    guard let cstr = sqlite3_column_text(stmt, idx) else { return "" }
-    return String(cString: cstr)
+    sqlite3_column_text(stmt, idx).map { String(cString: $0) } ?? ""
 }
 
 func inspectDatabase(
@@ -330,98 +167,71 @@ func inspectDatabase(
     var conn: OpaquePointer?
     guard sqlite3_open_v2(dbPath, &conn, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else {
         return DBInspectionSummary(
-            persisted: persisted,
-            savedId: savedId,
+            persisted: persisted, savedId: savedId,
             dbError: dbError ?? "Failed to open SQLite DB for read-only inspection",
-            integrityOk: false,
-            foreignKeysOk: false,
-            practiceLogCount: 0,
-            questionItemCount: 0,
-            practiceMaterialCount: 0,
-            writingSubmissionCount: 0,
-            speakingSessionCount: 0,
-            speakingTurnCount: 0,
-            rawCaptureCount: 0,
-            richnessBeforeTier: richnessBefore?.tier,
-            richnessBeforeScore: richnessBefore?.detailScore,
-            richnessAfterTier: richnessAfter?.tier,
-            richnessAfterScore: richnessAfter?.detailScore,
+            integrityOk: false, foreignKeysOk: false,
+            practiceLogCount: 0, questionItemCount: 0, practiceMaterialCount: 0,
+            writingSubmissionCount: 0, speakingSessionCount: 0, speakingTurnCount: 0, rawCaptureCount: 0,
+            richnessBeforeTier: richnessBefore?.tier, richnessBeforeScore: richnessBefore?.detailScore,
+            richnessAfterTier: richnessAfter?.tier, richnessAfterScore: richnessAfter?.detailScore,
             practiceLogs: []
         )
     }
     defer { sqlite3_close(conn) }
 
-    let integrity = querySingleString(conn, sql: "PRAGMA integrity_check;").lowercased() == "ok"
-    let fkErrors = queryRowCount(conn, sql: "PRAGMA foreign_key_check;")
-    let practiceLogCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM practice_logs;")
-    let questionItemCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM question_items;")
-    let practiceMaterialCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM practice_materials;")
-    let writingSubmissionCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM writing_submissions;")
-    let speakingSessionCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM speaking_sessions;")
-    let speakingTurnCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM speaking_turns;")
-    let rawCaptureCount = querySingleInt(conn, sql: "SELECT COUNT(*) FROM raw_captures;")
-
-    var logRows: [DBPracticeLogRow] = []
-    let logsSQL = """
-    SELECT
-        pl.id,
-        pl.skill,
-        pl.test_name,
-        pl.raw_score,
-        pl.total_questions,
-        COALESCE(pl.capture_fingerprint, ''),
-        COALESCE(pl.source_url, ''),
-        (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
-        (SELECT COUNT(*) FROM practice_materials pm WHERE pm.log_id = pl.id)
-    FROM practice_logs pl
-    ORDER BY pl.id ASC;
-    """
-    var stmt: OpaquePointer?
-    if sqlite3_prepare_v2(conn, logsSQL, -1, &stmt, nil) == SQLITE_OK {
-        defer { sqlite3_finalize(stmt) }
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            let id = sqlite3_column_int64(stmt, 0)
-            let skill = columnString(stmt, 1)
-            let testName = columnString(stmt, 2)
-            let rawScore: Int? = sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, 3))
-            let totalQ = Int(sqlite3_column_int64(stmt, 4))
-            let fp = columnString(stmt, 5)
-            let url = columnString(stmt, 6)
-            let qiCount = Int(sqlite3_column_int64(stmt, 7))
-            let pmCount = Int(sqlite3_column_int64(stmt, 8))
-            logRows.append(
-                DBPracticeLogRow(
-                    id: id,
-                    skill: skill,
-                    testName: testName,
-                    rawScore: rawScore,
-                    totalQuestions: totalQ,
-                    captureFingerprint: fp,
-                    sourceUrl: url,
-                    questionItemCount: qiCount,
-                    materialCount: pmCount
-                )
-            )
+    func countTable(_ table: String) -> Int {
+        withStmt(conn, "SELECT COUNT(*) FROM \(table);", fallback: -1) { stmt in
+            sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : 0
         }
     }
 
+    let integrity = withStmt(conn, "PRAGMA integrity_check;", fallback: "") { stmt in
+        sqlite3_step(stmt) == SQLITE_ROW ? columnString(stmt, 0) : ""
+    }.lowercased() == "ok"
+
+    let fkErrors = withStmt(conn, "PRAGMA foreign_key_check;", fallback: -1) { stmt in
+        var n = 0
+        while sqlite3_step(stmt) == SQLITE_ROW { n += 1 }
+        return n
+    }
+
+    let logsSQL = """
+    SELECT pl.id, pl.skill, pl.test_name, pl.raw_score, pl.total_questions,
+           COALESCE(pl.capture_fingerprint, ''), COALESCE(pl.source_url, ''),
+           (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
+           (SELECT COUNT(*) FROM practice_materials pm WHERE pm.log_id = pl.id)
+    FROM practice_logs pl ORDER BY pl.id ASC;
+    """
+    let logRows: [DBPracticeLogRow] = withStmt(conn, logsSQL, fallback: []) { stmt in
+        var rows: [DBPracticeLogRow] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            rows.append(DBPracticeLogRow(
+                id: sqlite3_column_int64(stmt, 0),
+                skill: columnString(stmt, 1),
+                testName: columnString(stmt, 2),
+                rawScore: sqlite3_column_type(stmt, 3) == SQLITE_NULL ? nil : Int(sqlite3_column_int64(stmt, 3)),
+                totalQuestions: Int(sqlite3_column_int64(stmt, 4)),
+                captureFingerprint: columnString(stmt, 5),
+                sourceUrl: columnString(stmt, 6),
+                questionItemCount: Int(sqlite3_column_int64(stmt, 7)),
+                materialCount: Int(sqlite3_column_int64(stmt, 8))
+            ))
+        }
+        return rows
+    }
+
     return DBInspectionSummary(
-        persisted: persisted,
-        savedId: savedId,
-        dbError: dbError,
-        integrityOk: integrity,
-        foreignKeysOk: fkErrors == 0,
-        practiceLogCount: practiceLogCount,
-        questionItemCount: questionItemCount,
-        practiceMaterialCount: practiceMaterialCount,
-        writingSubmissionCount: writingSubmissionCount,
-        speakingSessionCount: speakingSessionCount,
-        speakingTurnCount: speakingTurnCount,
-        rawCaptureCount: rawCaptureCount,
-        richnessBeforeTier: richnessBefore?.tier,
-        richnessBeforeScore: richnessBefore?.detailScore,
-        richnessAfterTier: richnessAfter?.tier,
-        richnessAfterScore: richnessAfter?.detailScore,
+        persisted: persisted, savedId: savedId, dbError: dbError,
+        integrityOk: integrity, foreignKeysOk: fkErrors == 0,
+        practiceLogCount: countTable("practice_logs"),
+        questionItemCount: countTable("question_items"),
+        practiceMaterialCount: countTable("practice_materials"),
+        writingSubmissionCount: countTable("writing_submissions"),
+        speakingSessionCount: countTable("speaking_sessions"),
+        speakingTurnCount: countTable("speaking_turns"),
+        rawCaptureCount: countTable("raw_captures"),
+        richnessBeforeTier: richnessBefore?.tier, richnessBeforeScore: richnessBefore?.detailScore,
+        richnessAfterTier: richnessAfter?.tier, richnessAfterScore: richnessAfter?.detailScore,
         practiceLogs: logRows
     )
 }
@@ -429,56 +239,36 @@ func inspectDatabase(
 @main
 struct CaptureBenchmarkLayer2Runner {
     static func main() throws {
-        let stdinData = FileHandle.standardInput.readDataToEndOfFile()
         let decoder = JSONDecoder()
-        let request = try decoder.decode(Layer2BatchRequest.self, from: stdinData)
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let request = try decoder.decode(Layer2BatchRequest.self, from: FileHandle.standardInput.readDataToEndOfFile())
 
         var dbManagers: [String: DatabaseManager] = [:]
         var results: [Layer2TaskResult] = []
         results.reserveCapacity(request.tasks.count)
 
         for task in request.tasks {
-            let dbPath = URL(fileURLWithPath: request.dbDir, isDirectory: true)
-                .appendingPathComponent(task.dbName)
-                .path
+            let dbPath = URL(fileURLWithPath: request.dbDir, isDirectory: true).appendingPathComponent(task.dbName).path
             let db: DatabaseManager
             if let existing = dbManagers[dbPath] {
                 db = existing
             } else {
-                let opened = try DatabaseManager(path: dbPath)
-                dbManagers[dbPath] = opened
-                db = opened
+                db = try DatabaseManager(path: dbPath)
+                dbManagers[dbPath] = db
             }
 
-            let payloadData = Data(task.payloadJson.utf8)
-            let parseResult = KoolearnCaptureParser.parseWithDiagnostics(payloadData: payloadData)
-
+            let parseResult = KoolearnCaptureParser.parseWithDiagnostics(payloadData: Data(task.payloadJson.utf8))
             var draftKind = "snapshot"
             var resolvedFp = parseResult.outerFingerprint
-            var objectiveSummary: ObjectiveDraftSummary? = nil
-            var writingSummary: WritingDraftSummary? = nil
-            var speakingSummary: SpeakingDraftSummary? = nil
-            var snapshotSummary: SnapshotDraftSummary? = nil
+            var objectiveSummary: ObjectiveDraftSummary?
+            var writingSummary: WritingDraftSummary?
+            var speakingSummary: SpeakingDraftSummary?
+            var snapshotSummary: SnapshotDraftSummary?
 
             switch parseResult.draft {
             case .objectiveTest(let obj):
                 draftKind = "objective"
                 if !obj.captureFingerprint.isEmpty { resolvedFp = obj.captureFingerprint }
-                let distinctParts = Set(obj.items.map(\.part)).filter { $0 > 0 }.sorted()
-                let qTypes = Set(obj.items.map(\.questionType).filter { !$0.isEmpty }).sorted()
-                let explCount = obj.items.filter { !$0.officialExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-                let transCount = obj.items.filter { !$0.transcriptExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count
-                let matSummaries = obj.materials.map { mat in
-                    let groupImages = mat.questionGroups.flatMap { $0.imageUrls ?? [] }
-                    return ObjectiveMaterialSummary(
-                        part: mat.part,
-                        title: mat.title,
-                        contentBlockCount: mat.contentBlocks.count,
-                        questionGroupCount: mat.questionGroups.count,
-                        audioUrl: mat.audioUrl,
-                        imageUrls: groupImages
-                    )
-                }
                 objectiveSummary = ObjectiveDraftSummary(
                     skill: obj.skill.rawValue,
                     testName: obj.testName,
@@ -489,12 +279,24 @@ struct CaptureBenchmarkLayer2Runner {
                     bandScore: obj.bandScore,
                     questionCount: obj.items.count,
                     qNums: obj.items.map(\.qNum),
-                    distinctParts: distinctParts,
-                    questionTypes: qTypes,
-                    explanationCount: explCount,
-                    transcriptExcerptCount: transCount,
+                    distinctParts: Set(obj.items.map(\.part)).filter { $0 > 0 }.sorted(),
+                    questionTypes: Set(obj.items.map(\.questionType).filter { !$0.isEmpty }).sorted(),
+                    explanationCount: obj.items.filter {
+                        !$0.officialExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }.count,
+                    transcriptExcerptCount: obj.items.filter {
+                        !$0.transcriptExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }.count,
                     materialCount: obj.materials.count,
-                    materials: matSummaries
+                    materials: obj.materials.map { mat in
+                        ObjectiveMaterialSummary(
+                            part: mat.part, title: mat.title,
+                            contentBlockCount: mat.contentBlocks.count,
+                            questionGroupCount: mat.questionGroups.count,
+                            audioUrl: mat.audioUrl,
+                            imageUrls: mat.questionGroups.flatMap { $0.imageUrls ?? [] }
+                        )
+                    }
                 )
             case .writing(let wr):
                 draftKind = "writing"
@@ -504,57 +306,37 @@ struct CaptureBenchmarkLayer2Runner {
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .filter { !$0.isEmpty }
                 writingSummary = WritingDraftSummary(
-                    taskType: wr.taskType.rawValue,
-                    testName: wr.testName,
-                    captureFingerprint: wr.captureFingerprint,
-                    sourceUrl: wr.sourceUrl,
-                    promptLength: wr.promptText.count,
-                    essayLength: wr.essayText.count,
-                    wordCount: wr.wordCount,
-                    paragraphCount: paragraphs.count,
-                    imageUrl: wr.imageUrl,
-                    extraImageUrls: wr.extraImageUrls,
-                    essayText: wr.essayText,
-                    promptText: wr.promptText
+                    taskType: wr.taskType.rawValue, testName: wr.testName,
+                    captureFingerprint: wr.captureFingerprint, sourceUrl: wr.sourceUrl,
+                    promptLength: wr.promptText.count, essayLength: wr.essayText.count,
+                    wordCount: wr.wordCount, paragraphCount: paragraphs.count,
+                    imageUrl: wr.imageUrl, extraImageUrls: wr.extraImageUrls,
+                    essayText: wr.essayText, promptText: wr.promptText
                 )
             case .speaking(let sp):
                 draftKind = "speaking"
                 if !sp.captureFingerprint.isEmpty { resolvedFp = sp.captureFingerprint }
-                let qSummaries = sp.questions.map { q in
-                    SpeakingQuestionSummary(
-                        part: q.part,
-                        turnOrder: q.turnOrder,
-                        sourceQuestionKey: q.sourceQuestionKey,
-                        examinerQuestion: q.examinerQuestion,
-                        questionAudioUrl: q.questionAudioUrl,
-                        userAudioUrl: q.userAudioUrl
-                    )
-                }
                 speakingSummary = SpeakingDraftSummary(
-                    topicTitle: sp.topicTitle,
-                    partScope: sp.partScope,
-                    practicedDate: sp.practicedDate,
-                    captureFingerprint: sp.captureFingerprint,
-                    sourceUrl: sp.sourceUrl,
-                    questionCount: sp.questions.count,
-                    recordedQuestionCount: sp.recordedQuestionCount,
+                    topicTitle: sp.topicTitle, partScope: sp.partScope, practicedDate: sp.practicedDate,
+                    captureFingerprint: sp.captureFingerprint, sourceUrl: sp.sourceUrl,
+                    questionCount: sp.questions.count, recordedQuestionCount: sp.recordedQuestionCount,
                     promptAudioCount: sp.questions.filter(\.hasQuestionAudio).count,
-                    questions: qSummaries
+                    questions: sp.questions.map {
+                        SpeakingQuestionSummary(
+                            part: $0.part, turnOrder: $0.turnOrder, sourceQuestionKey: $0.sourceQuestionKey,
+                            examinerQuestion: $0.examinerQuestion, questionAudioUrl: $0.questionAudioUrl,
+                            userAudioUrl: $0.userAudioUrl
+                        )
+                    }
                 )
             case .snapshot(let snap):
-                draftKind = "snapshot"
                 snapshotSummary = SnapshotDraftSummary(
-                    sourceUrl: snap.sourceUrl,
-                    pageTitle: snap.pageTitle,
-                    skillHint: snap.skillHint,
-                    status: snap.status.rawValue
+                    sourceUrl: snap.sourceUrl, pageTitle: snap.pageTitle,
+                    skillHint: snap.skillHint, status: snap.status.rawValue
                 )
             }
 
-            let richnessBefore: PersistedCaptureRichness? = resolvedFp.isEmpty
-                ? nil
-                : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
-
+            let richnessBefore = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
             let audit = CaptureQualityAuditor.audit(
                 draft: parseResult.draft,
                 richnessBefore: richnessBefore?.detailScore,
@@ -564,65 +346,40 @@ struct CaptureBenchmarkLayer2Runner {
             )
 
             let shouldPersist = task.persist ?? true
-            var savedId: Int64? = nil
-            var dbError: String? = nil
-            var dbMs: Double = 0.0
-
+            var savedId: Int64?
+            var dbError: String?
+            var dbMs = 0.0
             if shouldPersist {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 do {
-                    savedId = try db.saveCaptureDraft(
-                        parseResult.draft,
-                        allowClearGuessed: task.allowClearGuessed ?? false
-                    )
+                    savedId = try db.saveCaptureDraft(parseResult.draft, allowClearGuessed: task.allowClearGuessed ?? false)
                 } catch {
                     dbError = String(describing: error)
                 }
-                let t1 = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                dbMs = Double(t1 &- t0) / 1_000_000.0
+                dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
             }
 
-            let richnessAfter: PersistedCaptureRichness? = resolvedFp.isEmpty
-                ? nil
-                : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
-
+            let richnessAfter = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
             let dbSummary = inspectDatabase(
-                at: dbPath,
-                persisted: shouldPersist && dbError == nil && savedId != nil,
-                savedId: savedId,
-                dbError: dbError,
-                richnessBefore: richnessBefore,
-                richnessAfter: richnessAfter
+                at: dbPath, persisted: shouldPersist && dbError == nil && savedId != nil,
+                savedId: savedId, dbError: dbError, richnessBefore: richnessBefore, richnessAfter: richnessAfter
             )
 
-            results.append(
-                Layer2TaskResult(
-                    taskId: task.taskId,
-                    dbName: task.dbName,
-                    draftKind: draftKind,
-                    sourceUrl: parseResult.sourceUrl,
-                    pageKind: parseResult.pageKind,
-                    outerFingerprint: parseResult.outerFingerprint,
-                    resolvedFingerprint: resolvedFp,
-                    parseMs: parseResult.parseMs,
-                    dbMs: dbMs,
-                    errorCode: parseResult.errorCode,
-                    errorDetail: parseResult.errorDetail,
-                    diagnostics: parseResult.diagnostics,
-                    bridgeTelemetry: parseResult.bridgeTelemetry,
-                    audit: audit,
-                    objective: objectiveSummary,
-                    writing: writingSummary,
-                    speaking: speakingSummary,
-                    snapshot: snapshotSummary,
-                    dbSummary: dbSummary
-                )
-            )
+            results.append(Layer2TaskResult(
+                taskId: task.taskId, dbName: task.dbName, draftKind: draftKind,
+                sourceUrl: parseResult.sourceUrl, pageKind: parseResult.pageKind,
+                outerFingerprint: parseResult.outerFingerprint, resolvedFingerprint: resolvedFp,
+                parseMs: parseResult.parseMs, dbMs: dbMs,
+                errorCode: parseResult.errorCode, errorDetail: parseResult.errorDetail,
+                diagnostics: parseResult.diagnostics, bridgeTelemetry: parseResult.bridgeTelemetry,
+                audit: audit, objective: objectiveSummary, writing: writingSummary,
+                speaking: speakingSummary, snapshot: snapshotSummary, dbSummary: dbSummary
+            ))
         }
 
         let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys]
-        let outData = try encoder.encode(Layer2BatchResponse(results: results))
-        FileHandle.standardOutput.write(outData)
+        FileHandle.standardOutput.write(try encoder.encode(Layer2BatchResponse(results: results)))
     }
 }

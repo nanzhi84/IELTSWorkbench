@@ -2,18 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
-import sqlite3
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-INIT_DB_SCRIPT = REPO_ROOT / "scripts" / "init_db.py"
-CLI_BIN = REPO_ROOT / "app" / ".build" / "debug" / "ielts-cli"
+from conftest import APP_SOURCES, REPO_ROOT, VIEWS_DIR, init_db, open_conn, run_cli_json, run_cli_raw, table_columns
 
 SAMPLE_ESSAY = (
     "The share of commuters using public transit in Harbor City is rising very fast. "
@@ -88,219 +80,72 @@ def _build_valid_review_payload() -> dict[str, Any]:
         "structural_tag": "整篇未分段",
         "executive_diagnosis": "准确抓住两图反向趋势与 2005 年前后转折，但因整篇未分段、缺失图二数值及基础语法拼写失误锁在 5.0。",
         "criteria": [
-            {
-                "code": "TA",
-                "score": 5.0,
-                "summary": "缺少独立 Overview 与图二数据锚点，具体年份误写作年代且尾句主观臆测。",
-                "code_tokens": ["2000s → 2000", "2010s → 2010", "缺 62m/38m/34m/31m"],
-            },
-            {
-                "code": "CC",
-                "score": 5.0,
-                "summary": "156 词挤在单一自然段内，口语过渡与生硬指代拉低连贯度。",
-                "code_tokens": ["1 段 → 4 段", "Basically", "The curve of it"],
-            },
-            {
-                "code": "LR",
-                "score": 5.0,
-                "summary": "存在 3 处拼写失误与高频词重复，share 重复过多。",
-                "code_tokens": ["proprotion → proportion", "fo → of", "publc → public", "repeatedly → steadily"],
-            },
-            {
-                "code": "GRA",
-                "score": 5.0,
-                "summary": "历史数据混用现在时，过去分词误作谓语且系动词误接副词。",
-                "code_tokens": ["is rising → rose", "risen → rose", "turned slowly → slowed"],
-            },
+            {"code": "TA", "score": 5.0, "summary": "缺少独立 Overview 与图二数据锚点，具体年份误写作年代且尾句主观臆测。",
+             "code_tokens": ["2000s → 2000", "2010s → 2010", "缺 62m/38m/34m/31m"]},
+            {"code": "CC", "score": 5.0, "summary": "156 词挤在单一自然段内，口语过渡与生硬指代拉低连贯度。",
+             "code_tokens": ["1 段 → 4 段", "Basically", "The curve of it"]},
+            {"code": "LR", "score": 5.0, "summary": "存在 3 处拼写失误与高频词重复，share 重复过多。",
+             "code_tokens": ["proprotion → proportion", "fo → of", "publc → public", "repeatedly → steadily"]},
+            {"code": "GRA", "score": 5.0, "summary": "历史数据混用现在时，过去分词误作谓语且系动词误接副词。",
+             "code_tokens": ["is rising → rose", "risen → rose", "turned slowly → slowed"]},
         ],
         "sentences": [
             {
-                "index": 1,
-                "paragraph_index": 1,
+                "index": 1, "paragraph_index": 1,
                 "original": "The share of commuters using public transit in Harbor City is rising very fast.",
-                "inline_fixes": [
-                    {
-                        "original_slice": "is rising very fast",
-                        "replacement": "rose rapidly",
-                        "category": "grammar",
-                    }
-                ],
+                "inline_fixes": [{"original_slice": "is rising very fast", "replacement": "rose rapidly", "category": "grammar"}],
                 "band7_rewrite": s1_rw,
                 "rationale": "开篇改写题干并用一般现在时引出两张图表，避免口语化现在进行时。",
-                "clippable_phrases": [
-                    {
-                        "phrase": "the proportion of commuters using",
-                        "context": s1_rw,
-                        "meaning_hint": "使用……的通勤者比例",
-                    }
-                ],
+                "clippable_phrases": [{"phrase": "the proportion of commuters using", "context": s1_rw, "meaning_hint": "使用……的通勤者比例"}],
             },
             {
-                "index": 2,
-                "paragraph_index": 1,
-                "original": (
-                    "The subway share and light rail share climbed repeatedly "
-                    "with subway share reaching 80% in 2000s and light rail share reaching 65% in 2010s."
-                ),
+                "index": 2, "paragraph_index": 1,
+                "original": "The subway share and light rail share climbed repeatedly with subway share reaching 80% in 2000s and light rail share reaching 65% in 2010s.",
                 "inline_fixes": [
-                    {
-                        "original_slice": "repeatedly",
-                        "replacement": "steadily",
-                        "category": "lexical",
-                    },
-                    {
-                        "original_slice": "2000s",
-                        "replacement": "2000",
-                        "category": "task_data",
-                    },
-                    {
-                        "original_slice": "2010s",
-                        "replacement": "2010",
-                        "category": "task_data",
-                    },
+                    {"original_slice": "repeatedly", "replacement": "steadily", "category": "lexical"},
+                    {"original_slice": "2000s", "replacement": "2000", "category": "task_data"},
+                    {"original_slice": "2010s", "replacement": "2010", "category": "task_data"},
                 ],
                 "band7_rewrite": s2_rw,
                 "rationale": "替换误用副词 repeatedly，纠正精准年份并用 respectively 合并句式。",
                 "clippable_phrases": [
-                    {
-                        "phrase": "rose steadily",
-                        "context": s2_rw,
-                        "meaning_hint": "稳步上升（替换 repeatedly）",
-                    },
-                    {
-                        "phrase": "throughout the period",
-                        "context": s2_rw,
-                        "meaning_hint": "在整个时间段内",
-                    },
+                    {"phrase": "rose steadily", "context": s2_rw, "meaning_hint": "稳步上升（替换 repeatedly）"},
+                    {"phrase": "throughout the period", "context": s2_rw, "meaning_hint": "在整个时间段内"},
                 ],
             },
             {
-                "index": 3,
-                "paragraph_index": 1,
-                "original": (
-                    "The express bus share increased from 1990 to 2005 and decreased from 2005 to 2010, "
-                    "then increased to highest proprotion about 55% in 2020."
-                ),
-                "inline_fixes": [
-                    {
-                        "original_slice": "highest proprotion",
-                        "replacement": "a peak of",
-                        "category": "spelling",
-                    }
-                ],
+                "index": 3, "paragraph_index": 1,
+                "original": "The express bus share increased from 1990 to 2005 and decreased from 2005 to 2010, then increased to highest proprotion about 55% in 2020.",
+                "inline_fixes": [{"original_slice": "highest proprotion", "replacement": "a peak of", "category": "spelling"}],
                 "band7_rewrite": s3_rw,
                 "rationale": "修正 proprotion 拼写与最高级缺冠词，补齐起点与回调数据。",
-                "clippable_phrases": [
-                    {
-                        "phrase": "climbing to a peak of",
-                        "context": s3_rw,
-                        "meaning_hint": "攀升至……峰值",
-                    }
-                ],
+                "clippable_phrases": [{"phrase": "climbing to a peak of", "context": s3_rw, "meaning_hint": "攀升至……峰值"}],
             },
         ],
         "model_essay": {
-            "title": "Band 7.0 示范重构",
-            "word_count": 184,
-            "paragraph_count": 4,
+            "title": "Band 7.0 示范重构", "word_count": 184, "paragraph_count": 4,
             "paragraphs": [
-                {
-                    "role_label": "引言",
-                    "role_kind": "intro",
-                    "text": "The two line graphs compare the proportion of commuters using three public transit modes and the average number of minutes spent commuting per day in Harbor City from 1990 to 2020.",
-                    "highlights": ["compare the proportion of"],
-                },
-                {
-                    "role_label": "Overview",
-                    "role_kind": "overview",
-                    "text": "Overall, usage of all three transit modes grew markedly over the three decades, with subway and light rail networks recording the strongest gains. Over the same period, daily commute time dropped sharply, with the fastest shifts in both charts occurring prior to 2005.",
-                    "highlights": ["grew markedly", "strongest gains", "prior to 2005"],
-                },
-                {
-                    "role_label": "图一主体",
-                    "role_kind": "body1",
-                    "text": "In 1990, express buses were the most common option at 35%, followed by light rail at 20%, whereas only 12% of commuters rode the subway. Subway adoption then surged dramatically, overtaking the other two options to hit 72% in 2005 and 80% by 2015. Light rail rose steadily from 20% to 50% in 2005 and reached 65% in 2010. By contrast, express bus ridership climbed to 52% in 2005, dipped slightly to roughly 46% in 2010, and ended at approximately 55% in 2020.",
-                    "highlights": ["surged dramatically", "dipped slightly"],
-                },
-                {
-                    "role_label": "图二主体",
-                    "role_kind": "body2",
-                    "text": "Meanwhile, average daily commute time fell steeply from 62 minutes in 1990 to 38 minutes in 2005. The decline then slowed considerably, remaining stable at around 34 minutes between 2010 and 2015 before edging down to roughly 31 minutes in 2020.",
-                    "highlights": ["fell steeply", "edging down to"],
-                },
+                {"role_label": "引言", "role_kind": "intro", "highlights": ["compare the proportion of"],
+                 "text": "The two line graphs compare the proportion of commuters using three public transit modes and the average number of minutes spent commuting per day in Harbor City from 1990 to 2020."},
+                {"role_label": "Overview", "role_kind": "overview", "highlights": ["grew markedly", "strongest gains", "prior to 2005"],
+                 "text": "Overall, usage of all three transit modes grew markedly over the three decades, with subway and light rail networks recording the strongest gains. Over the same period, daily commute time dropped sharply, with the fastest shifts in both charts occurring prior to 2005."},
+                {"role_label": "图一主体", "role_kind": "body1", "highlights": ["surged dramatically", "dipped slightly"],
+                 "text": "In 1990, express buses were the most common option at 35%, followed by light rail at 20%, whereas only 12% of commuters rode the subway. Subway adoption then surged dramatically, overtaking the other two options to hit 72% in 2005 and 80% by 2015. Light rail rose steadily from 20% to 50% in 2005 and reached 65% in 2010. By contrast, express bus ridership climbed to 52% in 2005, dipped slightly to roughly 46% in 2010, and ended at approximately 55% in 2020."},
+                {"role_label": "图二主体", "role_kind": "body2", "highlights": ["fell steeply", "edging down to"],
+                 "text": "Meanwhile, average daily commute time fell steeply from 62 minutes in 1990 to 38 minutes in 2005. The decline then slowed considerably, remaining stable at around 34 minutes between 2010 and 2015 before edging down to roughly 31 minutes in 2020."},
             ],
         },
         "next_rules": [
-            {
-                "title": "强制四段式结构",
-                "detail": "引言（1 句改写）+ Overview（2 句无数据总趋势）+ 图一主体 + 图二主体。",
-            },
-            {
-                "title": "每张图至少报 4–5 个锚点数据",
-                "detail": "起点、拐点、平台期与终点缺一不可，核对具体年份与年代。",
-            },
-            {
-                "title": "过去时锁死 + 末 2 分钟查拼写",
-                "detail": "历史图表全程用一般过去时，交卷前专查 proprotion / publc / fo 类拼错。",
-            },
+            {"title": "强制四段式结构", "detail": "引言（1 句改写）+ Overview（2 句无数据总趋势）+ 图一主体 + 图二主体。"},
+            {"title": "每张图至少报 4–5 个锚点数据", "detail": "起点、拐点、平台期与终点缺一不可，核对具体年份与年代。"},
+            {"title": "过去时锁死 + 末 2 分钟查拼写", "detail": "历史图表全程用一般过去时，交卷前专查 proprotion / publc / fo 类拼错。"},
         ],
     }
 
 
-def _run_init_db(db_path: Path) -> None:
-    env = os.environ.copy()
-    env["IELTS_DB_PATH"] = str(db_path)
-    res = subprocess.run(
-        [sys.executable, str(INIT_DB_SCRIPT)],
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-    assert res.returncode == 0, f"init_db.py failed:\n{res.stdout}\n{res.stderr}"
-
-
-def _run_cli_raw(
-    args: list[str],
-    db_path: Path,
-    stdin_text: str = "",
-) -> subprocess.CompletedProcess[str]:
-    assert CLI_BIN.exists(), f"ielts-cli binary not built: {CLI_BIN}"
-    env = os.environ.copy()
-    env["IELTS_DB_PATH"] = str(db_path)
-    return subprocess.run(
-        [str(CLI_BIN), *args],
-        input=stdin_text,
-        cwd=str(REPO_ROOT),
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-    )
-
-
-def _run_cli_json(
-    args: list[str],
-    db_path: Path,
-    stdin_payload: Any = None,
-) -> dict[str, Any]:
-    stdin_text = "" if stdin_payload is None else (
-        stdin_payload if isinstance(stdin_payload, str) else json.dumps(stdin_payload, ensure_ascii=False)
-    )
-    res = _run_cli_raw(args, db_path, stdin_text=stdin_text)
-    assert res.returncode == 0, (
-        f"ielts-cli {' '.join(args)} failed (rc={res.returncode})\n"
-        f"stdout: {res.stdout}\nstderr: {res.stderr}"
-    )
-    return json.loads(res.stdout)
-
-
-def _open_conn(db_path: Path) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), timeout=5.0)
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA busy_timeout = 5000;")
-    return conn
+def _inspect(db_path: Path, sub_id: int | None = None) -> dict[str, Any]:
+    args = ["writing-review-inspect", "--db", str(db_path)] + (["--id", str(sub_id)] if sub_id is not None else [])
+    return run_cli_json(args, db_path=db_path)
 
 
 def _seed_graded_essay(
@@ -313,34 +158,21 @@ def _seed_graded_essay(
     review_json: str = "{}",
     status: str = "graded",
 ) -> int:
-    with _open_conn(db_path) as conn:
+    score = 5.0 if status == "graded" else None
+    with open_conn(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO writing_submissions (
                 task_type, test_name, prompt_text, image_path, essay_text,
                 word_count, duration_sec, status, band_overall, tr_score, cc_score,
                 lr_score, gra_score, feedback_md, review_json, graded_at
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            ) VALUES (?, ?, ?, ?, ?, ?, 1020, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
-            (
-                task_type,
-                test_name,
-                "The charts below show changes in public transit ridership and average daily commute times in Harbor City.",
-                "attachments/images/sample.png" if task_type == "task1" else "",
-                essay_text,
-                len(essay_text.split()),
-                1020,
-                status,
-                5.0 if status == "graded" else None,
-                5.0 if status == "graded" else None,
-                5.0 if status == "graded" else None,
-                5.0 if status == "graded" else None,
-                5.0 if status == "graded" else None,
-                feedback_md,
-                review_json,
-                "2026-12-05 10:49:14" if status == "graded" else None,
-            ),
+            (task_type, test_name,
+             "The charts below show changes in public transit ridership and average daily commute times in Harbor City.",
+             "attachments/images/sample.png" if task_type == "task1" else "",
+             essay_text, len(essay_text.split()), status, score, score, score, score, score,
+             feedback_md, review_json, "2026-12-05 10:49:14" if status == "graded" else None),
         )
         conn.commit()
         assert cur.lastrowid is not None
@@ -348,7 +180,7 @@ def _seed_graded_essay(
 
 
 def _immutable_snapshot_hash(db_path: Path, sub_id: int) -> str:
-    with _open_conn(db_path) as conn:
+    with open_conn(db_path) as conn:
         row = conn.execute(
             """
             SELECT task_type, test_name, prompt_text, image_path, essay_text,
@@ -365,34 +197,23 @@ def _immutable_snapshot_hash(db_path: Path, sub_id: int) -> str:
 class TestWritingReviewMigrationAndRoundTrip:
     def test_swift_database_manager_auto_migrates_v5_table_on_inspect(self, tmp_path: Path) -> None:
         db_path = tmp_path / "legacy_v5_swift.db"
-        _run_init_db(db_path)
+        init_db(db_path)
 
-        with _open_conn(db_path) as conn:
+        with open_conn(db_path) as conn:
             conn.execute("PRAGMA foreign_keys = OFF;")
             conn.executescript(
                 """
                 DROP TABLE writing_submissions;
                 CREATE TABLE writing_submissions (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_type     TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
-                    test_name     TEXT DEFAULT '',
-                    prompt_text   TEXT NOT NULL,
-                    image_path    TEXT DEFAULT '',
-                    extra_image_paths_json TEXT NOT NULL DEFAULT '[]',
-                    essay_text    TEXT NOT NULL,
-                    word_count    INTEGER NOT NULL,
-                    duration_sec  INTEGER DEFAULT 0,
-                    status        TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
-                    band_overall  REAL,
-                    tr_score      REAL,
-                    cc_score      REAL,
-                    lr_score      REAL,
-                    gra_score     REAL,
-                    feedback_md          TEXT DEFAULT '',
-                    created_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-                    graded_at            TEXT,
-                    capture_fingerprint  TEXT NOT NULL DEFAULT '',
-                    source_url           TEXT NOT NULL DEFAULT ''
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    task_type TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
+                    test_name TEXT DEFAULT '', prompt_text TEXT NOT NULL, image_path TEXT DEFAULT '',
+                    extra_image_paths_json TEXT NOT NULL DEFAULT '[]', essay_text TEXT NOT NULL,
+                    word_count INTEGER NOT NULL, duration_sec INTEGER DEFAULT 0,
+                    status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
+                    band_overall REAL, tr_score REAL, cc_score REAL, lr_score REAL, gra_score REAL,
+                    feedback_md TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+                    graded_at TEXT, capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT ''
                 );
                 UPDATE settings SET value = '5.0' WHERE key = 'schema_version';
                 PRAGMA user_version = 501;
@@ -403,22 +224,20 @@ class TestWritingReviewMigrationAndRoundTrip:
                 INSERT INTO writing_submissions (
                     task_type, test_name, prompt_text, essay_text, word_count,
                     duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md
-                )
-                VALUES ('task1', '剑16', 'Prompt', ?, 156, 1020, 'graded', 5.0, 5.0, 5.0, 5.0, 5.0, ?);
+                ) VALUES ('task1', '剑16', 'Prompt', ?, 156, 1020, 'graded', 5.0, 5.0, 5.0, 5.0, 5.0, ?);
                 """,
                 (SAMPLE_ESSAY, SAMPLE_LEGACY_FEEDBACK_MD),
             )
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.commit()
 
-        inspected = _run_cli_json(["writing-review-inspect", "--db", str(db_path), "--id", "1"], db_path)
+        inspected = _inspect(db_path, 1)
         assert inspected["has_review_json"] is False
         assert inspected["review_source"] == "fallback"
         assert inspected["alignment_errors"] == []
 
-        with _open_conn(db_path) as conn:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(writing_submissions);").fetchall()}
-            assert "review_json" in cols
+        with open_conn(db_path) as conn:
+            assert "review_json" in table_columns(conn, "writing_submissions")
             assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
             assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
 
@@ -426,98 +245,64 @@ class TestWritingReviewMigrationAndRoundTrip:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "roundtrip.db"
-        _run_init_db(db_path)
+        init_db(db_path)
         sub1_id = _seed_graded_essay(db_path, task_type="task1", test_name="剑16")
         sub2_id = _seed_graded_essay(
-            db_path,
-            task_type="task2",
-            test_name="剑17 Task 2",
-            essay_text="Public transport should be funded generously by governments.",
-            feedback_md="",
-            status="submitted",
+            db_path, task_type="task2", test_name="剑17 Task 2",
+            essay_text="Public transport should be funded generously by governments.", feedback_md="", status="submitted",
         )
 
         before_hash = _immutable_snapshot_hash(db_path, sub1_id)
-        payload = _build_valid_review_payload()
         payload_file = tmp_path / "review.json"
-        payload_file.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        payload_file.write_text(json.dumps(_build_valid_review_payload(), ensure_ascii=False, indent=2), encoding="utf-8")
 
-        updated = _run_cli_json(
-            [
-                "writing-review-update",
-                "--db",
-                str(db_path),
-                "--id",
-                str(sub1_id),
-                "--review-json-file",
-                str(payload_file),
-            ],
-            db_path,
+        updated = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub1_id), "--review-json-file", str(payload_file)],
+            db_path=db_path,
         )
         assert updated["id"] == sub1_id
         assert updated["updated"] is True
         assert updated["has_review_json"] is True
         assert updated["review_source"] == "structured"
         assert updated["alignment_errors"] == []
-
-        # Immutable essay/prompt/scores/feedback_md MUST remain byte-identical
         assert _immutable_snapshot_hash(db_path, sub1_id) == before_hash
 
-        inspected = _run_cli_json(
-            ["writing-review-inspect", "--db", str(db_path), "--id", str(sub1_id)],
-            db_path,
-        )
+        inspected = _inspect(db_path, sub1_id)
         assert inspected["submission"]["primary_criterion_code"] == "TA"
         assert inspected["has_review_json"] is True
         assert inspected["review_source"] == "structured"
         assert inspected["alignment_errors"] == []
-
         review = inspected["effective_review"]
-        assert review["schema_version"] == 1
-        assert review["structural_tag"] == "整篇未分段"
-        assert len(review["criteria"]) == 4
+        assert (review["schema_version"], review["structural_tag"]) == (1, "整篇未分段")
         assert [c["code"] for c in review["criteria"]] == ["TA", "CC", "LR", "GRA"]
         assert len(review["sentences"]) == 3
-        assert review["sentences"][1]["inline_fixes"][0]["original_slice"] == "repeatedly"
-        assert review["sentences"][1]["inline_fixes"][0]["replacement"] == "steadily"
-        assert review["sentences"][1]["inline_fixes"][1]["category"] == "task_data"
+        s2_fixes = review["sentences"][1]["inline_fixes"]
+        assert s2_fixes[0]["original_slice"] == "repeatedly"
+        assert s2_fixes[0]["replacement"] == "steadily"
+        assert s2_fixes[1]["category"] == "task_data"
         assert review["model_essay"]["paragraph_count"] == 4
         assert review["model_essay"]["word_count"] == 184
         assert len(review["next_rules"]) == 3
 
-        # Ungraded Task 2 submission has primary_criterion_code == TR and effective_review == None
-        inspected2 = _run_cli_json(
-            ["writing-review-inspect", "--db", str(db_path), "--id", str(sub2_id)],
-            db_path,
-        )
+        inspected2 = _inspect(db_path, sub2_id)
         assert inspected2["submission"]["primary_criterion_code"] == "TR"
         assert inspected2["has_review_json"] is False
         assert inspected2["review_source"] == "none"
         assert inspected2["effective_review"] is None
-
-        # List mode without --id returns both submissions
-        listing = _run_cli_json(["writing-review-inspect", "--db", str(db_path)], db_path)
-        assert listing["count"] == 2
-        assert len(listing["items"]) == 2
+        listing = _inspect(db_path)
+        assert listing["count"] == 2 and len(listing["items"]) == 2
 
     def test_update_rejects_malformed_json_and_missing_id(self, tmp_path: Path) -> None:
         db_path = tmp_path / "invalid_update.db"
-        _run_init_db(db_path)
+        init_db(db_path)
         sub_id = _seed_graded_essay(db_path)
 
-        bad_json = _run_cli_raw(
+        assert run_cli_raw(
             ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
-            db_path,
-            stdin_text="{not valid json",
-        )
-        assert bad_json.returncode != 0
-
-        missing = _run_cli_raw(
-            ["writing-review-update", "--db", str(db_path), "--id", "9999"],
-            db_path,
-            stdin_text="{}",
-        )
-        assert missing.returncode != 0
+            raw_input="{not valid json",
+            db_path=db_path,
+        ).returncode != 0
+        assert run_cli_raw(["writing-review-update", "--db", str(db_path), "--id", "9999"], raw_input="{}", db_path=db_path).returncode != 0
 
 
 class TestWritingReviewVerbatimAlignment:
@@ -525,39 +310,29 @@ class TestWritingReviewVerbatimAlignment:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "alignment.db"
-        _run_init_db(db_path)
+        init_db(db_path)
         sub_id = _seed_graded_essay(db_path)
 
         broken = _build_valid_review_payload()
-        # 1) Mutate sentence 3 original (silently "fixing" typo proprotion -> proportion breaks verbatim alignment)
         broken["sentences"][2]["original"] = broken["sentences"][2]["original"].replace("proprotion", "proportion")
-        # 2) Break inline_fix original_slice on sentence 1
-        broken["sentences"][0]["inline_fixes"].append(
-            {"original_slice": "does not exist", "replacement": "fixed", "category": "lexical"}
-        )
-        # 3) Break clippable phrase contiguity against band7_rewrite
+        broken["sentences"][0]["inline_fixes"].append({"original_slice": "does not exist", "replacement": "fixed", "category": "lexical"})
         broken["sentences"][0]["clippable_phrases"].append(
-            {
-                "phrase": "non-existent rewrite phrase",
-                "context": broken["sentences"][0]["band7_rewrite"],
-                "meaning_hint": "bad phrase",
-            }
+            {"phrase": "non-existent rewrite phrase", "context": broken["sentences"][0]["band7_rewrite"], "meaning_hint": "bad phrase"}
         )
-        # 4) Break model essay highlight
         broken["model_essay"]["paragraphs"][0]["highlights"].append("phrase missing from paragraph")
 
-        updated = _run_cli_json(
-            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
-            db_path,
-            stdin_payload=broken,
-        )
-        errors = updated["alignment_errors"]
+        errors = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)], payload=broken, db_path=db_path
+        )["alignment_errors"]
         assert len(errors) >= 4
         joined = "\n".join(errors)
-        assert "not a verbatim substring of essay_text" in joined
-        assert "does not exist" in joined
-        assert "non-existent rewrite phrase" in joined
-        assert "phrase missing from paragraph" in joined
+        for expected in (
+            "not a verbatim substring of essay_text",
+            "does not exist",
+            "non-existent rewrite phrase",
+            "phrase missing from paragraph",
+        ):
+            assert expected in joined
 
 
 class TestLegacyMarkdownFallback:
@@ -565,64 +340,45 @@ class TestLegacyMarkdownFallback:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "legacy_fallback.db"
-        _run_init_db(db_path)
+        init_db(db_path)
         sub_id = _seed_graded_essay(db_path, review_json="{}")
 
-        inspected = _run_cli_json(
-            ["writing-review-inspect", "--db", str(db_path), "--id", str(sub_id)],
-            db_path,
-        )
+        inspected = _inspect(db_path, sub_id)
         assert inspected["has_review_json"] is False
         assert inspected["review_source"] == "fallback"
         assert inspected["alignment_errors"] == []
-
         review = inspected["effective_review"]
         assert review is not None
         assert review["structural_tag"] == "整篇未分段"
         assert "156 词" in review["executive_diagnosis"]
 
-        # Criteria parsed cleanly with merged code_tokens and zero leakage into sentences
         criteria = review["criteria"]
         assert [c["code"] for c in criteria] == ["TA", "CC", "LR", "GRA"]
         assert all(c["score"] == 5.0 for c in criteria)
-        lr_tokens = next(c["code_tokens"] for c in criteria if c["code"] == "LR")
-        assert "proprotion → proportion" in lr_tokens
+        assert "proprotion → proportion" in next(c["code_tokens"] for c in criteria if c["code"] == "LR")
 
-        # Sentences match all 8 verbatim essay sentences — NEVER garbage criteria fragments like "Basically" or "The curve of it"
         sentences = review["sentences"]
         assert len(sentences) == 8
         originals = [s["original"] for s in sentences]
-        assert "Basically" not in originals
-        assert "The curve of it" not in originals
-        assert all(orig in SAMPLE_ESSAY for orig in originals)
-        assert all(s["band7_rewrite"] for s in sentences)
+        assert "Basically" not in originals and "The curve of it" not in originals
+        assert all(orig in SAMPLE_ESSAY for orig in originals) and all(s["band7_rewrite"] for s in sentences)
+        assert any(f["original_slice"] == "proprotion" and f["replacement"] == "proportion" for f in sentences[2]["inline_fixes"])
+        assert any(f["original_slice"] == "fo" and f["replacement"] == "of" for f in sentences[3]["inline_fixes"])
 
-        # Inline spelling fixes extracted only when verbatim present in the essay sentence
-        s3_fixes = sentences[2]["inline_fixes"]
-        assert any(f["original_slice"] == "proprotion" and f["replacement"] == "proportion" for f in s3_fixes)
-        s4_fixes = sentences[3]["inline_fixes"]
-        assert any(f["original_slice"] == "fo" and f["replacement"] == "of" for f in s4_fixes)
-
-        # Model essay & next rules parsed cleanly
         model = review["model_essay"]
         assert model["paragraph_count"] == 4
         assert [p["role_kind"] for p in model["paragraphs"]] == ["intro", "overview", "body1", "body2"]
-        assert model["word_count"] >= 170
-        assert len(review["next_rules"]) == 3
+        assert model["word_count"] >= 170 and len(review["next_rules"]) == 3
 
     def test_corrupted_review_json_falls_back_to_feedback_md_without_crashing(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "corrupt_json.db"
-        _run_init_db(db_path)
+        init_db(db_path)
         sub_id = _seed_graded_essay(db_path, review_json="not-json-at-all")
 
-        inspected = _run_cli_json(
-            ["writing-review-inspect", "--db", str(db_path), "--id", str(sub_id)],
-            db_path,
-        )
-        assert inspected["has_review_json"] is False
-        assert inspected["review_source"] == "fallback"
+        inspected = _inspect(db_path, sub_id)
+        assert (inspected["has_review_json"], inspected["review_source"]) == (False, "fallback")
         assert inspected["effective_review"] is not None
         assert len(inspected["effective_review"]["sentences"]) == 8
 
@@ -632,322 +388,157 @@ class TestWritingClipCaptureIntegration:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "writing_clips.db"
-        _run_init_db(db_path)
+        init_db(db_path)
 
-        payload = _build_valid_review_payload()
-        phrase_entry = payload["sentences"][1]["clippable_phrases"][0]
-        phrase = phrase_entry["phrase"]
-        context = phrase_entry["context"]
-        meaning_hint = phrase_entry["meaning_hint"]
+        phrase_entry = _build_valid_review_payload()["sentences"][1]["clippable_phrases"][0]
+        phrase, context, meaning_hint = phrase_entry["phrase"], phrase_entry["context"], phrase_entry["meaning_hint"]
         start = context.index(phrase)
-        end = start + len(phrase)
+        clip_payload = {
+            "selected_text": phrase, "context_sentence": context,
+            "highlight_start": start, "highlight_end": start + len(phrase),
+            "note": "", "meaning": meaning_hint, "skill": "writing", "source_test": "剑16 · Task 1", "source_url": "",
+        }
+        first = run_cli_json(["clip-upsert"], payload=clip_payload, db_path=db_path)["clip"]
+        clip_id = first["id"]
+        assert first["skill"] == "writing"
+        assert first["meaning"] == meaning_hint
+        assert first["note"] == ""
 
-        first = _run_cli_json(
-            ["clip-upsert"],
-            db_path,
-            stdin_payload={
-                "selected_text": phrase,
-                "context_sentence": context,
-                "highlight_start": start,
-                "highlight_end": end,
-                "note": "",
-                "meaning": meaning_hint,
-                "skill": "writing",
-                "source_test": "剑16 · Task 1",
-                "source_url": "",
-            },
-        )
-        clip_id = first["clip"]["id"]
-        assert first["clip"]["skill"] == "writing"
-        assert first["clip"]["meaning"] == meaning_hint
-        assert first["clip"]["note"] == ""
-
-        # User records a personal note on the saved clip
         user_note = "替换误用 repeatedly，Task 1 上升趋势高频搭配"
-        edited = _run_cli_json(
-            ["clip-update", "--id", str(clip_id), "--note", user_note],
-            db_path,
-        )
-        assert edited["clip"]["note"] == user_note
+        assert run_cli_json(["clip-update", "--id", str(clip_id), "--note", user_note], db_path=db_path)["clip"]["note"] == user_note
 
-        # Clicking "收词句" again on the same rewrite phrase deduplicates and NEVER clobbers user's note
-        second = _run_cli_json(
-            ["clip-upsert"],
-            db_path,
-            stdin_payload={
-                "selected_text": phrase,
-                "context_sentence": context,
-                "highlight_start": start,
-                "highlight_end": end,
-                "note": "",
-                "meaning": meaning_hint,
-                "skill": "writing",
-                "source_test": "剑16 · Task 1",
-                "source_url": "",
-            },
-        )
-        assert second["clip"]["id"] == clip_id
-        assert second["clip"]["note"] == user_note
-        assert second["clip"]["meaning"] == meaning_hint
-
-        listed = _run_cli_json(["clip-list"], db_path, stdin_payload={"skill": "writing"})
-        assert len(listed["clips"]) == 1
+        second = run_cli_json(["clip-upsert"], payload=clip_payload, db_path=db_path)["clip"]
+        assert second["id"] == clip_id
+        assert second["note"] == user_note
+        assert second["meaning"] == meaning_hint
+        assert len(run_cli_json(["clip-list"], payload={"skill": "writing"}, db_path=db_path)["clips"]) == 1
 
 
 class TestWritingInlineFixNoteVisibility:
     def test_writing_draft_paper_exposes_inline_fix_notes_and_expandability(self) -> None:
-        models_src = (REPO_ROOT / "app" / "Sources" / "Data" / "WritingReviewModels.swift").read_text(
-            encoding="utf-8"
-        )
-        draft_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Writing" / "WritingDraftPaperView.swift"
-        ).read_text(encoding="utf-8")
-        review_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "WritingReviewView.swift"
-        ).read_text(encoding="utf-8")
+        models_src = (APP_SOURCES / "Data" / "WritingReviewModels.swift").read_text(encoding="utf-8")
+        draft_src = (VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        review_src = (VIEWS_DIR / "Review" / "WritingReviewView.swift").read_text(encoding="utf-8")
 
-        assert "var detailedInlineFixes: [WritingInlineFix]" in models_src
-        assert "var hasExpandableContent: Bool" in models_src
-        assert "var firstExpandableSentenceIndex: Int?" in models_src
-
-        assert "let detailedInlineFixes: [WritingInlineFix]" in draft_src
-        assert "WritingSentenceInlineFixesContent(" in draft_src
-        assert "fix.note.trimmingCharacters(in: .whitespacesAndNewlines)" in draft_src
-        assert "firstExpandableSentenceIndex" in draft_src
-
-        assert "hasExpandableContent" in review_src
-        assert "firstExpandableSentenceIndex" in review_src
+        for tok in (
+            "var detailedInlineFixes: [WritingInlineFix]",
+            "var hasExpandableContent: Bool",
+            "var firstExpandableSentenceIndex: Int?",
+        ):
+            assert tok in models_src
+        for tok in ("let detailedInlineFixes: [WritingInlineFix]", "WritingSentenceInlineFixesContent(",
+                    "fix.note.trimmingCharacters(in: .whitespacesAndNewlines)", "firstExpandableSentenceIndex"):
+            assert tok in draft_src
+        assert "hasExpandableContent" in review_src and "firstExpandableSentenceIndex" in review_src
 
 
 class TestWritingExecutiveDiagnosisVisibility:
     def test_writing_benchmark_paper_renders_executive_diagnosis_alongside_criteria(self) -> None:
-        bench_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Writing" / "WritingBenchmarkPaperView.swift"
-        ).read_text(encoding="utf-8")
-        draft_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Writing" / "WritingDraftPaperView.swift"
-        ).read_text(encoding="utf-8")
-        header_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Writing" / "WritingHeaderStripView.swift"
-        ).read_text(encoding="utf-8")
+        wdir = VIEWS_DIR / "Review" / "Writing"
+        bench_src = (wdir / "WritingBenchmarkPaperView.swift").read_text(encoding="utf-8")
+        draft_src = (wdir / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        header_src = (wdir / "WritingHeaderStripView.swift").read_text(encoding="utf-8")
 
         section_start = bench_src.index("private func diagnosisSection(")
-        section_end = bench_src.index("// MARK: - Model Essay Paragraph Row", section_start)
-        section_body = bench_src[section_start:section_end]
-
-        assert "if !executiveDiagnosis.isEmpty" in section_body
-        assert "ClippableText(" in section_body
-        assert "tone: .ink" in section_body
-        assert "if !criteria.isEmpty" in section_body
-        assert "ReviewCriteriaDiagnosisList(" in section_body
-        # Executive diagnosis and 4-criterion breakdown must NEVER be mutually exclusive (`else`)
+        section_body = bench_src[section_start : bench_src.index("// MARK: - Model Essay Paragraph Row", section_start)]
+        for tok in (
+            "if !executiveDiagnosis.isEmpty", "ClippableText(", "tone: .ink", "if !criteria.isEmpty",
+            "ReviewCriteriaDiagnosisList("
+        ):
+            assert tok in section_body
         assert "} else {" not in section_body
         assert section_body.index("if !executiveDiagnosis.isEmpty") < section_body.index("if !criteria.isEmpty")
 
-        structured_start = bench_src.index("private func structuredBody(")
-        structured_end = section_start
-        structured_body = bench_src[structured_start:structured_end]
-        assert "ReviewPaneTitleTabs(" in structured_body
-        assert 'primaryTitle: "示范作答"' in structured_body
-        assert 'secondaryTitle: "整场诊断"' in structured_body
-        assert "ReviewRetainedTabStage(" in structured_body
-        assert "modelEssayScrollView(" in structured_body
-        assert "diagnosisScrollView(" in structured_body
-        assert "review.executiveDiagnosis.trimmingCharacters(in: .whitespacesAndNewlines)" in structured_body
-        assert "diagnosisSection(" in structured_body
-        assert "ReviewNextRulesList(" in structured_body
+        structured_body = bench_src[bench_src.index("private func structuredBody(") : section_start]
+        for tok in ("ReviewPaneTitleTabs(", 'primaryTitle: "示范作答"', 'secondaryTitle: "整场诊断"',
+                    "ReviewRetainedTabStage(", "modelEssayScrollView(", "diagnosisScrollView(",
+                    "review.executiveDiagnosis.trimmingCharacters(in: .whitespacesAndNewlines)",
+                    "diagnosisSection(", "ReviewNextRulesList("):
+            assert tok in structured_body
         assert structured_body.index("diagnosisSection(") < structured_body.index("ReviewNextRulesList(")
 
-        # Unified left pane header (`我的作答`) hosts hover-revealed `原题` trigger with `textalign-left` icon
-        assert 'Text("我的作答")' in draft_src
-        assert 'Text("原稿")' not in draft_src
-        assert 'DSTextButton(\n                "原题"' in draft_src
-        assert "icon: .textalignLeft" in draft_src
-        assert ".documentText" not in draft_src
-        assert ".intentReveal(isVisible: store.isPromptPresented || (isPaneHovered && !isScrolling))" in draft_src
-        assert "IntentRevealContainer" not in header_src
-        assert ".documentText" not in header_src
-        assert ".textalignLeft" not in header_src
+        for tok in ('Text("我的作答")', 'DSTextButton(\n                "原题"', "icon: .textalignLeft",
+                    ".intentReveal(isVisible: store.isPromptPresented || (isPaneHovered && !isScrolling))"):
+            assert tok in draft_src
+        assert 'Text("原稿")' not in draft_src and ".documentText" not in draft_src
+        for absent in ("IntentRevealContainer", ".documentText", ".textalignLeft"):
+            assert absent not in header_src
 
 
 class TestReviewExplanationPolishContracts:
     def test_writing_and_speaking_share_hanging_rail_sentence_fix_list(self) -> None:
-        fix_list_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Components" / "ReviewSentenceFixList.swift"
-        ).read_text(encoding="utf-8")
-        writing_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Writing" / "WritingDraftPaperView.swift"
-        ).read_text(encoding="utf-8")
-        speaking_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Speaking" / "SpeakingUserAttemptPaneView.swift"
-        ).read_text(encoding="utf-8")
+        fix_list_src = (VIEWS_DIR / "Review" / "Components" / "ReviewSentenceFixList.swift").read_text(encoding="utf-8")
+        writing_src = (VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        speaking_src = (VIEWS_DIR / "Review" / "Speaking" / "SpeakingUserAttemptPaneView.swift").read_text(encoding="utf-8")
 
-        # Shared Swiss hanging-rail component with responsive diff header & row-scoped hover reveal
-        assert "public struct ReviewSentenceFixItem:" in fix_list_src
-        assert "public struct ReviewSentenceFixList: View" in fix_list_src
-        assert "private struct ReviewFixDiffHeader: View" in fix_list_src
-        assert "private struct ReviewFixRowLayout: Layout" in fix_list_src
-        assert "ViewThatFits(in: .horizontal)" in fix_list_src
-        assert "hoveredItemId" in fix_list_src
+        for tok in ("public struct ReviewSentenceFixItem:", "public struct ReviewSentenceFixList: View",
+                    "private struct ReviewFixDiffHeader: View", "private struct ReviewFixRowLayout: Layout",
+                    "ViewThatFits(in: .horizontal)", "hoveredItemId"):
+            assert tok in fix_list_src
         assert "ReviewFlowLayout" not in fix_list_src
-
-        # Both Writing and Speaking delegate to `ReviewSentenceFixList` instead of `ReviewFlowLayout`
-        assert "ReviewSentenceFixList(" in writing_src
-        assert "ReviewFlowLayout" not in writing_src
-        assert "ReviewSentenceFixList(" in speaking_src
-        assert "ReviewFlowLayout" not in speaking_src
-        # Speaking filters trivial 1-char clips (e.g., "I") from showing bookmark buttons
+        assert "ReviewSentenceFixList(" in writing_src and "ReviewFlowLayout" not in writing_src
+        assert "ReviewSentenceFixList(" in speaking_src and "ReviewFlowLayout" not in speaking_src
         assert "clippablePhrase.count >= 2" in speaking_src
 
     def test_objective_question_review_renders_single_unified_prose_and_structural_anchor(self) -> None:
-        models_src = (REPO_ROOT / "app" / "Sources" / "Data" / "Models.swift").read_text(encoding="utf-8")
-        card_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Components" / "QuestionReviewCard.swift"
-        ).read_text(encoding="utf-8")
-        prose_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Components" / "Explanation" / "ExplanationProse.swift"
-        ).read_text(encoding="utf-8")
-        fmt_src = (
-            REPO_ROOT
-            / "app"
-            / "Sources"
-            / "Views"
-            / "Review"
-            / "Components"
-            / "Explanation"
-            / "DiagnosisFormatter.swift"
-        ).read_text(encoding="utf-8")
+        comp = VIEWS_DIR / "Review" / "Components"
+        models_src = (APP_SOURCES / "Data" / "Models.swift").read_text(encoding="utf-8")
+        card_src = (comp / "QuestionReviewCard.swift").read_text(encoding="utf-8")
+        prose_src = (comp / "Explanation" / "ExplanationProse.swift").read_text(encoding="utf-8")
+        fmt_src = (comp / "Explanation" / "DiagnosisFormatter.swift").read_text(encoding="utf-8")
         sop_src = (REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md").read_text(encoding="utf-8")
 
-        # QuestionReviewCard renders single unified prose directly from `agy_diagnosis`
         assert "let hasProse = !trimmedDiagnosis.isEmpty" in card_src
-        assert "distractorTrap" not in card_src
-        assert "TrapDeduper" not in card_src
-        assert "deduplicatedTrap" not in card_src
+        for absent in ("distractorTrap", "TrapDeduper", "deduplicatedTrap"):
+            assert absent not in card_src
+        assert "TakeawayNote" not in prose_src and "deduplicatedTrap" not in prose_src
+        assert "TrapDeduper" not in fmt_src and ".foregroundColor: DS.Color.nsInkSecondary" in fmt_src
 
-        # ExplanationProse renders single paragraph without TakeawayNote duplication
-        assert "TakeawayNote" not in prose_src
-        assert "deduplicatedTrap" not in prose_src
-
-        # DiagnosisFormatter uses run-in `bodyStrong ink` headline + calm `body inkSecondary` rest, no TrapDeduper
-        assert "TrapDeduper" not in fmt_src
-        assert ".foregroundColor: DS.Color.nsInkSecondary" in fmt_src
-
-        # EvidenceAnchor completely drops the redundant `distractor_trap` prose field (structural anchors only)
         anchor_start = models_src.index("public struct EvidenceAnchor:")
-        anchor_end = models_src.index("public struct PracticeMaterial:", anchor_start)
-        anchor_block = models_src[anchor_start:anchor_end]
-        assert "distractorTrap" not in anchor_block
-        assert "distractor_trap" not in anchor_block
+        anchor_block = models_src[anchor_start : models_src.index("public struct PracticeMaterial:", anchor_start)]
+        assert "distractorTrap" not in anchor_block and "distractor_trap" not in anchor_block
 
-        # SOP 1 template no longer mentions `distractor_trap` inside `evidence_anchor_json`
-        sop1_start = sop_src.index("### SOP 1：")
-        sop2_start = sop_src.index("### SOP 2：")
-        sop1_section = sop_src[sop1_start:sop2_start]
+        sop1_section = sop_src[sop_src.index("### SOP 1：") : sop_src.index("### SOP 2：")]
         assert "distractor_trap" not in sop1_section
 
     def test_comparison_table_removes_detail_plumbing_and_balances_arrow_margins(self) -> None:
-        table_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Components" / "ReviewComparisonTable.swift"
-        ).read_text(encoding="utf-8")
-
-        # Unused per-row `detail` commentary plumbing is completely removed
+        table_src = (VIEWS_DIR / "Review" / "Components" / "ReviewComparisonTable.swift").read_text(encoding="utf-8")
         row_start = table_src.index("public struct ReviewComparisonRow:")
-        row_end = table_src.index("public struct ReviewComparisonTable<Accessory: View>:", row_start)
-        row_block = table_src[row_start:row_end]
+        row_block = table_src[row_start : table_src.index("public struct ReviewComparisonTable<Accessory: View>:", row_start)]
         assert "detail" not in row_block
-        for removed_symbol in ("detailMenuTitle", "hasDetails", "detailCell", "detailSpacing", "detailOffset", "detailWidth"):
-            assert removed_symbol not in table_src
-
-        # Symmetric 16pt (`DS.Space.s4`) arrow gaps on both sides of `→` + separate `accessoryGap`
-        assert "columnGap: DS.Space.s4" in table_src
-        assert "accessoryGap: DS.Space.s2" in table_src
-        assert "minLeft: showsHeader ? DS.Space.s12 : DS.Space.s4" in table_src
-        assert "let arrowX = leftX + cache.leftWidth + columnGap" in table_src
-        assert "let rightX = arrowX + arrowWidth + columnGap" in table_src
-
-        # Wrapped left-column tightening eliminates phantom trailing void while verifying zero extra wraps
-        assert "ComparisonLeftTextMeasurer.maxTightWrappedWidth(" in table_src
-        assert "if maxNaturalLeft > initialLeftWidth, leftTexts.count == dataCount" in table_src
-        assert "candidateSize.height > leftSizes[rowIdx].height + 0.5" in table_src
-
-        # Preserves Equatable, SwiftUI Layout cache, and `< 320pt` stacked breakpoint
-        assert "public struct ReviewComparisonTable<Accessory: View>: View, Equatable" in table_src
-        assert "func makeCache(subviews: Subviews) -> Cache" in table_src
-        assert "func updateCache(_ cache: inout Cache, subviews: Subviews)" in table_src
-        assert "stackedBreakpoint: 320" in table_src
+        for removed in ("detailMenuTitle", "hasDetails", "detailCell", "detailSpacing", "detailOffset", "detailWidth"):
+            assert removed not in table_src
+        for tok in (
+            "columnGap: DS.Space.s4", "accessoryGap: DS.Space.s2", "minLeft: showsHeader ? DS.Space.s12 : DS.Space.s4",
+            "let arrowX = leftX + cache.leftWidth + columnGap", "let rightX = arrowX + arrowWidth + columnGap",
+            "ComparisonLeftTextMeasurer.maxTightWrappedWidth(", "if maxNaturalLeft > initialLeftWidth, leftTexts.count == dataCount",
+            "candidateSize.height > leftSizes[rowIdx].height + 0.5",
+            "public struct ReviewComparisonTable<Accessory: View>: View, Equatable",
+            "func makeCache(subviews: Subviews) -> Cache", "func updateCache(_ cache: inout Cache, subviews: Subviews)",
+            "stackedBreakpoint: 320",
+        ):
+            assert tok in table_src
 
     def test_retires_filter3_icon_and_removes_review_row_leading_status_icons(self) -> None:
-        reicon_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "DesignSystem" / "ReiconPaths.generated.swift"
-        ).read_text(encoding="utf-8")
-        review_view_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "ReviewView.swift"
-        ).read_text(encoding="utf-8")
-        clips_view_src = (
-            REPO_ROOT / "app" / "Sources" / "Views" / "Clips" / "VocabClipsView.swift"
-        ).read_text(encoding="utf-8")
-        header_src = (
-            REPO_ROOT
-            / "app"
-            / "Sources"
-            / "Views"
-            / "Review"
-            / "Components"
-            / "Explanation"
-            / "QuestionReviewHeader.swift"
-        ).read_text(encoding="utf-8")
-        prose_src = (
-            REPO_ROOT
-            / "app"
-            / "Sources"
-            / "Views"
-            / "Review"
-            / "Components"
-            / "Explanation"
-            / "ExplanationProse.swift"
-        ).read_text(encoding="utf-8")
-        card_src = (
-            REPO_ROOT
-            / "app"
-            / "Sources"
-            / "Views"
-            / "Review"
-            / "Components"
-            / "QuestionReviewCard.swift"
-        ).read_text(encoding="utf-8")
-        error_tag_src = (
-            REPO_ROOT
-            / "app"
-            / "Sources"
-            / "Views"
-            / "Review"
-            / "Components"
-            / "Explanation"
-            / "ErrorTypeTag.swift"
-        ).read_text(encoding="utf-8")
+        comp = VIEWS_DIR / "Review" / "Components"
+        reicon_src = (VIEWS_DIR / "DesignSystem" / "ReiconPaths.generated.swift").read_text(encoding="utf-8")
+        review_view_src = (VIEWS_DIR / "Review" / "ReviewView.swift").read_text(encoding="utf-8")
+        clips_view_src = (VIEWS_DIR / "Clips" / "VocabClipsView.swift").read_text(encoding="utf-8")
+        header_src = (comp / "Explanation" / "QuestionReviewHeader.swift").read_text(encoding="utf-8")
+        prose_src = (comp / "Explanation" / "ExplanationProse.swift").read_text(encoding="utf-8")
+        card_src = (comp / "QuestionReviewCard.swift").read_text(encoding="utf-8")
+        error_tag_src = (comp / "Explanation" / "ErrorTypeTag.swift").read_text(encoding="utf-8")
 
-        # Funnel icon `filter3` is fully retired across Reicon registry and all toolbar call sites
         assert "filter3" not in reicon_src
         assert "filter3" not in review_view_src
         assert "filter3" not in clips_view_src
-        for swift_path in (REPO_ROOT / "app" / "Sources").rglob("*.swift"):
-            assert "filter3" not in swift_path.read_text(encoding="utf-8"), (
-                f"Retired `.filter3` still referenced in {swift_path}"
-            )
+        for swift_path in APP_SOURCES.rglob("*.swift"):
+            assert "filter3" not in swift_path.read_text(encoding="utf-8"), f"Retired `.filter3` still referenced in {swift_path}"
 
-        # Leading ✓ / ✕ status icon column removed; Q# + prose + paraphrase table align flush at x = 0
-        # and trailing controls align cleanly via unified lh20 layout-slot / flushRail primitives (zero negative-padding hacks)
-        assert "statusIcon" not in header_src
-        assert "DS.Space.s9" not in header_src
-        assert "firstLineHeight: DS.Font.lh20" in header_src
-        assert ".frame(height: DS.Font.lh20)" in header_src
-        assert "size: .compact" in header_src
-        assert "layout: .compactSlot" in header_src
+        assert "statusIcon" not in header_src and "DS.Space.s9" not in header_src
+        for tok in ("firstLineHeight: DS.Font.lh20", ".frame(height: DS.Font.lh20)", "size: .compact",
+                    "layout: .compactSlot", ".intentReveal(isVisible: controlsRevealed || isGuessed)"):
+            assert tok in header_src
         assert "flushRail: DSFlushRail = .horizontal" in error_tag_src
         assert "compactSlot: true" in error_tag_src
-        assert ".intentReveal(isVisible: controlsRevealed || isGuessed)" in header_src
-        assert "DS.Space.s9" not in prose_src
-        assert "DS.Space.s9" not in card_src
-
-
+        assert "DS.Space.s9" not in prose_src and "DS.Space.s9" not in card_src
