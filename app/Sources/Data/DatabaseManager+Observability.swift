@@ -110,7 +110,7 @@ public struct ObsPerfReport: Codable, Hashable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(total_samples, forKey: .total_samples)
         try c.encode(by_category, forKey: .by_category)
-        try c.encodeNullable(live_sample, forKey: .live_sample)
+        try c.encOrNil(live_sample, forKey: .live_sample)
     }
 }
 
@@ -184,10 +184,8 @@ extension DatabaseManager {
                 ) { stmt, r in
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, r.sourceUrl, r.pageKind, r.captureFingerprint,
-                        r.outcome, r.jsRetries, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0
-                    )
-                    bindParams(
-                        stmt, startingAt: 11, r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, r.errorDetail,
+                        r.outcome, r.jsRetries, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
+                        r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, r.errorDetail,
                         r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter, r.metaJSON
                     )
                 }
@@ -244,10 +242,7 @@ extension DatabaseManager {
                 var preserved = 0
                 var keptClean = 0
                 var cleanSeen = 0
-                try conn.forEachRow(scanSQL, bind: { stmt in
-                    bindParams(stmt, tombstone)
-                    if clampedDays > 0 { bindParams(stmt, startingAt: 2, "-\(clampedDays) days") }
-                }) { r in
+                try conn.forEachRow(scanSQL, tombstone, optBind(clampedDays > 0 ? "-\(clampedDays) days" : nil)) { r in
                     let id = r.i64(0)
                     let status = r.str(1)
                     if status == "failed" || protectedIds.contains(id) {
@@ -285,9 +280,7 @@ extension DatabaseManager {
                    quality_json, anomalies_json, richness_before, richness_after, meta_json
             FROM obs_capture_runs \(sinceParam != nil ? "WHERE ts >= ?" : "") ORDER BY ts DESC, id DESC LIMIT ?;
             """
-            let runs: [ObsCaptureRunRecord] = try conn.queryRows(sql, bind: { stmt in
-                if let sinceParam { bindParams(stmt, sinceParam, clampedLimit) } else { bindParams(stmt, clampedLimit) }
-            }) { r in
+            let runs: [ObsCaptureRunRecord] = try conn.queryRows(sql, optBind(sinceParam), clampedLimit) { r in
                 ObsCaptureRunRecord(
                     id: r.i64(0), run_id: r.str(1), session_id: r.str(2), ts: r.str(3), source_url: r.str(4),
                     page_kind: r.str(5), capture_fingerprint: r.optStr(6), outcome: r.str(7), js_retries: r.i(8),
@@ -323,7 +316,6 @@ extension DatabaseManager {
         let clampedTop = max(1, min(topLimit, 200))
         let sinceParam = DataDomainUtil.nonEmpty(sinceTS)
         let sinceClause = sinceParam != nil ? "WHERE ts >= ?" : ""
-        let bindSince: ((OpaquePointer) -> Void)? = sinceParam.map { s in { bindParams($0, s) } }
 
         return try performRead { conn in
             typealias EntityAcc = (type: String, open: Int, fallback: Int, dur: Int64)
@@ -346,7 +338,7 @@ extension DatabaseManager {
             SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms
             FROM obs_ui_events \(sinceClause) ORDER BY ts ASC, id ASC;
             """
-            try conn.forEachRow(uiSQL, bind: bindSince) { r in
+            try conn.forEachRow(uiSQL, optBind(sinceParam)) { r in
                 let sid = r.str(0)
                 let ts = r.str(1)
                 let ev = r.str(2)
@@ -384,7 +376,7 @@ extension DatabaseManager {
             var totalPlayed = 0.0
             var audioMap: [PairKey<Int64, Int>: AudioAcc] = [:]
             let audioSQL = "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger FROM obs_audio_play_spans \(sinceClause);"
-            try conn.forEachRow(audioSQL, bind: bindSince) { r in
+            try conn.forEachRow(audioSQL, optBind(sinceParam)) { r in
                 let start = r.dbl(2)
                 let end = r.dbl(3)
                 let dur = max(0.0, end - start)
@@ -419,7 +411,7 @@ extension DatabaseManager {
                     guard let bStart = block.startSec, let bEnd = block.endSec, bEnd > bStart else { continue }
                     let overlaps = acc.ranges.map { min($0.1, bEnd) - max($0.0, bStart) }.filter { $0 > 0 }
                     guard !overlaps.isEmpty else { continue }
-                    let t = DataDomainUtil.trimWS(block.text)
+                    let t = block.text.trimmed
                     blockHeats.append(ObsTranscriptBlockHeat(
                         log_id: key.a, part_index: key.b, hit_count: overlaps.count, block_id: block.id, label: block.label,
                         text_preview: t.count > 120 ? String(t.prefix(120)) + "..." : t,
@@ -438,7 +430,7 @@ extension DatabaseManager {
             var mediaSum = 0.0
             var dbSum = 0.0
             let runsSQL = "SELECT outcome, parse_ms, media_ms, db_ms FROM obs_capture_runs \(sinceClause);"
-            try conn.forEachRow(runsSQL, bind: bindSince) { r in
+            try conn.forEachRow(runsSQL, optBind(sinceParam)) { r in
                 totalRuns += 1
                 byOutcome[r.str(0), default: 0] += 1
                 parseSum += r.dbl(1)
@@ -487,7 +479,7 @@ extension DatabaseManager {
 
             var totalSamples = 0
             var buckets: [PairKey<String, String>: (unit: String, values: [Double], latest: Double, latestTs: String)] = [:]
-            try conn.forEachRow(sql, bind: { bindStrings($0, filters.map(\.1)) }) { r in
+            try conn.forEachRow(sql, filters.map(\.1)) { r in
                 let val = r.dbl(2)
                 let unit = r.str(3)
                 let ts = r.str(4)

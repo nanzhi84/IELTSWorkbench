@@ -50,7 +50,6 @@ public enum LocalDictionaryFormatter {
         + corePOSAlt + #"|prefix|suffix|idiom|phrase"#
     private static let oxfordPOSAlt = corePOSAlt + #"|combining form|prefix|suffix"#
 
-    private static let multiNewlineRegex = DataDomainUtil.rx(#"\n{3,}"#)
     private static let bilingualPipePronRegex = DataDomainUtil.rx(#"\|\s*((?:BrE|AmE|NAmE)\s+[^|\n]{1,120})\|"#)
     private static let bilingualSlashPronRegex = DataDomainUtil.rx(
         #"(?:BrE\s*/[^/\n]{1,64}/(?:\s*(?:,|·)?\s*(?:AmE|NAmE)\s*/[^/\n]{1,64}/)?"#
@@ -95,8 +94,6 @@ public enum LocalDictionaryFormatter {
         "intransitive", "transitive", "reflexive", "linking", "modal", "auxiliary",
     ]
 
-    @inline(__always) private static func trim(_ s: Substring) -> String { DataDomainUtil.trimWS(String(s)) }
-    @inline(__always) private static func trim(_ s: String) -> String { DataDomainUtil.trimWS(s) }
     @inline(__always) private static func cap(_ m: NSTextCheckingResult, _ g: Int, in t: String) -> String? {
         DataDomainUtil.capture(m, g, in: t, trimmed: true)
     }
@@ -162,7 +159,7 @@ public enum LocalDictionaryFormatter {
         guard let m = DataDomainUtil.firstMatch(regex, in: cursor), let fullR = Range(m.range, in: cursor),
               let val = cap(m, group, in: cursor), !val.isEmpty
         else { return nil }
-        cursor = trim(cursor[fullR.upperBound...])
+        cursor = cursor[fullR.upperBound...].trimmed
         return val
     }
 
@@ -173,12 +170,12 @@ public enum LocalDictionaryFormatter {
         var out: [(String?, String)] = []
         out.reserveCapacity(markers.count + 1)
         if includePreamble && markers[0].range.lowerBound > text.startIndex {
-            let lead = trim(text[..<markers[0].range.lowerBound])
+            let lead = text[..<markers[0].range.lowerBound].trimmed
             if !lead.isEmpty { out.append((nil, lead)) }
         }
         for i in 0..<markers.count {
             let end = (i + 1 < markers.count) ? markers[i + 1].range.lowerBound : text.endIndex
-            let slice = trim(text[markers[i].range.upperBound..<end])
+            let slice = text[markers[i].range.upperBound..<end].trimmed
             if !slice.isEmpty { out.append((markers[i].label, slice)) }
         }
         return out
@@ -191,7 +188,7 @@ public enum LocalDictionaryFormatter {
         let s = DataDomainUtil.normalizeLineEndings(
             DataDomainUtil.normalizeSmartQuotes(raw, includeDouble: false), replacement: " "
         )
-        return trim(trim(collapseInlineSpaces(s, collapseNewlines: false)).trimmingCharacters(in: outerTrimCharacters))
+        return collapseInlineSpaces(s, collapseNewlines: false).trimmed.trimmingCharacters(in: outerTrimCharacters).trimmed
     }
 
     public static func fallbackQueryCandidates(for normalizedTerm: String) -> [String] {
@@ -242,7 +239,7 @@ public enum LocalDictionaryFormatter {
         definition: String, queriedTerm: String, preferredAccent: ClipSpeechAccent = .british
     ) -> LocalDictionaryEntry? {
         let norm = DataDomainUtil.normalizeLineEndings(definition)
-        let raw = trim(isGuaranteedAlreadyNFC(norm) ? norm : norm.precomposedStringWithCanonicalMapping)
+        let raw = (isGuaranteedAlreadyNFC(norm) ? norm : norm.precomposedStringWithCanonicalMapping).trimmed
         guard !raw.isEmpty else { return nil }
         let query = normalizeQuery(queriedTerm)
         if isOxfordBilingualFormat(raw), let e = parseOxfordBilingual(raw: raw, queriedTerm: query, preferredAccent: preferredAccent) {
@@ -274,7 +271,7 @@ public enum LocalDictionaryFormatter {
 
     private static func isOxfordEnglishFormat(_ text: String) -> Bool {
         let sample = String(text.prefix(1600))
-        let afterFirst = sample.firstIndex(where: \.isWhitespace).map { trim(sample[$0...]) } ?? ""
+        let afterFirst = sample.firstIndex(where: \.isWhitespace).map { sample[$0...].trimmed } ?? ""
         return DataDomainUtil.firstMatch(oxfordGluedSyllablePOSRegex, in: afterFirst) != nil
             || DataDomainUtil.firstMatch(oxfordMajorSectionRegex, in: text) != nil
             || (sample.contains("|") && (sample.contains("•") || DataDomainUtil.firstMatch(oxfordPOSStartRegex, in: sample) != nil))
@@ -334,7 +331,7 @@ public enum LocalDictionaryFormatter {
                 cut = String(cut[..<r.lowerBound])
             }
         }
-        let t = trim(cut)
+        let t = cut.trimmed
         return t.split(whereSeparator: \.isWhitespace).first.map { String($0).trimmingCharacters(in: headwordTokenTrimSet) } ?? t
     }
 
@@ -452,16 +449,16 @@ public enum LocalDictionaryFormatter {
               let m = DataDomainUtil.firstMatch(regex, in: String(text.prefix(prefixLimit))), m.range.location == 0,
               let fullR = Range(m.range, in: text), let inner = cap(m, 1, in: text)
         else { return nil }
-        text = trim(text[fullR.upperBound...])
+        text = text[fullR.upperBound...].trimmed
         return format(inner)
     }
 
     private static func extractBilingualPhrasalSlice(
         from text: String, phrase: String, baseHeadword: String, preferredAccent: ClipSpeechAccent
     ) -> (headword: String, pronunciation: String?, body: String)? {
-        let cleanPhrase = trim(collapseInlineSpaces(phrase, collapseNewlines: false))
+        let cleanPhrase = collapseInlineSpaces(phrase, collapseNewlines: false).trimmed
         guard !cleanPhrase.isEmpty else { return nil }
-        let cleanBase = trim(baseHeadword)
+        let cleanBase = baseHeadword.trimmed
         let matchedHeadword: String
         var body: String
 
@@ -515,8 +512,8 @@ public enum LocalDictionaryFormatter {
                 return (pStart, pEnd, sliceEnd)
             }
             guard let (ps, pe, se) = offsets else { return nil }
-            matchedHeadword = trim(text[utf8Range(ps, pe, in: text)])
-            body = trim(text[utf8Range(pe, se, in: text)])
+            matchedHeadword = text[utf8Range(ps, pe, in: text)].trimmed
+            body = text[utf8Range(pe, se, in: text)].trimmed
         } else {
             let pat = #"(?:^|(?<=[\s\u4E00-\u9FFF。！？；\.\?\!›»\)]))("# + NSRegularExpression.escapedPattern(for: cleanPhrase)
                 + #")(?=\s+(?:A\.|\[|①|\|\s*(?:BrE|AmE|NAmE)"#
@@ -525,7 +522,7 @@ public enum LocalDictionaryFormatter {
             guard let rx = DataDomainUtil.cachedRegex(pat, options: [.caseInsensitive]),
                   let m = DataDomainUtil.firstMatch(rx, in: text), m.numberOfRanges > 1, let pr = Range(m.range(at: 1), in: text)
             else { return nil }
-            matchedHeadword = trim(text[pr])
+            matchedHeadword = text[pr].trimmed
             var sliceEnd = text.endIndex
             if !cleanBase.isEmpty {
                 let nextPat = #"(?<=[\s\u4E00-\u9FFF。！？；\.\?\!›»\)])"# + NSRegularExpression.escapedPattern(for: cleanBase)
@@ -538,14 +535,14 @@ public enum LocalDictionaryFormatter {
                     let lb = text.index(r.lowerBound, offsetBy: -16, limitedBy: pr.upperBound) ?? pr.upperBound
                     let before = text[lb..<r.lowerBound].lowercased()
                     if !before.contains("to ") && !before.contains("[") && !before.contains("▸")
-                        && trim(text[r]).caseInsensitiveCompare(cleanPhrase) != .orderedSame
+                        && text[r].trimmed.caseInsensitiveCompare(cleanPhrase) != .orderedSame
                     {
                         sliceEnd = r.lowerBound
                         break
                     }
                 }
             }
-            body = trim(text[pr.upperBound..<sliceEnd])
+            body = text[pr.upperBound..<sliceEnd].trimmed
         }
 
         let pron = stripLeadingPipePronunciation(from: &body, regex: bilingualPipePronRegex, prefixLimit: 140) {
@@ -562,7 +559,7 @@ public enum LocalDictionaryFormatter {
         let pipeM = DataDomainUtil.firstMatch(bilingualPipePronRegex, in: win)
         let slashM = DataDomainUtil.firstMatch(bilingualSlashPronRegex, in: win)
         func splitAt(_ r: Range<String.Index>, pron: String?, keepMatch: Bool = false) -> (String, String?, String) {
-            (cleanHeadwordDisplay(trim(text[..<r.lowerBound])), pron, trim(text[(keepMatch ? r.lowerBound : r.upperBound)...]))
+            (cleanHeadwordDisplay(text[..<r.lowerBound].trimmed), pron, text[(keepMatch ? r.lowerBound : r.upperBound)...].trimmed)
         }
         if let letterM, pipeM.map({ letterM.range.location < $0.range.location }) ?? true,
            slashM.map({ letterM.range.location < $0.range.location }) ?? true, let r = Range(letterM.range, in: text)
@@ -575,7 +572,7 @@ public enum LocalDictionaryFormatter {
         }
         let hw = extractBilingualHeadword(from: text)
         if !hw.isEmpty, text.hasPrefix(hw) {
-            let rest = trim(String(text.dropFirst(hw.count)))
+            let rest = text.dropFirst(hw.count).trimmed
             return (cleanHeadwordDisplay(hw), nil, rest.isEmpty ? text : rest)
         }
         return (hw, nil, text)
@@ -584,8 +581,7 @@ public enum LocalDictionaryFormatter {
     private static func parseBilingualSections(
         body: String, preferredAccent: ClipSpeechAccent, isPromotedMatch: Bool
     ) -> [LocalDictionarySection] {
-        let t = trim(body)
-        guard !t.isEmpty else { return [] }
+        guard let t = DataDomainUtil.nonEmpty(body) else { return [] }
         return sliceByMarkers(in: t, markers: regexMarkers(bilingualLetterSectionRegex, in: t), includePreamble: true).compactMap {
             parseSingleBilingualSection(content: $0.content, preferredAccent: preferredAccent, isPromotedMatch: isPromotedMatch)
         }
@@ -594,15 +590,14 @@ public enum LocalDictionaryFormatter {
     private static func parseSingleBilingualSection(
         content: String, preferredAccent: ClipSpeechAccent, isPromotedMatch: Bool
     ) -> LocalDictionarySection? {
-        var cursor = trim(content)
-        guard !cursor.isEmpty else { return nil }
-        var posLabel: String? = nil
+        guard var cursor = DataDomainUtil.nonEmpty(content) else { return nil }
+        var posLabel: String?
         var grammarNotes: [String] = []
         if let m = DataDomainUtil.firstMatch(bilingualLeadingPOSRegex, in: cursor), let fullR = Range(m.range, in: cursor) {
             if let g1 = cap(m, 1, in: cursor) { grammarNotes.append("[\(g1)]") }
             if let g2 = cap(m, 2, in: cursor) { grammarNotes.append(g2) }
             if let g3 = cap(m, 3, in: cursor) { posLabel = g3 }
-            cursor = trim(cursor[fullR.upperBound...])
+            cursor = cursor[fullR.upperBound...].trimmed
         }
         let sectionPron = stripLeadingPipePronunciation(from: &cursor, regex: bilingualPipePronRegex, prefixLimit: 140) {
             formatBilingualPronunciation($0, preferredAccent: preferredAccent)
@@ -611,10 +606,7 @@ public enum LocalDictionaryFormatter {
             grammarNotes.append("[\(g1)]")
         }
         if let b0 = cursor.utf8.first, b0 == 0x70 || b0 == 0x63 || b0 == 0x73 || b0 == 0x74 || b0 == 0x61,
-           let inf = takePrefixGroup(bilingualInflectionPrefixRegex, from: &cursor)
-        {
-            grammarNotes.append(inf)
-        }
+           let inf = takePrefixGroup(bilingualInflectionPrefixRegex, from: &cursor) { grammarNotes.append(inf) }
         let senses = splitBilingualSenses(from: cursor)
         guard !senses.isEmpty else { return nil }
         return LocalDictionarySection(
@@ -625,8 +617,7 @@ public enum LocalDictionaryFormatter {
     }
 
     private static func splitBilingualSenses(from text: String) -> [LocalDictionarySense] {
-        let t = trim(text)
-        guard !t.isEmpty else { return [] }
+        guard let t = DataDomainUtil.nonEmpty(text) else { return [] }
         var markers: [(String?, Range<String.Index>)] = []
         forEachE2Marker(in: t, match: { $0 == 0x91 && (0xA0...0xB3).contains($1) }) { s, e in
             markers.append((String(t[s..<e]), s..<e))
@@ -642,7 +633,7 @@ public enum LocalDictionaryFormatter {
     private static func splitBilingualExamples(from chunk: String) -> (definition: String, examples: [String]) {
         guard chunk.utf8.contains(0xE2) else { return (formatBilingualSpacing(chunk), []) }
         var segStart = chunk.startIndex
-        var firstSeg: String? = nil
+        var firstSeg: String?
         var examples: [String] = []
         forEachE2Marker(in: chunk, match: { $0 == 0x96 && $1 == 0xB8 }) { s, e in
             let piece = formatBilingualSpacing(String(chunk[segStart..<s]))
@@ -657,7 +648,7 @@ public enum LocalDictionaryFormatter {
     }
 
     private static func formatBilingualSpacing(_ raw: String) -> String {
-        let text = trim(collapseInlineSpaces(raw, collapseNewlines: false))
+        let text = collapseInlineSpaces(raw, collapseNewlines: false).trimmed
         return text.utf8.contains(0xE2)
             ? text.replacingOccurrences(of: "›(", with: "› (").replacingOccurrences(of: ")‹", with: ") ‹") : text
     }
@@ -670,11 +661,10 @@ public enum LocalDictionaryFormatter {
     }
 
     private static func formatBilingualPronunciation(_ inner: String, preferredAccent: ClipSpeechAccent) -> String? {
-        let t = trim(collapseInlineSpaces(inner, collapseNewlines: false))
-        guard !t.isEmpty else { return nil }
+        guard let t = DataDomainUtil.nonEmpty(collapseInlineSpaces(inner, collapseNewlines: false)) else { return nil }
         var (bre, ame): (String?, String?) = (nil, nil)
         for part in t.split(separator: ",", omittingEmptySubsequences: true) {
-            let p = trim(part)
+            let p = part.trimmed
             for (pfx, isBrE) in [("BrE ", true), ("AmE ", false), ("NAmE ", false)] where p.hasPrefix(pfx) {
                 let v = String(p.dropFirst(pfx.count)).trimmingCharacters(in: slashPipeSpaceTrimSet)
                 if !v.isEmpty { if isBrE { bre = "/\(v)/" } else { ame = "/\(v)/" } }
@@ -716,8 +706,7 @@ public enum LocalDictionaryFormatter {
         let sections: [LocalDictionarySection] = promoted.map { [$0.section] } ?? {
             var list = parseOxfordCoreSections(body: coreBody, entryPronunciation: entryPron)
             for tail in tailSections {
-                let trimmed = trim(tail.content)
-                guard !trimmed.isEmpty else { continue }
+                guard let trimmed = DataDomainUtil.nonEmpty(tail.content) else { continue }
                 let senses = (tail.label == "PHRASES" || tail.label == "PHRASAL VERBS")
                     ? splitOxfordSenses(from: trimmed) : [LocalDictionarySense(marker: nil, definition: trimmed)]
                 if !senses.isEmpty { list.append(LocalDictionarySection(label: tail.label, senses: senses)) }
@@ -738,17 +727,17 @@ public enum LocalDictionaryFormatter {
         let tokens = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
         guard let first = tokens.first else { return ("", fallbackIPA, text) }
         let hw = cleanHeadwordDisplay(String(first))
-        var rest = tokens.count > 1 ? trim(text[first.endIndex...]) : ""
+        var rest = tokens.count > 1 ? text[first.endIndex...].trimmed : ""
         if rest.first?.isNumber == true {
             let after = rest.drop(while: \.isNumber)
-            if after.first == " " { rest = trim(String(after)) }
+            if after.first == " " { rest = after.trimmed }
         }
         if let pos = takePrefixGroup(oxfordGluedSyllablePOSRegex, 2, from: &rest) {
             rest = rest.isEmpty ? pos : "\(pos) \(rest)"
         } else if let m = DataDomainUtil.firstMatch(oxfordSyllabifiedTokenRegex, in: rest), let fullR = Range(m.range, in: rest),
                   cap(m, 1, in: rest)?.replacingOccurrences(of: "·", with: "").caseInsensitiveCompare(hw) == .orderedSame
         {
-            rest = trim(rest[fullR.upperBound...])
+            rest = rest[fullR.upperBound...].trimmed
         }
         let pron = stripLeadingPipePronunciation(from: &rest, regex: pipePronunciationRegex, prefixLimit: 120) {
             PhoneticFormatter.normalizeOxfordPipePronunciation($0)
@@ -762,12 +751,11 @@ public enum LocalDictionaryFormatter {
         let markers = regexMarkers(oxfordMajorSectionRegex, in: text, labelGroup: 1)
         guard !markers.isEmpty else { return (text, []) }
         let labeled = sliceByMarkers(in: text, markers: markers, includePreamble: false).compactMap { m in m.label.map { ($0, m.content) } }
-        return (trim(text[..<markers[0].1.lowerBound]), labeled)
+        return (text[..<markers[0].1.lowerBound].trimmed, labeled)
     }
 
     private static func parseOxfordCoreSections(body: String, entryPronunciation: String?) -> [LocalDictionarySection] {
-        let t = trim(body)
-        guard !t.isEmpty else { return [] }
+        guard let t = DataDomainUtil.nonEmpty(body) else { return [] }
         var offsets: [String.Index] = [t.startIndex]
         for m in DataDomainUtil.matches(oxfordPOSStartRegex, in: t) {
             guard let r = Range(m.range, in: t), r.lowerBound > t.startIndex else { continue }
@@ -776,8 +764,8 @@ public enum LocalDictionaryFormatter {
             if let last = offsets.last, p > last { offsets.append(p) }
         }
         var sections: [LocalDictionarySection] = []
-        for i in 0..<offsets.count {
-            let slice = trim(t[offsets[i]..<(i + 1 < offsets.count ? offsets[i + 1] : t.endIndex)])
+        for i in offsets.indices {
+            let slice = t[offsets[i]..<(i + 1 < offsets.count ? offsets[i + 1] : t.endIndex)].trimmed
             if !slice.isEmpty,
                let sec = parseSingleOxfordSection(chunk: slice, entryPronunciation: entryPronunciation, isFirstSection: sections.isEmpty)
             { sections.append(sec) }
@@ -788,15 +776,14 @@ public enum LocalDictionaryFormatter {
     private static func parseSingleOxfordSection(
         chunk: String, entryPronunciation: String?, isFirstSection: Bool
     ) -> LocalDictionarySection? {
-        var cursor = trim(chunk)
-        guard !cursor.isEmpty else { return nil }
-        var posLabel: String? = nil
+        guard var cursor = DataDomainUtil.nonEmpty(chunk) else { return nil }
+        var posLabel: String?
         var grammarNotes: [String] = []
-        var sectionPron: String? = nil
+        var sectionPron: String?
         if let m = DataDomainUtil.firstMatch(oxfordLeadingPOSRegex, in: cursor), let fullR = Range(m.range, in: cursor) {
             if let g1 = cap(m, 1, in: cursor) { grammarNotes.append("(\(g1))") }
             if let g2 = cap(m, 2, in: cursor) { posLabel = g2 }
-            cursor = trim(cursor[fullR.upperBound...])
+            cursor = cursor[fullR.upperBound...].trimmed
         }
         func recordPron(_ norm: String?) {
             if let norm, !(isFirstSection && norm == entryPronunciation) { sectionPron = norm }
@@ -809,7 +796,7 @@ public enum LocalDictionaryFormatter {
                     || note.contains("also ") || note.contains("|")
                 {
                     grammarNotes.append(note)
-                    cursor = trim(cursor[r.upperBound...])
+                    cursor = cursor[r.upperBound...].trimmed
                     consumed = true
                 }
             }
@@ -818,7 +805,7 @@ public enum LocalDictionaryFormatter {
             {
                 grammarNotes.append(reg)
                 recordPron(PhoneticFormatter.normalizeOxfordPipePronunciation(pronRaw))
-                cursor = trim(cursor[fullR.upperBound...])
+                cursor = cursor[fullR.upperBound...].trimmed
                 consumed = true
             } else if let norm = stripLeadingPipePronunciation(
                 from: &cursor, regex: pipePronunciationRegex, prefixLimit: 120, format: PhoneticFormatter.normalizeOxfordPipePronunciation
@@ -837,8 +824,7 @@ public enum LocalDictionaryFormatter {
     }
 
     private static func splitOxfordSenses(from text: String) -> [LocalDictionarySense] {
-        let t = trim(text)
-        guard !t.isEmpty else { return [] }
+        guard let t = DataDomainUtil.nonEmpty(text) else { return [] }
         var numbered: [(String?, Range<String.Index>)] = []
         var expected = 1
         for m in DataDomainUtil.matches(oxfordNumberedSenseRegex, in: t) {
@@ -847,32 +833,29 @@ public enum LocalDictionaryFormatter {
                 expected += 1
             }
         }
-        var senses: [LocalDictionarySense] = []
-        for block in sliceByMarkers(in: t, markers: numbered, includePreamble: true) {
-            for (bIdx, part) in block.content.components(separatedBy: "•").enumerated() {
-                let cleaned = trim(part)
-                guard !cleaned.isEmpty else { continue }
+        return sliceByMarkers(in: t, markers: numbered, includePreamble: true).flatMap { block in
+            let parts = block.content.split(separator: "•", omittingEmptySubsequences: false)
+            return parts.enumerated().compactMap { bIdx, part -> LocalDictionarySense? in
+                let cleaned = part.trimmed
+                guard !cleaned.isEmpty else { return nil }
                 let (def, ex) = splitOxfordExamples(from: cleaned)
-                if !def.isEmpty || !ex.isEmpty {
-                    senses.append(LocalDictionarySense(marker: bIdx == 0 ? block.label : "•", definition: def, examples: ex))
-                }
+                let marker = bIdx == 0 ? block.label : "•"
+                return (!def.isEmpty || !ex.isEmpty) ? LocalDictionarySense(marker: marker, definition: def, examples: ex) : nil
             }
         }
-        return senses
     }
 
     private static func splitOxfordExamples(from text: String) -> (definition: String, examples: [String]) {
         guard let r = text.range(of: ": ") else { return (text, []) }
-        let (def, exPart) = (trim(text[..<r.lowerBound]), trim(text[r.upperBound...]))
+        let (def, exPart) = (text[..<r.lowerBound].trimmed, text[r.upperBound...].trimmed)
         guard def.count >= 8, !exPart.isEmpty else { return (text, []) }
-        return (def, exPart.components(separatedBy: " | ").map(trim).filter { !$0.isEmpty })
+        return (def, exPart.components(separatedBy: " | ").compactMap(DataDomainUtil.nonEmpty))
     }
 
     private static func extractOxfordPhraseSubentry(
         from content: String, phrase: String, baseHeadword: String, sectionLabel: String
     ) -> (headword: String, pronunciation: String?, section: LocalDictionarySection)? {
-        let cleanPhrase = trim(collapseInlineSpaces(phrase, collapseNewlines: false))
-        guard !cleanPhrase.isEmpty else { return nil }
+        guard let cleanPhrase = DataDomainUtil.nonEmpty(collapseInlineSpaces(phrase, collapseNewlines: false)) else { return nil }
         let phraseRange: Range<String.Index>
         if DataDomainUtil.isPureASCII(cleanPhrase) {
             let needle = Array(cleanPhrase.utf8).map(DataDomainUtil.lowerASCII)
@@ -894,17 +877,16 @@ public enum LocalDictionaryFormatter {
             phraseRange = r
         }
 
-        let matchedPhrase = trim(content[phraseRange])
-        var tail = trim(content[phraseRange.upperBound...])
-        guard !tail.isEmpty else { return nil }
-        let cleanBase = trim(baseHeadword)
+        let matchedPhrase = content[phraseRange].trimmed
+        guard var tail = DataDomainUtil.nonEmpty(String(content[phraseRange.upperBound...])) else { return nil }
+        let cleanBase = baseHeadword.trimmed
         if !cleanBase.isEmpty && tail.utf8.contains(0x2E) {
             let nextPat = #"(?<=\.)\s+(?:[a-z][a-z'—\-]*\s+){0,3}"# + NSRegularExpression.escapedPattern(for: cleanBase)
                 + #"[a-z]{0,3}(?:\s+[a-z][a-z'—\-]*){0,3}\s+(?:\||\(also|\(or|1\s)"#
             if let nextRx = DataDomainUtil.cachedRegex(nextPat),
                let nm = DataDomainUtil.firstMatch(nextRx, in: tail), let nr = Range(nm.range, in: tail)
             {
-                let prefixCand = trim(tail[..<nr.lowerBound])
+                let prefixCand = tail[..<nr.lowerBound].trimmed
                 if prefixCand.count >= 12 { tail = prefixCand }
             }
         }
@@ -920,8 +902,9 @@ public enum LocalDictionaryFormatter {
 
     private static func parseGenericFallback(raw: String, queriedTerm: String, preferredAccent: ClipSpeechAccent) -> LocalDictionaryEntry {
         let ipa = PhoneticFormatter.extractStandardIPA(fromDefinition: raw, queriedTerm: queriedTerm, preferredAccent: preferredAccent)
-        let lines = DataDomainUtil.replaceMatches(multiNewlineRegex, in: raw, with: "\n\n")
-            .components(separatedBy: "\n").map { trim(collapseInlineSpaces($0, collapseNewlines: false)) }.filter { !$0.isEmpty }
+        let lines = raw.split(separator: "\n").compactMap {
+            DataDomainUtil.nonEmpty(collapseInlineSpaces(String($0), collapseNewlines: false))
+        }
         let hw = !queriedTerm.isEmpty ? queriedTerm
             : (ipa?.headword.isEmpty == false ? (ipa?.headword ?? "") : String((lines.first ?? raw).prefix(48)))
         let senses = (lines.isEmpty ? [raw] : lines).map { LocalDictionarySense(marker: nil, definition: $0) }

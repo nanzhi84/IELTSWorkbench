@@ -374,8 +374,7 @@ public struct AttachmentStore: Sendable {
         for relativePath: String, resolvedRootPrefix: String? = nil
     ) -> (absPath: String, canonicalRelative: String?)? {
         guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("file://") { return nil }
+        if DataDomainUtil.isRemoteURL(trimmed) || trimmed.lowercased().hasPrefix("file://") { return nil }
         let normalized = trimmed.utf8.contains(0x5C) ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
         if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
         let candidate = normalized.hasPrefix("/")

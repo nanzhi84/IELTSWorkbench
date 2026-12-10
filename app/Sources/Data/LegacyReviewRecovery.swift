@@ -158,14 +158,11 @@ public enum LegacyReviewRecovery {
         mountain ocean sea word term name concept theory
         """)
 
-    @inline(__always) private static func trim(_ s: Substring) -> String { DataDomainUtil.trimWS(String(s)) }
-    @inline(__always) private static func trim(_ s: String) -> String { DataDomainUtil.trimWS(s) }
     @inline(__always) private static func collapse(_ s: String) -> String { DataDomainUtil.collapseWhitespace(s) }
-    @inline(__always) private static func trimSP(_ s: Substring) -> String { s.trimmingCharacters(in: .whitespaces) }
 
     private static func splitFirst(_ regex: NSRegularExpression?, in text: String, keepMatchRight: Bool = true) -> (String, String)? {
         guard let m = DataDomainUtil.firstMatch(regex, in: text), let r = Range(m.range, in: text) else { return nil }
-        return (trim(text[..<r.lowerBound]), trim(text[(keepMatchRight ? r.lowerBound : r.upperBound)...]))
+        return (text[..<r.lowerBound].trimmed, text[(keepMatchRight ? r.lowerBound : r.upperBound)...].trimmed)
     }
 
     // MARK: - Public Entry Points
@@ -287,7 +284,7 @@ public enum LegacyReviewRecovery {
         var rsn = hits.isEmpty ? trimmed : ""
         for (idx, hit) in hits.enumerated() {
             let end = (idx + 1 < hits.count) ? hits[idx + 1].range.lowerBound : trimmed.endIndex
-            let val = trim(trimmed[hit.range.upperBound..<end])
+            let val = trimmed[hit.range.upperBound..<end].trimmed
             if hit.key == "location" { loc = val } else if hit.key == "reasoning" { rsn = val }
         }
         return OfficialExplanationSections(
@@ -380,8 +377,7 @@ public enum LegacyReviewRecovery {
         var inLeading = true
         for block in material.contentBlocks {
             if inLeading && !isLetteredParagraphBlock(block) {
-                let rawLines = DataDomainUtil.normalizeLineEndings(block.text)
-                    .components(separatedBy: "\n").map(collapse).filter { !$0.isEmpty }
+                let rawLines = block.text.split(whereSeparator: \.isNewline).map { collapse(String($0)) }.filter { !$0.isEmpty }
                 guard !rawLines.isEmpty else { continue }
                 let firstIsHeader = isSectionLabel(rawLines[0]) || isReadingHeaderCandidate(rawLines[0], maxLen: 140, maxWords: 22)
                 if rawLines.count >= 2 && firstIsHeader {
@@ -408,8 +404,8 @@ public enum LegacyReviewRecovery {
 
         let finalBlocks: [ContentBlock] = working.contains(where: isLetteredParagraphBlock)
             ? working.map { b in
-                let idL = isSingleUppercaseASCII(b.id) ? trim(b.id) : nil
-                let lbL = isSingleUppercaseASCII(b.label) ? trim(b.label) : nil
+                let idL = isSingleUppercaseASCII(b.id) ? b.id.trimmed : nil
+                let lbL = isSingleUppercaseASCII(b.label) ? b.label.trimmed : nil
                 return (idL ?? lbL).map { rekey(b, id: $0, label: lbL ?? $0) } ?? b
             }
             : working.enumerated().map { rekey($1, id: "p\($0 + 1)", label: "\($0 + 1)") }
@@ -426,9 +422,8 @@ public enum LegacyReviewRecovery {
     }
 
     public static func formatStructuredNotesStem(_ raw: String) -> [NoteStemLine] {
-        let normalized = trim(DataDomainUtil.normalizeLineEndings(raw).replacingOccurrences(of: "\u{00A0}", with: " "))
-        guard !normalized.isEmpty else { return [] }
-        let physicalLines = normalized.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let normalized = DataDomainUtil.normalizeLineEndings(raw).replacingOccurrences(of: "\u{00A0}", with: " ").trimmed
+        let physicalLines = DataDomainUtil.nonEmptyLines(normalized)
         guard !physicalLines.isEmpty else { return [] }
 
         let bulletChars: Set<Character> = ["·", "•", "▪", "◦"]
@@ -445,10 +440,10 @@ public enum LegacyReviewRecovery {
             var startsWithBullet = false
             if let first = working.first, bulletChars.contains(first) {
                 startsWithBullet = true
-                working = trimSP(working.dropFirst())
+                working = working.dropFirst().trimmed
             } else if working.hasPrefix("- ") || working.hasPrefix("– ") || working.hasPrefix("— ") {
                 startsWithBullet = true
-                working = trimSP(working.dropFirst(2))
+                working = working.dropFirst(2).trimmed
             }
             for (idx, piece) in working.split(whereSeparator: bulletChars.contains).enumerated() {
                 let cleaned = collapse(String(piece))
@@ -601,8 +596,8 @@ public enum LegacyReviewRecovery {
             if let lastBlank = findBlankRange(for: cluster.last?.qNum ?? firstQ, in: body),
                let poolStart = findTrailingLetterPoolStart(in: body, searchingFrom: lastBlank.upperBound)
             {
-                summaryBody = trim(body[..<poolStart])
-                optionsBlock = trim(body[poolStart...])
+                summaryBody = body[..<poolStart].trimmed
+                optionsBlock = body[poolStart...].trimmed
             }
             return ParsedGroupComponents(
                 instruction: instruction, sharedStem: cleanPunctuationSpacing(summaryBody),
@@ -647,8 +642,8 @@ public enum LegacyReviewRecovery {
         var bannerRange: Range<String.Index>?
         for match in DataDomainUtil.matches(headingListBannerRegex, in: leadText) {
             guard let range = Range(match.range, in: leadText) else { continue }
-            let beforeLower = trim(leadText[..<range.lowerBound]).lowercased()
-            let afterTrimmed = trim(leadText[range.upperBound...])
+            let beforeLower = leadText[..<range.lowerBound].trimmed.lowercased()
+            let afterTrimmed = leadText[range.upperBound...].trimmed
             let afterLower = afterTrimmed.lowercased()
             if beforeLower.hasSuffix("the") || beforeLower.hasSuffix("a")
                 || afterLower.hasPrefix("below") || afterLower.hasPrefix("above")
@@ -657,7 +652,7 @@ public enum LegacyReviewRecovery {
             if DataDomainUtil.firstMatch(headingFollowedByRomanIRegex, in: afterTrimmed) != nil { break }
         }
         let (instruction, afterMarker) = bannerRange.map {
-            (cleanPunctuationSpacing(String(leadText[..<$0.lowerBound])), trim(leadText[$0.upperBound...]))
+            (cleanPunctuationSpacing(String(leadText[..<$0.lowerBound])), leadText[$0.upperBound...].trimmed)
         } ?? splitRubricAndBody(leadText, firstQNum: firstQ)
         let itemRx = DataDomainUtil.cachedRegex("(?:^|\\s)\(firstQ)\\s+(?:Paragraph|Section)\\s+[A-Z]", options: [.caseInsensitive])
         let (optionsBlock, itemsBlock) = splitFirst(itemRx, in: afterMarker) ?? (afterMarker, "")
@@ -684,13 +679,13 @@ public enum LegacyReviewRecovery {
             if let (beforeStmts, afterStmts) = splitFirst(firstStmtRegex, in: body),
                let poolStart = findBestLetterPoolStart(in: beforeStmts)
             {
-                optionsBlock = trim(beforeStmts[poolStart...])
+                optionsBlock = beforeStmts[poolStart...].trimmed
                 statementsBlock = afterStmts
             } else {
                 statementsBlock = body
                 if let poolStart = findTrailingLetterPoolStart(in: statementsBlock, searchingFrom: statementsBlock.startIndex) {
-                    optionsBlock = trim(statementsBlock[poolStart...])
-                    statementsBlock = trim(statementsBlock[..<poolStart])
+                    optionsBlock = statementsBlock[poolStart...].trimmed
+                    statementsBlock = statementsBlock[..<poolStart].trimmed
                 }
             }
         }
@@ -714,7 +709,7 @@ public enum LegacyReviewRecovery {
     // MARK: - Low-Level Parsing Utilities
 
     private static func canonicalizeBaseType(_ raw: String) -> String {
-        let lowered = trim(raw).lowercased()
+        let lowered = raw.trimmed.lowercased()
         switch lowered {
         case "": return ""
         case "tfng", "ynng", "true_false_not_given", "yes_no_not_given": return "tfng"
@@ -751,7 +746,7 @@ public enum LegacyReviewRecovery {
             { bestBoundary = r.upperBound }
         }
         if let boundary = bestBoundary {
-            return (cleanPunctuationSpacing(String(cleaned[..<boundary])), trim(cleaned[boundary...]))
+            return (cleanPunctuationSpacing(String(cleaned[..<boundary])), cleaned[boundary...].trimmed)
         }
         if cleaned.lowercased().hasPrefix("questions "),
            let (instr, body) = splitFirst(DataDomainUtil.cachedRegex("\\s+\(firstQNum)\\s+(?=[A-Za-z\"'“‘(])"), in: cleaned)
@@ -811,7 +806,7 @@ public enum LegacyReviewRecovery {
 
     private static func trimTrailingItemListHeading(from options: [QuestionOption]) -> [QuestionOption] {
         guard options.count >= 2, let last = options.last else { return options }
-        let text = trim(last.text)
+        let text = last.text.trimmed
         guard let m = DataDomainUtil.firstMatch(trailingBoxHeadingRegex, in: text),
               let prefix = DataDomainUtil.capture(m, 1, in: text, trimmed: true), !prefix.isEmpty,
               let suffix = DataDomainUtil.capture(m, 2, in: text, trimmed: true)
@@ -907,42 +902,37 @@ public enum LegacyReviewRecovery {
     }
 
     private static func parseChineseOrArabicParagraphNumber(_ token: String) -> Int? {
-        let trimmed = trim(token)
+        let trimmed = token.trimmed
         if let arabic = Int(trimmed), (1...30).contains(arabic) { return arabic }
         if trimmed == "十" { return 10 }
         let digits: [Character: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9]
         let chars = Array(trimmed)
-        if chars.count == 1 { return digits[chars[0]] }
-        if chars.count == 2 && chars[0] == "十" { return digits[chars[1]].map { 10 + $0 } }
-        if chars.count == 2 && chars[1] == "十" { return digits[chars[0]].map { $0 * 10 } }
-        if chars.count == 3 && chars[1] == "十", let t = digits[chars[0]], let o = digits[chars[2]] { return t * 10 + o }
-        return nil
+        switch chars.count {
+        case 1: return digits[chars[0]]
+        case 2 where chars[0] == "十": return digits[chars[1]].map { 10 + $0 }
+        case 2 where chars[1] == "十": return digits[chars[0]].map { $0 * 10 }
+        case 3 where chars[1] == "十": return digits[chars[0]].flatMap { t in digits[chars[2]].map { t * 10 + $0 } }
+        default: return nil
+        }
     }
 
     // MARK: - Reading Material & Structured Notes Helpers
 
     private static func isSectionLabel(_ text: String) -> Bool {
-        let t = collapse(text)
-        return !t.isEmpty && DataDomainUtil.firstMatch(readingPassageSectionLabelRegex, in: t) != nil
+        DataDomainUtil.firstMatch(readingPassageSectionLabelRegex, in: collapse(text)) != nil
     }
     private static func isSingleUppercaseASCII(_ text: String) -> Bool {
-        let t = trim(text)
-        return t.count == 1 && (t.first.map { $0.isASCII && $0.isLetter && $0.isUppercase } ?? false)
+        let t = text.trimmed
+        return t.count == 1 && (t.first.map { $0.isASCII && $0.isUppercase } ?? false)
     }
     private static func isLetteredParagraphBlock(_ block: ContentBlock) -> Bool {
         isSingleUppercaseASCII(block.id) || isSingleUppercaseASCII(block.label)
     }
-    private static func trailingPunct(_ text: String) -> Character? {
-        trim(text).trimmingCharacters(in: closingQuoteTrimSet).last
-    }
-    private static func endsWithPeriodOrBang(_ text: String) -> Bool {
-        let p = trailingPunct(text)
-        return p == "." || p == "!"
-    }
+    private static func trailingPunct(_ text: String) -> Character? { text.trimmed.trimmingCharacters(in: closingQuoteTrimSet).last }
+    private static func endsWithPeriodOrBang(_ text: String) -> Bool { trailingPunct(text).map { $0 == "." || $0 == "!" } ?? false }
     private static func endsWithQMark(_ text: String) -> Bool { trailingPunct(text) == "?" }
     private static func endsWithSentencePunct(_ text: String) -> Bool {
-        let p = trailingPunct(text)
-        return p == "." || p == "!" || p == "?"
+        trailingPunct(text).map { $0 == "." || $0 == "!" || $0 == "?" } ?? false
     }
     private static func hasSentBreak(_ text: String) -> Bool { DataDomainUtil.firstMatch(internalSentenceBreakRegex, in: text) != nil }
     private static func hasNumberedBlank(_ text: String) -> Bool {
@@ -951,12 +941,14 @@ public enum LegacyReviewRecovery {
     private static func hasMidColon(_ text: String) -> Bool {
         text.firstIndex(of: ":").map { text.index(after: $0) < text.endIndex } ?? false
     }
-    private static func isUpperStart(_ w: String) -> Bool { w.first.map { $0.isLetter && $0.isUppercase } ?? false }
+    private static func isUpperStart<S: StringProtocol>(_ w: S) -> Bool { w.first?.isUppercase == true }
     private static func isQuoteUpperStart(_ s: String) -> Bool { isUpperStart(s.trimmingCharacters(in: openingQuoteParenTrimSet)) }
-    private static func isQuoteLowerStart(_ w: String) -> Bool {
-        w.trimmingCharacters(in: openingQuoteParenTrimSet).first.map { $0.isLetter && $0.isLowercase } ?? false
+    private static func isQuoteLowerStart<S: StringProtocol>(_ w: S) -> Bool {
+        w.trimmingCharacters(in: openingQuoteParenTrimSet).first?.isLowercase == true
     }
-    private static func cleanAlphaLower(_ w: String) -> String { w.trimmingCharacters(in: .punctuationCharacters).lowercased() }
+    private static func cleanAlphaLower<S: StringProtocol>(_ w: S) -> String {
+        w.trimmingCharacters(in: .punctuationCharacters).lowercased()
+    }
 
     private static func isReadingHeaderCandidate(_ text: String, maxLen: Int, maxWords: Int, relaxedMaxWords: Int? = nil) -> Bool {
         let t = collapse(text)
@@ -1026,12 +1018,12 @@ public enum LegacyReviewRecovery {
     ) -> (body: String, trailing: String, trailingIsParagraph: Bool)? {
         let boundaries = findSentenceEndBoundaries(in: text)
         guard let lastB = boundaries.last else { return nil }
-        let (head, tail) = (trimSP(text[..<lastB.upperBound]), trimSP(text[lastB.upperBound...]))
+        let (head, tail) = (text[..<lastB.upperBound].trimmed, text[lastB.upperBound...].trimmed)
         guard !head.isEmpty, !tail.isEmpty, !hasNumberedBlank(tail) else { return nil }
         if trailingLeadInPhrases.contains(tail.lowercased()) {
             guard sourceIsBullet, boundaries.count >= 2 else { return nil }
             let prevB = boundaries[boundaries.count - 2]
-            let (earlier, combined) = (trimSP(text[..<prevB.upperBound]), trimSP(text[prevB.upperBound...]))
+            let (earlier, combined) = (text[..<prevB.upperBound].trimmed, text[prevB.upperBound...].trimmed)
             guard !earlier.isEmpty, !hasNumberedBlank(combined), combined.count <= 110 else { return nil }
             return (earlier, combined, true)
         }
@@ -1043,7 +1035,7 @@ public enum LegacyReviewRecovery {
 
     private static func splitTrailingPostBulletNotes(_ text: String) -> (bullet: String, tail: String)? {
         for b in findSentenceEndBoundaries(in: text) {
-            let (bullet, tail) = (trimSP(text[..<b.upperBound]), trimSP(text[b.upperBound...]))
+            let (bullet, tail) = (text[..<b.upperBound].trimmed, text[b.upperBound...].trimmed)
             if !bullet.isEmpty, !tail.isEmpty, DataDomainUtil.firstMatch(labelColonRegex, in: tail) != nil { return (bullet, tail) }
         }
         return nil
@@ -1063,11 +1055,11 @@ public enum LegacyReviewRecovery {
             var cursor = row.startIndex
             for m in matches {
                 guard let fullR = Range(m.range, in: row), let end = leftEnd(m, row) else { continue }
-                let left = trimSP(row[cursor..<end])
+                let left = row[cursor..<end].trimmed
                 if !left.isEmpty { out.append(left) }
                 cursor = fullR.upperBound
             }
-            let rest = trimSP(row[cursor...])
+            let rest = row[cursor...].trimmed
             if !rest.isEmpty { out.append(rest) }
         }
         return out
@@ -1081,14 +1073,14 @@ public enum LegacyReviewRecovery {
         }
         var out: [String] = []
         for piece in pieces {
-            let tokens = tokenizeWordsWithRanges(in: piece)
+            let tokens = piece.split(whereSeparator: \.isWhitespace)
             if tokens.count >= 4,
                let k = (1..<(tokens.count - 1)).first(where: {
-                   isUpperStart(tokens[$0].text) && noteTitleEndingNouns.contains(cleanAlphaLower(tokens[$0].text))
-                       && isUpperStart(tokens[$0 + 1].text)
+                   isUpperStart(tokens[$0]) && noteTitleEndingNouns.contains(cleanAlphaLower(tokens[$0]))
+                       && isUpperStart(tokens[$0 + 1])
                }).map({ $0 + 1 })
             {
-                let (left, right) = (trimSP(piece[..<tokens[k].range.lowerBound]), trimSP(piece[tokens[k].range.lowerBound...]))
+                let (left, right) = (piece[..<tokens[k].startIndex].trimmed, piece[tokens[k].startIndex...].trimmed)
                 if !left.isEmpty && !right.isEmpty {
                     out.append(contentsOf: [left, right])
                     continue
@@ -1099,12 +1091,8 @@ public enum LegacyReviewRecovery {
         return out
     }
 
-    private static func tokenizeWordsWithRanges(in text: String) -> [(text: String, range: Range<String.Index>)] {
-        text.split(whereSeparator: \.isWhitespace).map { (String($0), $0.startIndex..<$0.endIndex) }
-    }
-
     private static func splitLeadingHeadingFromProse(_ text: String) -> (heading: String, body: String)? {
-        let tokens = tokenizeWordsWithRanges(in: text)
+        let tokens = text.split(whereSeparator: \.isWhitespace)
         guard tokens.count >= 3 else { return nil }
         var maxBoundary = text.endIndex
         if let m = DataDomainUtil.firstMatch(numberedBlankRegex, in: text), let r = Range(m.range, in: text) {
@@ -1112,13 +1100,12 @@ public enum LegacyReviewRecovery {
         }
         if let sent = findSentenceEndBoundaries(in: text).first { maxBoundary = min(maxBoundary, sent.lowerBound) }
 
-        if tokens[1].range.lowerBound <= maxBoundary {
-            let (w0, w1) = (tokens[0].text, tokens[1].text)
-            let body = trimSP(text[tokens[1].range.lowerBound...])
+        if tokens[1].startIndex <= maxBoundary {
+            let (w0, w1) = (String(tokens[0]), tokens[1])
+            let body = text[tokens[1].startIndex...].trimmed
             if !body.isEmpty && isUpperStart(w0) && isUpperStart(w1) {
                 if standaloneNoteSectionHeadings.contains(w0.trimmingCharacters(in: colonTrimSet).lowercased()),
-                   !endsWithSentencePunct(w0)
-                { return (w0, body) }
+                   !endsWithSentencePunct(w0) { return (w0, body) }
                 let w0c = cleanAlphaLower(w0)
                 if w0c.count >= 3 && w0c == cleanAlphaLower(w1) { return (w0, body) }
             }
@@ -1129,27 +1116,25 @@ public enum LegacyReviewRecovery {
         let forbidden: Set<Character> = [",", ";", ":", ".", "!", "?"]
 
         func candidateSplit(at k: Int, minHeadingLen: Int, minBodyWords: Int) -> (heading: String, body: String)? {
-            guard tokens[k].range.lowerBound <= maxBoundary else { return nil }
-            let heading = trimSP(text[..<tokens[k].range.lowerBound])
+            guard tokens[k].startIndex <= maxBoundary else { return nil }
+            let heading = text[..<tokens[k].startIndex].trimmed
             guard (minHeadingLen...80).contains(heading.count), !heading.contains(where: forbidden.contains),
-                  isUpperStart(tokens[k].text), !noteHeadingNonEndingWords.contains(cleanAlphaLower(tokens[k - 1].text))
+                  isUpperStart(tokens[k]), !noteHeadingNonEndingWords.contains(cleanAlphaLower(tokens[k - 1]))
             else { return nil }
-            let body = trimSP(text[tokens[k].range.lowerBound...])
+            let body = text[tokens[k].startIndex...].trimmed
             return body.split(whereSeparator: \.isWhitespace).count >= minBodyWords ? (heading, body) : nil
         }
 
         for k in 1...maxK {
-            let (prevLower, currLower) = (cleanAlphaLower(tokens[k - 1].text), cleanAlphaLower(tokens[k].text))
-            if isQuoteLowerStart(tokens[k + 1].text), noteSentenceStarters.contains(currLower),
+            let (prevLower, currLower) = (cleanAlphaLower(tokens[k - 1]), cleanAlphaLower(tokens[k]))
+            if isQuoteLowerStart(tokens[k + 1]), noteSentenceStarters.contains(currLower),
                !(k == 1 && noteSentenceStarters.contains(prevLower)),
-               let split = candidateSplit(at: k, minHeadingLen: 4, minBodyWords: 3)
-            { return split }
+               let split = candidateSplit(at: k, minHeadingLen: 4, minBodyWords: 3) { return split }
         }
         if maxK >= 2 {
-            for k in 2...maxK where isQuoteLowerStart(tokens[k - 1].text) {
+            for k in 2...maxK where isQuoteLowerStart(tokens[k - 1]) {
                 if let split = candidateSplit(at: k, minHeadingLen: 8, minBodyWords: 4),
-                   hasNumberedBlank(split.body) || endsWithPeriodOrBang(split.body) || split.body.hasSuffix(":")
-                { return split }
+                   hasNumberedBlank(split.body) || endsWithPeriodOrBang(split.body) || split.body.hasSuffix(":") { return split }
             }
         }
         return nil
@@ -1165,10 +1150,8 @@ public enum LegacyReviewRecovery {
             return hit
         }
         guard needsFix else { return collapsed }
-        return trim(
-            collapsed.replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",")
-                .replacingOccurrences(of: " ?", with: "?").replacingOccurrences(of: " :", with: ":")
-                .replacingOccurrences(of: " ;", with: ";")
-        )
+        return collapsed.replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",")
+            .replacingOccurrences(of: " ?", with: "?").replacingOccurrences(of: " :", with: ":")
+            .replacingOccurrences(of: " ;", with: ";").trimmed
     }
 }

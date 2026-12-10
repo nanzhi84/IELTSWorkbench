@@ -358,28 +358,40 @@ internal enum DataDomainUtil {
         return normalized
     }
 
+    static func isRemoteURL(_ raw: String) -> Bool {
+        let lower = trimWS(raw).lowercased()
+        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+    }
+
+    static func isLocalCachedPath(_ raw: String, in store: AttachmentStore?) -> Bool {
+        guard let t = nonEmpty(raw), !isRemoteURL(t) else { return false }
+        return store.map { $0.existingFileURL(forRelativePath: t) != nil } ?? true
+    }
+
+    private static let visualDiagramTypes: Set<String> = ["map", "map_labeling", "diagram", "diagram_labeling"]
+    static func isVisualDiagramType(_ raw: String) -> Bool { visualDiagramTypes.contains(trimWS(raw).lowercased()) }
+
+    static func nonEmptyLines(_ body: String) -> [String] {
+        body.components(separatedBy: .newlines).compactMap(nonEmpty)
+    }
+
+    static func stripMarkdown(_ s: String) -> String {
+        trimWS(s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: ""))
+    }
+
+    static func derivedFixId(_ category: String, _ originalSlice: String, _ replacement: String) -> String {
+        "\(category)|\(originalSlice)|\(replacement)"
+    }
+
     static func wordSet(_ spaceSeparated: String) -> Set<String> {
         Set(spaceSeparated.split(whereSeparator: \.isWhitespace).map(String.init))
     }
 }
 
-internal extension KeyedDecodingContainer {
-    @inline(__always) func decStr(_ key: K, default fallback: String = "") -> String {
-        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
-    }
-    @inline(__always) func decOptStr(_ key: K) -> String? { try? decodeIfPresent(String.self, forKey: key) }
-    @inline(__always) func decInt(_ key: K) -> Int? { decodeLenientIntIfPresent(forKey: key) }
-    @inline(__always) func decDbl(_ key: K) -> Double? { decodeLenientDoubleIfPresent(forKey: key) }
-    @inline(__always) func decLossy<T: Decodable>(_ type: T.Type, _ key: K) -> [T] { decodeLossyArrayIfPresent(type, forKey: key) }
-    func decTrimmedStrings(_ key: K) -> [String] { decLossy(String.self, key).map(DataDomainUtil.trimWS).filter { !$0.isEmpty } }
-    func decLossyFallback<T: Decodable, L: CodingKey>(_ type: T.Type, _ key: K, _ decoder: Decoder, fallback: L) -> [T] {
-        let primary = decLossy(type, key)
-        return !primary.isEmpty ? primary : ((try? decoder.container(keyedBy: L.self))?.decLossy(type, fallback) ?? [])
-    }
+internal extension String {
+    @inline(__always) var trimmed: String { DataDomainUtil.trimWS(self) }
 }
 
-internal extension KeyedEncodingContainer {
-    mutating func encOrNil<T: Encodable>(_ value: T?, forKey key: K) throws {
-        if let value { try encode(value, forKey: key) } else { try encodeNil(forKey: key) }
-    }
+internal extension Substring {
+    @inline(__always) var trimmed: String { DataDomainUtil.trimWS(String(self)) }
 }
