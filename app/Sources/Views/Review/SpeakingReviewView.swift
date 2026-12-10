@@ -42,6 +42,7 @@ struct SpeakingReviewView: View {
     var refreshToken = 0
     var isActive = true
     let rightTabStore: SubjectiveReviewRightTabStore
+    var observabilityRecorder: ObservabilityRecorder? = nil
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
@@ -105,9 +106,14 @@ struct SpeakingReviewView: View {
         ) { leftPane(for: $0, sessionTitle: sessionTitle) }
         right: { rightPane(for: $0, sessionTitle: sessionTitle) }
         overlay: { _ in EmptyView() }
-        .onAppear { requestLoadSessionState(dismissOverlay: false) }
+        .onAppear {
+            wireSpeakingObservability()
+            requestLoadSessionState(dismissOverlay: false)
+        }
         .onDisappear {
             audioController.cleanup()
+            audioController.clearObservabilityCallbacks()
+            rightTabStore.onTabSwitched = nil
             loadGate.cancel()
             clipHost.dismissAll()
             resetLoadedSessionState()
@@ -126,6 +132,7 @@ struct SpeakingReviewView: View {
         .onChange(of: sessionReloadSignature) { oldSig, newSig in
             if oldSig?.id != newSig?.id {
                 audioController.cleanup()
+                wireSpeakingObservability()
                 selectedTurnId = nil
                 clipState.reset()
                 LocalDictionaryPopoverPresenter.shared.dismiss()
@@ -142,6 +149,22 @@ struct SpeakingReviewView: View {
         }
     }
 
+    private func wireSpeakingObservability() {
+        let recorder = observabilityRecorder
+        let sessionId = session?.id
+        let turns = loaded.turns.turns
+        rightTabStore.onTabSwitched = { from, to, trigger in
+            guard trigger != "reset", let sessionId else { return }
+            recorder?.recordUIEvent(
+                type: .reviewAction, entityType: "speaking_session", entityId: "\(sessionId)",
+                meta: ["skill": "speaking", "action": "right_tab_switch", "from": from.rawValue, "to": to.rawValue, "trigger": trigger]
+            )
+        }
+        audioController.configureObservability(sessionId: sessionId, recorder: recorder) { turnId in
+            turns.first(where: { $0.id == turnId })?.turn.part ?? 1
+        }
+    }
+
     private func clipHostPane<Content: View>(
         pane: ClipPane, sessionTitle: String, @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) -> some View {
@@ -151,6 +174,7 @@ struct SpeakingReviewView: View {
             clippedTexts: clipState.texts,
             save: .standard(
                 databaseManager: databaseManager, clipState: $clipState,
+                observabilityRecorder: observabilityRecorder,
                 onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
             ),
             content: content
@@ -202,11 +226,20 @@ struct SpeakingReviewView: View {
     }
 
     private func selectTurn(_ targetTurnId: Int64) {
-        guard selectedTurnId != targetTurnId, loaded.turns.turns.contains(where: { $0.id == targetTurnId }) else { return }
+        guard selectedTurnId != targetTurnId, let target = loaded.turns.turns.first(where: { $0.id == targetTurnId }) else { return }
+        let previousTurnId = selectedTurnId
         audioController.cleanup()
         clipHost.dismissAll()
         selectedTurnId = targetTurnId
         turnTopScrollToken = UUID()
+        observabilityRecorder?.recordUIEvent(
+            type: .reviewAction, entityType: "speaking_turn", entityId: "\(targetTurnId)",
+            meta: [
+                "skill": "speaking", "session_id": "\(session?.id ?? 0)", "action": "turn_switch",
+                "from_turn_id": "\(previousTurnId ?? 0)", "to_turn_id": "\(targetTurnId)",
+                "part": "\(target.turn.part)",
+            ]
+        )
     }
 
     private func handleSpeakingKeyDown(_ event: NSEvent) -> Bool {
@@ -278,16 +311,24 @@ struct SpeakingReviewView: View {
         let legacySourceTest = activeSession.topicTitle.dsTrimmed
         let db = databaseManager
         let attachmentStore = db.attachmentStore
+        let recorder = observabilityRecorder
 
         loadGate.run(work: {
+            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let rawTurns = try db.fetchSpeakingTurns(sessionId: sessionId)
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
-            return (
-                sessionTurns,
-                SpeakingSessionReviewPayload.decode(from: reviewJSON),
-                ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody),
-                Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
-            )
+            let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
+            let summaryEntries = ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody)
+            let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+            if elapsedMs > 50.0 {
+                recorder?.recordPerfSample(
+                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                    meta: ["component": "speaking_build_session_turns", "session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
+                )
+            }
+            return (sessionTurns, review, summaryEntries, clippedTexts)
         }) { result in
             guard session?.id == sessionId, !loadGate.deferIfInactive(isActive, flag: dismissOverlay) else { return }
             switch result {
@@ -298,6 +339,7 @@ struct SpeakingReviewView: View {
                     loadedSessionId: sessionId, turns: sessionTurns, review: payload.1,
                     reviewSource: reviewJSON, summarySource: summaryMd, summaryEntries: payload.2
                 )
+                wireSpeakingObservability()
                 sessionDataEpoch &+= 1
                 clipState.replace(with: payload.3)
 
@@ -341,7 +383,13 @@ struct SpeakingReviewView: View {
     ) -> [String] {
         let sources = (!legacySourceTest.isEmpty && legacySourceTest != sourceTest) ? [sourceTest, legacySourceTest] : [sourceTest]
         return ObjectiveReviewNavigation.collectUniqueTexts(sources.map { source in
-            (try? db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: source)).clips.map(\.selectedText)) ?? []
+            do {
+                return try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: source)).clips.map(\.selectedText)
+            } catch {
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.ui.warning("Speaking review failed to fetch study clips (\(source, privacy: .public)): \(detail, privacy: .public)")
+                return []
+            }
         })
     }
 

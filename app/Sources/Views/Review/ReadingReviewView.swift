@@ -65,6 +65,7 @@ struct ReadingReviewView: View {
             activeSelectedQuestionId: selectedQuestion?.id, dataEpoch: renderDataEpoch, onBumpDataEpoch: { renderDataEpoch &+= 1 },
             onlyWrong: $onlyWrong, selectedErrorType: $selectedErrorType,
             hosts: hosts, refreshToken: refreshToken, partFocusRequest: partFocusRequest,
+            observabilityRecorder: observabilityRecorder,
             onLoad: { reset, _ in loadData(resetSelection: reset) },
             onClearEmpty: clearEmptyState,
             onLogChanged: { partTracker.reset() },
@@ -244,16 +245,27 @@ struct ReadingReviewView: View {
         }
         let db = databaseManager
         let targetLog = log
+        let recorder = observabilityRecorder
 
         hosts.loadGate.run(work: {
             let (bundle, clips) = try ObjectiveReviewNavigation.fetchBundleAndClips(db: db, log: targetLog, skill: .reading)
             let fetchedMaterials = bundle.materials.map(LegacyReviewRecovery.normalizeReadingMaterial)
             let groupsUnchanged = zip(bundle.materials, fetchedMaterials).allSatisfy { $0.questionGroups == $1.questionGroups }
-            return Self.buildRenderModel(
+            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let built = Self.buildRenderModel(
                 logId: targetLog.id, questions: bundle.items, materials: fetchedMaterials,
                 preRecoveredBundle: groupsUnchanged ? bundle.recoveredGroups : nil,
                 clippedTexts: clips, attachmentStore: db.attachmentStore
             )
+            let buildMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+            if buildMs > 50.0 {
+                recorder?.recordPerfSample(
+                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+                    value: (buildMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                    meta: ["component": "reading_build_render_model", "log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
+                )
+            }
+            return built
         }) { result in
             guard self.log?.id == targetLog.id else { return }
             state.handleLoadResult(

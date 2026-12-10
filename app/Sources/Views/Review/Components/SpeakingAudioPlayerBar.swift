@@ -1,4 +1,5 @@
 import Combine
+import IELTSData
 import SwiftUI
 
 enum SpeakingAudioTrackKind: String, Hashable, Sendable {
@@ -22,10 +23,61 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         missingFileError: "本地音频文件不存在"
     )
     private var forwardCancellable: AnyCancellable?
+    private weak var observabilityRecorder: ObservabilityRecorder?
+    private var activeSessionId: Int64?
+    private var turnPartResolver: ((Int64) -> Int)?
     @Published private(set) var activeTrackId: SpeakingAudioTrackID?
 
     init() {
         forwardCancellable = base.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+    }
+
+    func configureObservability(
+        sessionId: Int64?,
+        recorder: ObservabilityRecorder?,
+        turnPartResolver: @escaping (Int64) -> Int
+    ) {
+        self.activeSessionId = sessionId
+        self.observabilityRecorder = recorder
+        self.turnPartResolver = turnPartResolver
+        base.onAudioPlaySpanCompleted = { [weak recorder] span in
+            recorder?.recordAudioSpan(span)
+        }
+        base.onAudioError = { [weak self, weak recorder] code, message in
+            let track = self?.activeTrackId
+            let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+            recorder?.recordUIEvent(
+                type: .uiError, entityType: "speaking_audio", entityId: code,
+                meta: [
+                    "source_module": "speaking_audio", "source": "speaking_audio",
+                    "code": code, "session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                    "message": sanitized,
+                ]
+            )
+        }
+        base.onAudioLoaded = { [weak self, weak recorder] loadMs, url in
+            guard loadMs > 50.0 else { return }
+            let track = self?.activeTrackId
+            recorder?.recordPerfSample(
+                kind: .fluidity, metricName: ObsPerfMetricName.audioLoadMs,
+                value: (loadMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                meta: [
+                    "skill": "speaking", "session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                    "file": url.lastPathComponent,
+                ]
+            )
+        }
+    }
+
+    func clearObservabilityCallbacks() {
+        base.onAudioPlaySpanCompleted = nil
+        base.onAudioError = nil
+        base.onAudioLoaded = nil
+        observabilityRecorder = nil
+        activeSessionId = nil
+        turnPartResolver = nil
     }
 
     func isActiveTrack(_ trackId: SpeakingAudioTrackID, localURL: URL) -> Bool {
@@ -77,7 +129,12 @@ final class SpeakingAudioPlaybackController: ObservableObject {
     private func loadAndPlay(trackId: SpeakingAudioTrackID, localURL: URL, seekTo initialSeekSeconds: Double?) {
         activeTrackId = trackId
         base.cleanup()
-        base.load(localURL: localURL)
+        let resolvedPart = turnPartResolver?(trackId.turnId) ?? 1
+        base.setObservabilityContext(
+            logId: activeSessionId, part: resolvedPart,
+            triggerPrefix: "speaking:\(trackId.kind.rawValue):t\(trackId.turnId):"
+        )
+        base.load(localURL: localURL, part: resolvedPart)
         if let seek = initialSeekSeconds, seek > 0 { base.seek(to: seek, autoPlay: true) } else { base.play() }
     }
 }

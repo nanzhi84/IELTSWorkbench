@@ -154,6 +154,7 @@ struct ReviewClipState {
 
 struct ReviewClipSaveContext {
     let databaseManager: DatabaseManager
+    var observabilityRecorder: ObservabilityRecorder? = nil
     let onSaved: (String?) -> Void
     let onError: (String) -> Void
     let onOptimisticSave: (String) -> Void
@@ -163,12 +164,14 @@ struct ReviewClipSaveContext {
     static func standard(
         databaseManager: DatabaseManager,
         clipState: Binding<ReviewClipState>,
+        observabilityRecorder: ObservabilityRecorder? = nil,
         onClipSaved: (() -> Void)? = nil,
         onDataChanged: (() -> Void)? = nil,
         onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
     ) -> Self {
         Self(
             databaseManager: databaseManager,
+            observabilityRecorder: observabilityRecorder,
             onSaved: {
                 clipState.wrappedValue.confirm($0)
                 if let onClipSaved { onClipSaved() } else { onDataChanged?() }
@@ -224,14 +227,15 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         selectionCoordinator.clearSelection()
     }
 
-    func present(in pane: Pane, draft: SelectionClipDraft) {
+    func present(in pane: Pane, draft: SelectionClipDraft, saveTrigger: String? = nil) {
         dismissOthers(except: pane)
-        clipController(for: pane).present(draft)
+        clipController(for: pane).present(draft, saveTrigger: saveTrigger)
     }
 
     func presentDirectPhrase(
         in pane: Pane, phrase: String, contextSentence: String, noteHint: String,
-        skill: Skill, sourceTest: String, sourceURL: String = "", anchorRect: CGRect
+        skill: Skill, sourceTest: String, sourceURL: String = "", anchorRect: CGRect,
+        saveTrigger: String = "direct_phrase"
     ) {
         guard let cleanPhrase = phrase.dsNonEmpty else { return }
         selectionCoordinator.clearSelection()
@@ -245,14 +249,20 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
                 sourceURL: sourceURL, anchorX: Double(anchorRect.minX), anchorY: Double(anchorRect.minY),
                 anchorWidth: Double(anchorRect.width), anchorHeight: Double(anchorRect.height),
                 overlapsHighlight: false, pageHighlightCount: 0
-            )
+            ),
+            saveTrigger: saveTrigger
         )
     }
 
-    func saveDraft(_ draft: SelectionClipDraft, in pane: Pane, save: ReviewClipSaveContext, clearSelection: (() -> Void)? = nil) {
+    func saveDraft(
+        _ draft: SelectionClipDraft, in pane: Pane, save: ReviewClipSaveContext,
+        trigger: String? = nil, clearSelection: (() -> Void)? = nil
+    ) {
         dismissOthers(except: pane)
-        if clipController(for: pane).save(
-            draft, databaseManager: save.databaseManager, onSaved: { save.onSaved(draft.selectedText) },
+        let host = clipController(for: pane)
+        if let recorder = save.observabilityRecorder { host.observabilityRecorder = recorder }
+        if host.save(
+            draft, databaseManager: save.databaseManager, trigger: trigger, onSaved: { save.onSaved(draft.selectedText) },
             onError: save.onError, onOptimisticSave: save.onOptimisticSave, onSaveRollback: save.onSaveRollback
         ) {
             if let clearSelection { clearSelection() } else { selectionCoordinator.clearSelection() }
@@ -265,7 +275,7 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
     ) {
         saveDraft(
             payload.toSelectionClipDraft(skill: skill, sourceTest: sourceTest.dsTrimmed, sourceURL: sourceURL),
-            in: pane, save: save, clearSelection: clearSelection
+            in: pane, save: save, trigger: "quick", clearSelection: clearSelection
         )
     }
 }
@@ -284,7 +294,8 @@ struct ReviewClipPaneHost<Pane: Hashable, Content: View>: View {
         let host = coordinator.clipController(for: pane)
         ClipHostContainer(
             anchorRef: coordinator.anchorRef(for: pane), host: host, databaseManager: save.databaseManager,
-            lookupStore: coordinator.lookupStore(for: pane), isSuppressed: isSuppressed,
+            lookupStore: coordinator.lookupStore(for: pane), observabilityRecorder: save.observabilityRecorder,
+            isSuppressed: isSuppressed,
             selectionCoordinator: coordinator.selectionCoordinator, clipTargetContext: clipTargetContext,
             onLookUp: onLookUp, onClearSelection: onClearSelection,
             onClipSaved: { save.onSaved(host.lastSavedSelectedText) },

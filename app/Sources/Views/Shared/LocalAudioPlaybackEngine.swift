@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import IELTSData
 
 extension Double {
     var positiveFiniteDuration: Double? { (isFinite && self > 0) ? self : nil }
@@ -131,15 +132,28 @@ public final class LocalAudioPlaybackEngine {
         for session: LocalAudioPlaybackSession, isStillCurrent: @escaping @MainActor @Sendable () -> Bool,
         onDurationLoaded: @escaping @MainActor @Sendable (Double) -> Void,
         onUnplayable: @escaping @MainActor @Sendable (String) -> Void,
-        onDecodeError: @escaping @MainActor @Sendable (String) -> Void
+        onDecodeError: @escaping @MainActor @Sendable (String) -> Void,
+        onDecodeFailureDetail: (@MainActor @Sendable (String, Error) -> Void)? = nil
     ) {
         durationLoadTask?.cancel()
         durationLoadTask = Task { @MainActor [weak self] in
-            let loaded = try? await session.asset.load(.isPlayable, .duration)
-            guard !Task.isCancelled, let self, self.playerGeneration == session.generation, isStillCurrent() else { return }
-            guard let (isPlayable, cmDuration) = loaded else { return onDecodeError("本地音频无法解码") }
-            guard isPlayable else { return onUnplayable("本地音频格式不受支持或已损坏") }
-            if let secs = CMTimeGetSeconds(cmDuration).positiveFiniteDuration { onDurationLoaded(secs) }
+            do {
+                let (isPlayable, cmDuration) = try await session.asset.load(.isPlayable, .duration)
+                guard !Task.isCancelled, let self, self.playerGeneration == session.generation, isStillCurrent() else { return }
+                guard isPlayable else {
+                    ObsLog.ui.warning("Local audio marked unplayable: \(session.asset.url.lastPathComponent, privacy: .public)")
+                    return onUnplayable("本地音频格式不受支持或已损坏")
+                }
+                if let secs = CMTimeGetSeconds(cmDuration).positiveFiniteDuration { onDurationLoaded(secs) }
+            } catch {
+                guard !Task.isCancelled, let self, self.playerGeneration == session.generation, isStillCurrent() else { return }
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.ui.error(
+                    "Local audio asset load failed (\(session.asset.url.lastPathComponent, privacy: .public)): \(detail, privacy: .public)"
+                )
+                onDecodeFailureDetail?(detail, error)
+                onDecodeError("本地音频无法解码")
+            }
         }
     }
 

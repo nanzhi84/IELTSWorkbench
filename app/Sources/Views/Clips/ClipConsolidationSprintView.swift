@@ -2,6 +2,137 @@ import AppKit
 import IELTSData
 import SwiftUI
 
+@MainActor
+private final class SprintSessionTracker {
+    private weak var recorder: ObservabilityRecorder?
+    private var activeSprintId: String?
+    private var scopeLabel = "all"
+    private var initialCount = 0
+    private var includeEarlyCooldown = false
+    private var totalJudgments = 0
+    private var passedJudgments = 0
+    private var settledCount = 0
+    private var promotedCount = 0
+    private var accumulatedActiveSec: TimeInterval = 0
+    private var activeResumeUptime: TimeInterval?
+    private var isAppActive = true
+    private var isWindowVisible = true
+    private var isTabActive = true
+    private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
+
+    private var isCounting: Bool { activeSprintId != nil && isAppActive && isWindowVisible && isTabActive }
+
+    deinit {
+        let box = tokenBox
+        dsRunOnMain { MainActor.assumeIsolated { Self.unregister(box) } }
+    }
+
+    private static func unregister(_ box: UncheckedSendableBox<UInt64?>) {
+        guard let token = box.value else { return }
+        box.value = nil
+        ObservabilityLifecycleBridge.shared.unregister(token)
+    }
+
+    func attach(recorder: ObservabilityRecorder?, isTabActive: Bool) {
+        self.recorder = recorder
+        self.isTabActive = isTabActive
+        isAppActive = NSApp?.isActive ?? true
+        let activeWindow = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp?.windows.first(where: { $0.canBecomeMain })
+        let liveVisible = !(NSApp?.isHidden ?? false) && !(activeWindow?.isMiniaturized ?? false)
+        isWindowVisible = ObservabilityLifecycleBridge.shared.isWindowVisible && liveVisible
+        syncClock()
+        guard tokenBox.value == nil else { return }
+        tokenBox.value = ObservabilityLifecycleBridge.shared.register(
+            onResignActive: { [weak self] in self?.setForeground(appActive: false) },
+            onBecomeActive: { [weak self] in self?.setForeground(appActive: true) },
+            onVisibilityChanged: { [weak self] in self?.setForeground(windowVisible: $0) },
+            onTerminate: { [weak self] in self?.end(reason: "app_terminate") }
+        )
+    }
+
+    func detach(reason: String) {
+        end(reason: reason)
+        Self.unregister(tokenBox)
+    }
+
+    func setTabActive(_ active: Bool) { setForeground(tabActive: active) }
+
+    func start(
+        recorder: ObservabilityRecorder?, scope: String, initialCount: Int,
+        includeEarlyCooldown: Bool, modePreference: String, isTabActive: Bool
+    ) {
+        self.recorder = recorder
+        self.isTabActive = isTabActive
+        if activeSprintId != nil { end(reason: "restart") }
+        let sprintId = UUID().uuidString.lowercased()
+        activeSprintId = sprintId
+        scopeLabel = scope
+        self.initialCount = initialCount
+        self.includeEarlyCooldown = includeEarlyCooldown
+        totalJudgments = 0
+        passedJudgments = 0
+        settledCount = 0
+        promotedCount = 0
+        accumulatedActiveSec = 0
+        activeResumeUptime = isCounting ? ProcessInfo.processInfo.systemUptime : nil
+        recorder?.recordUIEvent(
+            type: .sprintSession, entityType: "sprint", entityId: sprintId,
+            meta: [
+                "phase": "start", "scope": scope, "initial_count": "\(initialCount)",
+                "early_cooldown": includeEarlyCooldown ? "1" : "0", "mode_pref": modePreference,
+            ]
+        )
+    }
+
+    func recordJudgment(passed: Bool, settledCount: Int, promotedCount: Int) {
+        guard activeSprintId != nil else { return }
+        totalJudgments += 1
+        if passed { passedJudgments += 1 }
+        self.settledCount = settledCount
+        self.promotedCount = promotedCount
+    }
+
+    func end(reason: String) {
+        guard let sprintId = activeSprintId else { return }
+        flushActiveClock()
+        let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
+        let passRate = totalJudgments > 0 ? Double(passedJudgments) / Double(totalJudgments) : 0.0
+        activeSprintId = nil
+        accumulatedActiveSec = 0
+        recorder?.recordUIEvent(
+            type: .sprintSession, entityType: "sprint", entityId: sprintId, durationMs: durationMs,
+            meta: [
+                "phase": "end", "reason": reason, "scope": scopeLabel,
+                "initial_count": "\(initialCount)", "settled": "\(settledCount)",
+                "total_judgments": "\(totalJudgments)", "passed_judgments": "\(passedJudgments)",
+                "pass_rate": String(format: "%.3f", passRate), "promoted": "\(promotedCount)",
+                "early_cooldown": includeEarlyCooldown ? "1" : "0",
+            ]
+        )
+    }
+
+    private func setForeground(appActive: Bool? = nil, windowVisible: Bool? = nil, tabActive: Bool? = nil) {
+        if let appActive { isAppActive = appActive }
+        if let windowVisible { isWindowVisible = windowVisible }
+        if let tabActive { isTabActive = tabActive }
+        syncClock()
+    }
+
+    private func flushActiveClock() {
+        guard let started = activeResumeUptime else { return }
+        accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
+        activeResumeUptime = nil
+    }
+
+    private func syncClock() {
+        if isCounting {
+            if activeResumeUptime == nil { activeResumeUptime = ProcessInfo.processInfo.systemUptime }
+        } else {
+            flushActiveClock()
+        }
+    }
+}
+
 struct ClipConsolidationSprintView: View {
     let databaseManager: DatabaseManager
     let navigationFilter: ClipNavigationFilter
@@ -104,6 +235,7 @@ struct ClipConsolidationSprintView: View {
     @FocusState private var isAnswerFieldFocused: Bool
     @State private var answerFocusGeneration: UInt64 = 0
     @State private var isQuickNoteFocused = false
+    @State private var sprintTracker = SprintSessionTracker()
 
     private var modePreference: ConsolidationModePreference { ConsolidationModePreference(rawValue: modePreferenceRaw) ?? .smart }
     private var currentItem: SprintQueueItem? {
@@ -153,10 +285,12 @@ struct ClipConsolidationSprintView: View {
         .onChange(of: colorScheme) { _, next in if let clip = displayedClip { cardRenderCache = .build(from: clip, colorScheme: next) } }
         .onAppear {
             isTornDown = false
+            sprintTracker.attach(recorder: observabilityRecorder, isTabActive: isActive)
             startSprint(includeEarlyCooldown: false)
         }
         .onDisappear { teardownSprint() }
         .onChange(of: isActive) { _, active in
+            sprintTracker.setTabActive(active)
             if !active {
                 cancelPendingTasks(load: false)
                 isQuickNoteFocused = false
@@ -613,8 +747,18 @@ struct ClipConsolidationSprintView: View {
     private func teardownSprint() {
         isTornDown = true
         sprintSessionGeneration &+= 1
+        sprintTracker.detach(reason: "view_disappear")
         cancelPendingTasks()
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
+    }
+
+    private static func sprintScopeLabel(_ filter: ClipNavigationFilter) -> String {
+        switch filter {
+        case .all: "all"
+        case .skill(let skill): "skill:\(skill.rawValue)"
+        case .source(let skill, let source): "source:\(skill.rawValue):\(source)"
+        case .unclassified(let skill): "unclassified:\(skill.rawValue)"
+        }
     }
 
     private func resignAnswerFocus() {
@@ -661,6 +805,14 @@ struct ClipConsolidationSprintView: View {
                     }
                 }
                 if !built.items.isEmpty {
+                    sprintTracker.start(
+                        recorder: observabilityRecorder,
+                        scope: Self.sprintScopeLabel(filter),
+                        initialCount: built.items.count,
+                        includeEarlyCooldown: includeEarlyCooldown,
+                        modePreference: modePreference.rawValue,
+                        isTabActive: isActive
+                    )
                     if captureAutoReveal {
                         resignAnswerFocus()
                         card.isRevealed = true
@@ -807,6 +959,9 @@ struct ClipConsolidationSprintView: View {
             )
         }, onComplete: { result in
             if case .success(let persisted) = result {
+                sprintTracker.recordJudgment(
+                    passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted)
+                )
                 observabilityRecorder?.recordUIEvent(
                     type: .clipRecall, entityType: "clip", entityId: "\(persisted.clip.id)",
                     meta: [
@@ -864,6 +1019,7 @@ struct ClipConsolidationSprintView: View {
             }
             beginActiveCard()
         } else {
+            sprintTracker.end(reason: "completed")
             syncPendingMutationsIfNeeded()
             animate(0.16) { phase = .summary }
         }
@@ -871,6 +1027,7 @@ struct ClipConsolidationSprintView: View {
 
     private func exitSprint() {
         if card.isEditingQuickNote { commitQuickNoteEdit() }
+        sprintTracker.end(reason: "user_exit")
         teardownSprint()
         syncPendingMutationsIfNeeded()
         onExit()

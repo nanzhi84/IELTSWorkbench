@@ -24,6 +24,7 @@ struct WritingReviewView: View {
     var refreshToken = 0
     var isActive = true
     let rightTabStore: SubjectiveReviewRightTabStore
+    var observabilityRecorder: ObservabilityRecorder? = nil
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
@@ -59,9 +60,15 @@ struct WritingReviewView: View {
         }
     }
 
-    private func setPromptPresented(_ presented: Bool) {
+    private func setPromptPresented(_ presented: Bool, userInitiated: Bool = false) {
         guard isPromptPresented != presented else { return }
         promptPopoverStore.setPromptPresented(presented)
+        if userInitiated, let subId = submission?.id {
+            observabilityRecorder?.recordUIEvent(
+                type: .reviewAction, entityType: "writing_submission", entityId: "\(subId)",
+                meta: ["skill": "writing", "action": "toggle_prompt", "presented": presented ? "1" : "0"]
+            )
+        }
         LocalDictionaryPopoverPresenter.shared.dismiss()
         clipHost.selectionCoordinator.clearSelection()
         if presented {
@@ -109,8 +116,12 @@ struct WritingReviewView: View {
                 promptPopoverOverlay(for: sub, sourceTest: sourceTest, resolvedChartPaths: paths, isResolvingCharts: isResolving)
             }
         }
-        .onAppear { requestAuxiliaryReload(resetSelection: false) }
+        .onAppear {
+            wireRightTabObservability()
+            requestAuxiliaryReload(resetSelection: false)
+        }
         .onDisappear {
+            rightTabStore.onTabSwitched = nil
             auxLoadGate.cancel()
             dismissAllOverlaysAndSelections()
             promptPopoverStore.resetCharts(isResolving: false)
@@ -125,6 +136,7 @@ struct WritingReviewView: View {
         }
         .onChange(of: refreshToken) { _, _ in requestAuxiliaryReload(resetSelection: false) }
         .onChange(of: submission?.id) { _, _ in
+            wireRightTabObservability()
             setPromptPresented(false)
             LocalDictionaryPopoverPresenter.shared.dismiss()
             clipHost.clearAllLookups()
@@ -153,9 +165,22 @@ struct WritingReviewView: View {
         .sheet(item: $zoomedImageItem) { ReviewImagePreviewSheet(image: $0.image, title: $0.title) }
     }
 
+    private func wireRightTabObservability() {
+        let recorder = observabilityRecorder
+        let subId = submission?.id
+        rightTabStore.onTabSwitched = { from, to, trigger in
+            guard trigger != "reset", let subId else { return }
+            recorder?.recordUIEvent(
+                type: .reviewAction, entityType: "writing_submission", entityId: "\(subId)",
+                meta: ["skill": "writing", "action": "right_tab_switch", "from": from.rawValue, "to": to.rawValue, "trigger": trigger]
+            )
+        }
+    }
+
     private var clipSaveContext: ReviewClipSaveContext {
         .standard(
             databaseManager: databaseManager, clipState: $clipState,
+            observabilityRecorder: observabilityRecorder,
             onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
         )
     }
@@ -196,7 +221,7 @@ struct WritingReviewView: View {
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, fallbackEssayBlocks: resolved.blocks,
                 hasPromptOrChart: hasPromptOrChart, promptPopoverStore: promptPopoverStore, expansionStore: expansionStore,
                 clipContext: clipContext, fallbackSurfaceController: fallbackSurfaceController,
-                onTogglePrompt: { setPromptPresented(!isPromptPresented) },
+                onTogglePrompt: { setPromptPresented(!isPromptPresented, userInitiated: true) },
                 onDismissOverlaysForToggle: dismissAllOverlaysAndSelections,
                 onClipFromFallbackSelection: { selection in
                     if let selection {
@@ -327,11 +352,28 @@ struct WritingReviewView: View {
         if rawPaths.isEmpty { promptPopoverStore.resetCharts() }
         else if resetSelection || promptPopoverStore.resolvedChartPaths.isEmpty { promptPopoverStore.resetCharts(isResolving: true) }
         let db = databaseManager
+        let recorder = observabilityRecorder
         auxLoadGate.run(work: {
-            let clips = (try? db.fetchWritingClippedTexts(for: sub)) ?? []
+            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let clips: [String]
+            do {
+                clips = try db.fetchWritingClippedTexts(for: sub)
+            } catch {
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.ui.warning("Writing review failed to fetch study clips (sub_id=\(sub.id)): \(detail, privacy: .public)")
+                clips = []
+            }
             let charts = ObjectiveReviewNavigation.collectUniqueTexts([
                 rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) },
             ])
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+            if elapsedMs > 50.0 {
+                recorder?.recordPerfSample(
+                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                    meta: ["component": "writing_review_aux_load", "submission_id": "\(sub.id)"]
+                )
+            }
             return (clips, charts)
         }) { result in
             guard submission?.id == sub.id, case .success(let loaded) = result,

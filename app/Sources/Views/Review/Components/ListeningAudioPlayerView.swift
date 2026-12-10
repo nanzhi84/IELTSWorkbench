@@ -40,6 +40,8 @@ final class ListeningAudioController: ObservableObject {
     var onCurrentTimeChanged: ((Double) -> Void)?
     var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)?
     var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
+    var onAudioError: ((_ code: String, _ message: String) -> Void)?
+    var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
 
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
@@ -81,6 +83,8 @@ final class ListeningAudioController: ObservableObject {
     private var player: AVPlayer? { engine.player }
     private var cleanupBox: LocalAudioPlayerCleanupBox { engine.cleanupBox }
     private var activeLogId: Int64?
+    private var spanTriggerPrefix: String?
+    private var loadStartNs: UInt64?
     private var activeSpan: ActiveAudioSpan?
     private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
     private var lastAppliedRate: Float = 1.0
@@ -118,7 +122,15 @@ final class ListeningAudioController: ObservableObject {
         segment.localAudioURL ?? configuredParts.compactMap(\.localAudioURL).first
     }
 
+    func setObservabilityContext(logId: Int64?, part: Int = 1, triggerPrefix: String? = nil) {
+        if activeLogId != logId { flushActiveSpan() }
+        activeLogId = logId
+        activePart = part
+        spanTriggerPrefix = triggerPrefix
+    }
+
     func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
+        spanTriggerPrefix = nil
         if activeLogId != logId {
             flushActiveSpan()
             activeLogId = logId
@@ -139,13 +151,27 @@ final class ListeningAudioController: ObservableObject {
         switch LocalAudioPlaybackEngine.validateLocalFile(localURL) {
         case .valid(let validated): url = validated
         case .missing:
+            if let msg = missingFileErrorMessage {
+                let name = localURL?.lastPathComponent ?? "nil"
+                ObsLog.ui.warning("Local audio file missing (\(name, privacy: .public)): \(msg, privacy: .public)")
+                onAudioError?("audio_file_missing", "\(msg) (\(name))")
+            }
             return failLoad(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
-        case .emptyOrDirectory(let message), .unreadable(let message):
+        case .emptyOrDirectory(let message):
+            let name = localURL?.lastPathComponent ?? "nil"
+            ObsLog.ui.error("Local audio file empty/dir (\(name, privacy: .public)): \(message, privacy: .public)")
+            onAudioError?("audio_file_empty", "\(message) (\(name))")
+            return failLoad(loadedURL: localURL, errorMessage: message)
+        case .unreadable(let message):
+            let name = localURL?.lastPathComponent ?? "nil"
+            ObsLog.ui.error("Local audio file unreadable (\(name, privacy: .public)): \(message, privacy: .public)")
+            onAudioError?("audio_file_unreadable", "\(message) (\(name))")
             return failLoad(loadedURL: localURL, errorMessage: message)
         }
         if loadedURL == url, player != nil, (isReady || isLoading), loadErrorMessage == nil { return }
 
         teardownPlayer()
+        loadStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let session = engine.preparePlayer(for: url)
         resetPlaybackState(loadedURL: url, isLoading: true, errorMessage: nil)
         attachObservers(to: session.player, item: session.item, generation: session.generation)
@@ -154,12 +180,18 @@ final class ListeningAudioController: ObservableObject {
             onDurationLoaded: { [weak self] in self?.duration = $0 },
             onUnplayable: { [weak self] msg in
                 self?.flushActiveSpan(endSec: self?.resolvedPlaybackPositionSeconds())
+                self?.loadStartNs = nil
                 self?.markFailed(msg)
+                self?.onAudioError?("audio_unplayable", "\(msg) (\(url.lastPathComponent))")
             },
             onDecodeError: { [weak self] msg in
                 guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
+                self.loadStartNs = nil
                 self.isLoading = false
                 self.loadErrorMessage = msg
+            },
+            onDecodeFailureDetail: { [weak self] detail, _ in
+                self?.onAudioError?("audio_decode_failed", "\(url.lastPathComponent): \(detail)")
             }
         )
     }
@@ -284,6 +316,8 @@ final class ListeningAudioController: ObservableObject {
     func cleanup() {
         teardownPlayer()
         activeLogId = nil
+        spanTriggerPrefix = nil
+        loadStartNs = nil
         configuredParts = []
         resetPlaybackState(loadedURL: nil, errorMessage: nil)
     }
@@ -318,6 +352,12 @@ final class ListeningAudioController: ObservableObject {
                 guard let self else { return }
                 self.isLoading = false
                 self.loadErrorMessage = nil
+                if let startNs = self.loadStartNs {
+                    self.loadStartNs = nil
+                    let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                    let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
+                    if let url = self.loadedURL { self.onAudioLoaded?(loadMs, url) }
+                }
                 if !self.isReady { self.isReady = true }
                 if self.duration <= 0, let dur = self.engine.resolveItemDuration() { self.duration = dur }
                 if let pendingSeek = self.pendingSeekAfterReady {
@@ -332,8 +372,12 @@ final class ListeningAudioController: ObservableObject {
             },
             onFailed: { [weak self] errorMessage in
                 guard let self else { return }
+                self.loadStartNs = nil
                 self.flushActiveSpan(endSec: self.resolvedPlaybackPositionSeconds())
                 self.markFailed(errorMessage)
+                let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+                ObsLog.ui.error("AVPlayerItem failed: \(sanitized, privacy: .public)")
+                self.onAudioError?("player_item_failed", sanitized)
             }
         )
 
@@ -368,6 +412,9 @@ final class ListeningAudioController: ObservableObject {
                 self.flushActiveSpan(endSec: self.resolvedPlaybackPositionSeconds())
                 self.isPlaying = false
                 self.loadErrorMessage = errorMessage
+                let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+                ObsLog.ui.error("AVPlayerItem failed to play to end: \(sanitized, privacy: .public)")
+                self.onAudioError?("failed_to_play_to_end", sanitized)
             }
         )
     }
@@ -380,9 +427,10 @@ final class ListeningAudioController: ObservableObject {
             activeSpan = nil
             return
         }
+        let resolvedTrigger = spanTriggerPrefix.map { "\($0)\(trigger)" } ?? trigger
         activeSpan = ActiveAudioSpan(
             logId: logId, partIndex: activePart, startSec: clamped(startSec),
-            playbackRate: Double(playbackRate), trigger: trigger
+            playbackRate: Double(playbackRate), trigger: resolvedTrigger
         )
     }
 

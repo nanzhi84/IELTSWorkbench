@@ -298,8 +298,10 @@ public struct VocabClipsView: View {
                 items: ClipMasteredFilter.allCases,
                 selection: Binding(get: { masteredFilter }, set: {
                     guard masteredFilter != $0 else { return }
+                    let previous = masteredFilter
                     enqueuePendingNoteFlushIfNeeded()
                     masteredFilter = $0
+                    recordClipAction("filter_mastered", entityId: $0.rawValue, meta: ["from": previous.rawValue, "to": $0.rawValue])
                 }),
                 title: \.displayName
             )
@@ -397,7 +399,13 @@ public struct VocabClipsView: View {
                 DSInputField(
                     text: $searchQuery, placeholder: "搜索", icon: .searchNormal, size: .regular,
                     showsClearButton: true, clearTooltip: "清除 Esc",
-                    onClear: clearAndCloseSearch, onSubmit: { isSearchFieldFocused = false }
+                    onClear: clearAndCloseSearch, onSubmit: {
+                        isSearchFieldFocused = false
+                        let q = searchQuery.dsTrimmed
+                        if !q.isEmpty {
+                            recordClipAction("search_query", meta: ["query_len": "\(q.count)", "result_count": "\(filteredRowModels.count)"])
+                        }
+                    }
                 )
                 .focused($isSearchFieldFocused)
                 .padding(.horizontal, DS.Space.s6)
@@ -447,9 +455,32 @@ public struct VocabClipsView: View {
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isSearchBarVisible)
     }
 
+    private func recordClipAction(
+        _ action: String, entityType: String = "clips_view", entityId: String? = nil, meta: [String: String] = [:]
+    ) {
+        var resolved = meta
+        resolved["action"] = action
+        observabilityRecorder?.recordUIEvent(
+            type: .clipAction, entityType: entityType, entityId: entityId ?? action, meta: resolved
+        )
+    }
+
+    private static func navigationFilterLabel(_ filter: ClipNavigationFilter) -> String {
+        switch filter {
+        case .all: "all"
+        case .skill(let skill): "skill:\(skill.rawValue)"
+        case .source(let skill, let source): "source:\(skill.rawValue):\(source)"
+        case .unclassified(let skill): "unclassified:\(skill.rawValue)"
+        }
+    }
+
     private func openSearch(seedText: String?) {
+        let wasVisible = isSearchBarVisible
         if let seedText, !seedText.isEmpty { searchQuery.append(seedText) }
         isSearchExpanded = true
+        if !wasVisible {
+            recordClipAction("search_open", meta: ["seeded": (seedText?.isEmpty == false) ? "1" : "0"])
+        }
         Task { @MainActor in
             await Task.yield()
             isSearchFieldFocused = true
@@ -457,6 +488,10 @@ public struct VocabClipsView: View {
     }
 
     private func clearAndCloseSearch() {
+        let hadQuery = !searchQuery.dsTrimmed.isEmpty
+        if hadQuery || isSearchExpanded {
+            recordClipAction("search_clear", meta: ["had_query": hadQuery ? "1" : "0"])
+        }
         searchQuery = ""
         isSearchExpanded = false
         isSearchFieldFocused = false
@@ -578,23 +613,31 @@ public struct VocabClipsView: View {
         guard navigationFilter != filter else { return }
         enqueuePendingNoteFlushIfNeeded()
         navigationFilter = filter
+        recordClipAction("filter_scope", entityId: Self.navigationFilterLabel(filter), meta: ["scope": Self.navigationFilterLabel(filter)])
     }
 
     private func selectPriorityFilter(_ filter: ClipPriorityFilter) {
         guard priorityFilter != filter else { return }
+        let previous = priorityFilter
         enqueuePendingNoteFlushIfNeeded()
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
         priorityFilter = filter
         recomputeFilteredRows()
         if selectedClipId.map({ !(filteredRowIds?.contains($0) ?? true) }) ?? true { selectedClipId = filteredRowModels.first?.id }
         requestListScroll(to: selectedClip?.id)
+        recordClipAction(
+            "filter_priority", entityId: filter.rawValue,
+            meta: ["from": previous.rawValue, "to": filter.rawValue, "result_count": "\(filteredRowModels.count)"]
+        )
     }
 
     private func selectSortOrder(_ order: ClipSortOrder) {
         guard sortOrder != order else { return }
+        let previous = sortOrder
         enqueuePendingNoteFlushIfNeeded()
         sortOrder = order
         resortLoadedModels(using: order)
+        recordClipAction("sort_order", entityId: order.rawValue, meta: ["from": previous.rawValue, "to": order.rawValue])
     }
 
     private static func isRowListSorted(_ rows: [CompactClipRowModel], by order: ClipSortOrder) -> Bool {
@@ -735,6 +778,10 @@ public struct VocabClipsView: View {
         }, onComplete: { result in
             switch result {
             case .success(let saved):
+                recordClipAction(
+                    "save_note", entityType: "clip", entityId: "\(clipId)",
+                    meta: ["has_note": saved.note.isEmpty ? "0" : "1"]
+                )
                 if isDetached {
                     noteFlusher.markPersisted(saved.note, for: clipId)
                     return
@@ -825,6 +872,10 @@ public struct VocabClipsView: View {
             let isLatest = (priorityMutationGenerations[clip.id] == nextGen)
             switch result {
             case .success(let saved):
+                recordClipAction(
+                    "update_priority", entityType: "clip", entityId: "\(clip.id)",
+                    meta: ["from": "\(clip.priority.rawValue)", "to": "\(saved.priority.rawValue)", "skill": clip.skill.rawValue]
+                )
                 if isLatest {
                     priorityInFlightBaseline.removeValue(forKey: clip.id)
                     applyUpdatedClipInPlace(saved, resortIfNeeded: true, bumpEpoch: false)
@@ -904,6 +955,13 @@ public struct VocabClipsView: View {
                 onSuccessInScope: {
                     if ctx.mastered != removeWhen { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
                     if markMastered { applyCheckedConsolidatable($0.checked) } else { data.hasConsolidatableClips = true }
+                },
+                onSuccessAlways: { _ in
+                    recordClipAction(
+                        markMastered ? "mark_mastered" : "reset_progress",
+                        entityType: "clip", entityId: "\(clip.id)",
+                        meta: ["skill": clip.skill.rawValue]
+                    )
                 }
             )
         })
@@ -926,7 +984,10 @@ public struct VocabClipsView: View {
             finishScopedMutation(
                 result, context: ctx, successNotice: "已删除词句", errorPrefix: "删除词句失败",
                 onSuccessInScope: applyCheckedConsolidatable,
-                onSuccessAlways: { _ in if wasActiveInFlusher { noteFlusher.clear(ifMatching: clip.id) } },
+                onSuccessAlways: { _ in
+                    recordClipAction("delete", entityType: "clip", entityId: "\(clip.id)", meta: ["skill": clip.skill.rawValue])
+                    if wasActiveInFlusher { noteFlusher.clear(ifMatching: clip.id) }
+                },
                 onFailureAlways: { if wasActiveInFlusher { noteFlusher.suppressNextFlush = false } }
             )
         })

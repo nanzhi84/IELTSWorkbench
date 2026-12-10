@@ -90,6 +90,7 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     private static let accentDefaultsKey = "ielts.workbench.clips.speechAccent"
     private static var cachedVoicesByAccent: [ClipSpeechAccent: AVSpeechSynthesisVoice]?
     private static var voicePreloadTask: Task<Void, Never>?
+    private static var loggedMissingVoiceAccents: Set<ClipSpeechAccent> = []
 
     @Published var accent: ClipSpeechAccent {
         didSet { if oldValue != accent { UserDefaults.standard.set(accent.rawValue, forKey: Self.accentDefaultsKey) } }
@@ -191,8 +192,15 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     private func speakPrepared(text: String, isSentence: Bool, generation: UInt64) {
         guard !isTornDown, playbackGeneration == generation else { return }
         let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.cachedVoicesByAccent?[accent] ?? AVSpeechSynthesisVoice(language: accent.rawValue)
-            ?? AVSpeechSynthesisVoice(language: "en-GB") ?? AVSpeechSynthesisVoice(language: "en-US")
+        let preferredVoice = Self.cachedVoicesByAccent?[accent] ?? AVSpeechSynthesisVoice(language: accent.rawValue)
+        let resolvedVoice = preferredVoice ?? AVSpeechSynthesisVoice(language: "en-GB") ?? AVSpeechSynthesisVoice(language: "en-US")
+        if preferredVoice == nil, Self.loggedMissingVoiceAccents.insert(accent).inserted {
+            let fallbackId = resolvedVoice?.identifier ?? "none"
+            ObsLog.ui.warning(
+                "TTS voice missing for accent=\(self.accent.rawValue, privacy: .public), fallback=\(fallbackId, privacy: .public)"
+            )
+        }
+        utterance.voice = resolvedVoice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * (isSentence ? 0.96 : 0.90)
         utterance.pitchMultiplier = 1.0
         utterance.preUtteranceDelay = 0.0

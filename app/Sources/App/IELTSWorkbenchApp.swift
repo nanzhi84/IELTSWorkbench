@@ -6,6 +6,7 @@ import SwiftUI
 
 final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
     private static let maxPendingDrafts = 64
+    private static let maxCallStackBytes = 8192
     private let lock = NSLock()
     private weak var recorder: ObservabilityRecorder?
     private var pendingDrafts: [ObsPerfSampleDraft] = []
@@ -26,6 +27,15 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
         ObsPerfSampleDraft(ts: ts, sampleKind: kind, metricName: name, value: value, unit: unit, metaJSON: meta)
     }
 
+    private func truncatedCallStack(_ tree: MXCallStackTree) -> String? {
+        let data = tree.jsonRepresentation()
+        guard !data.isEmpty else { return nil }
+        let slice = data.count > Self.maxCallStackBytes ? data.prefix(Self.maxCallStackBytes) : data[...]
+        let raw = String(decoding: slice, as: UTF8.self)
+        let suffix = data.count > Self.maxCallStackBytes ? "…[truncated:\(data.count)B]" : ""
+        return ObsSanitizer.sanitizeText(raw + suffix, maxLength: Self.maxCallStackBytes + 64)
+    }
+
     func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
@@ -34,10 +44,10 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
             let before = drafts.count
             let meta = makeMeta("metric", payload.timeStampBegin, end)
             let samples: [(ObsPerfSampleKind, String, Double?, String)] = [
-                (.memory, ObsPerfMetricName.peakFootprintBytes,
+                (.memory, ObsPerfMetricName.metrickitPeakFootprintBytes,
                  payload.memoryMetrics?.peakMemoryUsage.converted(to: .bytes).value, "bytes"),
                 (.cpu, "metrickit_cumulative_cpu_s", payload.cpuMetrics?.cumulativeCPUTime.converted(to: .seconds).value, "s"),
-                (.disk, ObsPerfMetricName.diskWritesBytes,
+                (.disk, ObsPerfMetricName.metrickitDiskWritesBytes,
                  payload.diskIOMetrics?.cumulativeLogicalWrites.converted(to: .bytes).value, "bytes"),
             ]
             for (k, n, v, u) in samples { if let v { drafts.append(makeSample(end, k, n, v, u, meta)) } }
@@ -59,24 +69,63 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
     func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
+        let activeRecorder = lock.withLock { recorder }
         for payload in payloads {
             let end = ObsTimestamp.formatISO8601(payload.timeStampEnd)
-            let crashes = payload.crashDiagnostics?.count ?? 0
+            let crashes = payload.crashDiagnostics ?? []
             let hangs = payload.hangDiagnostics ?? []
-            let cpuExc = payload.cpuExceptionDiagnostics?.count ?? 0
-            let diskExc = payload.diskWriteExceptionDiagnostics?.count ?? 0
-            let meta = makeMeta("diagnostic", payload.timeStampBegin, end, [
-                "crashes": "\(crashes)", "hangs": "\(hangs.count)", "cpu_exceptions": "\(cpuExc)", "disk_exceptions": "\(diskExc)",
+            let cpuExcs = payload.cpuExceptionDiagnostics ?? []
+            let diskExcs = payload.diskWriteExceptionDiagnostics ?? []
+            let summaryMeta = makeMeta("diagnostic", payload.timeStampBegin, end, [
+                "crashes": "\(crashes.count)", "hangs": "\(hangs.count)",
+                "cpu_exceptions": "\(cpuExcs.count)", "disk_exceptions": "\(diskExcs.count)",
             ])
             for (name, count) in [
-                (ObsPerfMetricName.crashCount, crashes), (ObsPerfMetricName.hangCount, hangs.count),
-                ("metrickit_cpu_exception_count", cpuExc), ("metrickit_disk_exception_count", diskExc),
+                (ObsPerfMetricName.crashCount, crashes.count), (ObsPerfMetricName.hangCount, hangs.count),
+                ("metrickit_cpu_exception_count", cpuExcs.count), ("metrickit_disk_exception_count", diskExcs.count),
             ] where count > 0 {
-                drafts.append(makeSample(end, .stability, name, Double(count), "count", meta))
+                drafts.append(makeSample(end, .stability, name, Double(count), "count", summaryMeta))
             }
+
+            for crash in crashes {
+                var extra: [String: String] = ["diagnostic_kind": "crash"]
+                if let excType = crash.exceptionType { extra["exception_type"] = excType.stringValue }
+                if let excCode = crash.exceptionCode { extra["exception_code"] = excCode.stringValue }
+                if let sig = crash.signal { extra["signal"] = sig.stringValue }
+                if let reason = crash.terminationReason, !reason.isEmpty {
+                    extra["termination_reason"] = ObsSanitizer.sanitizeText(reason, maxLength: 512)
+                }
+                if let stack = truncatedCallStack(crash.callStackTree) { extra["call_stack_tree"] = stack }
+                let crashMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
+                drafts.append(makeSample(end, .stability, "metrickit_crash_diagnostic", 1, "count", crashMeta))
+                let msg = extra["termination_reason"] ?? "MetricKit crash (signal=\(extra["signal"] ?? "?"), exc=\(extra["exception_type"] ?? "?"))"
+                ObsLog.performance.error("MetricKit crash diagnostic received: \(msg, privacy: .public)")
+                activeRecorder?.recordRecentError(source: "metrickit_crash", code: extra["signal"] ?? extra["exception_type"], message: msg, ts: end)
+            }
+
             for hang in hangs {
                 let ms = hang.hangDuration.converted(to: .milliseconds).value
-                drafts.append(makeSample(end, .fluidity, ObsPerfMetricName.hangMs, ms, "ms", meta))
+                var extra: [String: String] = ["diagnostic_kind": "hang"]
+                if let stack = truncatedCallStack(hang.callStackTree) { extra["call_stack_tree"] = stack }
+                let hangMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
+                drafts.append(makeSample(end, .fluidity, ObsPerfMetricName.hangMs, ms, "ms", hangMeta))
+                ObsLog.performance.warning("MetricKit hang diagnostic received: \(String(format: "%.1f", ms), privacy: .public)ms")
+            }
+
+            for cpuExc in cpuExcs {
+                var extra: [String: String] = ["diagnostic_kind": "cpu_exception"]
+                if let stack = truncatedCallStack(cpuExc.callStackTree) { extra["call_stack_tree"] = stack }
+                let excMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
+                let cpuSec = cpuExc.totalCPUTime.converted(to: .seconds).value
+                drafts.append(makeSample(end, .stability, "metrickit_cpu_exception_s", cpuSec, "s", excMeta))
+            }
+
+            for diskExc in diskExcs {
+                var extra: [String: String] = ["diagnostic_kind": "disk_write_exception"]
+                if let stack = truncatedCallStack(diskExc.callStackTree) { extra["call_stack_tree"] = stack }
+                let excMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
+                let bytes = diskExc.totalWritesCaused.converted(to: .bytes).value
+                drafts.append(makeSample(end, .stability, "metrickit_disk_exception_bytes", bytes, "bytes", excMeta))
             }
         }
         enqueueOrDeliver(drafts)
@@ -104,15 +153,37 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
 final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
     weak var controller: WorkbenchController?
     private let metricKitSubscriber = WorkbenchMetricKitSubscriber()
+    private var hangObserver: MainThreadHangObserver?
     private var isMetricKitRegistered = false
     private var isTerminatingWithReply = false
     private var hasRepliedToTermination = false
 
     func attachController(_ controller: WorkbenchController) {
         self.controller = controller
-        if let recorder = controller.observabilityRecorder { metricKitSubscriber.attachRecorder(recorder) }
-        controller.onObservabilityRecorderReady = { [weak self] in self?.metricKitSubscriber.attachRecorder($0) }
+        if let recorder = controller.observabilityRecorder {
+            metricKitSubscriber.attachRecorder(recorder)
+            startHangObserverIfNeeded(recorder: recorder, controller: controller)
+        }
+        controller.onObservabilityRecorderReady = { [weak self, weak controller] recorder in
+            guard let self else { return }
+            self.metricKitSubscriber.attachRecorder(recorder)
+            if let controller { self.startHangObserverIfNeeded(recorder: recorder, controller: controller) }
+        }
         if WorkbenchLaunchClock.didFinishLaunchingMs != nil { controller.notifyDidFinishLaunching() }
+    }
+
+    private func startHangObserverIfNeeded(recorder: ObservabilityRecorder, controller: WorkbenchController) {
+        guard !controller.isCaptureBatchMode, hangObserver == nil else { return }
+        let observer = MainThreadHangObserver(thresholdMs: 250.0, recorder: recorder) { [weak controller] in
+            controller?.currentHangContextMeta() ?? [:]
+        }
+        observer.start()
+        hangObserver = observer
+    }
+
+    private func stopHangObserverIfNeeded() {
+        hangObserver?.stop()
+        hangObserver = nil
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -146,6 +217,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if isTerminatingWithReply { return .terminateLater }
+        stopHangObserverIfNeeded()
         unregisterMetricKitIfNeeded()
         guard let controller, !controller.isCaptureBatchMode else { return .terminateNow }
         controller.prepareForTerminationOnMainActor()
@@ -158,9 +230,16 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
             self.hasRepliedToTermination = true
             sender.reply(toApplicationShouldTerminate: true)
         }
+        let deliverCompletionOnRunLoop: @Sendable () -> Void = {
+            let mainRL = CFRunLoopGetMain()
+            CFRunLoopPerformBlock(mainRL, CFRunLoopMode.commonModes.rawValue) {
+                MainActor.assumeIsolated { completeTermination() }
+            }
+            CFRunLoopWakeUp(mainRL)
+        }
         Task.detached(priority: .userInitiated) { [weak controller] in
             if let controller { await controller.collectTerminationPerfSamplesAndFlush() }
-            await MainActor.run { completeTermination() }
+            deliverCompletionOnRunLoop()
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
             MainActor.assumeIsolated { completeTermination() }
@@ -169,9 +248,11 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopHangObserverIfNeeded()
         unregisterMetricKitIfNeeded()
         controller?.prepareForTerminationOnMainActor()
         _ = controller?.observabilityRecorder?.flushSynchronouslyForTermination()
+        controller?.recordSessionEndSynchronouslyIfNeeded()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -210,6 +291,11 @@ struct IELTSWorkbenchApp: App {
                 }
                 Divider()
                 Button("刷新") { controller.refreshActiveSurface() }.keyboardShortcut("r", modifiers: .command)
+            }
+            CommandGroup(after: .windowArrangement) {
+                Divider()
+                Button("诊断信息…") { controller.diagnosticsSheetStore.set(true) }
+                    .keyboardShortcut("d", modifiers: [.command, .option])
             }
         }
     }

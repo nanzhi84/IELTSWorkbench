@@ -22,8 +22,9 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
 
     private override init() {
         super.init()
-        ViewsMemoryCacheRegistry.shared.registerPurgeHandler {
-            Task { @MainActor in LocalDictionaryPopoverPresenter.shared.clearCache() }
+        let dictionaryCache = self.cache
+        ViewsMemoryCacheRegistry.shared.registerPurgeHandler(label: "LocalDictionaryPopover") {
+            dictionaryCache.removeAll()
         }
     }
 

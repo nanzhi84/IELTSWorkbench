@@ -1,7 +1,6 @@
 import Combine
 import IELTSData
 import IELTSWeb
-import OSLog
 import SwiftUI
 
 public struct PracticeStudioView: View {
@@ -69,6 +68,7 @@ public struct PracticeStudioView: View {
                 PracticeLoadingProgressBar(loadProgress: controller.loadProgress).zIndex(2)
                 PracticeSelectionClipHost(
                     controller: controller, selectionState: controller.selectionState, databaseManager: databaseManager,
+                    observabilityRecorder: resolvedObservabilityRecorder,
                     isCaptureSheetPresented: hasPresentedSheet,
                     onClipSaved: onClipSaved, onError: emitErrorNotice
                 )
@@ -292,8 +292,20 @@ public struct PracticeStudioView: View {
     @MainActor
     private func emitErrorNotice(_ message: String) {
         guard let trimmed = message.dsNonEmpty else { return }
-        if let onShowNotice { onShowNotice(trimmed, .error) }
-        else { showInlineNotice(trimmed, kind: .error, dismissible: true, durationNs: 6_000_000_000) }
+        let sanitized = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
+        ObsLog.ui.error("[PracticeStudio] \(sanitized, privacy: .public)")
+        if let onShowNotice {
+            onShowNotice(trimmed, .error)
+        } else {
+            resolvedObservabilityRecorder?.recordUIEvent(
+                type: .uiError, entityType: "practice_studio", entityId: "inline_error",
+                meta: [
+                    "source_module": "practice_studio", "source": "practice_studio",
+                    "code": "inline_error", "message": sanitized,
+                ]
+            )
+            showInlineNotice(trimmed, kind: .error, dismissible: true, durationNs: 6_000_000_000)
+        }
     }
 
     @MainActor
@@ -336,7 +348,7 @@ public typealias DraftRichness = CaptureRichnessScore
 
 @MainActor
 public final class PracticeAutoCaptureCoordinator: ObservableObject {
-    nonisolated private static let logger = Logger(subsystem: "com.ielts.workbench", category: "PracticeAutoCaptureCoordinator")
+    nonisolated private static let logger = ObsLog.logger(category: "PracticeAutoCaptureCoordinator")
 
     private typealias AutoCaptureItem = (
         draft: CaptureDraft, fingerprint: String, richness: DraftRichness, runContext: CaptureRunContext?
@@ -1085,6 +1097,7 @@ private struct PracticeSelectionClipHost: View {
     let controller: KoolearnWebController
     @ObservedObject var selectionState: KoolearnSelectionState
     let databaseManager: DatabaseManager
+    let observabilityRecorder: ObservabilityRecorder?
     let isCaptureSheetPresented: Bool
     let onClipSaved: () -> Void
     let onError: (String) -> Void
@@ -1113,6 +1126,7 @@ private struct PracticeSelectionClipHost: View {
         let reportClipError: (String) -> Void = { onError("保存词句失败：\($0)") }
         SelectionClipHostOverlay(
             controller: clipHostController, databaseManager: databaseManager,
+            observabilityRecorder: observabilityRecorder,
             isSuppressed: !selectionState.isPureModeEnabled || isCaptureSheetPresented,
             onLookUp: { controller.lookUpInSystemDictionary($0) },
             onToggleHighlight: { draft in
@@ -1127,10 +1141,14 @@ private struct PracticeSelectionClipHost: View {
             onClipSaved: onClipSaved, onError: reportClipError
         )
         .onAppear {
+            clipHostController.observabilityRecorder = observabilityRecorder
             clipHostController.present(displayedSelectionClip)
             controller.onQuickSaveSelection = { draft in
                 previewSelectionClip = nil
-                if clipHostController.save(draft, databaseManager: databaseManager, onSaved: onClipSaved, onError: reportClipError) {
+                clipHostController.observabilityRecorder = observabilityRecorder
+                if clipHostController.save(
+                    draft, databaseManager: databaseManager, trigger: "quick", onSaved: onClipSaved, onError: reportClipError
+                ) {
                     controller.clearWebSelection()
                 }
             }

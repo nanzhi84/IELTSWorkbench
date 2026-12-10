@@ -152,6 +152,7 @@ struct ListeningReviewView: View {
             isAudioReady: audio.isReady, dataEpoch: renderDataEpoch, onBumpDataEpoch: { renderDataEpoch &+= 1 },
             onlyWrong: $onlyWrong, selectedErrorType: $selectedErrorType,
             hosts: hosts, refreshToken: refreshToken, partFocusRequest: partFocusRequest,
+            observabilityRecorder: observabilityRecorder,
             audioTimestampProvider: { renderModel.audioTimestampByQId[$0.id] },
             onLoad: loadData, onClearEmpty: clearEmptyState,
             onBeforeAppear: { wirePlaybackClockSync() },
@@ -180,6 +181,8 @@ struct ListeningReviewView: View {
             audioController.cleanup()
             audioController.onAudioPlaySpanCompleted = nil
             audioController.onPartSwitched = nil
+            audioController.onAudioError = nil
+            audioController.onAudioLoaded = nil
             state.resetForDisappear(hosts: hosts)
             renderModel = .empty
         }
@@ -216,6 +219,24 @@ struct ListeningReviewView: View {
             recorder?.recordUIEvent(
                 type: .partSwitch, entityType: "part", entityId: "listening:\(logId):p\(toPart)",
                 meta: ["skill": "listening", "log_id": "\(logId)", "from_part": "\(fromPart)", "to_part": "\(toPart)", "trigger": trigger]
+            )
+        }
+        audioController.onAudioError = { code, message in
+            let sanitized = ObsSanitizer.sanitizeText(message, maxLength: 256)
+            recorder?.recordUIEvent(
+                type: .uiError, entityType: "listening_audio", entityId: code,
+                meta: [
+                    "source_module": "listening_audio", "source": "listening_audio",
+                    "code": code, "log_id": "\(resolvedLogId ?? 0)", "message": sanitized,
+                ]
+            )
+        }
+        audioController.onAudioLoaded = { loadMs, url in
+            guard loadMs > 50.0 else { return }
+            recorder?.recordPerfSample(
+                kind: .fluidity, metricName: ObsPerfMetricName.audioLoadMs,
+                value: (loadMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                meta: ["skill": "listening", "log_id": "\(resolvedLogId ?? 0)", "file": url.lastPathComponent]
             )
         }
     }
@@ -436,16 +457,27 @@ struct ListeningReviewView: View {
         }
         let db = databaseManager
         let targetLog = log
+        let recorder = observabilityRecorder
 
         hosts.loadGate.run(work: {
             let (bundle, clips) = try ObjectiveReviewNavigation.fetchBundleAndClips(db: db, log: targetLog, skill: .listening)
             let sorted = zip(bundle.materials, bundle.materials.dropFirst()).allSatisfy { $0.part <= $1.part }
-            return Self.buildRenderModel(
+            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let built = Self.buildRenderModel(
                 logId: targetLog.id, questions: bundle.items,
                 materials: sorted ? bundle.materials : bundle.materials.sorted { $0.part < $1.part },
                 preRecoveredBundle: sorted ? bundle.recoveredGroups : nil,
                 clippedTexts: clips, attachmentStore: db.attachmentStore
             )
+            let buildMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+            if buildMs > 50.0 {
+                recorder?.recordPerfSample(
+                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+                    value: (buildMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                    meta: ["component": "listening_build_render_model", "log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
+                )
+            }
+            return built
         }) { result in
             guard self.log?.id == targetLog.id else { return }
             let prevSegments = renderModel.audioPartSegments

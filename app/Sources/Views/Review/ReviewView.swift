@@ -94,6 +94,10 @@ private final class ReviewDwellTracker {
     func attach(recorder: ObservabilityRecorder?) {
         self.recorder = recorder
         isAppActive = NSApp?.isActive ?? true
+        let activeWindow = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp?.windows.first(where: { $0.canBecomeMain })
+        let liveVisible = !(NSApp?.isHidden ?? false) && !(activeWindow?.isMiniaturized ?? false)
+        isWindowVisible = ObservabilityLifecycleBridge.shared.isWindowVisible && liveVisible
+        syncClock()
         guard tokenBox.value == nil else { return }
         tokenBox.value = ObservabilityLifecycleBridge.shared.register(
             onResignActive: { [weak self] in self?.pauseForAppResign() },
@@ -498,16 +502,31 @@ public struct ReviewView: View {
         guard let spec = objectiveFilterSpec else { return [] }
         let currentCode = spec.errorFilter.wrappedValue
         let currentErrorLabel = currentCode.flatMap { $0.isEmpty ? nil : ErrorTypeMenuBuilder.shortLabel(skill: spec.skill, code: $0) }
+        let recordFilter: (String, String) -> Void = { action, value in
+            observabilityRecorder?.recordUIEvent(
+                type: .reviewAction, entityType: "review_filter", entityId: "\(spec.skill.rawValue):\(action)",
+                meta: ["skill": spec.skill.rawValue, "action": action, "value": value]
+            )
+        }
         return [
             .group(id: "scope", items: [
-                .item(id: "scope-only-wrong", title: "仅错题", isSelected: spec.onlyWrong.wrappedValue) { spec.onlyWrong.wrappedValue = true },
-                .item(id: "scope-all", title: "全部", isSelected: !spec.onlyWrong.wrappedValue) { spec.onlyWrong.wrappedValue = false },
+                .item(id: "scope-only-wrong", title: "仅错题", isSelected: spec.onlyWrong.wrappedValue) {
+                    if !spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "1") }
+                    spec.onlyWrong.wrappedValue = true
+                },
+                .item(id: "scope-all", title: "全部", isSelected: !spec.onlyWrong.wrappedValue) {
+                    if spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "0") }
+                    spec.onlyWrong.wrappedValue = false
+                },
             ]),
             .group(id: "error-type", items: [
                 .submenu(
                     id: "error-type-submenu", title: "错因", trailingText: currentErrorLabel,
-                    children: ErrorTypeMenuBuilder.filterNodes(skill: spec.skill, current: currentCode) {
-                        spec.errorFilter.wrappedValue = $0
+                    children: ErrorTypeMenuBuilder.filterNodes(skill: spec.skill, current: currentCode) { nextCode in
+                        if spec.errorFilter.wrappedValue != nextCode {
+                            recordFilter("filter_error_type", nextCode ?? "all")
+                        }
+                        spec.errorFilter.wrappedValue = nextCode
                     }
                 ),
             ]),
@@ -549,6 +568,7 @@ public struct ReviewView: View {
                 WritingReviewView(
                     submission: writingStore.selected, databaseManager: databaseManager,
                     refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                    observabilityRecorder: observabilityRecorder,
                     onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
                 )
             }
@@ -556,6 +576,7 @@ public struct ReviewView: View {
                 SpeakingReviewView(
                     session: speakingStore.selected, databaseManager: databaseManager,
                     refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                    observabilityRecorder: observabilityRecorder,
                     onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
                 )
             }

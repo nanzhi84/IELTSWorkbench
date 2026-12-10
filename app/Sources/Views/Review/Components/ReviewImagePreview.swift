@@ -42,6 +42,7 @@ struct ReviewImageTile: View {
     let onZoom: (NSImage) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
     @State private var loadedImage: NSImage?
     @State private var loadedPath: String?
     @State private var didAttemptLoad = false
@@ -91,16 +92,43 @@ struct ReviewImageTile: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: renderState)
         .task(id: resolvedPath) {
             let targetPath = resolvedPath
+            let wasWarmHit: Bool
             if loadedPath != targetPath {
                 let warm = AttachmentStore.cachedImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx)
                 loadedImage = warm
                 loadedPath = warm != nil ? targetPath : nil
                 didAttemptLoad = false
+                wasWarmHit = warm != nil
+            } else {
+                wasWarmHit = loadedImage != nil
             }
+            let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let fresh = await Task.detached(priority: .userInitiated) {
                 AttachmentStore.loadImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx).map(UncheckedSendableBox.init)
             }.value?.value
             guard !Task.isCancelled, resolvedPath == targetPath else { return }
+            let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            let loadMs = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
+            let fileName = URL(fileURLWithPath: targetPath).lastPathComponent
+            if fresh == nil {
+                ObsLog.ui.warning("Review image decode failed (\(fileName, privacy: .public), elapsed=\(String(format: "%.1f", loadMs), privacy: .public)ms)")
+                observabilityRecorder?.recordUIEvent(
+                    type: .uiError, entityType: "review_image", entityId: "image_decode_failed",
+                    durationMs: Int(loadMs.rounded()),
+                    meta: [
+                        "source_module": "review_image", "source": "review_image",
+                        "code": "image_decode_failed", "file": fileName,
+                        "message": "Review image decode failed: \(fileName)",
+                    ]
+                )
+            }
+            if !wasWarmHit && loadMs > 50.0 {
+                observabilityRecorder?.recordPerfSample(
+                    kind: .fluidity, metricName: ObsPerfMetricName.imageLoadMs,
+                    value: (loadMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                    meta: ["component": "review_image_tile", "loaded": fresh != nil ? "1" : "0", "file": fileName]
+                )
+            }
             didAttemptLoad = true
             loadedImage = fresh
             loadedPath = fresh != nil ? targetPath : nil

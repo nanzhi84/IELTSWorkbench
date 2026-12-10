@@ -49,6 +49,7 @@ public struct ClipHostContainer<Content: View>: View {
     var host: SelectionClipHostController
     var databaseManager: DatabaseManager
     var lookupStore: DictionaryLookupStore
+    var observabilityRecorder: ObservabilityRecorder? = nil
     var isSuppressed = false
     var selectionCoordinator: ReviewTextSelectionCoordinator? = nil
     var clipTargetContext: ReviewClipTargetContext? = nil
@@ -65,7 +66,7 @@ public struct ClipHostContainer<Content: View>: View {
             content()
             DictionaryLookupStoreAnchorHost(store: lookupStore)
             SelectionClipHostOverlay(
-                controller: host, databaseManager: databaseManager, isSuppressed: isSuppressed,
+                controller: host, databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, isSuppressed: isSuppressed,
                 onLookUp: { draft in
                     if let onLookUp, onLookUp(draft) { return }
                     if let selectionCoordinator,

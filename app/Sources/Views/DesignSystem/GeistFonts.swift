@@ -1,6 +1,7 @@
 import AppKit
 import CoreText
 import Foundation
+import IELTSData
 import SwiftUI
 
 public enum GeistFontRegistry {
@@ -26,13 +27,39 @@ public enum GeistFontRegistry {
     }
 
     private static let registerMemoryPurgeOnce: Void = {
-        ViewsMemoryCacheRegistry.shared.registerPurgeHandler { lock.withLock { nsFontCache.removeAll(keepingCapacity: false) } }
+        ViewsMemoryCacheRegistry.shared.registerPurgeHandler(label: "GeistFontRegistry") {
+            lock.withLock { nsFontCache.removeAll(keepingCapacity: false) }
+        }
     }()
 
     private static let registerStaticFontsOnce: Void = {
         let names = [regularPostScriptName, mediumPostScriptName, semiBoldPostScriptName, boldPostScriptName]
-        let urls = names.compactMap { fontResourceURL(fileName: "\($0).ttf") as CFURL? }
-        if !urls.isEmpty { CTFontManagerRegisterFontURLs(urls as CFArray, .process, true, nil) }
+        var urls: [CFURL] = []
+        var missing: [String] = []
+        for name in names {
+            if let url = fontResourceURL(fileName: "\(name).ttf") {
+                urls.append(url as CFURL)
+            } else {
+                missing.append("\(name).ttf")
+            }
+        }
+        if !missing.isEmpty {
+            ObsLog.ui.warning("Geist font resource(s) missing: \(missing.joined(separator: ", "), privacy: .public)")
+        }
+        if !urls.isEmpty {
+            CTFontManagerRegisterFontURLs(urls as CFArray, .process, true) { errors, _ in
+                let errorArray = (errors as NSArray) as? [NSError] ?? []
+                if !errorArray.isEmpty {
+                    let details = errorArray
+                        .filter { $0.code != CTFontManagerError.alreadyRegistered.rawValue }
+                        .map { "\($0.domain)(\($0.code)): \($0.localizedDescription)" }
+                    if !details.isEmpty {
+                        ObsLog.ui.error("Geist font registration failed: \(details.joined(separator: "; "), privacy: .public)")
+                    }
+                }
+                return true
+            }
+        }
     }()
 
     public static func registerIfNeeded() { _ = registerStaticFontsOnce }

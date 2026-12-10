@@ -24,6 +24,8 @@ public final class SelectionClipHostController: ObservableObject {
     @Published public private(set) var statusMessage: String?
     @Published public private(set) var isStatusError = false
     public private(set) var lastSavedSelectedText: String?
+    public weak var observabilityRecorder: ObservabilityRecorder?
+    public var pendingSaveTrigger: String?
 
     private var statusDismissTask: Task<Void, Never>?
     private var hoverOpenTask: Task<Void, Never>?
@@ -43,16 +45,20 @@ public final class SelectionClipHostController: ObservableObject {
         hoverObservers.forEach(NotificationCenter.default.removeObserver)
     }
 
-    public func present(_ draft: SelectionClipDraft?) {
+    public func present(_ draft: SelectionClipDraft?, saveTrigger: String? = nil) {
         guard let draft else { return dismiss() }
         dismissOtherPaneHover()
         clearHover(clearSource: true, resetDraft: false)
+        pendingSaveTrigger = saveTrigger
         if activeDraft?.selectedText != draft.selectedText || activeDraft?.contextSentence != draft.contextSentence,
            note != draft.note { note = draft.note }
         setPublished(draft: draft, mode: .pinned, clipped: sessionSavedKeys.contains(Self.clipKey(draft)))
     }
 
-    public func dismiss() { clearHover(clearSource: true, resetDraft: true) }
+    public func dismiss() {
+        pendingSaveTrigger = nil
+        clearHover(clearSource: true, resetDraft: true)
+    }
 
     public func pinActiveDraft() {
         detachHoverPresentation()
@@ -71,6 +77,7 @@ public final class SelectionClipHostController: ObservableObject {
     @discardableResult
     public func save(
         _ draft: SelectionClipDraft, note overrideNote: String? = nil, databaseManager: DatabaseManager,
+        trigger: String? = nil,
         onSaved: (() -> Void)? = nil, onError: ((String) -> Void)? = nil,
         onOptimisticSave: ((String) -> Void)? = nil, onSaveRollback: ((String) -> Void)? = nil
     ) -> Bool {
@@ -80,6 +87,9 @@ public final class SelectionClipHostController: ObservableObject {
         let resolvedMeaning = draft.meaning.dsNonEmpty ?? (matchesActive ? (activeDraft?.meaning.dsTrimmed ?? "") : "")
         guard draft.selectedText.dsNonEmpty != nil else { return false }
 
+        let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
+        let recorder = observabilityRecorder
+        let hasNote = !resolvedNote.dsTrimmed.isEmpty
         let wasSaved = sessionSavedKeys.contains(key)
         let selectedText = draft.selectedText
         if sessionSavedKeys.count >= 256 { sessionSavedKeys.removeAll(keepingCapacity: true) }
@@ -92,22 +102,44 @@ public final class SelectionClipHostController: ObservableObject {
         Task { @MainActor [weak self] in
             let saveResult = await Task.detached(priority: .userInitiated) {
                 Result {
-                    try databaseManager.upsertStudyClip(
+                    let res = try databaseManager.upsertStudyClip(
                         selectedText: selectedText, contextSentence: draft.contextSentence,
                         highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd,
                         note: resolvedNote,
                         meaning: resolvedMeaning,
                         skill: draft.skill, sourceTest: draft.sourceTest, sourceURL: draft.sourceURL
-                    ).inserted
+                    )
+                    return (id: res.id, inserted: res.inserted)
                 }
             }.value
 
             switch saveResult {
-            case .success(let inserted):
+            case .success(let saved):
                 self?.lastSavedSelectedText = selectedText
+                recorder?.recordUIEvent(
+                    type: .clipSave, entityType: "study_clip", entityId: "\(saved.id)",
+                    meta: [
+                        "skill": draft.skill.rawValue,
+                        "inserted": saved.inserted ? "1" : "0",
+                        "has_note": hasNote ? "1" : "0",
+                        "trigger": effectiveTrigger,
+                    ]
+                )
                 onSaved?()
-                if !inserted { self?.showStatus("已更新") }
+                if !saved.inserted { self?.showStatus("已更新") }
             case .failure(let error):
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.ui.error(
+                    "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                )
+                recorder?.recordUIEvent(
+                    type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
+                    meta: [
+                        "source_module": "selection_clip", "source": "selection_clip",
+                        "code": "clip_save_failed", "skill": draft.skill.rawValue,
+                        "trigger": effectiveTrigger, "message": detail,
+                    ]
+                )
                 if !wasSaved {
                     self?.sessionSavedKeys.remove(key)
                     if self?.lastSavedSelectedText == selectedText { self?.lastSavedSelectedText = nil }
@@ -117,7 +149,7 @@ public final class SelectionClipHostController: ObservableObject {
                     self?.clearStatus()
                     onError(error.localizedDescription)
                 } else {
-                    self?.showError("保存词句失败：\(error.localizedDescription)")
+                    self?.showErrorInternal("保存词句失败：\(error.localizedDescription)", recordTelemetry: false)
                 }
             }
         }
@@ -125,7 +157,23 @@ public final class SelectionClipHostController: ObservableObject {
     }
 
     public func showStatus(_ message: String) { showFeedback(message, isError: false, durationNs: 1_400_000_000) }
-    public func showError(_ message: String) { showFeedback(message, isError: true, durationNs: 4_000_000_000) }
+
+    public func showError(_ message: String) { showErrorInternal(message, recordTelemetry: true) }
+
+    private func showErrorInternal(_ message: String, recordTelemetry: Bool) {
+        if recordTelemetry, let trimmed = message.dsNonEmpty {
+            let detail = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
+            ObsLog.ui.error("[SelectionClipHost] \(detail, privacy: .public)")
+            observabilityRecorder?.recordUIEvent(
+                type: .uiError, entityType: "selection_clip", entityId: "clip_host_error",
+                meta: [
+                    "source_module": "selection_clip", "source": "selection_clip",
+                    "code": "clip_host_error", "message": detail,
+                ]
+            )
+        }
+        showFeedback(message, isError: true, durationNs: 4_000_000_000)
+    }
 
     private func clearStatus() {
         statusDismissTask?.cancel()
@@ -315,6 +363,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
 public struct SelectionClipHostOverlay: View {
     @ObservedObject var controller: SelectionClipHostController
     var databaseManager: DatabaseManager
+    var observabilityRecorder: ObservabilityRecorder? = nil
     var isSuppressed: Bool = false
     var onLookUp: (SelectionClipDraft) -> Void
     var onToggleHighlight: ((SelectionClipDraft) -> Void)? = nil
@@ -329,7 +378,9 @@ public struct SelectionClipHostOverlay: View {
     @State private var measuredHeightKey = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
+    @Environment(\.observabilityRecorder) private var envObservabilityRecorder
 
+    private var resolvedRecorder: ObservabilityRecorder? { observabilityRecorder ?? envObservabilityRecorder }
     private var displayedDraft: SelectionClipDraft? { (!isSuppressed && isSurfaceActive) ? controller.activeDraft : nil }
 
     public var body: some View {
@@ -356,7 +407,13 @@ public struct SelectionClipHostOverlay: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: displayedDraft != nil)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controller.statusMessage)
-        .onChange(of: isSurfaceActive) { _, active in if !active { controller.dismiss() } }
+        .onAppear {
+            if let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+        }
+        .onChange(of: isSurfaceActive) { _, active in
+            if active, let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+            if !active { controller.dismiss() }
+        }
         .onChange(of: isSuppressed) { _, suppressed in
             if suppressed { controller.dismissHoverPreviewIfNeeded(reason: .otherPaneActive) }
         }
@@ -378,6 +435,7 @@ public struct SelectionClipHostOverlay: View {
                 }
             },
             onSave: {
+                if let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
                 if controller.save(
                     draft, note: controller.note, databaseManager: databaseManager, onSaved: onClipSaved,
                     onError: onError, onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback

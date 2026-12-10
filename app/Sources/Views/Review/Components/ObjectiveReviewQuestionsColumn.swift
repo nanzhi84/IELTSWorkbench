@@ -335,8 +335,17 @@ enum ObjectiveReviewNavigation {
         db: DatabaseManager, log: PracticeLog, skill: Skill
     ) throws -> (bundle: ObjectiveLogReviewBundle, clips: [String]) {
         let bundle = try db.fetchObjectiveLogReviewBundle(logId: log.id)
-        let clips = (try? db.fetchStudyClips(mastered: .all, skill: skill, sourceTest: log.testName)
-            .clips.map(\.selectedText)) ?? []
+        let clips: [String]
+        do {
+            clips = try db.fetchStudyClips(mastered: .all, skill: skill, sourceTest: log.testName)
+                .clips.map(\.selectedText)
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.ui.warning(
+                "Objective review failed to fetch study clips (skill=\(skill.rawValue, privacy: .public), log_id=\(log.id)): \(detail, privacy: .public)"
+            )
+            clips = []
+        }
         return (bundle, clips)
     }
 
@@ -418,8 +427,9 @@ final class ObjectiveReviewMutationCoordinator {
     func resetGenerations() { itemMutationGeneration.removeAll(keepingCapacity: false) }
 
     func mutate(
-        kind: MutationKind, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
-        databaseManager: DatabaseManager, currentLogId: @escaping () -> Int64?,
+        kind: MutationKind, skill: Skill, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
+        databaseManager: DatabaseManager, observabilityRecorder: ObservabilityRecorder? = nil,
+        currentLogId: @escaping () -> Int64?,
         apply: @escaping (Int64, QuestionItem) -> Void,
         onDataMutated: @escaping () -> Void, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     ) {
@@ -452,6 +462,26 @@ final class ObjectiveReviewMutationCoordinator {
                 }
                 onShowNotice?("\(errorPrefix)：\(err)", .error)
             } else {
+                switch kind {
+                case .toggleGuessed:
+                    observabilityRecorder?.recordUIEvent(
+                        type: .reviewAction, entityType: "question", entityId: "\(itemId)",
+                        meta: [
+                            "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)",
+                            "q_num": "\(item.qNum)", "action": "toggle_guessed",
+                            "is_guessed": nextGuessed ? "1" : "0",
+                        ]
+                    )
+                case .updateErrorType(let code):
+                    observabilityRecorder?.recordUIEvent(
+                        type: .reviewAction, entityType: "question", entityId: "\(itemId)",
+                        meta: [
+                            "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)",
+                            "q_num": "\(item.qNum)", "action": "update_error_type",
+                            "error_type": code?.dsTrimmed ?? "",
+                        ]
+                    )
+                }
                 onDataMutated()
             }
         }
@@ -477,6 +507,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     let hosts: ObjectiveReviewPaneControllers
     let refreshToken: Int
     let partFocusRequest: ReviewPartFocusRequest?
+    var observabilityRecorder: ObservabilityRecorder? = nil
     var audioTimestampProvider: ((QuestionItem) -> Double?)? = nil
     let onLoad: (_ resetSelection: Bool, _ extraFlag: Bool) -> Void
     let onClearEmpty: () -> Void
@@ -520,6 +551,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     private var clipSave: ReviewClipSaveContext {
         .standard(
             databaseManager: databaseManager, clipState: $state.clips,
+            observabilityRecorder: observabilityRecorder,
             onClipSaved: onClipSaved, onDataChanged: onDataMutated, onShowNotice: onShowNotice
         )
     }
@@ -532,8 +564,8 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
 
     private func mutateQuestion(_ item: QuestionItem, kind: ObjectiveReviewMutationCoordinator.MutationKind) {
         hosts.mutationCoordinator.mutate(
-            kind: kind, item: item, questions: model.questions, targetLogId: log?.id,
-            databaseManager: databaseManager, currentLogId: { log?.id },
+            kind: kind, skill: skill, item: item, questions: model.questions, targetLogId: log?.id,
+            databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, currentLogId: { log?.id },
             apply: { itemId, updated in
                 guard let idx = model.questions.firstIndex(where: { $0.id == itemId }) else { return }
                 model.replaceQuestion(at: idx, with: updated)
@@ -714,7 +746,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl
                 ) {
                     hosts.dismissSourceOverlays(onlyIfDraftActive: false)
-                    hosts.clips.saveDraft(draft, in: .question, save: clipSave)
+                    hosts.clips.saveDraft(draft, in: .question, save: clipSave, trigger: "paraphrase")
                 }
             },
             onPreviewImage: { state.zoomedImage = ReviewZoomedImageItem(image: $0, title: $1) }

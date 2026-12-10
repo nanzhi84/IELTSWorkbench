@@ -5,6 +5,7 @@ import SwiftUI
 public struct DashboardView: View {
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?
+    private let observabilityRecorder: ObservabilityRecorder?
     private let onToggleTask: (PlanTask) -> Void
     private let onSelectListeningError: (String) -> Void
     private let onSelectReadingError: (String) -> Void
@@ -26,6 +27,7 @@ public struct DashboardView: View {
     ) {
         self.snapshot = snapshot
         self.externalPreparedModel = preparedModel
+        self.observabilityRecorder = observabilityRecorder
         self.onToggleTask = onToggleTask
         self.onSelectListeningError = onSelectListeningError
         self.onSelectReadingError = onSelectReadingError
@@ -69,7 +71,18 @@ public struct DashboardView: View {
     }
 
     private func refreshLocalPreparedIfNeeded() {
-        if externalPreparedModel == nil { localPreparedModel = DashboardPreparedModel(snapshot: snapshot) }
+        guard externalPreparedModel == nil else { return }
+        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let built = DashboardPreparedModel(snapshot: snapshot)
+        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+        localPreparedModel = built
+        if elapsedMs > 50.0 {
+            observabilityRecorder?.recordPerfSample(
+                kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+                value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
+                meta: ["component": "dashboard_prepared_model_local"]
+            )
+        }
     }
 
     private func topMetricRow(detailWidth: CGFloat) -> some View {
@@ -90,8 +103,13 @@ public struct DashboardView: View {
                     isSelected: selectedSkill == skill, indicatorNamespace: skillIndicatorNamespace
                 ) {
                     guard selectedSkill != skill || !hasManualSkillSelection else { return }
+                    let previousSkill = selectedSkill
                     hasManualSkillSelection = true
                     selectedSkill = skill
+                    observabilityRecorder?.recordUIEvent(
+                        type: .dashboardAction, entityType: "dashboard_skill", entityId: skill.rawValue,
+                        meta: ["action": "skill_switch", "from": previousSkill.rawValue, "to": skill.rawValue]
+                    )
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }

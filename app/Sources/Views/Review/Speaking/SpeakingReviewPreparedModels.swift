@@ -382,8 +382,16 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     ) async -> SpeakingAudioAsset? {
         guard let url = rawPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:)) else { return nil }
         if let valid = stored?.positiveFiniteDuration { return SpeakingAudioAsset(url: url, duration: valid) }
-        let secs = (try? await AVURLAsset(url: url).load(.duration)).map(CMTimeGetSeconds)
-        return SpeakingAudioAsset(url: url, duration: secs?.positiveFiniteDuration)
+        do {
+            let secs = CMTimeGetSeconds(try await AVURLAsset(url: url).load(.duration))
+            return SpeakingAudioAsset(url: url, duration: secs.positiveFiniteDuration)
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.ui.warning(
+                "Speaking audio duration load failed (\(url.lastPathComponent, privacy: .public)): \(detail, privacy: .public)"
+            )
+            return SpeakingAudioAsset(url: url, duration: nil)
+        }
     }
 
     private static func buildModelAnswerClippableTargets(

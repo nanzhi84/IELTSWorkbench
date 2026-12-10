@@ -31,6 +31,8 @@ struct MainWindowView: View {
         .frame(minWidth: 1024, minHeight: 680)
         .background(DS.Color.canvas)
         .background(WindowChromeConfigurator(controller: controller, captureCoordinator: captureCoordinator))
+        .background(WorkbenchDiagnosticsSheetHost(sheetStore: controller.diagnosticsSheetStore, controller: controller))
+        .environment(\.observabilityRecorder, controller.observabilityRecorder)
         .onAppear { controller.webController.isPracticeSurfaceVisible = (controller.selectedTab == .practice) }
         .onChange(of: controller.selectedTab) { oldTab, newTab in
             if oldTab != newTab {
@@ -129,6 +131,19 @@ private extension View {
     }
 }
 
+private struct WorkbenchDiagnosticsSheetHost: View {
+    @ObservedObject var sheetStore: WorkbenchValueStore<Bool>
+    let controller: WorkbenchController
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .sheet(isPresented: sheetStore.binding) {
+                DiagnosticsSheetView(controller: controller)
+            }
+    }
+}
+
 private struct WorkbenchToastOverlay: View {
     @ObservedObject var toastStore: WorkbenchToastStore
     let onDismiss: () -> Void
@@ -188,7 +203,7 @@ private struct PracticeTabHost: View {
             presentedDraft: practiceStore.binding, isActive: isActive, pendingAutoCaptureCount: badgeStore.binding,
             onCaptureSaved: { controller.notifyCaptureSaved(skill: $0, fingerprint: $1) },
             onClipSaved: { controller.notifyExternalClipSaved() },
-            onShowNotice: { controller.showNotice($0, kind: $1) }
+            onShowNotice: { controller.showNotice($0, kind: $1, sourceModule: "practice") }
         )
     }
 }
@@ -202,14 +217,20 @@ private struct ReviewTabHost: View {
     var body: some View {
         ReviewView(
             databaseManager: databaseManager,
-            selectedSegment: Binding(get: { reviewStore.selectedSegment }, set: { reviewStore.setSelectedSegment($0) }),
+            selectedSegment: Binding(
+                get: { reviewStore.selectedSegment },
+                set: {
+                    reviewStore.setSelectedSegment($0)
+                    controller.updateHangReviewSegment($0)
+                }
+            ),
             listeningErrorFilter: Binding(get: { reviewStore.listeningErrorFilter }, set: { reviewStore.setListeningErrorFilter($0) }),
             readingErrorFilter: Binding(get: { reviewStore.readingErrorFilter }, set: { reviewStore.setReadingErrorFilter($0) }),
             refreshToken: reviewStore.refreshVersion, isActive: isActive, navigationRequest: reviewStore.navigationRequest,
             observabilityRecorder: controller.observabilityRecorder,
             onDataMutated: { controller.notifyDomainMutated(affectsDashboard: true) },
             onClipSaved: { controller.notifyExternalClipSaved() },
-            onShowNotice: { controller.showNotice($0, kind: $1) }
+            onShowNotice: { controller.showNotice($0, kind: $1, sourceModule: "review") }
         )
     }
 }
@@ -225,7 +246,7 @@ private struct ClipsTabHost: View {
             databaseManager: databaseManager, refreshToken: clipsStore.refreshVersion, isActive: isActive,
             observabilityRecorder: controller.observabilityRecorder,
             onClipsMutated: { controller.notifyDomainMutated(affectsDashboard: $0) },
-            onShowNotice: { controller.showNotice($0, kind: $1) }
+            onShowNotice: { controller.showNotice($0, kind: $1, sourceModule: "clips") }
         )
     }
 }

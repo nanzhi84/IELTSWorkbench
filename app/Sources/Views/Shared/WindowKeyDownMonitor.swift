@@ -30,10 +30,12 @@ internal final class BoundedValueCache<Key: Hashable, Value>: @unchecked Sendabl
     }
     private let cache = NSCache<KeyBox, ValueBox>()
 
-    init(countLimit: Int, registerMemoryPurge: Bool = true) {
+    init(countLimit: Int, registerMemoryPurge: Bool = true, label: String? = nil) {
         cache.countLimit = max(1, countLimit)
         if registerMemoryPurge {
-            ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAllObjects() }
+            ViewsMemoryCacheRegistry.shared.registerPurgeHandler(label: label ?? "BoundedValueCache<\(Key.self)>") { [weak self] in
+                self?.cache.removeAllObjects()
+            }
         }
     }
 
@@ -50,7 +52,47 @@ internal final class BoundedValueCache<Key: Hashable, Value>: @unchecked Sendabl
     }
 }
 
+public struct WindowKeyDownMonitorStats: Equatable, Sendable {
+    public let activeMonitorCount: Int
+    public let handledCount: Int64
+    public let bypassedTextInputCount: Int64
+    public let passedUnhandledCount: Int64
+}
+
 public struct WindowKeyDownMonitor: NSViewRepresentable {
+    private final class StatsBox: @unchecked Sendable {
+        let lock = NSLock()
+        var activeMonitorCount = 0
+        var handledCount: Int64 = 0
+        var bypassedTextInputCount: Int64 = 0
+        var passedUnhandledCount: Int64 = 0
+    }
+
+    private nonisolated static let statsBox = StatsBox()
+
+    public nonisolated static func stats() -> WindowKeyDownMonitorStats {
+        statsBox.lock.withLock {
+            WindowKeyDownMonitorStats(
+                activeMonitorCount: statsBox.activeMonitorCount,
+                handledCount: statsBox.handledCount,
+                bypassedTextInputCount: statsBox.bypassedTextInputCount,
+                passedUnhandledCount: statsBox.passedUnhandledCount
+            )
+        }
+    }
+
+    fileprivate nonisolated static func recordMonitorDelta(_ delta: Int) {
+        statsBox.lock.withLock { statsBox.activeMonitorCount = max(0, statsBox.activeMonitorCount + delta) }
+    }
+
+    fileprivate nonisolated static func recordEventOutcome(handled: Bool, bypassedForTextInput: Bool) {
+        statsBox.lock.withLock {
+            if bypassedForTextInput { statsBox.bypassedTextInputCount += 1 }
+            else if handled { statsBox.handledCount += 1 }
+            else { statsBox.passedUnhandledCount += 1 }
+        }
+    }
+
     nonisolated static func removeMonitorSafely(_ monitor: Any?) {
         guard let monitor else { return }
         let boxed = UncheckedSendableBox(monitor)
@@ -83,14 +125,20 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
         func syncMonitorState() {
             guard isActive else { return uninstall() }
             guard monitor == nil else { return }
+            WindowKeyDownMonitor.recordMonitorDelta(1)
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard Thread.isMainThread else { return event }
                 let handled = MainActor.assumeIsolated {
                     guard let self, self.isActive, let hostView = self.hostView, !hostView.isHiddenOrHasHiddenAncestor,
                           let hostWindow = hostView.window, let eventWindow = event.window,
                           hostWindow === eventWindow, hostWindow.isKeyWindow else { return false }
-                    if self.ignoreWhenTextInputFocused && WindowKeyDownMonitor.isTextInputFocused(in: eventWindow) { return false }
-                    return self.handler?(event) ?? false
+                    if self.ignoreWhenTextInputFocused && WindowKeyDownMonitor.isTextInputFocused(in: eventWindow) {
+                        WindowKeyDownMonitor.recordEventOutcome(handled: false, bypassedForTextInput: true)
+                        return false
+                    }
+                    let didHandle = self.handler?(event) ?? false
+                    WindowKeyDownMonitor.recordEventOutcome(handled: didHandle, bypassedForTextInput: false)
+                    return didHandle
                 }
                 return handled ? nil : event
             }
@@ -99,10 +147,14 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
         func uninstall() {
             guard let monitor else { return }
             self.monitor = nil
+            WindowKeyDownMonitor.recordMonitorDelta(-1)
             NSEvent.removeMonitor(monitor)
         }
 
-        deinit { WindowKeyDownMonitor.removeMonitorSafely(monitor) }
+        deinit {
+            if monitor != nil { WindowKeyDownMonitor.recordMonitorDelta(-1) }
+            WindowKeyDownMonitor.removeMonitorSafely(monitor)
+        }
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator() }

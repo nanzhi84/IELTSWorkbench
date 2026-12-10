@@ -54,16 +54,21 @@ enum SubjectiveReviewRightTab: String, CaseIterable, Identifiable, Hashable, Sen
 final class SubjectiveReviewRightTabStore: ObservableObject {
     @Published private(set) var selectedTab: SubjectiveReviewRightTab = .modelAnswer
     var onBeforeSwitch: (() -> Void)?
+    var onTabSwitched: ((_ from: SubjectiveReviewRightTab, _ to: SubjectiveReviewRightTab, _ trigger: String) -> Void)?
 
-    func select(_ tab: SubjectiveReviewRightTab) {
+    func select(_ tab: SubjectiveReviewRightTab) { select(tab, trigger: "tab") }
+
+    func select(_ tab: SubjectiveReviewRightTab, trigger: String) {
         guard selectedTab != tab else { return }
+        let previous = selectedTab
         LocalDictionaryPopoverPresenter.shared.dismiss()
         onBeforeSwitch?()
         selectedTab = tab
+        onTabSwitched?(previous, tab, trigger)
     }
 
-    func toggle() { select(selectedTab == .diagnosis ? .modelAnswer : .diagnosis) }
-    func reset() { select(.modelAnswer) }
+    func toggle() { select(selectedTab == .diagnosis ? .modelAnswer : .diagnosis, trigger: "score_strip") }
+    func reset() { select(.modelAnswer, trigger: "reset") }
 }
 
 enum SubjectiveTabMotion {

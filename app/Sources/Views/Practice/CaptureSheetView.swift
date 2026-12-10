@@ -2,7 +2,6 @@ import AppKit
 import Foundation
 import IELTSData
 import IELTSWeb
-import OSLog
 import SwiftUI
 
 enum PracticeDraftHelpers {
@@ -85,7 +84,7 @@ enum PracticeDraftHelpers {
 }
 
 public struct CaptureSheetView: View {
-    nonisolated private static let logger = Logger(subsystem: "com.ielts.workbench", category: "CaptureSheetView")
+    nonisolated private static let logger = ObsLog.logger(category: "CaptureSheetView")
     private static let sheetWidth: CGFloat = 680
     private static var sheetContentWidth: CGFloat { sheetWidth - DS.Space.s9 * 2 }
 
@@ -112,6 +111,7 @@ public struct CaptureSheetView: View {
     @State private var savingStatusLabel = ""
     @State private var saveTask: Task<Void, Never>?
     @State private var saveErrorMessage: String?
+    @State private var hydrationWarningMessage: String?
     @State private var isEditingTitle = false
     @State private var loadedWritingImages: [NSImage] = []
     @State private var isLoadingWritingImages = false
@@ -196,13 +196,22 @@ public struct CaptureSheetView: View {
                 Result { try db.fetchExistingGuessedMap(forFingerprint: fp) }
             }.value
             guard !Task.isCancelled else { return }
-            if case .success(let existingGuessed) = lookup {
+            switch lookup {
+            case .success(let existingGuessed):
                 if let existingGuessed {
                     isUpdatingExisting = true
                     applyHydratedGuessedMap(existingGuessed)
                 }
+                hydrationWarningMessage = nil
                 hasHydratedInitialState = true
-            } else {
+            case .failure(let error):
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                Self.logger.warning("Objective guessed-map hydration failed: \(detail, privacy: .public)")
+                observabilityRecorder?.recordUIEvent(
+                    type: .uiError, entityType: "capture_sheet", entityId: "hydrate_guessed_map_failed",
+                    meta: ["source_module": "capture_sheet", "source": "capture_sheet", "message": detail]
+                )
+                hydrationWarningMessage = "未能读取已有蒙对记录，将按本次页面结果保存"
                 hasHydratedInitialState = false
             }
             isHydratingInitialState = false
@@ -492,7 +501,11 @@ public struct CaptureSheetView: View {
             persistDraft()
         }
         return HStack(alignment: .center, spacing: DS.Space.s3) {
-            if let saveErrorMessage { DSInlineBanner(saveErrorMessage, icon: .warning, style: .compact) }
+            if let saveErrorMessage {
+                DSInlineBanner(saveErrorMessage, icon: .warning, style: .compact)
+            } else if let hydrationWarningMessage {
+                DSInlineBanner(hydrationWarningMessage, icon: .warning, style: .compact)
+            }
             Spacer(minLength: DS.Space.s2)
             if isCommittingToDatabase { cancelBtn } else { cancelBtn.keyboardShortcut(.cancelAction) }
             if isEditingTitle || isSaving || isHydratingInitialState { saveBtn } else { saveBtn.keyboardShortcut(.defaultAction) }
