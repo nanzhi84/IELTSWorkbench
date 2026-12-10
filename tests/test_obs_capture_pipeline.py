@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import sqlite3
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,8 @@ import pytest
 
 from conftest import (
     APP_SOURCES,
+    BRIDGE_JS,
+    PURIFIER_SWIFT,
     WEBVIEW_SWIFT,
     compile_and_run_swift,
     create_attachment,
@@ -1233,3 +1237,526 @@ struct CoordinatorStateMachineHarness {{
         assert audit["incomplete_count"] == 1
         assert audit["issue_count"] == 2
         assert {i["run_id"] for i in audit["issues"]} == {"run-manual-invalid-preserve", "run-manual-dbfail-preserve"}
+
+
+class TestCaptureObservabilityV81Telemetry:
+    def test_js_attempt_group_id_reuse_route_reset_stage_timings_and_eviction_counts(self) -> None:
+        result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=88101"
+        question_url = "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=12345"
+        noisy = {
+            f"https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId={90000 + i}": {
+                "code": 0,
+                "data": {"testResultId": 90000 + i, "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["a"]}]},
+            }
+            for i in range(26)
+        }
+        fetch_responses = {
+            result_url: {
+                "code": 0,
+                "data": {
+                    "testResultId": 88101,
+                    "userResultList": [{"childQuestionCode": "Q1", "userAnswer": ["library"], "userResults": ["1"]}],
+                },
+            },
+            question_url: {
+                "code": 0,
+                "data": {"questionInfo": {
+                    "questionName": "Cambridge 18 Test 2 Listening Part 1",
+                    "questionType": "listen",
+                    "children": [
+                        {
+                            "childQuestionCode": "Q1",
+                            "question": {
+                                "stem": "<p>Where does the tour start?</p>",
+                                "validation": {"valid_response": {"value": ["library"]}},
+                            },
+                        }
+                    ],
+                }},
+            },
+            **noisy,
+        }
+        fp = "koolearn:listening:result:88101"
+        steps = [
+            {"type": "fetch", "url": result_url},
+            {"type": "fetch", "url": question_url},
+            {"type": "advance", "ms": 1000},
+            {"type": "nack", "fingerprint": fp, "status": "incomplete"},
+            {"type": "advance", "ms": 1500},
+            *[{"type": "fetch", "url": u} for u in noisy],
+            {"type": "pruneMemoryCaches"},
+            {"type": "retry"},
+            {"type": "advance", "ms": 200},
+            {"type": "manualCapture", "name": "cap_route_1"},
+            {"type": "pushState", "url": "https://liuxue.koolearn.com/ielts/listen/result/?id=99999&testResultId=88202"},
+            {"type": "advance", "ms": 50},
+            {"type": "manualCapture", "name": "cap_route_2"},
+        ]
+        out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?id=12345&testResultId=88101",
+                "pageTitle": "剑桥雅思18 Test 2 Listening Part 1",
+                "bodyText": "Cambridge 18 Test 2 Listening Result",
+                "fetchResponses": fetch_responses,
+                "steps": steps,
+                "enableMediaHandler": False,
+                "enableMutationObserver": False,
+            },
+            timeout=20.0,
+        )
+        captures = [m["message"] for m in out["autoCaptureCaptures"]]
+        assert len(captures) >= 3
+        ag_pat = re.compile(r"^ag_[0-9a-z]+_\d+_[0-9a-z]+$")
+
+        t0 = captures[0]["bridge_telemetry"]
+        t1 = captures[1]["bridge_telemetry"]
+        t_retry = captures[-1]["bridge_telemetry"]
+        t_manual_r1 = out["captures"]["cap_route_1"]["bridge_telemetry"]
+        t_manual_r2 = out["captures"]["cap_route_2"]["bridge_telemetry"]
+
+        ag1 = t0["attempt_group_id"]
+        assert ag_pat.match(ag1), f"Invalid attempt_group_id format: {ag1!r}"
+        assert t1["attempt_group_id"] == ag1
+        assert t_retry["attempt_group_id"] == ag1
+        assert t_manual_r1["attempt_group_id"] == ag1
+
+        assert t0["route_to_dispatch_ms"] >= 0 and t1["route_to_dispatch_ms"] >= t0["route_to_dispatch_ms"]
+        assert t0["js_capture_ms"] >= 0 and t_manual_r1["js_capture_ms"] >= 0
+        assert t_manual_r1["diagnostics"]["evicted_result_api"] >= 1
+        assert t_manual_r1["diagnostics"]["total_evicted_result_api"] >= t_manual_r1["diagnostics"]["evicted_result_api"]
+
+        ag2 = t_manual_r2["attempt_group_id"]
+        assert ag_pat.match(ag2) and ag2 != ag1, f"Expected new attempt_group_id after route change: {ag1} vs {ag2}"
+        assert t_manual_r2["diagnostics"]["evicted_result_api"] == 0
+        assert t_manual_r2["diagnostics"]["total_evicted_result_api"] >= 1
+
+        fail_result_url = "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=99102"
+        fail_fp = "koolearn:listening:result:99102"
+        fail_steps = [{"type": "fetch", "url": fail_result_url}] + [
+            step for ms in (1000, 1200, 2200, 4200) for step in (
+                {"type": "advance", "ms": ms},
+                {"type": "nack", "fingerprint": fail_fp, "status": "incomplete"},
+            )
+        ]
+        fail_out = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?id=99102&testResultId=99102",
+                "pageTitle": "剑桥雅思18 Test 3 Listening Part 1",
+                "fetchResponses": {fail_result_url: {"code": 0, "data": {"testResultId": 99102, "userResultList": []}}},
+                "steps": fail_steps,
+                "enableMediaHandler": False,
+                "enableMutationObserver": False,
+            },
+            timeout=20.0,
+        )
+        assert len(fail_out["autoCaptureFailures"]) == 1 and len(fail_out["autoCaptureCaptures"]) >= 1
+        first_ag = fail_out["autoCaptureCaptures"][0]["message"]["bridge_telemetry"]["attempt_group_id"]
+        fail_msg = fail_out["autoCaptureFailures"][0]["message"]
+        assert fail_msg["attempt_group_id"] == first_ag
+        assert isinstance(fail_msg["route_to_dispatch_ms"], (int, float)) and fail_msg["route_to_dispatch_ms"] >= 0
+        assert isinstance(fail_msg["recent_errors"], list)
+
+    def test_js_recent_errors_5_item_ring_buffer_and_credential_redaction(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+        probe_js = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSource = fs.readFileSync(process.argv[1], "utf8");
+const loc = {
+  href: "https://liuxue.koolearn.com/ielts/read/result/?id=3001&testResultId=3001",
+  origin: "https://liuxue.koolearn.com",
+  protocol: "https:",
+  host: "liuxue.koolearn.com",
+  hostname: "liuxue.koolearn.com",
+  pathname: "/ielts/read/result/",
+  search: "?id=3001&testResultId=3001",
+  hash: "",
+  toString() { return this.href; },
+};
+let errIdx = 0;
+const messages = [
+  "err0 Authorization: Bearer secret_jwt_token_99999 failed",
+  "err1 Cookie: xdf_sid=secret_cookie_val; foo=bar",
+  "err2 url https://liuxue.koolearn.com/a?token=tok_secret_111&ticket=tkt_secret_222",
+  "err3 contact alice.secret@example.com phone 13812345678",
+  "err4 password=my_super_secret_pwd Cookie: xdf_sid=secret_cookie_xyz",
+  "err5 trailing marker five Bearer another_secret_token_555",
+  "err6 latest marker six email=bob.hidden@example.org",
+];
+let throwTitleOnce = false;
+const docEl = { classList: { contains: () => false, add() {}, remove() {}, toggle() {} }, innerText: "", textContent: "" };
+const bodyEl = { nodeType: 1, tagName: "BODY", innerText: "", textContent: "", children: [], querySelector: () => null, querySelectorAll: () => [] };
+const doc = {
+  URL: loc.href,
+  readyState: "complete",
+  visibilityState: "visible",
+  documentElement: docEl,
+  body: bodyEl,
+  get title() {
+    if (throwTitleOnce) {
+      throwTitleOnce = false;
+      const m = messages[errIdx++] || "extra error";
+      throw new TypeError(m);
+    }
+    return "Safe Title";
+  },
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  getElementById: () => null,
+  addEventListener() {},
+  removeEventListener() {},
+};
+const winListeners = new Map();
+const historyObj = {
+  pushState(_s, _t, url) {
+    const parsed = new URL(url, loc.href);
+    Object.assign(loc, { href: parsed.href, pathname: parsed.pathname, search: parsed.search, hash: parsed.hash });
+    doc.URL = parsed.href;
+  },
+  replaceState() {},
+};
+const sandbox = {
+  URL, URLSearchParams, console, Math, Date, JSON, Promise, Set, Map, WeakSet, WeakMap,
+  setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
+  location: loc, document: doc, history: historyObj, History: { prototype: historyObj },
+  fetch: () => Promise.resolve(new Response("{}", { status: 200 })),
+  XMLHttpRequest: function() {},
+  webkit: { messageHandlers: {} },
+  performance: { now: () => 100, getEntriesByType: () => [] },
+  addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+  removeEventListener() {},
+  dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
+};
+sandbox.window = sandbox;
+sandbox.self = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(bridgeSource, sandbox, { filename: "KoolearnCaptureBridge.js" });
+
+const bridge = sandbox.__ieltsWorkbenchBridge;
+sandbox.dispatchEvent({ type: "error", filename: "https://cdn.example.com/thirdparty.js", message: "thirdparty noise" });
+let capAfter7 = null;
+for (let i = 0; i < 7; i++) {
+  throwTitleOnce = true;
+  capAfter7 = bridge.capture();
+}
+sandbox.history.pushState({}, "", "https://liuxue.koolearn.com/ielts/read/result/?id=3002&testResultId=3002");
+const capAfterRoute = bridge.capture();
+process.stdout.write(JSON.stringify({
+  beforeReset: capAfter7.bridge_telemetry,
+  afterReset: capAfterRoute.bridge_telemetry,
+}));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, str(BRIDGE_JS)],
+            capture_output=True, text=True, timeout=15.0,
+        )
+        assert res.returncode == 0, f"Node recent_errors probe failed:\n{res.stderr}"
+        data = json.loads(res.stdout)
+        before = data["beforeReset"]
+        recent = before["recent_errors"]
+        assert len(recent) == 5, f"Expected 5-item ring buffer, got {len(recent)}: {recent}"
+        assert before["diagnostics"]["js_errors"] == 7
+        assert before["diagnostics"]["total_js_errors"] == 7
+        assert [e["stage"] for e in recent] == ["capture_page_title"] * 5
+        assert all(e["name"] == "TypeError" and len(e["msg"]) <= 160 for e in recent)
+        assert recent[0]["msg"].startswith("err2") and recent[-1]["msg"].startswith("err6")
+
+        joined_msgs = "\n".join(e["msg"] for e in recent)
+        assert "[redacted]" in joined_msgs
+        for secret in (
+            "tok_secret_111", "tkt_secret_222", "alice.secret@example.com", "13812345678",
+            "my_super_secret_pwd", "secret_cookie_xyz", "another_secret_token_555", "bob.hidden@example.org",
+            "thirdparty noise",
+        ):
+            assert secret not in joined_msgs, f"Raw credential leaked into recent_errors: {secret!r}"
+
+        after = data["afterReset"]
+        assert after["recent_errors"] == []
+        assert after["diagnostics"]["js_errors"] == 0
+        assert after["diagnostics"]["total_js_errors"] == 7
+
+    def test_js_login_state_diagnostic_reasons(self) -> None:
+        logged_in_html = (
+            '<div class="style_header-wrap__Wdsd5"><div class="style_login-box__wP3Bh">'
+            '<div class="style_personal-center__k91Az"><div class="style_personal-info__p22Bc">'
+            '<a href="/ielts/account/userinfo/">个人中心</a><a>退出登录</a></div></div></div></div>'
+        )
+        ssr_html = (
+            '<div class="style_header-wrap__Wdsd5"><div class="style_login-box__wP3Bh">'
+            '<div class="style_placeholder__8Yeij"></div></div></div>'
+        )
+
+        out_401 = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/practice/listen/",
+                "html": ssr_html,
+                "enableLoginHandler": True,
+                "enableAutoCaptureHandler": False,
+                "enableMediaHandler": False,
+                "actions": [
+                    {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "status": 401, "body": {"code": 401}},
+                    {"type": "checkpoint", "name": "after_401"},
+                ],
+            },
+            timeout=15.0,
+        )
+        assert out_401["checkpoints"]["after_401"]["lastMessage"]["logged_in"] is False
+        assert out_401["checkpoints"]["after_401"]["lastMessage"]["reason"] == "api_401"
+
+        out_7206 = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/practice/listen/",
+                "html": ssr_html,
+                "enableLoginHandler": True,
+                "enableAutoCaptureHandler": False,
+                "enableMediaHandler": False,
+                "actions": [
+                    {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "status": 200, "body": {"code": 7206, "message": "not login"}},
+                    {"type": "checkpoint", "name": "after_7206"},
+                ],
+            },
+            timeout=15.0,
+        )
+        assert out_7206["checkpoints"]["after_7206"]["lastMessage"]["logged_in"] is False
+        assert out_7206["checkpoints"]["after_7206"]["lastMessage"]["reason"] == "api_7206"
+
+        out_conflict = run_bridge_harness(
+            {
+                "pageUrl": "https://liuxue.koolearn.com/ielts/practice/listen/",
+                "html": logged_in_html,
+                "enableLoginHandler": True,
+                "enableAutoCaptureHandler": False,
+                "enableMediaHandler": False,
+                "actions": [
+                    {"type": "checkpoint", "name": "dom_in"},
+                    {"type": "fetch", "url": "/chuguoapi/base/user/getInfo", "status": 200, "body": {"code": 0, "data": None}},
+                    {"type": "checkpoint", "name": "after_conflict"},
+                ],
+            },
+            timeout=15.0,
+        )
+        assert out_conflict["checkpoints"]["dom_in"]["detect"]["reason"] == "dom_logged_in"
+        assert out_conflict["checkpoints"]["after_conflict"]["lastMessage"]["reason"] == "dom_api_conflict"
+        assert out_conflict["checkpoints"]["after_conflict"]["detect"]["reason"] == "dom_api_conflict"
+
+    def test_parser_dom_fallback_snapshot_rejects_non_json_redaction_and_media_outcome(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "parser_v81_obs.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+import IELTSWeb
+
+@main
+struct ParserV81ObsHarness {{
+    static func main() async throws {{
+        let domRows: [[String: Any]] = (1...10).map {{ q in
+            [
+                "q_num": q,
+                "part": 1,
+                "question_text": "DOM Question \\(q)",
+                "user_answer": "TRUE",
+                "correct_answer": "TRUE",
+                "is_correct": true,
+            ]
+        }}
+        let domObj: [String: Any] = [
+            "source_fingerprint": "koolearn:reading:dom:701",
+            "payload": [
+                "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=701",
+                "page_title": "Cambridge 18 Test 1 Passage 1",
+                "skill_hint": "reading",
+                "dom": ["title": "Cambridge 18 Test 1 Passage 1", "question_rows": domRows],
+                "network_cache": [],
+            ],
+        ]
+        let domRes = KoolearnCaptureParser.parseWithDiagnostics(payloadData: try JSONSerialization.data(withJSONObject: domObj))
+        precondition(domRes.parseSource == "dom_fallback", "Expected dom_fallback, got \\(String(describing: domRes.parseSource))")
+        precondition(domRes.diagnostics.contains {{ $0.code == "dom_fallback" && $0.details?["parse_source"] == "dom_fallback" }})
+        if case .objectiveTest(let parsedDom) = domRes.draft {{
+            precondition(parsedDom.items.count == 10)
+        }} else {{
+            preconditionFailure("Expected objectiveTest draft for DOM fallback")
+        }}
+
+        let snapObj: [String: Any] = [
+            "source_fingerprint": "koolearn:listening:unknown:702",
+            "payload": [
+                "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?id=702&token=url_secret_702",
+                "page_title": "Unknown Result Page",
+                "skill_hint": "listening",
+                "dom": ["title": "Unknown Result Page"],
+                "network_cache": [
+                    [
+                        "url": "https://liuxue.koolearn.com/chuguoapi/ielts/unknown/ping?token=cache_secret_99&id=702",
+                        "method": "GET",
+                        "status": 200,
+                        "body": ["code": 0, "data": ["hello": "world"]],
+                    ]
+                ],
+            ],
+        ]
+        let snapRes = KoolearnCaptureParser.parseWithDiagnostics(payloadData: try JSONSerialization.data(withJSONObject: snapObj))
+        precondition(snapRes.parseSource == "snapshot_fallback")
+        precondition(snapRes.parseMeta["parse_source"] == "snapshot_fallback")
+        precondition(!(snapRes.parseMeta["writing_reject"] ?? "").isEmpty)
+        precondition(!(snapRes.parseMeta["objective_reject"] ?? "").isEmpty)
+        precondition(!(snapRes.parseMeta["speaking_reject"] ?? "").isEmpty)
+        let endpoints = snapRes.parseMeta["cached_endpoints"] ?? ""
+        precondition(endpoints.contains("/chuguoapi/ielts/unknown/ping") && !endpoints.contains("cache_secret_99"))
+        precondition(snapRes.diagnostics.contains {{ $0.code == "snapshot_fallback" }})
+
+        let rawNonJSON = "<html><body>Error trace Authorization: Bearer super_secret_bearer_888 "
+            + "Cookie: xdf_sid=cookie_secret_444 "
+            + "https://liuxue.koolearn.com/chuguoapi/test?id=42&token=query_secret_555&ticket=tkt_secret_666 "
+            + "email=tester.secret@example.com phone=13912345678</body></html>"
+        let sanNonJSON = KoolearnCaptureParser.sanitizeDiagnosticPayloadJSON(from: Data(rawNonJSON.utf8), maxBytes: 2 * 1024 * 1024)
+        precondition(!sanNonJSON.contains(#""truncated":true"#), "Small <=2MB non-JSON should not be wrapped as truncated")
+        precondition(sanNonJSON.contains("https://liuxue.koolearn.com/chuguoapi/test?id=42"), "Safe URL prefix and param should be preserved")
+        for leaked in ["super_secret_bearer_888", "cookie_secret_444", "query_secret_555", "tkt_secret_666", "tester.secret@example.com", "13912345678"] {{
+            precondition(!sanNonJSON.contains(leaked), "Raw secret leaked in non-JSON <=2MB output: \\(leaked)")
+        }}
+        precondition(sanNonJSON.contains("REDACTED") || sanNonJSON.contains("[redacted]"))
+
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let cachedURL = "https://chuguo-cos.koocdn.com/ielts/v81_cached_hit_p1.mp3"
+        let audioBytes = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01])
+        _ = try db.attachmentStore.saveAndRecordCachedMedia(
+            data: audioBytes, kind: .audio, preferredExtension: "mp3", remoteURL: cachedURL
+        )
+        let mediaDraft = CapturedObjectiveTestDraft(
+            skill: .listening,
+            testName: "Media Cache Hit & Reject Test",
+            practicedDate: "2026-12-10",
+            durationMin: 10,
+            rawScore: 1,
+            bandScore: nil,
+            totalQuestions: 1,
+            partBreakdown: ["p1": 1],
+            items: [
+                CapturedQuestionDraft(qNum: 1, part: 1, questionText: "Q1", userAnswer: "a", correctAnswer: "a", isCorrect: true)
+            ],
+            captureFingerprint: "koolearn:listening:media-v81",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=703",
+            materials: [
+                PracticeMaterialDraft(
+                    part: 1, title: "Part 1",
+                    contentBlocks: [ContentBlock(id: "b1", label: "1", text: "Transcript")],
+                    audioUrl: cachedURL, audioLocalPath: ""
+                ),
+                PracticeMaterialDraft(
+                    part: 2, title: "Part 2",
+                    contentBlocks: [ContentBlock(id: "b2", label: "2", text: "Transcript 2")],
+                    audioUrl: "https://evil.example.com/p2.mp3?token=media_secret_tok", audioLocalPath: ""
+                ),
+            ]
+        )
+        let outcome = await KoolearnMediaDownloader.cacheMediaIfNeeded(
+            for: .objectiveTest(mediaDraft), attachmentStore: db.attachmentStore
+        )
+        precondition(outcome.cacheHitCount == 1, "Expected cacheHitCount == 1, got \\(outcome.cacheHitCount)")
+        precondition(outcome.downloadedCount == 0, "Expected downloadedCount == 0, got \\(outcome.downloadedCount)")
+        precondition(outcome.cachedCount == outcome.cacheHitCount + outcome.downloadedCount)
+        precondition(outcome.rejectedHostCount == 1 && outcome.failedCount == 0)
+        precondition(outcome.failures.count == 1)
+        precondition(outcome.failures[0].errorCode == "host_not_allowed" && outcome.failures[0].host == "evil.example.com")
+        guard let fJSON = outcome.failuresJSON() else {{ preconditionFailure("Expected non-nil failuresJSON") }}
+        precondition(fJSON.contains("host_not_allowed") && fJSON.contains("evil.example.com") && !fJSON.contains("media_secret_tok"))
+        let sMeta = outcome.summaryMeta()
+        precondition(sMeta["media_cache_hit_count"] == "1" && sMeta["media_downloaded_count"] == "0" && sMeta["media_failures"] != nil)
+
+        let synthOutcome = KoolearnMediaDownloader.MediaCacheOutcome(
+            draft: .objectiveTest(mediaDraft), cachedCount: 0, failedCount: 0, diagnosticMessage: nil,
+            cacheHitCount: 2, downloadedCount: 3
+        )
+        precondition(synthOutcome.cachedCount == 5 && synthOutcome.cacheHitCount == 2 && synthOutcome.downloadedCount == 3)
+        print("OK")
+    }}
+}}
+"""
+        assert _run_swift(tmp_path, "parser_v81_obs_harness", swift_code).strip() == "OK"
+
+    def test_purifier_stats_errors_captures_swiper_and_dom_exceptions(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None, "node executable not found"
+        src = PURIFIER_SWIFT.read_text(encoding="utf-8")
+        obs_fn = src.index("public static func makeObserverUserScript(initiallyEnabled: Bool) -> WKUserScript {")
+        os_ = src.index('#"""\n', obs_fn) + len('#"""\n')
+        observer_js = src[os_ : src.index('\n        """#', os_)].replace("__INITIAL_ENABLED__", "true")
+
+        probe_js = r"""
+const vm = require("vm");
+const observerSource = process.argv[1];
+const throwingSwiper = {
+  nodeType: 1,
+  tagName: "DIV",
+  isConnected: true,
+  className: "swiper style_advert-carousel__abc",
+  childElementCount: 0,
+  children: [],
+  parentElement: null,
+  swiper: { autoplay: { running: true, stop() { throw new Error("swiper_stop_boom"); } } },
+  getAttribute: () => null,
+  setAttribute() {},
+  removeAttribute() {},
+  matches: () => false,
+  closest: () => null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+};
+const body = {
+  nodeType: 1,
+  tagName: "BODY",
+  isConnected: true,
+  className: "",
+  childElementCount: 1,
+  children: [throwingSwiper],
+  parentElement: null,
+  getAttribute: () => null,
+  setAttribute() {},
+  removeAttribute() {},
+  matches: () => false,
+  closest: () => null,
+  querySelector: () => null,
+  querySelectorAll(sel) {
+    if (sel.includes("style_advert-carousel__")) return [throwingSwiper];
+    if (sel.includes("style_course-desc__")) throw new TypeError("corrupt_selector_boom");
+    return [];
+  },
+};
+throwingSwiper.parentElement = body;
+const docEl = { classList: { _s: new Set(["ielts-wb-pure"]), toggle(c, f) { f ? this._s.add(c) : this._s.delete(c); }, contains(c) { return this._s.has(c); } } };
+const sandbox = {
+  URL, console, performance: { now: () => 10 },
+  setTimeout: (fn) => { fn(); return 1; }, clearTimeout() {},
+  location: { href: "https://liuxue.koolearn.com/ielts/practice/", hostname: "liuxue.koolearn.com", pathname: "/ielts/practice/" },
+  document: { readyState: "complete", visibilityState: "visible", documentElement: docEl, body, addEventListener() {} },
+  __ieltsWorkbenchDomObserver: { subscribeBodySubtree() {}, unsubscribeBodySubtree() {} },
+  addEventListener() {},
+};
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(observerSource, sandbox);
+process.stdout.write(JSON.stringify({
+  live: sandbox.__ieltsWbPurifierStats,
+  getter: sandbox.__ieltsWorkbenchGetPurifierStats(),
+}));
+"""
+        res = subprocess.run(
+            [node_bin, "-e", probe_js, observer_js],
+            capture_output=True, text=True, timeout=15.0,
+        )
+        assert res.returncode == 0, f"Node purifier stats.errors probe failed:\n{res.stderr}"
+        out = json.loads(res.stdout)
+        live = out["live"]
+        getter = out["getter"]
+        assert live["errors"] >= 2, f"Expected >=2 purifier errors (swiper + collect_matches), got {live}"
+        assert getter["errors"] == live["errors"]
+        assert "corrupt_selector_boom" in live["lastError"] or "swiper_stop_boom" in live["lastError"]
+        assert ":" in live["lastError"]

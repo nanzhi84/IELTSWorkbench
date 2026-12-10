@@ -1,13 +1,25 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sqlite3
+import stat
 from pathlib import Path
 from typing import Any, Callable
 
 import pytest
 
-from conftest import db_indexes, db_tables, init_db, open_conn, run_cli_json
+from conftest import (
+    compile_and_run_swift,
+    create_attachment,
+    db_indexes,
+    db_tables,
+    init_db,
+    open_conn,
+    run_cli_json,
+    run_cli_raw,
+)
 
 
 def _obs(cmd: str, db_path: Path, payload: dict[str, Any] | None = None, *extra: str) -> dict[str, Any]:
@@ -629,3 +641,563 @@ class TestReadOnlyCLICommands:
         assert cap["failure_count"] == 1
         assert cap["by_outcome"]["user_dismissed"] == 2
         assert cap["effective_success_rate"] == pytest.approx(0.5, abs=1e-4)
+
+
+class TestDatabaseChangeTokenIdentity:
+    def test_change_token_invariant_under_obs_writes_and_sensitive_to_business_and_external_writes(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "change_token.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+import SQLite3
+
+let dbPath = {json.dumps(str(db_path))}
+let db = try DatabaseManager(path: dbPath)
+let t0 = db.databaseChangeToken()
+precondition(t0.hasPrefix("me:") && t0.contains("|ext:") && !t0.contains("fallback"), "Unexpected initial token: \\(t0)")
+
+let batch = ObsBatch(
+    uiEvents: [
+        ObsUIEventDraft(
+            sessionId: "sess-token", ts: "2026-12-10T01:00:00.000Z",
+            rawEventType: ObsUIEventType.tabSwitch.rawValue, entityType: "tab", entityId: "review", durationMs: 1200
+        )
+    ],
+    perfSamples: [
+        ObsPerfSampleDraft(
+            sessionId: "sess-token", ts: "2026-12-10T01:00:01.000Z",
+            sampleKind: .memory, metricName: "phys_footprint_bytes", value: 42_000_000.0, unit: "bytes"
+        )
+    ]
+)
+_ = try db.insertObservabilityBatch(batch)
+let tAfterObs = db.databaseChangeToken()
+precondition(tAfterObs == t0, "insertObservabilityBatch mutated changeToken: \\(t0) -> \\(tAfterObs)")
+
+_ = try db.saveRawSnapshot(
+    RawSnapshotDraft(
+        sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=9901",
+        pageTitle: "Diagnostic Failed Snapshot",
+        skillHint: "listening",
+        payloadJson: #"{{"ok":false}}"#,
+        status: .failed
+    )
+)
+let tAfterFailedSnap = db.databaseChangeToken()
+precondition(tAfterFailedSnap == t0, "saveRawSnapshot(.failed) mutated changeToken: \\(t0) -> \\(tAfterFailedSnap)")
+
+_ = try db.saveRawSnapshot(
+    RawSnapshotDraft(
+        sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=9902",
+        pageTitle: "Diagnostic Parsed Snapshot",
+        skillHint: "listening",
+        payloadJson: #"{{"ok":true}}"#,
+        status: .parsed
+    )
+)
+let tAfterParsedSnap = db.databaseChangeToken()
+precondition(tAfterParsedSnap == t0, "saveRawSnapshot(.parsed) mutated changeToken: \\(t0) -> \\(tAfterParsedSnap)")
+
+_ = try db.checkpointWALPassive()
+let tAfterCheckpoint = db.databaseChangeToken()
+precondition(tAfterCheckpoint == t0, "checkpointWALPassive mutated changeToken: \\(t0) -> \\(tAfterCheckpoint)")
+
+try db.updateSetting(key: "token_biz_probe", value: "v1")
+let tAfterBiz = db.databaseChangeToken()
+precondition(tAfterBiz != t0, "Same-process business write failed to advance changeToken: \\(t0) == \\(tAfterBiz)")
+precondition(!DatabaseManager.hasExternalChange(from: t0, to: tAfterBiz), "Same-process write misclassified as external")
+
+var extHandle: OpaquePointer?
+precondition(sqlite3_open_v2(dbPath, &extHandle, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK && extHandle != nil)
+let extSQL = "PRAGMA busy_timeout=5000; INSERT INTO settings (key, value) VALUES ('token_ext_probe', 'ext1');"
+precondition(sqlite3_exec(extHandle!, extSQL, nil, nil, nil) == SQLITE_OK)
+sqlite3_close_v2(extHandle!)
+
+let tAfterExt = db.databaseChangeToken()
+precondition(tAfterExt != tAfterBiz, "External process write failed to advance changeToken: \\(tAfterBiz) == \\(tAfterExt)")
+precondition(DatabaseManager.hasExternalChange(from: tAfterBiz, to: tAfterExt), "External write not detected by hasExternalChange")
+
+print("OK")
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "change_token_identity_probe",
+            swift_code,
+            modules=("IELTSData",),
+            run_timeout=25.0,
+        )
+        assert stdout.strip() == "OK"
+
+
+class TestTrueReadOnlyCLIContract:
+    def test_all_read_only_subcommands_succeed_on_chmod_555_dir_444_wal_db_with_zero_mutation(
+        self, tmp_path: Path
+    ) -> None:
+        ro_dir = tmp_path / "readonly wal #1"
+        ro_dir.mkdir()
+        db_path = ro_dir / "sealed.db"
+        init_db(db_path, timeout=15.0)
+
+        with open_conn(db_path) as conn:
+            conn.execute("PRAGMA journal_mode = WAL;")
+            raw_id = int(
+                conn.execute(
+                    "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status) "
+                    "VALUES ('https://liuxue.koolearn.com/ielts/read/result/?id=101', 'Read 101', 'reading', "
+                    "'{\"sample\":true}', 'failed');"
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha, "
+                "os_version, schema_version, process_name) "
+                "VALUES ('sess-ro-1', '2026-12-10T01:00:00.000Z', '2026-12-10T01:05:00.000Z', '1.0', '31', 'abc123', "
+                "'macOS', '8.1', 'IELTSWorkbench');"
+            )
+            conn.execute(
+                "INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json) "
+                "VALUES ('sess-ro-1', '2026-12-10T01:01:00.000Z', 'tab_switch', 'tab', 'review', 500, '{\"to\":\"review\"}');"
+            )
+            conn.execute(
+                "INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome, raw_capture_id, "
+                "parse_ms, attempt_group_id, parse_source) "
+                "VALUES ('run-ro-1', 'sess-ro-1', '2026-12-10T01:02:00.000Z', 'https://liuxue.koolearn.com/r/101', "
+                "'reading', 'saved', ?, 11.5, 'ag_ro_1', 'api_split');",
+                (raw_id,),
+            )
+            conn.execute(
+                "INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit) "
+                "VALUES ('sess-ro-1', '2026-12-10T01:03:00.000Z', 'launch', 'tti_ms', 142.0, 'ms');"
+            )
+            conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+            conn.commit()
+
+        for sidecar in (Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm")):
+            if sidecar.exists():
+                sidecar.unlink()
+
+        sha_before = hashlib.sha256(db_path.read_bytes()).hexdigest()
+        entries_before = sorted(os.listdir(ro_dir))
+
+        os.chmod(db_path, 0o444)
+        os.chmod(ro_dir, 0o555)
+        try:
+            commands: list[list[str]] = [
+                ["obs-audit", "--db", str(db_path)],
+                ["obs-summary", "--db", str(db_path)],
+                ["obs-perf", "--db", str(db_path)],
+                ["db-health", "--db", str(db_path)],
+                ["db-stats", "--db", str(db_path)],
+                ["obs-events", "--db", str(db_path)],
+                ["obs-runs", "--db", str(db_path)],
+                ["obs-sessions", "--db", str(db_path)],
+                ["obs-raw-capture", "--db", str(db_path), "--id", str(raw_id)],
+            ]
+            results: dict[str, Any] = {}
+            for cmd in commands:
+                out = run_cli_json(cmd, raw_input="", db_path=db_path)
+                results[cmd[0]] = out
+
+            assert results["obs-audit"]["total_runs_scanned"] == 1
+            assert results["obs-summary"]["ui_events"]["total_events"] == 1
+            assert results["obs-perf"]["total_samples"] == 1
+            assert results["db-health"]["is_read_only"] is True
+            assert results["db-health"]["quick_check_ok"] is True
+            assert results["db-stats"]["backfill_count"] == 0
+            assert results["obs-events"]["count"] == 1
+            assert results["obs-runs"]["count"] == 1
+            assert results["obs-sessions"]["count"] == 1
+            assert results["obs-raw-capture"]["id"] == raw_id
+            assert results["obs-raw-capture"]["related_run_ids"] == ["run-ro-1"]
+
+            assert sorted(os.listdir(ro_dir)) == entries_before, "Read-only CLI created sidecar/new files!"
+            assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sha_before, "Read-only CLI modified DB bytes!"
+        finally:
+            os.chmod(ro_dir, stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+            os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
+
+        missing_db = tmp_path / "never_create_me.db"
+        for cmd in (
+            ["obs-audit", "--db", str(missing_db)],
+            ["obs-summary", "--db", str(missing_db)],
+            ["obs-perf", "--db", str(missing_db)],
+            ["db-health", "--db", str(missing_db)],
+            ["db-stats", "--db", str(missing_db)],
+            ["obs-events", "--db", str(missing_db)],
+            ["obs-runs", "--db", str(missing_db)],
+            ["obs-sessions", "--db", str(missing_db)],
+            ["obs-raw-capture", "--db", str(missing_db), "--id", "1"],
+        ):
+            res = run_cli_raw(cmd, raw_input="", db_path=missing_db)
+            assert res.returncode != 0, f"{cmd[0]} unexpectedly succeeded on missing DB"
+            assert not missing_db.exists(), f"{cmd[0]} created an empty DB file at {missing_db}!"
+            assert not Path(str(missing_db) + "-wal").exists()
+            assert not Path(str(missing_db) + "-shm").exists()
+
+
+class TestObsAuditPushdownAndSubcommands:
+    def test_obs_audit_excludes_skipped_duplicate_regression_and_pushes_where_before_limit(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "audit_pushdown.db"
+        init_db(db_path, timeout=15.0)
+
+        with open_conn(db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO obs_capture_runs (
+                    run_id, session_id, ts, source_url, page_kind, outcome, error_code, error_detail, anomalies_json
+                ) VALUES (
+                    'run-early-anomaly', 'sess-push', '2026-12-01T00:00:00.000Z',
+                    'https://liuxue.koolearn.com/r/early', 'reading', 'parse_error',
+                    'invalid_json', 'truncated body', '[]'
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO obs_capture_runs (
+                    run_id, session_id, ts, source_url, page_kind, outcome, anomalies_json, richness_before, richness_after
+                ) VALUES
+                    ('run-dup-lower-richness', 'sess-push', '2026-12-05T00:00:00.000Z',
+                     'https://liuxue.koolearn.com/r/dup', 'reading', 'skipped_duplicate', '[]', 240, 120),
+                    ('run-cancel-lower-richness', 'sess-push', '2026-12-05T00:01:00.000Z',
+                     'https://liuxue.koolearn.com/r/cancel', 'reading', 'cancelled_superseded', '[]', 240, 80);
+                """
+            )
+            recent_clean = [
+                (
+                    f"run-clean-{i:03d}",
+                    "sess-push",
+                    f"2026-12-09T{10 + (i // 60):02d}:{i % 60:02d}:00.000Z",
+                    f"https://liuxue.koolearn.com/r/{i}",
+                    "reading",
+                    "saved",
+                    "[]",
+                    100,
+                    150,
+                )
+                for i in range(115)
+            ]
+            conn.executemany(
+                """
+                INSERT INTO obs_capture_runs (
+                    run_id, session_id, ts, source_url, page_kind, outcome, anomalies_json, richness_before, richness_after
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                recent_clean,
+            )
+            conn.commit()
+
+        audit = _obs("obs-audit", db_path, None, "--limit", "10")
+        assert audit["total_runs_scanned"] == 118
+        assert audit["regression_count"] == 0, f"skipped_duplicate/cancelled_superseded falsely flagged as regression: {audit}"
+        assert audit["issue_count"] == 1
+        assert [item["run_id"] for item in audit["issues"]] == ["run-early-anomaly"]
+
+    def test_new_cli_subcommands_help_health_drilldown_prune_perf_audit_draft_and_crash_reports(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "subcommands.db"
+        init_db(db_path, timeout=15.0)
+
+        help_a = run_cli_json(["help"])
+        help_b = run_cli_json(["--help"])
+        assert help_a["cli"] == "ielts-cli" and help_a["command_count"] == len(help_a["commands"])
+        assert help_a["command_count"] == help_b["command_count"] and help_a["command_count"] >= 20
+        cmd_by_name = {c["name"]: c for c in help_a["commands"]}
+        for ro_name in (
+            "db-health", "db-stats", "obs-audit", "obs-summary", "obs-perf",
+            "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture", "obs-crash-reports", "obs-audit-draft",
+        ):
+            assert ro_name in cmd_by_name and cmd_by_name[ro_name]["read_only"] is True
+        single_help = run_cli_json(["--help", "--command", "db-health"])
+        assert single_help["command_count"] == 1 and single_help["commands"][0]["name"] == "db-health"
+
+        with open_conn(db_path) as conn:
+            raw_id = int(
+                conn.execute(
+                    "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status) "
+                    "VALUES ('https://liuxue.koolearn.com/ielts/listen/result/?id=701', 'Listen 701', 'listening', "
+                    "'{\"k\":\"v\"}', 'failed');"
+                ).lastrowid
+            )
+            conn.executemany(
+                """
+                INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha,
+                    os_version, schema_version, process_name)
+                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '8.1', 'IELTSWorkbench');
+                """,
+                [
+                    ("sess-old", "2020-01-01T00:00:00.000Z", "2020-01-01T00:10:00.000Z"),
+                    ("sess-new", "2026-12-10T02:00:00.000Z", "2026-12-10T02:15:00.000Z"),
+                ],
+            )
+            conn.commit()
+
+        _obs("obs-record-batch", db_path, {
+            "session_id": "sess-old",
+            "ui_events": [
+                {"ts": "2020-01-01T00:01:00.000Z", "event_type": "tab_switch", "entity_type": "tab", "entity_id": "review"},
+            ],
+            "audio_spans": [
+                {"ts": "2020-01-01T00:02:00.000Z", "log_id": 1, "part_index": 1, "start_sec": 0.0, "end_sec": 5.0, "trigger": "play_button"},
+            ],
+            "capture_runs": [
+                {
+                    "run_id": "run-old-clean", "ts": "2020-01-01T00:03:00.000Z",
+                    "source_url": "https://liuxue.koolearn.com/old", "page_kind": "reading",
+                    "outcome": "saved", "anomalies_json": "[]", "attempt_group_id": "ag_old", "parse_source": "api_split",
+                },
+            ],
+            "perf_samples": [
+                {"ts": "2020-01-01T00:04:00.000Z", "sample_kind": "memory", "metric_name": "phys_footprint_bytes", "value": 100.0, "unit": "bytes"},
+            ],
+        })
+        _obs("obs-record-batch", db_path, {
+            "session_id": "sess-new",
+            "ui_events": [
+                {"ts": "2026-12-10T02:01:00.000Z", "event_type": "tab_switch", "entity_type": "tab", "entity_id": "clips"},
+                {"ts": "2026-12-10T02:02:00.000Z", "event_type": "clip_save", "entity_type": "study_clip", "entity_id": "1"},
+            ],
+            "capture_runs": [
+                {
+                    "run_id": "run-new-linked", "ts": "2026-12-10T02:03:00.000Z",
+                    "source_url": "https://liuxue.koolearn.com/new", "page_kind": "listening",
+                    "outcome": "incomplete", "raw_capture_id": raw_id, "error_code": "snapshot_fallback",
+                    "attempt_group_id": "ag_new_1", "parse_source": "snapshot_fallback", "target_table": "raw_captures",
+                    "saved_log_id": raw_id,
+                },
+                {
+                    "run_id": "run-new-saved", "ts": "2026-12-10T02:04:00.000Z",
+                    "source_url": "https://liuxue.koolearn.com/new", "page_kind": "listening",
+                    "outcome": "saved", "attempt_group_id": "ag_new_1", "parse_source": "dom_fallback",
+                    "target_table": "practice_logs", "saved_log_id": 42,
+                },
+            ],
+            "perf_samples": [
+                {"ts": "2026-12-10T02:05:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 195.0, "unit": "ms"},
+            ],
+        })
+
+        health = _obs("db-health", db_path)
+        assert health["is_read_only"] is True
+        assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
+        assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
+        assert health["user_version"] == 801 and health["schema_version"] == "8.1"
+        assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
+        assert health["raw_captures_by_status"].get("failed") == 1
+        assert "busy_retry_count" in health["runtime_metrics"]
+
+        raw_detail = _obs("obs-raw-capture", db_path, None, "--id", str(raw_id))
+        assert raw_detail["id"] == raw_id
+        assert raw_detail["payload_json"] == '{"k":"v"}'
+        assert raw_detail["related_run_ids"] == ["run-new-linked"]
+
+        ev_filtered = _obs(
+            "obs-events", db_path, None,
+            "--session-id", "sess-new", "--event-type", "clip_save",
+            "--since", "2026-12-10T02:00:00.000Z", "--until", "2026-12-10T02:10:00.000Z", "--limit", "5",
+        )
+        assert ev_filtered["count"] == 1
+        assert ev_filtered["events"][0]["event_type"] == "clip_save"
+
+        runs_by_group = _obs("obs-runs", db_path, None, "--attempt-group-id", "ag_new_1", "--outcome", "saved")
+        assert runs_by_group["count"] == 1
+        run_rec = runs_by_group["runs"][0]
+        assert run_rec["run_id"] == "run-new-saved"
+        assert run_rec["attempt_group_id"] == "ag_new_1"
+        assert run_rec["parse_source"] == "dom_fallback"
+        assert run_rec["saved_log_id"] == 42 and run_rec["target_table"] == "practice_logs"
+
+        bad_outcome = run_cli_raw(["obs-runs", "--db", str(db_path), "--outcome", "bogus"], db_path=db_path)
+        assert bad_outcome.returncode != 0 and "error" in json.loads(bad_outcome.stderr)
+
+        sessions = _obs("obs-sessions", db_path, None, "--limit", "1")
+        assert sessions["count"] == 1 and sessions["sessions"][0]["session_id"] == "sess-new"
+
+        bad_kind = run_cli_raw(["obs-perf", "--db", str(db_path), "--kind", "invalid"], db_path=db_path)
+        assert bad_kind.returncode != 0 and "error" in json.loads(bad_kind.stderr)
+
+        perf_live = _obs("obs-perf", db_path, None, "--live-sample", "--session-id", "sess-new", "--metric", "tti_ms")
+        assert perf_live["total_samples"] == 1
+        assert perf_live["live_sample"]["process"] == "ielts-cli"
+        assert perf_live["live_sample"]["pid"] > 0
+
+        prune_res = _obs(
+            "obs-prune", db_path, None,
+            "--ui-days", "30", "--perf-days", "30", "--audio-days", "30", "--capture-days", "30", "--checkpoint",
+        )
+        assert prune_res["ui_events_deleted"] == 1
+        assert prune_res["perf_samples_deleted"] == 1
+        assert prune_res["audio_spans_deleted"] == 1
+        assert prune_res["capture_runs_deleted"] == 1
+        assert prune_res["total_deleted"] == 4
+        assert prune_res["checkpoint_requested"] is True
+        assert prune_res["wal_checkpoint"] is not None
+        assert "checkpointed_frames" in prune_res["wal_checkpoint"]
+
+        create_attachment(db_path, "audio/zero_byte.mp3", b"")
+        create_attachment(db_path, "audio/valid_p3.mp3", b"ID3\x03\x00\x00\x00\x00\x00\x01")
+        draft_audit = run_cli_json(
+            ["obs-audit-draft", "--db", str(db_path)],
+            db_path=db_path,
+            payload={
+                "mode": "objective", "skill": "listening", "total_questions": 30,
+                "items": _obj_items(range(1, 31), lambda q: ((q - 1) // 10) + 1),
+                "materials": [
+                    {
+                        "part": 1, "content_blocks": [{"id": "b1", "text": "P1", "start_sec": 0.0, "end_sec": 5.0}],
+                        "audio_url": "https://cdn.koolearn.com/p1.mp3",
+                        "audio_local_path": "attachments/audio/missing_file.mp3",
+                    },
+                    {
+                        "part": 2, "content_blocks": [{"id": "b2", "text": "P2", "start_sec": 0.0, "end_sec": 5.0}],
+                        "audio_url": "https://cdn.koolearn.com/p2.mp3",
+                        "audio_local_path": "attachments/audio/zero_byte.mp3",
+                    },
+                    {
+                        "part": 3, "content_blocks": [{"id": "b3", "text": "P3", "start_sec": 0.0, "end_sec": 5.0}],
+                        "audio_url": "https://cdn.koolearn.com/p3.mp3",
+                        "audio_local_path": "attachments/audio/valid_p3.mp3",
+                    },
+                ],
+            },
+        )
+        draft_codes = {a["code"] for a in draft_audit["anomalies"]}
+        assert "empty_media_file" in draft_codes
+        assert "uncached_listening_audio" in draft_codes
+        assert draft_audit["metrics"]["audio_local_cached_count"] == 1
+
+        ips_dir = tmp_path / "ips_reports"
+        ips_dir.mkdir()
+        fake_dsym = tmp_path / "IELTSWorkbench.app.dSYM"
+        dwarf_bin = fake_dsym / "Contents" / "Resources" / "DWARF" / "IELTSWorkbench"
+        dwarf_bin.parent.mkdir(parents=True)
+        dwarf_bin.write_bytes(b"FAKE_DWARF")
+        ips_header = {
+            "app_name": "IELTSWorkbench",
+            "app_version": "1.0",
+            "build_version": "31",
+            "os_version": "macOS 15.0",
+            "timestamp": "2026-12-10 09:00:00.00 -0800",
+            "bug_type": "309",
+            "slice_uuid": "11111111-2222-3333-4444-555555555555",
+            "incident_id": "INC-TEST-001",
+        }
+        ips_payload = {
+            "procName": "IELTSWorkbench",
+            "pid": 4321,
+            "cpuType": "ARM-64",
+            "captureTime": "2026-12-10 09:00:00.0000 -0800",
+            "exception": {"type": "EXC_BAD_ACCESS", "signal": "SIGSEGV"},
+            "termination": {"namespace": "SIGNAL", "code": 11, "indicator": "Segmentation fault: 11"},
+            "faultingThread": 0,
+            "usedImages": [
+                {
+                    "name": "IELTSWorkbench",
+                    "path": "/Applications/IELTSWorkbench.app/Contents/MacOS/IELTSWorkbench",
+                    "arch": "arm64",
+                    "uuid": "11111111-2222-3333-4444-555555555555",
+                    "base": 0x104000000,
+                    "size": 0x800000,
+                }
+            ],
+            "threads": [
+                {
+                    "triggered": True,
+                    "queue": "com.apple.main-thread",
+                    "frames": [
+                        {"imageIndex": 0, "imageOffset": 0x1234, "symbol": "crashSite"},
+                        {"imageIndex": 0, "imageOffset": 0x5678, "symbol": "callerSite"},
+                    ],
+                }
+            ],
+        }
+        ips_file = ips_dir / "IELTSWorkbench-2026-12-10-090000.ips"
+        ips_file.write_text(json.dumps(ips_header) + "\n" + json.dumps(ips_payload), encoding="utf-8")
+        (ips_dir / "OtherApp-2026-12-10.ips").write_text("{}\n{}", encoding="utf-8")
+
+        crash_res = run_cli_json(["obs-crash-reports", "--dir", str(ips_dir), "--dsym", str(fake_dsym), "--limit", "5"])
+        assert crash_res["directory_exists"] is True
+        assert crash_res["total_matching_files"] == 1 and crash_res["count"] == 1
+        rep = crash_res["reports"][0]
+        assert rep["parse_error"] is None
+        assert rep["proc_name"] == "IELTSWorkbench"
+        assert rep["binary_load_address"] == "0x104000000"
+        assert rep["binary_frame_addresses"] == ["0x104001234", "0x104005678"]
+        assert rep["dsym_exists"] is True
+        assert rep["exception"]["signal"] == "SIGSEGV"
+        assert rep["atos_command"].startswith("atos -arch arm64 -o ")
+        assert "-l 0x104000000 0x104001234 0x104005678" in rep["atos_command"]
+
+    def test_obs_summary_attempt_group_dedup_fallback_counts_and_percentiles(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "summary_metrics.db"
+        init_db(db_path, timeout=15.0)
+
+        _obs("obs-record-batch", db_path, {
+            "session_id": "sess-metrics",
+            "capture_runs": [
+                {
+                    "run_id": "r-g1-retry1", "ts": "2026-12-10T03:00:01.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
+                    "outcome": "incomplete", "attempt_group_id": "ag_1", "parse_source": "snapshot_fallback",
+                    "error_code": "snapshot_fallback", "parse_ms": 10.0, "media_ms": 0.0, "db_ms": 0.0,
+                },
+                {
+                    "run_id": "r-g1-retry2", "ts": "2026-12-10T03:00:02.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
+                    "outcome": "incomplete", "attempt_group_id": "ag_1", "parse_source": "snapshot_fallback",
+                    "error_code": "snapshot_fallback", "parse_ms": 20.0, "media_ms": 0.0, "db_ms": 0.0,
+                },
+                {
+                    "run_id": "r-g1-ok", "ts": "2026-12-10T03:00:03.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/1", "page_kind": "reading",
+                    "outcome": "saved", "attempt_group_id": "ag_1", "parse_source": "dom_fallback",
+                    "parse_ms": 30.0, "media_ms": 100.0, "db_ms": 4.0,
+                },
+                {
+                    "run_id": "r-g2-err1", "ts": "2026-12-10T03:01:01.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/2", "page_kind": "listening",
+                    "outcome": "parse_error", "attempt_group_id": "ag_2",
+                    "error_code": "invalid_json", "parse_ms": 40.0, "media_ms": 0.0, "db_ms": 0.0,
+                },
+                {
+                    "run_id": "r-g2-err2", "ts": "2026-12-10T03:01:02.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/2", "page_kind": "listening",
+                    "outcome": "parse_error", "attempt_group_id": "ag_2",
+                    "error_code": "invalid_json", "parse_ms": 100.0, "media_ms": 0.0, "db_ms": 0.0,
+                },
+                {
+                    "run_id": "r-g3-dismiss", "ts": "2026-12-10T03:02:00.000Z",
+                    "source_url": "https://liuxue.koolearn.com/r/3", "page_kind": "reading",
+                    "outcome": "user_dismissed", "attempt_group_id": "ag_3", "parse_source": "dom_fallback",
+                    "parse_ms": 0.0, "media_ms": 200.0, "db_ms": 8.0,
+                },
+            ],
+        })
+
+        summary = _obs("obs-summary", db_path, None, "--session-id", "sess-metrics")
+        cap = summary["capture_runs"]
+        assert cap["total_runs"] == 6
+        assert cap["success_count"] == 1
+        assert cap["failure_count"] == 4
+        assert cap["user_dismissed_count"] == 1
+        assert cap["snapshot_fallback_count"] == 2
+        assert cap["dom_fallback_count"] == 2
+        assert cap["attempt_group_count"] == 3
+        assert cap["effective_success_rate"] == pytest.approx(0.5, abs=1e-4)
+
+        assert cap["avg_parse_ms"] == pytest.approx(40.0, abs=1e-3)
+        assert cap["p50_parse_ms"] == pytest.approx(30.0, abs=1e-3)
+        assert cap["p95_parse_ms"] == pytest.approx(100.0, abs=1e-3)
+        assert cap["avg_media_ms"] == pytest.approx(150.0, abs=1e-3)
+        assert cap["p50_media_ms"] == pytest.approx(100.0, abs=1e-3)
+        assert cap["p95_media_ms"] == pytest.approx(200.0, abs=1e-3)
+        assert cap["avg_db_ms"] == pytest.approx(6.0, abs=1e-3)
+        assert cap["p50_db_ms"] == pytest.approx(4.0, abs=1e-3)
+        assert cap["p95_db_ms"] == pytest.approx(8.0, abs=1e-3)

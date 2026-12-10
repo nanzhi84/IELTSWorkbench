@@ -408,6 +408,50 @@ class TestSchemaIndexPruningAndQueryPlans:
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
 
+    def test_v81_observability_and_raw_capture_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v81_obs_plans.db"
+        init_db(db_path, timeout=15.0)
+        run_cli_json("practice-logs", raw_input="", db_path=db_path)
+
+        v81_checks = [
+            (
+                "SELECT id, ts, metric_name, value FROM obs_perf_samples WHERE ts >= '2026-12-01T00:00:00.000Z' ORDER BY ts ASC;",
+                "idx_obs_perf_samples_ts",
+            ),
+            (
+                "SELECT id, ts, metric_name, value FROM obs_perf_samples WHERE session_id = 'sess-1' ORDER BY ts ASC;",
+                "idx_obs_perf_samples_session",
+            ),
+            (
+                "SELECT id, run_id, outcome FROM obs_capture_runs WHERE session_id = 'sess-1' ORDER BY ts DESC;",
+                "idx_obs_capture_runs_session",
+            ),
+            (
+                "SELECT id, run_id, outcome FROM obs_capture_runs WHERE attempt_group_id = 'ag_1';",
+                "idx_obs_capture_runs_group",
+            ),
+            (
+                "SELECT id, log_id, start_sec, end_sec FROM obs_audio_play_spans WHERE session_id = 'sess-1' ORDER BY ts ASC;",
+                "idx_obs_audio_spans_session",
+            ),
+            (
+                "SELECT id, status, created_at FROM raw_captures WHERE status = 'pending' ORDER BY created_at DESC, id DESC;",
+                "idx_raw_captures_status_created",
+            ),
+        ]
+        with open_conn(db_path) as conn:
+            existing_indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            for sql, expected_index in v81_checks:
+                assert expected_index in existing_indexes, f"Missing v8.1 index: {expected_index}"
+                joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+                assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
+                assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
 class TestStage3RuntimeSpeedupsAndParity:
     def test_dictionary_writing_clips_priority_sort_format_band_and_attachment_store(self, tmp_path: Path) -> None:
         db_path = tmp_path / "runtime_stage3.db"

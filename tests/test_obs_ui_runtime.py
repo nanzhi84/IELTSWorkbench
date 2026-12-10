@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+from datetime import datetime
+import json
+import os
 import re
+import sqlite3
+import subprocess
 from pathlib import Path
 
 from conftest import (
     APP_SOURCES,
+    BUILD_DIR,
     REPO_ROOT,
     VIEWS_DIR,
+    compile_and_run_swift,
     extract_brace_block,
     extract_class_body,
     extract_method_body,
+    init_db,
     line_number_at,
+    open_conn,
 )
 from test_design_system_lint import strip_swift_comments_and_strings
 
@@ -376,3 +385,293 @@ class TestLaunchLifecycleMetricKitAndPerf:
 
         _, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
         assert "autoreleasepool" in extract_method_body(app_code, r"\bfunc\s+captureCompositedWindowPNG\b[^{]*\{")
+
+
+class TestGUIRuntimeObservabilitySmoke:
+    def test_gui_app_obs_smoke_writes_session_monotonic_launch_and_termination_flush(
+        self, tmp_path: Path
+    ) -> None:
+        app_bin = BUILD_DIR / "IELTSWorkbench"
+        assert app_bin.is_file(), f"IELTSWorkbench binary missing at {app_bin} (run `swift build --package-path app`)"
+
+        db_path = tmp_path / "smoke.db"
+        init_db(db_path, timeout=15.0)
+
+        env = os.environ.copy()
+        env["IELTS_OBS_SMOKE"] = "1"
+        env["IELTS_DB_PATH"] = str(db_path)
+        for batch_var in ("IELTS_CAPTURE_DIR", "IELTS_CAPTURE_OUTPUT_DIR", "IELTS_CAPTURE_SCENES"):
+            env.pop(batch_var, None)
+
+        proc = subprocess.Popen(
+            [str(app_bin)],
+            cwd=str(REPO_ROOT),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            stdout, stderr = proc.communicate(timeout=30.0)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            stdout, stderr = proc.communicate(timeout=5.0)
+            raise AssertionError(
+                f"IELTSWorkbench IELTS_OBS_SMOKE=1 timed out (>30s).\nstdout={stdout}\nstderr={stderr}"
+            )
+
+        assert proc.returncode == 0, f"IELTSWorkbench exited rc={proc.returncode}\nstdout={stdout}\nstderr={stderr}"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            sessions = [dict(r) for r in conn.execute("SELECT * FROM obs_sessions ORDER BY started_at DESC;").fetchall()]
+            perf_rows = [dict(r) for r in conn.execute("SELECT * FROM obs_perf_samples ORDER BY id ASC;").fetchall()]
+            ui_rows = [dict(r) for r in conn.execute("SELECT * FROM obs_ui_events ORDER BY id ASC;").fetchall()]
+
+        assert len(sessions) >= 1, "Expected at least one obs_sessions record from GUI smoke run"
+        sess = sessions[0]
+        assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
+        assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
+        assert sess["schema_version"] == "8.1", f"Expected schema_version == '8.1', got {sess['schema_version']!r}"
+
+        launch_by_metric = {
+            r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"
+        }
+        for required_metric in ("pre_main_ms", "did_finish_launching_ms", "first_frame_ms", "tti_ms"):
+            assert required_metric in launch_by_metric, (
+                f"Missing launch metric {required_metric!r}; found {sorted(launch_by_metric.keys())}"
+            )
+
+        dfl_ms = float(launch_by_metric["did_finish_launching_ms"]["value"])
+        ff_ms = float(launch_by_metric["first_frame_ms"]["value"])
+        tti_ms = float(launch_by_metric["tti_ms"]["value"])
+        assert 0.0 <= dfl_ms <= ff_ms <= tti_ms, (
+            f"Launch metrics violated monotonic ordering: did_finish_launching_ms={dfl_ms}, "
+            f"first_frame_ms={ff_ms}, tti_ms={tti_ms}"
+        )
+
+        pre_main_meta = json.loads(launch_by_metric["pre_main_ms"]["meta_json"] or "{}")
+        assert pre_main_meta.get("clock_source") == "wall_clock_proc_starttime", (
+            f"Unexpected pre_main_ms meta_json: {pre_main_meta}"
+        )
+
+        become_active_ts: list[datetime] = []
+        for ev in ui_rows:
+            if ev["event_type"] == "window_focus":
+                meta = json.loads(ev["meta_json"] or "{}")
+                if meta.get("state") == "become_active":
+                    become_active_ts.append(datetime.fromisoformat(ev["ts"].replace("Z", "+00:00")))
+        become_active_ts.sort()
+        for prev_ts, next_ts in zip(become_active_ts, become_active_ts[1:]):
+            delta_ms = (next_ts - prev_ts).total_seconds() * 1000.0
+            assert delta_ms >= 150.0, (
+                f"Detected duplicate become_active events within {delta_ms:.1f}ms (<150ms): {become_active_ts}"
+            )
+
+        term_tab_switches = [
+            ev for ev in ui_rows
+            if ev["event_type"] == "tab_switch" and json.loads(ev["meta_json"] or "{}").get("to") == "app_terminate"
+        ]
+        assert len(term_tab_switches) >= 1, f"Missing final tab_switch (to == 'app_terminate') in {ui_rows}"
+        term_meta = json.loads(term_tab_switches[-1]["meta_json"] or "{}")
+        assert term_meta.get("last_tab") and "dwell_ms" in term_meta
+
+        all_metric_names = {r["metric_name"] for r in perf_rows}
+        for required_runtime in ("phys_footprint_bytes", "peak_footprint_bytes", "thread_count", "disk_writes_bytes"):
+            assert required_runtime in all_metric_names, (
+                f"Missing runtime perf metric {required_runtime!r}; found {sorted(all_metric_names)}"
+            )
+        checkpoints = {json.loads(r["meta_json"] or "{}").get("checkpoint") for r in perf_rows}
+        assert "app_terminate" in checkpoints, f"Expected app_terminate perf checkpoint; found {checkpoints}"
+
+
+class TestHangObserverDiagnosticsAndExpandedContracts:
+    def test_main_thread_hang_observer_static_wiring_and_runtime_detection(self, tmp_path: Path) -> None:
+        sampler_path = APP_SOURCES / "Data" / "RuntimePerfSampler.swift"
+        _, sampler_code = _read(sampler_path)
+        hang_body = extract_class_body(sampler_code, "MainThreadHangObserver")
+        for token in (
+            "CFRunLoopObserverCreateWithHandler",
+            "CFRunLoopAddObserver",
+            "CFRunLoopRemoveObserver",
+            "ObsPerfMetricName.hangMs",
+            "activeUptimeNanoseconds()",
+        ):
+            assert token in hang_body, f"MainThreadHangObserver missing {token}"
+        forbidden_timers = re.compile(
+            r"\b(?:Timer\.scheduledTimer|Timer\.publish|DispatchSource\.makeTimerSource|CADisplayLink)\b"
+        )
+        assert not forbidden_timers.search(hang_body), "MainThreadHangObserver must not use polling timers"
+
+        _, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
+        delegate_body = extract_class_body(app_code, "WorkbenchAppDelegate")
+        assert "MainThreadHangObserver(" in delegate_body
+        assert "startHangObserverIfNeeded" in delegate_body
+        assert "stopHangObserverIfNeeded" in delegate_body
+        assert "currentHangContextMeta()" in delegate_body
+        assert "stopHangObserverIfNeeded()" in extract_method_body(
+            delegate_body, r"\bfunc\s+applicationShouldTerminate\b[^{]*\{"
+        )
+        assert "stopHangObserverIfNeeded()" in extract_method_body(
+            delegate_body, r"\bfunc\s+applicationWillTerminate\b[^{]*\{"
+        )
+
+        db_path = tmp_path / "hang_observer.db"
+        init_db(db_path, timeout=15.0)
+        swift_code = f"""
+import CoreFoundation
+import Foundation
+import IELTSData
+
+@main
+struct HangObserverProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-hang-probe", flushBatchSize: 50, flushIntervalSeconds: 60.0
+        )
+        let observer = MainThreadHangObserver(thresholdMs: 35.0, recorder: recorder) {{
+            ["tab": "review", "segment": "listening"]
+        }}
+        observer.start()
+        let mainRL = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
+            usleep(75_000)
+        }}
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        observer.stop()
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "hang_observer_probe",
+            swift_code,
+            modules=("IELTSData",),
+            frameworks=("CoreFoundation",),
+            parse_as_library=True,
+            run_timeout=20.0,
+        )
+        assert stdout.strip() == "OK"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE metric_name = 'hang_ms';"
+                ).fetchall()
+            ]
+        assert len(rows) >= 1, "MainThreadHangObserver failed to record synthetic 75ms main-thread hang"
+        sample = rows[0]
+        assert sample["sample_kind"] == "fluidity" and sample["unit"] == "ms"
+        assert float(sample["value"]) >= 35.0
+        meta = json.loads(sample["meta_json"] or "{}")
+        assert meta.get("source") == "runloop_observer"
+        assert meta.get("tab") == "review" and meta.get("segment") == "listening"
+
+    def test_diagnostics_sheet_view_read_only_contract_and_menu_wiring(self) -> None:
+        diag_path = APP_DIR / "DiagnosticsSheetView.swift"
+        assert diag_path.is_file(), f"Missing {diag_path}"
+        diag_raw, diag_code = _read(diag_path)
+
+        forbidden_timers = re.compile(
+            r"\b(?:Timer\.scheduledTimer|Timer\.publish|DispatchSource\.makeTimerSource|CADisplayLink)\b"
+        )
+        assert not forbidden_timers.search(diag_code), "DiagnosticsSheetView must not introduce polling timers"
+        assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*ObservabilityRecorder", diag_code)
+
+        for token in (
+            "fetchDatabaseHealth()",
+            "runtimeMetrics()",
+            "recorder.stats()",
+            "recentDiagnosticErrors(limit: 20)",
+            "WindowKeyDownMonitor.stats()",
+            "ViewsMemoryCacheRegistry.shared",
+            "revealDataDirectoryInFinder()",
+            "NSPasteboard.general",
+        ):
+            assert token in diag_code, f"DiagnosticsSheetView missing {token}"
+        for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"'):
+            assert label in diag_raw, f"DiagnosticsSheetView missing UI label {label}"
+
+        app_raw, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
+        assert '"诊断信息…"' in app_raw
+        assert "diagnosticsSheetStore.set(true)" in app_code
+        assert 'keyboardShortcut("d", modifiers: [.command, .option])' in app_raw
+
+        _, main_code = _read(APP_DIR / "MainWindowView.swift")
+        assert "DiagnosticsSheetView(controller: controller)" in main_code
+
+    def test_writing_speaking_and_selection_clip_telemetry_contracts(self) -> None:
+        _, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
+        assert re.search(r"WritingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL)
+        assert re.search(r"SpeakingReviewView\([^)]*observabilityRecorder:\s*observabilityRecorder", review_code, re.DOTALL)
+
+        w_raw, w_code = _read(VIEWS_DIR / "Review" / "WritingReviewView.swift")
+        assert re.search(r"observabilityRecorder\s*:\s*ObservabilityRecorder\?\s*=\s*nil", w_code)
+        assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*observabilityRecorder", w_code)
+        assert ".reviewAction" in w_code
+        for token in ('"writing_submission"', '"toggle_prompt"', '"right_tab_switch"'):
+            assert token in w_raw, f"WritingReviewView missing telemetry token {token}"
+        assert "observabilityRecorder: observabilityRecorder" in w_code
+
+        s_raw, s_code = _read(VIEWS_DIR / "Review" / "SpeakingReviewView.swift")
+        assert re.search(r"observabilityRecorder\s*:\s*ObservabilityRecorder\?\s*=\s*nil", s_code)
+        assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*observabilityRecorder", s_code)
+        assert ".reviewAction" in s_code
+        for token in ('"speaking_session"', '"speaking_turn"', '"right_tab_switch"', '"turn_switch"'):
+            assert token in s_raw, f"SpeakingReviewView missing telemetry token {token}"
+        assert "audioController.configureObservability(" in s_code
+        disappear_match = re.search(r"\.onDisappear\s*\{", s_code)
+        assert disappear_match is not None
+        disappear_body = extract_brace_block(s_code, disappear_match.end() - 1)
+        c_idx = disappear_body.find("audioController.cleanup()")
+        clr_idx = disappear_body.find("audioController.clearObservabilityCallbacks()")
+        assert -1 not in (c_idx, clr_idx) and c_idx < clr_idx
+
+        sa_raw, sa_code = _read(VIEWS_DIR / "Review" / "Components" / "SpeakingAudioPlayerBar.swift")
+        for token in (
+            "recorder?.recordAudioSpan(span)",
+            "type: .uiError",
+            "ObsPerfMetricName.audioLoadMs",
+            "guard loadMs > 50.0 else { return }",
+            "clearObservabilityCallbacks()",
+        ):
+            assert token in sa_code, f"SpeakingAudioPlayerBar missing {token}"
+        assert '"speaking_audio"' in sa_raw
+
+        clip_raw, clip_code = _read(VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift")
+        assert re.search(r"public\s+weak\s+var\s+observabilityRecorder\s*:\s*ObservabilityRecorder\?", clip_code)
+        assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*observabilityRecorder", clip_code)
+        assert "type: .clipSave" in clip_code and "type: .uiError" in clip_code and "ObsLog.ui.error" in clip_code
+        for key in ('"skill"', '"inserted"', '"has_note"', '"trigger"', '"selection_clip"'):
+            assert key in clip_raw, f"SelectionClipHostOverlay missing meta key {key}"
+
+    def test_unified_obs_log_subsystem_and_zero_legacy_oslog_definitions(self) -> None:
+        obs_models_path = APP_SOURCES / "Data" / "ObservabilityModels.swift"
+        models_raw, _ = _read(obs_models_path)
+        assert 'public static let subsystem = "io.github.nanzhi84.IELTSWorkbench"' in models_raw
+
+        legacy_hits: list[str] = []
+        direct_logger_hits: list[str] = []
+        legacy_pat = re.compile(r"com\.ielts\.workbench|com\.ieltsworkbench\.app")
+        direct_logger_pat = re.compile(r"\b(?:Logger|OSLog)\s*\(\s*subsystem\s*:")
+
+        for swift_file in sorted(APP_SOURCES.rglob("*.swift")):
+            raw, code = _read(swift_file)
+            rel = str(swift_file.relative_to(REPO_ROOT))
+            for m in legacy_pat.finditer(raw):
+                legacy_hits.append(f"{rel}:{line_number_at(raw, m.start())}")
+            if swift_file != obs_models_path:
+                for m in direct_logger_pat.finditer(code):
+                    direct_logger_hits.append(f"{rel}:{line_number_at(code, m.start())}")
+
+        assert not legacy_hits, f"Found residual legacy OSLog/subsystem strings: {legacy_hits}"
+        assert not direct_logger_hits, (
+            f"Direct Logger/OSLog(subsystem:) calls outside ObsLog are forbidden: {direct_logger_hits}"
+        )
+
+        _, sampler_code = _read(APP_SOURCES / "Data" / "RuntimePerfSampler.swift")
+        assert "OSSignposter(subsystem: ObsLog.subsystem" in sampler_code

@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from conftest import db_indexes, init_db, open_conn, run_cli_json, run_cli_raw
+from conftest import compile_and_run_swift, create_attachment, db_indexes, init_db, open_conn, run_cli_json, run_cli_raw
 
 
 def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = None) -> Any:
@@ -458,6 +458,85 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         assert _cli("attachment-prune", {"minimum_age_seconds": 0}, db_path)["deleted"] == 0
         for rel in saved_map.values():
             assert (tmp_path / rel).exists()
+
+    def test_corrupt_media_url_index_backs_up_without_silent_wipe_and_rejects_zero_byte_cache_files(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "corrupt_and_zero_byte.db"
+        init_db(db_path, timeout=15.0)
+
+        existing_audio_rel = _save_att(
+            db_path, "audio", b"ID3" + (b"\x21\x22\x23\x24" * 32), "mp3",
+            "https://chuguo-cos.koocdn.com/ielts/existing_before_corrupt.mp3",
+        )
+        assert (tmp_path / existing_audio_rel).is_file()
+
+        index_path = tmp_path / "attachments" / "media_url_index.json"
+        corrupt_bytes = b"{corrupt_media_index_not_valid_json!!!"
+        index_path.write_bytes(corrupt_bytes)
+
+        lookup_res = _cli(
+            "attachment-index",
+            {"action": "lookup", "remote_url": "https://chuguo-cos.koocdn.com/ielts/existing_before_corrupt.mp3"},
+            db_path,
+        )
+        assert lookup_res["relative_path"] is None
+
+        backups = sorted((tmp_path / "attachments").glob("media_url_index.json.corrupt.*"))
+        assert len(backups) >= 1, "Expected AttachmentStore to back up corrupt media_url_index.json to .corrupt.<ts>"
+        assert backups[0].read_bytes() == corrupt_bytes
+        assert index_path.read_bytes() == corrupt_bytes, "Read path must NOT silently wipe or overwrite corrupt media_url_index.json"
+
+        two_hours_ago = time.time() - 7200
+        os.utime(tmp_path / existing_audio_rel, (two_hours_ago, two_hours_ago))
+        assert _cli("attachment-prune", {"minimum_age_seconds": 0}, db_path)["deleted"] == 0
+        assert (tmp_path / existing_audio_rel).exists(), "Orphan prune must abort safely when media_url_index.json is corrupted!"
+
+        recovered_url = "https://chuguo-cos.koocdn.com/ielts/recovered_after_corrupt.mp3"
+        recovered_rel = _save_att(db_path, "audio", b"ID3" + (b"\x31\x32\x33\x34" * 32), "mp3", recovered_url)
+        assert (tmp_path / recovered_rel).is_file()
+        assert backups[0].exists() and backups[0].read_bytes() == corrupt_bytes
+        recovered_index = json.loads(index_path.read_text(encoding="utf-8"))
+        assert recovered_index == {recovered_url: recovered_rel}
+
+        zero_file = create_attachment(db_path, "audio/zero_byte_cached.mp3", b"")
+        assert zero_file.stat().st_size == 0
+        zero_url = "https://chuguo-cos.koocdn.com/ielts/zero_byte_cached.mp3"
+        zero_rel = "attachments/audio/zero_byte_cached.mp3"
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+let store = AttachmentStore(databasePath: {json.dumps(str(db_path))})
+let zeroRel = {json.dumps(zero_rel)}
+let zeroUrl = {json.dumps(zero_url)}
+
+try store.recordCachedMedia(remoteURL: zeroUrl, relativePath: zeroRel)
+precondition(store.fileSizeBytes(forRelativePath: zeroRel) == 0, "Expected fileSizeBytes == 0")
+precondition(store.existingFileURL(forRelativePath: zeroRel) == nil, "0-byte file must be rejected by existingFileURL")
+precondition(!store.protectedRelativePaths().contains(zeroRel), "0-byte file must not be in protectedRelativePaths")
+precondition(store.cachedRelativePath(forRemoteURL: zeroUrl) == nil, "0-byte file must be rejected as uncached")
+
+var rejectedEmptySave = false
+do {{
+    _ = try store.saveAttachment(data: Data(), kind: .audio, preferredExtension: "mp3")
+}} catch AttachmentStoreError.emptyPayload {{
+    rejectedEmptySave = true
+}}
+precondition(rejectedEmptySave, "saveAttachment must throw emptyPayload on 0-byte Data")
+print("OK")
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "attachment_zero_byte_probe",
+            swift_code,
+            modules=("IELTSData",),
+            run_timeout=20.0,
+        )
+        assert stdout.strip() == "OK"
+        assert _cli("attachment-index", {"action": "lookup", "remote_url": zero_url}, db_path)["relative_path"] is None
+        assert zero_rel not in _cli("attachment-index", {"action": "protected"}, db_path)["protected_paths"]
 
 
 class TestDPCapAnswerVariantsCLIAndRecovery:
