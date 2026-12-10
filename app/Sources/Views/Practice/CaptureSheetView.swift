@@ -130,10 +130,7 @@ public struct CaptureSheetView: View {
         onSaved: @escaping () -> Void, onCancel: @escaping () -> Void
     ) {
         self._draft = State(initialValue: draft)
-        let needsHydration: Bool = {
-            if case .objectiveTest = draft { return !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty }
-            return false
-        }()
+        let needsHydration = if case .objectiveTest = draft { !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty } else { false }
         self._isHydratingInitialState = State(initialValue: needsHydration)
         self._hasHydratedInitialState = State(initialValue: !needsHydration)
         self.databaseManager = databaseManager
@@ -254,18 +251,18 @@ public struct CaptureSheetView: View {
         }
     }
 
-    private static func guessedCode(for skill: Skill) -> String {
-        skill == .listening ? ListeningErrorType.guessedLucky.rawValue : ReadingErrorType.guessedLucky.rawValue
+    private static func setGuessed(_ isGuessed: Bool, on item: inout CapturedQuestionDraft, skill: Skill) {
+        item.isGuessed = isGuessed
+        item.autoErrorType = isGuessed
+            ? (skill == .listening ? ListeningErrorType.guessedLucky.rawValue : ReadingErrorType.guessedLucky.rawValue) : ""
     }
 
     private func applyHydratedGuessedMap(_ existingGuessed: [Int: Bool]) {
         guard case .objectiveTest(var current) = draft else { return }
-        let guessedCode = Self.guessedCode(for: current.skill)
         for idx in current.items.indices where current.items[idx].isCorrect {
             let qNum = current.items[idx].qNum
             guard !manuallyToggledGuessedQNums.contains(qNum), let wasGuessed = existingGuessed[qNum] else { continue }
-            current.items[idx].isGuessed = wasGuessed
-            current.items[idx].autoErrorType = wasGuessed ? guessedCode : ""
+            Self.setGuessed(wasGuessed, on: &current.items[idx], skill: current.skill)
         }
         draft = .objectiveTest(current)
     }
@@ -368,9 +365,7 @@ public struct CaptureSheetView: View {
               current.items.indices.contains(index), current.items[index].isCorrect
         else { return }
         manuallyToggledGuessedQNums.insert(current.items[index].qNum)
-        let nextGuessed = !current.items[index].isGuessed
-        current.items[index].isGuessed = nextGuessed
-        current.items[index].autoErrorType = nextGuessed ? Self.guessedCode(for: current.skill) : ""
+        Self.setGuessed(!current.items[index].isGuessed, on: &current.items[index], skill: current.skill)
         draft = .objectiveTest(current)
     }
 
@@ -616,16 +611,18 @@ public struct CaptureSheetView: View {
                         return nil
                     }
                 }
+                func mergeAnomalies(_ extra: [CaptureQualityAnomaly]) -> String {
+                    KoolearnCaptureParser.mergeAnomaliesJSON(
+                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
+                    )
+                }
                 let anomaliesJSON: String
                 let resolved: (ObsCaptureOutcome, String?, String?, Int64?, [String: String]?)
                 switch saveResult {
                 case .failure(let err):
-                    let extra = [CaptureQualityAnomaly(
+                    anomaliesJSON = mergeAnomalies([.init(
                         code: "db_save_failed", severity: "error", message: "Database save failed: \(err.localizedDescription)"
-                    )]
-                    anomaliesJSON = KoolearnCaptureParser.mergeAnomaliesJSON(
-                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
-                    )
+                    )])
                     resolved = (.incomplete, "db_save_failed", err.localizedDescription, saveRaw("save error"), nil)
                 case .success(let savedLogId):
                     var extra: [CaptureQualityAnomaly] = []
@@ -642,25 +639,23 @@ public struct CaptureSheetView: View {
                             message: "Failed to read prior richness score before save: \(richnessLookupError)"
                         ))
                     }
-                    anomaliesJSON = KoolearnCaptureParser.mergeAnomaliesJSON(
-                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
-                    )
-                    let outcome: ObsCaptureOutcome
-                    let code: String?
-                    let detail: String?
-                    if mediaFailedCount > 0 || mediaRejectedHostCount > 0 {
-                        outcome = .mediaFailed
-                        code = mediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected"
-                        detail = mediaWarningMessage ?? extra.first?.message
-                    } else if case .snapshot = finalDraft {
-                        outcome = PracticeDraftHelpers.isTerminalParseFailure(runContext) ? .parseError : .incomplete
-                        code = runContext?.parseErrorCode ?? "snapshot_fallback"
-                        detail = runContext?.parseErrorDetail
-                    } else {
-                        outcome = (richnessBefore != nil || wasUpdatingExisting) ? .upgraded : .saved
-                        code = nil
-                        detail = nil
-                    }
+                    anomaliesJSON = mergeAnomalies(extra)
+                    let (outcome, code, detail): (ObsCaptureOutcome, String?, String?) =
+                        if mediaFailedCount > 0 || mediaRejectedHostCount > 0 {
+                            (
+                                .mediaFailed,
+                                mediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected",
+                                mediaWarningMessage ?? extra.first?.message
+                            )
+                        } else if case .snapshot = finalDraft {
+                            (
+                                PracticeDraftHelpers.isTerminalParseFailure(runContext) ? .parseError : .incomplete,
+                                runContext?.parseErrorCode ?? "snapshot_fallback",
+                                runContext?.parseErrorDetail
+                            )
+                        } else {
+                            ((richnessBefore != nil || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
+                        }
                     let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
@@ -804,16 +799,14 @@ private struct ObjectiveQuestionCaptureRow: View, Equatable {
     }
 
     var body: some View {
-        let anim = reduceMotion ? nil : Animation.easeOut(duration: DS.Motion.select)
         HStack(alignment: .top, spacing: DS.Space.s3) {
             Text("Q\(item.qNum)").font(DS.Font.bodyStrongTabular).foregroundStyle(DS.Color.ink)
                 .frame(width: 48, height: DS.Font.lh20, alignment: .leading)
-            answerComparison.frame(maxWidth: .infinity, alignment: .leading).animation(anim, value: item.isGuessed)
-            errorTypeCell.frame(width: 160, height: DS.Font.lh20, alignment: .leading).animation(anim, value: item.isGuessed)
-            guessedCell
-                .frame(width: DS.Space.compactHitSize, height: DS.Font.lh20, alignment: .center)
-                .animation(anim, value: item.isGuessed)
+            answerComparison.frame(maxWidth: .infinity, alignment: .leading)
+            errorTypeCell.frame(width: 160, height: DS.Font.lh20, alignment: .leading)
+            guessedCell.frame(width: DS.Space.compactHitSize, height: DS.Font.lh20, alignment: .center)
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: item.isGuessed)
         .padding(.vertical, DS.Space.s2)
         .frame(minHeight: DS.Space.listRowMinHeight, alignment: .leading)
         .contentShape(Rectangle())

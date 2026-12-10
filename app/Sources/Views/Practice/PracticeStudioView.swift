@@ -229,16 +229,26 @@ public struct PracticeStudioView: View {
     }
 
     @MainActor
-    private func triggerCapture() async {
+    private func runManualCapture(
+        setBusy: (Bool) -> Void, errorPrefix: String,
+        onCaptured: (CaptureDraft, CaptureRunContext) async throws -> Void
+    ) async {
         guard !isCapturing && !isSavingDiagnosticSnapshot else { return }
-        isCapturing = true
-        defer { isCapturing = false }
+        setBusy(true)
+        defer { setBusy(false) }
         do {
             let captured = try await controller.captureCurrentPageWithContext()
             captureRecoveryEvent = nil
-            presentManualDraft(captured.draft, runContext: captured.context)
+            try await onCaptured(captured.draft, captured.context)
         } catch {
-            emitErrorNotice("抓取失败：\(error.localizedDescription)")
+            emitErrorNotice("\(errorPrefix)：\(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    private func triggerCapture() async {
+        await runManualCapture(setBusy: { isCapturing = $0 }, errorPrefix: "抓取失败") {
+            presentManualDraft($0, runContext: $1)
         }
     }
 
@@ -252,18 +262,9 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func saveDiagnosticSnapshotFromRecoveryBar() async {
-        guard !isCapturing && !isSavingDiagnosticSnapshot else { return }
-        isSavingDiagnosticSnapshot = true
-        defer { isSavingDiagnosticSnapshot = false }
-        do {
-            let captured = try await controller.captureCurrentPageWithContext()
-            captureRecoveryEvent = nil
-            guard case .snapshot(let snapshot) = captured.draft else {
-                presentManualDraft(captured.draft, runContext: captured.context)
-                return
-            }
+        await runManualCapture(setBusy: { isSavingDiagnosticSnapshot = $0 }, errorPrefix: "保存诊断快照失败") { draft, ctx in
+            guard case .snapshot(let snapshot) = draft else { return presentManualDraft(draft, runContext: ctx) }
             let db = databaseManager
-            let ctx = captured.context
             let recorder = resolvedObservabilityRecorder
             try await Task.detached(priority: .userInitiated) {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -284,8 +285,6 @@ public struct PracticeStudioView: View {
             }.value
             onCaptureSaved(.listening, nil)
             onShowNotice?("已保存诊断快照，可在 Antigravity 中排查", .info)
-        } catch {
-            emitErrorNotice("保存诊断快照失败：\(error.localizedDescription)")
         }
     }
 
@@ -462,11 +461,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         activateSheet(id: sheetId, draft: draft, autoFingerprint: nil, runContext: nil, mode: "external")
     }
 
-    func finalizeExternalClear() {
-        finalizeActiveSheetDismissal(trigger: "external_clear")
-        isPresentingSheet = false
-        drainNextQueuedIfReady(delayNanoseconds: 180_000_000)
-    }
+    func finalizeExternalClear() { completeSheetDismissal(trigger: "external_clear", drainDelayNs: 180_000_000) }
 
     public func markActiveSheetSaveFailed(sheetId: UUID) {
         if activeSheet?.id == sheetId { activeSheet?.hasTerminalFailure = true }
@@ -492,10 +487,14 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     public func handleSheetDidFinishDismissing(trigger: String = "sheet_dismiss") {
+        completeSheetDismissal(trigger: trigger, drainDelayNs: postDismissDrainDelayNanoseconds)
+    }
+
+    private func completeSheetDismissal(trigger: String, drainDelayNs: UInt64) {
         clearDismissalWatchdog()
         finalizeActiveSheetDismissal(trigger: trigger)
         isPresentingSheet = false
-        drainNextQueuedIfReady(delayNanoseconds: postDismissDrainDelayNanoseconds)
+        drainNextQueuedIfReady(delayNanoseconds: drainDelayNs)
     }
 
     public func reconcileSheetPresentationState(hasPresentedSheet: Bool) {
@@ -582,12 +581,16 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
+    private func ack(_ fingerprint: String, status: String = "accepted") {
+        webController?.notifyAutoCaptureResult(fingerprint: fingerprint, status: status)
+    }
+
     private func reportUnconfigured(_ item: AutoCaptureItem, detail: String) {
         recordCaptureRun(
             draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
             outcome: .incomplete, errorCode: "coordinator_unconfigured", errorDetail: detail
         )
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "incomplete")
+        ack(item.fingerprint, status: "incomplete")
     }
 
     nonisolated private static func lookupPersistedRichness(
@@ -628,7 +631,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String, dbLookupError: String? = nil
     ) {
         recordSkippedDuplicateRun(item, richnessBefore: richnessBefore, skipReason: skipReason, dbLookupError: dbLookupError)
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+        ack(item.fingerprint)
     }
 
     private func deliverOrEnqueue(_ item: AutoCaptureItem) {
@@ -640,7 +643,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             presentNow(item)
         } else {
             enqueue(item)
-            webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+            ack(item.fingerprint)
         }
     }
 
@@ -720,7 +723,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             richness: item.richness, runContext: item.runContext, mode: "auto"
         )
         onPresentDraft?(sheetId, item.draft, item.runContext)
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+        ack(item.fingerprint)
     }
 
     private func clearDismissalWatchdog() {
@@ -863,18 +866,15 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func enqueueOrStartSilentSpeakingSave(_ item: AutoCaptureItem) {
         guard databaseManager != nil else {
-            reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture arrived.")
-            return
+            return reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture arrived.")
         }
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
-        var fifo = speakingQueueByFingerprint[item.fingerprint] ?? []
+        ack(item.fingerprint)
+        let fifo = speakingQueueByFingerprint[item.fingerprint] ?? []
         if !fifo.isEmpty {
             if fifo.count > 1, let last = fifo.last, last.draft == item.draft {
-                recordSkippedDuplicateRun(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
-                return
+                return recordSkippedDuplicateRun(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
             }
-            fifo.append(item)
-            speakingQueueByFingerprint[item.fingerprint] = fifo
+            speakingQueueByFingerprint[item.fingerprint] = fifo + [item]
             return
         }
         speakingQueueByFingerprint[item.fingerprint] = [item]

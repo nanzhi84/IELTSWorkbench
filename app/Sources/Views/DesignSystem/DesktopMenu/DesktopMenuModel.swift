@@ -97,23 +97,19 @@ internal struct DesktopMenuLevelModel {
         for groupNodes in Self.normalizeToGroups(nodes) {
             var rows: [DesktopMenuRowModel] = []
             for node in groupNodes {
-                let spec: (id: String, title: String, trailing: String?, checked: Bool, disabled: Bool, kind: DesktopMenuRowModel.Kind)
+                let row: DesktopMenuRowModel
                 switch node {
                 case .item(let id, let title, let tr, let sel, let dis, let act):
-                    spec = (id, title, tr, sel, dis, .action(act))
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: dis, kind: .action(act))
                 case .toggle(let id, let title, let on, let tr, let dis, let act):
                     anyCheck = true
-                    spec = (id, title, tr, on, dis, .action(act))
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: on, isDisabled: dis, kind: .action(act))
                 case .submenu(let id, let title, let tr, let sel, _, let ch):
-                    spec = (id, title, tr, sel, false, .submenu(ch))
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: false, kind: .submenu(ch))
                 case .group: continue
                 }
                 if rows.isEmpty && !builtGroups.isEmpty { y += Self.groupGap }
-                anyCheck = anyCheck || spec.checked
-                let row = DesktopMenuRowModel(
-                    id: spec.id, title: spec.title, flatIndex: flat.count, trailingText: spec.trailing,
-                    isChecked: spec.checked, isDisabled: spec.disabled, kind: spec.kind
-                )
+                anyCheck = anyCheck || row.isChecked
                 rows.append(row)
                 flat.append(row)
                 offsets.append(y)

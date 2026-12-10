@@ -334,14 +334,13 @@ final class WorkbenchCaptureCoordinator {
             controller.selectedReviewSegment = (scene == "review-writing") ? .writing : .speaking
             controller.selectedTab = .review
             await sleepMs(500)
-        case "clips":
+        case "clips", "clips-hover":
             resetClipsTab(controller)
-            await sleepMs(500)
-        case "clips-hover":
-            resetClipsTab(controller)
-            await sleepMs(450)
-            post(Self.clipsHoverNotification, true)
-            await sleepMs(300)
+            await sleepMs(scene == "clips" ? 500 : 450)
+            if scene == "clips-hover" {
+                post(Self.clipsHoverNotification, true)
+                await sleepMs(300)
+            }
         case "clips-sprint", "clips-sprint-revealed":
             let revealed = scene == "clips-sprint-revealed"
             controller.selectedTab = .clips

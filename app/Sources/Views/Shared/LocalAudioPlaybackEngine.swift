@@ -27,13 +27,6 @@ public final class LocalAudioPlayerCleanupBox: @unchecked Sendable {
         player?.replaceCurrentItem(with: nil)
         player = nil
     }
-
-    @MainActor
-    func runMainDeinitCleanup() {
-        let cb = onMainDeinit
-        onMainDeinit = nil
-        cb?()
-    }
 }
 
 public struct LocalAudioPlaybackSession {
@@ -67,7 +60,11 @@ public final class LocalAudioPlaybackEngine {
         let box = cleanupBox
         let run: @Sendable () -> Void = {
             box.cleanupOnMain()
-            MainActor.assumeIsolated { box.runMainDeinitCleanup() }
+            MainActor.assumeIsolated {
+                let cb = box.onMainDeinit
+                box.onMainDeinit = nil
+                cb?()
+            }
         }
         if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
