@@ -67,7 +67,6 @@ public struct VocabClipsView: View {
     @State private var captureForceHoverReveal = false
     @State private var searchQuery = ""
     @State private var isSearchExpanded = false
-    @State private var searchRevealBox = ClipUnobservedBox(ClipsSearchRevealState())
     @FocusState private var isSearchFieldFocused: Bool
     @State private var pendingDeleteClip: StudyClip?
     @State private var loadGeneration: UInt64 = 0
@@ -78,9 +77,10 @@ public struct VocabClipsView: View {
     @State private var ignoreNextNavigationFilterChange: ClipNavigationFilter?
     @State private var priorityMutationGenerations: [Int64: UInt64] = [:]
     @State private var priorityInFlightBaseline: [Int64: StudyClipPriority] = [:]
-    @StateObject private var detailCommandHolder = ClipUnobservedBox(ClipsDetailCommandBox())
+    @StateObject private var detailCommandHolder = ReviewUnobservedBox(ClipsDetailCommandBox())
+    @State private var searchRevealBox = ReviewUnobservedBox(ClipsSearchRevealState())
     @State private var noteFlusher = ClipNoteFlushCoordinator()
-    @State private var speechHolder = ClipUnobservedBox(ClipSpeechPlayer())
+    @State private var speechHolder = ReviewUnobservedBox(ClipSpeechPlayer())
 
     private var speechPlayer: ClipSpeechPlayer { speechHolder.value }
     private var detailCommandBox: ClipsDetailCommandBox { detailCommandHolder.value }
@@ -100,9 +100,9 @@ public struct VocabClipsView: View {
         self.observabilityRecorder = observabilityRecorder
         self.onClipsMutated = onClipsMutated
         self.onShowNotice = onShowNotice
-        let env = ClipsHelpers.trimmed(ProcessInfo.processInfo.environment["IELTS_INITIAL_CLIPS_SPRINT"] ?? "").lowercased()
-        self._isConsolidating = State(initialValue: env == "1" || env == "true" || env == "revealed")
-        self._captureAutoRevealSprint = State(initialValue: env == "revealed")
+        let sprint = ClipsHelpers.parseSprintMode(ProcessInfo.processInfo.environment["IELTS_INITIAL_CLIPS_SPRINT"] ?? "")
+        self._isConsolidating = State(initialValue: sprint.enter)
+        self._captureAutoRevealSprint = State(initialValue: sprint.autoReveal)
     }
 
     private var itemActions: ClipItemActions {
@@ -152,9 +152,8 @@ public struct VocabClipsView: View {
                 if isConsolidating {
                     ClipConsolidationSprintView(
                         databaseManager: databaseManager, navigationFilter: navigationFilter,
-                        scopeDisplayName: currentScopeDisplayName, isActive: isSprintActive,
-                        captureAutoReveal: captureAutoRevealSprint, observabilityRecorder: observabilityRecorder,
-                        speechPlayer: speechPlayer,
+                        isActive: isSprintActive, captureAutoReveal: captureAutoRevealSprint,
+                        observabilityRecorder: observabilityRecorder, speechPlayer: speechPlayer,
                         onSyncMutations: {
                             onClipsMutated(true)
                             if !isConsolidating { reloadClipsAsync(preserveSelection: true) } else { needsReloadWhenBrowseVisible = true }
@@ -225,8 +224,8 @@ public struct VocabClipsView: View {
         if let enter = object as? Bool {
             if enter { enterConsolidationSprint(autoReveal: false, clearHover: true) } else { exitConsolidationSprint() }
         } else if let raw = object as? String {
-            let mode = ClipsHelpers.trimmed(raw).lowercased()
-            if ["revealed", "1", "true"].contains(mode) { enterConsolidationSprint(autoReveal: mode == "revealed", clearHover: true) }
+            let sprint = ClipsHelpers.parseSprintMode(raw)
+            if sprint.enter { enterConsolidationSprint(autoReveal: sprint.autoReveal, clearHover: true) }
             else { exitConsolidationSprint() }
         }
     }
@@ -434,18 +433,8 @@ public struct VocabClipsView: View {
                                     model: rowModel, isSelected: activeSelectedId == rowModel.id,
                                     forceHoverReveal: forcedHoverRowId == rowModel.id,
                                     onSelect: { selectClip($0, trigger: "row") },
-                                    onPlayTerm: {
-                                        speechPlayer.play(
-                                            key: "term:\($0.id)", text: $0.speakableTermText,
-                                            isSentence: $0.isFullSentence, toggleIfActive: true
-                                        )
-                                    },
-                                    onPlaySentence: {
-                                        speechPlayer.play(
-                                            key: "sentence:\($0.id)", text: $0.contextSentence,
-                                            isSentence: true, toggleIfActive: true
-                                        )
-                                    },
+                                    onPlayTerm: { speechPlayer.playBrowseTerm(clipId: $0.id, text: $0.speakableTermText, isFullSentence: $0.isFullSentence) },
+                                    onPlaySentence: { speechPlayer.playBrowseSentence(clipId: $0.id, text: $0.contextSentence) },
                                     actions: actions
                                 )
                                 .equatable()
@@ -530,22 +519,18 @@ public struct VocabClipsView: View {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        func consume(_ action: () -> Void) -> Bool {
-            action()
-            return true
-        }
 
-        if mods == .command && key == "f" { return consume { openSearch(seedText: nil) } }
+        if mods == .command && key == "f" { return ClipsHelpers.consume { openSearch(seedText: nil) } }
         if isSearchFieldFocused && event.keyCode == 53 && mods.isEmpty {
-            return WindowKeyDownMonitor.hasMarkedText(in: event.window) ? false : consume(clearAndCloseSearch)
+            return WindowKeyDownMonitor.hasMarkedText(in: event.window) ? false : ClipsHelpers.consume(clearAndCloseSearch)
         }
         guard !isTextInputFocused else { return false }
-        if event.keyCode == 53 && mods.isEmpty && isSearchBarVisible { return consume(clearAndCloseSearch) }
+        if event.keyCode == 53 && mods.isEmpty && isSearchBarVisible { return ClipsHelpers.consume(clearAndCloseSearch) }
         if mods == .command {
             switch key {
             case "r": return playSelected(sentence: false)
-            case "d" where selectedClip != nil: return consume { detailCommandBox.dictionaryLookupTriggerToken &+= 1 }
-            case "e" where selectedClip != nil: return consume { detailCommandBox.focusNoteToken &+= 1 }
+            case "d" where selectedClip != nil: return ClipsHelpers.consume { detailCommandBox.dictionaryLookupTriggerToken &+= 1 }
+            case "e" where selectedClip != nil: return ClipsHelpers.consume { detailCommandBox.focusNoteToken &+= 1 }
             default: return false
             }
         }
@@ -558,7 +543,7 @@ public struct VocabClipsView: View {
             !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)
                 && !($0.value >= 0xF700 && $0.value <= 0xF8FF)
         }) {
-            return consume { openSearch(seedText: chars) }
+            return ClipsHelpers.consume { openSearch(seedText: chars) }
         }
         return false
     }
@@ -568,9 +553,9 @@ public struct VocabClipsView: View {
         let model = rowModel(for: clip.id) ?? CompactClipRowModel.build(from: clip)
         if sentence && (model.isFullSentence || model.hasDistinctContextSentence) {
             guard !model.trimmedContextSentence.isEmpty else { return false }
-            speechPlayer.play(key: "sentence:\(clip.id)", text: model.trimmedContextSentence, isSentence: true, toggleIfActive: true)
+            speechPlayer.playBrowseSentence(clipId: clip.id, text: model.trimmedContextSentence)
         } else {
-            speechPlayer.play(key: "term:\(clip.id)", text: model.speakableTermText, isSentence: model.isFullSentence, toggleIfActive: true)
+            speechPlayer.playBrowseTerm(clipId: clip.id, text: model.speakableTermText, isFullSentence: model.isFullSentence)
         }
         return true
     }
@@ -802,13 +787,8 @@ public struct VocabClipsView: View {
                 || !sortOrder.areInIncreasingOrder(updatedRow.clip, updatedRows[rowIdx + 1].clip)
             if !(beforeOK && afterOK) {
                 updatedRows.remove(at: rowIdx)
-                var lo = 0
-                var hi = updatedRows.count
-                while lo < hi {
-                    let mid = lo + (hi - lo) / 2
-                    if sortOrder.areInIncreasingOrder(updatedRow.clip, updatedRows[mid].clip) { hi = mid } else { lo = mid + 1 }
-                }
-                updatedRows.insert(updatedRow, at: lo)
+                let insertIdx = updatedRows.partitionPoint { sortOrder.areInIncreasingOrder(updatedRow.clip, $0.clip) }
+                updatedRows.insert(updatedRow, at: insertIdx)
                 data.rowIndexById = Self.buildRowIndex(for: updatedRows)
             }
         }
@@ -909,50 +889,52 @@ public struct VocabClipsView: View {
         }
     }
 
+    private nonisolated static func checkConsolidatableIfNeeded(
+        db: DatabaseManager, filter: ClipNavigationFilter, needed: Bool
+    ) throws -> Bool? {
+        needed ? hasConsolidatableClip(in: try db.fetchClipsForConsolidation(filter: filter)) : nil
+    }
+
     private func applyCheckedConsolidatable(_ checked: Bool?) {
         if let checked, data.hasConsolidatableClips != checked { data.hasConsolidatableClips = checked }
     }
 
-    private func markClipMasteredAsync(_ clip: StudyClip) {
+    private func performMasteryMutation(
+        _ clip: StudyClip, markMastered: Bool, optimistic: StudyClip, successNotice: String, errorPrefix: String
+    ) {
+        let removeWhen: ClipMasteredFilter = markMastered ? .unmastered : .mastered
         let ctx = beginScopedMutation(flushClipId: clip.id)
-        if ctx.mastered == .unmastered { removeClipOptimistically(id: clip.id) }
-        else {
-            applyUpdatedClipInPlace(
-                ClipsHelpers.updating(clip, isMastered: true, recallStreak: StudyClipConsolidationEngine.masteryTargetStreak)
-            )
-        }
-        let needsCheck = updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered)
+        if ctx.mastered == removeWhen { removeClipOptimistically(id: clip.id) } else { applyUpdatedClipInPlace(optimistic) }
+        let needsCheck = markMastered ? updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered) : false
+        if !markMastered { data.hasConsolidatableClips = true }
         let db = databaseManager
         ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: Bool?) in
-            let saved = try db.toggleStudyClipMastered(id: clip.id, isMastered: true)
-            let checked = needsCheck ? Self.hasConsolidatableClip(in: try db.fetchClipsForConsolidation(filter: ctx.navFilter)) : nil
-            return (saved, checked)
+            let saved = markMastered
+                ? try db.toggleStudyClipMastered(id: clip.id, isMastered: true)
+                : try db.resetStudyClipProgress(id: clip.id)
+            return (saved, try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck))
         }, onComplete: { result in
-            finishScopedMutation(result, context: ctx, successNotice: "已标记掌握", errorPrefix: "标记已掌握失败", onSuccessInScope: {
-                if ctx.mastered != .unmastered { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
-                applyCheckedConsolidatable($0.checked)
+            finishScopedMutation(result, context: ctx, successNotice: successNotice, errorPrefix: errorPrefix, onSuccessInScope: {
+                if ctx.mastered != removeWhen { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
+                if markMastered { applyCheckedConsolidatable($0.checked) } else { data.hasConsolidatableClips = true }
             })
         })
     }
 
+    private func markClipMasteredAsync(_ clip: StudyClip) {
+        performMasteryMutation(
+            clip, markMastered: true,
+            optimistic: ClipsHelpers.updating(clip, isMastered: true, recallStreak: StudyClipConsolidationEngine.masteryTargetStreak),
+            successNotice: "已标记掌握", errorPrefix: "标记已掌握失败"
+        )
+    }
+
     private func resetClipProgressAsync(_ clip: StudyClip) {
-        let ctx = beginScopedMutation(flushClipId: clip.id)
-        if ctx.mastered == .mastered { removeClipOptimistically(id: clip.id) }
-        else {
-            applyUpdatedClipInPlace(
-                ClipsHelpers.updating(clip, isMastered: false, masteredAt: .some(nil), recallStreak: 0, lastRecalledAt: .some(nil))
-            )
-        }
-        data.hasConsolidatableClips = true
-        let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({
-            try db.resetStudyClipProgress(id: clip.id)
-        }, onComplete: { result in
-            finishScopedMutation(result, context: ctx, successNotice: "已重置进度", errorPrefix: "重置巩固进度失败", onSuccessInScope: {
-                if ctx.mastered != .mastered { applyUpdatedClipInPlace($0, bumpEpoch: false) }
-                data.hasConsolidatableClips = true
-            })
-        })
+        performMasteryMutation(
+            clip, markMastered: false,
+            optimistic: ClipsHelpers.updating(clip, isMastered: false, masteredAt: .some(nil), recallStreak: 0, lastRecalledAt: .some(nil)),
+            successNotice: "已重置进度", errorPrefix: "重置巩固进度失败"
+        )
     }
 
     private func deleteClipAsync(_ clip: StudyClip) {
@@ -967,7 +949,7 @@ public struct VocabClipsView: View {
         let db = databaseManager
         ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> Bool? in
             _ = try db.deleteStudyClip(id: clip.id)
-            return needsCheck ? Self.hasConsolidatableClip(in: try db.fetchClipsForConsolidation(filter: ctx.navFilter)) : nil
+            return try Self.checkConsolidatableIfNeeded(db: db, filter: ctx.navFilter, needed: needsCheck)
         }, onComplete: { result in
             finishScopedMutation(
                 result, context: ctx, successNotice: "已删除词句", errorPrefix: "删除词句失败",
@@ -1028,15 +1010,13 @@ private struct ClipDetailPlaybackHost: View {
     let actions: ClipItemActions
 
     var body: some View {
-        let termKey = "term:\(clip.id)"
-        let sentenceKey = "sentence:\(clip.id)"
         ClipDetailPaneView(
             clip: clip, speechAccent: speechPlayer.accent, isActive: isActive,
-            isPlayingTerm: speechPlayer.isPlaying(key: termKey),
-            isPlayingSentence: speechPlayer.isPlaying(key: sentenceKey),
+            isPlayingTerm: speechPlayer.isPlaying(key: "term:\(clip.id)"),
+            isPlayingSentence: speechPlayer.isPlaying(key: "sentence:\(clip.id)"),
             forceHeaderReveal: forceHeaderReveal, detailCommands: detailCommands, noteFlusher: noteFlusher,
-            onPlayTerm: { speechPlayer.play(key: termKey, text: $0, isSentence: $1, toggleIfActive: true) },
-            onPlaySentence: { speechPlayer.play(key: sentenceKey, text: $0, isSentence: true, toggleIfActive: true) },
+            onPlayTerm: { speechPlayer.playBrowseTerm(clipId: clip.id, text: $0, isFullSentence: $1) },
+            onPlaySentence: { speechPlayer.playBrowseSentence(clipId: clip.id, text: $0) },
             onSaveNote: onSaveNote, actions: actions
         )
         .equatable()

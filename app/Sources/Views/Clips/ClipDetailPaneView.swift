@@ -69,6 +69,19 @@ final class ClipNoteFlushCoordinator {
         return trimmed != lastEnqueuedNote ? (clipId, trimmed) : nil
     }
 
+    func resolveFlush(draft: String, for clipId: Int64?, force: Bool) -> (note: String?, clearError: Bool) {
+        guard let clipId, !suppressNextFlush else { return (nil, false) }
+        let trimmedNew = ClipsHelpers.trimmed(draft)
+        let trimmedPersisted = ClipsHelpers.trimmed(lastPersistedNote)
+        let baseline = force ? trimmedPersisted : lastEnqueuedNote
+        guard trimmedNew != baseline else {
+            if trimmedNew == trimmedPersisted { clearFailedDraft(for: clipId) }
+            return (nil, !force)
+        }
+        markEnqueued(trimmedNew, for: clipId)
+        return (trimmedNew, true)
+    }
+
     func clear(ifMatching clipId: Int64?, discardFailedDraft: Bool = true) {
         if discardFailedDraft {
             if let clipId { failedDraftsByClipId.removeValue(forKey: clipId) } else { failedDraftsByClipId.removeAll() }
@@ -78,24 +91,13 @@ final class ClipNoteFlushCoordinator {
 }
 
 /// Bounded cache of `PreparedClipConsolidationMetadata` registered with `ViewsMemoryCacheRegistry`.
-private final class ClipPreparedMetadataCache: @unchecked Sendable {
-    private struct Key: Hashable {
-        let id: Int64
-        let sel: String
-        let ctx: String
-        let s: Int
-        let e: Int
-    }
+final class ClipPreparedMetadataCache: @unchecked Sendable {
     static let shared = ClipPreparedMetadataCache()
-    private let cache = BoundedClipCache<Key, PreparedClipConsolidationMetadata>(maxEntries: 64, registerPurge: false)
+    private let cache = ReviewBoundedCache<ClipTextKey, PreparedClipConsolidationMetadata>(countLimit: 64, registerPurge: false)
     private init() { ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.clear() } }
 
     func metadata(for clip: StudyClip) -> PreparedClipConsolidationMetadata {
-        let key = Key(id: clip.id, sel: clip.selectedText, ctx: clip.contextSentence, s: clip.highlightStart, e: clip.highlightEnd)
-        if let cached = cache.get(key) { return cached }
-        let built = StudyClipConsolidationEngine.prepareMetadata(for: clip)
-        cache.set(built, for: key)
-        return built
+        cache.getOrInsert(ClipTextKey(clip)) { StudyClipConsolidationEngine.prepareMetadata(for: clip) }
     }
 }
 
@@ -127,8 +129,7 @@ struct ClipDetailPaneView: View, Equatable {
     @State private var suppressNextBlurSave = false
     @State private var noteSaveError: String?
     @State private var noteDebounceTask: Task<Void, Never>?
-    @State private var resolvedPhonetic: PhoneticFormatter.ParsedPronunciation?
-    @State private var resolvedPhoneticKey = ""
+    @State private var phonetic = ClipResolvedPhonetic()
     @State private var dictionaryLookupToken = 0
     @State private var isMoreMenuOpen = false
     @State private var isNoteFocused = false
@@ -163,12 +164,7 @@ struct ClipDetailPaneView: View, Equatable {
                             }
                         }
                         if !trimmedMeaning.isEmpty {
-                            Text(trimmedMeaning)
-                                .font(DS.Font.body)
-                                .foregroundStyle(DS.Color.ink)
-                                .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                            ClipsHelpers.proseText(trimmedMeaning, color: DS.Color.ink)
                                 .textSelection(.enabled)
                                 .padding(.top, showsContext ? DS.Space.s9 : DS.Space.s6)
                         }
@@ -182,7 +178,11 @@ struct ClipDetailPaneView: View, Equatable {
             .background(DS.Color.canvas)
             .onAppear { loadClipState(clip) }
             .onDisappear { handleDisappear() }
-            .task(id: currentPhoneticKey) { await resolvePhonetic(term: selectedTerm, key: currentPhoneticKey) }
+            .task(id: currentPhoneticKey) {
+                if let next = await ClipResolvedPhonetic.load(term: selectedTerm, key: currentPhoneticKey, accent: speechAccent) {
+                    phonetic = next
+                }
+            }
             .onChange(of: isActive) { _, active in if !active { handleDeactivate() } }
             .onChange(of: clip.id) { _, _ in handleClipSwitch(scrollProxy: scrollProxy) }
             .onChange(of: draftNote) { _, newValue in
@@ -247,16 +247,17 @@ struct ClipDetailPaneView: View, Equatable {
         }
     }
 
+    private var termAudioLabel: String { isPlayingTerm ? "停止朗读" : "朗读" }
+    private var termAudioTooltip: String { isPlayingTerm ? "停止朗读 ⌘R" : "朗读 ⌘R" }
+    private var isHeaderActive: Bool { isPlayingTerm || isMoreMenuOpen || forceHeaderReveal }
+
     private func headerRow(metadata: PreparedClipConsolidationMetadata, selectedTerm: String) -> some View {
         let primarySpeakable = ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata)
-        let ipa = LocalDictionaryPhonetics.shared.cachedOrResolved(
-            for: selectedTerm, accent: speechAccent, resolvedKey: resolvedPhoneticKey, resolved: resolvedPhonetic
-        )?.ipa
-        return IntentRevealContainer(isSelectedOrActive: isPlayingTerm || isMoreMenuOpen || forceHeaderReveal) { isRevealed in
+        return IntentRevealContainer(isSelectedOrActive: isHeaderActive) { isRevealed in
             ClipHeadwordBlock(
-                headword: selectedTerm, phoneticIPA: ipa, dictionaryLookupToken: $dictionaryLookupToken,
-                isPlayingAudio: isPlayingTerm, audioLabel: isPlayingTerm ? "停止朗读" : "朗读",
-                audioTooltip: isPlayingTerm ? "停止朗读 ⌘R" : "朗读 ⌘R", lookupTooltip: "查词 ⌘D",
+                headword: selectedTerm, phoneticIPA: phonetic.ipa(for: selectedTerm, accent: speechAccent),
+                dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingTerm,
+                audioLabel: termAudioLabel, audioTooltip: termAudioTooltip, lookupTooltip: "查词 ⌘D",
                 isControlsRevealed: isRevealed, actionsPlacement: .inline,
                 onPlayAudio: { onPlayTerm(primarySpeakable, false) },
                 extraActions: {
@@ -272,14 +273,13 @@ struct ClipDetailPaneView: View, Equatable {
 
     private func fullSentenceHeaderAndBody(metadata: PreparedClipConsolidationMetadata, selectedTerm: String) -> some View {
         let primarySpeakable = ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata)
-        return IntentRevealContainer(isSelectedOrActive: isPlayingTerm || isMoreMenuOpen || forceHeaderReveal) { isRevealed in
+        return IntentRevealContainer(isSelectedOrActive: isHeaderActive) { isRevealed in
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: DS.Space.s3) {
                     priorityRow
                     HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
                         DSIconButton(
-                            .volumeHigh, label: isPlayingTerm ? "停止朗读" : "朗读",
-                            tooltip: isPlayingTerm ? "停止朗读 ⌘R" : "朗读 ⌘R",
+                            .volumeHigh, label: termAudioLabel, tooltip: termAudioTooltip,
                             layout: .compactSlot, iconSize: .body, isAccented: isPlayingTerm
                         ) { onPlayTerm(primarySpeakable, true) }
                         moreActionsButton(isFullSentence: true, hasDistinctContextSentence: false, primarySpeakable: primarySpeakable)
@@ -377,21 +377,7 @@ struct ClipDetailPaneView: View, Equatable {
         }
         loadClipState(clip)
         if wasFocused { suppressNextBlurSave = true }
-        var tx = Transaction()
-        tx.disablesAnimations = true
-        withTransaction(tx) { scrollProxy.scrollTo(Self.topScrollAnchorId, anchor: .top) }
-    }
-
-    private func resolvePhonetic(term: String, key: String) async {
-        guard !key.isEmpty else {
-            resolvedPhonetic = nil
-            resolvedPhoneticKey = ""
-            return
-        }
-        let fetched = await LocalDictionaryPhonetics.shared.resolvePronunciation(for: term, preferredAccent: speechAccent)
-        guard !Task.isCancelled else { return }
-        resolvedPhonetic = fetched
-        resolvedPhoneticKey = key
+        reviewWithoutAnimation { scrollProxy.scrollTo(Self.topScrollAnchorId, anchor: .top) }
     }
 
     private func finishNoteShortcut(restorePersisted: Bool) {
@@ -433,17 +419,8 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     private func flushPendingNoteIfNeeded(for clipId: Int64?, force: Bool = false) {
-        guard let clipId, !noteFlusher.suppressNextFlush else { return }
-        let trimmedNew = ClipsHelpers.trimmed(draftNote)
-        let trimmedPersisted = ClipsHelpers.trimmed(noteFlusher.lastPersistedNote)
-        let baseline = force ? trimmedPersisted : noteFlusher.lastEnqueuedNote
-        guard trimmedNew != baseline else {
-            if loadedClipId == clipId && !force { noteSaveError = nil }
-            if trimmedNew == trimmedPersisted { noteFlusher.clearFailedDraft(for: clipId) }
-            return
-        }
-        if loadedClipId == clipId { noteSaveError = nil }
-        noteFlusher.markEnqueued(trimmedNew, for: clipId)
-        onSaveNote(clipId, trimmedNew, false)
+        let decision = noteFlusher.resolveFlush(draft: draftNote, for: clipId, force: force)
+        if decision.clearError && loadedClipId == clipId { noteSaveError = nil }
+        if let note = decision.note, let clipId { onSaveNote(clipId, note, false) }
     }
 }

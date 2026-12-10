@@ -3,10 +3,7 @@ import IELTSData
 import SwiftUI
 
 public enum ReviewSegment: String, CaseIterable, Identifiable, Sendable {
-    case listening
-    case reading
-    case writing
-    case speaking
+    case listening, reading, writing, speaking
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -64,7 +61,6 @@ private struct SegmentRecordStore<Record: Identifiable> where Record.ID == Int64
     var selectedId: Int64?
 
     var selected: Record? { selectedId.flatMap { byId[$0] } ?? records.first }
-    var isEmpty: Bool { records.isEmpty }
     func contains(_ id: Int64) -> Bool { byId[id] != nil }
 
     mutating func replace(with fetched: [Record]) {
@@ -110,14 +106,13 @@ private final class ReviewDwellTracker {
         )
     }
 
-    func updateRecorder(_ recorder: ObservabilityRecorder?) { self.recorder = recorder }
-
     func detach() {
         closeCurrent(reason: "view_disappear")
         Self.unregister(tokenBox)
     }
 
-    func sync(isTabActive: Bool, record: ActiveReviewRecord?, reason: String) {
+    func sync(recorder: ObservabilityRecorder?, isTabActive: Bool, record: ActiveReviewRecord?, reason: String) {
+        self.recorder = recorder
         let effective = isTabActive ? record : nil
         if effective == currentRecord {
             syncClock()
@@ -250,8 +245,28 @@ public struct ReviewView: View {
     }
 
     private func syncActiveRecordDwell(reason: String) {
-        dwellTracker.updateRecorder(observabilityRecorder)
-        dwellTracker.sync(isTabActive: isActive, record: activeRecordKey, reason: reason)
+        dwellTracker.sync(recorder: observabilityRecorder, isTabActive: isActive, record: activeRecordKey, reason: reason)
+    }
+
+    private func dismissTransientOverlays() {
+        DesktopMenuManager.shared.closeActiveMenu(animated: false)
+        LocalDictionaryPopoverPresenter.shared.dismiss()
+    }
+
+    private func selectRecord(
+        _ id: Int64, in segment: ReviewSegment, partFocus: ReviewPartFocusRequest? = nil, cancelObjectiveFocusGate: Bool = false
+    ) {
+        if cancelObjectiveFocusGate { taskGates["focus-\(segment.rawValue)"]?.cancel() }
+        switch segment {
+        case .listening:
+            listeningStore.selectedId = id
+            partFocusRequests[.listening] = partFocus
+        case .reading:
+            readingStore.selectedId = id
+            partFocusRequests[.reading] = partFocus
+        case .writing: writingStore.selectedId = id
+        case .speaking: speakingStore.selectedId = id
+        }
     }
 
     public var body: some View {
@@ -291,8 +306,7 @@ public struct ReviewView: View {
         .onChange(of: isActive) { _, active in
             syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
             guard active else {
-                DesktopMenuManager.shared.closeActiveMenu(animated: false)
-                LocalDictionaryPopoverPresenter.shared.dismiss()
+                dismissTransientOverlays()
                 return
             }
             mountedSegments.insert(selectedSegment)
@@ -309,8 +323,7 @@ public struct ReviewView: View {
         }
         .onChange(of: selectedSegment) { _, newSegment in
             mountedSegments.insert(newSegment)
-            DesktopMenuManager.shared.closeActiveMenu(animated: false)
-            LocalDictionaryPopoverPresenter.shared.dismiss()
+            dismissTransientOverlays()
             if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
             syncActiveRecordDwell(reason: "segment_switch")
             guard isActive else {
@@ -420,16 +433,7 @@ public struct ReviewView: View {
         let seg = selectedSegment
         return Self.mapToDesktopMenuNodes(rawNodes) { id in
             pendingNavigationRequest = nil
-            switch seg {
-            case .listening:
-                partFocusRequests[.listening] = nil
-                listeningStore.selectedId = id
-            case .reading:
-                partFocusRequests[.reading] = nil
-                readingStore.selectedId = id
-            case .writing: writingStore.selectedId = id
-            case .speaking: speakingStore.selectedId = id
-            }
+            selectRecord(id, in: seg)
         }
     }
 
@@ -641,18 +645,7 @@ public struct ReviewView: View {
             return
         }
         let partReq = req.preferredPart.map { ReviewPartFocusRequest(nonce: req.nonce, logId: targetId, part: $0) }
-        switch req.segment {
-        case .listening:
-            taskGates["focus-listening"]?.cancel()
-            listeningStore.selectedId = targetId
-            partFocusRequests[.listening] = partReq
-        case .reading:
-            taskGates["focus-reading"]?.cancel()
-            readingStore.selectedId = targetId
-            partFocusRequests[.reading] = partReq
-        case .writing: writingStore.selectedId = targetId
-        case .speaking: speakingStore.selectedId = targetId
-        }
+        selectRecord(targetId, in: req.segment, partFocus: partReq, cancelObjectiveFocusGate: true)
         guard isActive else { return }
         if !containsRecord(targetId, in: req.segment) { reloadSegmentDataAsync(req.segment, autoFocusErrorFilter: false) }
         else { scheduleDeferredPendingNavigationClear(nonce: req.nonce, segment: req.segment) }
@@ -661,19 +654,16 @@ public struct ReviewView: View {
     private func reloadSegmentDataAsync(_ segment: ReviewSegment, autoFocusErrorFilter: Bool) {
         let db = databaseManager
         switch segment {
-        case .listening:
-            startSegmentLoad(.listening, fetch: { try db.fetchPracticeLogs(skill: .listening) }) {
-                applyLoadedRecords(
-                    $0, to: &listeningStore, segment: .listening, onPartFocus: { partFocusRequests[.listening] = $0 },
-                    autoFocus: autoFocusErrorFilter ? (.listening, listeningErrorFilter) : nil
-                )
-            }
-        case .reading:
-            startSegmentLoad(.reading, fetch: { try db.fetchPracticeLogs(skill: .reading) }) {
-                applyLoadedRecords(
-                    $0, to: &readingStore, segment: .reading, onPartFocus: { partFocusRequests[.reading] = $0 },
-                    autoFocus: autoFocusErrorFilter ? (.reading, activeReadingErrorFilter.wrappedValue) : nil
-                )
+        case .listening, .reading:
+            let skill: Skill = segment == .listening ? .listening : .reading
+            let filterCode = segment == .listening ? listeningErrorFilter : activeReadingErrorFilter.wrappedValue
+            startSegmentLoad(segment, fetch: { try db.fetchPracticeLogs(skill: skill) }) { fetched in
+                let autoFocus: (Skill, String?)? = autoFocusErrorFilter ? (skill, filterCode) : nil
+                if segment == .listening {
+                    applyLoadedRecords(fetched, to: &listeningStore, segment: .listening, onPartFocus: { partFocusRequests[.listening] = $0 }, autoFocus: autoFocus)
+                } else {
+                    applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: { partFocusRequests[.reading] = $0 }, autoFocus: autoFocus)
+                }
             }
         case .writing:
             startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissions() }) {

@@ -41,24 +41,23 @@ enum ClipsScopeMenuBuilder {
         let forceBookHierarchy: Bool
     }
 
-    private static let planCache = BoundedClipCache<PlanCacheKey, ClipsScopeMenuPlan>(maxEntries: 16)
+    private static let planCache = ReviewBoundedCache<PlanCacheKey, ClipsScopeMenuPlan>(countLimit: 16)
 
     static func preparePlan(
         totalCount: Int, skillGroups: [ClipSkillSourceGroup], forceBookHierarchy: Bool = false
     ) -> ClipsScopeMenuPlan {
         let key = PlanCacheKey(totalCount: totalCount, skillGroups: skillGroups, forceBookHierarchy: forceBookHierarchy)
-        if let cached = planCache.get(key) { return cached }
-        let plan = ClipsScopeMenuPlan(
-            totalCountText: "\(totalCount)",
-            skillSections: skillGroups.map {
-                .init(
-                    skill: $0.skill, countText: "\($0.totalCount)",
-                    sources: buildSourceItems(for: $0.skill, buckets: $0.sources, forceBookHierarchy: forceBookHierarchy)
-                )
-            }
-        )
-        planCache.set(plan, for: key)
-        return plan
+        return planCache.getOrInsert(key) {
+            ClipsScopeMenuPlan(
+                totalCountText: "\(totalCount)",
+                skillSections: skillGroups.map {
+                    .init(
+                        skill: $0.skill, countText: "\($0.totalCount)",
+                        sources: buildSourceItems(for: $0.skill, buckets: $0.sources, forceBookHierarchy: forceBookHierarchy)
+                    )
+                }
+            )
+        }
     }
 
     static func accentMenuGroup(
@@ -136,9 +135,9 @@ enum ClipsScopeMenuBuilder {
         func leaf(_ bucket: ClipSourceBucket, _ title: String) -> ClipsScopeMenuPlan.LeafEntry {
             .init(id: "m5:source:\(bucket.id)", title: title, countText: "\(bucket.count)", filter: bucket.navigationFilter)
         }
-        guard forceBookHierarchy || buckets.count >= bookHierarchyThreshold else {
-            return buckets.map { .leaf(leaf($0, $0.displayName)) }
-        }
+        func flatItems() -> [ClipsScopeMenuPlan.SourceItem] { buckets.map { .leaf(leaf($0, $0.displayName)) } }
+        guard forceBookHierarchy || buckets.count >= bookHierarchyThreshold else { return flatItems() }
+
         var orderedKeys: [String] = []
         var entriesByKey: [String: [(bucket: ClipSourceBucket, leafTitle: String)]] = [:]
         for bucket in buckets {
@@ -150,9 +149,7 @@ enum ClipsScopeMenuBuilder {
         }
         let bookGroups = orderedKeys.compactMap { key in entriesByKey[key].map { (title: key, entries: $0) } }
         let hasMulti = bookGroups.contains { $0.entries.count >= 2 }
-        guard forceBookHierarchy ? hasMulti : (bookGroups.count >= 2 && hasMulti) else {
-            return buckets.map { .leaf(leaf($0, $0.displayName)) }
-        }
+        guard forceBookHierarchy ? hasMulti : (bookGroups.count >= 2 && hasMulti) else { return flatItems() }
         return bookGroups.map { book in
             if book.entries.count == 1, let only = book.entries.first { return .leaf(leaf(only.bucket, only.bucket.displayName)) }
             return .book(

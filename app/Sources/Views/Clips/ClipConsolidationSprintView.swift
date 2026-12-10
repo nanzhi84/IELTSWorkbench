@@ -6,7 +6,6 @@ import SwiftUI
 struct ClipConsolidationSprintView: View {
     let databaseManager: DatabaseManager
     let navigationFilter: ClipNavigationFilter
-    let scopeDisplayName: String
     let isActive: Bool
     var captureAutoReveal: Bool = false
     var observabilityRecorder: ObservabilityRecorder? = nil
@@ -26,11 +25,10 @@ struct ClipConsolidationSprintView: View {
             static let settledHigh = Self(rawValue: 1 << 1)
             static let missed = Self(rawValue: 1 << 2)
             static let promoted = Self(rawValue: 1 << 3)
-            static let cooldown1 = Self(rawValue: 1 << 4)
-            static let cooldown2 = Self(rawValue: 1 << 5)
-            static let spotPassed = Self(rawValue: 1 << 6)
-            static let spotDemoted = Self(rawValue: 1 << 7)
-            static let passMask: Self = [.settled, .settledHigh, .promoted, .cooldown1, .cooldown2, .spotPassed]
+            static let coolingDown = Self(rawValue: 1 << 4)
+            static let spotPassed = Self(rawValue: 1 << 5)
+            static let spotDemoted = Self(rawValue: 1 << 6)
+            static let passMask: Self = [.settled, .settledHigh, .promoted, .coolingDown, .spotPassed]
         }
 
         private var flagsByClipId: [Int64: ClipFlags] = [:]
@@ -47,13 +45,12 @@ struct ClipConsolidationSprintView: View {
             if passed {
                 flags.insert(item.clip.priority == .high ? [.settled, .settledHigh] : .settled)
                 if transition.newlyPromotedToMastered {
-                    flags.subtract([.cooldown1, .cooldown2])
+                    flags.remove(.coolingDown)
                     flags.insert(.promoted)
                 } else if item.isLongTermSpotCheck {
                     flags.insert(.spotPassed)
                 } else if !transition.keptCooldownUnchanged && optimisticClip.recallStreak >= 1 {
-                    flags.subtract([.cooldown1, .cooldown2])
-                    flags.insert(optimisticClip.recallStreak >= 2 ? .cooldown2 : .cooldown1)
+                    flags.insert(.coolingDown)
                 }
             } else {
                 flags.insert(.missed)
@@ -103,8 +100,7 @@ struct ClipConsolidationSprintView: View {
     @State private var lastIncludeEarlyCooldown = false
     @State private var hasUnsyncedMutations = false
     @State private var cardRenderCache: SprintCardRenderCache?
-    @State private var resolvedPhonetic: PhoneticFormatter.ParsedPronunciation?
-    @State private var resolvedPhoneticKey = ""
+    @State private var phonetic = ClipResolvedPhonetic()
     @State private var stats = SprintSessionStats()
     @State private var card = CardState()
     @State private var dictionaryLookupToken = 0
@@ -154,17 +150,10 @@ struct ClipConsolidationSprintView: View {
             .frame(width: 0, height: 0)
         )
         .task(id: currentPhoneticLookupKey) {
-            guard !currentPhoneticLookupKey.isEmpty, let clip = displayedClip else {
-                resolvedPhonetic = nil
-                resolvedPhoneticKey = ""
-                return
+            let term = displayedClip.map { renderCache(for: $0).targetText }
+            if let next = await ClipResolvedPhonetic.load(term: term, key: currentPhoneticLookupKey, accent: speechPlayer.accent) {
+                phonetic = next
             }
-            let fetched = await LocalDictionaryPhonetics.shared.resolvePronunciation(
-                for: renderCache(for: clip).targetText, preferredAccent: speechPlayer.accent
-            )
-            guard !Task.isCancelled else { return }
-            resolvedPhonetic = fetched
-            resolvedPhoneticKey = currentPhoneticLookupKey
         }
         .onChange(of: colorScheme) { _, next in if let clip = displayedClip { cardRenderCache = .build(from: clip, colorScheme: next) } }
         .onAppear {
@@ -312,14 +301,6 @@ struct ClipConsolidationSprintView: View {
             .accessibilityLabel("当前词句权重 \(clip.priority.displayName)")
     }
 
-    private func proseText(
-        _ text: String, font: Font = DS.Font.body, color: Color = DS.Color.inkSecondary,
-        lineSpacing: CGFloat = DS.Font.lineSpacingBodyMultiline
-    ) -> some View {
-        Text(text).font(font).foregroundStyle(color).lineSpacing(lineSpacing)
-            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-    }
-
     // MARK: - Phase A: Prompting Body
 
     private func promptingStageBody(clip: StudyClip, cache: SprintCardRenderCache) -> some View {
@@ -365,7 +346,7 @@ struct ClipConsolidationSprintView: View {
 
     @ViewBuilder
     private func secondaryIPAHint(for targetText: String) -> some View {
-        if card.hintLevel >= 2, let ipa = cachedOrResolvedIPA(for: targetText)?.ipa {
+        if card.hintLevel >= 2, let ipa = phonetic.ipa(for: targetText, accent: speechPlayer.accent) {
             Text(ipa).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
         }
     }
@@ -399,13 +380,13 @@ struct ClipConsolidationSprintView: View {
         let secondary = (!cache.maskedMeaning.isEmpty && !cache.maskedNote.isEmpty) ? cache.maskedNote : ""
         return VStack(alignment: .leading, spacing: DS.Space.s2) {
             if !primary.isEmpty {
-                proseText(
+                ClipsHelpers.proseText(
                     primary, font: emphasizePrimary ? DS.Font.reading : DS.Font.body,
                     color: emphasizePrimary ? DS.Color.ink : DS.Color.inkSecondary,
                     lineSpacing: emphasizePrimary ? DS.Font.lineSpacingReading : DS.Font.lineSpacingBodyMultiline
                 )
             }
-            if !secondary.isEmpty { proseText(secondary) }
+            if !secondary.isEmpty { ClipsHelpers.proseText(secondary) }
         }
     }
 
@@ -474,7 +455,7 @@ struct ClipConsolidationSprintView: View {
                 }
                 if !isFull {
                     ClipHeadwordBlock(
-                        headword: cache.targetText, phoneticIPA: cachedOrResolvedIPA(for: cache.targetText)?.ipa,
+                        headword: cache.targetText, phoneticIPA: phonetic.ipa(for: cache.targetText, accent: speechPlayer.accent),
                         dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingPrompt,
                         isAudioDisabled: isMuted, audioLabel: "朗读", audioTooltip: "朗读 R", lookupTooltip: "查词",
                         isControlsRevealed: isStageRevealed, actionsPlacement: .trailing,
@@ -494,7 +475,7 @@ struct ClipConsolidationSprintView: View {
                     .padding(.top, isFull ? 0 : DS.Space.s6)
                 }
                 if !cache.trimmedMeaning.isEmpty {
-                    proseText(cache.trimmedMeaning).textSelection(.enabled).padding(.top, DS.Space.s6)
+                    ClipsHelpers.proseText(cache.trimmedMeaning).textSelection(.enabled).padding(.top, DS.Space.s6)
                 }
                 if card.isEditingQuickNote || !trimmedNote.isEmpty {
                     revealedNoteArea(clip: clip, trimmedNote: trimmedNote).padding(.top, DS.Space.s6)
@@ -511,7 +492,7 @@ struct ClipConsolidationSprintView: View {
                 ClipsMultilineNoteEditor(
                     text: $card.quickNoteDraft, placeholder: "备注", lineSpacing: DS.Font.lineSpacingBodyMultiline,
                     minHeight: 48, maxHeight: 120, isFocused: $isQuickNoteFocused, isInteractionEnabled: isActive,
-                    onCommitShortcut: { _ = commitQuickNoteEdit() },
+                    onCommitShortcut: commitQuickNoteEdit,
                     onCancelShortcut: { closeQuickNoteEditor(restoreDraft: true) }
                 )
                 HStack(spacing: DS.Space.s2) {
@@ -519,9 +500,7 @@ struct ClipConsolidationSprintView: View {
                     DSTextButton("取消", muted: true, slotHeight: DS.Font.lh20, tooltip: "取消 Esc") {
                         closeQuickNoteEditor(restoreDraft: true)
                     }
-                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存 ⌘↩") {
-                        _ = commitQuickNoteEdit()
-                    }
+                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存 ⌘↩", action: commitQuickNoteEdit)
                 }
             }
         } else {
@@ -529,7 +508,7 @@ struct ClipConsolidationSprintView: View {
                 let hovered = card.isQuickNoteRowHovered
                 let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: hovered)
                 HStack(alignment: .top, spacing: DS.Space.s2) {
-                    proseText(trimmedNote, color: (hovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                    ClipsHelpers.proseText(trimmedNote, color: (hovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
                     Reicon(.edit2, size: .body, color: DS.Color.inkSecondary)
                         .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .center)
                         .intentReveal(isVisible: hovered || isPressed)
@@ -607,7 +586,7 @@ struct ClipConsolidationSprintView: View {
                 stageMetric("已掌握", "\(stats.count(.promoted))"),
                 spotTotal > 0
                     ? stageMetric("抽查通过", "\(spotPassed)/\(spotTotal)")
-                    : stageMetric("待冷却", "\(stats.count(.cooldown1) + stats.count(.cooldown2))"),
+                    : stageMetric("待冷却", "\(stats.count(.coolingDown))"),
             ],
             secondary: ("词句", exitSprint), primary: ("再来一轮", { startSprint(includeEarlyCooldown: false) })
         )
@@ -884,7 +863,7 @@ struct ClipConsolidationSprintView: View {
 
     private func advanceToNextCard() {
         guard phase == .active else { return }
-        if card.isEditingQuickNote { guard commitQuickNoteEdit() else { return } }
+        if card.isEditingQuickNote { commitQuickNoteEdit() }
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
         let next = currentIndex + 1
         if next < queueItems.count {
@@ -900,7 +879,7 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func exitSprint() {
-        if card.isEditingQuickNote { _ = commitQuickNoteEdit() }
+        if card.isEditingQuickNote { commitQuickNoteEdit() }
         teardownSprint()
         syncPendingMutationsIfNeeded()
         onExit()
@@ -928,12 +907,11 @@ struct ClipConsolidationSprintView: View {
         animate { card.isEditingQuickNote = false }
     }
 
-    @discardableResult
-    private func commitQuickNoteEdit() -> Bool {
+    private func commitQuickNoteEdit() {
         let trimmed = ClipsHelpers.trimmed(card.quickNoteDraft)
         guard let clip = displayedClip, trimmed != ClipsHelpers.trimmed(clip.note) else {
             closeQuickNoteEditor()
-            return true
+            return
         }
         let previousClip = clip
         applyClipUpdateInSprint(ClipsHelpers.updating(clip, note: trimmed))
@@ -960,7 +938,6 @@ struct ClipConsolidationSprintView: View {
                 onShowNotice?("备注保存失败：\(error.localizedDescription)", .error)
             }
         })
-        return true
     }
 
     private func applyClipUpdateInSprint(_ updated: StudyClip, colorSchemeOverride: ColorScheme? = nil) {
@@ -977,12 +954,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    private func cachedOrResolvedIPA(for term: String) -> PhoneticFormatter.ParsedPronunciation? {
-        LocalDictionaryPhonetics.shared.cachedOrResolved(
-            for: term, accent: speechPlayer.accent, resolvedKey: resolvedPhoneticKey, resolved: resolvedPhonetic
-        )
-    }
-
     // MARK: - Strict Keyboard Shortcut Separation
 
     @MainActor
@@ -992,27 +963,23 @@ struct ClipConsolidationSprintView: View {
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let isReturn = (event.keyCode == 36 || event.keyCode == 76)
         let isEsc = (event.keyCode == 53 && mods.isEmpty)
-        func consume(_ action: () -> Void) -> Bool {
-            action()
-            return true
-        }
 
         if card.isEditingQuickNote {
             if isQuickNoteFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
-            if isEsc { return consume { closeQuickNoteEditor(restoreDraft: true) } }
-            return (isReturn && mods == .command) ? consume { _ = commitQuickNoteEdit() } : false
+            if isEsc { return ClipsHelpers.consume { closeQuickNoteEditor(restoreDraft: true) } }
+            return (isReturn && mods == .command) ? ClipsHelpers.consume(commitQuickNoteEdit) : false
         }
-        if phase != .active { return isEsc ? consume(exitSprint) : false }
+        if phase != .active { return isEsc ? ClipsHelpers.consume(exitSprint) : false }
         let isTypingPrompt = !card.isRevealed && activeMode.requiresTyping
         if isTypingPrompt && isTextInputFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
-        if isEsc { return consume(exitSprint) }
-        if mods == .command && key == "r" { return consume { playCurrentAudio(sentence: false) } }
+        if isEsc { return ClipsHelpers.consume(exitSprint) }
+        if mods == .command && key == "r" { return ClipsHelpers.consume { playCurrentAudio(sentence: false) } }
 
         if isTypingPrompt {
-            if event.keyCode == 48 && mods.isEmpty { return consume(advanceHint) }
-            if event.keyCode == 49 && mods == .option { return consume(skipTypingAndReveal) }
+            if event.keyCode == 48 && mods.isEmpty { return ClipsHelpers.consume(advanceHint) }
+            if event.keyCode == 49 && mods == .option { return ClipsHelpers.consume(skipTypingAndReveal) }
             if !(isAnswerFieldFocused || isTextInputFocused), isReturn && mods.isEmpty {
-                return consume {
+                return ClipsHelpers.consume {
                     if !ClipsHelpers.trimmed(card.typedInput).isEmpty { submitTypedAnswerIfNonEmpty() }
                     else { isAnswerFieldFocused = true }
                 }
@@ -1021,16 +988,16 @@ struct ClipConsolidationSprintView: View {
         }
 
         guard mods.isEmpty else { return false }
-        if key == "r" { return consume { playCurrentAudio(sentence: false) } }
+        if key == "r" { return ClipsHelpers.consume { playCurrentAudio(sentence: false) } }
         if !card.isRevealed {
-            if event.keyCode == 49 { return consume { revealCard() } }
-            return key == "h" ? consume(advanceHint) : false
+            if event.keyCode == 49 { return ClipsHelpers.consume { revealCard() } }
+            return key == "h" ? ClipsHelpers.consume(advanceHint) : false
         }
         if !card.hasJudged {
-            return (key == "1" || key == "2") ? consume { judgeAndAdvance(passed: key == "2", isOverride: false) } : false
+            return (key == "1" || key == "2") ? ClipsHelpers.consume { judgeAndAdvance(passed: key == "2", isOverride: false) } : false
         }
-        if event.keyCode == 49 || isReturn { return consume(advanceToNextCard) }
-        return (key == "1" && card.passed) ? consume { judgeAndAdvance(passed: false, isOverride: true) } : false
+        if event.keyCode == 49 || isReturn { return ClipsHelpers.consume(advanceToNextCard) }
+        return (key == "1" && card.passed) ? ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: true) } : false
     }
 }
 
@@ -1057,17 +1024,15 @@ private struct SprintCardRenderCache {
     func progressiveHint(forLevel level: Int) -> String { progressiveHints[level >= 2 ? 1 : 0] }
 
     static func build(from clip: StudyClip, colorScheme: ColorScheme = .light) -> SprintCardRenderCache {
-        let metadata = StudyClipConsolidationEngine.prepareMetadata(for: clip)
+        let metadata = ClipPreparedMetadataCache.shared.metadata(for: clip)
         let trimmedContext = ClipsHelpers.trimmed(clip.contextSentence)
         let targetText = ClipsHelpers.headword(for: clip, metadata: metadata)
         let trimmedMeaning = ClipsHelpers.trimmed(clip.meaning)
         let hints = [1, 2].map { StudyClipConsolidationEngine.progressiveHint(for: targetText, level: $0) }
         let blank0 = String(repeating: "_", count: min(max(metadata.cloze.blankLength, 4), 12))
-        let highlighted: AttributedString = metadata.isFullSentence
-            ? AttributedString(trimmedContext.isEmpty ? targetText : clip.contextSentence)
-            : (metadata.hasDistinctContextSentence
-                ? ClipContextHighlighter.highlightedSentence(for: clip, colorScheme: colorScheme, metadata: metadata)
-                : AttributedString())
+        let highlighted = (!metadata.isFullSentence && metadata.hasDistinctContextSentence)
+            ? ClipContextHighlighter.highlightedSentence(for: clip, colorScheme: colorScheme, metadata: metadata)
+            : AttributedString()
         let baseAttrs = AttributeContainer([.font: DS.Font.reading, .foregroundColor: DS.Color.ink])
         let before = AttributedString(metadata.cloze.before, attributes: baseAttrs)
         let after = AttributedString(metadata.cloze.after, attributes: baseAttrs)

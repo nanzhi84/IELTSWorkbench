@@ -2,7 +2,7 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-public struct SpeakingReviewView: View {
+struct SpeakingReviewView: View {
     private struct PaneVersion: Hashable {
         let sessionId: Int64
         let dataEpoch: Int
@@ -67,7 +67,6 @@ public struct SpeakingReviewView: View {
     @State private var clipState = ReviewClipState()
     @State private var selectedTurnId: Int64?
     @State private var turnTopScrollToken = UUID()
-    @State private var pendingLoadDismissOverlay: Bool?
 
     private var activeRightTabStore: SubjectiveReviewRightTabStore { rightTabStore ?? localRightTabBox.value }
     private var promptMirrorStore: SpeakingPromptMirrorStore { promptMirrorBox.value }
@@ -99,7 +98,7 @@ public struct SpeakingReviewView: View {
         ))
     }
 
-    public var body: some View {
+    var body: some View {
         let sessionTitle = session.map(ReviewRecordHierarchy.speakingClipSourceTest(for:)) ?? ""
         let matcherId = ObjectIdentifier(ClippedTextMatcher.shared(for: clipState.texts))
 
@@ -122,19 +121,14 @@ public struct SpeakingReviewView: View {
             resetLoadedSessionState()
         }
         .onChange(of: isActive) { _, active in
-            if active {
-                if let dismissOverlay = pendingLoadDismissOverlay {
-                    pendingLoadDismissOverlay = nil
-                    loadSessionState(dismissOverlay: dismissOverlay)
-                }
-            } else {
-                audioController.base.pause()
-                if loadGate.isRunning {
-                    loadGate.cancel()
-                    pendingLoadDismissOverlay = pendingLoadDismissOverlay ?? false
-                }
-                clipHost.dismissAll()
-            }
+            loadGate.handleActiveChange(
+                isActive: active,
+                onDeactivate: {
+                    audioController.base.pause()
+                    clipHost.dismissAll()
+                },
+                onFlushPending: loadSessionState
+            )
         }
         .onChange(of: refreshToken) { _, _ in requestLoadSessionState(dismissOverlay: false) }
         .onChange(of: sessionReloadSignature) { oldSig, newSig in
@@ -282,18 +276,11 @@ public struct SpeakingReviewView: View {
     }
 
     private func requestLoadSessionState(dismissOverlay: Bool) {
-        guard isActive else {
-            if dismissOverlay { clipHost.dismissAll() }
-            if session == nil {
-                resetLoadedSessionState()
-                pendingLoadDismissOverlay = nil
-            } else {
-                pendingLoadDismissOverlay = (pendingLoadDismissOverlay ?? false) || dismissOverlay
-            }
-            return
-        }
-        pendingLoadDismissOverlay = nil
-        loadSessionState(dismissOverlay: dismissOverlay)
+        if !isActive && dismissOverlay { clipHost.dismissAll() }
+        loadGate.deferOrRun(
+            isActive: isActive, hasRecord: session != nil, flag: dismissOverlay,
+            onClearEmpty: { resetLoadedSessionState() }, onRun: loadSessionState
+        )
     }
 
     private func loadSessionState(dismissOverlay: Bool) {
@@ -323,7 +310,7 @@ public struct SpeakingReviewView: View {
         }) { result in
             guard session?.id == sessionId else { return }
             guard isActive else {
-                pendingLoadDismissOverlay = (pendingLoadDismissOverlay ?? false) || dismissOverlay
+                loadGate.pendingReloadFlag = (loadGate.pendingReloadFlag ?? false) || dismissOverlay
                 return
             }
             switch result {

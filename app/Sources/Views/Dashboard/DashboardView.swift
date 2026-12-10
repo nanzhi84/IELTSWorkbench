@@ -6,7 +6,6 @@ import SwiftUI
 public struct DashboardView: View {
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?
-    private let observabilityRecorder: ObservabilityRecorder?
     private let onToggleTask: (PlanTask) -> Void
     private let onSelectListeningError: (String) -> Void
     private let onSelectReadingError: (String) -> Void
@@ -28,7 +27,6 @@ public struct DashboardView: View {
     ) {
         self.snapshot = snapshot
         self.externalPreparedModel = preparedModel
-        self.observabilityRecorder = observabilityRecorder
         self.onToggleTask = onToggleTask
         self.onSelectListeningError = onSelectListeningError
         self.onSelectReadingError = onSelectReadingError
@@ -80,18 +78,16 @@ public struct DashboardView: View {
         let minTarget = snapshot.config.currentMinTarget
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
-                label: "总分", value: overall.map(Self.formatBand) ?? "待测", emphasis: .focal,
+                label: "总分", value: Self.formatBand(overall), emphasis: .focal,
                 valueTone: overall != nil ? DS.Color.accent : DS.Color.inkSecondary, alignment: .leading
             )
             .fixedSize(horizontal: true, vertical: false)
 
             ForEach(Skill.allCases) { skill in
-                let score = snapshot.overallResult.skills[skill]
-                let scoreColor: Color = score.flatMap {
-                    $0.isFinite ? ($0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink) : nil
-                } ?? DS.Color.inkSecondary
+                let score = snapshot.overallResult.skills[skill].flatMap { $0.isFinite ? $0 : nil }
+                let scoreColor: Color = score.map { $0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink } ?? DS.Color.inkSecondary
                 SkillMetricSelectorColumn(
-                    skill: skill, score: score, scoreColor: scoreColor,
+                    skill: skill, scoreText: Self.formatBand(score), scoreColor: scoreColor,
                     isSelected: selectedSkill == skill, indicatorNamespace: skillIndicatorNamespace
                 ) {
                     guard selectedSkill != skill || !hasManualSkillSelection else { return }
@@ -159,14 +155,14 @@ public struct DashboardView: View {
         }
     }
 
-    fileprivate static func formatBand(_ score: Double) -> String {
-        score.isFinite ? DashboardChartStyle.formatOneDecimal(score) : "待测"
+    private static func formatBand(_ score: Double?) -> String {
+        score.map(DashboardChartStyle.formatOneDecimal) ?? "待测"
     }
 }
 
 private struct SkillMetricSelectorColumn: View {
     let skill: Skill
-    let score: Double?
+    let scoreText: String
     let scoreColor: Color
     let isSelected: Bool
     let indicatorNamespace: Namespace.ID
@@ -178,7 +174,7 @@ private struct SkillMetricSelectorColumn: View {
         DSPressableButton(action: onSelect) { isPressed in
             VStack(alignment: .leading, spacing: 0) {
                 DSMetricColumn(
-                    label: skill.displayName, value: score.map(DashboardView.formatBand) ?? "待测",
+                    label: skill.displayName, value: scoreText,
                     emphasis: .title, valueTone: scoreColor, alignment: .leading
                 )
                 ZStack(alignment: .leading) {

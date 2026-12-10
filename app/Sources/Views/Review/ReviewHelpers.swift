@@ -32,6 +32,19 @@ func reviewWithoutAnimation(_ updates: () -> Void) {
     withTransaction(tx, updates)
 }
 
+extension Array {
+    /// First index where `belongsInSecondPartition` is `true` in a partitioned array (binary search).
+    func partitionPoint(where belongsInSecondPartition: (Element) -> Bool) -> Int {
+        var lo = 0
+        var hi = count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if belongsInSecondPartition(self[mid]) { hi = mid } else { lo = mid + 1 }
+        }
+        return lo
+    }
+}
+
 final class ReviewBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
     private final class KeyBox: NSObject {
         let key: Key
@@ -51,12 +64,14 @@ final class ReviewBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
 
     private let cache = NSCache<KeyBox, ValueBox>()
 
-    init(countLimit: Int) {
-        cache.countLimit = countLimit
-        ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAllObjects() }
+    init(countLimit: Int, registerPurge: Bool = true) {
+        cache.countLimit = max(1, countLimit)
+        if registerPurge { ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAllObjects() } }
     }
 
+    func clear() { cache.removeAllObjects() }
     func value(forKey key: Key) -> Value? { cache.object(forKey: KeyBox(key))?.value }
+    func set(_ value: Value, forKey key: Key) { cache.setObject(ValueBox(value), forKey: KeyBox(key)) }
 
     func getOrInsert(_ key: Key, build: () -> Value) -> Value {
         let boxed = KeyBox(key)
@@ -92,12 +107,39 @@ final class ReviewUnobservedBox<Value>: ObservableObject {
 final class ReviewTaskGate: ObservableObject {
     private var task: Task<Void, Never>?
     private var generation: UInt64 = 0
+    var pendingReloadFlag: Bool?
     var isRunning: Bool { task != nil }
     deinit { task?.cancel() }
 
     func cancel() {
         task?.cancel()
         task = nil
+    }
+
+    func handleActiveChange(isActive: Bool, onDeactivate: () -> Void, onFlushPending: (Bool) -> Void) {
+        if isActive {
+            guard let flag = pendingReloadFlag else { return }
+            pendingReloadFlag = nil
+            onFlushPending(flag)
+            return
+        }
+        if isRunning {
+            cancel()
+            pendingReloadFlag = pendingReloadFlag ?? false
+        }
+        onDeactivate()
+    }
+
+    func deferOrRun(isActive: Bool, hasRecord: Bool, flag: Bool, onClearEmpty: () -> Void, onRun: (Bool) -> Void) {
+        if isActive {
+            pendingReloadFlag = nil
+            onRun(flag)
+        } else if !hasRecord {
+            onClearEmpty()
+            pendingReloadFlag = nil
+        } else {
+            pendingReloadFlag = (pendingReloadFlag ?? false) || flag
+        }
     }
 
     func run<Value: Sendable>(
@@ -238,10 +280,6 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         selectionCoordinator.clearSelection()
     }
 
-    func triggerLookup(in pane: Pane, term: String, at point: CGPoint) {
-        if let cleaned = term.nonEmptyReview { lookupStore(for: pane).trigger(term: cleaned, at: point) }
-    }
-
     func present(in pane: Pane, draft: SelectionClipDraft) {
         dismissOthers(except: pane)
         clipController(for: pane).present(draft)
@@ -310,7 +348,9 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
                 )
             },
             onClearSelection: onClearSelection,
-            onLookUp: { [weak self] term, point in self?.triggerLookup(in: pane, term: term, at: point) }
+            onLookUp: { [weak self] term, point in
+                if let cleaned = term.nonEmptyReview { self?.lookupStore(for: pane).trigger(term: cleaned, at: point) }
+            }
         )
     }
 }
@@ -618,7 +658,7 @@ enum ReviewQuestionMutationHelper {
 
 enum ReviewFormatting {
     static func band(_ value: Double?) -> String {
-        value.flatMap { $0.isFinite ? String(format: "%.1f", $0) : nil } ?? "—"
+        value.flatMap { $0.isFinite ? DashboardChartStyle.formatOneDecimal($0) : nil } ?? "—"
     }
 
     struct TFNGRubricParts: Equatable {
@@ -878,19 +918,14 @@ struct ReviewFlowLayout: Layout {
             if cache.subviewCount == count, let cached = cache.boundedWidth, abs(cached - width) < 0.001 { return cache.boundedResult }
             cache.boundedSizes.removeAll(keepingCapacity: true)
             let result = CGSize(width: width, height: layoutRows(subviews, maxWidth: width, recordTo: &cache.boundedSizes).1)
-            cache.subviewCount = count
-            cache.boundedWidth = width
-            cache.boundedResult = result
+            (cache.subviewCount, cache.boundedWidth, cache.boundedResult) = (count, width, result)
             return result
         }
         if proposal.width == nil, cache.subviewCount == count, let cached = cache.unconstrainedResult { return cached }
-        var unused: [CGSize] = []
-        let laid = layoutRows(subviews, maxWidth: proposal.width ?? .greatestFiniteMagnitude, recordTo: &unused, storeSizes: false)
+        var ignored: [CGSize] = []
+        let laid = layoutRows(subviews, maxWidth: proposal.width ?? .greatestFiniteMagnitude, recordTo: &ignored, storeSizes: false)
         let result = CGSize(width: proposal.width ?? laid.0, height: laid.1)
-        if proposal.width == nil {
-            cache.subviewCount = count
-            cache.unconstrainedResult = result
-        }
+        if proposal.width == nil { (cache.subviewCount, cache.unconstrainedResult) = (count, result) }
         return result
     }
 

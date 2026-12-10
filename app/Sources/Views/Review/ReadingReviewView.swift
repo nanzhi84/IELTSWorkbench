@@ -5,12 +5,7 @@ import SwiftUI
 private final class ReadingPartTrackingBox {
     var logId: Int64?
     var lastPart: Int?
-
-    func seed(logId: Int64?, part: Int?) {
-        self.logId = logId
-        lastPart = part
-    }
-
+    func seed(logId: Int64?, part: Int?) { (self.logId, lastPart) = (logId, part) }
     func reset() { seed(logId: nil, part: nil) }
 }
 
@@ -72,10 +67,7 @@ struct ReadingReviewView: View {
             onlyWrong: $onlyWrong, selectedErrorType: $selectedErrorType,
             hosts: hosts, refreshToken: refreshToken, partFocusRequest: partFocusRequest,
             onLoad: { reset, _ in loadData(resetSelection: reset) },
-            onClearEmpty: {
-                renderModel = .empty
-                state.clearEmpty()
-            },
+            onClearEmpty: clearEmptyState,
             onLogChanged: { partTracker.reset() },
             onKeyDown: handleKeyDown,
             onApplyCaptureScrollToCards: applyCaptureScrollToCards,
@@ -110,14 +102,12 @@ struct ReadingReviewView: View {
 
     private func passagePane(for log: PracticeLog, clipSave: ReviewClipSaveContext) -> some View {
         let passage = activePassage
-        let highlightState: SourceTextHighlightState = if let selected = selectedQuestion, passage != nil {
+        let highlightState = (passage != nil ? selectedQuestion : nil).map {
             ObjectiveReviewNavigation.buildSourceHighlightState(
-                activeBlockId: renderModel.resolvedBlockByQId[selected.id]?.id, anchor: renderModel.anchorsByQId[selected.id],
+                activeBlockId: renderModel.resolvedBlockByQId[$0.id]?.id, anchor: renderModel.anchorsByQId[$0.id],
                 focusedQuoteOverride: state.focusedQuoteOverride, clippedTexts: state.clips.texts
             )
-        } else {
-            SourceTextHighlightState(clippedTexts: state.clips.texts)
-        }
+        } ?? SourceTextHighlightState(clippedTexts: state.clips.texts)
 
         return ObjectiveReviewSourceClipHost(
             skill: .reading, log: log, title: passage?.material.title.nonEmptyReview ?? log.testName.nonEmptyReview,
@@ -162,12 +152,9 @@ struct ReadingReviewView: View {
     }
 
     private nonisolated static func matchBlock(byParagraphLabel rawLabel: String, in blocks: [ContentBlock]) -> ContentBlock? {
-        guard let cleaned = rawLabel
-            .replacingOccurrences(of: "Paragraph", with: "", options: .caseInsensitive)
-            .replacingOccurrences(of: "Section", with: "", options: .caseInsensitive)
-            .replacingOccurrences(of: "段", with: "")
-            .nonEmptyReview
-        else { return nil }
+        guard let cleaned = ["Paragraph", "Section", "段"].reduce(rawLabel, {
+            $0.replacingOccurrences(of: $1, with: "", options: .caseInsensitive)
+        }).nonEmptyReview else { return nil }
         if let exact = blocks.first(where: {
             $0.id.caseInsensitiveCompare(cleaned) == .orderedSame || $0.label.caseInsensitiveCompare(cleaned) == .orderedSame
         }) { return exact }
@@ -247,11 +234,15 @@ struct ReadingReviewView: View {
         return true
     }
 
+    private func clearEmptyState() {
+        renderModel = .empty
+        state.clearEmpty()
+    }
+
     private func loadData(resetSelection: Bool) {
         guard let log else {
             hosts.loadGate.cancel()
-            renderModel = .empty
-            state.clearEmpty()
+            clearEmptyState()
             return
         }
         let db = databaseManager

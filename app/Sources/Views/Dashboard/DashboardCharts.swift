@@ -5,10 +5,6 @@ import SwiftUI
 // MARK: - Dashboard Numeric & Formatting Helpers
 
 public enum DashboardChartStyle {
-    static func safeRoundedInt(_ value: Double, min lower: Int = 0, max upper: Int = 100) -> Int {
-        value.isFinite ? Int(min(max(value, Double(lower)), Double(upper)).rounded()) : lower
-    }
-
     static func safeClampedDouble(_ value: Double, min lower: Double, max upper: Double) -> Double {
         value.isFinite ? min(max(value, lower), upper) : lower
     }
@@ -129,12 +125,7 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
         guard !candidates.isEmpty else { return nil }
         if candidates.count == 1 { return candidates[0] }
         let target = date.timeIntervalSinceReferenceDate
-        var lo = 0
-        var hi = candidates.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if candidates[mid].date.timeIntervalSinceReferenceDate < target { lo = mid + 1 } else { hi = mid }
-        }
+        let lo = candidates.partitionPoint { $0.date.timeIntervalSinceReferenceDate >= target }
         if lo == 0 { return candidates[0] }
         if lo >= candidates.count { return candidates[candidates.count - 1] }
         let prev = candidates[lo - 1]
@@ -144,41 +135,39 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
     }
 }
 
-public struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let label: String
-    public let fraction: Double
-    public let valueText: String
-    public let isTopItem: Bool
-    public let actionKey: String?
+struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let fraction: Double
+    let valueText: String
+    let isTopItem: Bool
+    let actionKey: String?
 }
 
-public struct DashboardPreparedBarChart: Equatable, Sendable {
-    public let rows: [DashboardPreparedBarRow]
-    public let hasData: Bool
-    public let labelWidth: CGFloat
-    public let valueWidth: CGFloat
+struct DashboardPreparedBarChart: Equatable, Sendable {
+    let rows: [DashboardPreparedBarRow]
+    let hasData: Bool
+    let labelWidth: CGFloat
+    let valueWidth: CGFloat
 
     private static func build(
         _ items: [(id: String, label: String, value: Double?, actionKey: String?)],
         isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
     ) -> DashboardPreparedBarChart {
         let maxBound: Double = isPercent ? 100 : 9
-        let clamped: [(id: String, raw: Double, safe: Double)] = items.compactMap {
-            guard let v = $0.value, v.isFinite else { return nil }
-            return ($0.id, v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
+        let prepared = items.map { item -> (item: (id: String, label: String, value: Double?, actionKey: String?), raw: Double?, safe: Double) in
+            guard let v = item.value, v.isFinite else { return (item, nil, 0) }
+            return (item, v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
         }
-        let topId = clamped.max { $0.raw < $1.raw }?.id
-        let scaleMax = clamped.map(\.safe).max() ?? 0
-        let rows = items.map { item -> DashboardPreparedBarRow in
-            let safeVal = item.value.map { DashboardChartStyle.safeClampedDouble($0, min: 0, max: maxBound) } ?? 0
-            let text: String = item.value.flatMap { v in
-                guard v.isFinite else { return nil }
-                return isPercent ? "\(DashboardChartStyle.safeRoundedInt(safeVal))%" : DashboardChartStyle.formatOneDecimal(safeVal)
-            } ?? ""
-            return .init(
-                id: item.id, label: item.label, fraction: scaleMax > 0 ? (safeVal / scaleMax) : 0,
-                valueText: text, isTopItem: item.id == topId && safeVal > 0, actionKey: item.actionKey
+        let topId = prepared.compactMap { e in e.raw.map { (e.item.id, $0) } }.max { $0.1 < $1.1 }?.0
+        let scaleMax = prepared.map(\.safe).max() ?? 0
+        let rows = prepared.map { e in
+            let text = e.raw != nil
+                ? (isPercent ? "\(Int(e.safe.rounded()))%" : DashboardChartStyle.formatOneDecimal(e.safe))
+                : ""
+            return DashboardPreparedBarRow(
+                id: e.item.id, label: e.item.label, fraction: scaleMax > 0 ? (e.safe / scaleMax) : 0,
+                valueText: text, isTopItem: e.item.id == topId && e.safe > 0, actionKey: e.item.actionKey
             )
         }
         return .init(rows: rows, hasData: hasData, labelWidth: labelWidth, valueWidth: valueWidth)
@@ -224,15 +213,15 @@ public struct DashboardPreparedBarChart: Equatable, Sendable {
 }
 
 public struct DashboardPreparedModel: Equatable, Sendable {
-    public let trend: DashboardPreparedTrendData
-    public let listeningErrors: DashboardPreparedBarChart
-    public let listeningParts: DashboardPreparedBarChart
-    public let readingErrors: DashboardPreparedBarChart
-    public let readingPassages: DashboardPreparedBarChart
-    public let writingCriteria: DashboardPreparedBarChart
-    public let writingTasks: DashboardPreparedBarChart
-    public let speakingCriteria: DashboardPreparedBarChart
-    public let recentSpeaking: DashboardPreparedBarChart
+    let trend: DashboardPreparedTrendData
+    let listeningErrors: DashboardPreparedBarChart
+    let listeningParts: DashboardPreparedBarChart
+    let readingErrors: DashboardPreparedBarChart
+    let readingPassages: DashboardPreparedBarChart
+    let writingCriteria: DashboardPreparedBarChart
+    let writingTasks: DashboardPreparedBarChart
+    let speakingCriteria: DashboardPreparedBarChart
+    let recentSpeaking: DashboardPreparedBarChart
 
     public init(snapshot: DashboardSnapshot) {
         let d = snapshot.diagnostics
@@ -259,7 +248,7 @@ private final class TrendChartHoverState: ObservableObject {
 struct DashboardTrendChartView: View, Equatable {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
-    @State private var hoverBox = ClipUnobservedBox(TrendChartHoverState())
+    @State private var hoverBox = ReviewUnobservedBox(TrendChartHoverState())
 
     static func == (lhs: DashboardTrendChartView, rhs: DashboardTrendChartView) -> Bool {
         lhs.prepared == rhs.prepared && lhs.selectedSkill == rhs.selectedSkill
@@ -301,7 +290,7 @@ private struct TrendHoverReadoutLeaf: View {
 
     var body: some View {
         let text = hoverState.hoveredPoint.map {
-            "\($0.shortDateLabel)  \($0.skill.displayName) \(String(format: "%.1f", $0.bandScore))"
+            "\($0.shortDateLabel)  \($0.skill.displayName) \(DashboardChartStyle.formatOneDecimal($0.bandScore))"
         } ?? "00/00  0.0"
         Text(text).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
             .intentReveal(isVisible: hoverState.hoveredPoint != nil)

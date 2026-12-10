@@ -2,7 +2,7 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-public struct WritingReviewView: View {
+struct WritingReviewView: View {
     private struct SubmissionCacheSignature: Hashable {
         let id: Int64
         let status: WritingStatus
@@ -54,7 +54,6 @@ public struct WritingReviewView: View {
     ])
 
     @StateObject private var auxLoadGate = ReviewTaskGate()
-    @State private var pendingAuxReloadResetSelection: Bool?
     @State private var zoomedImageItem: ReviewZoomedImageItem?
     @State private var derivedDataEpoch: UInt64 = 1
     @State private var clipState = ReviewClipState()
@@ -103,7 +102,7 @@ public struct WritingReviewView: View {
         ))
     }
 
-    public var body: some View {
+    var body: some View {
         let currentSignature = submission.map(SubmissionCacheSignature.init)
         let resolved = submission.map(Self.resolvePayload(for:))
         let sourceTest = submission.map(ReviewRecordHierarchy.writingClipSourceTest(for:)) ?? ""
@@ -138,18 +137,9 @@ public struct WritingReviewView: View {
             expansionStore.resetAll()
         }
         .onChange(of: isActive) { _, active in
-            if active {
-                if let reset = pendingAuxReloadResetSelection {
-                    pendingAuxReloadResetSelection = nil
-                    reloadAuxiliaryState(resetSelection: reset)
-                }
-            } else {
-                if auxLoadGate.isRunning {
-                    auxLoadGate.cancel()
-                    pendingAuxReloadResetSelection = pendingAuxReloadResetSelection ?? false
-                }
-                dismissAllOverlaysAndSelections()
-            }
+            auxLoadGate.handleActiveChange(
+                isActive: active, onDeactivate: dismissAllOverlaysAndSelections, onFlushPending: reloadAuxiliaryState
+            )
         }
         .onChange(of: refreshToken) { _, _ in requestAuxiliaryReload(resetSelection: false) }
         .onChange(of: submission?.id) { _, _ in
@@ -336,20 +326,16 @@ public struct WritingReviewView: View {
     }
 
     private func requestAuxiliaryReload(resetSelection: Bool) {
-        guard isActive else {
-            if resetSelection { resetAuxSelection() }
-            if submission == nil {
+        if !isActive && resetSelection { resetAuxSelection() }
+        auxLoadGate.deferOrRun(
+            isActive: isActive, hasRecord: submission != nil, flag: resetSelection,
+            onClearEmpty: {
                 expansionStore.resetAll()
                 promptPopoverStore.resetCharts()
                 clipState.reset(clearTexts: true)
-                pendingAuxReloadResetSelection = nil
-            } else {
-                pendingAuxReloadResetSelection = (pendingAuxReloadResetSelection ?? false) || resetSelection
-            }
-            return
-        }
-        pendingAuxReloadResetSelection = nil
-        reloadAuxiliaryState(resetSelection: resetSelection)
+            },
+            onRun: reloadAuxiliaryState
+        )
     }
 
     private func reloadAuxiliaryState(resetSelection: Bool) {
@@ -372,7 +358,7 @@ public struct WritingReviewView: View {
         }) { result in
             guard submission?.id == sub.id, case .success(let loaded) = result else { return }
             guard isActive else {
-                pendingAuxReloadResetSelection = (pendingAuxReloadResetSelection ?? false) || resetSelection
+                auxLoadGate.pendingReloadFlag = (auxLoadGate.pendingReloadFlag ?? false) || resetSelection
                 return
             }
             clipState.replace(with: loaded.0)

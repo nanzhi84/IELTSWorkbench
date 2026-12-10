@@ -16,9 +16,9 @@ final class LocalDictionaryPhonetics {
         let accent: ClipSpeechAccent
     }
 
-    private static let edgeTrim = CharacterSet(charactersIn: "\"'“”‘’()[].,;:")
+    private static let edgeTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’()[].,;:"))
     private static let lookupQueue = DispatchQueue(label: "ielts.workbench.clips.dictionary-phonetics", qos: .utility)
-    private let cache = BoundedClipCache<CacheKey, PhoneticFormatter.ParsedPronunciation?>(maxEntries: 128)
+    private let cache = ReviewBoundedCache<CacheKey, PhoneticFormatter.ParsedPronunciation?>(countLimit: 128)
     private var inFlightTasks: [CacheKey: Task<PhoneticFormatter.ParsedPronunciation?, Never>] = [:]
     private init() {}
 
@@ -33,13 +33,13 @@ final class LocalDictionaryPhonetics {
         let key = Self.lookupKey(for: term, accent: accent)
         if !key.isEmpty && resolvedKey == key { return resolved }
         guard let cleaned = Self.normalizeLookupTerm(term) else { return nil }
-        return cache.get(CacheKey(term: cleaned.lowercased(), accent: accent)) ?? nil
+        return cache.value(forKey: CacheKey(term: cleaned.lowercased(), accent: accent)) ?? nil
     }
 
     func resolvePronunciation(for term: String, preferredAccent: ClipSpeechAccent) async -> PhoneticFormatter.ParsedPronunciation? {
         guard let cleaned = Self.normalizeLookupTerm(term) else { return nil }
         let key = CacheKey(term: cleaned.lowercased(), accent: preferredAccent)
-        if let hit = cache.get(key) { return hit }
+        if let hit = cache.value(forKey: key) { return hit }
         if let existing = inFlightTasks[key] { return await existing.value }
 
         let task = Task<PhoneticFormatter.ParsedPronunciation?, Never> {
@@ -57,16 +57,34 @@ final class LocalDictionaryPhonetics {
         inFlightTasks[key] = task
         let resolved = await task.value
         if inFlightTasks[key] == task { inFlightTasks.removeValue(forKey: key) }
-        cache.set(resolved, for: key)
+        cache.set(resolved, forKey: key)
         return resolved
     }
 
     private static func normalizeLookupTerm(_ term: String) -> String? {
-        let cleaned = ClipsHelpers.trimmed(ClipsHelpers.trimmed(term).trimmingCharacters(in: edgeTrim))
+        let cleaned = term.trimmingCharacters(in: edgeTrim)
         guard !cleaned.isEmpty, cleaned.count <= 48 else { return nil }
         let words = cleaned.split(whereSeparator: \.isWhitespace).count
         let hasLatin = cleaned.unicodeScalars.contains { (65...90).contains($0.value) || (97...122).contains($0.value) }
         return ((1...3).contains(words) && hasLatin) ? cleaned : nil
+    }
+}
+
+@MainActor
+struct ClipResolvedPhonetic {
+    var key = ""
+    var pronunciation: PhoneticFormatter.ParsedPronunciation?
+
+    func ipa(for term: String, accent: ClipSpeechAccent) -> String? {
+        LocalDictionaryPhonetics.shared.cachedOrResolved(
+            for: term, accent: accent, resolvedKey: key, resolved: pronunciation
+        )?.ipa
+    }
+
+    static func load(term: String?, key: String, accent: ClipSpeechAccent) async -> Self? {
+        guard !key.isEmpty, let term else { return Self() }
+        let fetched = await LocalDictionaryPhonetics.shared.resolvePronunciation(for: term, preferredAccent: accent)
+        return Task.isCancelled ? nil : Self(key: key, pronunciation: fetched)
     }
 }
 
@@ -117,6 +135,20 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     }
 
     func isPlaying(key: String) -> Bool { activePlaybackKey == key }
+    func playBrowseTerm(clipId: Int64, text: String, isFullSentence: Bool) {
+        play(key: "term:\(clipId)", text: text, isSentence: isFullSentence, toggleIfActive: true)
+    }
+    func playBrowseSentence(clipId: Int64, text: String) {
+        play(key: "sentence:\(clipId)", text: text, isSentence: true, toggleIfActive: true)
+    }
+
+    private func resetPendingSpeech() -> UInt64 {
+        pendingSpeakTask?.cancel()
+        pendingSpeakTask = nil
+        playbackGeneration &+= 1
+        activeUtteranceID = nil
+        return playbackGeneration
+    }
 
     func play(key: String, text: String, isSentence: Bool, toggleIfActive: Bool = false) {
         let trimmed = ClipsHelpers.trimmed(text)
@@ -135,12 +167,8 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
                 Self.voicePreloadTask = nil
             }
         }
-        pendingSpeakTask?.cancel()
-        pendingSpeakTask = nil
-        playbackGeneration &+= 1
-        let gen = playbackGeneration
+        let gen = resetPendingSpeech()
         let wasSpeaking = synth.isSpeaking || synth.isPaused
-        activeUtteranceID = nil
         if wasSpeaking { synth.stopSpeaking(at: .immediate) }
         if activePlaybackKey != key { activePlaybackKey = key }
 
@@ -157,10 +185,7 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     }
 
     func stop() {
-        pendingSpeakTask?.cancel()
-        pendingSpeakTask = nil
-        playbackGeneration &+= 1
-        activeUtteranceID = nil
+        _ = resetPendingSpeech()
         if activePlaybackKey != nil { activePlaybackKey = nil }
         if let synth = synthesizer, synth.isSpeaking || synth.isPaused { synth.stopSpeaking(at: .immediate) }
     }
@@ -186,38 +211,30 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     }
 
     private nonisolated static func resolveBestVoiceIdentifiers() -> [ClipSpeechAccent: String] {
-        let allVoices = AVSpeechSynthesisVoice.speechVoices().filter {
+        let voices = AVSpeechSynthesisVoice.speechVoices().filter {
             !$0.identifier.localizedCaseInsensitiveContains("eloquence")
                 && !$0.identifier.localizedCaseInsensitiveContains("speech.synthesis.voice")
         }
-        let langOrder: [ClipSpeechAccent: [String]] = [
-            .british: ["en-GB", "en-AU", "en-US"], .american: ["en-US", "en-GB"], .australian: ["en-AU", "en-GB", "en-US"],
+        let orders: [(ClipSpeechAccent, [String])] = [
+            (.british, ["en-GB", "en-AU", "en-US"]), (.american, ["en-US", "en-GB"]), (.australian, ["en-AU", "en-GB", "en-US"]),
         ]
-        var resolved: [ClipSpeechAccent: String] = [:]
-        for accent in ClipSpeechAccent.allCases {
-            for lang in langOrder[accent] ?? [] {
-                if let best = allVoices.filter({ $0.language.caseInsensitiveCompare(lang) == .orderedSame })
-                    .sorted(by: voicePreferenceOrder).first
-                {
-                    resolved[accent] = best.identifier
-                    break
-                }
-            }
-        }
-        return resolved
+        return Dictionary(uniqueKeysWithValues: orders.compactMap { accent, langs in
+            langs.lazy.compactMap { lang in
+                voices.filter { $0.language.caseInsensitiveCompare(lang) == .orderedSame }
+                    .min(by: voicePreferenceOrder)?.identifier
+            }.first.map { (accent, $0) }
+        })
     }
 
     private nonisolated static func voicePreferenceOrder(_ lhs: AVSpeechSynthesisVoice, _ rhs: AVSpeechSynthesisVoice) -> Bool {
         if lhs.quality.rawValue != rhs.quality.rawValue { return lhs.quality.rawValue > rhs.quality.rawValue }
+        let tiers = ["premium", "natural", "enhanced"]
         func rank(_ id: String) -> Int {
             let l = id.lowercased()
-            if l.contains("premium") { return 4 }
-            if l.contains("natural") { return 3 }
-            if l.contains("enhanced") { return 2 }
+            if let idx = tiers.firstIndex(where: l.contains) { return 4 - idx }
             return (l.contains("compact") && !l.contains("super-compact")) ? 1 : 0
         }
-        let lr = rank(lhs.identifier)
-        let rr = rank(rhs.identifier)
+        let (lr, rr) = (rank(lhs.identifier), rank(rhs.identifier))
         return lr != rr ? lr > rr : lhs.name < rhs.name
     }
 
