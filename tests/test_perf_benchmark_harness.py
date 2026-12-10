@@ -97,14 +97,33 @@ Total number in stack (recursive counted multiple, when >=5):
             },
             "config": {"mode": "quick", "scale": 1, "iterations": 25},
             "dimensions": {
-                "energy_thermal": {"app_nap_ready": True, "app_nap_blocker_count": 0, "repeating_timer_count": 0, "mutation_observer_count": 6},
+                "energy_thermal": {
+                    "app_nap_ready": True,
+                    "app_nap_blocker_count": 0,
+                    "repeating_timer_count": 0,
+                    "mutation_observer_count": 6,
+                },
                 "disk_io_footprint": {"main_thread_sync_io_total_hits": 0, "font_resources_size_kb": 665.0},
-                "stability": {"sqlite_integrity_ok": True, "sqlite_fk_ok": True, "external_cache_invalidation_ok": True, "prod_db_sha256_untouched": True},
+                "stability": {
+                    "sqlite_integrity_ok": True,
+                    "sqlite_fk_ok": True,
+                    "external_cache_invalidation_ok": True,
+                    "prod_db_sha256_untouched": True,
+                },
             },
             "metrics": {
-                "ui.study_clips_query_cold_us": {"value": 1240.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp", "label": "Study Clips Query Cold"},
-                "ui.writing_inline_diff_hot_us": {"value": 1450.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp", "label": "Writing Inline Diff Hot"},
-                "cpu.concurrent_rw_ops_s": {"value": 10000.0, "unit": "ops/s", "direction": "higher_is_better", "dimension": "4. CPU", "label": "4R+1W Parallel Throughput"},
+                "ui.study_clips_query_cold_us": {
+                    "value": 1240.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
+                    "label": "Study Clips Query Cold"
+                },
+                "ui.writing_inline_diff_hot_us": {
+                    "value": 1450.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
+                    "label": "Writing Inline Diff Hot"
+                },
+                "cpu.concurrent_rw_ops_s": {
+                    "value": 10000.0, "unit": "ops/s", "direction": "higher_is_better", "dimension": "4. CPU",
+                    "label": "4R+1W Parallel Throughput"
+                },
             },
         }
         cand = json.loads(json.dumps(base))
@@ -141,8 +160,12 @@ Total number in stack (recursive counted multiple, when >=5):
             ("zero_to_neg_higher", 0.0, -3.0, "score", "higher_is_better", "REGRESSED", None, None),
             ("pos_to_zero_higher", 10.0, 0.0, "ops/s", "higher_is_better", "REGRESSED", 0.0, "0.00x"),
         )
-        base = {"metrics": {k: {"value": b, "unit": u, "direction": d, "dimension": "3. Memory", "label": k} for k, b, _, u, d, *_ in specs}}
-        cand = {"metrics": {k: {"value": c, "unit": u, "direction": d, "dimension": "3. Memory", "label": k} for k, _, c, u, d, *_ in specs}}
+        base = {"metrics": {k: {
+            "value": b, "unit": u, "direction": d, "dimension": "3. Memory", "label": k
+        } for k, b, _, u, d, *_ in specs}}
+        cand = {"metrics": {k: {
+            "value": c, "unit": u, "direction": d, "dimension": "3. Memory", "label": k
+        } for k, _, c, u, d, *_ in specs}}
         rows = {r["key"]: r for r in bench.compute_comparison(base, cand)}
         for k, _, _, _, _, status, ratio, disp in specs:
             assert rows[k]["status"] == status and rows[k]["speedup_ratio"] == ratio
@@ -155,7 +178,10 @@ Total number in stack (recursive counted multiple, when >=5):
 
         out_json, out_md = tmp_path / "cli_bench.json", tmp_path / "cli_bench.md"
         res = subprocess.run(
-            [sys.executable, str(BENCH_SCRIPT), "--mode", "cli-only", "--iterations", "10", "--output", str(out_json), "--markdown", str(out_md)],
+            [
+                sys.executable, str(BENCH_SCRIPT), "--mode", "cli-only", "--iterations", "10", "--output", str(out_json),
+                "--markdown", str(out_md)
+            ],
             cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=90,
         )
         assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
@@ -163,6 +189,9 @@ Total number in stack (recursive counted multiple, when >=5):
         for dim in ("launch", "ui_responsiveness", "memory", "cpu_concurrency", "energy_thermal", "disk_io_footprint", "stability"):
             assert dim in payload["dimensions"], f"Missing dimension: {dim}"
         stab = payload["dimensions"]["stability"]
-        assert stab["prod_db_sha256_untouched"] is True and stab["sqlite_integrity_ok"] is True and stab["stress_loop_failures"] == 0
+        assert stab["prod_db_sha256_untouched"] is True
+        assert stab["sqlite_integrity_ok"] is True
+        assert stab["stress_loop_failures"] == 0
         assert payload["metrics"]["launch.cli_cold_invoke_ms"]["value"] > 0
-        assert out_md.is_file() and "## 7-Dimension Quantitative Summary" in out_md.read_text(encoding="utf-8")
+        assert out_md.is_file()
+        assert "## 7-Dimension Quantitative Summary" in out_md.read_text(encoding="utf-8")

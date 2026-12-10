@@ -301,7 +301,9 @@ class TestCapturePayloadParser:
         }
         assert all(required_keys.issubset(item.keys()) for item in items)
         assert by_num[1]["is_correct"] is True
-        assert (by_num[4]["user_answer"], by_num[4]["correct_answer"], by_num[4]["is_correct"]) == ("", "suitcases", False)
+        assert by_num[4]["user_answer"] == ""
+        assert by_num[4]["correct_answer"] == "suitcases"
+        assert by_num[4]["is_correct"] is False
         assert (by_num[16]["user_answer"], by_num[16]["correct_answer"]) == ("Monday", "Friday")
 
     def test_reading_capture_parses_structured_academic_reading_and_band(self) -> None:
@@ -317,21 +319,28 @@ class TestCapturePayloadParser:
         assert len(items) == 40
         assert {item["part"] for item in items} == {1, 2, 3}
         q9 = {item["q_num"]: item for item in items}[9]
-        assert (q9["question_type"], q9["user_answer"], q9["correct_answer"], q9["is_correct"]) == (
-            "tfng", "FALSE", "NOT GIVEN", False
-        )
+        assert q9["question_type"] == "tfng"
+        assert q9["user_answer"] == "FALSE"
+        assert q9["correct_answer"] == "NOT GIVEN"
+        assert q9["is_correct"] is False
 
     def test_writing_task2_capture_parses_structured_essay_payload(self) -> None:
         parsed = _parse_capture(_load_json("koolearn_writing_capture.json"))
-        assert (parsed["mode"], parsed["skill"], parsed["task_type"]) == ("structured", "writing", "task2")
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "writing"
+        assert parsed["task_type"] == "task2"
         assert parsed["test_name"] == "Cambridge 18 Test 2 Writing Task 2"
         assert "public transport" in parsed["prompt_text"]
         assert "Traffic congestion" in parsed["essay_text"]
-        assert (parsed["word_count"], parsed["duration_sec"], parsed["image_url"]) == (250, 2280, "")
+        assert parsed["word_count"] == 250
+        assert parsed["duration_sec"] == 2280
+        assert parsed["image_url"] == ""
 
     def test_writing_task1_capture_parses_structured_essay_with_chart_image(self) -> None:
         parsed = _parse_capture(_load_json("koolearn_writing_task1_capture.json"))
-        assert (parsed["mode"], parsed["skill"], parsed["task_type"]) == ("structured", "writing", "task1")
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "writing"
+        assert parsed["task_type"] == "task1"
         assert parsed["test_name"] == "Cambridge 18 Test 1 Writing Task 1"
         assert "households with internet access" in parsed["prompt_text"]
         assert "The line graph compares" in parsed["essay_text"]
@@ -341,7 +350,9 @@ class TestCapturePayloadParser:
     def test_unrecognized_page_falls_back_to_pending_snapshot_without_data_loss(self) -> None:
         payload = _load_json("koolearn_unknown_page_capture.json")
         parsed = _parse_capture(payload)
-        assert (parsed["mode"], parsed["status"], parsed["skill_hint"]) == ("snapshot", "pending", "listening")
+        assert parsed["mode"] == "snapshot"
+        assert parsed["status"] == "pending"
+        assert parsed["skill_hint"] == "listening"
         assert parsed["source_url"] == payload["source_url"]
         assert parsed["page_title"] == payload["page_title"]
         serialized = json.dumps(json.loads(parsed["payload_json"]), ensure_ascii=False)
@@ -356,8 +367,12 @@ class TestCapturePayloadParser:
             requests=[{"transport": "fetch", "url": api_entry["url"], "body": api_entry["body"]}],
         )
         parsed = _parse_capture(outcome["captured"])
-        assert (parsed["mode"], parsed["skill"], parsed["test_name"]) == ("structured", "listening", "Cambridge 18 Test 1")
-        assert (parsed["raw_score"], parsed["band_score"], len(parsed["items"])) == (25, 6.0, 40)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "listening"
+        assert parsed["test_name"] == "Cambridge 18 Test 1"
+        assert parsed["raw_score"] == 25
+        assert parsed["band_score"] == 6.0
+        assert len(parsed["items"]) == 40
 
     def test_ssr_next_data_reading_result_with_test_result_process_vos_parses_single_passage(self) -> None:
         tfng_opts = [{"label": "TRUE", "value": "A"}, {"label": "FALSE", "value": "B"}, {"label": "NOT GIVEN", "value": "C"}]
@@ -392,7 +407,11 @@ class TestCapturePayloadParser:
             },
         )
         vos = [
-            {"childQuestionCode": f"ielts--app_c16_yd_t1_p1__{i}", "userAnswer": ["A" if i == 3 else v], "userResults": ["0" if i == 3 else "1"]}
+            {
+                "childQuestionCode": f"ielts--app_c16_yd_t1_p1__{i}",
+                "userAnswer": ["A" if i == 3 else v],
+                "userResults": ["0" if i == 3 else "1"],
+            }
             for i, v in enumerate(tfng_ans, start=1)
         ] + [{"childQuestionCode": "ielts--app_c16_yd_t1_p1__8", "userAnswer": gap_ans, "userResults": ["1"] * 6}]
 
@@ -404,17 +423,24 @@ class TestCapturePayloadParser:
             requests=[_result_req(88991, vos, extra_data={"correctCount": 12, "subQuestionCount": 13, "useTime": 840})],
         )
         parsed = _parse_capture(outcome["captured"])
-        assert (parsed["mode"], parsed["skill"], parsed["test_name"]) == ("structured", "reading", "剑16 Test 1 Passage 1")
-        assert (parsed["raw_score"], parsed["band_score"], parsed["total_questions"]) == (12, None, 13)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "reading"
+        assert parsed["test_name"] == "剑16 Test 1 Passage 1"
+        assert parsed["raw_score"] == 12
+        assert parsed["band_score"] is None
+        assert parsed["total_questions"] == 13
         assert parsed["part_breakdown"] == {"p1": 12}
         assert len(parsed["items"]) == 13
         assert parsed["source_url"] == url
 
         by_num = {item["q_num"]: item for item in parsed["items"]}
-        assert (by_num[1]["question_type"], by_num[1]["correct_answer"], by_num[1]["user_answer"], by_num[1]["is_correct"]) == (
-            "tfng", "FALSE", "FALSE", True
-        )
-        assert (by_num[3]["user_answer"], by_num[3]["correct_answer"], by_num[3]["is_correct"]) == ("TRUE", "NOT GIVEN", False)
+        assert by_num[1]["question_type"] == "tfng"
+        assert by_num[1]["correct_answer"] == "FALSE"
+        assert by_num[1]["user_answer"] == "FALSE"
+        assert by_num[1]["is_correct"] is True
+        assert by_num[3]["user_answer"] == "TRUE"
+        assert by_num[3]["correct_answer"] == "NOT GIVEN"
+        assert by_num[3]["is_correct"] is False
         assert "定位词：keyword 3" in by_num[3]["official_explanation"] and by_num[3]["transcript_excerpt"] == ""
         assert by_num[8]["correct_answer"] == "violent"
         assert "定位词：gap 8" in by_num[8]["official_explanation"] and by_num[8]["transcript_excerpt"] == ""
@@ -427,7 +453,12 @@ class TestCapturePayloadParser:
                 "id": "4218", "type": "result", "ieltsName": "剑16  Test 1 Passage 2", "category": "read",
                 "questionName": "Test 1 Passage 2", "serialNumber": "ielts--app_c16_yd_t1_p2", "questionType": "reading",
                 "questionIndex": [{"displayName": str(i)} for i in range(1, 14)],
-                "question": {"children": [_q_child("ielts--app_c16_yd_t1_p2__1", "reading_gap_filling", "<p>Gap fill</p>", [f"w{i}" for i in range(1, 14)])]},
+                "question": {"children": [_q_child(
+                    "ielts--app_c16_yd_t1_p2__1",
+                    "reading_gap_filling",
+                    "<p>Gap fill</p>",
+                    [f"w{i}" for i in range(1, 14)],
+                )]},
             },
         )
         vos = [{
@@ -442,9 +473,11 @@ class TestCapturePayloadParser:
             requests=[_result_req(88992, vos, extra_data={"correctCount": 10, "subQuestionCount": 13})],
         )
         parsed = _parse_capture(outcome["captured"])
-        assert (parsed["mode"], parsed["test_name"], parsed["raw_score"], parsed["band_score"], parsed["total_questions"]) == (
-            "structured", "剑16 Test 1 Passage 2", 10, None, 13
-        )
+        assert parsed["mode"] == "structured"
+        assert parsed["test_name"] == "剑16 Test 1 Passage 2"
+        assert parsed["raw_score"] == 10
+        assert parsed["band_score"] is None
+        assert parsed["total_questions"] == 13
         assert parsed["part_breakdown"] == {"p2": 10}
         assert all(item["part"] == 2 for item in parsed["items"])
 
@@ -529,8 +562,16 @@ class TestV5MaterialsGroupsListeningAndMerge:
             },
         )
         vos = [
-            {"childQuestionCode": "c16_p2_g1", "userAnswer": ["vii", "ii", "iii", "v", "i", "viii", "vi"], "userResults": ["0", "0", "0", "1", "1", "1", "1"]},
-            {"childQuestionCode": "c16_p2_g2", "userAnswer": ["stone", "intruders", "vessels", "body"], "userResults": ["1", "0", "1", "1"]},
+            {
+                "childQuestionCode": "c16_p2_g1",
+                "userAnswer": ["vii", "ii", "iii", "v", "i", "viii", "vi"],
+                "userResults": ["0", "0", "0", "1", "1", "1", "1"],
+            },
+            {
+                "childQuestionCode": "c16_p2_g2",
+                "userAnswer": ["stone", "intruders", "vessels", "body"],
+                "userResults": ["1", "0", "1", "1"],
+            },
             {"childQuestionCode": "c16_p2_g3", "userAnswer": ["A", "D"], "userResults": ["0", "1"]},
         ]
         outcome = _run_bridge_scenario(
@@ -561,14 +602,23 @@ class TestV5MaterialsGroupsListeningAndMerge:
         groups = mat["question_groups"]
         assert len(groups) == 3
         hg, ng, mg = groups
-        assert (hg["group_index"], hg["q_start"], hg["q_end"], hg["question_type"], hg["allow_reuse"]) == (0, 14, 20, "heading", False)
+        assert hg["group_index"] == 0
+        assert hg["q_start"] == 14
+        assert hg["q_end"] == 20
+        assert hg["question_type"] == "heading"
+        assert hg["allow_reuse"] is False
         assert [o["key"] for o in hg["options"]] == ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"]
         assert (ng["group_index"], ng["question_type"]) == (1, "gap_fill")
-        assert (mg["group_index"], mg["q_start"], mg["q_end"], mg["question_type"]) == (2, 25, 26, "multi_mcq")
+        assert mg["group_index"] == 2
+        assert mg["q_start"] == 25
+        assert mg["q_end"] == 26
+        assert mg["question_type"] == "multi_mcq"
         assert [o["key"] for o in mg["options"]] == list("ABCDE")
 
         by_num = {item["q_num"]: item for item in parsed["items"]}
-        assert (by_num[14]["question_type"], by_num[14]["group_index"], by_num[14]["transcript_excerpt"]) == ("heading", 0, "")
+        assert by_num[14]["question_type"] == "heading"
+        assert by_num[14]["group_index"] == 0
+        assert by_num[14]["transcript_excerpt"] == ""
         assert "定位词：Paragraph A" in by_num[14]["official_explanation"]
 
         for q in (25, 26):
@@ -616,11 +666,18 @@ class TestV5MaterialsGroupsListeningAndMerge:
         children = [
             _q_child(
                 "p3_q27", "reading_single_choice",
-                "<p>Questions 27-30 Choose the correct letter, A, B, C or D. 27 What is the writer's main point in the first paragraph?</p>",
+                "<p>Questions 27-30 Choose the correct letter, A, B, C or D. 27 What is the writer's main point in "
+                "the first paragraph?</p>",
                 ["B"], options=mcq_opts, analysis="定位词：first paragraph<br>文中对应点：第一段<br>解题思路：选B。",
             ),
-            _q_child("p3_g2", "reading_gap_filling", word_bank_stem, ["A;a;", "B;b;", "F;f;", "D;d;"], options=[], item_analysis=[f"定位词：wb {i}" for i in range(31, 35)]),
-            _q_child("p3_g3", "reading_gap_filling", matching_stem, ["B;b;", "A;a;", "C;c;", "A;a;", "B;b;", "C;c;"], options=[], item_analysis=[f"定位词：match {i}" for i in range(35, 41)]),
+            _q_child(
+                "p3_g2", "reading_gap_filling", word_bank_stem, ["A;a;", "B;b;", "F;f;", "D;d;"], options=[],
+                item_analysis=[f"定位词：wb {i}" for i in range(31, 35)]
+            ),
+            _q_child(
+                "p3_g3", "reading_gap_filling", matching_stem, ["B;b;", "A;a;", "C;c;", "A;a;", "B;b;", "C;c;"], options=[],
+                item_analysis=[f"定位词：match {i}" for i in range(35, 41)]
+            ),
         ]
         nd = _next_data(
             "/ielts/read/result",
@@ -711,7 +768,10 @@ class TestV5MaterialsGroupsListeningAndMerge:
             html=html,
             next_data=nd,
             performance_resources=perf_resources,
-            requests=[_result_req(77001, [{"childQuestionCode": "c17_tl_p1_g1", "userAnswer": [f"ans{i}" for i in range(1, 11)], "userResults": ["1"] * 10}])],
+            requests=[_result_req(
+                77001,
+                [{"childQuestionCode": "c17_tl_p1_g1", "userAnswer": [f"ans{i}" for i in range(1, 11)], "userResults": ["1"] * 10}],
+            )],
         )
         assert outcome["statsAfterCapture"] == {"fetchCalls": 0, "xhrCalls": 1}
         observed = outcome["captured"]["dom"]["observed_audio_urls"]
@@ -725,13 +785,19 @@ class TestV5MaterialsGroupsListeningAndMerge:
         assert all(item["question_type"] == "gap_fill" for item in parsed["items"])
         assert len(parsed["materials"]) == 1
         mat = parsed["materials"][0]
-        assert (mat["part"], mat["audio_url"], mat["audio_duration_sec"]) == (
-            1, "https://chuguo-cos.koocdn.com/ielts/c17_t1_p1_dom.mp3", 300.0
-        )
+        assert mat["part"] == 1
+        assert mat["audio_url"] == "https://chuguo-cos.koocdn.com/ielts/c17_t1_p1_dom.mp3"
+        assert mat["audio_duration_sec"] == 300.0
         blocks = mat["content_blocks"]
         assert len(blocks) == 120
-        assert (blocks[0]["id"], blocks[0]["speaker"], blocks[0]["start_sec"], blocks[0]["end_sec"]) == ("s1", "Man", 0.0, 2.5)
-        assert (blocks[1]["id"], blocks[1]["speaker"], blocks[1]["start_sec"], blocks[1]["end_sec"]) == ("s2", "Woman", 2.5, 5.0)
+        assert blocks[0]["id"] == "s1"
+        assert blocks[0]["speaker"] == "Man"
+        assert blocks[0]["start_sec"] == 0.0
+        assert blocks[0]["end_sec"] == 2.5
+        assert blocks[1]["id"] == "s2"
+        assert blocks[1]["speaker"] == "Woman"
+        assert blocks[1]["start_sec"] == 2.5
+        assert blocks[1]["end_sec"] == 5.0
         assert (blocks[119]["id"], blocks[119]["end_sec"]) == ("s120", 300.0)
 
     def test_listening_four_part_full_set_extracts_nested_audio_urls_and_materials(self) -> None:
@@ -747,7 +813,10 @@ class TestV5MaterialsGroupsListeningAndMerge:
             part_obj: dict[str, Any] = {
                 "part": p,
                 "title": f"Part {p}",
-                "lyric": [{"sortNum": 1, "entext": f"Part {p} opening transcript line.", "startTime": 0, "endTime": 6000, "role": "Narrator"}],
+                "lyric": [{
+                    "sortNum": 1, "entext": f"Part {p} opening transcript line.", "startTime": 0, "endTime": 6000,
+                    "role": "Narrator"
+                }],
                 "question": {
                     "children": [_q_child(
                         f"full_p{p}_g1",
@@ -769,12 +838,25 @@ class TestV5MaterialsGroupsListeningAndMerge:
             "skill_hint": "listening",
             "dom": {"title": "剑18 Test 2 Listening", "observed_audio_urls": []},
             "network_cache": [
-                {"url": "https://liuxue.koolearn.com/chuguoapi/ielts/paper/mockTest/question/getQuestionInfosByPaperId?paperId=1802", "method": "GET", "status": 200, "body": {"code": 0, "data": parts}},
-                {"url": "https://liuxue.koolearn.com/chuguoapi/ielts/paper/mockTest/test/getTestResultInfoByResultId?testResultId=55001", "method": "GET", "status": 200, "body": {"code": 0, "data": {"testResultProcessVos": vos}}},
+                {
+                    "url": "https://liuxue.koolearn.com/chuguoapi/ielts/paper/mockTest/question/getQuestionInfosByPaperId?paperId=1802",
+                    "method": "GET",
+                    "status": 200,
+                    "body": {"code": 0, "data": parts},
+                },
+                {
+                    "url": "https://liuxue.koolearn.com/chuguoapi/ielts/paper/mockTest/test/getTestResultInfoByResultId?testResultId=55001",
+                    "method": "GET",
+                    "status": 200,
+                    "body": {"code": 0, "data": {"testResultProcessVos": vos}},
+                },
             ],
         }
         parsed = _parse_capture(payload)
-        assert (parsed["mode"], parsed["skill"], parsed["total_questions"], parsed["band_score"]) == ("structured", "listening", 40, 9.0)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "listening"
+        assert parsed["total_questions"] == 40
+        assert parsed["band_score"] == 9.0
         mats = parsed["materials"]
         assert [m["part"] for m in mats] == [1, 2, 3, 4]
         assert [m["audio_url"] for m in mats] == [
@@ -789,20 +871,34 @@ class TestV5MaterialsGroupsListeningAndMerge:
     def test_writing_capture_persists_source_url(self) -> None:
         payload = _load_json("koolearn_writing_task1_capture.json")
         parsed = _parse_capture(payload)
-        assert (parsed["mode"], parsed["skill"], parsed["source_url"]) == ("structured", "writing", payload["source_url"])
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "writing"
+        assert parsed["source_url"] == payload["source_url"]
 
     def test_resolve_reading_result_url_rules(self) -> None:
         cases = [
             (
-                {"source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9999&test=1111", "capture_fingerprint": "koolearn:reading:result:90002002", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097"},
+                {
+                    "source_url": "https://liuxue.koolearn.com/ielts/read/result/?id=9999&test=1111",
+                    "capture_fingerprint": "koolearn:reading:result:90002002",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097",
+                },
                 "https://liuxue.koolearn.com/ielts/read/result/?id=9999&test=1111",
             ),
             (
-                {"source_url": "", "capture_fingerprint": "koolearn:reading:result:90002002", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order"},
+                {
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:reading:result:90002002",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order",
+                },
                 "https://liuxue.koolearn.com/ielts/read/result/?id=4218&test=90002002&source=order",
             ),
             (
-                {"source_url": "", "capture_fingerprint": "koolearn:listening:result:90002002", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4218"},
+                {
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002002",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4218",
+                },
                 None,
             ),
             (
@@ -888,20 +984,27 @@ class TestV5MaterialsGroupsListeningAndMerge:
             assert groups[0]["question_type"] == "heading" and len(groups[0]["options"]) == 9
 
             items = {r["q_num"]: dict(r) for r in conn.execute("SELECT * FROM question_items WHERE log_id = ?", (log_id,)).fetchall()}
-            assert (items[14]["user_answer"], items[14]["agy_error_type"], items[14]["agy_diagnosis"]) == ("LEGACY_USER_Q14", "paraphrase_miss", "原有AGY诊断Q14")
+            assert items[14]["user_answer"] == "LEGACY_USER_Q14"
+            assert items[14]["agy_error_type"] == "paraphrase_miss"
+            assert items[14]["agy_diagnosis"] == "原有AGY诊断Q14"
             assert json.loads(items[14]["evidence_anchor_json"])["block_id"] == "A"
             assert (items[14]["question_type"], items[14]["group_index"]) == ("heading", 0)
             assert "定位词：Paragraph A" in items[14]["official_explanation"]
 
-            assert (items[17]["is_guessed"], items[17]["agy_diagnosis"], items[17]["question_type"]) == (1, "原有蒙对诊断Q17", "heading")
+            assert items[17]["is_guessed"] == 1
+            assert items[17]["agy_diagnosis"] == "原有蒙对诊断Q17"
+            assert items[17]["question_type"] == "heading"
 
-            assert (items[25]["user_answer"], items[25]["agy_error_type"], items[25]["agy_diagnosis"], items[25]["question_type"]) == (
-                "LEGACY_USER_Q25", "detail_trap", "原有AGY诊断Q25", "multi_mcq"
-            )
+            assert items[25]["user_answer"] == "LEGACY_USER_Q25"
+            assert items[25]["agy_error_type"] == "detail_trap"
+            assert items[25]["agy_diagnosis"] == "原有AGY诊断Q25"
+            assert items[25]["question_type"] == "multi_mcq"
             assert [o["key"] for o in json.loads(items[25]["options_json"])] == list("ABCDE")
             assert "定位词：King Djoser" in items[25]["official_explanation"]
 
-            assert (items[26]["is_guessed"], items[26]["question_type"], items[26]["official_explanation"]) == (1, "multi_mcq", "")
+            assert items[26]["is_guessed"] == 1
+            assert items[26]["question_type"] == "multi_mcq"
+            assert items[26]["official_explanation"] == ""
             assert [o["key"] for o in json.loads(items[26]["options_json"])] == list("ABCDE")
 
     def test_resolve_objective_result_url_reading_listening_and_sibling_stride(self) -> None:
@@ -913,33 +1016,112 @@ class TestV5MaterialsGroupsListeningAndMerge:
         ]
         cases = [
             (
-                {"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?id=9999&test=1234", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": []},
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 1",
+                    "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?id=9999&test=1234",
+                    "capture_fingerprint": "koolearn:listening:result:90002004",
+                    "related_clip_source_url": None,
+                    "sibling_clip_entries": [],
+                },
                 "https://liuxue.koolearn.com/ielts/listen/result/?id=9999&test=1234",
             ),
             (
-                {"skill": "reading", "test_name": "剑16 Test 1 Passage 2", "source_url": "", "capture_fingerprint": "koolearn:reading:result:90002002", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order"},
+                {
+                    "skill": "reading",
+                    "test_name": "剑16 Test 1 Passage 2",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:reading:result:90002002",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/read/answer/?id=4218&label=1097&source=order",
+                },
                 "https://liuxue.koolearn.com/ielts/read/result/?id=4218&test=90002002&source=order",
             ),
             (
-                {"skill": "listening", "test_name": "剑16 Test 1 Part 2", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002005", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4201&label=1092&source=order"},
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 2",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002005",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4201&label=1092&source=order",
+                },
                 "https://liuxue.koolearn.com/ielts/listen/result/?id=4201&test=90002005&source=order",
             ),
             (
-                {"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": c16_l_sibs},
+                {
+                    "skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None,
+                    "sibling_clip_entries": c16_l_sibs
+                },
                 "https://liuxue.koolearn.com/ielts/listen/result/?id=4200&test=90002004&source=order",
             ),
             (
-                {"skill": "reading", "test_name": "剑16 Test 1 Passage 1", "source_url": "", "capture_fingerprint": "koolearn:reading:result:90002001", "related_clip_source_url": None, "sibling_clip_entries": [
+                {
+                    "skill": "reading",
+                    "test_name": "剑16 Test 1 Passage 1",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:reading:result:90002001",
+                    "related_clip_source_url": None,
+                    "sibling_clip_entries": [
                     sib("剑16 Test 1 Passage 2", "read", 4218, "&label=1097&source=order"),
                     sib("剑16 Test 1 Passage 3", "read", 4219, "&label=1097&source=order"),
                 ]},
                 "https://liuxue.koolearn.com/ielts/read/result/?id=4217&test=90002001&source=order",
             ),
-            ({"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": [c16_l_sibs[0]]}, None),
-            ({"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": [sib("剑16 Test 1 Part 2", "listen", 4201), sib("剑16 Test 1 Part 3", "listen", 4205)]}, None),
-            ({"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": [sib("剑16 Test 1 Part 2", "listen", 4201), sib("剑16 Test 1 Part 3", "listen", 4202), sib("剑16 Test 1 Part 4", "listen", 4210)]}, None),
-            ({"skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "", "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None, "sibling_clip_entries": [sib("剑16 Test 2 Part 2", "listen", 4301), sib("剑16 Test 2 Part 3", "listen", 4302)]}, None),
-            ({"skill": "listening", "test_name": "剑16 Test 1 Part 2", "source_url": "", "capture_fingerprint": "koolearn:reading:result:90002005", "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4201&source=order"}, None),
+            (
+                {
+                    "skill": "listening", "test_name": "剑16 Test 1 Part 1", "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002004", "related_clip_source_url": None,
+                    "sibling_clip_entries": [c16_l_sibs[0]]
+                },
+                None,
+            ),
+            (
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 1",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002004",
+                    "related_clip_source_url": None,
+                    "sibling_clip_entries": [sib("剑16 Test 1 Part 2", "listen", 4201), sib("剑16 Test 1 Part 3", "listen", 4205)],
+                },
+                None,
+            ),
+            (
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 1",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002004",
+                    "related_clip_source_url": None,
+                    "sibling_clip_entries": [
+                        sib("剑16 Test 1 Part 2", "listen", 4201),
+                        sib("剑16 Test 1 Part 3", "listen", 4202),
+                        sib("剑16 Test 1 Part 4", "listen", 4210),
+                    ],
+                },
+                None,
+            ),
+            (
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 1",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:listening:result:90002004",
+                    "related_clip_source_url": None,
+                    "sibling_clip_entries": [sib("剑16 Test 2 Part 2", "listen", 4301), sib("剑16 Test 2 Part 3", "listen", 4302)],
+                },
+                None,
+            ),
+            (
+                {
+                    "skill": "listening",
+                    "test_name": "剑16 Test 1 Part 2",
+                    "source_url": "",
+                    "capture_fingerprint": "koolearn:reading:result:90002005",
+                    "related_clip_source_url": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4201&source=order",
+                },
+                None,
+            ),
         ]
         for body, expected in cases:
             assert _cli("resolve-objective-result-url", body)["url"] == expected
@@ -963,7 +1145,9 @@ class TestV5MaterialsGroupsListeningAndMerge:
             ids: dict[str, int] = {}
             for skill, name, fp in logs_to_insert:
                 ids[name] = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, total_questions, capture_fingerprint, source_url) VALUES ('2026-12-01', ?, 'koolearn', ?, 8, 10, ?, '')",
+                    "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, "
+                    "total_questions, capture_fingerprint, source_url) "
+                    "VALUES ('2026-12-01', ?, 'koolearn', ?, 8, 10, ?, '')",
                     (skill, name, fp),
                 ).lastrowid)
 
@@ -986,7 +1170,8 @@ class TestV5MaterialsGroupsListeningAndMerge:
                 ("listening", "剑16 Test 1 Part 4", "https://liuxue.koolearn.com/ielts/listen/answer/?id=4203&source=order"),
             ]
             conn.executemany(
-                "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, skill, source_test, source_url) VALUES (?, ?, 0, 4, ?, ?, ?)",
+                "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, skill, "
+                "source_test, source_url) VALUES (?, ?, 0, 4, ?, ?, ?)",
                 [(f"term{i}", f"term{i} in context sentence.", sk, st, u) for i, (sk, st, u) in enumerate(clips, start=1)],
             )
             conn.commit()
@@ -1039,7 +1224,9 @@ class TestV5MaterialsGroupsListeningAndMerge:
             requests=[_result_req(f"9900{part}", [{"childQuestionCode": f"p{part}_q1", "userAnswer": ["answer"], "userResults": ["1"]}])],
         )
         parsed = _parse_capture(outcome["captured"])
-        assert (parsed["mode"], parsed["skill"], len(parsed["materials"])) == ("structured", "reading", 1)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "reading"
+        assert len(parsed["materials"]) == 1
         return parsed["materials"][0]
 
     def test_reading_capture_strips_passage_headers_and_aligns_paragraphs(self) -> None:
@@ -1047,7 +1234,8 @@ class TestV5MaterialsGroupsListeningAndMerge:
             part=1, test_name="剑16 Test 1 Passage 1",
             passage_html=(
                 "<h2>Passage1</h2><p>Why we need to protect polar bears</p>"
-                "<p>Polar bears are being increasingly threatened by the effects of climate change, but their disappearance could have far-reaching consequences.</p>"
+                "<p>Polar bears are being increasingly threatened by the effects of climate change, but their "
+                "disappearance could have far-reaching consequences.</p>"
                 "<p>A 2014 study by Shi Ping Liu and colleagues sheds light on this mystery.</p>"
                 "<p>The genome of the polar bear may also provide the solution for osteoporosis.</p>"
                 "<p>Physiologists Alanda Lennox and Allen Goodship found an explanation for this paradox in 2008.</p>"
@@ -1091,7 +1279,8 @@ class TestV5MaterialsGroupsListeningAndMerge:
                 "<p><strong>B</strong> Djoser was the first king of the Third Dynasty of Egypt.</p>"
             ),
         )
-        assert (mat2_sub["title"], mat2_sub["subtitle"]) == ("The Step Pyramid of Djoser", "How ancient builders created Egypt's first stone monument.")
+        assert mat2_sub["title"] == "The Step Pyramid of Djoser"
+        assert mat2_sub["subtitle"] == "How ancient builders created Egypt's first stone monument."
         assert [b["id"] for b in mat2_sub["content_blocks"]] == ["A", "B"]
 
         mat3 = self._parse_single_reading_passage_html(
@@ -1129,13 +1318,29 @@ class TestV5MaterialsGroupsListeningAndMerge:
 import Foundation
 import IELTSData
 
-struct LegacyMatInput: Decodable { let part: Int; let title: String; let subtitle: String; let blocks: [ContentBlock] }
-struct Input: Decodable { let materials: [LegacyMatInput] }
-struct NormalizedMatOut: Encodable {
-    let part: Int; let title: String; let subtitle: String
-    let blockIds: [String]; let blockLabels: [String]; let firstText: String; let idempotent: Bool
+struct LegacyMatInput: Decodable {
+    let part: Int
+    let title: String
+    let subtitle: String
+    let blocks: [ContentBlock]
 }
-struct Output: Encodable { let normalized: [NormalizedMatOut]; let singleMcqGroupType: String; let multiMcqGroupType: String }
+struct Input: Decodable {
+    let materials: [LegacyMatInput]
+}
+struct NormalizedMatOut: Encodable {
+    let part: Int
+    let title: String
+    let subtitle: String
+    let blockIds: [String]
+    let blockLabels: [String]
+    let firstText: String
+    let idempotent: Bool
+}
+struct Output: Encodable {
+    let normalized: [NormalizedMatOut]
+    let singleMcqGroupType: String
+    let multiMcqGroupType: String
+}
 
 let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
 let normalizedOut = input.materials.map { m -> NormalizedMatOut in
@@ -1143,34 +1348,75 @@ let normalizedOut = input.materials.map { m -> NormalizedMatOut in
     let once = LegacyReviewRecovery.normalizeReadingMaterial(rawMat)
     let twice = LegacyReviewRecovery.normalizeReadingMaterial(once)
     return NormalizedMatOut(
-        part: once.part, title: once.title, subtitle: once.subtitle,
-        blockIds: once.contentBlocks.map(\.id), blockLabels: once.contentBlocks.map(\.label),
-        firstText: once.contentBlocks.first?.text ?? "", idempotent: once == twice
+        part: once.part,
+        title: once.title,
+        subtitle: once.subtitle,
+        blockIds: once.contentBlocks.map(\.id),
+        blockLabels: once.contentBlocks.map(\.label),
+        firstText: once.contentBlocks.first?.text ?? "",
+        idempotent: once == twice
     )
 }
 let singleMcqItems = (27...30).map { q in
-    QuestionItem(id: Int64(q), logId: 4, qNum: q, part: 3, questionType: "mcq",
-                 questionText: "\(q) Distinct question stem number \(q)?", userAnswer: "A", correctAnswer: "B",
-                 isCorrect: false, isGuessed: false, transcriptExcerpt: "", autoErrorType: "", agyErrorType: "",
-                 agyDiagnosis: "", createdAt: "", groupIndex: 0)
+    QuestionItem(
+        id: Int64(q), logId: 4, qNum: q, part: 3, questionType: "mcq",
+        questionText: "\(q) Distinct question stem number \(q)?", userAnswer: "A", correctAnswer: "B",
+        isCorrect: false, isGuessed: false, transcriptExcerpt: "", autoErrorType: "", agyErrorType: "",
+        agyDiagnosis: "", createdAt: "", groupIndex: 0
+    )
 }
-let singleBundle = LegacyReviewRecovery.recoverGroups(for: singleMcqItems, existingMaterials: [
-    PracticeMaterial(id: 1, logId: 4, part: 3, questionGroups: [
-        QuestionGroup(groupIndex: 0, qStart: 27, qEnd: 30, questionType: "mcq", instruction: "Questions 27-30 Choose the correct letter, A, B, C or D.")
-    ])
-])
+let singleBundle = LegacyReviewRecovery.recoverGroups(
+    for: singleMcqItems,
+    existingMaterials: [
+        PracticeMaterial(
+            id: 1,
+            logId: 4,
+            part: 3,
+            questionGroups: [
+                QuestionGroup(
+                    groupIndex: 0,
+                    qStart: 27,
+                    qEnd: 30,
+                    questionType: "mcq",
+                    instruction: "Questions 27-30 Choose the correct letter, A, B, C or D."
+                )
+            ]
+        )
+    ]
+)
 let multiPrompt = "Questions 25-26 Choose TWO letters, A-E. Which TWO points does the writer make?"
 let multiMcqItems = [25, 26].map { q in
-    QuestionItem(id: Int64(q), logId: 3, qNum: q, part: 2, questionType: "mcq", questionText: multiPrompt,
-                 userAnswer: "A", correctAnswer: "B", isCorrect: false, isGuessed: false, transcriptExcerpt: "",
-                 autoErrorType: "", agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: 0)
+    QuestionItem(
+        id: Int64(q), logId: 3, qNum: q, part: 2, questionType: "mcq", questionText: multiPrompt,
+        userAnswer: "A", correctAnswer: "B", isCorrect: false, isGuessed: false, transcriptExcerpt: "",
+        autoErrorType: "", agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: 0
+    )
 }
-let multiBundle = LegacyReviewRecovery.recoverGroups(for: multiMcqItems, existingMaterials: [
-    PracticeMaterial(id: 2, logId: 3, part: 2, questionGroups: [
-        QuestionGroup(groupIndex: 0, qStart: 25, qEnd: 26, questionType: "mcq", instruction: "Questions 25-26 Choose TWO letters, A-E.", sharedStem: "Which TWO points does the writer make?")
-    ])
-])
-let out = Output(normalized: normalizedOut, singleMcqGroupType: singleBundle.groups.first?.questionType ?? "", multiMcqGroupType: multiBundle.groups.first?.questionType ?? "")
+let multiBundle = LegacyReviewRecovery.recoverGroups(
+    for: multiMcqItems,
+    existingMaterials: [
+        PracticeMaterial(
+            id: 2,
+            logId: 3,
+            part: 2,
+            questionGroups: [
+                QuestionGroup(
+                    groupIndex: 0,
+                    qStart: 25,
+                    qEnd: 26,
+                    questionType: "mcq",
+                    instruction: "Questions 25-26 Choose TWO letters, A-E.",
+                    sharedStem: "Which TWO points does the writer make?"
+                )
+            ]
+        )
+    ]
+)
+let out = Output(
+    normalized: normalizedOut,
+    singleMcqGroupType: singleBundle.groups.first?.questionType ?? "",
+    multiMcqGroupType: multiBundle.groups.first?.questionType ?? ""
+)
 FileHandle.standardOutput.write(try JSONEncoder().encode(out))
 """
         payload = {
@@ -1179,7 +1425,11 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(out))
                     "part": 1, "title": "Passage1", "subtitle": "",
                     "blocks": [
                         {"id": "p1", "label": "1", "text": "Why we need to protect polar bears"},
-                        {"id": "p2", "label": "2", "text": "Polar bears are being increasingly threatened by the effects of climate change."},
+                        {
+                            "id": "p2",
+                            "label": "2",
+                            "text": "Polar bears are being increasingly threatened by the effects of climate change.",
+                        },
                         {"id": "p3", "label": "3", "text": "A 2014 study by Shi Ping Liu and colleagues sheds light on this mystery."},
                     ],
                 },
@@ -1197,8 +1447,16 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(out))
                     "blocks": [
                         {"id": "p1", "label": "1", "text": "Passage3"},
                         {"id": "p2", "label": "2", "text": "The future of work"},
-                        {"id": "p3", "label": "3", "text": "According to a leading business consultancy, 3-14% of the global workforce will need to switch."},
-                        {"id": "p4", "label": "4", "text": "Dr Stella Pachidi from Cambridge Judge Business School believes fundamental changes are happening."},
+                        {
+                            "id": "p3",
+                            "label": "3",
+                            "text": "According to a leading business consultancy, 3-14% of the global workforce will need to switch.",
+                        },
+                        {
+                            "id": "p4",
+                            "label": "4",
+                            "text": "Dr Stella Pachidi from Cambridge Judge Business School believes fundamental changes are happening.",
+                        },
                     ],
                 },
             ]
@@ -1212,7 +1470,9 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(out))
             ("The future of work", ["p1", "p2"], ["1", "2"], "According to a leading business consultancy"),
         ]
         for mat, (title, ids, labels, prefix) in zip(mats, expected):
-            assert (mat["title"], mat["blockIds"], mat["blockLabels"]) == (title, ids, labels)
+            assert mat["title"] == title
+            assert mat["blockIds"] == ids
+            assert mat["blockLabels"] == labels
             assert mat["firstText"].startswith(prefix)
         assert (res["singleMcqGroupType"], res["multiMcqGroupType"]) == ("mcq", "multi_mcq")
 
@@ -1298,7 +1558,12 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
         def make_listening_part_entry(part_num: int, ts: str, extra_child: dict[str, Any] | None = None) -> dict[str, Any]:
             q_start = (part_num - 1) * 10 + 1
             children = ([extra_child] if extra_child else []) + [
-                _q_child(f"mock1_tl_p{part_num}_q{q}", "listening_gap_filling", f"<p>{q} Listening prompt {q} {{{{response}}}}.</p>", [f"word{q}"])
+                _q_child(
+                    f"mock1_tl_p{part_num}_q{q}",
+                    "listening_gap_filling",
+                    f"<p>{q} Listening prompt {q} {{{{response}}}}.</p>",
+                    [f"word{q}"],
+                )
                 for q in range(q_start, q_start + 10)
             ]
             return {
@@ -1308,7 +1573,12 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                     "id": 9100 + part_num, "category": "listen", "ieltsName": f"剑18 模考1 Part {part_num}",
                     "questionName": f"Part {part_num}", "serialNumber": f"ielts--mock1_tl_p{part_num}",
                     "audioUrl": f"https://chuguo-cos.koocdn.com/ielts/mock1_p{part_num}.mp3",
-                    "lyric": [{"sortNum": 1, "startTime": 1000, "endTime": 5000, "entext": f"SPEAKER: Transcript line for part {part_num}."}],
+                    "lyric": [{
+                        "sortNum": 1,
+                        "startTime": 1000,
+                        "endTime": 5000,
+                        "entext": f"SPEAKER: Transcript line for part {part_num}.",
+                    }],
                     "questionIndex": [{"displayName": str(q)} for q in range(q_start, q_start + 10)],
                     "question": {"children": children},
                 }}},
@@ -1316,7 +1586,11 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
 
         overlap_q1 = _q_child("mock1_tl_p1_q1", "listening_gap_filling", "<p>1 Duplicate Q1 {{response}}.</p>", ["word1"])
         result_rows = [
-            {"childQuestionCode": f"mock1_tl_p{p}_q{q}", "userAnswer": [f"word{q}" if i < 8 else "wrong"], "userResults": ["1" if i < 8 else "0"]}
+            {
+                "childQuestionCode": f"mock1_tl_p{p}_q{q}",
+                "userAnswer": [f"word{q}" if i < 8 else "wrong"],
+                "userResults": ["1" if i < 8 else "0"],
+            }
             for p in range(1, 5)
             for i, q in enumerate(range((p - 1) * 10 + 1, p * 10 + 1))
         ]
@@ -1324,7 +1598,13 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
             "https://liuxue.koolearn.com/ielts/newmock/analysis/listen/?test=55010",
             "剑18 模考1 听力解析", "listening",
             [
-                {"url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=55010", "method": "GET", "status": 200, "timestamp": "2026-12-07T01:00:00Z", "body": {"code": 0, "data": result_rows}},
+                {
+                    "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=55010",
+                    "method": "GET",
+                    "status": 200,
+                    "timestamp": "2026-12-07T01:00:00Z",
+                    "body": {"code": 0, "data": result_rows},
+                },
                 make_listening_part_entry(3, "2026-12-07T01:00:01Z"),
                 make_listening_part_entry(1, "2026-12-07T01:00:02Z"),
                 make_listening_part_entry(4, "2026-12-07T01:00:03Z"),
@@ -1335,8 +1615,12 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
             dom_extra={"title": "剑18 模考1", "headings": ["剑18 模考1"]},
         )
         parsed = _parse_capture(listening_payload)
-        assert (parsed["mode"], parsed["skill"], parsed["test_name"]) == ("structured", "listening", "剑18 模考1")
-        assert (parsed["total_questions"], parsed["raw_score"], parsed["band_score"]) == (40, 32, 7.5)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "listening"
+        assert parsed["test_name"] == "剑18 模考1"
+        assert parsed["total_questions"] == 40
+        assert parsed["raw_score"] == 32
+        assert parsed["band_score"] == 7.5
         assert parsed["part_breakdown"] == {"p1": 8, "p2": 8, "p3": 8, "p4": 8}
         assert [i["q_num"] for i in parsed["items"]] == list(range(1, 41))
         assert [m["part"] for m in parsed["materials"]] == [1, 2, 3, 4]
@@ -1379,9 +1663,11 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
             requests=bridge_requests,
         )
         parsed_read = _parse_capture(outcome["captured"])
-        assert (parsed_read["mode"], parsed_read["skill"], parsed_read["total_questions"], parsed_read["raw_score"], parsed_read["band_score"]) == (
-            "structured", "reading", 40, 40, 9.0
-        )
+        assert parsed_read["mode"] == "structured"
+        assert parsed_read["skill"] == "reading"
+        assert parsed_read["total_questions"] == 40
+        assert parsed_read["raw_score"] == 40
+        assert parsed_read["band_score"] == 9.0
         assert parsed_read["part_breakdown"] == {"p1": 13, "p2": 13, "p3": 14}
         assert [m["part"] for m in parsed_read["materials"]] == [1, 2, 3]
         assert [m["title"] for m in parsed_read["materials"]] == [f"Passage {p} Article Title" for p in (1, 2, 3)]
@@ -1394,7 +1680,10 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                 {
                     "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90009001",
                     "method": "GET", "status": 200, "timestamp": "2026-12-07T02:00:00Z",
-                    "body": {"code": 0, "data": [{"childQuestionCode": "c16_t1_p2_map", "userAnswer": ["A", "B"], "userResults": ["1", "0"]}]},
+                    "body": {
+                        "code": 0,
+                        "data": [{"childQuestionCode": "c16_t1_p2_map", "userAnswer": ["A", "B"], "userResults": ["1", "0"]}],
+                    },
                 },
                 {
                     "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=4201",
@@ -1408,7 +1697,8 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                             _q_child(
                                 "c16_t1_p2_preamble", "instruction",
                                 "<p>Questions 15-16 Label the map below.</p>"
-                                '<IMG SRC="https://daxue-oss.koocdn.com/static/placeholder.gif" DATA-SRC="https://daxue-oss.koocdn.com/upload/ti/sardine/plan_preamble.png" />'
+                                '<IMG SRC="https://daxue-oss.koocdn.com/static/placeholder.gif" '
+                                'DATA-SRC="https://daxue-oss.koocdn.com/upload/ti/sardine/plan_preamble.png" />'
                                 '<IMG SRC="https://daxue-oss.koocdn.com/static/vip-04.png" alt="VIP" />',
                                 [],
                             ),
@@ -1420,7 +1710,10 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                                     "material": {"stem": '<IMG src="https://daxue-oss.koocdn.com/upload/ti/sardine/plan_material.png">'},
                                 },
                                 extra_wrapper={
-                                    "stem": "<p>Map supplement</p><img src=https://daxue-oss.koocdn.com/upload/ti/sardine/plan_child.png?v=1&amp;fmt=png/>"
+                                    "stem": (
+                                        "<p>Map supplement</p>"
+                                        "<img src=https://daxue-oss.koocdn.com/upload/ti/sardine/plan_child.png?v=1&amp;fmt=png/>"
+                                    )
                                 },
                             ),
                         ]},
@@ -1431,7 +1724,9 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
             dom_extra={"title": "剑16 Test 1 Part 2", "headings": ["剑16 Test 1 Part 2"]},
         )
         parsed = _parse_capture(split_payload)
-        assert (parsed["mode"], parsed["skill"], len(parsed["materials"])) == ("structured", "listening", 1)
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "listening"
+        assert len(parsed["materials"]) == 1
         groups = parsed["materials"][0]["question_groups"]
         assert len(groups) == 1 and groups[0]["question_type"] == "map"
         assert groups[0]["image_urls"] == [
@@ -1454,7 +1749,10 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                             "q_num": 15, "part": 2, "question_type": "map", "user_answer": "B", "correct_answer": "B",
                             "question_text": '<p>Label the map below.</p><img src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==" data-src="https://daxue-oss.koocdn.com/upload/ti/direct_map.png" /><p>15 Reception ___</p>',
                         },
-                        {"q_num": 16, "part": 2, "question_type": "map", "question_text": "<p>16 Library ___</p>", "user_answer": "C", "correct_answer": "D"},
+                        {
+                            "q_num": 16, "part": 2, "question_type": "map", "question_text": "<p>16 Library ___</p>",
+                            "user_answer": "C", "correct_answer": "D"
+                        },
                     ],
                 },
             }],
@@ -1475,7 +1773,12 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                 "question_rows": [
                     {
                         "q_num": q, "part": 2, "user_answer": "A", "correct_answer": "A",
-                        "question_text": '<p>Label the map below.</p><IMG src=https://daxue-oss.koocdn.com/upload/ti/dom_map.png/>' if q == 11 else f"{q} Location {q}",
+                        "question_text": (
+                            "<p>Label the map below.</p>"
+                            "<IMG src=https://daxue-oss.koocdn.com/upload/ti/dom_map.png/>"
+                            if q == 11
+                            else f"{q} Location {q}"
+                        ),
                     }
                     for q in range(11, 21)
                 ],
@@ -1496,7 +1799,10 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                 "transport": "fetch",
                 "url": "/chuguoapi/ielts/question/getQuestionData?id=4201",
                 "body": {"code": 0, "data": {"questionInfo": {"question": {"children": [{
-                    "stem": '<IMG SRC="https://daxue-oss.koocdn.com/static/placeholder.gif" DATA-SRC="https://daxue-oss.koocdn.com/upload/ti/bridge_upper_datasrc.png" />',
+                    "stem": (
+                        '<IMG SRC="https://daxue-oss.koocdn.com/static/placeholder.gif" '
+                        'DATA-SRC="https://daxue-oss.koocdn.com/upload/ti/bridge_upper_datasrc.png" />'
+                    ),
                     "describe": "<IMG SRC=https://daxue-oss.koocdn.com/upload/ti/bridge_unquoted.png?a=1&amp;b=2/>",
                 }]}}}},
             }],
@@ -1529,7 +1835,11 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                     "url": "https://liuxue.koolearn.com/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=55001&part=2",
                     "method": "GET", "status": 200,
                     "body": {"code": 0, "data": {"testResultId": 55001, "testResultProcessVos": [
-                        {"childQuestionCode": "G-P2", "userAnswer": json.dumps(p2_usr), "userResults": ["1" if i <= 17 else "0" for i in range(11, 21)]},
+                        {
+                            "childQuestionCode": "G-P2",
+                            "userAnswer": json.dumps(p2_usr),
+                            "userResults": ["1" if i <= 17 else "0" for i in range(11, 21)],
+                        },
                         {"childQuestionCode": "G-ORPHAN", "userAnswer": json.dumps(["orphan1"]), "userResults": ["1"]},
                     ]}},
                 },
@@ -1537,7 +1847,11 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                     "url": "https://liuxue.koolearn.com/chuguoapi/ielts/result/getTestResultInfoByResultId?resultId=55001&part=1",
                     "method": "GET", "status": 200,
                     "body": {"code": 0, "data": {"testResultId": 55001, "testResultProcessVos": [
-                        {"childQuestionCode": "G-P1", "userAnswer": json.dumps(p1_usr), "userResults": ["1" if i <= 8 else "0" for i in range(1, 11)]},
+                        {
+                            "childQuestionCode": "G-P1",
+                            "userAnswer": json.dumps(p1_usr),
+                            "userResults": ["1" if i <= 8 else "0" for i in range(1, 11)],
+                        },
                     ]}},
                 },
                 {
@@ -1546,9 +1860,30 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
                     "body": {"code": 0, "data": {"questionInfo": {
                         "questionName": "剑19 Test 3 Mock Listening", "questionType": "listen",
                         "children": [
-                            {"childQuestionCode": "G-P1", "part": 1, "question": {"stem": "".join(f"<p>{i} Part1 Q{i} ___</p>" for i in range(1, 11)), "validation": {"valid_response": {"value": p1_ans}}}},
-                            {"childQuestionCode": "G-P2", "part": 2, "question": {"stem": "".join(f"<p>{i} Part2 Q{i} ___</p>" for i in range(11, 21)), "validation": {"valid_response": {"value": p2_ans}}}},
-                            {"childQuestionCode": "G-P3-UNMATCHED", "part": 3, "question": {"stem": "".join(f"<p>{i} Part3 Q{i} ___</p>" for i in range(21, 26)), "validation": {"valid_response": {"value": p3_ans}}}},
+                            {
+                                "childQuestionCode": "G-P1",
+                                "part": 1,
+                                "question": {
+                                    "stem": "".join(f"<p>{i} Part1 Q{i} ___</p>" for i in range(1, 11)),
+                                    "validation": {"valid_response": {"value": p1_ans}},
+                                },
+                            },
+                            {
+                                "childQuestionCode": "G-P2",
+                                "part": 2,
+                                "question": {
+                                    "stem": "".join(f"<p>{i} Part2 Q{i} ___</p>" for i in range(11, 21)),
+                                    "validation": {"valid_response": {"value": p2_ans}},
+                                },
+                            },
+                            {
+                                "childQuestionCode": "G-P3-UNMATCHED",
+                                "part": 3,
+                                "question": {
+                                    "stem": "".join(f"<p>{i} Part3 Q{i} ___</p>" for i in range(21, 26)),
+                                    "validation": {"valid_response": {"value": p3_ans}},
+                                },
+                            },
                         ],
                     }}},
                 },
@@ -1559,13 +1894,13 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
         assert parsed["mode"] == "structured" and len(parsed["items"]) == 20
         by_q = {item["q_num"]: item for item in parsed["items"]}
         for i in range(1, 11):
-            assert (by_q[i]["correct_answer"], by_q[i]["user_answer"], by_q[i]["is_correct"]) == (
-                f"p1_ans_{i}", f"p1_ans_{i}" if i <= 8 else f"p1_wrong_{i}", i <= 8
-            )
+            assert by_q[i]["correct_answer"] == f"p1_ans_{i}"
+            assert by_q[i]["user_answer"] == (f"p1_ans_{i}" if i <= 8 else f"p1_wrong_{i}")
+            assert by_q[i]["is_correct"] is (i <= 8)
         for i in range(11, 21):
-            assert (by_q[i]["correct_answer"], by_q[i]["user_answer"], by_q[i]["is_correct"]) == (
-                f"p2_ans_{i}", f"p2_ans_{i}" if i <= 17 else f"p2_wrong_{i}", i <= 17
-            )
+            assert by_q[i]["correct_answer"] == f"p2_ans_{i}"
+            assert by_q[i]["user_answer"] == (f"p2_ans_{i}" if i <= 17 else f"p2_wrong_{i}")
+            assert by_q[i]["is_correct"] is (i <= 17)
 
         _run_diag_probe(
             tmp_path, "multipart_diag_probe", payload,
@@ -1582,20 +1917,30 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
         self, tmp_path: Path
     ) -> None:
         items_42 = [
-            {"q_num": i, "part": min(4, ((i - 1) // 10) + 1), "question_text": f"Question {i} stem", "user_answer": "A" if i <= 35 else "B", "correct_answer": "A"}
+            {
+                "q_num": i, "part": min(4, ((i - 1) // 10) + 1), "question_text": f"Question {i} stem",
+                "user_answer": "A" if i <= 35 else "B", "correct_answer": "A"
+            }
             for i in range(1, 43)
         ]
         payload = _envelope(
             "https://liuxue.koolearn.com/ielts/listen/result/?id=9100&test=56001",
             "剑19 Test 4 Full Listening (42Q Anomaly)", "listening",
-            [{"url": "https://liuxue.koolearn.com/api/ielts/listen/result?id=56001", "method": "GET", "status": 200, "body": {"code": 0, "data": {"title": "剑19 Test 4 Full Listening", "items": items_42}}}],
+            [{
+                "url": "https://liuxue.koolearn.com/api/ielts/listen/result?id=56001",
+                "method": "GET",
+                "status": 200,
+                "body": {"code": 0, "data": {"title": "剑19 Test 4 Full Listening", "items": items_42}},
+            }],
             fingerprint="koolearn:listening:result:56001",
             dom_extra={"title": "剑19 Test 4 Full Listening"},
         )
         parsed = _parse_capture(payload)
-        assert (parsed["mode"], parsed["skill"], len(parsed["items"]), parsed["raw_score"], parsed.get("band_score")) == (
-            "structured", "listening", 42, 35, None
-        )
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "listening"
+        assert len(parsed["items"]) == 42
+        assert parsed["raw_score"] == 35
+        assert parsed.get("band_score") is None
 
         _run_diag_probe(
             tmp_path, "band_diag_probe", payload,

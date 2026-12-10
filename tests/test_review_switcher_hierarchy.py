@@ -119,9 +119,18 @@ class TestObjectiveSwitcherHierarchy:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            p1 = _insert_practice_log(conn, skill="reading", test_name="剑16 Test 1 Passage 1", raw_score=6, total_questions=13, created_at="2026-12-04 23:49:35")
-            p2 = _insert_practice_log(conn, skill="reading", test_name="剑16 Test 1 Passage 2", raw_score=11, total_questions=13, created_at="2026-12-05 01:34:29")
-            p3 = _insert_practice_log(conn, skill="reading", test_name="剑16 Test 1 Passage 3", raw_score=6, total_questions=14, created_at="2026-12-05 02:08:34")
+            p1 = _insert_practice_log(
+                conn, skill="reading", test_name="剑16 Test 1 Passage 1", raw_score=6, total_questions=13,
+                created_at="2026-12-04 23:49:35"
+            )
+            p2 = _insert_practice_log(
+                conn, skill="reading", test_name="剑16 Test 1 Passage 2", raw_score=11, total_questions=13,
+                created_at="2026-12-05 01:34:29"
+            )
+            p3 = _insert_practice_log(
+                conn, skill="reading", test_name="剑16 Test 1 Passage 3", raw_score=6, total_questions=14,
+                created_at="2026-12-05 02:08:34"
+            )
             conn.commit()
 
         inspected = _inspect(db_path, "reading", p2)
@@ -130,9 +139,10 @@ class TestObjectiveSwitcherHierarchy:
         assert [g["id"] for g in groups] == ["tests"], "No duplicate flat 'recent' group allowed"
         assert len(groups[0]["items"]) == 1
         test_node = groups[0]["items"][0]
-        assert (test_node["kind"], test_node["title"], test_node["is_selected"], test_node["preserves_single_child"]) == (
-            "submenu", "剑16 Test 1", True, True
-        )
+        assert test_node["kind"] == "submenu"
+        assert test_node["title"] == "剑16 Test 1"
+        assert test_node["is_selected"] is True
+        assert test_node["preserves_single_child"] is True
         assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_node["children"]] == [
             ("Passage 1", "6/13", False, p1),
             ("Passage 2", "11/13", True, p2),
@@ -146,13 +156,34 @@ class TestObjectiveSwitcherHierarchy:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            c16_t1_full = _insert_practice_log(conn, skill="listening", test_name="剑16 Test 1", practiced_date="2026-12-01", raw_score=33, total_questions=40, band_score=7.5, created_at="2026-12-01 09:00:00")
-            c16_t1_p1 = _insert_practice_log(conn, skill="listening", test_name="剑16 Test 1 Part 1", practiced_date="2026-12-02", raw_score=9, total_questions=10, created_at="2026-12-02 10:00:00")
-            c16_t1_p2_old = _insert_practice_log(conn, skill="listening", test_name="剑16 Test 1 Part 2", practiced_date="2026-12-03", raw_score=7, total_questions=10, created_at="2026-12-03 10:00:00")
-            c16_t1_p2_new = _insert_practice_log(conn, skill="listening", test_name="剑16 Test 1 Part 2", practiced_date="2026-12-05", raw_score=9, total_questions=10, created_at="2026-12-05 14:00:00")
-            c16_t2_p1 = _insert_practice_log(conn, skill="listening", test_name="剑16 Test 2 Part 1", practiced_date="2026-12-06", raw_score=8, total_questions=10, created_at="2026-12-06 10:00:00")
-            c17_t1_p3 = _insert_practice_log(conn, skill="listening", test_name="Cambridge 17 Test 1 Section 3", practiced_date="2026-12-04", raw_score=6, total_questions=10, created_at="2026-12-04 10:00:00")
-            custom_id = _insert_practice_log(conn, skill="listening", test_name="BBC 6 Minute English", practiced_date="2026-12-05", raw_score=8, total_questions=10, created_at="2026-12-05 18:00:00")
+            c16_t1_full = _insert_practice_log(
+                conn, skill="listening", test_name="剑16 Test 1", practiced_date="2026-12-01", raw_score=33, total_questions=40,
+                band_score=7.5, created_at="2026-12-01 09:00:00"
+            )
+            c16_t1_p1 = _insert_practice_log(
+                conn, skill="listening", test_name="剑16 Test 1 Part 1", practiced_date="2026-12-02", raw_score=9,
+                total_questions=10, created_at="2026-12-02 10:00:00"
+            )
+            c16_t1_p2_old = _insert_practice_log(
+                conn, skill="listening", test_name="剑16 Test 1 Part 2", practiced_date="2026-12-03", raw_score=7,
+                total_questions=10, created_at="2026-12-03 10:00:00"
+            )
+            c16_t1_p2_new = _insert_practice_log(
+                conn, skill="listening", test_name="剑16 Test 1 Part 2", practiced_date="2026-12-05", raw_score=9,
+                total_questions=10, created_at="2026-12-05 14:00:00"
+            )
+            c16_t2_p1 = _insert_practice_log(
+                conn, skill="listening", test_name="剑16 Test 2 Part 1", practiced_date="2026-12-06", raw_score=8,
+                total_questions=10, created_at="2026-12-06 10:00:00"
+            )
+            c17_t1_p3 = _insert_practice_log(
+                conn, skill="listening", test_name="Cambridge 17 Test 1 Section 3", practiced_date="2026-12-04", raw_score=6,
+                total_questions=10, created_at="2026-12-04 10:00:00"
+            )
+            custom_id = _insert_practice_log(
+                conn, skill="listening", test_name="BBC 6 Minute English", practiced_date="2026-12-05", raw_score=8,
+                total_questions=10, created_at="2026-12-05 18:00:00"
+            )
             conn.commit()
 
         groups = _inspect(db_path, "listening", c16_t2_p1)["nodes"]
@@ -171,7 +202,9 @@ class TestObjectiveSwitcherHierarchy:
 
         fallback = groups[1]["items"]
         assert len(fallback) == 1
-        assert (fallback[0]["kind"], fallback[0]["title"], fallback[0]["record_id"]) == ("item", "BBC 6 Minute English", custom_id)
+        assert fallback[0]["kind"] == "item"
+        assert fallback[0]["title"] == "BBC 6 Minute English"
+        assert fallback[0]["record_id"] == custom_id
 
 
 class TestWritingSwitcherReconciliationAndClips:
@@ -183,11 +216,20 @@ class TestWritingSwitcherReconciliationAndClips:
         fp = "koolearn:writing:hash:3285765797dd135b"
 
         with open_conn(db_path) as conn:
-            sub1 = _insert_writing_submission(conn, task_type="task1", test_name="剑16", status="graded", band_overall=5.0, capture_fingerprint=fp)
+            sub1 = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑16", status="graded", band_overall=5.0, capture_fingerprint=fp
+            )
             _insert_practice_log(conn, skill="writing", test_name="剑16 Test 1 Task 1", raw_score=None, total_questions=0,
                                  band_score=5.0, capture_fingerprint=fp, writing_submission_id=sub1, created_at="2026-12-05 10:49:14")
-            sub2 = _insert_writing_submission(conn, task_type="task1", test_name="剑16 Test 2 Task 1", status="submitted",
-                                              band_overall=None, capture_fingerprint="koolearn:writing:result:99002", created_at="2026-12-06 09:00:00")
+            sub2 = _insert_writing_submission(
+                conn,
+                task_type="task1",
+                test_name="剑16 Test 2 Task 1",
+                status="submitted",
+                band_overall=None,
+                capture_fingerprint="koolearn:writing:result:99002",
+                created_at="2026-12-06 09:00:00",
+            )
             for text, src in [
                 ("electrical appliances", "剑16 C16-T1-T1"), ("households", "剑16 Test 1 Task 1"),
                 ("legacy bare book clip", "剑16"), ("legacy task1 header clip", "Task 1 · 剑16"),
@@ -210,8 +252,18 @@ class TestWritingSwitcherReconciliationAndClips:
         assert [n["title"] for n in test_nodes] == ["剑16 Test 1", "剑16 Test 2"]
         assert all(n["kind"] == "submenu" and n["preserves_single_child"] is True for n in test_nodes)
         assert [n["is_selected"] for n in test_nodes] == [True, False]
-        assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_nodes[0]["children"]] == [("Task 1", "5.0", True, sub1)]
-        assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_nodes[1]["children"]] == [("Task 1", "待批改", False, sub2)]
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["is_selected"],
+            c["record_id"],
+        ) for c in test_nodes[0]["children"]] == [("Task 1", "5.0", True, sub1)]
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["is_selected"],
+            c["record_id"],
+        ) for c in test_nodes[1]["children"]] == [("Task 1", "待批改", False, sub2)]
 
         inspected2 = _inspect(db_path, "writing", sub2)
         assert inspected2["trigger_title"] == "剑16 Test 2 Task 1"
@@ -225,19 +277,46 @@ class TestWritingSwitcherReconciliationAndClips:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            sub_fp = _insert_writing_submission(conn, task_type="task2", test_name="剑16", band_overall=6.5, capture_fingerprint="koolearn:writing:hash:fp_only_match", created_at="2026-12-05 11:00:00")
-            _insert_practice_log(conn, skill="writing", test_name="剑16 Test 1 Task 2", capture_fingerprint="koolearn:writing:hash:fp_only_match", writing_submission_id=None)
+            sub_fp = _insert_writing_submission(
+                conn, task_type="task2", test_name="剑16", band_overall=6.5,
+                capture_fingerprint="koolearn:writing:hash:fp_only_match", created_at="2026-12-05 11:00:00"
+            )
+            _insert_practice_log(
+                conn, skill="writing", test_name="剑16 Test 1 Task 2", capture_fingerprint="koolearn:writing:hash:fp_only_match",
+                writing_submission_id=None
+            )
 
-            sub_bad_book = _insert_writing_submission(conn, task_type="task1", test_name="剑16", status="submitted", band_overall=None, capture_fingerprint="koolearn:writing:hash:bad_book", created_at="2026-12-05 12:00:00")
-            _insert_practice_log(conn, skill="writing", test_name="剑17 Test 1 Task 1", capture_fingerprint="koolearn:writing:hash:bad_book", writing_submission_id=sub_bad_book)
+            sub_bad_book = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑16", status="submitted", band_overall=None,
+                capture_fingerprint="koolearn:writing:hash:bad_book", created_at="2026-12-05 12:00:00"
+            )
+            _insert_practice_log(
+                conn, skill="writing", test_name="剑17 Test 1 Task 1", capture_fingerprint="koolearn:writing:hash:bad_book",
+                writing_submission_id=sub_bad_book
+            )
 
-            sub_bad_task = _insert_writing_submission(conn, task_type="task1", test_name="剑18", status="submitted", band_overall=None, capture_fingerprint="koolearn:writing:hash:bad_task", created_at="2026-12-05 13:00:00")
-            _insert_practice_log(conn, skill="writing", test_name="剑18 Test 2 Task 2", capture_fingerprint="koolearn:writing:hash:bad_task", writing_submission_id=sub_bad_task)
+            sub_bad_task = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑18", status="submitted", band_overall=None,
+                capture_fingerprint="koolearn:writing:hash:bad_task", created_at="2026-12-05 13:00:00"
+            )
+            _insert_practice_log(
+                conn, skill="writing", test_name="剑18 Test 2 Task 2", capture_fingerprint="koolearn:writing:hash:bad_task",
+                writing_submission_id=sub_bad_task
+            )
 
-            sub_explicit = _insert_writing_submission(conn, task_type="task1", test_name="剑17 Test 2 Task 1", band_overall=6.0, capture_fingerprint="koolearn:writing:hash:explicit_t2", created_at="2026-12-05 14:00:00")
-            _insert_practice_log(conn, skill="writing", test_name="剑17 Test 1 Task 1", capture_fingerprint="koolearn:writing:hash:explicit_t2", writing_submission_id=sub_explicit)
+            sub_explicit = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑17 Test 2 Task 1", band_overall=6.0,
+                capture_fingerprint="koolearn:writing:hash:explicit_t2", created_at="2026-12-05 14:00:00"
+            )
+            _insert_practice_log(
+                conn, skill="writing", test_name="剑17 Test 1 Task 1", capture_fingerprint="koolearn:writing:hash:explicit_t2",
+                writing_submission_id=sub_explicit
+            )
 
-            sub_custom = _insert_writing_submission(conn, task_type="task2", test_name="科技与教育", status="submitted", band_overall=None, created_at="2026-12-05 15:00:00")
+            sub_custom = _insert_writing_submission(
+                conn, task_type="task2", test_name="科技与教育", status="submitted", band_overall=None,
+                created_at="2026-12-05 15:00:00"
+            )
             conn.commit()
 
         for sid, expected in [
@@ -256,9 +335,16 @@ class TestWritingSwitcherReconciliationAndClips:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            t1_old = _insert_writing_submission(conn, task_type="task1", test_name="剑16 Test 1 Task 1", band_overall=5.0, created_at="2026-12-05 05:08:22")
-            t1_new = _insert_writing_submission(conn, task_type="task1", test_name="剑16 Test 1 Task 1", band_overall=6.5, created_at="2026-12-05 18:45:00")
-            t2 = _insert_writing_submission(conn, task_type="task2", test_name="剑16 Test 1", status="submitted", band_overall=None, created_at="2026-12-05 20:10:00")
+            t1_old = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑16 Test 1 Task 1", band_overall=5.0, created_at="2026-12-05 05:08:22"
+            )
+            t1_new = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑16 Test 1 Task 1", band_overall=6.5, created_at="2026-12-05 18:45:00"
+            )
+            t2 = _insert_writing_submission(
+                conn, task_type="task2", test_name="剑16 Test 1", status="submitted", band_overall=None,
+                created_at="2026-12-05 20:10:00"
+            )
             conn.commit()
 
         res = _inspect(db_path, "writing", t2)
@@ -296,9 +382,10 @@ class TestWritingCaptureTitlePreservation:
             }],
         }
         parsed = _parse(payload)
-        assert (parsed["mode"], parsed["skill"], parsed["task_type"], parsed["test_name"]) == (
-            "structured", "writing", "task1", "剑16 Test 1 Task 1"
-        )
+        assert parsed["mode"] == "structured"
+        assert parsed["skill"] == "writing"
+        assert parsed["task_type"] == "task1"
+        assert parsed["test_name"] == "剑16 Test 1 Task 1"
 
     def test_writing_capture_prefers_test_number_over_bare_task_and_appends_task_when_missing(
         self, tmp_path: Path
@@ -348,7 +435,9 @@ class TestWritingCaptureTitlePreservation:
         init_db(db_path)
         fp = "koolearn:writing:result:77889"
         with open_conn(db_path) as conn:
-            wid = _insert_writing_submission(conn, task_type="task1", test_name="剑16 Task 1", status="submitted", band_overall=None, capture_fingerprint=fp)
+            wid = _insert_writing_submission(
+                conn, task_type="task1", test_name="剑16 Task 1", status="submitted", band_overall=None, capture_fingerprint=fp
+            )
             conn.commit()
         payload_tree_combined["source_fingerprint"] = fp
         assert _save(db_path, payload_tree_combined)["id"] == wid
@@ -384,14 +473,19 @@ class TestWritingCaptureTitlePreservation:
                 "passage_key": "write:4192", "timestamp": "2026-12-08T06:25:12Z",
                 "body": {"status": 0, "message": "SUCCESS", "data": {
                     "count": 1,
-                    "list": [{"id": 99102, "questionCode": "ielts--c16_xz_t1_t2", "content": paragraphed_essay, "status": 1, "useTime": 1395, "wordCount": 56}],
+                    "list": [{
+                        "id": 99102, "questionCode": "ielts--c16_xz_t1_t2", "content": paragraphed_essay, "status": 1,
+                        "useTime": 1395, "wordCount": 56
+                    }],
                 }},
             }],
         }
         parsed_result = _parse(result_payload)
-        assert (parsed_result["mode"], parsed_result["skill"], parsed_result["task_type"], parsed_result["test_name"], parsed_result["essay_text"]) == (
-            "structured", "writing", "task2", "剑16 Test 1 Task 2", paragraphed_essay
-        )
+        assert parsed_result["mode"] == "structured"
+        assert parsed_result["skill"] == "writing"
+        assert parsed_result["task_type"] == "task2"
+        assert parsed_result["test_name"] == "剑16 Test 1 Task 2"
+        assert parsed_result["essay_text"] == paragraphed_essay
 
         answer_payload = {
             "source_url": "https://liuxue.koolearn.com/ielts/write/answer/?id=4192",
@@ -400,12 +494,18 @@ class TestWritingCaptureTitlePreservation:
             "route_context": {"passage_key": "write:4192", "entity_id": "4192"},
             "dom": {
                 "title": "剑16 Test 1 Task 2",
-                "writing": {"prompt_text": paragraphed_prompt, "essay_text": f"{p1} \n\n{p2} \n\n{p3}", "word_count": 56, "duration_sec": 1395},
+                "writing": {
+                    "prompt_text": paragraphed_prompt,
+                    "essay_text": f"{p1} \n\n{p2} \n\n{p3}",
+                    "word_count": 56,
+                    "duration_sec": 1395,
+                },
             },
             "network_cache": [],
         }
         parsed_answer = _parse(answer_payload)
-        assert (parsed_answer["test_name"], parsed_answer["essay_text"]) == ("剑16 Test 1 Task 2", paragraphed_essay)
+        assert parsed_answer["test_name"] == "剑16 Test 1 Task 2"
+        assert parsed_answer["essay_text"] == paragraphed_essay
 
         db_fp_ans, db_fp_res = tmp_path / "fp_ans.db", tmp_path / "fp_res.db"
         init_db(db_fp_ans)
@@ -424,7 +524,10 @@ class TestWritingCaptureTitlePreservation:
             "page_title": "剑16",
             "skill_hint": "writing",
             "source_fingerprint": "koolearn:writing:hash:dbc2351a023baa73",
-            "dom": {"title": "剑16", "writing": {"prompt_text": flattened_prompt, "essay_text": flattened_essay, "word_count": 56, "duration_sec": 1395}},
+            "dom": {
+                "title": "剑16",
+                "writing": {"prompt_text": flattened_prompt, "essay_text": flattened_essay, "word_count": 56, "duration_sec": 1395},
+            },
             "network_cache": [],
         }
 
@@ -468,7 +571,9 @@ class TestWritingCaptureTitlePreservation:
                 },
             ],
         })
-        assert (parsed_a["mode"], parsed_a["task_type"], parsed_a["essay_text"]) == ("structured", "task2", t2_essay)
+        assert parsed_a["mode"] == "structured"
+        assert parsed_a["task_type"] == "task2"
+        assert parsed_a["essay_text"] == t2_essay
         assert parsed_a["test_name"] != "剑16 Test 1 Task 1"
 
         parsed_b = _parse({
@@ -476,12 +581,16 @@ class TestWritingCaptureTitlePreservation:
             "page_title": "剑16 Test 1 Task 2",
             "skill_hint": "writing",
             "route_context": {"passage_key": "write:4192", "entity_id": "4192"},
-            "dom": {"title": "剑16 Test 1 Task 2", "writing": {"prompt_text": t2_prompt, "essay_text": t2_essay, "word_count": 16, "duration_sec": 900}},
+            "dom": {
+                "title": "剑16 Test 1 Task 2",
+                "writing": {"prompt_text": t2_prompt, "essay_text": t2_essay, "word_count": 16, "duration_sec": 900},
+            },
             "network_cache": [stale_task1_entry],
         })
-        assert (parsed_b["mode"], parsed_b["task_type"], parsed_b["test_name"], parsed_b["essay_text"]) == (
-            "structured", "task2", "剑16 Test 1 Task 2", t2_essay
-        )
+        assert parsed_b["mode"] == "structured"
+        assert parsed_b["task_type"] == "task2"
+        assert parsed_b["test_name"] == "剑16 Test 1 Task 2"
+        assert parsed_b["essay_text"] == t2_essay
         assert "TASK ONE ESSAY" not in parsed_b["essay_text"]
 
 
@@ -500,13 +609,21 @@ class TestSpeakingSwitcherHierarchy:
             conn.commit()
 
         res = _inspect(db_path, "speaking", s1)
-        assert (res["trigger_title"], res["speaking_clip_source_test"]) == ("剑16 Test 1 Part 1", "剑16 Test 1 Part 1")
+        assert res["trigger_title"] == "剑16 Test 1 Part 1"
+        assert res["speaking_clip_source_test"] == "剑16 Test 1 Part 1"
         assert [g["id"] for g in res["nodes"]] == ["tests"] and len(res["nodes"][0]["items"]) == 1
         test_node = res["nodes"][0]["items"][0]
-        assert (test_node["kind"], test_node["title"], test_node.get("trailing_text"), test_node["is_selected"], test_node["preserves_single_child"]) == (
-            "submenu", "剑16 Test 1", None, True, True
-        )
-        assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_node["children"]] == [("Part 1", "待批改", True, s1)]
+        assert test_node["kind"] == "submenu"
+        assert test_node["title"] == "剑16 Test 1"
+        assert test_node.get("trailing_text") is None
+        assert test_node["is_selected"] is True
+        assert test_node["preserves_single_child"] is True
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["is_selected"],
+            c["record_id"],
+        ) for c in test_node["children"]] == [("Part 1", "待批改", True, s1)]
 
     def test_speaking_multi_test_multi_part_sorting_repeats_book_only_and_fallback(
         self, tmp_path: Path
@@ -527,18 +644,25 @@ class TestSpeakingSwitcherHierarchy:
             ("c17_t1_p2", "剑17 Test 1 Part 2 创新产品", "part2", "2026-12-02", "graded", 7.5, "2026-12-02 15:00:00"),
             ("c16_series_p1", "剑16 Part 1 日常习惯", "part1", "2026-12-02", "graded", 6.0, "2026-12-02 12:00:00"),
             ("mock1_p2", "模考 1 Part 2 环保话题", "part2", "2026-12-02", "graded", 6.5, "2026-12-02 16:00:00"),
-            ("seasonal_id", "当季口语 Part 2&3 Describe a person who helped you", "part2_3", "2026-12-07", "recorded", None, "2026-12-07 14:00:00"),
+            (
+                "seasonal_id", "当季口语 Part 2&3 Describe a person who helped you", "part2_3", "2026-12-07", "recorded", None,
+                "2026-12-07 14:00:00"
+            ),
             ("custom_new", "A Memorable Trip", "", "2026-12-06", "graded", 6.5, "2026-12-06 16:00:00"),
             ("custom_old", "A Useful Product", "", "2026-12-05", "graded", 6.0, "2026-12-05 16:00:00"),
         ]
         ids: dict[str, int] = {}
         with open_conn(db_path) as conn:
             for key, title, scope, dt, status, band, created in specs:
-                ids[key] = _insert_speaking_session(conn, topic_title=title, part_scope=scope, practiced_date=dt, status=status, band_overall=band, created_at=created)
+                ids[key] = _insert_speaking_session(
+                    conn, topic_title=title, part_scope=scope, practiced_date=dt, status=status, band_overall=band,
+                    created_at=created
+                )
             conn.commit()
 
         res = _inspect(db_path, "speaking", ids["c16_t2_p1"])
-        assert (res["trigger_title"], res["speaking_clip_source_test"]) == ("剑16 Test 2 Part 1", "剑16 Test 2 Part 1")
+        assert res["trigger_title"] == "剑16 Test 2 Part 1"
+        assert res["speaking_clip_source_test"] == "剑16 Test 2 Part 1"
         groups = res["nodes"]
         assert [g["id"] for g in groups] == ["tests", "fallback"]
 
@@ -547,7 +671,11 @@ class TestSpeakingSwitcherHierarchy:
         assert all(n["kind"] == "submenu" and n["preserves_single_child"] is True for n in test_nodes)
         assert [n["is_selected"] for n in test_nodes] == [False, False, True, False, False]
 
-        assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[0]["children"]] == [("Part 2", "7.5", ids["c17_t1_p2"])]
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["record_id"],
+        ) for c in test_nodes[0]["children"]] == [("Part 2", "7.5", ids["c17_t1_p2"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[1]["children"]] == [
             ("全套", "7.0", ids["c16_t1_full"]),
             ("Part 1 12-05 18:45", "待批改", ids["c16_t1_p1_same_late"]),
@@ -558,8 +686,17 @@ class TestSpeakingSwitcherHierarchy:
             ("Part 2 & 3", "6.5", ids["c16_t1_p23"]),
             ("Part 3", "待批改", ids["c16_t1_p3"]),
         ]
-        assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_nodes[2]["children"]] == [("Part 1", "待批改", True, ids["c16_t2_p1"])]
-        assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[3]["children"]] == [("Part 1", "6.0", ids["c16_series_p1"])]
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["is_selected"],
+            c["record_id"],
+        ) for c in test_nodes[2]["children"]] == [("Part 1", "待批改", True, ids["c16_t2_p1"])]
+        assert [(
+            c["title"],
+            c["trailing_text"],
+            c["record_id"],
+        ) for c in test_nodes[3]["children"]] == [("Part 1", "6.0", ids["c16_series_p1"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[4]["children"]] == [("Part 2", "6.5", ids["mock1_p2"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in groups[1]["items"]] == [
             ("当季口语 Part 2&3 Describe a person who helped you", "待批改", ids["seasonal_id"]),
@@ -573,7 +710,8 @@ class TestSpeakingSwitcherHierarchy:
             ("c16_series_p1", "剑16 Part 1"), ("mock1_p2", "模考 1 Part 2"), ("custom_new", "A Memorable Trip"),
         ]:
             inspected = _inspect(db_path, "speaking", ids[key])
-            assert (inspected["trigger_title"], inspected["speaking_clip_source_test"]) == (expected_title, expected_title)
+            assert inspected["trigger_title"] == expected_title
+            assert inspected["speaking_clip_source_test"] == expected_title
 
     def test_speaking_capture_parser_produces_clean_cambridge_topic_titles_without_chinese_suffix(self) -> None:
         for fname, expected in [

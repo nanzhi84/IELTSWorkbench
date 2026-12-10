@@ -78,7 +78,12 @@ function matchSimpleToken(node, sel) {
         if (rawVal === null || rawVal === undefined) return false;
       } else {
         const val = String(rawVal || "");
-        if (op === "*" ? !val.includes(expected) : op === "^" ? !val.startsWith(expected) : op === "$" ? !val.endsWith(expected) : val !== expected) {
+        const mismatch =
+          op === "*" ? !val.includes(expected)
+          : op === "^" ? !val.startsWith(expected)
+          : op === "$" ? !val.endsWith(expected)
+          : val !== expected;
+        if (mismatch) {
           return false;
         }
       }
@@ -528,7 +533,11 @@ async function advanceClock(ms) {
   for (let guard = 0; guard < 8000; guard += 1) {
     let earliest = null;
     for (const timer of activeTimers.values()) {
-      if (timer.runAt <= target && (!earliest || timer.runAt < earliest.runAt || (timer.runAt === earliest.runAt && timer.id < earliest.id))) {
+      const isEarlier =
+        !earliest ||
+        timer.runAt < earliest.runAt ||
+        (timer.runAt === earliest.runAt && timer.id < earliest.id);
+      if (timer.runAt <= target && isEarlier) {
         earliest = timer;
       }
     }
@@ -700,10 +709,22 @@ if (config.enableLoginHandler) {
 }
 if (config.enableSelectionHandlers) {
   messageHandlers.ieltsWorkbenchSelection = {
-    postMessage(msg) { selectionEvents.push({ handler: "selection", atMs: nowMs - startMs, message: msg === null ? null : safeDecodeMsg(msg) }); },
+    postMessage(msg) {
+      selectionEvents.push({
+        handler: "selection",
+        atMs: nowMs - startMs,
+        message: msg === null ? null : safeDecodeMsg(msg),
+      });
+    },
   };
   messageHandlers.ieltsWorkbenchQuickSaveSelection = {
-    postMessage(msg) { selectionEvents.push({ handler: "quickSave", atMs: nowMs - startMs, message: msg === null ? null : safeDecodeMsg(msg) }); },
+    postMessage(msg) {
+      selectionEvents.push({
+        handler: "quickSave",
+        atMs: nowMs - startMs,
+        message: msg === null ? null : safeDecodeMsg(msg),
+      });
+    },
   };
 }
 const webkitObj = { messageHandlers };
@@ -1047,7 +1068,12 @@ async function runTimeline() {
         if (mode === "hostile_heading") allNodes.unshift(hostile);
         else allNodes.push(hostile);
       } else if (mode === "hostile_document") {
-        Object.defineProperty(documentObj, "title", { configurable: true, get() { throw new TypeError("Injected hostile document.title fault"); } });
+        Object.defineProperty(documentObj, "title", {
+          configurable: true,
+          get() {
+            throw new TypeError("Injected hostile document.title fault");
+          },
+        });
       }
     } else if (t === "restoreDom") {
       domFaultMode = null;

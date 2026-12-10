@@ -125,9 +125,13 @@ def _open(db_path: Path) -> sqlite3.Connection:
 def _insert_sample_speaking_session(conn: sqlite3.Connection) -> tuple[int, dict]:
     sample = json.loads((FIXTURES_DIR / "speaking_session_sample.json").read_text(encoding="utf-8"))
     sid = int(conn.execute(
-        "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
+        "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, "
+        "gra_score, p_score, summary_md) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
-        tuple(sample[k] for k in ("practiced_date", "topic_title", "duration_min", "band_overall", "fc_score", "lr_score", "gra_score", "p_score", "summary_md")),
+        tuple(sample[k] for k in (
+            "practiced_date", "topic_title", "duration_min", "band_overall", "fc_score", "lr_score", "gra_score", "p_score",
+            "summary_md"
+        )),
     ).lastrowid)
     return sid, sample
 
@@ -199,7 +203,8 @@ class TestDatabaseInitialization:
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             for table_name, expected_cols in EXPECTED_TABLES.items():
                 actual_cols = table_columns(conn, table_name)
-                assert actual_cols == expected_cols, f"{table_name}: missing={expected_cols - actual_cols}, extra={actual_cols - expected_cols}"
+                msg = f"{table_name}: missing={expected_cols - actual_cols}, extra={actual_cols - expected_cols}"
+                assert actual_cols == expected_cols, msg
             indexes = db_indexes(conn)
             assert EXPECTED_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_INDEXES - indexes}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
@@ -229,7 +234,10 @@ class TestDatabaseInitialization:
         init_db(db_path)
         with _open(db_path) as conn:
             assert conn.execute("SELECT value FROM settings WHERE key = 'return_date';").fetchone() == ("2027-03-15",)
-            assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs WHERE id = ?;", (log_id,)).fetchone() == ("Cambridge 18 Test 1", 25, 6.0)
+            assert conn.execute(
+                "SELECT test_name, raw_score, band_score FROM practice_logs WHERE id = ?;",
+                (log_id,),
+            ).fetchone() == ("Cambridge 18 Test 1", 25, 6.0)
             assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (log_id,)).fetchone()[0] == 1
 
     def test_env_override_creates_database_in_nested_custom_directory(self, tmp_path: Path) -> None:
@@ -245,10 +253,26 @@ class TestDatabaseIntegrityConstraints:
     @pytest.mark.parametrize(
         "sql",
         [
-            pytest.param("INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-03', 'grammar', 'Invalid Skill Test', 6.5);", id="invalid_skill"),
-            pytest.param("INSERT INTO raw_captures (source_url, payload_json, status) VALUES ('https://ielts.koolearn.com/report/1', '{}', 'archived');", id="invalid_raw_status"),
-            pytest.param("INSERT INTO writing_submissions (task_type, prompt_text, essay_text, word_count, status) VALUES ('task3', 'Prompt', 'Essay body', 200, 'submitted');", id="invalid_task_type"),
-            pytest.param("INSERT INTO writing_submissions (task_type, prompt_text, essay_text, word_count, status) VALUES ('task2', 'Prompt', 'Essay body', 260, 'draft');", id="invalid_writing_status"),
+            pytest.param(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
+                "VALUES ('2026-12-03', 'grammar', 'Invalid Skill Test', 6.5);",
+                id="invalid_skill",
+            ),
+            pytest.param(
+                "INSERT INTO raw_captures (source_url, payload_json, status) "
+                "VALUES ('https://ielts.koolearn.com/report/1', '{}', 'archived');",
+                id="invalid_raw_status",
+            ),
+            pytest.param(
+                "INSERT INTO writing_submissions (task_type, prompt_text, essay_text, word_count, status) "
+                "VALUES ('task3', 'Prompt', 'Essay body', 200, 'submitted');",
+                id="invalid_task_type",
+            ),
+            pytest.param(
+                "INSERT INTO writing_submissions (task_type, prompt_text, essay_text, word_count, status) "
+                "VALUES ('task2', 'Prompt', 'Essay body', 260, 'draft');",
+                id="invalid_writing_status",
+            ),
         ],
     )
     def test_check_constraints_reject_invalid_enum_values(self, tmp_path: Path, sql: str) -> None:
@@ -266,7 +290,8 @@ class TestDatabaseIntegrityConstraints:
             for invalid_part in (0, 4):
                 with pytest.raises(sqlite3.IntegrityError):
                     conn.execute(
-                        "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript) VALUES (?, ?, 1, 'Question?', 'Answer.');",
+                        "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, "
+                        "user_transcript) VALUES (?, ?, 1, 'Question?', 'Answer.');",
                         (sid, invalid_part),
                     )
 
@@ -274,8 +299,15 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            log_id = conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES ('2026-12-03', 'listening', 'Cambridge 18 Test 1', 25, 6.0);").lastrowid
-            conn.execute("INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) VALUES (?, 1, 1, '45', '45', 1), (?, 4, 1, '', 'suitcases', 0);", (log_id, log_id))
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-03', 'listening', 'Cambridge 18 Test 1', 25, 6.0);"
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
+                "VALUES (?, 1, 1, '45', '45', 1), (?, 4, 1, '', 'suitcases', 0);",
+                (log_id, log_id),
+            )
             conn.commit()
             assert conn.execute("SELECT COUNT(*) FROM question_items;").fetchone()[0] == 2
             conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
@@ -288,11 +320,15 @@ class TestDatabaseIntegrityConstraints:
         with _open(db_path) as conn:
             sid, sample = _insert_sample_speaking_session(conn)
             conn.executemany(
-                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback) VALUES (?, ?, ?, ?, ?, ?);",
-                [(sid, t["part"], t["turn_order"], t["examiner_question"], t["user_transcript"], t["turn_feedback"]) for t in sample["turns"]],
+                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
+                "turn_feedback) VALUES (?, ?, ?, ?, ?, ?);",
+                [(
+                    sid, t["part"], t["turn_order"], t["examiner_question"], t["user_transcript"], t["turn_feedback"]
+                ) for t in sample["turns"]],
             )
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
+                "speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, ?, ?);",
                 (sample["practiced_date"], sample["topic_title"], sample["band_overall"], sid),
             ).lastrowid
             conn.commit()
@@ -306,8 +342,16 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            sub_id = conn.execute("INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) VALUES ('task2', 'C18 T2', 'Public transport prompt', 'Full essay text', 250, 'graded', 6.5);").lastrowid
-            log_id = conn.execute("INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, writing_submission_id) VALUES ('2026-12-03', 'writing', 'koolearn', 'C18 T2', 6.5, ?);", (sub_id,)).lastrowid
+            sub_id = conn.execute(
+                "INSERT INTO writing_submissions "
+                "(task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) "
+                "VALUES ('task2', 'C18 T2', 'Public transport prompt', 'Full essay text', 250, 'graded', 6.5);"
+            ).lastrowid
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
+                "writing_submission_id) VALUES ('2026-12-03', 'writing', 'koolearn', 'C18 T2', 6.5, ?);",
+                (sub_id,),
+            ).lastrowid
             conn.commit()
             conn.execute("DELETE FROM writing_submissions WHERE id = ?;", (sub_id,))
             conn.commit()
@@ -317,8 +361,16 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            log_id = conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES ('2026-12-03', 'reading', 'Cambridge 18 Test 1', 32, 7.0);").lastrowid
-            cid = conn.execute("INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, linked_log_id) VALUES ('https://ielts.koolearn.com/report/1', 'Report', 'reading', '{}', 'parsed', ?);", (log_id,)).lastrowid
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-03', 'reading', 'Cambridge 18 Test 1', 32, 7.0);"
+            ).lastrowid
+            cid = conn.execute(
+                "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, "
+                "linked_log_id) VALUES ('https://ielts.koolearn.com/report/1', 'Report', 'reading', '{}', 'parsed', "
+                "?);",
+                (log_id,),
+            ).lastrowid
             conn.commit()
             conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
             conn.commit()
@@ -329,7 +381,11 @@ class TestDatabaseIntegrityConstraints:
         init_db(db_path)
         with _open(db_path) as conn:
             plan_id = conn.execute("INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{\"topic\":\"tech\"}');").lastrowid
-            conn.execute("INSERT INTO plan_tasks (plan_id, sort_order, skill, title) VALUES (?, 1, 'listening', 'Part 2 shadowing'), (?, 2, 'writing', 'Task 2 body paragraph drill');", (plan_id, plan_id))
+            conn.execute(
+                "INSERT INTO plan_tasks (plan_id, sort_order, skill, title) "
+                "VALUES (?, 1, 'listening', 'Part 2 shadowing'), (?, 2, 'writing', 'Task 2 body paragraph drill');",
+                (plan_id, plan_id),
+            )
             conn.commit()
             assert conn.execute("SELECT COUNT(*) FROM plan_tasks;").fetchone()[0] == 2
             conn.execute("DELETE FROM plans WHERE id = ?;", (plan_id,))
@@ -340,11 +396,22 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            log_id = conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10, NULL);").lastrowid
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10, NULL);"
+            ).lastrowid
             for invalid_part in (0, 5):
                 with pytest.raises(sqlite3.IntegrityError):
-                    conn.execute("INSERT INTO practice_materials (log_id, part, title) VALUES (?, ?, 'Invalid Part');", (log_id, invalid_part))
-            conn.execute("INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (?, 2, 'The Step Pyramid of Djoser', '[{\"id\":\"A\",\"label\":\"A\",\"text\":\"Pyramids...\"}]');", (log_id,))
+                    conn.execute(
+                        "INSERT INTO practice_materials (log_id, part, title) VALUES (?, ?, 'Invalid Part');",
+                        (log_id, invalid_part),
+                    )
+            conn.execute(
+                "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) "
+                "VALUES (?, 2, 'The Step Pyramid of Djoser', "
+                "'[{\"id\":\"A\",\"label\":\"A\",\"text\":\"Pyramids...\"}]');",
+                (log_id,),
+            )
             conn.commit()
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute("INSERT INTO practice_materials (log_id, part, title) VALUES (?, 2, 'Duplicate Part 2');", (log_id,))
@@ -356,8 +423,16 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            log_id = conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES ('2026-12-05', 'listening', '剑16 Test 1 Listening', 30, 7.0);").lastrowid
-            conn.execute("INSERT INTO practice_materials (log_id, part, title, audio_local_path) VALUES (?, 1, 'Part 1', 'attachments/audio/0123456789abcdef.mp3'), (?, 2, 'Part 2', 'attachments/audio/fedcba9876543210.mp3');", (log_id, log_id))
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-05', 'listening', '剑16 Test 1 Listening', 30, 7.0);"
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO practice_materials (log_id, part, title, audio_local_path) "
+                "VALUES (?, 1, 'Part 1', 'attachments/audio/0123456789abcdef.mp3'), (?, 2, 'Part 2', "
+                "'attachments/audio/fedcba9876543210.mp3');",
+                (log_id, log_id),
+            )
             conn.commit()
             assert conn.execute("SELECT COUNT(*) FROM practice_materials;").fetchone()[0] == 2
             conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
@@ -368,14 +443,24 @@ class TestDatabaseIntegrityConstraints:
         db_path = tmp_path / "ielts.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            default_id = conn.execute("INSERT INTO study_clips (selected_text, context_sentence) VALUES ('excavated', 'Archaeologists excavated the royal burial site.');").lastrowid
+            default_id = conn.execute(
+                "INSERT INTO study_clips (selected_text, context_sentence) "
+                "VALUES ('excavated', 'Archaeologists excavated the royal burial site.');"
+            ).lastrowid
             assert conn.execute("SELECT priority FROM study_clips WHERE id = ?;", (default_id,)).fetchone() == (0,)
             for p in (0, 1, 2, 3):
-                conn.execute("INSERT INTO study_clips (selected_text, context_sentence, priority) VALUES (?, ?, ?);", (f"term_{p}", f"Sentence for priority {p}.", p))
+                conn.execute(
+                    "INSERT INTO study_clips (selected_text, context_sentence, priority) VALUES (?, ?, ?);",
+                    (f"term_{p}", f"Sentence for priority {p}.", p),
+                )
             conn.commit()
             for invalid_p in (-1, 4, 99):
                 with pytest.raises(sqlite3.IntegrityError):
-                    conn.execute("INSERT INTO study_clips (selected_text, context_sentence, priority) VALUES ('invalid', 'Invalid priority check.', ?);", (invalid_p,))
+                    conn.execute(
+                        "INSERT INTO study_clips (selected_text, context_sentence, priority) "
+                        "VALUES ('invalid', 'Invalid priority check.', ?);",
+                        (invalid_p,),
+                    )
                 with pytest.raises(sqlite3.IntegrityError):
                     conn.execute("UPDATE study_clips SET priority = ? WHERE id = ?;", (invalid_p, default_id))
 
@@ -390,8 +475,14 @@ class TestSchemaV5Migration:
                 VALUES ('task2', 'C16 T1 W2', 'Legacy prompt', 'Legacy essay', 275);
                 INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score)
                 VALUES ('2026-12-01', 'reading', 'koolearn', '剑16 Test 1 Passage 2', 9, 6.0);
-                INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, correct_answer, is_correct, is_guessed, agy_error_type, agy_diagnosis)
-                VALUES (1, 14, 2, 'gap_fill', 'Paragraph A ___', 'vii', 'iv', 0, 0, 'locator_miss', 'Existing diagnosis must survive migration.');
+                INSERT INTO question_items (
+                    log_id, q_num, part, question_type, question_text, user_answer,
+                    correct_answer, is_correct, is_guessed, agy_error_type, agy_diagnosis
+                )
+                VALUES (
+                    1, 14, 2, 'gap_fill', 'Paragraph A ___', 'vii', 'iv',
+                    0, 0, 'locator_miss', 'Existing diagnosis must survive migration.'
+                );
                 """
             )
             conn.commit()
@@ -404,13 +495,24 @@ class TestSchemaV5Migration:
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
             assert settings["schema_version"] == "8.0" and settings["return_date"] == "2027-04-15"
-            assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == ("剑16 Test 1 Passage 2", 9, 6.0, "")
+            assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
+                "剑16 Test 1 Passage 2",
+                9,
+                6.0,
+                "",
+            )
             assert conn.execute(
-                "SELECT user_answer, correct_answer, is_correct, agy_error_type, agy_diagnosis, group_index, options_json, official_explanation, evidence_anchor_json "
+                "SELECT user_answer, correct_answer, is_correct, agy_error_type, agy_diagnosis, group_index, "
+                "options_json, official_explanation, evidence_anchor_json "
                 "FROM question_items WHERE log_id = 1 AND q_num = 14;"
             ).fetchone() == ("vii", "iv", 0, "locator_miss", "Existing diagnosis must survive migration.", None, "[]", "", "{}")
-            assert conn.execute("SELECT test_name, source_url, review_json FROM writing_submissions WHERE id = 1;").fetchone() == ("C16 T1 W2", "", "{}")
-            conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11, NULL, 14);")
+            assert conn.execute(
+                "SELECT test_name, source_url, review_json FROM writing_submissions WHERE id = 1;"
+            ).fetchone() == ("C16 T1 W2", "", "{}")
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
+                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11, NULL, 14);"
+            )
             conn.commit()
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
@@ -419,8 +521,15 @@ class TestSchemaV5Migration:
         with sqlite3.connect(str(db_path)) as conn:
             conn.executescript(
                 _build_legacy_v4_script(v42=True) + """
-                INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, skill, source_test, source_url)
-                VALUES ('monumental', 'It was a monumental achievement.', 9, 19, '不要和 monument 混淆', 'reading', '剑16 Test 1 Passage 2', 'https://ielts.koolearn.com/practice/123');
+                INSERT INTO study_clips (
+                    selected_text, context_sentence, highlight_start, highlight_end,
+                    note, skill, source_test, source_url
+                )
+                VALUES (
+                    'monumental', 'It was a monumental achievement.', 9, 19,
+                    '不要和 monument 混淆', 'reading', '剑16 Test 1 Passage 2',
+                    'https://ielts.koolearn.com/practice/123'
+                );
                 """
             )
             conn.commit()
@@ -429,7 +538,9 @@ class TestSchemaV5Migration:
         init_db(db_path)
         with _open(db_path) as conn:
             assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
-            assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == ("不要和 monument 混淆", "", 0, 0, None)
+            assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
+                "不要和 monument 混淆", "", 0, 0, None
+            )
             assert "idx_materials_log" in db_indexes(conn)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
@@ -453,8 +564,14 @@ class TestSchemaV6Migration:
                     feedback_md TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
                     graded_at TEXT, capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT ''
                 );
-                INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md)
-                VALUES ('task1', '剑16', 'Chart prompt', 'Original untouched essay.', 159, 1020, 'graded', 5.0, 5.0, 5.0, 5.0, 5.0, '## 总体诊断\nLegacy markdown.');
+                INSERT INTO writing_submissions (
+                    task_type, test_name, prompt_text, essay_text, word_count, duration_sec,
+                    status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md
+                )
+                VALUES (
+                    'task1', '剑16', 'Chart prompt', 'Original untouched essay.', 159, 1020,
+                    'graded', 5.0, 5.0, 5.0, 5.0, 5.0, '## 总体诊断\nLegacy markdown.'
+                );
                 UPDATE settings SET value = '5.0' WHERE key = 'schema_version';
                 PRAGMA user_version = 501;
                 """
@@ -469,7 +586,10 @@ class TestSchemaV6Migration:
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
             assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
             assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
-            assert conn.execute("SELECT test_name, essay_text, feedback_md, review_json, band_overall FROM writing_submissions WHERE id = 1;").fetchone() == (
+            assert conn.execute(
+                "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
+                "FROM writing_submissions WHERE id = 1;"
+            ).fetchone() == (
                 "剑16", "Original untouched essay.", "## 总体诊断\nLegacy markdown.", "{}", 5.0
             )
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
@@ -480,8 +600,15 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             conn.executescript(
                 LEGACY_V6_STUDY_CLIPS_DDL + """
-                INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, meaning, skill, source_test, is_mastered, recall_streak, last_recalled_at)
-                VALUES ('the number of', 'AI could affect the number of jobs available.', 16, 29, '用户原备注不可丢失', '', 'reading', '剑16 Test 1 Passage 3', 0, 2, '2026-12-01 10:00:00');
+                INSERT INTO study_clips (
+                    selected_text, context_sentence, highlight_start, highlight_end, note,
+                    meaning, skill, source_test, is_mastered, recall_streak, last_recalled_at
+                )
+                VALUES (
+                    'the number of', 'AI could affect the number of jobs available.', 16, 29,
+                    '用户原备注不可丢失', '', 'reading', '剑16 Test 1 Passage 3',
+                    0, 2, '2026-12-01 10:00:00'
+                );
                 PRAGMA user_version = 600;
                 """
             )
@@ -492,7 +619,10 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             assert table_columns(conn, "study_clips") == EXPECTED_TABLES["study_clips"]
             assert "idx_clips_mastered_priority_date" in db_indexes(conn)
-            assert conn.execute("SELECT selected_text, note, meaning, priority, recall_streak, last_recalled_at FROM study_clips WHERE id = 1;").fetchone() == (
+            assert conn.execute(
+                "SELECT selected_text, note, meaning, priority, recall_streak, last_recalled_at "
+                "FROM study_clips WHERE id = 1;"
+            ).fetchone() == (
                 "the number of", "用户原备注不可丢失", "", 0, 2, "2026-12-01 10:00:00"
             )
             for invalid_p in (-1, 4):
@@ -522,12 +652,31 @@ class TestSchemaV7Migration:
                     examiner_question TEXT NOT NULL, user_transcript TEXT NOT NULL,
                     turn_feedback TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
                 );
-                INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md, created_at)
-                VALUES ('2026-12-06', 'AGY Voice Mock: Work & Study', 14, 6.5, 6.5, 6.0, 6.5, 6.5, 'Legacy SOP 3 summary.', '2026-12-06 18:00:00');
-                INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback, created_at)
-                VALUES (1, 1, 1, 'Do you work or are you a student?', 'I am currently a university student studying computer science.', 'good -> pretty solid', '2026-12-06 18:02:00');
-                INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, criteria_json, speaking_session_id)
-                VALUES ('2026-12-06', 'speaking', 'agy_voice', 'AGY Voice Mock: Work & Study', 14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', 1);
+                INSERT INTO speaking_sessions (
+                    practiced_date, topic_title, duration_min, band_overall,
+                    fc_score, lr_score, gra_score, p_score, summary_md, created_at
+                )
+                VALUES (
+                    '2026-12-06', 'AGY Voice Mock: Work & Study', 14, 6.5,
+                    6.5, 6.0, 6.5, 6.5, 'Legacy SOP 3 summary.', '2026-12-06 18:00:00'
+                );
+                INSERT INTO speaking_turns (
+                    session_id, part, turn_order, examiner_question,
+                    user_transcript, turn_feedback, created_at
+                )
+                VALUES (
+                    1, 1, 1, 'Do you work or are you a student?',
+                    'I am currently a university student studying computer science.',
+                    'good -> pretty solid', '2026-12-06 18:02:00'
+                );
+                INSERT INTO practice_logs (
+                    practiced_date, skill, source_site, test_name,
+                    duration_min, band_score, criteria_json, speaking_session_id
+                )
+                VALUES (
+                    '2026-12-06', 'speaking', 'agy_voice', 'AGY Voice Mock: Work & Study',
+                    14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', 1
+                );
                 UPDATE settings SET value = '6.0' WHERE key = 'schema_version';
                 PRAGMA user_version = 600;
                 """
@@ -543,29 +692,46 @@ class TestSchemaV7Migration:
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
-            assert conn.execute("SELECT topic_title, status, band_overall, fc_score, source_site, review_json, created_at, updated_at FROM speaking_sessions WHERE id = 1;").fetchone() == (
+            assert conn.execute(
+                "SELECT topic_title, status, band_overall, fc_score, source_site, "
+                "review_json, created_at, updated_at FROM speaking_sessions WHERE id = 1;"
+            ).fetchone() == (
                 "AGY Voice Mock: Work & Study", "graded", 6.5, 6.5, "agy_voice", "{}", "2026-12-06 18:00:00", "2026-12-06 18:00:00"
             )
             assert conn.execute(
-                "SELECT examiner_question, user_transcript, turn_feedback, analysis_json, question_audio_local_path, user_audio_local_path, model_answer_text, model_answer_audio_local_path, updated_at FROM speaking_turns WHERE session_id = 1;"
+                "SELECT examiner_question, user_transcript, turn_feedback, analysis_json, question_audio_local_path, "
+                "user_audio_local_path, model_answer_text, model_answer_audio_local_path, updated_at "
+                "FROM speaking_turns WHERE session_id = 1;"
             ).fetchone() == (
                 "Do you work or are you a student?", "I am currently a university student studying computer science.",
                 "good -> pretty solid", "{}", "", "", "", "", "2026-12-06 18:02:00"
             )
-            assert conn.execute("SELECT speaking_session_id, band_score FROM practice_logs WHERE skill = 'speaking';").fetchone() == (1, 6.5)
+            assert conn.execute(
+                "SELECT speaking_session_id, band_score FROM practice_logs WHERE skill = 'speaking';"
+            ).fetchone() == (1, 6.5)
 
             recorded_id = conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, gra_score, p_score, source_site, capture_fingerprint, source_url) "
-                "VALUES ('2026-12-07', 'C16-T1-P1 一起工作/学习的人', 'part1', 'recorded', NULL, NULL, NULL, NULL, NULL, 'koolearn', 'koolearn:speaking:q:4179:2026-12-07', 'https://ielts.koolearn.com/ielts/speak/4179.html');"
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+                "fc_score, lr_score, gra_score, p_score, source_site, capture_fingerprint, source_url) "
+                "VALUES ('2026-12-07', 'C16-T1-P1 一起工作/学习的人', 'part1', 'recorded', NULL, NULL, NULL, NULL, NULL, "
+                "'koolearn', 'koolearn:speaking:q:4179:2026-12-07', "
+                "'https://ielts.koolearn.com/ielts/speak/4179.html');"
             ).lastrowid
             assert recorded_id is not None and recorded_id > 1
             with pytest.raises(sqlite3.IntegrityError):
-                conn.execute("INSERT INTO speaking_sessions (practiced_date, topic_title, status) VALUES ('2026-12-07', 'Invalid Status', 'draft');")
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, status) "
+                    "VALUES ('2026-12-07', 'Invalid Status', 'draft');"
+                )
             cur_legacy = conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+                "lr_score, gra_score, p_score, summary_md) "
                 "VALUES ('2026-12-07', 'Legacy SOP3 Insert', 12, 7.0, 7.0, 6.5, 7.0, 7.0, 'Nice work.');"
             )
-            assert conn.execute("SELECT status, source_site FROM speaking_sessions WHERE id = ?;", (cur_legacy.lastrowid,)).fetchone() == ("graded", "agy_voice")
+            assert conn.execute(
+                "SELECT status, source_site FROM speaking_sessions WHERE id = ?;",
+                (cur_legacy.lastrowid,),
+            ).fetchone() == ("graded", "agy_voice")
             conn.commit()
 
 
@@ -579,7 +745,10 @@ class TestSchemaV8Migration:
                 _LEGACY_V7_PLANS_DDL + """
                 INSERT INTO plans (id, is_active, diagnosis_summary, top_weaknesses_json, speaking_focus_json, created_at) VALUES
                     (3, 0, 'Old inactive wall of text', '[{"skill":"listening"}]', '{"mode":"old"}', '2026-12-05 10:00:00'),
-                    (4, 1, 'Verbose 600-char summary', '[{"skill":"writing"}]', '{"mode":"baseline","target_band":6.5}', '2026-12-08 06:37:38');
+                    (
+                        4, 1, 'Verbose 600-char summary', '[{"skill":"writing"}]',
+                        '{"mode":"baseline","target_band":6.5}', '2026-12-08 06:37:38'
+                    );
                 INSERT INTO plan_tasks (id, plan_id, sort_order, skill, title, detail, target_path, is_done, done_at) VALUES
                     (17, 4, 1, 'listening', '精听复盘 剑16 Test 1 听力（P2–P4）', 'Redundant prose detail', 'review:listening?log_id=6', 0, NULL),
                     (18, 4, 2, 'speaking', '语音完成首场 AGY 口语全真摸底', 'Another verbose note', '', 1, '2026-12-08 09:00:00');
@@ -598,12 +767,17 @@ class TestSchemaV8Migration:
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             plans_cols, tasks_cols = table_columns(conn, "plans"), table_columns(conn, "plan_tasks")
             assert plans_cols == EXPECTED_TABLES["plans"] and tasks_cols == EXPECTED_TABLES["plan_tasks"]
-            assert "diagnosis_summary" not in plans_cols and "top_weaknesses_json" not in plans_cols and "detail" not in tasks_cols
+            assert "diagnosis_summary" not in plans_cols
+            assert "top_weaknesses_json" not in plans_cols
+            assert "detail" not in tasks_cols
             assert conn.execute("SELECT id, is_active, speaking_focus_json, created_at FROM plans ORDER BY id;").fetchall() == [
                 (3, 0, '{"mode":"old"}', "2026-12-05 10:00:00"),
                 (4, 1, '{"mode":"baseline","target_band":6.5}', "2026-12-08 06:37:38"),
             ]
-            assert conn.execute("SELECT id, plan_id, sort_order, skill, title, target_path, is_done, done_at FROM plan_tasks ORDER BY id;").fetchall() == [
+            assert conn.execute(
+                "SELECT id, plan_id, sort_order, skill, title, target_path, is_done, done_at "
+                "FROM plan_tasks ORDER BY id;"
+            ).fetchall() == [
                 (17, 4, 1, "listening", "精听复盘 剑16 Test 1 听力（P2–P4）", "review:listening?log_id=6", 0, None),
                 (18, 4, 2, "speaking", "语音完成首场 AGY 口语全真摸底", "", 1, "2026-12-08 09:00:00"),
             ]
@@ -639,7 +813,11 @@ class TestSchemaV8Migration:
             assert table_columns(conn, "plans") == EXPECTED_TABLES["plans"]
             assert table_columns(conn, "plan_tasks") == EXPECTED_TABLES["plan_tasks"]
             assert conn.execute("SELECT speaking_focus_json FROM plans WHERE id = 1;").fetchone() == ('{"part1_topics":["Work"]}',)
-            assert conn.execute("SELECT title, target_path, is_done FROM plan_tasks WHERE id = 1;").fetchone() == ("复盘 剑16 Test 2 阅读", "review:reading?test=剑16%20Test%202", 0)
+            assert conn.execute("SELECT title, target_path, is_done FROM plan_tasks WHERE id = 1;").fetchone() == (
+                "复盘 剑16 Test 2 阅读",
+                "review:reading?test=剑16%20Test%202",
+                0,
+            )
 
 
 class TestDatabaseConcurrency:
@@ -655,7 +833,8 @@ class TestDatabaseConcurrency:
                 with _open(db_path) as conn:
                     conn.execute("BEGIN IMMEDIATE;")
                     conn.executemany(
-                        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES ('2026-12-03', 'listening', ?, 25, 6.0);",
+                        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                        "VALUES ('2026-12-03', 'listening', ?, 25, 6.0);",
                         [(f"Concurrent Test {i}",) for i in range(1, 21)],
                     )
                     writer_started.set()
@@ -728,7 +907,9 @@ struct DBPathProbe {{
         let fakeHome = {json.dumps(str(tmp_path / "fake_home"))}
         let overridePath = {json.dumps(str(tmp_path / "explicit_env" / "custom.db"))}
         let expectedRepoDB = {json.dumps(str(renamed_repo / "data" / "ielts.db"))}
-        let expectedFallbackDB = {json.dumps(str(tmp_path / "fake_home" / "Library" / "Application Support" / "IELTSWorkbench" / "ielts.db"))}
+        let expectedFallbackDB = {
+            json.dumps(str(tmp_path / "fake_home" / "Library" / "Application Support" / "IELTSWorkbench" / "ielts.db"))
+        }
 
         func canonical(_ path: String) -> String {{
             let std = (path as NSString).standardizingPath

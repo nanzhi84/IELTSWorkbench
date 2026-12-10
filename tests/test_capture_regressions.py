@@ -167,7 +167,11 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             if not any(r in allowed for r in fail_reasons):
                 failures.append(f"layer1.expected_failure_reasons: expected one of {sorted(allowed)}, got {fail_reasons}")
         if "expected_failure_retries" in l1_exp and fail_msgs:
-            chk_eq("layer1.expected_failure_retries", int((fail_msgs[0].get("message") or {}).get("retries") or 0), int(l1_exp["expected_failure_retries"]))
+            chk_eq(
+                "layer1.expected_failure_retries",
+                int((fail_msgs[0].get("message") or {}).get("retries") or 0),
+                int(l1_exp["expected_failure_retries"]),
+            )
         if "max_failure_at_ms" in l1_exp and fail_msgs:
             chk_max("layer1.max_failure_at_ms", int(fail_msgs[0].get("atMs") or 0), int(l1_exp["max_failure_at_ms"]))
         if "min_completeness_tier" in l1_exp:
@@ -207,7 +211,11 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             if not manual_caps or not fps:
                 failures.append("layer1.require_manual_capture_matches_last_fp: missing manual or auto capture")
             else:
-                chk_eq("layer1.require_manual_capture_matches_last_fp", str((list(manual_caps.values())[-1] or {}).get("source_fingerprint") or ""), fps[-1])
+                chk_eq(
+                    "layer1.require_manual_capture_matches_last_fp",
+                    str((list(manual_caps.values())[-1] or {}).get("source_fingerprint") or ""),
+                    fps[-1],
+                )
         for expected_trig in l1_exp.get("expected_trigger_sources_contain") or []:
             if expected_trig not in triggers:
                 failures.append(f"layer1.expected_trigger_sources_contain: missing {expected_trig!r} in {triggers}")
@@ -216,7 +224,10 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
         if l1_exp.get("require_evicted_result_api_or_pinned_rescue"):
             pinned = (((captures[-1].get("message") or {}).get("payload") or {}).get("pinned_cache") or []) if captures else []
             if not captures or not any("getquestiondata" in str(e.get("url", "")).lower() for e in pinned):
-                failures.append(f"layer1.pinned_rescue: getQuestionData missing from pinned_cache (captures={len(captures)}, len={len(pinned)})")
+                failures.append(
+                    "layer1.pinned_rescue: getQuestionData missing from pinned_cache "
+                    f"(captures={len(captures)}, len={len(pinned)})"
+                )
         for cp_name, cp_exp in (l1_exp.get("checkpoints") or {}).items():
             actual_cp = checkpoints.get(cp_name)
             if actual_cp is None:
@@ -237,7 +248,12 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
             audit = res.get("audit") or {}
             unexpected = [a for a in (audit.get("anomalies") or []) if a.get("code") not in allowed_anomaly_codes]
             if "max_audit_anomalies" in l2_exp:
-                chk_max(f"layer2.task[{idx}].audit_anomalies", len(unexpected), int(l2_exp["max_audit_anomalies"]), f" ({[a.get('code') for a in unexpected]})")
+                chk_max(
+                    f"layer2.task[{idx}].audit_anomalies",
+                    len(unexpected),
+                    int(l2_exp["max_audit_anomalies"]),
+                    f" ({[a.get('code') for a in unexpected]})",
+                )
             if l2_exp.get("require_zero_richness_regression", True) and audit.get("has_regression"):
                 failures.append(f"layer2.task[{idx}].richness_regression: detected richness regression")
             db_sum = res.get("db_summary") or {}
@@ -326,15 +342,21 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
                 wr_imgs = ([wr["image_url"]] if wr.get("image_url") else []) + list(wr.get("extra_image_urls") or [])
                 if "expected_image_count" in check:
                     chk_eq(f"{prefix}.image_count", len(wr_imgs), int(check["expected_image_count"]), f" ({wr_imgs})")
-                if "required_image_url_substring" in check and str(check["required_image_url_substring"]) not in str(wr.get("image_url") or ""):
-                    failures.append(f"{prefix}.image_url: missing {check['required_image_url_substring']!r}")
-                if "required_extra_image_substring" in check and not any(str(check["required_extra_image_substring"]) in u for u in (wr.get("extra_image_urls") or [])):
-                    failures.append(f"{prefix}.extra_image_urls: missing {check['required_extra_image_substring']!r}")
+                req_img = check.get("required_image_url_substring")
+                if req_img is not None and str(req_img) not in str(wr.get("image_url") or ""):
+                    failures.append(f"{prefix}.image_url: missing {req_img!r}")
+                req_extra = check.get("required_extra_image_substring")
+                if req_extra is not None and not any(str(req_extra) in u for u in (wr.get("extra_image_urls") or [])):
+                    failures.append(f"{prefix}.extra_image_urls: missing {req_extra!r}")
                 if "forbidden_image_url_substring" in check and any(str(check["forbidden_image_url_substring"]) in u for u in wr_imgs):
                     failures.append(f"{prefix}.image_urls: forbidden noise {check['forbidden_image_url_substring']!r} found in {wr_imgs}")
 
             if (sp := res.get("speaking")) is not None:
-                for ckey, field in (("question_count", "question_count"), ("recorded_count", "recorded_question_count"), ("prompt_audio_count", "prompt_audio_count")):
+                for ckey, field in (
+                    ("question_count", "question_count"),
+                    ("recorded_count", "recorded_question_count"),
+                    ("prompt_audio_count", "prompt_audio_count"),
+                ):
                     if ckey in check:
                         chk_eq(f"{prefix}.speaking.{ckey}", int(sp.get(field) or 0), int(check[ckey]))
                 user_audios = [str(q.get("user_audio_url") or "") for q in (sp.get("questions") or [])]

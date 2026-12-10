@@ -125,7 +125,8 @@ class TestCaptureEnvProtocolAndHelpers:
             "review-listening-cards", "review-reading-cards", "clips-sprint-revealed",
             "clips-hover", "menu-clips-scope", "menu-practice-more",
         }
-        assert expected_r2.issubset(set(harness.ALL_SCENES)) and expected_r2.issubset(set(harness.BATCH_SCENES))
+        assert expected_r2.issubset(set(harness.ALL_SCENES))
+        assert expected_r2.issubset(set(harness.BATCH_SCENES))
 
         for scene in harness.ALL_SCENES:
             env = harness.build_live_env(db_path=tmp_path / "ielts.db", appearance="light", size="1280x820", scene=scene)

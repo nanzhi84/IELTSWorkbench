@@ -232,7 +232,9 @@ class TestWritingReviewMigrationAndRoundTrip:
             conn.commit()
 
         inspected = _inspect(db_path, 1)
-        assert (inspected["has_review_json"], inspected["review_source"], inspected["alignment_errors"]) == (False, "fallback", [])
+        assert inspected["has_review_json"] is False
+        assert inspected["review_source"] == "fallback"
+        assert inspected["alignment_errors"] == []
 
         with open_conn(db_path) as conn:
             assert "review_json" in table_columns(conn, "writing_submissions")
@@ -258,27 +260,35 @@ class TestWritingReviewMigrationAndRoundTrip:
             ["writing-review-update", "--db", str(db_path), "--id", str(sub1_id), "--review-json-file", str(payload_file)],
             db_path=db_path,
         )
-        assert (updated["id"], updated["updated"], updated["has_review_json"], updated["review_source"], updated["alignment_errors"]) == (
-            sub1_id, True, True, "structured", []
-        )
+        assert updated["id"] == sub1_id
+        assert updated["updated"] is True
+        assert updated["has_review_json"] is True
+        assert updated["review_source"] == "structured"
+        assert updated["alignment_errors"] == []
         assert _immutable_snapshot_hash(db_path, sub1_id) == before_hash
 
         inspected = _inspect(db_path, sub1_id)
-        assert (inspected["submission"]["primary_criterion_code"], inspected["has_review_json"], inspected["review_source"], inspected["alignment_errors"]) == (
-            "TA", True, "structured", []
-        )
+        assert inspected["submission"]["primary_criterion_code"] == "TA"
+        assert inspected["has_review_json"] is True
+        assert inspected["review_source"] == "structured"
+        assert inspected["alignment_errors"] == []
         review = inspected["effective_review"]
         assert (review["schema_version"], review["structural_tag"]) == (1, "整篇未分段")
         assert [c["code"] for c in review["criteria"]] == ["TA", "CC", "LR", "GRA"]
         assert len(review["sentences"]) == 3
         s2_fixes = review["sentences"][1]["inline_fixes"]
-        assert (s2_fixes[0]["original_slice"], s2_fixes[0]["replacement"], s2_fixes[1]["category"]) == ("repeatedly", "steadily", "task_data")
-        assert (review["model_essay"]["paragraph_count"], review["model_essay"]["word_count"], len(review["next_rules"])) == (4, 184, 3)
+        assert s2_fixes[0]["original_slice"] == "repeatedly"
+        assert s2_fixes[0]["replacement"] == "steadily"
+        assert s2_fixes[1]["category"] == "task_data"
+        assert review["model_essay"]["paragraph_count"] == 4
+        assert review["model_essay"]["word_count"] == 184
+        assert len(review["next_rules"]) == 3
 
         inspected2 = _inspect(db_path, sub2_id)
-        assert (inspected2["submission"]["primary_criterion_code"], inspected2["has_review_json"], inspected2["review_source"], inspected2["effective_review"]) == (
-            "TR", False, "none", None
-        )
+        assert inspected2["submission"]["primary_criterion_code"] == "TR"
+        assert inspected2["has_review_json"] is False
+        assert inspected2["review_source"] == "none"
+        assert inspected2["effective_review"] is None
         listing = _inspect(db_path)
         assert listing["count"] == 2 and len(listing["items"]) == 2
 
@@ -287,7 +297,11 @@ class TestWritingReviewMigrationAndRoundTrip:
         init_db(db_path)
         sub_id = _seed_graded_essay(db_path)
 
-        assert run_cli_raw(["writing-review-update", "--db", str(db_path), "--id", str(sub_id)], raw_input="{not valid json", db_path=db_path).returncode != 0
+        assert run_cli_raw(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id)],
+            raw_input="{not valid json",
+            db_path=db_path,
+        ).returncode != 0
         assert run_cli_raw(["writing-review-update", "--db", str(db_path), "--id", "9999"], raw_input="{}", db_path=db_path).returncode != 0
 
 
@@ -312,7 +326,12 @@ class TestWritingReviewVerbatimAlignment:
         )["alignment_errors"]
         assert len(errors) >= 4
         joined = "\n".join(errors)
-        for expected in ("not a verbatim substring of essay_text", "does not exist", "non-existent rewrite phrase", "phrase missing from paragraph"):
+        for expected in (
+            "not a verbatim substring of essay_text",
+            "does not exist",
+            "non-existent rewrite phrase",
+            "phrase missing from paragraph",
+        ):
             assert expected in joined
 
 
@@ -325,12 +344,17 @@ class TestLegacyMarkdownFallback:
         sub_id = _seed_graded_essay(db_path, review_json="{}")
 
         inspected = _inspect(db_path, sub_id)
-        assert (inspected["has_review_json"], inspected["review_source"], inspected["alignment_errors"]) == (False, "fallback", [])
+        assert inspected["has_review_json"] is False
+        assert inspected["review_source"] == "fallback"
+        assert inspected["alignment_errors"] == []
         review = inspected["effective_review"]
-        assert review is not None and review["structural_tag"] == "整篇未分段" and "156 词" in review["executive_diagnosis"]
+        assert review is not None
+        assert review["structural_tag"] == "整篇未分段"
+        assert "156 词" in review["executive_diagnosis"]
 
         criteria = review["criteria"]
-        assert [c["code"] for c in criteria] == ["TA", "CC", "LR", "GRA"] and all(c["score"] == 5.0 for c in criteria)
+        assert [c["code"] for c in criteria] == ["TA", "CC", "LR", "GRA"]
+        assert all(c["score"] == 5.0 for c in criteria)
         assert "proprotion → proportion" in next(c["code_tokens"] for c in criteria if c["code"] == "LR")
 
         sentences = review["sentences"]
@@ -342,7 +366,8 @@ class TestLegacyMarkdownFallback:
         assert any(f["original_slice"] == "fo" and f["replacement"] == "of" for f in sentences[3]["inline_fixes"])
 
         model = review["model_essay"]
-        assert model["paragraph_count"] == 4 and [p["role_kind"] for p in model["paragraphs"]] == ["intro", "overview", "body1", "body2"]
+        assert model["paragraph_count"] == 4
+        assert [p["role_kind"] for p in model["paragraphs"]] == ["intro", "overview", "body1", "body2"]
         assert model["word_count"] >= 170 and len(review["next_rules"]) == 3
 
     def test_corrupted_review_json_falls_back_to_feedback_md_without_crashing(
@@ -354,7 +379,8 @@ class TestLegacyMarkdownFallback:
 
         inspected = _inspect(db_path, sub_id)
         assert (inspected["has_review_json"], inspected["review_source"]) == (False, "fallback")
-        assert inspected["effective_review"] is not None and len(inspected["effective_review"]["sentences"]) == 8
+        assert inspected["effective_review"] is not None
+        assert len(inspected["effective_review"]["sentences"]) == 8
 
 
 class TestWritingClipCaptureIntegration:
@@ -374,13 +400,17 @@ class TestWritingClipCaptureIntegration:
         }
         first = run_cli_json(["clip-upsert"], payload=clip_payload, db_path=db_path)["clip"]
         clip_id = first["id"]
-        assert (first["skill"], first["meaning"], first["note"]) == ("writing", meaning_hint, "")
+        assert first["skill"] == "writing"
+        assert first["meaning"] == meaning_hint
+        assert first["note"] == ""
 
         user_note = "替换误用 repeatedly，Task 1 上升趋势高频搭配"
         assert run_cli_json(["clip-update", "--id", str(clip_id), "--note", user_note], db_path=db_path)["clip"]["note"] == user_note
 
         second = run_cli_json(["clip-upsert"], payload=clip_payload, db_path=db_path)["clip"]
-        assert (second["id"], second["note"], second["meaning"]) == (clip_id, user_note, meaning_hint)
+        assert second["id"] == clip_id
+        assert second["note"] == user_note
+        assert second["meaning"] == meaning_hint
         assert len(run_cli_json(["clip-list"], payload={"skill": "writing"}, db_path=db_path)["clips"]) == 1
 
 
@@ -390,7 +420,11 @@ class TestWritingInlineFixNoteVisibility:
         draft_src = (VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
         review_src = (VIEWS_DIR / "Review" / "WritingReviewView.swift").read_text(encoding="utf-8")
 
-        for tok in ("var detailedInlineFixes: [WritingInlineFix]", "var hasExpandableContent: Bool", "var firstExpandableSentenceIndex: Int?"):
+        for tok in (
+            "var detailedInlineFixes: [WritingInlineFix]",
+            "var hasExpandableContent: Bool",
+            "var firstExpandableSentenceIndex: Int?",
+        ):
             assert tok in models_src
         for tok in ("let detailedInlineFixes: [WritingInlineFix]", "WritingSentenceInlineFixesContent(",
                     "fix.note.trimmingCharacters(in: .whitespacesAndNewlines)", "firstExpandableSentenceIndex"):
@@ -407,7 +441,10 @@ class TestWritingExecutiveDiagnosisVisibility:
 
         section_start = bench_src.index("private func diagnosisSection(")
         section_body = bench_src[section_start : bench_src.index("// MARK: - Model Essay Paragraph Row", section_start)]
-        for tok in ("if !executiveDiagnosis.isEmpty", "ClippableText(", "tone: .ink", "if !criteria.isEmpty", "ReviewCriteriaDiagnosisList("):
+        for tok in (
+            "if !executiveDiagnosis.isEmpty", "ClippableText(", "tone: .ink", "if !criteria.isEmpty",
+            "ReviewCriteriaDiagnosisList("
+        ):
             assert tok in section_body
         assert "} else {" not in section_body
         assert section_body.index("if !executiveDiagnosis.isEmpty") < section_body.index("if !criteria.isEmpty")
@@ -492,7 +529,9 @@ class TestReviewExplanationPolishContracts:
         card_src = (comp / "QuestionReviewCard.swift").read_text(encoding="utf-8")
         error_tag_src = (comp / "Explanation" / "ErrorTypeTag.swift").read_text(encoding="utf-8")
 
-        assert "filter3" not in reicon_src and "filter3" not in review_view_src and "filter3" not in clips_view_src
+        assert "filter3" not in reicon_src
+        assert "filter3" not in review_view_src
+        assert "filter3" not in clips_view_src
         for swift_path in APP_SOURCES.rglob("*.swift"):
             assert "filter3" not in swift_path.read_text(encoding="utf-8"), f"Retired `.filter3` still referenced in {swift_path}"
 
@@ -500,5 +539,6 @@ class TestReviewExplanationPolishContracts:
         for tok in ("firstLineHeight: DS.Font.lh20", ".frame(height: DS.Font.lh20)", "size: .compact",
                     "layout: .compactSlot", ".intentReveal(isVisible: controlsRevealed || isGuessed)"):
             assert tok in header_src
-        assert "flushRail: DSFlushRail = .horizontal" in error_tag_src and "compactSlot: true" in error_tag_src
+        assert "flushRail: DSFlushRail = .horizontal" in error_tag_src
+        assert "compactSlot: true" in error_tag_src
         assert "DS.Space.s9" not in prose_src and "DS.Space.s9" not in card_src

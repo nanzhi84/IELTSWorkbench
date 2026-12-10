@@ -55,7 +55,8 @@ class TestStage3ViewsStaticContracts:
         assert "enum ReviewParagraphStyleCache" in code
         assert "ViewsMemoryCacheRegistry.shared.registerPurgeHandler" in code
         make_plain = extract_method_body(code, r"\bpublic\s+static\s+func\s+makePlainAttributedString\b[^{]*\{")
-        assert "ReviewParagraphStyleCache.style(" in make_plain and "NSMutableParagraphStyle(" not in make_plain
+        assert "ReviewParagraphStyleCache.style(" in make_plain
+        assert "NSMutableParagraphStyle(" not in make_plain
 
         assert "public final class ClippedTextMatcher" in code and "class ClippedTextMatcherCache" in code
         mc_match = re.search(r"\bclass\s+ClippedTextMatcherCache\b[^{]*\{", code)
@@ -64,7 +65,8 @@ class TestStage3ViewsStaticContracts:
         assert "maxEntries" in mc_body and "ViewsMemoryCacheRegistry.shared.registerPurgeHandler" in mc_body
 
         apply_body = extract_method_body(code, r"\bprivate\s+func\s+applyContent\b[^{]*\{")
-        assert "ClippedTextMatcher.shared(" in apply_body and "nextClippedRanges != coordinator.lastClippedRanges" in apply_body
+        assert "ClippedTextMatcher.shared(" in apply_body
+        assert "nextClippedRanges != coordinator.lastClippedRanges" in apply_body
 
         layout_body = extract_method_body(code, r"\bpublic\s+override\s+func\s+layout\s*\(\s*\)\s*\{")
         assert "measuredCache" not in layout_body and "lastMeasuredKey" not in layout_body
@@ -75,10 +77,12 @@ class TestStage3ViewsStaticContracts:
     def test_question_group_flow_layout_and_source_text_surface_optimizations(self) -> None:
         _, qgs_code = _read(VIEWS_DIR / "Review" / "Components" / "QuestionGroupSection.swift")
         model_body = extract_method_body(qgs_code, r"\bstatic\s+func\s+model\s*\([^{]*\{")
-        assert "formattedRubricAttributedString(" not in model_body and "inlineBlankAttributedString(" not in model_body
+        assert "formattedRubricAttributedString(" not in model_body
+        assert "inlineBlankAttributedString(" not in model_body
 
         meta_body = extract_method_body(qgs_code, r"\bstatic\s+func\s+itemMeta\s*\([^{]*\{")
-        assert "inlineBlankAttributedString(" not in meta_body and "nsInlineBlankAttributedString(" not in meta_body
+        assert "inlineBlankAttributedString(" not in meta_body
+        assert "nsInlineBlankAttributedString(" not in meta_body
 
         eq_body = extract_method_body(qgs_code, r"\bpublic\s+static\s+func\s+==\s*\(\s*lhs\s*:\s*QuestionGroupSection\b[^{]*\{")
         assert "lhs.dataEpoch" in eq_body and "rhs.dataEpoch" in eq_body
@@ -118,7 +122,11 @@ class TestStage3ViewsStaticContracts:
         assert "replacingPriority(" in update_body and "updatedRows.insert(" in update_body
 
         _, detail_code = _read(VIEWS_DIR / "Clips" / "ClipDetailPaneView.swift")
-        for token in ("struct ClipDetailPaneView: View, Equatable", "class ClipPreparedMetadataCache", "ViewsMemoryCacheRegistry.shared.registerPurgeHandler"):
+        for token in (
+            "struct ClipDetailPaneView: View, Equatable",
+            "class ClipPreparedMetadataCache",
+            "ViewsMemoryCacheRegistry.shared.registerPurgeHandler",
+        ):
             assert token in detail_code
 
         _, dv_code = _read(VIEWS_DIR / "Dashboard" / "DashboardView.swift")
@@ -126,7 +134,9 @@ class TestStage3ViewsStaticContracts:
         assert "struct DashboardTrendChartView: View, Equatable" in dc_code
         assert ".equatable()" in dv_code and ".equatable()" in dc_code
         fmt_body = extract_method_body(dc_code, r"\bstatic\s+func\s+formatOneDecimal\b[^{]*\{")
-        assert ".toNearestOrEven" in fmt_body and "abs(value) <" in fmt_body and "String(format:" in fmt_body
+        assert ".toNearestOrEven" in fmt_body
+        assert "abs(value) <" in fmt_body
+        assert "String(format:" in fmt_body
         assert 'String(format: "%.1f", value)' in dc_raw
         for forbidden in (".shadow(", ".blur(", ".drawingGroup("):
             assert forbidden not in dv_code and forbidden not in dc_code
@@ -135,13 +145,16 @@ class TestStage3ViewsStaticContracts:
         _, fonts_code = _read(VIEWS_DIR / "DesignSystem" / "GeistFonts.swift")
         assert "CTFontManagerRegisterFontURLs(" in fonts_code
         assert "CTFontManagerRegisterFontsForURL(" not in fonts_code
-        assert "maxCachedFonts" in fonts_code and "ViewsMemoryCacheRegistry.shared.registerPurgeHandler" in fonts_code
+        assert "maxCachedFonts" in fonts_code
+        assert "ViewsMemoryCacheRegistry.shared.registerPurgeHandler" in fonts_code
 
         _, audio_code = _read(VIEWS_DIR / "Review" / "Components" / "ListeningAudioPlayerView.swift")
         tick_match = re.search(r"addPeriodicTimeObserver\s*\([^{]*\{", audio_code)
         assert tick_match is not None
         tick_block = extract_brace_block(audio_code, tick_match.end() - 1)
-        assert "MainActor.assumeIsolated" in tick_block and "Task {" not in tick_block and "Task{" not in tick_block
+        assert "MainActor.assumeIsolated" in tick_block
+        assert "Task {" not in tick_block
+        assert "Task{" not in tick_block
         assert "timeDeltaChanged" in extract_method_body(audio_code, r"\bprivate\s+func\s+setCurrentTime\b[^{]*\{")
 
     def test_all_owned_views_caches_bounded_registered_and_zero_regressions(self) -> None:
@@ -178,7 +191,13 @@ class TestStage3ViewsStaticContracts:
         _, split_code = _read(VIEWS_DIR / "Shared" / "ReviewSplitContainer.swift")
         split_init = extract_method_body(split_code, r"\bpublic\s+init\s*\([^)]*leftVersion[^{]*\{")
         assert "left()" not in split_init and "right()" not in split_init
-        for token in ("leftVersion != lastLeftVersion", "rightVersion != lastRightVersion", "splitView.isHidden = !isActive", "makeFirstResponder(nil)", "dismantleNSViewController"):
+        for token in (
+            "leftVersion != lastLeftVersion",
+            "rightVersion != lastRightVersion",
+            "splitView.isHidden = !isActive",
+            "makeFirstResponder(nil)",
+            "dismantleNSViewController",
+        ):
             assert token in split_code
 
         _, prim_code = _read(VIEWS_DIR / "DesignSystem" / "Primitives.swift")
@@ -189,10 +208,17 @@ class TestStage3ViewsStaticContracts:
         assert "withAnimation(" not in ft_body
 
         _, diag_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewDiagnosisSections.swift")
-        for token in ("dismantleNSView", "ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler", "isPrimaryDirty", "isSecondaryDirty", "evictInactiveHost"):
+        for token in (
+            "dismantleNSView",
+            "ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler",
+            "isPrimaryDirty",
+            "isSecondaryDirty",
+            "evictInactiveHost",
+        ):
             assert token in diag_code
         tt_match = re.search(r"\bpublic\s+struct\s+ReviewPaneTitleTabs\b[^{]*\{", diag_code)
-        assert tt_match is not None and ".transition(.identity)" in extract_brace_block(diag_code, tt_match.end() - 1)
+        assert tt_match is not None
+        assert ".transition(.identity)" in extract_brace_block(diag_code, tt_match.end() - 1)
 
         _, sel_code = _read(VIEWS_DIR / "Shared" / "Text" / "ReviewSelectableTextView.swift")
         assert all(t in sel_code for t in ("isHoverTrackingEnabled", "func setHoverTrackingEnabled(", "!isHiddenOrHasHiddenAncestor"))
@@ -201,18 +227,38 @@ class TestStage3ViewsStaticContracts:
         _, overlay_code = _read(VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift")
         assert all(t in overlay_code for t in ("!textView.isHiddenOrHasHiddenAncestor", "onOptimisticSave", "onSaveRollback"))
         _, host_code = _read(VIEWS_DIR / "Shared" / "ClipHostContainer.swift")
-        assert all(t in host_code for t in ("public final class DictionaryLookupStore", "public final class DictionaryLookupHostBox", "!view.isHiddenOrHasHiddenAncestor"))
+        assert all(
+            t in host_code
+            for t in (
+                "public final class DictionaryLookupStore",
+                "public final class DictionaryLookupHostBox",
+                "!view.isHiddenOrHasHiddenAncestor",
+            )
+        )
 
         _, main_code = _read(APP_DIR / "Sources" / "App" / "MainWindowView.swift")
-        assert ".animation(" not in extract_method_body(main_code, r"\bprivate\s+var\s+persistentTabsContainer\s*:\s*some\s+View\s*\{")
+        assert ".animation(" not in extract_method_body(
+            main_code, r"\bprivate\s+var\s+persistentTabsContainer\s*:\s*some\s+View\s*\{"
+        )
         assert "value: captureRecoveryEvent != nil" not in _read(VIEWS_DIR / "Practice" / "PracticeStudioView.swift")[1]
-        assert "withAnimation" not in extract_method_body(_read(VIEWS_DIR / "Review" / "SpeakingReviewView.swift")[1], r"\bprivate\s+func\s+selectTurn\b[^{]*\{")
-        assert "withAnimation" not in extract_method_body(_read(VIEWS_DIR / "Review" / "Components" / "ObjectiveReviewQuestionsColumn.swift")[1], r"\bprivate\s+var\s+emptyFilterState\s*:\s*some\s+View\s*\{")
-        assert ".animation(" not in extract_method_body(_read(VIEWS_DIR / "Review" / "Components" / "QuestionGroupSection.swift")[1], r"\bprivate\s+var\s+answerBreakdownSection\s*:\s*some\s+View\s*\{")
+        assert "withAnimation" not in extract_method_body(
+            _read(VIEWS_DIR / "Review" / "SpeakingReviewView.swift")[1],
+            r"\bprivate\s+func\s+selectTurn\b[^{]*\{",
+        )
+        assert "withAnimation" not in extract_method_body(
+            _read(VIEWS_DIR / "Review" / "Components" / "ObjectiveReviewQuestionsColumn.swift")[1],
+            r"\bprivate\s+var\s+emptyFilterState\s*:\s*some\s+View\s*\{",
+        )
+        assert ".animation(" not in extract_method_body(
+            _read(VIEWS_DIR / "Review" / "Components" / "QuestionGroupSection.swift")[1],
+            r"\bprivate\s+var\s+answerBreakdownSection\s*:\s*some\s+View\s*\{",
+        )
 
         _, clips_code = _read(VIEWS_DIR / "Clips" / "VocabClipsView.swift")
         clips_body = extract_method_body(clips_code, r"\bpublic\s+var\s+body\s*:\s*some\s+View\s*\{")
-        assert "browseWorkspace" in clips_body and ".zIndex(0)" in clips_body and ".zIndex(1)" in clips_body
+        assert "browseWorkspace" in clips_body
+        assert ".zIndex(0)" in clips_body
+        assert ".zIndex(1)" in clips_body
         z_idx = clips_body.find("ZStack {")
         assert z_idx != -1
         z_block = extract_brace_block(clips_body, z_idx + len("ZStack "))
@@ -242,7 +288,10 @@ func refFindWordBoundedRanges(of needle: String, in haystack: String, maxMatches
           let f = haystack.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: start..<haystack.endIndex) {
         let lOK = !checkL || f.lowerBound == haystack.startIndex || !refIsASCIIWordChar(haystack[haystack.index(before: f.lowerBound)])
         let rOK = !checkR || f.upperBound == haystack.endIndex || !refIsASCIIWordChar(haystack[f.upperBound])
-        if lOK && rOK { let r = NSRange(f, in: haystack); if r.location != NSNotFound && r.length > 0 { results.append(r) } }
+        if lOK && rOK {
+            let r = NSRange(f, in: haystack)
+            if r.location != NSNotFound && r.length > 0 { results.append(r) }
+        }
         start = f.upperBound
     }
     return results
@@ -278,13 +327,20 @@ struct Stage3ViewsBenchRunner {
         for (idx, text) in parityHaystacks.enumerated() {
             let expected = refAllClippedRanges(clippedTexts: parityNeedles, fullText: text)
             let actual = parityMatcher.matchedRanges(in: text, maxMatchesPerNeedle: 3)
-            guard actual == expected else { fputs("PARITY MISMATCH[\(idx)]: \(expected) != \(actual)\n", stderr); exit(2) }
+            guard actual == expected else {
+                fputs("PARITY MISMATCH[\(idx)]: \(expected) != \(actual)\n", stderr)
+                exit(2)
+            }
         }
 
         let sharedClips = (1...200).map { "academic_collocation_\($0)" }
-        let m1 = ClippedTextMatcher.shared(for: sharedClips), m2 = ClippedTextMatcher.shared(for: sharedClips)
+        let m1 = ClippedTextMatcher.shared(for: sharedClips)
+        let m2 = ClippedTextMatcher.shared(for: sharedClips)
         let m3 = ClippedTextMatcher.shared(for: sharedClips.map { String($0) })
-        guard m1 === m2 && m1 === m3 else { fputs("shared cache identity failed\n", stderr); exit(3) }
+        guard m1 === m2 && m1 === m3 else {
+            fputs("shared cache identity failed\n", stderr)
+            exit(3)
+        }
 
         let benchRows = (1...100).map { i in
             i % 20 == 0
@@ -298,16 +354,26 @@ struct Stage3ViewsBenchRunner {
         let tF = CFAbsoluteTimeGetCurrent()
         let fastHits = benchRows.reduce(0) { $0 + matcher.matchedRanges(in: $1, maxMatchesPerNeedle: 3).count }
         let fastMs = max(0.0001, (CFAbsoluteTimeGetCurrent() - tF) * 1000.0)
-        guard naiveHits == fastHits && fastHits == 5 else { fputs("Bench hit mismatch\n", stderr); exit(4) }
+        guard naiveHits == fastHits && fastHits == 5 else {
+            fputs("Bench hit mismatch\n", stderr)
+            exit(4)
+        }
 
-        let anchorRef = ReviewOverlayAnchorRef(), selCoord = ReviewTextSelectionCoordinator()
+        let anchorRef = ReviewOverlayAnchorRef()
+        let selCoord = ReviewTextSelectionCoordinator()
         let sampleTexts = (1...40).map { "Question stem \($0) describing long-term ecological transitions across northern basins." }
         let tE = CFAbsoluteTimeGetCurrent()
         var eagerLen = 0
         for _ in 0..<25 {
             for t in sampleTexts {
-                let p = NSMutableParagraphStyle(); p.lineSpacing = DS.Font.lineSpacingBodyMultiline
-                eagerLen += NSAttributedString(string: t, attributes: [.font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInk, .paragraphStyle: p]).length
+                let p = NSMutableParagraphStyle()
+                p.lineSpacing = DS.Font.lineSpacingBodyMultiline
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: DS.Font.nsBody,
+                    .foregroundColor: DS.Color.nsInk,
+                    .paragraphStyle: p,
+                ]
+                eagerLen += NSAttributedString(string: t, attributes: attrs).length
             }
         }
         let eagerInitMs = (CFAbsoluteTimeGetCurrent() - tE) * 1000.0
@@ -316,18 +382,32 @@ struct Stage3ViewsBenchRunner {
         var deferredKeys = 0
         for _ in 0..<25 {
             for t in sampleTexts {
-                let v = ReviewSelectableTextView(plainText: t, clippedTexts: sharedClips, overlayAnchorRef: anchorRef,
-                                                 selectionCoordinator: selCoord, onClipSelection: { _ in }, onClearSelection: {}, onLookUp: { _, _ in })
+                let v = ReviewSelectableTextView(
+                    plainText: t,
+                    clippedTexts: sharedClips,
+                    overlayAnchorRef: anchorRef,
+                    selectionCoordinator: selCoord,
+                    onClipSelection: { _ in },
+                    onClearSelection: {},
+                    onLookUp: { _, _ in }
+                )
                 deferredKeys &+= v.contentKey.hashValue
             }
         }
         let deferredInitMs = max(0.0001, (CFAbsoluteTimeGetCurrent() - tD) * 1000.0)
 
         GeistFontRegistry.registerIfNeeded()
-        let expectedFaces = [GeistFontRegistry.regularPostScriptName, GeistFontRegistry.mediumPostScriptName,
-                             GeistFontRegistry.semiBoldPostScriptName, GeistFontRegistry.boldPostScriptName]
+        let expectedFaces = [
+            GeistFontRegistry.regularPostScriptName,
+            GeistFontRegistry.mediumPostScriptName,
+            GeistFontRegistry.semiBoldPostScriptName,
+            GeistFontRegistry.boldPostScriptName,
+        ]
         let resolvedFaces = expectedFaces.map { GeistFontRegistry.nsFont(postScriptName: $0, size: 14).fontName }
-        guard resolvedFaces == expectedFaces else { fputs("Geist faces mismatch: \(resolvedFaces)\n", stderr); exit(5) }
+        guard resolvedFaces == expectedFaces else {
+            fputs("Geist faces mismatch: \(resolvedFaces)\n", stderr)
+            exit(5)
+        }
 
         let cal = Calendar(identifier: .gregorian)
         let d1 = cal.date(from: DateComponents(year: 2026, month: 3, day: 5))!
@@ -344,7 +424,10 @@ struct Stage3ViewsBenchRunner {
               preparedTrend.singlePointSkills == Set([Skill.reading]),
               preparedTrend.mutedPointsBySkill[.listening]?.count == 1,
               preparedTrend.mutedPointsBySkill[.reading]?.count == 2
-        else { fputs("DashboardPreparedTrendData parity failure\n", stderr); exit(6) }
+        else {
+            fputs("DashboardPreparedTrendData parity failure\n", stderr)
+            exit(6)
+        }
 
         let formatSamples: [Double] = [
             0.0, -0.0, -0.04, -0.05, 0.05, 0.25, 0.75, 5.25, 6.25, 7.25, 8.25, 6.75, -6.25, -6.75,
@@ -352,14 +435,21 @@ struct Stage3ViewsBenchRunner {
             9.3e17, -9.3e17, 1e20, Double.greatestFiniteMagnitude, -Double.greatestFiniteMagnitude,
         ] + (0...900).map { Double($0) / 100.0 }
         for v in formatSamples {
-            let a = DashboardChartStyle.formatOneDecimal(v), e = String(format: "%.1f", v)
-            guard a == e else { fputs("formatOneDecimal mismatch \(v): \(a) != \(e)\n", stderr); exit(7) }
+            let a = DashboardChartStyle.formatOneDecimal(v)
+            let e = String(format: "%.1f", v)
+            guard a == e else {
+                fputs("formatOneDecimal mismatch \(v): \(a) != \(e)\n", stderr)
+                exit(7)
+            }
         }
         guard DashboardChartStyle.formatOneDecimal(6.25) == "6.2", DashboardChartStyle.formatOneDecimal(5.25) == "5.2",
               DashboardChartStyle.formatOneDecimal(7.25) == "7.2", DashboardChartStyle.formatOneDecimal(8.25) == "8.2",
               DashboardChartStyle.formatOneDecimal(.nan) == "0.0", DashboardChartStyle.formatOneDecimal(.infinity) == "0.0",
               DashboardChartStyle.formatOneDecimal(-.infinity) == "0.0"
-        else { fputs("formatOneDecimal explicit guard failure\n", stderr); exit(8) }
+        else {
+            fputs("formatOneDecimal explicit guard failure\n", stderr)
+            exit(8)
+        }
 
         let out: [String: Any] = [
             "parity_checks": parityHaystacks.count, "format_one_decimal_checks": formatSamples.count,
@@ -402,17 +492,29 @@ struct SelectableTextViewAppKitParityRunner {
         guard resolvedAttr.string == sentence else { exit(1) }
         guard let pStyle = resolvedAttr.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle,
               abs(pStyle.lineSpacing - DS.Font.lineSpacingBodyMultiline) < 0.001 else { exit(2) }
-        guard ClippedTextMatcher.shared(for: ["unrelated_term_alpha", "unrelated_term_beta"]).matchedRanges(in: sentence, maxMatchesPerNeedle: 3).isEmpty else { exit(3) }
+        let unmatched = ClippedTextMatcher.shared(for: ["unrelated_term_alpha", "unrelated_term_beta"])
+            .matchedRanges(in: sentence, maxMatchesPerNeedle: 3)
+        guard unmatched.isEmpty else { exit(3) }
 
-        let matched = ClippedTextMatcher.shared(for: ["unrelated_term_alpha", "sustainable urban transit"]).matchedRanges(in: sentence, maxMatchesPerNeedle: 3)
+        let matched = ClippedTextMatcher.shared(for: ["unrelated_term_alpha", "sustainable urban transit"])
+            .matchedRanges(in: sentence, maxMatchesPerNeedle: 3)
         guard matched.count == 1 else { exit(4) }
         guard (sentence as NSString).substring(with: matched[0]) == "sustainable urban transit" else { exit(5) }
 
         func makeCtx(_ texts: [String]) -> ReviewQuestionClipContext {
-            ReviewQuestionClipContext(clippedTexts: texts, overlayAnchorRef: anchorRef, selectionCoordinator: coordinator,
-                                      onClipSelection: { _ in }, onQuickClip: { _ in }, onClearSelection: {}, onLookUp: { _, _ in })
+            ReviewQuestionClipContext(
+                clippedTexts: texts,
+                overlayAnchorRef: anchorRef,
+                selectionCoordinator: coordinator,
+                onClipSelection: { _ in },
+                onQuickClip: { _ in },
+                onClearSelection: {},
+                onLookUp: { _, _ in }
+            )
         }
-        let ctxA = makeCtx(["sustainable urban transit"]), ctxB = makeCtx(["sustainable urban transit"]), ctxC = makeCtx(["different phrase"])
+        let ctxA = makeCtx(["sustainable urban transit"])
+        let ctxB = makeCtx(["sustainable urban transit"])
+        let ctxC = makeCtx(["different phrase"])
         guard ctxA.isStructurallyEqual(to: ctxB), !ctxA.isStructurallyEqual(to: ctxC) else { exit(6) }
         print("OK")
     }
@@ -430,14 +532,29 @@ import IELTSData
 import IELTSViews
 import SwiftUI
 
-@MainActor final class SplitHarnessState: ObservableObject { @Published var isActive = true; @Published var leftVer = 1; @Published var rightVer = 1 }
-@MainActor final class BuildCounterBox { var leftBuilds = 0; var rightBuilds = 0 }
+@MainActor
+final class SplitHarnessState: ObservableObject {
+    @Published var isActive = true
+    @Published var leftVer = 1
+    @Published var rightVer = 1
+}
+
+@MainActor
+final class BuildCounterBox {
+    var leftBuilds = 0
+    var rightBuilds = 0
+}
 
 struct SplitIsolationHarnessView: View {
     @ObservedObject var state: SplitHarnessState
     let counter: BuildCounterBox
     var body: some View {
-        ReviewSplitContainer(ratioStorageKey: "", isActive: state.isActive, leftVersion: state.leftVer, rightVersion: state.rightVer) {
+        ReviewSplitContainer(
+            ratioStorageKey: "",
+            isActive: state.isActive,
+            leftVersion: state.leftVer,
+            rightVersion: state.rightVer
+        ) {
             let _ = { counter.leftBuilds += 1 }()
             Text("Left-\(state.leftVer)").frame(maxWidth: .infinity, maxHeight: .infinity)
         } right: {
@@ -448,22 +565,38 @@ struct SplitIsolationHarnessView: View {
 }
 
 struct HoverGuardHarnessView: View {
-    let anchorRef: ReviewOverlayAnchorRef; let coordinator: ReviewTextSelectionCoordinator
+    let anchorRef: ReviewOverlayAnchorRef
+    let coordinator: ReviewTextSelectionCoordinator
     var body: some View {
         ReviewSelectableTextView(
             plainText: "Sustainable urban transit reduces congestion across major cities.",
-            clippableTargets: [ReviewClippableTarget(phrase: "urban transit", context: "Sustainable urban transit reduces congestion across major cities.", meaningHint: "城市交通")],
-            overlayAnchorRef: anchorRef, selectionCoordinator: coordinator, onClipSelection: { _ in }, onClearSelection: {}, onLookUp: { _, _ in }
+            clippableTargets: [
+                ReviewClippableTarget(
+                    phrase: "urban transit",
+                    context: "Sustainable urban transit reduces congestion across major cities.",
+                    meaningHint: "城市交通"
+                )
+            ],
+            overlayAnchorRef: anchorRef,
+            selectionCoordinator: coordinator,
+            onClipSelection: { _ in },
+            onClearSelection: {},
+            onLookUp: { _, _ in }
         ).frame(width: 420, height: 80)
     }
 }
 
 func findFirstDescendant<T: NSView>(of type: T.Type, in view: NSView) -> T? {
     if let match = view as? T { return match }
-    for sub in view.subviews { if let found = findFirstDescendant(of: type, in: sub) { return found } }
+    for sub in view.subviews {
+        if let found = findFirstDescendant(of: type, in: sub) { return found }
+    }
     return nil
 }
-func pumpMainRunLoop(seconds: TimeInterval = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+func pumpMainRunLoop(seconds: TimeInterval = 0.05) {
+    RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+}
 
 @main
 struct Phase2PerfRuntimeRunner {
@@ -472,57 +605,89 @@ struct Phase2PerfRuntimeRunner {
         _ = NSApplication.shared
         GeistFontRegistry.registerIfNeeded()
 
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
-        let state = SplitHarnessState(), counter = BuildCounterBox()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let state = SplitHarnessState()
+        let counter = BuildCounterBox()
         let hosting = NSHostingView(rootView: SplitIsolationHarnessView(state: state, counter: counter))
         hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
-        window.contentView = hosting; hosting.layoutSubtreeIfNeeded(); pumpMainRunLoop()
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        pumpMainRunLoop()
 
         guard let splitView = findFirstDescendant(of: NSSplitView.self, in: hosting) else { exit(1) }
         guard !splitView.isHidden else { exit(2) }
-        let initL = counter.leftBuilds, initR = counter.rightBuilds
+        let initL = counter.leftBuilds
+        let initR = counter.rightBuilds
         guard initL >= 1 && initR >= 1 else { exit(3) }
 
-        state.rightVer = 2; pumpMainRunLoop()
+        state.rightVer = 2
+        pumpMainRunLoop()
         guard counter.leftBuilds == initL && counter.rightBuilds == initR + 1 else { exit(4) }
-        state.leftVer = 2; pumpMainRunLoop()
+        state.leftVer = 2
+        pumpMainRunLoop()
         guard counter.leftBuilds == initL + 1 && counter.rightBuilds == initR + 1 else { exit(5) }
 
-        let preHideL = counter.leftBuilds, preHideR = counter.rightBuilds
-        state.isActive = false; state.rightVer = 3; pumpMainRunLoop()
+        let preHideL = counter.leftBuilds
+        let preHideR = counter.rightBuilds
+        state.isActive = false
+        state.rightVer = 3
+        pumpMainRunLoop()
         guard splitView.isHidden else { exit(6) }
         guard counter.leftBuilds == preHideL && counter.rightBuilds == preHideR else { exit(7) }
 
-        state.isActive = true; pumpMainRunLoop()
+        state.isActive = true
+        pumpMainRunLoop()
         guard !splitView.isHidden else { exit(8) }
         guard counter.leftBuilds == preHideL && counter.rightBuilds == preHideR + 1 else { exit(9) }
 
-        let textHost = NSHostingView(rootView: HoverGuardHarnessView(anchorRef: ReviewOverlayAnchorRef(), coordinator: ReviewTextSelectionCoordinator()))
+        let textHost = NSHostingView(
+            rootView: HoverGuardHarnessView(
+                anchorRef: ReviewOverlayAnchorRef(),
+                coordinator: ReviewTextSelectionCoordinator()
+            )
+        )
         textHost.frame = NSRect(x: 0, y: 0, width: 460, height: 120)
-        window.contentView = textHost; textHost.layoutSubtreeIfNeeded(); pumpMainRunLoop()
+        window.contentView = textHost
+        textHost.layoutSubtreeIfNeeded()
+        pumpMainRunLoop()
         guard let tv = findFirstDescendant(of: ReviewSelectableNSTextView.self, in: textHost) else { exit(10) }
-        let ownedMouseMoved = { tv.trackingAreas.filter { $0.owner === tv && $0.options.contains(.mouseMoved) }.count }
+        let ownedMouseMoved = {
+            tv.trackingAreas.filter { $0.owner === tv && $0.options.contains(.mouseMoved) }.count
+        }
         let before = ownedMouseMoved()
         guard tv.isHoverTrackingEnabled && before >= 1 else { exit(11) }
         tv.setHoverTrackingEnabled(false)
         guard !tv.isHoverTrackingEnabled && ownedMouseMoved() == before - 1 else { exit(12) }
-        tv.setHoverTrackingEnabled(true); tv.setHoverTrackingEnabled(true)
+        tv.setHoverTrackingEnabled(true)
+        tv.setHoverTrackingEnabled(true)
         guard tv.isHoverTrackingEnabled && ownedMouseMoved() == before else { exit(13) }
 
-        var evictA = 0, evictB = 0
+        var evictA = 0
+        var evictB = 0
         let tokA = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler { evictA += 1 }
         let tokB = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler { evictB += 1 }
-        tokB.cancel(); ViewsMemoryCacheRegistry.shared.purgeAll(); pumpMainRunLoop()
+        tokB.cancel()
+        ViewsMemoryCacheRegistry.shared.purgeAll()
+        pumpMainRunLoop()
         guard evictA == 1 && evictB == 0 else { exit(14) }
-        tokA.cancel(); ViewsMemoryCacheRegistry.shared.purgeAll(); pumpMainRunLoop()
+        tokA.cancel()
+        ViewsMemoryCacheRegistry.shared.purgeAll()
+        pumpMainRunLoop()
         guard evictA == 1 else { exit(15) }
 
         let lookupBox = DictionaryLookupHostBox()
-        var boxPub = 0, storePub = 0
+        var boxPub = 0
+        var storePub = 0
         let c1 = lookupBox.objectWillChange.sink { _ in boxPub += 1 }
         let c2 = lookupBox.store.objectWillChange.sink { _ in storePub += 1 }
         lookupBox.store.trigger(term: "ubiquitous", at: CGPoint(x: 40, y: 80))
-        lookupBox.store.clear(); lookupBox.store.clear()
+        lookupBox.store.clear()
+        lookupBox.store.clear()
         _ = (c1, c2)
         guard boxPub == 0 && storePub == 2 && lookupBox.store.request == nil else { exit(16) }
         print("OK")

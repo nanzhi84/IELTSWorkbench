@@ -123,8 +123,12 @@ class TestObservabilityRecorder:
             "ui_events": ui_events, "audio_spans": audio_spans,
         })
         stats = resp["stats_after_flush"]
-        assert (resp["session_id"], resp["accepted_audio_spans"], resp["dropped_audio_spans"]) == ("sess-alpha", 2, 3)
-        assert (stats["buffered_count"], stats["total_flushed_count"], stats["dropped_short_audio_span_count"]) == (0, 14, 3)
+        assert resp["session_id"] == "sess-alpha"
+        assert resp["accepted_audio_spans"] == 2
+        assert resp["dropped_audio_spans"] == 3
+        assert stats["buffered_count"] == 0
+        assert stats["total_flushed_count"] == 14
+        assert stats["dropped_short_audio_span_count"] == 3
         assert stats["is_timer_scheduled"] is False
         assert resp["mutation_epoch_before"] == resp["mutation_epoch_after"]
 
@@ -146,7 +150,9 @@ class TestObservabilityRecorder:
             "ui_events": [{"event_type": "question_click", "entity_type": "question", "entity_id": f"q-{i}"} for i in range(20)],
         })
         ts = threshold_resp["stats_after_flush"]
-        assert ts["buffered_count"] == 0 and ts["total_flushed_count"] == 20 and ts["flush_count"] >= 1
+        assert ts["buffered_count"] == 0
+        assert ts["total_flushed_count"] == 20
+        assert ts["flush_count"] >= 1
         assert ts["is_timer_scheduled"] is False
         assert threshold_resp["mutation_epoch_before"] == threshold_resp["mutation_epoch_after"]
 
@@ -156,7 +162,10 @@ class TestObservabilityRecorder:
             "ui_events": [{"event_type": "tab_switch", "entity_type": "tab", "entity_id": f"tab-{i}"} for i in range(3)],
         })
         tms = timer_resp["stats_after_flush"]
-        assert (tms["buffered_count"], tms["total_flushed_count"], tms["flush_count"], tms["is_timer_scheduled"]) == (0, 3, 1, False)
+        assert tms["buffered_count"] == 0
+        assert tms["total_flushed_count"] == 3
+        assert tms["flush_count"] == 1
+        assert tms["is_timer_scheduled"] is False
 
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM obs_ui_events;").fetchone()[0] == 23
@@ -185,13 +194,19 @@ class TestCaptureQualityAuditor:
         })
         assert listening_res["anomalies"] == [] and listening_res["anomalies_json"] == "[]"
         assert listening_res["has_regression"] is False
-        assert listening_res["metrics"]["is_full_test"] is True and listening_res["metrics"]["expected_questions"] == 40
+        assert listening_res["metrics"]["is_full_test"] is True
+        assert listening_res["metrics"]["expected_questions"] == 40
         assert listening_res["richness_score"] == 168
 
         passage3_res = _audit_draft(db_path, {
             "mode": "objective", "skill": "reading", "total_questions": 14,
             "items": _obj_items(range(27, 41), lambda _: 3, ans="TRUE", prefix="Passage 3 Q"),
-            "materials": [{"part": 3, "title": "Passage 3", "content_blocks": [{"id": "b1", "label": "A", "text": "Paragraph A content"}], "question_groups": []}],
+            "materials": [{
+                "part": 3,
+                "title": "Passage 3",
+                "content_blocks": [{"id": "b1", "label": "A", "text": "Paragraph A content"}],
+                "question_groups": [],
+            }],
         })
         assert passage3_res["metrics"]["is_full_test"] is False
         assert passage3_res["anomalies"] == []
@@ -224,10 +239,10 @@ class TestCaptureQualityAuditor:
         assert res["has_regression"] is True
         m = res["metrics"]
         assert m["missing_question_numbers"] == [20, 40]
-        assert (
-            m["missing_correct_answer_count"], m["missing_question_text_count"],
-            m["missing_transcript_excerpt_count"], m["missing_official_explanation_count"],
-        ) == (1, 38, 38, 38)
+        assert m["missing_correct_answer_count"] == 1
+        assert m["missing_question_text_count"] == 38
+        assert m["missing_transcript_excerpt_count"] == 38
+        assert m["missing_official_explanation_count"] == 38
 
         task1_missing = _audit_draft(db_path, {
             "mode": "writing", "task_type": "task1", "prompt_text": "The chart below shows...",
@@ -272,7 +287,12 @@ class TestCaptureQualityAuditor:
         pre_cache_listening = _audit_draft(db_path, {
             "mode": "objective", "skill": "listening", "total_questions": 10,
             "items": _obj_items(range(1, 11), lambda _: 1, ans="a"),
-            "materials": [{"part": 1, "content_blocks": [{"id": "b1", "text": "Hello"}], "audio_url": "https://cdn.koolearn.com/p1.mp3", "audio_local_path": ""}],
+            "materials": [{
+                "part": 1,
+                "content_blocks": [{"id": "b1", "text": "Hello"}],
+                "audio_url": "https://cdn.koolearn.com/p1.mp3",
+                "audio_local_path": "",
+            }],
             "check_local_media_cache": False,
         })
         assert pre_cache_listening["anomalies"] == []
@@ -292,7 +312,12 @@ class TestCaptureQualityAuditor:
             "mode": "objective", "skill": "listening", "total_questions": 20,
             "items": _obj_items(range(1, 21), lambda q: 1 if q <= 10 else 2, ans="x"),
             "materials": [
-                {"part": 1, "content_blocks": [{"id": "p1-b1", "text": "Part 1 script"}], "audio_url": "https://cdn.koolearn.com/p1.mp3", "audio_local_path": "audio/p1.mp3"},
+                {
+                    "part": 1,
+                    "content_blocks": [{"id": "p1-b1", "text": "Part 1 script"}],
+                    "audio_url": "https://cdn.koolearn.com/p1.mp3",
+                    "audio_local_path": "audio/p1.mp3",
+                },
                 {"part": 2, "content_blocks": [], "audio_url": "https://cdn.koolearn.com/p2.mp3", "audio_local_path": "audio/p2.mp3"},
             ],
         })
@@ -325,7 +350,8 @@ class TestRawCaptureRetention:
             ids: dict[str, int] = {}
             for label, status, created_at in seed_rows:
                 cur = conn.execute(
-                    "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, created_at) VALUES (?, ?, 'listening', ?, ?, ?);",
+                    "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, "
+                    "created_at) VALUES (?, ?, 'listening', ?, ?, ?);",
                     (f"https://ielts.koolearn.com/{label}", label, large_payload, status, created_at),
                 )
                 ids[label] = int(cur.lastrowid)
@@ -347,7 +373,9 @@ class TestRawCaptureRetention:
 
         prune_args = ("--older-than-days", "14", "--keep-latest-clean", "2")
         first = _obs("obs-prune-raw-captures", db_path, None, *prune_args)
-        assert (first["pruned_count"], first["kept_latest_clean_count"], first["preserved_anomalous_count"]) == (2, 2, 4)
+        assert first["pruned_count"] == 2
+        assert first["kept_latest_clean_count"] == 2
+        assert first["preserved_anomalous_count"] == 4
         assert first["reclaimed_bytes"] > 3000
 
         with open_conn(db_path) as conn:
@@ -374,7 +402,8 @@ class TestReadOnlyCLICommands:
         with open_conn(db_path) as conn:
             log_id = int(
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 1', 30, 7.0, 40);"
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
+                    "total_questions) VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 1', 30, 7.0, 40);"
                 ).lastrowid
             )
             blocks = [
@@ -392,15 +421,27 @@ class TestReadOnlyCLICommands:
             "session_id": "sess-report-1",
             "ui_events": [
                 {"ts": "2026-12-07T10:00:00.000Z", "event_type": "test_open", "entity_type": "practice_log", "entity_id": f"log:{log_id}"},
-                {"ts": "2026-12-07T10:01:00.000Z", "event_type": "test_leave", "entity_type": "practice_log", "entity_id": f"log:{log_id}", "duration_ms": 60000},
+                {
+                    "ts": "2026-12-07T10:01:00.000Z", "event_type": "test_leave", "entity_type": "practice_log",
+                    "entity_id": f"log:{log_id}", "duration_ms": 60000
+                },
                 {"ts": "2026-12-07T10:02:00.000Z", "event_type": "question_click", "entity_type": "question", "entity_id": "q:14"},
                 {"ts": "2026-12-07T10:03:00.000Z", "event_type": "question_click", "entity_type": "question", "entity_id": "q:14"},
                 {"ts": "2026-12-07T10:04:00.000Z", "event_type": "clip_recall", "entity_type": "clip", "entity_id": "clip:7"},
             ],
             "audio_spans": [
-                {"ts": "2026-12-07T10:00:10.000Z", "log_id": log_id, "part_index": 1, "start_sec": 8.0, "end_sec": 15.0, "playback_rate": 1.0, "trigger": "play_button"},
-                {"ts": "2026-12-07T10:00:20.000Z", "log_id": log_id, "part_index": 1, "start_sec": 11.0, "end_sec": 18.0, "playback_rate": 0.75, "trigger": "replay"},
-                {"ts": "2026-12-07T10:00:30.000Z", "log_id": log_id, "part_index": 1, "start_sec": 12.0, "end_sec": 20.0, "playback_rate": 1.0, "trigger": "block_click"},
+                {
+                    "ts": "2026-12-07T10:00:10.000Z", "log_id": log_id, "part_index": 1, "start_sec": 8.0, "end_sec": 15.0,
+                    "playback_rate": 1.0, "trigger": "play_button"
+                },
+                {
+                    "ts": "2026-12-07T10:00:20.000Z", "log_id": log_id, "part_index": 1, "start_sec": 11.0, "end_sec": 18.0,
+                    "playback_rate": 0.75, "trigger": "replay"
+                },
+                {
+                    "ts": "2026-12-07T10:00:30.000Z", "log_id": log_id, "part_index": 1, "start_sec": 12.0, "end_sec": 20.0,
+                    "playback_rate": 1.0, "trigger": "block_click"
+                },
             ],
             "capture_runs": [
                 {"run_id": "run-ok", "ts": "2026-12-07T10:00:00.000Z", "source_url": "https://ielts.koolearn.com/ok",
@@ -418,21 +459,27 @@ class TestReadOnlyCLICommands:
                 {"ts": "2026-12-07T10:00:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 120.0, "unit": "ms"},
                 {"ts": "2026-12-07T10:01:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 180.0, "unit": "ms"},
                 {"ts": "2026-12-07T10:02:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 150.0, "unit": "ms"},
-                {"ts": "2026-12-07T10:02:00.000Z", "sample_kind": "memory", "metric_name": "phys_footprint_bytes", "value": 64_000_000.0, "unit": "bytes"},
+                {
+                    "ts": "2026-12-07T10:02:00.000Z", "sample_kind": "memory", "metric_name": "phys_footprint_bytes",
+                    "value": 64_000_000.0, "unit": "bytes"
+                },
             ],
         })
 
         audit = _obs("obs-audit", db_path)
-        assert (
-            audit["total_runs_scanned"], audit["issue_count"], audit["parse_error_count"],
-            audit["anomalous_count"], audit["regression_count"],
-        ) == (3, 2, 1, 1, 1)
+        assert audit["total_runs_scanned"] == 3
+        assert audit["issue_count"] == 2
+        assert audit["parse_error_count"] == 1
+        assert audit["anomalous_count"] == 1
+        assert audit["regression_count"] == 1
         assert {item["run_id"] for item in audit["issues"]} == {"run-parse-err", "run-regressed"}
 
         summary = _obs("obs-summary", db_path)
         ui = summary["ui_events"]
         assert (ui["total_events"], ui["session_count"]) == (5, 1)
-        assert (ui["top_tests"][0]["entity_id"], ui["top_tests"][0]["count"], ui["top_tests"][0]["total_duration_ms"]) == (f"log:{log_id}", 1, 60000)
+        assert ui["top_tests"][0]["entity_id"] == f"log:{log_id}"
+        assert ui["top_tests"][0]["count"] == 1
+        assert ui["top_tests"][0]["total_duration_ms"] == 60000
         assert (ui["top_questions"][0]["entity_id"], ui["top_questions"][0]["count"]) == ("q:14", 2)
         assert ui["top_clips"][0]["entity_id"] == "clip:7"
 
@@ -447,18 +494,25 @@ class TestReadOnlyCLICommands:
         assert heat[1]["total_overlap_sec"] == pytest.approx(2.0, abs=1e-3)
 
         cr = summary["capture_runs"]
-        assert (cr["total_runs"], cr["success_count"], cr["failure_count"]) == (3, 2, 1)
+        assert cr["total_runs"] == 3
+        assert cr["success_count"] == 2
+        assert cr["failure_count"] == 1
         assert cr["effective_success_rate"] == pytest.approx(2 / 3, abs=1e-4)
 
         perf = _obs("obs-perf", db_path, None, "--live-sample")
         assert perf["total_samples"] == 4 and len(perf["by_category"]["launch"]) == 1
         tti = perf["by_category"]["launch"][0]
-        assert (tti["metric_name"], tti["count"], tti["min"], tti["max"], tti["avg"], tti["p50"], tti["latest"]) == (
-            "tti_ms", 3, 120.0, 180.0, 150.0, 150.0, 150.0
-        )
+        assert tti["metric_name"] == "tti_ms"
+        assert tti["count"] == 3
+        assert tti["min"] == 120.0
+        assert tti["max"] == 180.0
+        assert tti["avg"] == 150.0
+        assert tti["p50"] == 150.0
+        assert tti["latest"] == 150.0
         live = perf["live_sample"]
         assert live is not None and live["checkpoint"] == "cli_live_sample"
-        assert live["phys_footprint_bytes"] > 0 and live["peak_footprint_bytes"] >= live["phys_footprint_bytes"]
+        assert live["phys_footprint_bytes"] > 0
+        assert live["peak_footprint_bytes"] >= live["phys_footprint_bytes"]
         assert live["thread_count"] >= 1 and live["thermal_state"] in (0, 1, 2, 3)
         assert live["thermal_state_label"] in ("nominal", "fair", "serious", "critical")
         assert live["user_time_ms"] >= 0.0 and live["system_time_ms"] >= 0.0
@@ -467,7 +521,8 @@ class TestReadOnlyCLICommands:
         assert list(perf_mem["by_category"].keys()) == ["memory"] and perf_mem["live_sample"] is None
 
         audit_since = _obs("obs-audit", db_path, None, "--since", "2026-12-07T10:01:30.000Z")
-        assert audit_since["total_runs_scanned"] == 1 and audit_since["issues"][0]["run_id"] == "run-regressed"
+        assert audit_since["total_runs_scanned"] == 1
+        assert audit_since["issues"][0]["run_id"] == "run-regressed"
 
         gap_res = _audit_draft(db_path, {
             "mode": "objective", "skill": "reading", "total_questions": 3,
@@ -476,7 +531,10 @@ class TestReadOnlyCLICommands:
                 {"q_num": 14, "part": 2, "question_text": "Q14 dup", "user_answer": "A", "correct_answer": "A", "is_correct": True},
                 {"q_num": 17, "part": 2, "question_text": "Q17", "user_answer": "B", "correct_answer": "B", "is_correct": True},
             ],
-            "materials": [{"part": 2, "question_groups": [{"group_index": 1, "q_start": 14, "q_end": 17, "question_type": "map_labeling"}]}],
+            "materials": [{
+                "part": 2,
+                "question_groups": [{"group_index": 1, "q_start": 14, "q_end": 17, "question_type": "map_labeling"}],
+            }],
         })
         assert {"duplicate_question_numbers", "question_number_gap", "missing_diagram_image"}.issubset(
             {a["code"] for a in gap_res["anomalies"]}
@@ -543,18 +601,25 @@ class TestReadOnlyCLICommands:
             and audit["outcome_counts"]["user_dismissed"] == 2
             and audit["outcome_counts"]["parse_error"] == 1
         )
-        assert (
-            audit["parse_error_count"], audit["media_failed_count"], audit["incomplete_count"],
-            audit["anomalous_count"], audit["regression_count"], audit["issue_count"],
-        ) == (1, 0, 0, 0, 0, 1)
+        assert audit["parse_error_count"] == 1
+        assert audit["media_failed_count"] == 0
+        assert audit["incomplete_count"] == 0
+        assert audit["anomalous_count"] == 0
+        assert audit["regression_count"] == 0
+        assert audit["issue_count"] == 1
         assert [item["run_id"] for item in audit["issues"]] == ["run-real-parse-err"]
 
         summary = _obs("obs-summary", db_path)
         ui = summary["ui_events"]
         assert ui["total_events"] == 2
         assert (ui["by_event_type"]["capture_sheet_open"], ui["by_event_type"]["capture_queued"]) == (1, 1)
-        assert (ui["top_tests"], ui["top_questions"], ui["top_clips"]) == ([], [], [])
+        assert ui["top_tests"] == []
+        assert ui["top_questions"] == []
+        assert ui["top_clips"] == []
 
         cap = summary["capture_runs"]
-        assert (cap["total_runs"], cap["success_count"], cap["failure_count"], cap["by_outcome"]["user_dismissed"]) == (4, 1, 1, 2)
+        assert cap["total_runs"] == 4
+        assert cap["success_count"] == 1
+        assert cap["failure_count"] == 1
+        assert cap["by_outcome"]["user_dismissed"] == 2
         assert cap["effective_success_rate"] == pytest.approx(0.5, abs=1e-4)

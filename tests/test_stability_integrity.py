@@ -351,12 +351,16 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
                 "allow_reuse": False, "image_local_paths": [map_rel],
             }])
             conn.execute(
-                "INSERT INTO practice_materials (log_id, part, title, audio_local_path, question_groups_json) VALUES (?, 2, 'Part 2 Map', ?, ?);",
+                "INSERT INTO practice_materials (log_id, part, title, audio_local_path, question_groups_json) "
+                "VALUES (?, 2, 'Part 2 Map', ?, ?);",
                 (log_id, symlinked_audio_abs, groups_json),
             )
             conn.execute(
                 """
-                INSERT INTO writing_submissions (task_type, test_name, prompt_text, image_path, extra_image_paths_json, essay_text, word_count)
+                INSERT INTO writing_submissions (
+                    task_type, test_name, prompt_text, image_path,
+                    extra_image_paths_json, essay_text, word_count
+                )
                 VALUES ('task1', '剑16 Test 1 Task 1', 'Two charts', '', ?, 'Essay', 180);
                 """,
                 (json.dumps([extra_chart_rel]),),
@@ -518,7 +522,9 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
             {"selected_text": "instinct", "context_sentence": sentence, "highlight_start": 19, "highlight_end": 27},
             db_path,
         )
-        assert (resolved["selected_text"], resolved["highlight_start"], resolved["highlight_end"]) == ("instinct", 18, 26)
+        assert resolved["selected_text"] == "instinct"
+        assert resolved["highlight_start"] == 18
+        assert resolved["highlight_end"] == 26
         assert sentence[18:26] == "instinct"
 
     def test_fast_db_stats_and_legacy_heading_instruction_preservation(self, tmp_path: Path) -> None:
@@ -541,7 +547,10 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
             ).lastrowid
             conn.execute(
                 """
-                INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, correct_answer, is_correct, is_guessed, auto_error_type)
+                INSERT INTO question_items (
+                    log_id, q_num, part, question_type, question_text,
+                    user_answer, correct_answer, is_correct, is_guessed, auto_error_type
+                )
                 VALUES (?, 14, 2, 'heading', ?, 'i', 'ii', 0, 0, 'locator_miss'),
                        (?, 15, 2, 'heading', ?, 'ii', 'i', 1, 1, 'guessed_lucky'),
                        (?, 1, 1, 'tfng', 'Statement 1', 'TRUE', 'TRUE', 1, 1, 'guessed_lucky');
@@ -558,7 +567,9 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
             conn.commit()
 
         stats = _cli("db-stats", {"skill": "reading", "only_wrong": True, "error_code": "locator_miss"}, db_path)
-        assert (stats["backfill_count"], stats["clip_consolidation_count"], stats["first_matching_log_id"]) == (2, 1, log1)
+        assert stats["backfill_count"] == 2
+        assert stats["clip_consolidation_count"] == 1
+        assert stats["first_matching_log_id"] == log1
 
         stats_guessed = _cli("db-stats", {"skill": "reading", "only_wrong": True, "error_code": "guessed_lucky"}, db_path)
         assert stats_guessed["first_matching_log_id"] is None

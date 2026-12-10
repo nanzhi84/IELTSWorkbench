@@ -197,12 +197,16 @@ class TestUIEventHooks:
         _, clips_code = _read(VIEWS_DIR / "Clips" / "VocabClipsView.swift")
         select_body = extract_method_body(clips_code, r"\bfunc\s+selectClip\b[^{]*\{")
         g_idx, e_idx = select_body.find("guard selectedClip?.id != targetClipId"), select_body.find(".clipOpen")
-        assert g_idx != -1 and e_idx != -1 and g_idx < e_idx
+        assert g_idx != -1
+        assert e_idx != -1
+        assert g_idx < e_idx
 
         sprint_raw, sprint_code = _read(VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift")
         commit_body = extract_method_body(sprint_code, r"\bfunc\s+commitJudgment\b[^{]*\{")
         r_idx, f_idx = commit_body.find(".clipRecall"), commit_body.find("case .failure")
-        assert r_idx != -1 and f_idx != -1 and r_idx < f_idx
+        assert r_idx != -1
+        assert f_idx != -1
+        assert r_idx < f_idx
         for key in (
             '"clip_id"', '"passed"', '"mode"', '"hint_level"', '"is_override"',
             '"is_spot_check"', '"is_early_cooldown"', '"promoted"', '"demoted"',
@@ -263,11 +267,15 @@ class TestListeningAudioPlaySpans:
         c_idx = body.find("audioController.cleanup()")
         s_idx = body.find("audioController.onAudioPlaySpanCompleted = nil")
         p_idx = body.find("audioController.onPartSwitched = nil")
-        assert -1 not in (c_idx, s_idx, p_idx) and c_idx < s_idx and c_idx < p_idx
+        assert -1 not in (c_idx, s_idx, p_idx)
+        assert c_idx < s_idx
+        assert c_idx < p_idx
 
         load_body = extract_method_body(l_code, r"\bfunc\s+loadData\b[^{]*\{")
         w_idx, cfg_idx = load_body.find("wirePlaybackClockSync("), load_body.find("audioController.configure(")
-        assert w_idx != -1 and cfg_idx != -1 and w_idx < cfg_idx
+        assert w_idx != -1
+        assert cfg_idx != -1
+        assert w_idx < cfg_idx
         assert "logId: built.logId" in load_body
 
 

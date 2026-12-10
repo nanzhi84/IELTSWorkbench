@@ -281,8 +281,12 @@ struct CaptureBenchmarkLayer2Runner {
                     qNums: obj.items.map(\.qNum),
                     distinctParts: Set(obj.items.map(\.part)).filter { $0 > 0 }.sorted(),
                     questionTypes: Set(obj.items.map(\.questionType).filter { !$0.isEmpty }).sorted(),
-                    explanationCount: obj.items.filter { !$0.officialExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count,
-                    transcriptExcerptCount: obj.items.filter { !$0.transcriptExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }.count,
+                    explanationCount: obj.items.filter {
+                        !$0.officialExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }.count,
+                    transcriptExcerptCount: obj.items.filter {
+                        !$0.transcriptExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    }.count,
                     materialCount: obj.materials.count,
                     materials: obj.materials.map { mat in
                         ObjectiveMaterialSummary(

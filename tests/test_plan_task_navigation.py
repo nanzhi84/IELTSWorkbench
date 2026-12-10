@@ -28,7 +28,9 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
     ids: dict[str, int] = {}
 
     with open_conn(db_path) as conn:
-        def insert_obj(key: str, dt: str, skill: str, name: str, raw: int, band: float | None, total: int, errs: list[tuple[int, int, str]]) -> None:
+        def insert_obj(
+            key: str, dt: str, skill: str, name: str, raw: int, band: float | None, total: int, errs: list[tuple[int, int, str]]
+        ) -> None:
             log_id = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, total_questions) "
                 "VALUES (?, ?, 'koolearn', ?, ?, ?, ?);",
@@ -36,7 +38,8 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             ).lastrowid)
             ids[key] = log_id
             conn.executemany(
-                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed, auto_error_type, agy_error_type) "
+                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, "
+                "is_guessed, auto_error_type, agy_error_type) "
                 "VALUES (?, ?, ?, 'A', 'B', 0, 0, ?, ?);",
                 [(log_id, q, part, err, err) for q, part, err in errs],
             )
@@ -63,7 +66,8 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
 
         # Writing: Cam 16 Test 1 Task 1 (graded) + Task 2 (submitted)
         ids["w_t1"] = int(conn.execute(
-            "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall) "
+            "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, "
+            "duration_sec, status, band_overall) "
             "VALUES ('task1', '剑16 Test 1 Task 1', 'Charts prompt', 'Task 1 essay body', 160, 1020, 'graded', 5.0);"
         ).lastrowid)
         ids["w_t1_log"] = int(conn.execute(
@@ -72,13 +76,15 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             (ids["w_t1"],),
         ).lastrowid)
         ids["w_t2"] = int(conn.execute(
-            "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall) "
+            "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, "
+            "duration_sec, status, band_overall) "
             "VALUES ('task2', '剑16 Test 1 Task 2', 'History of houses prompt', 'Task 2 essay body', 272, 2340, 'submitted', NULL);"
         ).lastrowid)
 
         # Speaking: 2 sessions
         ids["s1"] = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score) "
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+            "lr_score, gra_score, p_score) "
             "VALUES ('2026-12-05', 'Hometown & Daily Routine', 14, 6.0, 6.0, 5.5, 5.5, 6.0);"
         ).lastrowid)
         ids["s1_log"] = int(conn.execute(
@@ -87,7 +93,8 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             (ids["s1"],),
         ).lastrowid)
         ids["s2"] = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score) "
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+            "lr_score, gra_score, p_score) "
             "VALUES ('2026-12-06', 'Urban Green Spaces', 15, 6.5, 6.5, 6.0, 6.0, 6.5);"
         ).lastrowid)
         conn.commit()
@@ -125,18 +132,29 @@ class TestPracticeTargetResolution:
         db_path = tmp_path / "practice.db"
         init_db(db_path)
         res = _resolve_plan_target(db_path, "practice:writing?entry=cambridge&book=16&test=1&task=2")
-        assert res["kind"] == "practice" and res["is_jumpable"] is True and res.get("review") is None
+        assert res["kind"] == "practice"
+        assert res["is_jumpable"] is True
+        assert res.get("review") is None
         p = res["practice"]
-        assert (p["skill"], p["entry"], p["path"], p["book"], p["test"], p["task"]) == (
-            "writing", "cambridge", "/ielts/practice/write/", 16, 1, 2
-        )
+        assert p["skill"] == "writing"
+        assert p["entry"] == "cambridge"
+        assert p["path"] == "/ielts/practice/write/"
+        assert p["book"] == 16
+        assert p["test"] == 1
+        assert p["task"] == 2
 
     def test_canonical_listening_reading_mock_and_zhenjing_entries(self, tmp_path: Path) -> None:
         db_path = tmp_path / "practice.db"
         init_db(db_path)
         cases = (
-            ("practice:listening?entry=cambridge&book=16&test=2", {"skill": "listening", "entry": "cambridge", "path": "/ielts/practice/listen/", "book": 16, "test": 2, "task": None}),
-            ("practice:reading?entry=cambridge&book=16&test=2", {"skill": "reading", "entry": "cambridge", "path": "/ielts/practice/read/", "book": 16, "test": 2}),
+            (
+                "practice:listening?entry=cambridge&book=16&test=2",
+                {"skill": "listening", "entry": "cambridge", "path": "/ielts/practice/listen/", "book": 16, "test": 2, "task": None},
+            ),
+            (
+                "practice:reading?entry=cambridge&book=16&test=2",
+                {"skill": "reading", "entry": "cambridge", "path": "/ielts/practice/read/", "book": 16, "test": 2},
+            ),
             ("practice:listening?entry=mock&book=18&test=4", {"entry": "mock", "path": "/ielts/newmock/", "book": 18, "test": 4}),
             ("practice:writing?entry=zhenjing", {"entry": "zhenjing", "path": "/ielts/practice/practical/write/"}),
         )
@@ -155,8 +173,16 @@ class TestPracticeTargetResolution:
             ("/ielts/practice/write/", "cambridge", {"/ielts/practice/write/"}),
             ("/ielts/practice/practical/write/", "zhenjing", {"/ielts/practice/practical/write/"}),
             ("/ielts/newmock/", "mock", {"/ielts/newmock/"}),
-            ("https://liuxue.koolearn.com/ielts/practice/write/", "cambridge", {"/ielts/practice/write/", "https://liuxue.koolearn.com/ielts/practice/write/"}),
-            ("https://ielts.koolearn.com/ielts/practice/listen/", "cambridge", {"/ielts/practice/listen/", "https://ielts.koolearn.com/ielts/practice/listen/"}),
+            (
+                "https://liuxue.koolearn.com/ielts/practice/write/",
+                "cambridge",
+                {"/ielts/practice/write/", "https://liuxue.koolearn.com/ielts/practice/write/"},
+            ),
+            (
+                "https://ielts.koolearn.com/ielts/practice/listen/",
+                "cambridge",
+                {"/ielts/practice/listen/", "https://ielts.koolearn.com/ielts/practice/listen/"},
+            ),
         ):
             res = _resolve_plan_target(db_path, raw)
             assert res["kind"] == "practice" and res["is_jumpable"] is True
@@ -168,11 +194,16 @@ class TestReviewTargetResolution:
         db_path = tmp_path / "nav.db"
         ids = _seed_navigation_db(db_path)
         res = _resolve_plan_target(db_path, f"review:listening?log_id={ids['l_p2']}&test=%E5%89%9116%20Test%201&part=2")
-        assert res["kind"] == "review" and res["is_jumpable"] is True and res.get("practice") is None
+        assert res["kind"] == "review"
+        assert res["is_jumpable"] is True
+        assert res.get("practice") is None
         rev = res["review"]
-        assert (rev["skill"], rev["record_id"], rev["preferred_part"], rev.get("error_filter"), rev["clears_error_filter"], rev["found"]) == (
-            "listening", ids["l_p2"], 2, None, True, True
-        )
+        assert rev["skill"] == "listening"
+        assert rev["record_id"] == ids["l_p2"]
+        assert rev["preferred_part"] == 2
+        assert rev.get("error_filter") is None
+        assert rev["clears_error_filter"] is True
+        assert rev["found"] is True
 
     def test_test_and_part_resolve_both_percent_encoded_and_raw_cjk_names(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nav.db"
@@ -185,7 +216,10 @@ class TestReviewTargetResolution:
             res = _resolve_plan_target(db_path, target)
             assert res["kind"] == "review" and res["is_jumpable"] is True
             rev = res["review"]
-            assert rev["skill"] == skill and rev["record_id"] == rec_id and rev["preferred_part"] == part and rev["found"] is True
+            assert rev["skill"] == skill
+            assert rev["record_id"] == rec_id
+            assert rev["preferred_part"] == part
+            assert rev["found"] is True
             if check_clear:
                 assert rev["clears_error_filter"] is True
 
@@ -194,7 +228,8 @@ class TestReviewTargetResolution:
         ids = _seed_navigation_db(db_path)
 
         test_only = _resolve_plan_target(db_path, "review:reading?test=剑16 Test 1")["review"]
-        assert test_only["found"] is True and test_only["record_id"] in {ids["r_p1"], ids["r_p2"], ids["r_p3"]}
+        assert test_only["found"] is True
+        assert test_only["record_id"] in {ids["r_p1"], ids["r_p2"], ids["r_p3"]}
         assert test_only.get("error_filter") is None and test_only["clears_error_filter"] is True
 
         for target, skill, rec_id, err in (
@@ -204,15 +239,19 @@ class TestReviewTargetResolution:
             res = _resolve_plan_target(db_path, target)
             assert res["kind"] == "review"
             rev = res["review"]
-            assert (rev["skill"], rev["record_id"], rev["error_filter"], rev["clears_error_filter"], rev["found"]) == (
-                skill, rec_id, err, False, True
-            )
+            assert rev["skill"] == skill
+            assert rev["record_id"] == rec_id
+            assert rev["error_filter"] == err
+            assert rev["clears_error_filter"] is False
+            assert rev["found"] is True
 
     def test_skill_mismatch_on_explicit_log_id_falls_back_to_test_and_part(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nav.db"
         ids = _seed_navigation_db(db_path)
         rev = _resolve_plan_target(db_path, f"review:reading?log_id={ids['l_p2']}&test=%E5%89%9116%20Test%201&part=2")["review"]
-        assert (rev["skill"], rev["record_id"], rev["found"]) == ("reading", ids["r_p2"], True)
+        assert rev["skill"] == "reading"
+        assert rev["record_id"] == ids["r_p2"]
+        assert rev["found"] is True
 
     def test_writing_and_speaking_review_resolution(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nav.db"
@@ -226,7 +265,9 @@ class TestReviewTargetResolution:
         ):
             res = _resolve_plan_target(db_path, target)
             assert res["kind"] == "review"
-            assert (res["review"]["skill"], res["review"]["record_id"], res["review"]["found"]) == (skill, rec_id, True)
+            assert res["review"]["skill"] == skill
+            assert res["review"]["record_id"] == rec_id
+            assert res["review"]["found"] is True
 
     def test_review_skill_aliases_normalize_to_canonical_skills(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nav.db"
@@ -239,7 +280,9 @@ class TestReviewTargetResolution:
         ):
             res = _resolve_plan_target(db_path, target)
             assert res["kind"] == "review" and res["is_jumpable"] is True
-            assert (res["review"]["skill"], res["review"]["record_id"], res["review"]["found"]) == (skill, rec_id, True)
+            assert res["review"]["skill"] == skill
+            assert res["review"]["record_id"] == rec_id
+            assert res["review"]["found"] is True
 
     def test_missing_review_records_fallback_gracefully_with_found_false(self, tmp_path: Path) -> None:
         empty_db = tmp_path / "empty_review.db"
@@ -252,7 +295,9 @@ class TestReviewTargetResolution:
         ):
             res = _resolve_plan_target(empty_db, target)
             assert res["kind"] == "review" and res["is_jumpable"] is True
-            assert res["review"]["skill"] == skill and res["review"]["found"] is False and res["review"].get("record_id") is None
+            assert res["review"]["skill"] == skill
+            assert res["review"]["found"] is False
+            assert res["review"].get("record_id") is None
 
     def test_six_atomic_cam16_plan_targets_resolve_deterministically(self, tmp_path: Path) -> None:
         db_path = tmp_path / "nav.db"
@@ -263,14 +308,18 @@ class TestReviewTargetResolution:
 
         t2 = _resolve_plan_target(db_path, "practice:writing?entry=cambridge&book=16&test=1&task=2")
         assert t2["kind"] == "practice" and t2["practice"]["path"] == "/ielts/practice/write/"
-        assert (t2["practice"]["book"], t2["practice"]["test"], t2["practice"]["task"]) == (16, 1, 2)
+        assert t2["practice"]["book"] == 16
+        assert t2["practice"]["test"] == 1
+        assert t2["practice"]["task"] == 2
 
         for target, rec_id in (
             (f"review:listening?log_id={ids['l_p2']}&test=%E5%89%9116%20Test%201&part=2", ids["l_p2"]),
             (f"review:reading?log_id={ids['r_p2']}&test=%E5%89%9116%20Test%201&part=2", ids["r_p2"]),
         ):
             res = _resolve_plan_target(db_path, target)
-            assert res["kind"] == "review" and res["review"]["record_id"] == rec_id and res["review"]["clears_error_filter"] is True
+            assert res["kind"] == "review"
+            assert res["review"]["record_id"] == rec_id
+            assert res["review"]["clears_error_filter"] is True
 
         for target, path in (
             ("practice:listening?entry=cambridge&book=16&test=2", "/ielts/practice/listen/"),

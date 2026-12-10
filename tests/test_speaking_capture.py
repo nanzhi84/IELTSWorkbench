@@ -78,7 +78,10 @@ def _cam16_part1_next_data(tab: str = "highScore") -> dict[str, Any]:
             "questionInfoList": [
                 {
                     "questionInfo": {
-                        **{k: item[k] for k in ("id", "labelId", "type", "parentQuestionCode", "serialNumber", "ieltsName", "questionName", "questionType", "questionIndex")},
+                        **{k: item[k] for k in (
+                            "id", "labelId", "type", "parentQuestionCode", "serialNumber", "ieltsName", "questionName",
+                            "questionType", "questionIndex"
+                        )},
                         "question": {
                             "stem": item["question"]["stem"], "listenUrl": item["question"]["listenUrl"],
                             "listen_text": item["question"]["listen_text"],
@@ -104,7 +107,13 @@ class TestSpeakingBridgeCapture:
             "nextData": _cam16_part1_next_data("my"),
             "steps": [
                 _fetch(f"{API_BASE}/recordingWall/list?childQuestionCode=ielts--c16_ky_t1_p1__1",
-                       {"status": 0, "data": {"resultList": [{"recordingUrl": "https://example.invalid/recording-wall/stranger_1.mp3", "userType": 0}]}}),
+                       {
+                           "status": 0,
+                           "data": {"resultList": [{
+                               "recordingUrl": "https://example.invalid/recording-wall/stranger_1.mp3",
+                               "userType": 0,
+                           }]},
+                       }),
                 *(_fetch(f"{API_BASE}/recordingWall/{ep}?id=1", {"status": 0}) for ep in ("play", "support", "report", "upperWall")),
                 _student_list_step("ielts--c16_ky_t1_p1", "ielts--c16_ky_t1_p1__1", rec_url, base_ms),
                 _get_answer_step(998877, "ielts--c16_ky_t1_p1__1", rec_url),
@@ -115,7 +124,10 @@ class TestSpeakingBridgeCapture:
         cached = [u.lower() for u in result["cachedUrls"]]
         assert any("recordingwall/studentlist" in u for u in cached)
         assert any("recordingwall/getanswerbyresultid" in u for u in cached)
-        for blocked in ("recordingwall/list", "recordingwall/play", "recordingwall/support", "recordingwall/report", "recordingwall/upperwall"):
+        for blocked in (
+            "recordingwall/list", "recordingwall/play", "recordingwall/support", "recordingwall/report",
+            "recordingwall/upperwall"
+        ):
             assert not any(blocked in u for u in cached), f"{blocked} must remain ignored"
 
     def test_incremental_q1_to_q4_and_rerecord_with_query_only_replacestate(self) -> None:
@@ -226,7 +238,8 @@ class TestSpeakingBridgeCapture:
                         "parentQuestionCode": "ielts--c16_ky_t1_p2", "serialNumber": None,
                         "ieltsName": "剑16 Test 1 Part 2", "questionName": "旅游景点", "questionType": "oral",
                         "question": {
-                            "stem": "<strong>Describe a tourist attraction you enjoyed visiting.</strong> <br> <br>You should say: <br>what this tourist attraction is",
+                            "stem": "<strong>Describe a tourist attraction you enjoyed visiting.</strong> <br> "
+                            "<br>You should say: <br>what this tourist attraction is",
                             "listenUrl": [f"{PROMPT_BASE}/p2_cue.mp3"],
                             "model_answer_url": "https://example.invalid/chuguo/ielts/sample_p2.mp3",
                             "recording_time": {"time": "120", "type": 1},
@@ -241,7 +254,10 @@ class TestSpeakingBridgeCapture:
             "startMs": base_ms,
             "nextData": p2_next_data,
             "steps": [
-                _student_list_step("ielts--c16_ky_t1_p2", "ielts--c16_ky_t1_p2", f"{REC_BASE}/ieltsRecord_1796700400000.mp3", base_ms, 108400, 70022),
+                _student_list_step(
+                    "ielts--c16_ky_t1_p2", "ielts--c16_ky_t1_p2", f"{REC_BASE}/ieltsRecord_1796700400000.mp3", base_ms, 108400,
+                    70022
+                ),
                 {"type": "advance", "ms": 1000},
             ],
         })
@@ -249,11 +265,13 @@ class TestSpeakingBridgeCapture:
         msg = result["autoCaptures"][0]["message"]
         assert msg["source_fingerprint"] == f"koolearn:speaking:q:4180:{local_ymd_from_ms(base_ms)}"
         sl = msg["payload"]["dom"]["next_data_speaking_list"]
-        assert len(sl) == 1 and (sl[0]["serialNumber"], sl[0]["parentQuestionCode"], sl[0]["question"]["listenUrl"]) == (
-            "ielts--c16_ky_t1_p2", "ielts--c16_ky_t1_p2", [f"{PROMPT_BASE}/p2_cue.mp3"]
-        )
+        assert len(sl) == 1
+        assert sl[0]["serialNumber"] == "ielts--c16_ky_t1_p2"
+        assert sl[0]["parentQuestionCode"] == "ielts--c16_ky_t1_p2"
+        assert sl[0]["question"]["listenUrl"] == [f"{PROMPT_BASE}/p2_cue.mp3"]
         reported = _reported_urls(result)
-        assert f"{PROMPT_BASE}/p2_cue.mp3" in reported and f"{REC_BASE}/ieltsRecord_1796700400000.mp3" in reported
+        assert f"{PROMPT_BASE}/p2_cue.mp3" in reported
+        assert f"{REC_BASE}/ieltsRecord_1796700400000.mp3" in reported
         assert "https://example.invalid/chuguo/ielts/sample_p2.mp3" not in reported
 
     def test_seasonal_part23_preserves_two_question_datas_and_dual_result_ids(self) -> None:
@@ -268,11 +286,21 @@ class TestSpeakingBridgeCapture:
                 _fetch(f"{API_BASE}/label/orderQuestionList?parentLabelId=1353", fixture["pinned_cache"][0]["body"]),
                 _fetch(f"{API_BASE}/question/getQuestionData?id=8001", fixture["pinned_cache"][1]["body"], method="POST"),
                 _fetch(f"{API_BASE}/question/getQuestionData?id=8002", fixture["pinned_cache"][2]["body"], method="POST"),
-                _fetch(f"{API_BASE}/study/submitOralAnswer", {"status": 0, "data": 88101}, method="POST", req=fixture["network_cache"][0]["request_body"]),
+                _fetch(
+                    f"{API_BASE}/study/submitOralAnswer",
+                    {"status": 0, "data": 88101},
+                    method="POST",
+                    req=fixture["network_cache"][0]["request_body"],
+                ),
                 {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&test=88101"},
                 {"type": "advance", "ms": 1000},
                 {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101"},
-                _fetch(f"{API_BASE}/study/submitOralAnswer", {"status": 0, "data": 88102}, method="POST", req=fixture["network_cache"][2]["request_body"]),
+                _fetch(
+                    f"{API_BASE}/study/submitOralAnswer",
+                    {"status": 0, "data": 88102},
+                    method="POST",
+                    req=fixture["network_cache"][2]["request_body"],
+                ),
                 {"type": "replaceState", "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101&test2=88102"},
                 {"type": "advance", "ms": 1000},
             ],
@@ -311,7 +339,11 @@ class TestSpeakingBridgeCapture:
             "nextData": _cam16_part1_next_data("highScore"),
             "resourceEntries": [
                 {"name": "https://example.invalid/recording-wall/stranger_resource_timing.mp3", "initiatorType": "audio", "startTime": 100},
-                {"name": "https://example.invalid/yd/imfile/teacher/teacher_resource_timing.mp3", "initiatorType": "audio", "startTime": 120},
+                {
+                    "name": "https://example.invalid/yd/imfile/teacher/teacher_resource_timing.mp3",
+                    "initiatorType": "audio",
+                    "startTime": 120,
+                },
             ],
             "steps": [
                 {"type": "playAudioSelector", "selector": ".teacher-audio"},
@@ -323,7 +355,8 @@ class TestSpeakingBridgeCapture:
         })
 
         combined = _reported_urls(result) | set(result["captures"]["high_score"]["dom"]["observed_audio_urls"])
-        assert f"{PROMPT_BASE}/p1_q1.mp3" in combined and f"{REC_BASE}/ieltsRecord_1796700000000.mp3" in combined
+        assert f"{PROMPT_BASE}/p1_q1.mp3" in combined
+        assert f"{REC_BASE}/ieltsRecord_1796700000000.mp3" in combined
         for leaked in ("yd/imfile/teacher/", "stranger_wall_1.mp3", "stranger_resource_timing.mp3",
                        "stranger_new_audio.mp3", "blob:", "/chuguo/ielts/sample_"):
             assert not any(leaked in u for u in combined), f"Leaked forbidden audio: {leaked} in {combined}"
@@ -368,7 +401,8 @@ class TestSpeakingBridgeCapture:
             "steps": [
                 _fetch(f"{API_BASE}/question/getQuestionData?id=4179", _cam16_part1_question_data(), method="POST"),
                 _submit_oral_step("ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3",
-                                  labelId=1081, parentQuestionCode="ielts--c16_ky_t1_p1", recordingTimeConsuming=30020, **{"from": "oral_answer"}),
+                                  labelId=1081, parentQuestionCode="ielts--c16_ky_t1_p1", recordingTimeConsuming=30020,
+                                  **{"from": "oral_answer"}),
                 {"type": "replaceState", "url": "/ielts/speak/answer?id=4179&test=998877"},
                 {"type": "advance", "ms": 1000},
                 {"type": "setClock", "ms": day2_ms},
@@ -420,67 +454,142 @@ def _extract_purifier_css_and_observer_js() -> tuple[str, str]:
 PURIFIER_OBSERVER_PROBE_JS = r"""
 const vm = require("vm");
 const observerSource = process.argv[1];
+
 function makeEl(tagName, { id = "", className = "", text = "", attrs = {} } = {}) {
   return {
-    nodeType: 1, tagName: tagName.toUpperCase(), id, className, _text: text,
-    children: [], parentElement: null, isConnected: true, attributes: { ...attrs },
-    get childElementCount() { return this.children.length; },
-    get textContent() { return this.children.length === 0 ? this._text : this._text + this.children.map((c) => c.textContent).join(""); },
-    getAttribute(k) { return k === "class" ? this.className : k === "id" ? this.id : (k in this.attributes ? this.attributes[k] : null); },
-    setAttribute(k, v) { this.attributes[k] = String(v); },
-    removeAttribute(k) { delete this.attributes[k]; },
-    hasAttribute(k) { return k in this.attributes; },
-    appendChild(child) { child.parentElement = this; this.children.push(child); return child; },
-    matches(sel) { return matchesSelectorList(this, sel); },
-    closest(sel) { for (let cur = this; cur; cur = cur.parentElement) if (matchesSelectorList(cur, sel)) return cur; return null; },
+    nodeType: 1,
+    tagName: tagName.toUpperCase(),
+    id,
+    className,
+    _text: text,
+    children: [],
+    parentElement: null,
+    isConnected: true,
+    attributes: { ...attrs },
+    get childElementCount() {
+      return this.children.length;
+    },
+    get textContent() {
+      if (this.children.length === 0) return this._text;
+      return this._text + this.children.map((c) => c.textContent).join("");
+    },
+    getAttribute(k) {
+      if (k === "class") return this.className;
+      if (k === "id") return this.id;
+      return k in this.attributes ? this.attributes[k] : null;
+    },
+    setAttribute(k, v) {
+      this.attributes[k] = String(v);
+    },
+    removeAttribute(k) {
+      delete this.attributes[k];
+    },
+    hasAttribute(k) {
+      return k in this.attributes;
+    },
+    appendChild(child) {
+      child.parentElement = this;
+      this.children.push(child);
+      return child;
+    },
+    matches(sel) {
+      return matchesSelectorList(this, sel);
+    },
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) {
+        if (matchesSelectorList(cur, sel)) return cur;
+      }
+      return null;
+    },
     querySelectorAll(sel) {
       const out = [];
-      (function walk(node) { for (const ch of node.children) { if (matchesSelectorList(ch, sel)) out.push(ch); walk(ch); } })(this);
+      (function walk(node) {
+        for (const ch of node.children) {
+          if (matchesSelectorList(ch, sel)) out.push(ch);
+          walk(ch);
+        }
+      })(this);
       return out;
     },
-    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelector(sel) {
+      return this.querySelectorAll(sel)[0] || null;
+    },
   };
 }
+
 function matchCompound(el, compound) {
   let rest = compound.trim();
   if (!rest || !el || el.nodeType !== 1) return false;
   const tag = rest.match(/^([a-zA-Z0-9]+)/);
-  if (tag) { if (el.tagName !== tag[1].toUpperCase()) return false; rest = rest.slice(tag[0].length); }
+  if (tag) {
+    if (el.tagName !== tag[1].toUpperCase()) return false;
+    rest = rest.slice(tag[0].length);
+  }
   while (rest.length > 0) {
     let m;
-    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) { if (el.id !== m[1]) return false; }
-    else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) { if (!(el.className || "").split(/\s+/).includes(m[1])) return false; }
-    else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) { if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false; }
-    else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) { if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false; }
-    else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) { if (String(el.getAttribute(m[1]) || "") !== m[2]) return false; }
-    else if ((m = rest.match(/^:not\(([^)]+)\)/))) { if (matchCompound(el, m[1])) return false; }
-    else return false;
+    if ((m = rest.match(/^#([a-zA-Z0-9_-]+)/))) {
+      if (el.id !== m[1]) return false;
+    } else if ((m = rest.match(/^\.([a-zA-Z0-9_-]+)/))) {
+      if (!(el.className || "").split(/\s+/).includes(m[1])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\*=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").includes(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)\^=["']([^"']*)["']\]/))) {
+      if (!String(el.getAttribute(m[1]) || "").startsWith(m[2])) return false;
+    } else if ((m = rest.match(/^\[([a-zA-Z0-9_-]+)=["']([^"']*)["']\]/))) {
+      if (String(el.getAttribute(m[1]) || "") !== m[2]) return false;
+    } else if ((m = rest.match(/^:not\(([^)]+)\)/))) {
+      if (matchCompound(el, m[1])) return false;
+    } else {
+      return false;
+    }
     rest = rest.slice(m[0].length);
   }
   return true;
 }
+
 function tokenizeComplex(sel) {
-  const tokens = [], s = sel.trim(); let i = 0;
+  const tokens = [];
+  const s = sel.trim();
+  let i = 0;
   while (i < s.length) {
     if (/\s/.test(s[i])) {
       while (i < s.length && /\s/.test(s[i])) i += 1;
-      if (i < s.length && ">~+".includes(s[i])) { tokens.push(s[i++]); while (i < s.length && /\s/.test(s[i])) i += 1; }
-      else if (tokens.length > 0) tokens.push(" ");
+      if (i < s.length && ">~+".includes(s[i])) {
+        tokens.push(s[i++]);
+        while (i < s.length && /\s/.test(s[i])) i += 1;
+      } else if (tokens.length > 0) {
+        tokens.push(" ");
+      }
       continue;
     }
-    if (">~+".includes(s[i])) { tokens.push(s[i++]); while (i < s.length && /\s/.test(s[i])) i += 1; continue; }
-    const start = i; let br = 0, pa = 0;
+    if (">~+".includes(s[i])) {
+      tokens.push(s[i++]);
+      while (i < s.length && /\s/.test(s[i])) i += 1;
+      continue;
+    }
+    const start = i;
+    let br = 0;
+    let pa = 0;
     while (i < s.length) {
       const ch = s[i];
-      if (ch === "[") br++; else if (ch === "]") br = Math.max(0, br - 1);
-      else if (ch === "(") pa++; else if (ch === ")") pa = Math.max(0, pa - 1);
-      else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) break;
+      if (ch === "[") {
+        br++;
+      } else if (ch === "]") {
+        br = Math.max(0, br - 1);
+      } else if (ch === "(") {
+        pa++;
+      } else if (ch === ")") {
+        pa = Math.max(0, pa - 1);
+      } else if (br === 0 && pa === 0 && (/\s/.test(ch) || ">~+".includes(ch))) {
+        break;
+      }
       i++;
     }
     tokens.push(s.slice(start, i));
   }
   return tokens;
 }
+
 function matchComplex(el, sel) {
   const tokens = tokenizeComplex(sel);
   if (!tokens.length) return false;
@@ -489,52 +598,126 @@ function matchComplex(el, sel) {
     if (idx === 0) return true;
     const comb = tokens[idx - 1];
     if (comb === ">") return matchAt(node.parentElement, idx - 2);
-    if (comb === " ") { for (let c = node.parentElement; c; c = c.parentElement) if (matchAt(c, idx - 2)) return true; return false; }
+    if (comb === " ") {
+      for (let c = node.parentElement; c; c = c.parentElement) {
+        if (matchAt(c, idx - 2)) return true;
+      }
+      return false;
+    }
     if (comb === "~") {
-      const p = node.parentElement; if (!p) return false;
-      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) if (matchAt(p.children[k], idx - 2)) return true;
+      const p = node.parentElement;
+      if (!p) return false;
+      for (let k = p.children.indexOf(node) - 1; k >= 0; k--) {
+        if (matchAt(p.children[k], idx - 2)) return true;
+      }
     }
     return false;
   }
   return matchAt(el, tokens.length - 1);
 }
-function matchesSelectorList(el, list) { return String(list).split(",").map((s) => s.trim()).filter(Boolean).some((s) => matchComplex(el, s)); }
+
+function matchesSelectorList(el, list) {
+  return String(list)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .some((s) => matchComplex(el, s));
+}
 
 const body = makeEl("body");
 const nextRoot = body.appendChild(makeEl("div", { id: "__next" }));
-const header = nextRoot.appendChild(makeEl("div", { className: "style_header-wrap__Wdsd5 practice-home-header" }));
-const courseNavLi = header.appendChild(makeEl("div", { className: "style_nav-menu-wrap__IrPGm" })).appendChild(makeEl("ul")).appendChild(makeEl("li"));
+const header = nextRoot.appendChild(
+  makeEl("div", { className: "style_header-wrap__Wdsd5 practice-home-header" })
+);
+const courseNavLi = header
+  .appendChild(makeEl("div", { className: "style_nav-menu-wrap__IrPGm" }))
+  .appendChild(makeEl("ul"))
+  .appendChild(makeEl("li"));
 courseNavLi.appendChild(makeEl("a", { className: "style_nav-label__pUm6N", text: "课程" }));
 const contentWrap = nextRoot.appendChild(makeEl("div", { className: "style_content-wrap__wEcq9" }));
-const speakWrap = contentWrap.appendChild(makeEl("div", { className: "style_speak__M4_rb" })).appendChild(makeEl("div", { className: "style_speak-wrap__Ss8oo" }));
-speakWrap.appendChild(makeEl("div", { className: "style_speak-main__K_P52" })).appendChild(makeEl("div", { className: "style_speak-main-top__XS4VS", text: "C16-T1-P3 旅游景点" }));
-const vipUpsellBtn = speakWrap.appendChild(makeEl("div", { className: "style_speak-sider___PPFv" })).appendChild(makeEl("a", { className: "style_vip-btn__abc", text: "开通VIP" }));
+const speakWrap = contentWrap
+  .appendChild(makeEl("div", { className: "style_speak__M4_rb" }))
+  .appendChild(makeEl("div", { className: "style_speak-wrap__Ss8oo" }));
+speakWrap
+  .appendChild(makeEl("div", { className: "style_speak-main__K_P52" }))
+  .appendChild(makeEl("div", { className: "style_speak-main-top__XS4VS", text: "C16-T1-P3 旅游景点" }));
+const vipUpsellBtn = speakWrap
+  .appendChild(makeEl("div", { className: "style_speak-sider___PPFv" }))
+  .appendChild(makeEl("a", { className: "style_vip-btn__abc", text: "开通VIP" }));
 const speakFooter = contentWrap.appendChild(makeEl("div", { className: "style_footer__uSAkM" }));
-const speakFooterWrap = speakFooter.appendChild(makeEl("div", { className: "style_footer-warp__EbCPD" }));
+const speakFooterWrap = speakFooter.appendChild(
+  makeEl("div", { className: "style_footer-warp__EbCPD" })
+);
 const pagerUl = speakFooterWrap.appendChild(makeEl("ul"));
-const pagerButtons = Array.from({ length: 6 }, (_, i) => pagerUl.appendChild(makeEl("li", { className: i === 0 ? "style_active__Ovuuj" : "", text: String(i + 1) })));
+const pagerButtons = Array.from({ length: 6 }, (_, i) =>
+  pagerUl.appendChild(
+    makeEl("li", { className: i === 0 ? "style_active__Ovuuj" : "", text: String(i + 1) })
+  )
+);
 const protectedFooterProbeBtn = speakFooterWrap.appendChild(makeEl("button", { text: "立即领取" }));
-const globalFooterUpsell = nextRoot.appendChild(makeEl("div", { id: "footer", className: "style_footer-warp__F2XBv" })).appendChild(makeEl("a", { text: "新东方雅思Pro" }));
-const docEl = { classList: { _set: new Set(["ielts-wb-pure"]), toggle(c, f) { f ? this._set.add(c) : this._set.delete(c); }, contains(c) { return this._set.has(c); } } };
+const globalFooterUpsell = nextRoot
+  .appendChild(makeEl("div", { id: "footer", className: "style_footer-warp__F2XBv" }))
+  .appendChild(makeEl("a", { text: "新东方雅思Pro" }));
+const docEl = {
+  classList: {
+    _set: new Set(["ielts-wb-pure"]),
+    toggle(c, f) {
+      if (f) this._set.add(c);
+      else this._set.delete(c);
+    },
+    contains(c) {
+      return this._set.has(c);
+    },
+  },
+};
 const sandbox = {
-  URL, console, setTimeout: (fn) => { fn(); return 1; }, clearTimeout: () => {},
-  location: { href: "https://liuxue.koolearn.com/ielts/speak/4181.html", hostname: "liuxue.koolearn.com", pathname: "/ielts/speak/4181.html" },
-  document: { readyState: "complete", visibilityState: "visible", documentElement: docEl, body, querySelectorAll: (s) => body.querySelectorAll(s), querySelector: (s) => body.querySelector(s), addEventListener: () => {} },
-  __ieltsWorkbenchDomObserver: { subscribeBodySubtree: () => {}, unsubscribeBodySubtree: () => {} },
+  URL,
+  console,
+  setTimeout(fn) {
+    fn();
+    return 1;
+  },
+  clearTimeout() {},
+  location: {
+    href: "https://liuxue.koolearn.com/ielts/speak/4181.html",
+    hostname: "liuxue.koolearn.com",
+    pathname: "/ielts/speak/4181.html",
+  },
+  document: {
+    readyState: "complete",
+    visibilityState: "visible",
+    documentElement: docEl,
+    body,
+    querySelectorAll: (s) => body.querySelectorAll(s),
+    querySelector: (s) => body.querySelector(s),
+    addEventListener: () => {},
+  },
+  __ieltsWorkbenchDomObserver: {
+    subscribeBodySubtree: () => {},
+    unsubscribeBodySubtree: () => {},
+  },
   addEventListener: () => {},
 };
-sandbox.window = sandbox; sandbox.globalThis = sandbox;
-vm.createContext(sandbox); vm.runInContext(observerSource, sandbox);
+sandbox.window = sandbox;
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(observerSource, sandbox);
 const attr = (el) => el.getAttribute("data-ielts-wb-clutter");
 const pureOnState = {
   pureClassOn: docEl.classList.contains("ielts-wb-pure"),
-  speakFooterClutter: attr(speakFooter), speakFooterWrapClutter: attr(speakFooterWrap),
-  pagerUlClutter: attr(pagerUl), pagerBtnClutters: pagerButtons.map(attr),
+  speakFooterClutter: attr(speakFooter),
+  speakFooterWrapClutter: attr(speakFooterWrap),
+  pagerUlClutter: attr(pagerUl),
+  pagerBtnClutters: pagerButtons.map(attr),
   protectedFooterProbeClutter: attr(protectedFooterProbeBtn),
-  courseNavClutter: attr(courseNavLi), vipUpsellClutter: attr(vipUpsellBtn), globalFooterUpsellClutter: attr(globalFooterUpsell),
+  courseNavClutter: attr(courseNavLi),
+  vipUpsellClutter: attr(vipUpsellBtn),
+  globalFooterUpsellClutter: attr(globalFooterUpsell),
 };
 sandbox.__ieltsWorkbenchSetPureMode(false);
-process.stdout.write(JSON.stringify({ pureOnState, pureOffClass: docEl.classList.contains("ielts-wb-pure") }));
+process.stdout.write(
+  JSON.stringify({ pureOnState, pureOffClass: docEl.classList.contains("ielts-wb-pure") })
+);
 """
 
 
@@ -545,7 +728,11 @@ class TestSpeakingPurifierSubQuestionSwitcher:
         assert 'html.ielts-wb-pure #footer,\nhtml.ielts-wb-pure #footer[class*="style_footer-warp__"]' in focus_css
         assert not re.search(r'html\.ielts-wb-pure\s+\[class\*="style_footer-warp__"\]\s*\{[^}]*display\s*:\s*none', focus_css, re.DOTALL)
 
-        dock_match = re.search(r'html\.ielts-wb-pure\s+\[class\*="style_speak__"\]\s*~\s*\[class\*="style_footer__"\][^{]*\{([^}]*)\}', focus_css, re.DOTALL)
+        dock_match = re.search(
+            r'html\.ielts-wb-pure\s+\[class\*="style_speak__"\]\s*~\s*\[class\*="style_footer__"\][^{]*\{([^}]*)\}',
+            focus_css,
+            re.DOTALL,
+        )
         assert dock_match is not None
         for prop in (r"position\s*:\s*fixed\s*!important", r"bottom\s*:\s*0\s*!important", r"left\s*:\s*0\s*!important",
                      r"right\s*:\s*0\s*!important", r"display\s*:\s*block\s*!important",
@@ -557,10 +744,21 @@ class TestSpeakingPurifierSubQuestionSwitcher:
         pad = re.search(r"padding-bottom\s*:\s*(\d+)px\s*!important", speak_match.group(1))
         assert pad is not None and int(pad.group(1)) >= 80
 
-        active_btn = re.search(r'\[class\*="style_footer-warp__"\]\s+ul\s+li\[class\*="style_active__"\][^{]*\{([^}]*)\}', focus_css, re.DOTALL)
-        assert active_btn is not None and "var(--accent)" in active_btn.group(1) and "#007aff" not in focus_css.lower()
+        active_btn = re.search(
+            r'\[class\*="style_footer-warp__"\]\s+ul\s+li\[class\*="style_active__"\][^{]*\{([^}]*)\}',
+            focus_css,
+            re.DOTALL,
+        )
+        assert active_btn is not None
+        assert "var(--accent)" in active_btn.group(1)
+        assert "#007aff" not in focus_css.lower()
 
-        for sel in ('[class*="style_speak-sider__"]', '[class*="style_sider-app-qrcode__"]', '[class*="style_isTeacher-vip__"]', '[class*="style_advert__"]'):
+        for sel in (
+            '[class*="style_speak-sider__"]',
+            '[class*="style_sider-app-qrcode__"]',
+            '[class*="style_isTeacher-vip__"]',
+            '[class*="style_advert__"]',
+        ):
             assert sel in focus_css
 
     def test_observer_script_protects_speaking_subquestion_switcher_while_tagging_clutter(self) -> None:
@@ -572,9 +770,13 @@ class TestSpeakingPurifierSubQuestionSwitcher:
         out = json.loads(proc.stdout)
         state = out["pureOnState"]
         assert state["pureClassOn"] is True and out["pureOffClass"] is False
-        assert state["speakFooterClutter"] is None and state["speakFooterWrapClutter"] is None and state["pagerUlClutter"] is None
+        assert state["speakFooterClutter"] is None
+        assert state["speakFooterWrapClutter"] is None
+        assert state["pagerUlClutter"] is None
         assert state["pagerBtnClutters"] == [None] * 6 and state["protectedFooterProbeClutter"] is None
-        assert (state["courseNavClutter"], state["vipUpsellClutter"], state["globalFooterUpsellClutter"]) == ("1", "1", "1")
+        assert state["courseNavClutter"] == "1"
+        assert state["vipUpsellClutter"] == "1"
+        assert state["globalFooterUpsellClutter"] == "1"
 
 
 class TestKoolearnPurifierAlignmentAndPalette:
@@ -616,7 +818,11 @@ class TestKoolearnPurifierAlignmentAndPalette:
         ):
             assert re.search(pat, uncommented, re.DOTALL), f"Missing CSS rule: {pat}"
 
-        stem_card = re.search(r'\[class\*="style_speak-main__"\]\s+\[class\*="style_stem-content__"\]\s*\{([^}]*)\}', uncommented, re.DOTALL)
+        stem_card = re.search(
+            r'\[class\*="style_speak-main__"\]\s+\[class\*="style_stem-content__"\]\s*\{([^}]*)\}',
+            uncommented,
+            re.DOTALL,
+        )
         assert stem_card is not None
         for prop in ("width: 100% !important", "background: var(--surface) !important", "border-radius: 12px !important"):
             assert prop in stem_card.group(1)
@@ -625,7 +831,9 @@ class TestKoolearnPurifierAlignmentAndPalette:
             r'\[class\*="style_speak-main__"\]\s+\[class\*="style_stem-audio__"\]\s+\[class\*="style_operate__"\],\s*html\.ielts-wb-pure\s+\[class\*="style_speak-main__"\]\s+\[class\*="style_Operate__"\]\s*\{([^}]*)\}',
             uncommented, re.DOTALL,
         )
-        assert operate is not None and "background-image: none !important" in operate.group(1) and "color: var(--ink-2) !important" in operate.group(1)
+        assert operate is not None
+        assert "background-image: none !important" in operate.group(1)
+        assert "color: var(--ink-2) !important" in operate.group(1)
 
     def test_cross_subpage_container_unification_and_collision_guards(self) -> None:
         uncommented = strip_css_comments(_extract_purifier_css_and_observer_js()[0])

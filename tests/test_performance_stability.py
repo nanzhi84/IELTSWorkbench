@@ -138,7 +138,12 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 "rationale": "Replace informal phrasing with precise academic collocations.",
             }],
             "model_paragraphs": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-            "criteria": {"ta": "Covers main trends accurately.", "cc": "Logical paragraph progression.", "lr": "Good range of trend verbs.", "gra": "Mostly accurate complex sentences."},
+            "criteria": {
+                "ta": "Covers main trends accurately.",
+                "cc": "Logical paragraph progression.",
+                "lr": "Good range of trend verbs.",
+                "gra": "Mostly accurate complex sentences.",
+            },
             "next_steps": ["Check subject-verb agreement in complex clauses."],
         }, ensure_ascii=False)
 
@@ -147,35 +152,65 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             t_name = f"剑16 Test {(idx - 1) % 4 + 1} Task {t_num}"
             band = 6.0 + (idx % 3) * 0.5
             sub_id = int(conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, review_json, capture_fingerprint) VALUES (?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, 'Structured response.', ?, ?);",
-                (f"task{t_num}", t_name, "Summarize the information by selecting and reporting the main features.", writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"),
+                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, "
+                "duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, "
+                "review_json, capture_fingerprint) "
+                "VALUES (?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, 'Structured response.', ?, ?);",
+                (
+                    f"task{t_num}", t_name, "Summarize the information by selecting and reporting the main features.",
+                    writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"
+                ),
             ).lastrowid)
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, criteria_json, writing_submission_id, capture_fingerprint) VALUES (?, 'writing', 'koolearn', ?, 25, ?, ?, ?, ?);",
-                (f"2026-10-{idx:02d}", t_name, band, json.dumps({"tr": 6.0, "cc": 6.5, "lr": 6.0, "gra": 6.0}), sub_id, f"stress-writing-{idx}"),
+                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, "
+                "criteria_json, writing_submission_id, capture_fingerprint) "
+                "VALUES (?, 'writing', 'koolearn', ?, 25, ?, ?, ?, ?);",
+                (
+                    f"2026-10-{idx:02d}", t_name, band, json.dumps({"tr": 6.0, "cc": 6.5, "lr": 6.0, "gra": 6.0}), sub_id,
+                    f"stress-writing-{idx}"
+                ),
             )
 
         for idx in range(1, 11):
             day, band, title = f"2026-10-{10 + idx:02d}", 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
             sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) VALUES (?, ?, 14, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');",
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+                "lr_score, gra_score, p_score, summary_md) "
+                "VALUES (?, ?, 14, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');",
                 (day, title, band, band, band),
             ).lastrowid)
             conn.executemany(
-                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
-                [(sess_id, p, f"Part {p} prompt for session {idx}", f"I rely on structured study notes to review academic passages efficiently in session {idx}.", "自然流畅；可将 study notes 升档为 consolidated revision notes。") for p in (1, 2, 3)],
+                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
+                "turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
+                [(
+                    sess_id,
+                    p,
+                    f"Part {p} prompt for session {idx}",
+                    f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
+                    "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+                ) for p in (1, 2, 3)],
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, criteria_json, speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, 14, ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, "
+                "criteria_json, speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, 14, ?, ?, ?);",
                 (day, title, band, json.dumps({"fc": band, "lr": band, "gra": 6.0, "p": 6.5}), sess_id),
             )
 
         sample_blocks = json.dumps(
-            [{"id": f"p{b}", "label": chr(64 + b), "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks and commuter habits."} for b in range(1, 5)],
+            [{
+                "id": f"p{b}",
+                "label": chr(64 + b),
+                "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks and commuter habits.",
+            } for b in range(1, 5)],
             ensure_ascii=False,
         )
         sample_groups = json.dumps(
-            [{"index": 0, "title": "Questions 1–10", "instructions": "Complete the notes below. Write ONE WORD ONLY.", "question_numbers": list(range(1, 11))}],
+            [{
+                "index": 0,
+                "title": "Questions 1–10",
+                "instructions": "Complete the notes below. Write ONE WORD ONLY.",
+                "question_numbers": list(range(1, 11)),
+            }],
             ensure_ascii=False,
         )
         q_rows: list[tuple[Any, ...]] = []
@@ -187,7 +222,8 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             test_name = f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
             practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
             log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score, total_questions, capture_fingerprint) VALUES (?, ?, 'koolearn', ?, 30, ?, ?, 50, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, "
+                "band_score, total_questions, capture_fingerprint) VALUES (?, ?, 'koolearn', ?, 30, ?, ?, 50, ?);",
                 (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
             ).lastrowid)
             if idx <= 20:
@@ -205,7 +241,9 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 ))
 
         conn.executemany(
-            "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, correct_answer, is_correct, is_guessed, auto_error_type, agy_error_type, agy_diagnosis, group_index, evidence_anchor_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, user_answer, "
+            "correct_answer, is_correct, is_guessed, auto_error_type, agy_error_type, agy_diagnosis, group_index, "
+            "evidence_anchor_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             q_rows,
         )
         conn.executemany(
@@ -226,7 +264,9 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 f"https://ielts.koolearn.com/practice/{idx}", 1 if idx % 5 == 0 else 0, idx % 3,
             ))
         conn.executemany(
-            "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, meaning, skill, source_test, source_url, is_mastered, recall_streak) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+            "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, "
+            "meaning, skill, source_test, source_url, is_mastered, recall_streak) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
             clip_rows,
         )
 
@@ -259,12 +299,30 @@ class TestPerformanceStressFixtureBuilder:
     def test_sync_main_thread_mutation_analyzer_catches_sync_and_allows_offload(self) -> None:
         sample = """
         struct BadAndGoodView: View {
-            func badSync() { _ = try? databaseManager.updateStudyClipNote(id: 1, note: "x") }
-            func badMainActorTask() { Task { _ = try? databaseManager.deleteStudyClip(id: 1) } }
-            func goodDetached() { Task.detached(priority: .userInitiated) { _ = try? db.toggleQuestionGuessed(itemId: 1, isGuessed: true) } }
-            func goodPerformAsync() { Task { _ = try? await db.performAsync { manager in try manager.upsertStudyClip(draft: d) } } }
-            nonisolated static func goodNonisolated(db: DatabaseManager) throws { _ = try db.recordStudyClipRecall(id: 1, remembered: true) }
-            func badBackOnMainQueue() { Task.detached { DispatchQueue.main.async { _ = try? db.resetStudyClipProgress(id: 1) } } }
+            func badSync() {
+                _ = try? databaseManager.updateStudyClipNote(id: 1, note: "x")
+            }
+            func badMainActorTask() {
+                Task { _ = try? databaseManager.deleteStudyClip(id: 1) }
+            }
+            func goodDetached() {
+                Task.detached(priority: .userInitiated) {
+                    _ = try? db.toggleQuestionGuessed(itemId: 1, isGuessed: true)
+                }
+            }
+            func goodPerformAsync() {
+                Task {
+                    _ = try? await db.performAsync { manager in try manager.upsertStudyClip(draft: d) }
+                }
+            }
+            nonisolated static func goodNonisolated(db: DatabaseManager) throws {
+                _ = try db.recordStudyClipRecall(id: 1, remembered: true)
+            }
+            func badBackOnMainQueue() {
+                Task.detached {
+                    DispatchQueue.main.async { _ = try? db.resetStudyClipProgress(id: 1) }
+                }
+            }
         }
         """
         violations = find_sync_main_thread_db_mutations(sample, "SampleView.swift")
@@ -340,7 +398,9 @@ class TestPhase2StaticPerformanceContracts:
     def test_koolearn_capture_bridge_avoids_reflow_storms_and_deduplicates_ipc(self) -> None:
         code = strip_js_comments_and_strings((APP_SOURCES / "Web" / "KoolearnCaptureBridge.js").read_text(encoding="utf-8"))
         assert len(re.findall(r"\.\s*innerText\b", code)) <= 3
-        assert "MutationObserver" in code and "clearTimeout" in code and "setTimeout" in code
+        assert "MutationObserver" in code
+        assert "clearTimeout" in code
+        assert "setTimeout" in code
         assert re.search(r"\b(?:visibilityState|hidden)\b", code)
         assert re.search(r"(?:fingerprint|hash|lastSent|lastSnapshot|lastPayload|dedup)", code, re.IGNORECASE)
 
@@ -350,7 +410,12 @@ class TestPhase2StaticPerformanceContracts:
         for token in ("sqlite3_reset", "sqlite3_clear_bindings", "deinit", "sqlite3_finalize"):
             assert token in code
         deinit_bodies = [extract_brace_block(code, m.end() - 1) for m in re.finditer(r"\bdeinit\s*\{", code)]
-        assert any(any(k in body or k in body.lower() for k in ("sqlite3_finalize", "finalize", "close()", "clearStatementCache")) for body in deinit_bodies)
+        assert any(any(k in body or k in body.lower() for k in (
+            "sqlite3_finalize",
+            "finalize",
+            "close()",
+            "clearStatementCache",
+        )) for body in deinit_bodies)
 
         close_bodies = [extract_brace_block(code, m.end() - 1) for m in re.finditer(r"\bfunc\s+close\s*\(\s*\)\s*\{", code)]
         if close_bodies:
@@ -359,14 +424,18 @@ class TestPhase2StaticPerformanceContracts:
                 and (cl := b.find("sqlite3_close")) != -1 and cp < cl
                 for b in close_bodies
             )
-        for pragma in ("journal_mode", "synchronous", "temp_store", "cache_size", "mmap_size", "foreign_keys", "busy_timeout", "data_version"):
+        for pragma in (
+            "journal_mode", "synchronous", "temp_store", "cache_size", "mmap_size", "foreign_keys", "busy_timeout",
+            "data_version"
+        ):
             assert re.search(rf"PRAGMA\s+{pragma}\b", source, re.IGNORECASE), f"Missing PRAGMA {pragma}"
         assert len(re.findall(r"CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS", source, re.IGNORECASE)) >= 10
 
     def test_shell_dashboard_and_reicon_perf_hardening(self) -> None:
         ctrl_code = strip_swift_comments_and_strings((APP_SOURCES / "App" / "WorkbenchController.swift").read_text(encoding="utf-8"))
         assert "WorkbenchToastStore" in ctrl_code and "WorkbenchDashboardStore" in ctrl_code
-        assert "DashboardPreparedModel" in strip_swift_comments_and_strings((VIEWS_DIR / "Dashboard" / "DashboardCharts.swift").read_text(encoding="utf-8"))
+        charts_src = (VIEWS_DIR / "Dashboard" / "DashboardCharts.swift").read_text(encoding="utf-8")
+        assert "DashboardPreparedModel" in strip_swift_comments_and_strings(charts_src)
         reicon_code = strip_swift_comments_and_strings((VIEWS_DIR / "DesignSystem" / "Reicon.swift").read_text(encoding="utf-8"))
         assert re.search(r"scaledCGPath|scaledPathCache|ScaledPathKey", reicon_code)
 
@@ -379,7 +448,11 @@ class TestPhase2StaticPerformanceContracts:
         assert re.search(r"box-shadow\s*:\s*none\s*!important", p_body)
         assert "display: none" not in p_body and "height: 0" not in p_body
 
-        bar = re.search(r'html\.ielts-wb-pure\s+\[class\*="style_title-num-place__"\]\s*>\s*\[class\*="style_title-num__"\]\s*\{([^}]*)\}', purifier_src, re.DOTALL)
+        bar = re.search(
+            r'html\.ielts-wb-pure\s+\[class\*="style_title-num-place__"\]\s*>\s*\[class\*="style_title-num__"\]\s*\{([^}]*)\}',
+            purifier_src,
+            re.DOTALL,
+        )
         assert bar is not None
         assert re.search(r"position\s*:\s*fixed\s*!important", bar.group(1))
         assert re.search(r"bottom\s*:\s*0\s*!important", bar.group(1))
@@ -408,7 +481,9 @@ class TestPhase2QuantitativeBenchmarks:
         rw = benchmarks["concurrent_rw_stress"]
         assert int(rw["readers"]) >= 4 and int(rw["writers"]) >= 1
         assert int(rw["total_read_ops"]) > 0 and int(rw["total_write_ops"]) > 0
-        assert (int(rw["busy_errors"]), int(rw["other_errors"]), int(rw["errors"])) == (0, 0, 0)
+        assert int(rw["busy_errors"]) == 0
+        assert int(rw["other_errors"]) == 0
+        assert int(rw["errors"]) == 0
 
     def test_external_sqlite_write_bumps_data_version_for_cross_process_consistency(self, tmp_path: Path) -> None:
         stress_db = tmp_path / "external_sync.db"
@@ -418,7 +493,10 @@ class TestPhase2QuantitativeBenchmarks:
             clips_before = int(reader.execute("SELECT COUNT(*) FROM study_clips;").fetchone()[0])
             with open_conn(stress_db) as writer:
                 writer.execute(
-                    "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, meaning, skill, source_test) VALUES ('external_sync_probe', 'External sync probe sentence.', 0, 19, '测试', 'reading', '剑16 Test 1');"
+                    "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, "
+                    "meaning, skill, source_test) "
+                    "VALUES ('external_sync_probe', 'External sync probe sentence.', 0, 19, '测试', 'reading', "
+                    "'剑16 Test 1');"
                 )
                 writer.commit()
             assert int(reader.execute("PRAGMA data_version;").fetchone()[0]) > dv_before

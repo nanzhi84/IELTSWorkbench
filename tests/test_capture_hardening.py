@@ -140,7 +140,10 @@ class TestPersistedCaptureRichness:
             # Tier 2 (materials only): 10 items, 5 blocks, 2 groups -> detailScore = 46
             log_t2_mat = _add_log(conn, "reading", "剑18 Test 1 Passage 2", "fp:obj:tier2_mat")
             conn.executemany(q_sql, [(log_t2_mat, q, 2, "A", "A") for q in range(14, 24)])
-            _add_mat(conn, log_t2_mat, 2, "Passage 2", blocks=_sample_blocks(5), groups=[_sample_group(0, 14, 18), _sample_group(1, 19, 23)])
+            _add_mat(
+                conn, log_t2_mat, 2, "Passage 2", blocks=_sample_blocks(5),
+                groups=[_sample_group(0, 14, 18), _sample_group(1, 19, 23)]
+            )
 
             # Tier 2 (media only): 10 items, 1 remote audio (uncached) -> detailScore = 30
             log_t2_media = _add_log(conn, "listening", "剑18 Test 1 Part 1", "fp:obj:tier2_media")
@@ -153,14 +156,36 @@ class TestPersistedCaptureRichness:
             _add_mat(conn, log_t3, 1, "Part 1", blocks=_sample_blocks(3), groups=[_sample_group(0, 1, 10)],
                      audio_url="https://chuguo-cos.koocdn.com/p1.mp3", audio_local=cached_audio_p1)
             _add_mat(conn, log_t3, 2, "Part 2", blocks=_sample_blocks(2),
-                     groups=[_sample_group(0, 11, 20, image_urls=["https://uploadimg.koolearn.com/map1.png"], image_local_paths=[cached_map])],
+                     groups=[_sample_group(
+                         0, 11, 20, image_urls=["https://uploadimg.koolearn.com/map1.png"], image_local_paths=[cached_map]
+                     )],
                      audio_url="https://chuguo-cos.koocdn.com/p2.mp3", audio_local=cached_audio_p2)
             conn.commit()
 
-        assert _richness(db_path, "  fp:obj:tier1 \n") == {"tier": 1, "detail_score": 13, "essay_normalized_text": None, "has_uncached_media": False}
-        assert _richness(db_path, "fp:obj:tier2_mat") == {"tier": 2, "detail_score": 46, "essay_normalized_text": None, "has_uncached_media": False}
-        assert _richness(db_path, "fp:obj:tier2_media") == {"tier": 2, "detail_score": 30, "essay_normalized_text": None, "has_uncached_media": True}
-        assert _richness(db_path, "fp:obj:tier3_full") == {"tier": 3, "detail_score": 116, "essay_normalized_text": None, "has_uncached_media": False}
+        assert _richness(db_path, "  fp:obj:tier1 \n") == {
+            "tier": 1,
+            "detail_score": 13,
+            "essay_normalized_text": None,
+            "has_uncached_media": False,
+        }
+        assert _richness(db_path, "fp:obj:tier2_mat") == {
+            "tier": 2,
+            "detail_score": 46,
+            "essay_normalized_text": None,
+            "has_uncached_media": False,
+        }
+        assert _richness(db_path, "fp:obj:tier2_media") == {
+            "tier": 2,
+            "detail_score": 30,
+            "essay_normalized_text": None,
+            "has_uncached_media": True,
+        }
+        assert _richness(db_path, "fp:obj:tier3_full") == {
+            "tier": 3,
+            "detail_score": 116,
+            "essay_normalized_text": None,
+            "has_uncached_media": False,
+        }
 
     def test_objective_uncached_audio_and_group_diagrams(self, tmp_path: Path) -> None:
         db_path = tmp_path / "richness_objective_media.db"
@@ -184,15 +209,28 @@ class TestPersistedCaptureRichness:
                      audio_url="https://chuguo-cos.koocdn.com/deleted.mp3", audio_local="attachments/audio/deleted.mp3")
             conn.commit()
 
-        assert _richness(db_path, "fp:uncached:audio") == {"tier": 3, "detail_score": 28, "essay_normalized_text": None, "has_uncached_media": True}
-        assert _richness(db_path, "fp:partial:diag") == {"tier": 3, "detail_score": 60, "essay_normalized_text": None, "has_uncached_media": True}
+        assert _richness(db_path, "fp:uncached:audio") == {
+            "tier": 3,
+            "detail_score": 28,
+            "essay_normalized_text": None,
+            "has_uncached_media": True,
+        }
+        assert _richness(db_path, "fp:partial:diag") == {
+            "tier": 3,
+            "detail_score": 60,
+            "essay_normalized_text": None,
+            "has_uncached_media": True,
+        }
         assert _richness(db_path, "fp:missing:disk_audio")["has_uncached_media"] is True
 
         with open_conn(db_path) as conn:
             conn.execute("UPDATE practice_materials SET audio_local_path = ? WHERE log_id = ?;", (cached_audio, log_uncached_audio))
             conn.execute(
                 "UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;",
-                (json.dumps([_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1, cached_diag_2])]), log_partial_diag),
+                (
+                    json.dumps([_sample_group(0, 1, 6, image_urls=diag_urls, image_local_paths=[cached_diag_1, cached_diag_2])]),
+                    log_partial_diag,
+                ),
             )
             conn.commit()
 
@@ -208,12 +246,36 @@ class TestPersistedCaptureRichness:
 
         with open_conn(db_path) as conn:
             _add_writing(conn, "task2", "T1 No Prompt", "   ", "  Draft essay body.\n ", 110, "fp:writing:t1")
-            _add_writing(conn, "task2", "剑18 Test 1 Task 2", "Discuss both views and give your opinion.", "\n  Public transport reduces emissions.  \n", 265, "fp:writing:t2")
-            _add_writing(conn, "task1", "剑18 Test 1 Task 1", "The bar chart illustrates...", "Overall, the trend rose steadily.", 175, "fp:writing:t3_uncached_primary",
+            _add_writing(
+                conn, "task2", "剑18 Test 1 Task 2", "Discuss both views and give your opinion.",
+                "\n  Public transport reduces emissions.  \n", 265, "fp:writing:t2"
+            )
+            _add_writing(
+                conn,
+                "task1",
+                "剑18 Test 1 Task 1",
+                "The bar chart illustrates...",
+                "Overall, the trend rose steadily.",
+                175,
+                "fp:writing:t3_uncached_primary",
                          image_path="https://uploadimg.koolearn.com/chart1.png")
-            _add_writing(conn, "task1", "剑18 Test 2 Task 1", "The two maps compare...", "  The island underwent major changes.  ", 180, "fp:writing:t3_uncached_extra",
+            _add_writing(
+                conn,
+                "task1",
+                "剑18 Test 2 Task 1",
+                "The two maps compare...",
+                "  The island underwent major changes.  ",
+                180,
+                "fp:writing:t3_uncached_extra",
                          image_path=chart_primary, extra_images='["https://uploadimg.koolearn.com/chart2.png"]')
-            _add_writing(conn, "task1", "剑18 Test 3 Task 1", "The two charts compare...", "Both charts show divergence.", 190, "fp:writing:t3_cached_all",
+            _add_writing(
+                conn,
+                "task1",
+                "剑18 Test 3 Task 1",
+                "The two charts compare...",
+                "Both charts show divergence.",
+                190,
+                "fp:writing:t3_cached_all",
                          image_path=chart_primary, extra_images=json.dumps([chart_extra]))
             sub_linked = _add_writing(conn, "task2", "剑18 Test 4 Task 2", "Some argue cities should expand parks.",
                                       "Urban green space improves mental health.", 250, "fp:writing:linked_log")
@@ -264,14 +326,19 @@ class TestPersistedCaptureRichness:
                         "essayText": "Water consumption shifted dramatically between 1990 and 2020.",
                         "wordCount": 165, "durationSec": 1200,
                         "imageUrl": "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
-                        "imageUrls": ["https://uploadimg.koolearn.com/ielts/w1_chart1.png", "https://uploadimg.koolearn.com/ielts/w1_chart2.png"],
+                        "imageUrls": [
+                            "https://uploadimg.koolearn.com/ielts/w1_chart1.png",
+                            "https://uploadimg.koolearn.com/ielts/w1_chart2.png",
+                        ],
                     },
                 },
             }],
         }
         assert _cli("save-capture", payload, db_path)["mode"] == "writing"
         richness = _richness(db_path, "koolearn:writing:result:88001")
-        assert richness is not None and richness["tier"] == 3 and richness["has_uncached_media"] is True
+        assert richness is not None
+        assert richness["tier"] == 3
+        assert richness["has_uncached_media"] is True
         assert richness["essay_normalized_text"] == "Water consumption shifted dramatically between 1990 and 2020."
 
 
@@ -394,15 +461,21 @@ class TestPerPartAndDiagramMaterialBackfill:
 
         legacy_listening_groups = [
             _sample_group(0, 11, 14, question_type="mcq", instruction="Questions 11–14 Choose the correct letter, A, B or C."),
-            _sample_group(1, 15, 20, question_type="map", instruction="Questions 15–20 Label the map below. Write the correct letter, A–J, next to Questions 15–20."),
+            _sample_group(
+                1, 15, 20, question_type="map",
+                instruction="Questions 15–20 Label the map below. Write the correct letter, A–J, next to Questions 15–20."
+            ),
         ]
         legacy_reading_diagram_groups = [_sample_group(0, 1, 5, question_type="diagram_labeling")]
-        non_visual_groups = [_sample_group(0, 1, 5, question_type="gap_fill", instruction="Complete the notes about the ancient map and diagram archive.")]
+        non_visual_groups = [_sample_group(
+            0, 1, 5, question_type="gap_fill", instruction="Complete the notes about the ancient map and diagram archive."
+        )]
 
         with open_conn(db_path) as conn:
             log_legacy_map = _add_log(conn, "listening", "剑16 Test 1 Part 2", "koolearn:listening:result:90002005", date="2026-12-05")
             conn.executemany(
-                "INSERT INTO question_items (log_id, q_num, part, question_type, group_index, user_answer, correct_answer, is_correct) VALUES (?, ?, 2, ?, ?, 'A', 'A', 1);",
+                "INSERT INTO question_items (log_id, q_num, part, question_type, group_index, user_answer, "
+                "correct_answer, is_correct) VALUES (?, ?, 2, ?, ?, 'A', 'A', 1);",
                 [(log_legacy_map, q, "mcq", 0) for q in range(11, 15)] + [(log_legacy_map, q, "map", 1) for q in range(15, 21)],
             )
             _add_mat(conn, log_legacy_map, 2, "Part 2", blocks=_sample_blocks(3), groups=legacy_listening_groups,
@@ -426,12 +499,22 @@ class TestPerPartAndDiagramMaterialBackfill:
 
         cached_listening_groups = [
             legacy_listening_groups[0],
-            {**legacy_listening_groups[1], "image_urls": ["https://daxue-oss.koocdn.com/upload/ti/sardine/sample-set/plan.png"], "image_local_paths": [cached_map]},
+            {
+                **legacy_listening_groups[1],
+                "image_urls": ["https://daxue-oss.koocdn.com/upload/ti/sardine/sample-set/plan.png"],
+                "image_local_paths": [cached_map],
+            },
         ]
         cached_reading_groups = [{**legacy_reading_diagram_groups[0], "image_local_paths": [cached_diag]}]
         with open_conn(db_path) as conn:
-            conn.execute("UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;", (json.dumps(cached_listening_groups), log_legacy_map))
-            conn.execute("UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;", (json.dumps(cached_reading_groups), log_legacy_diag))
+            conn.execute(
+                "UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;",
+                (json.dumps(cached_listening_groups), log_legacy_map),
+            )
+            conn.execute(
+                "UPDATE practice_materials SET question_groups_json = ? WHERE log_id = ?;",
+                (json.dumps(cached_reading_groups), log_legacy_diag),
+            )
             conn.commit()
 
         assert _cli("backfill-candidates", {}, db_path)["count"] == 0
@@ -454,7 +537,8 @@ class TestPerPartAndDiagramMaterialBackfill:
         with open_conn(db_path) as conn:
             log_listen = _add_log(conn, "listening", "剑16 Test 1 Part 2", "fp:recover:listen_map", date="2026-12-07")
             conn.executemany(
-                "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, group_index, user_answer, correct_answer, is_correct) VALUES (?, ?, 2, ?, ?, ?, 'A', 'A', 1);",
+                "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, group_index, "
+                "user_answer, correct_answer, is_correct) VALUES (?, ?, 2, ?, ?, ?, 'A', 'A', 1);",
                 [(log_listen, q, "mcq", f"{q} MCQ stem?", 0) for q in range(11, 15)]
                 + [(log_listen, q, "map", f"{q} Map place", 1) for q in range(15, 21)],
             )
@@ -465,7 +549,8 @@ class TestPerPartAndDiagramMaterialBackfill:
 
             log_read = _add_log(conn, "reading", "剑16 Test 1 Passage 1", "fp:recover:read_diag", date="2026-12-07")
             conn.executemany(
-                "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, group_index, user_answer, correct_answer, is_correct) VALUES (?, ?, 1, 'diagram', ?, 9, 'wheel', 'wheel', 1);",
+                "INSERT INTO question_items (log_id, q_num, part, question_type, question_text, group_index, "
+                "user_answer, correct_answer, is_correct) VALUES (?, ?, 1, 'diagram', ?, 9, 'wheel', 'wheel', 1);",
                 [(log_read, q, f"{q} Label part {q}") for q in range(1, 5)],
             )
             _add_mat(conn, log_read, 1, "Passage 1", blocks=_sample_blocks(2),
@@ -474,12 +559,15 @@ class TestPerPartAndDiagramMaterialBackfill:
 
         rec_listen = _cli("legacy-recover", {"log_id": log_listen}, db_path)
         assert len(rec_listen["groups"]) == 2
-        assert rec_listen["groups"][0].get("image_urls") is None and rec_listen["groups"][0].get("image_local_paths") is None
-        assert rec_listen["groups"][1]["image_urls"] == [map_url] and rec_listen["groups"][1]["image_local_paths"] == [cached_map]
+        assert rec_listen["groups"][0].get("image_urls") is None
+        assert rec_listen["groups"][0].get("image_local_paths") is None
+        assert rec_listen["groups"][1]["image_urls"] == [map_url]
+        assert rec_listen["groups"][1]["image_local_paths"] == [cached_map]
 
         rec_read = _cli("legacy-recover", {"log_id": log_read}, db_path)
         assert len(rec_read["groups"]) == 1
-        assert rec_read["groups"][0]["image_urls"] == [diag_url] and rec_read["groups"][0]["image_local_paths"] == [cached_diag]
+        assert rec_read["groups"][0]["image_urls"] == [diag_url]
+        assert rec_read["groups"][0]["image_local_paths"] == [cached_diag]
 
         swift_src = f"""
 import Foundation
@@ -490,13 +578,19 @@ let listenBundle = try db.fetchObjectiveLogReviewBundle(logId: {log_listen})
 precondition(listenBundle.recoveredGroups.groups.count == 2)
 let mapGroup = listenBundle.recoveredGroups.groups[1]
 precondition(mapGroup.imageUrls == [{json.dumps(map_url)}], "Lost map imageUrls: \\(String(describing: mapGroup.imageUrls))")
-precondition(mapGroup.imageLocalPaths == [{json.dumps(cached_map)}], "Lost map imageLocalPaths: \\(String(describing: mapGroup.imageLocalPaths))")
+precondition(
+    mapGroup.imageLocalPaths == [{json.dumps(cached_map)}],
+    "Lost map imageLocalPaths: \\(String(describing: mapGroup.imageLocalPaths))",
+)
 
 let readBundle = try db.fetchObjectiveLogReviewBundle(logId: {log_read})
 precondition(readBundle.recoveredGroups.groups.count == 1)
 let diagGroup = readBundle.recoveredGroups.groups[0]
 precondition(diagGroup.imageUrls == [{json.dumps(diag_url)}], "Lost diag imageUrls: \\(String(describing: diagGroup.imageUrls))")
-precondition(diagGroup.imageLocalPaths == [{json.dumps(cached_diag)}], "Lost diag imageLocalPaths: \\(String(describing: diagGroup.imageLocalPaths))")
+precondition(
+    diagGroup.imageLocalPaths == [{json.dumps(cached_diag)}],
+    "Lost diag imageLocalPaths: \\(String(describing: diagGroup.imageLocalPaths))",
+)
 print("OK")
 """
         assert compile_and_run_swift(tmp_path, "review_bundle_images", swift_src).strip() == "OK"
@@ -535,8 +629,14 @@ let partialWriting = CapturedWritingDraft(
 )
 _ = try db.saveWritingCapture(partialWriting)
 let partialRichness = try db.fetchPersistedCaptureRichness(forFingerprint: fpWrite)
+let expectedPartial = PersistedCaptureRichness(
+    tier: 3,
+    detailScore: 185 + 3 * 50 + 20,
+    essayNormalizedText: "All three charts show clear growth.",
+    hasUncachedMedia: true
+)
 precondition(
-    partialRichness == PersistedCaptureRichness(tier: 3, detailScore: 185 + 3 * 50 + 20, essayNormalizedText: "All three charts show clear growth.", hasUncachedMedia: true),
+    partialRichness == expectedPartial,
     "Unexpected partial writing richness: \\(String(describing: partialRichness))"
 )
 
@@ -544,8 +644,14 @@ var cachedWriting = partialWriting
 cachedWriting.extraImagePaths = [{json.dumps(chart_extra1)}, {json.dumps(chart_extra2)}]
 _ = try db.saveWritingCapture(cachedWriting)
 let cachedRichness = try db.fetchPersistedCaptureRichness(forFingerprint: fpWrite)
+let expectedCached = PersistedCaptureRichness(
+    tier: 3,
+    detailScore: 185 + 3 * 50 + 20,
+    essayNormalizedText: "All three charts show clear growth.",
+    hasUncachedMedia: false
+)
 precondition(
-    cachedRichness == PersistedCaptureRichness(tier: 3, detailScore: 185 + 3 * 50 + 20, essayNormalizedText: "All three charts show clear growth.", hasUncachedMedia: false),
+    cachedRichness == expectedCached,
     "Unexpected cached writing richness: \\(String(describing: cachedRichness))"
 )
 
@@ -553,14 +659,26 @@ let objDraft = CapturedObjectiveTestDraft(
     skill: .listening, testName: "剑18 Test 2 Full Listening", practicedDate: "2026-12-06", durationMin: 30,
     rawScore: 2, bandScore: nil, partBreakdown: ["p1": 1, "p2": 1],
     items: [
-        CapturedQuestionDraft(qNum: 1, part: 1, questionType: "gap_fill", questionText: "Q1", userAnswer: "a", correctAnswer: "a", isCorrect: true),
-        CapturedQuestionDraft(qNum: 11, part: 2, questionType: "gap_fill", questionText: "Q11", userAnswer: "b", correctAnswer: "b", isCorrect: true)
+        CapturedQuestionDraft(
+            qNum: 1, part: 1, questionType: "gap_fill", questionText: "Q1",
+            userAnswer: "a", correctAnswer: "a", isCorrect: true
+        ),
+        CapturedQuestionDraft(
+            qNum: 11, part: 2, questionType: "gap_fill", questionText: "Q11",
+            userAnswer: "b", correctAnswer: "b", isCorrect: true
+        )
     ],
     captureFingerprint: "koolearn:listening:result:cache-test",
     sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=10&test=20",
     materials: [
-        PracticeMaterialDraft(part: 1, title: "Part 1", contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Transcript part 1.")],
-                              questionGroups: [], audioUrl: "https://chuguo-cos.koocdn.com/p1.mp3", audioLocalPath: {json.dumps(audio_p1)})
+        PracticeMaterialDraft(
+            part: 1,
+            title: "Part 1",
+            contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Transcript part 1.")],
+            questionGroups: [],
+            audioUrl: "https://chuguo-cos.koocdn.com/p1.mp3",
+            audioLocalPath: {json.dumps(audio_p1)}
+        )
     ]
 )
 let logId = try db.saveCaptureDraft(.objectiveTest(objDraft))
@@ -568,8 +686,14 @@ let beforeCount = try db.countLogsNeedingMaterialBackfill(skill: .listening)
 precondition(beforeCount == 1, "Expected 1 incomplete listening log before Part 2 backfill, got \\(beforeCount)")
 
 try db.upsertPracticeMaterials(logId: logId, materials: [
-    PracticeMaterialDraft(part: 2, title: "Part 2", contentBlocks: [ContentBlock(id: "b2", label: "A", text: "Transcript part 2.")],
-                          questionGroups: [], audioUrl: "https://chuguo-cos.koocdn.com/p2.mp3", audioLocalPath: {json.dumps(audio_p2)})
+    PracticeMaterialDraft(
+        part: 2,
+        title: "Part 2",
+        contentBlocks: [ContentBlock(id: "b2", label: "A", text: "Transcript part 2.")],
+        questionGroups: [],
+        audioUrl: "https://chuguo-cos.koocdn.com/p2.mp3",
+        audioLocalPath: {json.dumps(audio_p2)}
+    )
 ])
 let afterCount = try db.countLogsNeedingMaterialBackfill(skill: .listening)
 precondition(afterCount == 0, "Expected 0 incomplete listening logs after Part 2 backfill, got \\(afterCount)")
@@ -602,9 +726,13 @@ let answerDraft = CapturedWritingDraft(
 let savedId = try db.saveWritingCapture(answerDraft)
 
 let resultSameEssay = CapturedWritingDraft(
-    taskType: .task2, testName: "剑16 Test 1 Task 2",
-    promptText: "You should spend about 40 minutes on this task. In some countries, people research their house history. What are the reasons?",
-    essayText: "\\(p1)\\n\\n\\(p2)\\n\\n\\(p3)", wordCount: 44, durationSec: 1395,
+    taskType: .task2,
+    testName: "剑16 Test 1 Task 2",
+    promptText: "You should spend about 40 minutes on this task. "
+        + "In some countries, people research their house history. What are the reasons?",
+    essayText: "\\(p1)\\n\\n\\(p2)\\n\\n\\(p3)",
+    wordCount: 44,
+    durationSec: 1395,
     captureFingerprint: "koolearn:writing:hash:new_canonical_4192",
     sourceUrl: "https://liuxue.koolearn.com/ielts/write/result/?id=4192"
 )

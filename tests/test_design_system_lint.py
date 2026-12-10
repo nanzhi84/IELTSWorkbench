@@ -256,12 +256,21 @@ def _format_num(value: float) -> str:
 _FORBIDDEN_FONT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\.font\s*\(\s*\.system\s*\("), "System font `.font(.system(...))` is forbidden; use `DS.Font.*` (Geist)"),
     (re.compile(r"\bFont\.system\s*\("), "System font `Font.system(...)` is forbidden; use `DS.Font.*` (Geist)"),
-    (re.compile(r"\bNSFont\.(?:monospacedDigitS|s)ystemFont\s*\("), "AppKit `NSFont.systemFont`/`monospacedDigitSystemFont` is forbidden; use `DS.Font.*` NSFont tokens"),
+    (
+        re.compile(r"\bNSFont\.(?:monospacedDigitS|s)ystemFont\s*\("),
+        "AppKit `NSFont.systemFont`/`monospacedDigitSystemFont` is forbidden; use `DS.Font.*` NSFont tokens",
+    ),
     (re.compile(r"\.italic\s*\("), "`.italic()` is forbidden; Geist typography spec forbids italics"),
-    (re.compile(r"\.monospaced\s*\("), "`.monospaced()` is forbidden; use Geist tabular tokens (`DS.Font.*Tabular`) or `.monospacedDigit()`"),
+    (
+        re.compile(r"\.monospaced\s*\("),
+        "`.monospaced()` is forbidden; use Geist tabular tokens (`DS.Font.*Tabular`) or `.monospacedDigit()`",
+    ),
     (re.compile(r"\.fontDesign\s*\("), "`.fontDesign(...)` is forbidden; use `DS.Font.*` (Geist) only"),
     (re.compile(r"(?<![A-Za-z0-9_.])Font\.custom\s*\("), "`Font.custom(...)` is forbidden outside DesignSystem; use `DS.Font.*` tokens"),
-    (re.compile(r"\.font\s*\(\s*\.(?:caption2?|headline|subheadline|footnote|title[23]?|callout|largeTitle|body)\b"), "Raw SwiftUI semantic font `.font(.caption|.headline|...)` is forbidden; use `DS.Font.*` (Geist)"),
+    (
+        re.compile(r"\.font\s*\(\s*\.(?:caption2?|headline|subheadline|footnote|title[23]?|callout|largeTitle|body)\b"),
+        "Raw SwiftUI semantic font `.font(.caption|.headline|...)` is forbidden; use `DS.Font.*` (Geist)",
+    ),
 )
 _FORBIDDEN_SF_SYMBOL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bImage\s*\(\s*systemName\s*:"), "SF Symbol `Image(systemName:)` is forbidden; use `Reicon` stroke icon"),
@@ -270,19 +279,49 @@ _FORBIDDEN_SF_SYMBOL_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 _FORBIDDEN_SHADOW_RE = re.compile(r"\.shadow\s*\(")
 _FORBIDDEN_COLOR_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"(?<![A-Za-z0-9_])\.tertiary\b(?!\s*:)"), "`.tertiary` third-tier grey is forbidden; use `DS.Color.ink` or `DS.Color.inkSecondary`"),
+    (
+        re.compile(r"(?<![A-Za-z0-9_])\.tertiary\b(?!\s*:)"),
+        "`.tertiary` third-tier grey is forbidden; use `DS.Color.ink` or `DS.Color.inkSecondary`",
+    ),
     (re.compile(r"\bColor\s*\(\s*nsColor\s*:\s*\.system[A-Za-z]*"), "`Color(nsColor: .system...)` is forbidden; use `DS.Color.*` tokens"),
     (re.compile(r"\bNSColor\.system[A-Za-z]+\b"), "`NSColor.system*` is forbidden; use `DS.Color.*` NSColor tokens"),
-    (re.compile(r"(?:(?<![A-Za-z0-9_])|\b(?:Color|NSColor))\.(?:systemGreen|systemRed|systemOrange|systemYellow|systemIndigo|systemTeal|systemPurple|orange|yellow|green|red|purple|indigo|teal)\b(?!\s*:)"), "Non-accent hue color literal is forbidden (90/10 monochrome + single accent discipline)"),
+    (
+        re.compile(r"(?:(?<![A-Za-z0-9_])|\b(?:Color|NSColor))\.(?:systemGreen|systemRed|systemOrange|systemYellow|systemIndigo|systemTeal|systemPurple|orange|yellow|green|red|purple|indigo|teal)\b(?!\s*:)"),
+        "Non-accent hue color literal is forbidden (90/10 monochrome + single accent discipline)",
+    ),
     (re.compile(r"\bColor\.(?:black|white)\b"), "Raw `Color.black` / `Color.white` is forbidden outside DesignSystem; use `DS.Color.*`"),
-    (re.compile(r"\bColor\s*\(\s*(?:red|white)\s*:"), "Raw `Color(red:...)` / `Color(white:...)` is forbidden outside DesignSystem; use `DS.Color.*` tokens"),
-    (re.compile(r"\bNSColor\.(?:black|white)\b"), "Raw `NSColor.black` / `NSColor.white` is forbidden outside DesignSystem; use `DS.Color.ns*` tokens"),
+    (
+        re.compile(r"\bColor\s*\(\s*(?:red|white)\s*:"),
+        "Raw `Color(red:...)` / `Color(white:...)` is forbidden outside DesignSystem; use `DS.Color.*` tokens",
+    ),
+    (
+        re.compile(r"\bNSColor\.(?:black|white)\b"),
+        "Raw `NSColor.black` / `NSColor.white` is forbidden outside DesignSystem; use `DS.Color.ns*` tokens",
+    ),
 )
 _FORBIDDEN_TEXT_MARK_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\.underline\s*\("), "Raw `.underline(...)` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"),
-    (re.compile(r"\.strikethrough\s*\("), "Raw `.strikethrough(...)` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"),
-    (re.compile(r"\.(?:underlineColor|underlineStyle)\b"), "Raw `.underlineColor` / `.underlineStyle` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"),
-    (re.compile(r"\.(?:strikethroughColor|strikethroughStyle)\b"), "Raw `.strikethroughColor` / `.strikethroughStyle` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"),
+    (
+        re.compile(r"\.underline\s*\("),
+        "Raw `.underline(...)` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`",
+    ),
+    (
+        re.compile(r"\.strikethrough\s*\("),
+        "Raw `.strikethrough(...)` is forbidden outside `DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`",
+    ),
+    (
+        re.compile(r"\.(?:underlineColor|underlineStyle)\b"),
+        (
+            "Raw `.underlineColor` / `.underlineStyle` is forbidden outside "
+            "`DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"
+        ),
+    ),
+    (
+        re.compile(r"\.(?:strikethroughColor|strikethroughStyle)\b"),
+        (
+            "Raw `.strikethroughColor` / `.strikethroughStyle` is forbidden outside "
+            "`DesignSystem/TextMarks.swift` and `Shared/Text/**`; use `DS.TextMark`"
+        ),
+    ),
 )
 _TEXT_MARK_EXEMPT_PREFIXES: tuple[str, ...] = (
     "app/Sources/Views/DesignSystem/", "DesignSystem/", "app/Sources/Views/Shared/Text/", "Shared/Text/",
@@ -291,7 +330,10 @@ _CORNER_RADIUS_RE = re.compile(r"\bcornerRadius\s*:\s*")
 _PADDING_CALL_RE = re.compile(r"\.padding\s*\(")
 _SPACING_ARG_RE = re.compile(r"\b(?:horizontalSpacing|verticalSpacing|spacing)\s*:\s*")
 _PURIFIER_OLD_BLUE_RE = re.compile(r"#007aff\b", re.IGNORECASE)
-_PURIFIER_OFF_PALETTE_HEX_RE = re.compile(r"#(?:6766dd|5c5cc7|897ae3|e31837|347efa|10b3b8|ff7415|9c5314|3c00bb|4c91ff|4c88ff)\b", re.IGNORECASE)
+_PURIFIER_OFF_PALETTE_HEX_RE = re.compile(
+    r"#(?:6766dd|5c5cc7|897ae3|e31837|347efa|10b3b8|ff7415|9c5314|3c00bb|4c91ff|4c88ff)\b",
+    re.IGNORECASE,
+)
 _NEXT_SHAPE_OR_BLOCK_RE = re.compile(r"\b(?:RoundedRectangle|Rectangle|Capsule|Circle|Text|HStack|VStack|ZStack)\b|[{}]")
 _FRAME_CALL_RE = re.compile(r"\.frame\s*\(")
 _FRAME_WIDTH_OR_HEIGHT_RE = re.compile(r"\b(?:width|height|maxWidth|maxHeight)\s*:\s*(\d+(?:\.\d+)?)\b")
@@ -342,7 +384,11 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
         for m in pat.finditer(code):
             add(m.start(), "forbidden-sf-symbol", msg)
     for m in _FORBIDDEN_SHADOW_RE.finditer(code):
-        add(m.start(), "forbidden-shadow", "Inline `.shadow(...)` is forbidden outside DesignSystem; use `.floatingSurface(...)` for floating layers only")
+        add(
+            m.start(),
+            "forbidden-shadow",
+            "Inline `.shadow(...)` is forbidden outside DesignSystem; use `.floatingSurface(...)` for floating layers only",
+        )
 
     seen_color_spans: set[tuple[int, int]] = set()
     for pat, msg in _FORBIDDEN_COLOR_PATTERNS:
@@ -357,7 +403,11 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
         ln = line_number_at(code, m.start())
         for val in _extract_value_numbers(_extract_arg_expr(code, m.end())):
             if 0.0 < val < 8.0 - 1e-6 and not _is_d3_line_or_dot_primitive(val, m.end(), ln, raw_lines, code):
-                add(m.start(), "forbidden-corner-radius", f"`cornerRadius: {_format_num(val)}` is below the 8pt minimum; use `DS.Radius.r8/r12/r16/r24`")
+                add(
+                    m.start(),
+                    "forbidden-corner-radius",
+                    f"`cornerRadius: {_format_num(val)}` is below the 8pt minimum; use `DS.Radius.r8/r12/r16/r24`",
+                )
 
     for m in _PADDING_CALL_RE.finditer(code):
         inner = _extract_balanced_parens(code, m.end() - 1)[0].strip()
@@ -369,7 +419,11 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
         for arg in (top_args[1:] if len(top_args) >= 2 else top_args):
             for val in _extract_value_numbers(arg):
                 if not _is_divisible_by_4(val) and not (abs(val - 1.0) <= 1e-6 and _HAIRLINE_COMMENT_RE.search(raw_line)):
-                    add(m.start(), "off-grid-spacing", f"`.padding(...)` literal `{_format_num(val)}` is not divisible by 4; use `DS.Space.*`")
+                    add(
+                        m.start(),
+                        "off-grid-spacing",
+                        f"`.padding(...)` literal `{_format_num(val)}` is not divisible by 4; use `DS.Space.*`",
+                    )
 
     for m in _SPACING_ARG_RE.finditer(code):
         ln = line_number_at(code, m.start())
@@ -392,8 +446,19 @@ def lint_koolearn_purifier(source: str, rel_path: str) -> list[LintViolation]:
     raw_lines = source.splitlines()
     violations: list[LintViolation] = []
     for regex, rule, msg_fn in (
-        (_PURIFIER_OLD_BLUE_RE, "purifier-hardcoded-blue", lambda _: "Hardcoded `#007AFF` in KoolearnPurifier CSS; replace with `var(--accent)` (`#0071E3`)"),
-        (_PURIFIER_OFF_PALETTE_HEX_RE, "purifier-off-palette-color", lambda m: f"Off-palette brand hex `{m.group(0)}` in KoolearnPurifier CSS; map to Apple-minimal CSS variables (`--ink`, `--ink-2`, `--surface`, `--hairline`, `--accent`)"),
+        (
+            _PURIFIER_OLD_BLUE_RE,
+            "purifier-hardcoded-blue",
+            lambda _: "Hardcoded `#007AFF` in KoolearnPurifier CSS; replace with `var(--accent)` (`#0071E3`)",
+        ),
+        (
+            _PURIFIER_OFF_PALETTE_HEX_RE,
+            "purifier-off-palette-color",
+            lambda m: (
+                f"Off-palette brand hex `{m.group(0)}` in KoolearnPurifier CSS; "
+                "map to Apple-minimal CSS variables (`--ink`, `--ink-2`, `--surface`, `--hairline`, `--accent`)"
+            ),
+        ),
     ):
         for m in regex.finditer(uncommented):
             ln = line_number_at(uncommented, m.start())
@@ -488,7 +553,12 @@ if pytest is not None:
                         .padding(.top, items.count > 1 ? 12 : 0)
                         .padding(.bottom, 1) // hairline alignment
                         .padding(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-                        .background(RoundedRectangle(cornerRadius: DS.Radius.concentric(outer: DS.Radius.r12, inset: DS.Space.s1), style: .continuous).fill(DS.Color.fillSelected))
+                        .background(
+                            RoundedRectangle(
+                                cornerRadius: DS.Radius.concentric(outer: DS.Radius.r12, inset: DS.Space.s1),
+                                style: .continuous
+                            ).fill(DS.Color.fillSelected)
+                        )
                         .floatingSurface(cornerRadius: DS.Radius.r12)
                         DS.Color.hairline.frame(height: 1)
                         RoundedRectangle(cornerRadius: 1).fill(DS.Color.accent).frame(maxWidth: .infinity, maxHeight: 2)
@@ -583,7 +653,8 @@ if pytest is not None:
             }
             '''
             violations = lint_koolearn_purifier(css_swift, "KoolearnPurifier.swift")
-            assert len(violations) == 2 and all(v.rule == "purifier-hardcoded-blue" and v.line == 6 for v in violations)
+            assert len(violations) == 2
+            assert all(v.rule == "purifier-hardcoded-blue" and v.line == 6 for v in violations)
 
         def test_catches_purifier_off_palette_brand_hexes_outside_comments(self) -> None:
             css_swift = '''
@@ -609,7 +680,10 @@ if pytest is not None:
             bad = "\n" + "\n".join([
                 'let a = Text("x").italic()', 'let b = Text("x").monospaced()', 'let c = Text("x").fontDesign(.rounded)',
                 'let d = Font.custom("Geist-Regular", size: 14)',
-                *[f'let v{i} = Text("x").font(.{s})' for i, s in enumerate(("caption", "caption2", "headline", "subheadline", "footnote", "title2", "title3", "callout", "largeTitle", "title", "body"))],
+                *[f'let v{i} = Text("x").font(.{s})' for i, s in enumerate((
+                    "caption", "caption2", "headline", "subheadline", "footnote", "title2", "title3", "callout", "largeTitle",
+                    "title", "body"
+                ))],
             ])
             assert [(v.line, v.rule) for v in lint_swift_source(bad, "app/Sources/Views/Review/TypographyBad.swift")] == [
                 (line, "forbidden-font") for line in range(2, 17)
@@ -617,7 +691,8 @@ if pytest is not None:
             clean = """
             // .italic() .monospaced() .fontDesign(.serif) Font.custom("X", size: 12) .font(.caption)
             let ok1 = Text("12:34").font(DS.Font.bodyTabular).monospacedDigit()
-            let ok2 = Text("Heading").font(DS.Font.title); let ok3 = Text("Body").font(DS.Font.body)
+            let ok2 = Text("Heading").font(DS.Font.title)
+            let ok3 = Text("Body").font(DS.Font.body)
             let ok4 = "literal .font(.headline) .italic()"
             """
             assert lint_swift_source(clean, "app/Sources/Views/Review/TypographyClean.swift") == []
@@ -636,7 +711,8 @@ if pytest is not None:
             ]
             clean = """
             // Color.white Color.black Color(red: 0, green: 0, blue: 0) Color(white: 1)
-            let ok1 = Rectangle().fill(DS.Color.mediaMat); let ok2 = Rectangle().fill(DS.Color.canvas)
+            let ok1 = Rectangle().fill(DS.Color.mediaMat)
+            let ok2 = Rectangle().fill(DS.Color.canvas)
             let ok3 = Rectangle().fill(isActive ? DS.Color.fillSelected : Color.clear)
             """
             assert lint_swift_source(clean, "app/Sources/Views/Review/ColorsClean.swift") == []
@@ -658,8 +734,10 @@ if pytest is not None:
             assert lint_swift_source(bad, "app/Sources/Views/DesignSystem/TextMarks.swift") == []
             clean = """
             // .underline(true) .strikethrough(true) .underlineColor .strikethroughColor
-            let ok1 = Text("wrong").textMark(.deleted); let ok2 = Text("saved").textMark(.saved)
-            var attr = AttributedString("clip"); DS.TextMark.saved.apply(to: &attr)
+            let ok1 = Text("wrong").textMark(.deleted)
+            let ok2 = Text("saved").textMark(.saved)
+            var attr = AttributedString("clip")
+            DS.TextMark.saved.apply(to: &attr)
             DS.TextMark.clearUnderlineAttributes(in: storage, range: range)
             """
             assert lint_swift_source(clean, "app/Sources/Views/Clips/MarksClean.swift") == []
@@ -679,7 +757,8 @@ if pytest is not None:
             desktop_menu_files = sorted(DESIGN_SYSTEM_DIR.rglob("*DesktopMenu*.swift"))
             if not desktop_menu_files and not is_strict_mode():
                 pytest.skip("DesktopMenu engine not yet landed")
-            assert len(desktop_menu_files) >= 2 and any(p.name == "DesktopMenuSafeAim.swift" for p in desktop_menu_files)
+            assert len(desktop_menu_files) >= 2
+            assert any(p.name == "DesktopMenuSafeAim.swift" for p in desktop_menu_files)
 
             assert FONTS_DIR.is_dir(), f"Missing bundled Geist fonts directory: {FONTS_DIR}"
             for font_name in EXPECTED_GEIST_FONTS:

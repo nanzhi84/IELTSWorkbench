@@ -60,7 +60,9 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
 """
         r1 = _run_swift_data_probe(tmp_path, "writing_phase1", probe_phase1, [str(db_path), fp, essay_280, essay_240])
         sub_id = r1["sub_id_1"]
-        assert sub_id > 0 and r1["sub_id_2"] == sub_id and r1["sub_id_3"] == sub_id
+        assert sub_id > 0
+        assert r1["sub_id_2"] == sub_id
+        assert r1["sub_id_3"] == sub_id
 
         with open_conn(db_path) as conn:
             row = conn.execute(
@@ -115,14 +117,39 @@ print(String(data: try JSONSerialization.data(withJSONObject: ["sub_id_after": t
 import Foundation
 import IELTSData
 let db = try DatabaseManager(path: CommandLine.arguments[1])
-let items = (1...20).map { CapturedQuestionDraft(qNum: $0, part: $0 <= 10 ? 1 : 2, questionType: "gap_fill", questionText: "Question \($0)", userAnswer: "ans", correctAnswer: "ans", isCorrect: true) }
+let items = (1...20).map { q in
+    CapturedQuestionDraft(
+        qNum: q,
+        part: q <= 10 ? 1 : 2,
+        questionType: "gap_fill",
+        questionText: "Question \(q)",
+        userAnswer: "ans",
+        correctAnswer: "ans",
+        isCorrect: true
+    )
+}
 let draft = CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑19 Test 2", rawScore: 20, bandScore: nil, totalQuestions: 20,
-    partBreakdown: ["1": 10, "2": 10], items: items, captureFingerprint: CommandLine.arguments[2],
-    materials: [PracticeMaterialDraft(part: 1, title: "Part 1", contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Part 1 transcript")],
-                                      audioUrl: "https://cdn.koolearn.com/p1.mp3", audioLocalPath: "attachments/audio/part1.mp3")]
+    skill: .listening,
+    testName: "剑19 Test 2",
+    rawScore: 20,
+    bandScore: nil,
+    totalQuestions: 20,
+    partBreakdown: ["1": 10, "2": 10],
+    items: items,
+    captureFingerprint: CommandLine.arguments[2],
+    materials: [
+        PracticeMaterialDraft(
+            part: 1,
+            title: "Part 1",
+            contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Part 1 transcript")],
+            audioUrl: "https://cdn.koolearn.com/p1.mp3",
+            audioLocalPath: "attachments/audio/part1.mp3"
+        )
+    ]
 )
-print(String(data: try JSONSerialization.data(withJSONObject: ["log_id": try db.saveCaptureDraft(.objectiveTest(draft))]), encoding: .utf8)!)
+let logId = try db.saveCaptureDraft(.objectiveTest(draft))
+let outData = try JSONSerialization.data(withJSONObject: ["log_id": logId])
+print(String(data: outData, encoding: .utf8)!)
 """
         assert _run_swift_data_probe(tmp_path, "seed_richness", seed_probe, [str(db_path), fp])["log_id"] > 0
 
@@ -135,58 +162,148 @@ import Foundation
 import IELTSData
 func measureUs(_ runs: Int, setup: () -> Void = {}, _ body: () throws -> Void) rethrows -> Double {
     var total: UInt64 = 0
-    for _ in 0..<runs { setup(); let t0 = DispatchTime.now().uptimeNanoseconds; try body(); total &+= (DispatchTime.now().uptimeNanoseconds - t0) }
+    for _ in 0..<runs {
+        setup()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        try body()
+        total &+= (DispatchTime.now().uptimeNanoseconds - t0)
+    }
     return Double(total) / Double(runs) / 1000.0
 }
-let db = try DatabaseManager(path: CommandLine.arguments[1]), fp = CommandLine.arguments[2]
+let db = try DatabaseManager(path: CommandLine.arguments[1])
+let fp = CommandLine.arguments[2]
 let rIncomplete = try db.fetchPersistedCaptureRichness(forFingerprint: fp)!
-let coldUs = try measureUs(20, setup: { db.invalidateReadCache() }) { _ = try db.fetchPersistedCaptureRichness(forFingerprint: fp) }
+let coldUs = try measureUs(20, setup: { db.invalidateReadCache() }) {
+    _ = try db.fetchPersistedCaptureRichness(forFingerprint: fp)
+}
 _ = try db.fetchPersistedCaptureRichness(forFingerprint: fp)
-let hotUs = try measureUs(500) { _ = try db.fetchPersistedCaptureRichness(forFingerprint: fp) }
+let hotUs = try measureUs(500) {
+    _ = try db.fetchPersistedCaptureRichness(forFingerprint: fp)
+}
 
-let p1Mat = PracticeMaterialDraft(part: 1, title: "Part 1", contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Part 1 transcript")],
-                                  audioUrl: "https://cdn.koolearn.com/p1.mp3", audioLocalPath: "attachments/audio/part1.mp3")
-let p2Mat = PracticeMaterialDraft(part: 2, title: "Part 2", contentBlocks: [ContentBlock(id: "b2", label: "A", text: "Part 2 transcript")],
-                                  audioUrl: "https://cdn.koolearn.com/p2.mp3", audioLocalPath: "attachments/audio/part2.mp3")
-let twoPartItems = (1...20).map { CapturedQuestionDraft(qNum: $0, part: $0 <= 10 ? 1 : 2, questionText: "Q\($0)", userAnswer: "a", correctAnswer: "a", isCorrect: true) }
-let onePartAudioDraft = CaptureDraft.objectiveTest(CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑19 Test 2", rawScore: 10, bandScore: nil, totalQuestions: 10, partBreakdown: ["1": 10],
-    items: (1...10).map { CapturedQuestionDraft(qNum: $0, part: 1, questionText: "Q\($0)", userAnswer: "a", correctAnswer: "a", isCorrect: true) },
-    materials: [PracticeMaterialDraft(part: 1, title: "Part 1", contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Audio script"), ContentBlock(id: "b2", label: "B", text: "More script")],
-                                      audioUrl: "https://cdn.koolearn.com/p1.mp3", audioLocalPath: "attachments/audio/part1.mp3")]
-))
-let twoPartDraft = CaptureDraft.objectiveTest(CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑19 Test 2", rawScore: 20, bandScore: nil, totalQuestions: 20, partBreakdown: ["1": 10, "2": 10], items: twoPartItems, materials: []
-))
-let twoPartBeatsOnePartAudio = CaptureRichnessScore.evaluate(twoPartDraft, attachmentStore: db.attachmentStore) > CaptureRichnessScore.evaluate(onePartAudioDraft, attachmentStore: db.attachmentStore)
+let p1Mat = PracticeMaterialDraft(
+    part: 1,
+    title: "Part 1",
+    contentBlocks: [ContentBlock(id: "b1", label: "A", text: "Part 1 transcript")],
+    audioUrl: "https://cdn.koolearn.com/p1.mp3",
+    audioLocalPath: "attachments/audio/part1.mp3"
+)
+let p2Mat = PracticeMaterialDraft(
+    part: 2,
+    title: "Part 2",
+    contentBlocks: [ContentBlock(id: "b2", label: "A", text: "Part 2 transcript")],
+    audioUrl: "https://cdn.koolearn.com/p2.mp3",
+    audioLocalPath: "attachments/audio/part2.mp3"
+)
+let twoPartItems = (1...20).map { q in
+    CapturedQuestionDraft(
+        qNum: q,
+        part: q <= 10 ? 1 : 2,
+        questionText: "Q\(q)",
+        userAnswer: "a",
+        correctAnswer: "a",
+        isCorrect: true
+    )
+}
+let onePartItems = (1...10).map { q in
+    CapturedQuestionDraft(
+        qNum: q,
+        part: 1,
+        questionText: "Q\(q)",
+        userAnswer: "a",
+        correctAnswer: "a",
+        isCorrect: true
+    )
+}
+let onePartAudioDraft = CaptureDraft.objectiveTest(
+    CapturedObjectiveTestDraft(
+        skill: .listening,
+        testName: "剑19 Test 2",
+        rawScore: 10,
+        bandScore: nil,
+        totalQuestions: 10,
+        partBreakdown: ["1": 10],
+        items: onePartItems,
+        materials: [
+            PracticeMaterialDraft(
+                part: 1,
+                title: "Part 1",
+                contentBlocks: [
+                    ContentBlock(id: "b1", label: "A", text: "Audio script"),
+                    ContentBlock(id: "b2", label: "B", text: "More script"),
+                ],
+                audioUrl: "https://cdn.koolearn.com/p1.mp3",
+                audioLocalPath: "attachments/audio/part1.mp3"
+            )
+        ]
+    )
+)
+let twoPartDraft = CaptureDraft.objectiveTest(
+    CapturedObjectiveTestDraft(
+        skill: .listening,
+        testName: "剑19 Test 2",
+        rawScore: 20,
+        bandScore: nil,
+        totalQuestions: 20,
+        partBreakdown: ["1": 10, "2": 10],
+        items: twoPartItems,
+        materials: []
+    )
+)
+let twoPartScore = CaptureRichnessScore.evaluate(twoPartDraft, attachmentStore: db.attachmentStore)
+let onePartAudioScore = CaptureRichnessScore.evaluate(onePartAudioDraft, attachmentStore: db.attachmentStore)
+let twoPartBeatsOnePartAudio = twoPartScore > onePartAudioScore
 
-let completeDraft = CaptureDraft.objectiveTest(CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑19 Test 2", rawScore: 20, bandScore: nil, totalQuestions: 20, partBreakdown: ["1": 10, "2": 10],
-    items: twoPartItems, captureFingerprint: fp, materials: [p1Mat, p2Mat]
-))
-let completeBeatsIncomplete = CaptureRichnessScore.evaluate(completeDraft, attachmentStore: db.attachmentStore) > rIncomplete.richnessScore
+let completeDraft = CaptureDraft.objectiveTest(
+    CapturedObjectiveTestDraft(
+        skill: .listening,
+        testName: "剑19 Test 2",
+        rawScore: 20,
+        bandScore: nil,
+        totalQuestions: 20,
+        partBreakdown: ["1": 10, "2": 10],
+        items: twoPartItems,
+        captureFingerprint: fp,
+        materials: [p1Mat, p2Mat]
+    )
+)
+let completeScore = CaptureRichnessScore.evaluate(completeDraft, attachmentStore: db.attachmentStore)
+let completeBeatsIncomplete = completeScore > rIncomplete.richnessScore
 _ = try db.saveCaptureDraft(completeDraft)
 let rComplete = try db.fetchPersistedCaptureRichness(forFingerprint: fp)!
 
-try FileManager.default.removeItem(at: db.attachmentStore.existingFileURL(forRelativePath: "attachments/audio/part2.mp3")!)
+try FileManager.default.removeItem(
+    at: db.attachmentStore.existingFileURL(forRelativePath: "attachments/audio/part2.mp3")!
+)
 AttachmentStore.purgeAllMemoryCaches()
 let rAfterDelete = try db.fetchPersistedCaptureRichness(forFingerprint: fp)!
 
 let out: [String: Any] = [
-    "incomplete_flag": rIncomplete.hasIncompletePartMaterials, "incomplete_is_incomplete": rIncomplete.isIncomplete,
-    "incomplete_part_count": rIncomplete.partCount, "incomplete_tier": rIncomplete.tier,
-    "complete_incomplete_flag": rComplete.hasIncompletePartMaterials, "complete_has_uncached_media": rComplete.hasUncachedMedia,
-    "complete_tier": rComplete.tier, "after_delete_has_uncached_media": rAfterDelete.hasUncachedMedia,
-    "complete_beats_incomplete": completeBeatsIncomplete, "two_part_beats_one_part_audio": twoPartBeatsOnePartAudio,
-    "cold_us": coldUs, "hot_us": hotUs, "speedup_x": coldUs / max(hotUs, 0.001),
+    "incomplete_flag": rIncomplete.hasIncompletePartMaterials,
+    "incomplete_is_incomplete": rIncomplete.isIncomplete,
+    "incomplete_part_count": rIncomplete.partCount,
+    "incomplete_tier": rIncomplete.tier,
+    "complete_incomplete_flag": rComplete.hasIncompletePartMaterials,
+    "complete_has_uncached_media": rComplete.hasUncachedMedia,
+    "complete_tier": rComplete.tier,
+    "after_delete_has_uncached_media": rAfterDelete.hasUncachedMedia,
+    "complete_beats_incomplete": completeBeatsIncomplete,
+    "two_part_beats_one_part_audio": twoPartBeatsOnePartAudio,
+    "cold_us": coldUs,
+    "hot_us": hotUs,
+    "speedup_x": coldUs / max(hotUs, 0.001),
 ]
 print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
 """
         res = _run_swift_data_probe(tmp_path, "richness_probe", probe_code, [str(db_path), fp])
-        assert (res["incomplete_flag"], res["incomplete_is_incomplete"], res["incomplete_part_count"]) == (True, True, 2)
+        assert res["incomplete_flag"] is True
+        assert res["incomplete_is_incomplete"] is True
+        assert res["incomplete_part_count"] == 2
         assert res["incomplete_tier"] <= 2
         assert res["complete_beats_incomplete"] is True and res["two_part_beats_one_part_audio"] is True
-        assert (res["complete_incomplete_flag"], res["complete_has_uncached_media"], res["complete_tier"]) == (False, False, 3)
+        assert res["complete_incomplete_flag"] is False
+        assert res["complete_has_uncached_media"] is False
+        assert res["complete_tier"] == 3
         assert res["after_delete_has_uncached_media"] is True
         assert res["speedup_x"] >= 10.0, f"Expected >=10x ReadCache speedup, got {res['speedup_x']:.2f}x"
 
@@ -225,16 +342,18 @@ class TestSchemaIndexPruningAndQueryPlans:
         with open_conn(db_path) as conn:
             assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
-            idx_sql = {r[0]: (r[1] or "").lower() for r in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()}
+            idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
+            idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}
             for obsolete in (
                 "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct", "idx_logs_skill_date_id",
                 "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
             ):
                 assert obsolete not in idx_sql, f"Obsolete index {obsolete} was not pruned"
 
-            clip_indexes = {
-                r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'study_clips' AND sql IS NOT NULL;").fetchall()
-            }
+            clip_idx_rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'study_clips' AND sql IS NOT NULL;"
+            ).fetchall()
+            clip_indexes = {r[0] for r in clip_idx_rows}
             assert clip_indexes == {"idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source"}
             for name, needle in (
                 ("idx_logs_skill_date", "id desc"), ("idx_logs_writing_sub", "where"),
@@ -249,16 +368,42 @@ class TestSchemaIndexPruningAndQueryPlans:
         checks = [
             ("SELECT * FROM practice_logs WHERE skill = 'listening' ORDER BY practiced_date DESC, id DESC;", "idx_logs_skill_date"),
             ("SELECT log_id, part, COUNT(*), SUM(is_correct) FROM question_items GROUP BY log_id, part;", "idx_qitems_log_part_qnum"),
-            ("SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE is_correct = 0 OR is_guessed = 1;", "idx_qitems_wrong_or_guessed_cover"),
-            ("SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE (is_correct = 0 OR is_guessed = 1) AND log_id <= 150;", "idx_qitems_wrong_or_guessed_cover"),
-            ("SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE (is_correct = 0 OR is_guessed = 1) AND log_id > 150;", "idx_qitems_wrong_or_guessed_cover"),
-            ("SELECT task_type, COUNT(*), SUM(band_overall) FROM writing_submissions WHERE status = 'graded' GROUP BY task_type;", "idx_writing_status_task"),
+            (
+                "SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE is_correct = 0 OR is_guessed = 1;",
+                "idx_qitems_wrong_or_guessed_cover",
+            ),
+            (
+                "SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items "
+                "WHERE (is_correct = 0 OR is_guessed = 1) AND log_id <= 150;",
+                "idx_qitems_wrong_or_guessed_cover",
+            ),
+            (
+                "SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items "
+                "WHERE (is_correct = 0 OR is_guessed = 1) AND log_id > 150;",
+                "idx_qitems_wrong_or_guessed_cover",
+            ),
+            (
+                "SELECT task_type, COUNT(*), SUM(band_overall) FROM writing_submissions WHERE status = 'graded' GROUP BY task_type;",
+                "idx_writing_status_task",
+            ),
             ("SELECT * FROM study_clips WHERE is_mastered = 0 ORDER BY created_at DESC, id DESC;", "idx_clips_mastered_date"),
-            ("SELECT * FROM study_clips WHERE is_mastered = 0 AND skill = 'reading' ORDER BY created_at DESC, id DESC;", "idx_clips_mastered_date"),
-            ("SELECT * FROM study_clips WHERE is_mastered = 0 AND priority = 3 ORDER BY created_at DESC, id DESC;", "idx_clips_mastered_priority_date"),
-            ("SELECT source_test, selected_text, created_at, id FROM study_clips WHERE skill = 'writing' AND source_test != '';", "idx_clips_skill_source"),
+            (
+                "SELECT * FROM study_clips WHERE is_mastered = 0 AND skill = 'reading' ORDER BY created_at DESC, id DESC;",
+                "idx_clips_mastered_date",
+            ),
+            (
+                "SELECT * FROM study_clips WHERE is_mastered = 0 AND priority = 3 ORDER BY created_at DESC, id DESC;",
+                "idx_clips_mastered_priority_date",
+            ),
+            (
+                "SELECT source_test, selected_text, created_at, id FROM study_clips WHERE skill = 'writing' AND source_test != '';",
+                "idx_clips_skill_source",
+            ),
             ("SELECT COUNT(*) FROM study_clips WHERE skill = 'reading';", "idx_clips_skill_source"),
-            ("SELECT id, practiced_date, band_overall FROM speaking_sessions ORDER BY practiced_date DESC, id DESC;", "idx_speaking_date_id"),
+            (
+                "SELECT id, practiced_date, band_overall FROM speaking_sessions ORDER BY practiced_date DESC, id DESC;",
+                "idx_speaking_date_id",
+            ),
             ("SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;", "idx_logs_capture_fingerprint"),
         ]
         with open_conn(db_path) as conn:
@@ -278,57 +423,140 @@ import AppKit
 import IELTSData
 func measureUs(_ runs: Int, setup: () -> Void = {}, _ body: () throws -> Void) rethrows -> Double {
     var total: UInt64 = 0
-    for _ in 0..<runs { setup(); let t0 = DispatchTime.now().uptimeNanoseconds; try body(); total &+= (DispatchTime.now().uptimeNanoseconds - t0) }
+    for _ in 0..<runs {
+        setup()
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        try body()
+        total &+= (DispatchTime.now().uptimeNanoseconds - t0)
+    }
     return Double(total) / Double(runs) / 1000.0
 }
 let db = try DatabaseManager(path: CommandLine.arguments[1])
 
-let synthBilingual = "give | BrE /ɡɪv/, AmE /ɡɪv/ | A. transitive verb ① 给；交给；赠送 ▸ to give sb sth 给某人某物 ② 举办；举行 ▸ to give a lecture 发表演讲 B. intransitive verb ① 弯曲；坍塌 "
+let synthBilingual = "give | BrE /ɡɪv/, AmE /ɡɪv/ | A. transitive verb ① 给；交给；赠送 ▸ to give sb sth 给某人某物 "
+    + "② 举办；举行 ▸ to give a lecture 发表演讲 B. intransitive verb ① 弯曲；坍塌 "
     + String(repeating: "▸ sample usage sentence illustrating idiomatic context and nuances. ", count: 40)
-    + "give away transitive verb ① 赠送；分发 ② 泄露秘密 give in intransitive verb ① 屈服；让步 give up | BrE /ɡɪv ʌp/, AmE /ɡɪv ʌp/ | A. transitive verb ① 放弃；戒除 ▸ She gave up smoking last year. B. intransitive verb ① 认输；投降 give way intransitive verb ① 让路；倒塌"
-let parsedPhrasal = LocalDictionaryFormatter.parse(definition: synthBilingual, queriedTerm: "give up", preferredAccent: .british)
-let phrasalOk = parsedPhrasal?.headword.lowercased() == "give up" && parsedPhrasal?.format == "oxford_bilingual"
-    && parsedPhrasal?.sections.count == 2 && parsedPhrasal?.sections.first?.isPromotedMatch == true
+    + "give away transitive verb ① 赠送；分发 ② 泄露秘密 give in intransitive verb ① 屈服；让步 "
+    + "give up | BrE /ɡɪv ʌp/, AmE /ɡɪv ʌp/ | A. transitive verb ① 放弃；戒除 ▸ She gave up smoking last year. "
+    + "B. intransitive verb ① 认输；投降 give way intransitive verb ① 让路；倒塌"
+let parsedPhrasal = LocalDictionaryFormatter.parse(
+    definition: synthBilingual,
+    queriedTerm: "give up",
+    preferredAccent: .british
+)
+let phrasalOk = parsedPhrasal?.headword.lowercased() == "give up"
+    && parsedPhrasal?.format == "oxford_bilingual"
+    && parsedPhrasal?.sections.count == 2
+    && parsedPhrasal?.sections.first?.isPromotedMatch == true
     && parsedPhrasal?.sections.first?.senses.first?.definition.contains("放弃") == true
     && !(parsedPhrasal?.sections.last?.senses.last?.definition.contains("让路") ?? true)
 
-let parsedNFD = LocalDictionaryFormatter.parse(definition: "cafe\u{0301} | BrE /ˈkæfeɪ/, AmE /kæˈfeɪ/ | noun ① 咖啡馆 ▸ a sidewalk cafe\u{0301}", queriedTerm: "café")
+let parsedNFD = LocalDictionaryFormatter.parse(
+    definition: "cafe\u{0301} | BrE /ˈkæfeɪ/, AmE /kæˈfeɪ/ | noun ① 咖啡馆 ▸ a sidewalk cafe\u{0301}",
+    queriedTerm: "café"
+)
 let nfdOk = parsedNFD?.headword == "café" && parsedNFD?.rawText.contains("café") == true
 
-let parsedNOAD = LocalDictionaryFormatter.parse(definition: "give verb 1 freely transfer the possession of. PHRASAL VERBS give in cease fighting or arguing: he reluctantly gave in to the pressure. give up cease making an effort; resign oneself to failure: she gave up after three attempts.", queriedTerm: "give up")
-let noadOk = parsedNOAD?.headword.lowercased() == "give up" && parsedNOAD?.sections.first?.isPromotedMatch == true
-let dictUs = measureUs(100) { _ = LocalDictionaryFormatter.parse(definition: synthBilingual, queriedTerm: "give up", preferredAccent: .british) }
+let noadDef = "give verb 1 freely transfer the possession of. PHRASAL VERBS give in cease fighting or arguing: "
+    + "he reluctantly gave in to the pressure. give up cease making an effort; resign oneself to failure: "
+    + "she gave up after three attempts."
+let parsedNOAD = LocalDictionaryFormatter.parse(definition: noadDef, queriedTerm: "give up")
+let noadOk = parsedNOAD?.headword.lowercased() == "give up"
+    && parsedNOAD?.sections.first?.isPromotedMatch == true
+let dictUs = measureUs(100) {
+    _ = LocalDictionaryFormatter.parse(
+        definition: synthBilingual,
+        queriedTerm: "give up",
+        preferredAccent: .british
+    )
+}
 
-let sub1 = WritingSubmission(id: 1, taskType: .task1, testName: "剑16 Test 1 Task 1", promptText: "Chart prompt", imagePath: "",
-                             essayText: "Essay one", wordCount: 160, durationSec: 900, status: .submitted, bandOverall: nil,
-                             trScore: nil, ccScore: nil, lrScore: nil, graScore: nil, feedbackMd: "", createdAt: "2026-12-07 10:00:00", gradedAt: nil)
-for (t, ctx, src) in [("sharp surge", "There was a sharp surge.", "剑16 Test 1 Task 1"), ("legacy match", "A legacy match phrase.", "C16-T1-T1"),
-                      ("wrong task leak", "Task 2 clip.", "剑16 Test 1 Task 2"), ("wrong test leak", "Test 2 clip.", "剑16 Test 2 Task 1")] {
+let sub1 = WritingSubmission(
+    id: 1,
+    taskType: .task1,
+    testName: "剑16 Test 1 Task 1",
+    promptText: "Chart prompt",
+    imagePath: "",
+    essayText: "Essay one",
+    wordCount: 160,
+    durationSec: 900,
+    status: .submitted,
+    bandOverall: nil,
+    trScore: nil,
+    ccScore: nil,
+    lrScore: nil,
+    graScore: nil,
+    feedbackMd: "",
+    createdAt: "2026-12-07 10:00:00",
+    gradedAt: nil
+)
+let writingClipFixtures = [
+    ("sharp surge", "There was a sharp surge.", "剑16 Test 1 Task 1"),
+    ("legacy match", "A legacy match phrase.", "C16-T1-T1"),
+    ("wrong task leak", "Task 2 clip.", "剑16 Test 1 Task 2"),
+    ("wrong test leak", "Test 2 clip.", "剑16 Test 2 Task 1"),
+]
+for (t, ctx, src) in writingClipFixtures {
     _ = try db.upsertStudyClip(selectedText: t, contextSentence: ctx, skill: .writing, sourceTest: src)
 }
 let wTexts1 = try db.fetchWritingClippedTexts(for: sub1)
-let wCold = try measureUs(20, setup: { db.invalidateReadCache() }) { _ = try db.fetchWritingClippedTexts(for: sub1) }
+let wCold = try measureUs(20, setup: { db.invalidateReadCache() }) {
+    _ = try db.fetchWritingClippedTexts(for: sub1)
+}
 _ = try db.fetchWritingClippedTexts(for: sub1)
-let wHot = try measureUs(500) { _ = try db.fetchWritingClippedTexts(for: sub1) }
-_ = try db.upsertStudyClip(selectedText: "steady plateau", contextSentence: "A steady plateau followed.", skill: .writing, sourceTest: "剑16 Test 1 Task 1")
+let wHot = try measureUs(500) {
+    _ = try db.fetchWritingClippedTexts(for: sub1)
+}
+_ = try db.upsertStudyClip(
+    selectedText: "steady plateau",
+    contextSentence: "A steady plateau followed.",
+    skill: .writing,
+    sourceTest: "剑16 Test 1 Task 1"
+)
 let wTexts2 = try db.fetchWritingClippedTexts(for: sub1)
-let writingClipsOk = Set(wTexts1) == Set(["sharp surge", "legacy match"]) && Set(wTexts2) == Set(["sharp surge", "legacy match", "steady plateau"])
+let writingClipsOk = Set(wTexts1) == Set(["sharp surge", "legacy match"])
+    && Set(wTexts2) == Set(["sharp surge", "legacy match", "steady plateau"])
 
-_ = try db.upsertStudyClip(selectedText: "p_low", contextSentence: "p_low clip.", priority: .low, skill: .reading, sourceTest: "剑18 Test 1 Passage 1")
-_ = try db.upsertStudyClip(selectedText: "p_unrated", contextSentence: "p_unrated clip.", priority: .unrated, skill: .reading, sourceTest: "剑18 Test 1 Passage 1")
-_ = try db.upsertStudyClip(selectedText: "p_med", contextSentence: "p_med clip.", priority: .medium, skill: .reading, sourceTest: "剑18 Test 1 Passage 1")
-_ = try db.upsertStudyClip(selectedText: "p_high", contextSentence: "p_high clip.", priority: .high, skill: .reading, sourceTest: "剑18 Test 1 Passage 1")
-let prioAll = try db.fetchStudyClips(mastered: .unmastered, filter: .all, priorityFilter: .all, sortOrder: .priorityFirst)
-let prioSortExact = prioAll.clips.map(\.id) == prioAll.clips.sorted(by: ClipSortOrder.priorityFirst.areInIncreasingOrder).map(\.id)
-let prioHigh = try db.fetchStudyClips(mastered: .unmastered, skill: nil, sourceTest: nil, priorityFilter: .high, sortOrder: .priorityFirst)
-let prioHighOk = prioHigh.clips.allSatisfy { $0.priority == .high } && prioHigh.clips.contains { $0.selectedText == "p_high" }
-    && prioHigh.totalCount == prioAll.totalCount && !prioHigh.testGroups.isEmpty && !prioHigh.skillSourceGroups.isEmpty
+_ = try db.upsertStudyClip(
+    selectedText: "p_low", contextSentence: "p_low clip.", priority: .low,
+    skill: .reading, sourceTest: "剑18 Test 1 Passage 1"
+)
+_ = try db.upsertStudyClip(
+    selectedText: "p_unrated", contextSentence: "p_unrated clip.", priority: .unrated,
+    skill: .reading, sourceTest: "剑18 Test 1 Passage 1"
+)
+_ = try db.upsertStudyClip(
+    selectedText: "p_med", contextSentence: "p_med clip.", priority: .medium,
+    skill: .reading, sourceTest: "剑18 Test 1 Passage 1"
+)
+_ = try db.upsertStudyClip(
+    selectedText: "p_high", contextSentence: "p_high clip.", priority: .high,
+    skill: .reading, sourceTest: "剑18 Test 1 Passage 1"
+)
+let prioAll = try db.fetchStudyClips(
+    mastered: .unmastered, filter: .all, priorityFilter: .all, sortOrder: .priorityFirst
+)
+let prioSortExact = prioAll.clips.map(\.id) == prioAll.clips
+    .sorted(by: ClipSortOrder.priorityFirst.areInIncreasingOrder)
+    .map(\.id)
+let prioHigh = try db.fetchStudyClips(
+    mastered: .unmastered, skill: nil, sourceTest: nil, priorityFilter: .high, sortOrder: .priorityFirst
+)
+let prioHighOk = prioHigh.clips.allSatisfy { $0.priority == .high }
+    && prioHigh.clips.contains { $0.selectedText == "p_high" }
+    && prioHigh.totalCount == prioAll.totalCount
+    && !prioHigh.testGroups.isEmpty
+    && !prioHigh.skillSourceGroups.isEmpty
 
 var bandMismatches = 0
-for v in (-500...1000).map({ Double($0) / 100.0 }) + [5.25, 6.25, 6.75, 7.25, 8.25, -0.0, -0.04, 0.04, 1e14, 1e18] {
+let bandSamples = (-500...1000).map { Double($0) / 100.0 }
+    + [5.25, 6.25, 6.75, 7.25, 8.25, -0.0, -0.04, 0.04, 1e14, 1e18]
+for v in bandSamples {
     if ReviewRecordHierarchy.formatBand(v) != String(format: "%.1f", v) { bandMismatches += 1 }
 }
-if ReviewRecordHierarchy.formatBand(.nan) != "—" || ReviewRecordHierarchy.formatBand(.infinity) != "—" { bandMismatches += 1 }
+if ReviewRecordHierarchy.formatBand(.nan) != "—" || ReviewRecordHierarchy.formatBand(.infinity) != "—" {
+    bandMismatches += 1
+}
 
 let store = db.attachmentStore
 let pngData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8L8AAAAASUVORK5CYII=")!
@@ -393,9 +621,11 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert parsed["total_count"] == 1 and len(parsed["clips"]) == 1
         clip = parsed["clips"][0]
         assert list(clip.keys()) == sorted(clip.keys())
-        assert (clip["selected_text"], clip["context_sentence"], clip["note"], clip["meaning"], clip["priority"]) == (
-            'quote "A" / slash \\ back', 'Line 1 "quoted"\nLine 2\twith \\slash/ and 中文.', "note\r\nwith\tcontrols", "释义/说明", 3
-        )
+        assert clip["selected_text"] == 'quote "A" / slash \\ back'
+        assert clip["context_sentence"] == 'Line 1 "quoted"\nLine 2\twith \\slash/ and 中文.'
+        assert clip["note"] == "note\r\nwith\tcontrols"
+        assert clip["meaning"] == "释义/说明"
+        assert clip["priority"] == 3
         assert clip["source_url"] == "https://ielts.koolearn.com/read/123?a=1&b=2"
         assert clip["mastered_at"] is None and clip["last_recalled_at"] is None
 
@@ -423,7 +653,8 @@ for (orig, rev) in pairs {
     let directAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
     WritingInlineDiffEngine.clearCache()
     let segs = WritingInlineDiffEngine.diffSentence(original: orig, revised: rev)
-    if directAttr != WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev) || (orig == rev && !orig.isEmpty && segs.count != 1) {
+    let cachedAttr = WritingInlineDiffEngine.attributedSentence(original: orig, revised: rev)
+    if directAttr != cachedAttr || (orig == rev && !orig.isEmpty && segs.count != 1) {
         pairParityOk = false
     }
 }
@@ -443,39 +674,93 @@ let cal = Calendar.current
 var dateMismatches = 0
 for mo in 1...12 {
     for da in 1...28 {
-        var c = DateComponents(); c.calendar = cal; c.timeZone = cal.timeZone; c.year = 2026; c.month = mo; c.day = da
-        if DateFormatting.parseISODate(String(format: "2026-%02d-%02d", mo, da), calendar: cal) != cal.date(from: c) { dateMismatches += 1 }
+        var c = DateComponents()
+        c.calendar = cal
+        c.timeZone = cal.timeZone
+        c.year = 2026
+        c.month = mo
+        c.day = da
+        let parsed = DateFormatting.parseISODate(String(format: "2026-%02d-%02d", mo, da), calendar: cal)
+        if parsed != cal.date(from: c) { dateMismatches += 1 }
     }
 }
-var utcCal = Calendar(identifier: .gregorian); utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
-var uc = DateComponents(); uc.calendar = utcCal; uc.timeZone = utcCal.timeZone; uc.year = 2026; uc.month = 7; uc.day = 15
+var utcCal = Calendar(identifier: .gregorian)
+utcCal.timeZone = TimeZone(secondsFromGMT: 0)!
+var uc = DateComponents()
+uc.calendar = utcCal
+uc.timeZone = utcCal.timeZone
+uc.year = 2026
+uc.month = 7
+uc.day = 15
 let utcOk = DateFormatting.parseISODate("2026-07-15", calendar: utcCal) == utcCal.date(from: uc)
-let cfg = TargetConfig(returnDate: "2027-03-01"), refNow = Date(timeIntervalSince1970: 1796601600)
-let countdownOk = cfg.countdownDays(from: refNow, calendar: cal) == cfg.countdownDays(from: refNow, calendar: utcCal) || cfg.countdownDays(from: refNow, calendar: cal) != nil
+let cfg = TargetConfig(returnDate: "2027-03-01")
+let refNow = Date(timeIntervalSince1970: 1796601600)
+let countdownOk = cfg.countdownDays(from: refNow, calendar: cal) == cfg.countdownDays(from: refNow, calendar: utcCal)
+    || cfg.countdownDays(from: refNow, calendar: cal) != nil
 
-let u1 = try db.upsertStudyClip(selectedText: "Ubiquitous", contextSentence: "Sensors are Ubiquitous today.", note: "n1", skill: .reading, sourceTest: "剑18 Test 1")
-let u2 = try db.upsertStudyClip(selectedText: "ubiquitous", contextSentence: "sensors are ubiquitous today.", note: "n2", skill: .reading, sourceTest: "剑18 Test 1")
+let u1 = try db.upsertStudyClip(
+    selectedText: "Ubiquitous", contextSentence: "Sensors are Ubiquitous today.",
+    note: "n1", skill: .reading, sourceTest: "剑18 Test 1"
+)
+let u2 = try db.upsertStudyClip(
+    selectedText: "ubiquitous", contextSentence: "sensors are ubiquitous today.",
+    note: "n2", skill: .reading, sourceTest: "剑18 Test 1"
+)
 let dedupSameId = u1.inserted && !u2.inserted && u1.id == u2.id && u2.clip.note == "n2"
 let deleted = try db.deleteStudyClip(id: u1.id)
-let u3 = try db.upsertStudyClip(selectedText: "Ubiquitous", contextSentence: "Sensors are Ubiquitous today.", note: "n3", skill: .reading, sourceTest: "剑18 Test 1")
+let u3 = try db.upsertStudyClip(
+    selectedText: "Ubiquitous", contextSentence: "Sensors are Ubiquitous today.",
+    note: "n3", skill: .reading, sourceTest: "剑18 Test 1"
+)
 let reinsertAfterDeleteOk = deleted && u3.inserted && u3.id != u1.id
 
 func runExternalSQL(_ sql: String) -> Int32 {
-    var h: OpaquePointer?; sqlite3_open_v2(dbPath, &h, SQLITE_OPEN_READWRITE, nil)
-    let rc = sqlite3_exec(h!, "PRAGMA busy_timeout=5000; " + sql, nil, nil, nil); sqlite3_close_v2(h!); return rc
+    var h: OpaquePointer?
+    sqlite3_open_v2(dbPath, &h, SQLITE_OPEN_READWRITE, nil)
+    let rc = sqlite3_exec(h!, "PRAGMA busy_timeout=5000; " + sql, nil, nil, nil)
+    sqlite3_close_v2(h!)
+    return rc
 }
-let rc1 = runExternalSQL("INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) VALUES ('  ExternalTerm  ', '  External sentence context.  ', 'from_ext', 'listening', 'Ext');")
-let uExt = try db.upsertStudyClip(selectedText: "externalterm", contextSentence: "external sentence context.", note: "merged_note", skill: .listening, sourceTest: "Ext")
+let rc1 = runExternalSQL(
+    "INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) "
+        + "VALUES ('  ExternalTerm  ', '  External sentence context.  ', 'from_ext', 'listening', 'Ext');"
+)
+let uExt = try db.upsertStudyClip(
+    selectedText: "externalterm", contextSentence: "external sentence context.",
+    note: "merged_note", skill: .listening, sourceTest: "Ext"
+)
 let externalDedupOk = rc1 == SQLITE_OK && !uExt.inserted && uExt.clip.note == "merged_note"
 
-let rc2 = runExternalSQL("INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) VALUES ('InterveningSettingTerm', 'Intervening setting test sentence.', 'ext_s', 'reading', 'Ext');")
+let rc2 = runExternalSQL(
+    "INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) "
+        + "VALUES ('InterveningSettingTerm', 'Intervening setting test sentence.', 'ext_s', 'reading', 'Ext');"
+)
 try db.updateSetting(key: "intervening_probe_key", value: "v1")
-let uExtSet = try db.upsertStudyClip(selectedText: "interveningsettingterm", contextSentence: "intervening setting test sentence.", note: "merged_after_setting", skill: .reading, sourceTest: "Ext")
-let externalDedupAfterSettingOk = rc2 == SQLITE_OK && !uExtSet.inserted && uExtSet.clip.note == "merged_after_setting"
+let uExtSet = try db.upsertStudyClip(
+    selectedText: "interveningsettingterm", contextSentence: "intervening setting test sentence.",
+    note: "merged_after_setting", skill: .reading, sourceTest: "Ext"
+)
+let externalDedupAfterSettingOk = rc2 == SQLITE_OK
+    && !uExtSet.inserted
+    && uExtSet.clip.note == "merged_after_setting"
 
-let rc3 = runExternalSQL("INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) VALUES ('InterveningObsTerm', 'Intervening obs test sentence.', 'ext_o', 'reading', 'Ext');")
-_ = try db.insertObservabilityBatch(ObsBatch(perfSamples: [ObsPerfSampleDraft(sessionId: "wave2-test", ts: "2026-12-07 13:30:00", sampleKind: .stability, metricName: "dedup_probe", value: 1.0, unit: "count")]))
-let uExtObs = try db.upsertStudyClip(selectedText: "interveningobsterm", contextSentence: "intervening obs test sentence.", note: "merged_after_obs", skill: .reading, sourceTest: "Ext")
+let rc3 = runExternalSQL(
+    "INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) "
+        + "VALUES ('InterveningObsTerm', 'Intervening obs test sentence.', 'ext_o', 'reading', 'Ext');"
+)
+let obsSample = ObsPerfSampleDraft(
+    sessionId: "wave2-test",
+    ts: "2026-12-07 13:30:00",
+    sampleKind: .stability,
+    metricName: "dedup_probe",
+    value: 1.0,
+    unit: "count"
+)
+_ = try db.insertObservabilityBatch(ObsBatch(perfSamples: [obsSample]))
+let uExtObs = try db.upsertStudyClip(
+    selectedText: "interveningobsterm", contextSentence: "intervening obs test sentence.",
+    note: "merged_after_obs", skill: .reading, sourceTest: "Ext"
+)
 let externalDedupAfterObsOk = rc3 == SQLITE_OK && !uExtObs.inserted && uExtObs.clip.note == "merged_after_obs"
 
 _ = try db.fetchDashboardSnapshot()

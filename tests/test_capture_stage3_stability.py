@@ -111,15 +111,22 @@ import IELTSWeb
 struct ParserPerfParityProbe {{
     static func main() throws {{
         let data = try Data(contentsOf: URL(fileURLWithPath: {json.dumps(str(listening_fixture))}))
-        guard case .objectiveTest(let obj) = try KoolearnCaptureParser.parse(payloadData: data) else {{ fatalError("Expected objectiveTest") }}
+        guard case .objectiveTest(let obj) = try KoolearnCaptureParser.parse(payloadData: data) else {{
+            fatalError("Expected objectiveTest")
+        }}
         precondition(obj.skill == .listening && obj.items.count == 40 && obj.materials.count >= 1)
 
         let entityPayload: [String: Any] = [
             "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?id=801&test=801",
-            "page_title": "Entity Parity Check", "skill_hint": "listening", "source_fingerprint": "koolearn:listening:result:801",
-            "dom": ["title": "剑18 Test 1 Part 1", "question_rows": [], "transcripts": []], "pinned_cache": [],
+            "page_title": "Entity Parity Check",
+            "skill_hint": "listening",
+            "source_fingerprint": "koolearn:listening:result:801",
+            "dom": ["title": "剑18 Test 1 Part 1", "question_rows": [], "transcripts": []],
+            "pinned_cache": [],
             "network_cache": [[
-                "url": "https://liuxue.koolearn.com/api/ielts/listen/result?id=801", "method": "GET", "status": 200,
+                "url": "https://liuxue.koolearn.com/api/ielts/listen/result?id=801",
+                "method": "GET",
+                "status": 200,
                 "body": ["code": 0, "data": ["title": "剑18 Test 1 Part 1", "items": [[
                     "q_num": 1, "part": 1,
                     "question_text": "<p>1&#160;Cost:&nbsp;&pound;12 &amp; &quot;free&quot; <b>ticket</b> &#x2014; 1___</p>",
@@ -127,9 +134,14 @@ struct ParserPerfParityProbe {{
                 ]]]]
             ]]
         ]
-        guard case .objectiveTest(let eObj) = try KoolearnCaptureParser.parse(payloadData: try JSONSerialization.data(withJSONObject: entityPayload)),
-              let q1 = eObj.items.first else {{ fatalError("Expected entity objectiveTest") }}
-        for tok in ["£12", "&", "\\"free\\"", "—", "1 ___"] {{ precondition(q1.questionText.contains(tok), "Missing \\(tok) in \\(q1.questionText)") }}
+        let entityData = try JSONSerialization.data(withJSONObject: entityPayload)
+        guard case .objectiveTest(let eObj) = try KoolearnCaptureParser.parse(payloadData: entityData),
+              let q1 = eObj.items.first else {{
+            fatalError("Expected entity objectiveTest")
+        }}
+        for tok in ["£12", "&", "\\"free\\"", "—", "1 ___"] {{
+            precondition(q1.questionText.contains(tok), "Missing \\(tok) in \\(q1.questionText)")
+        }}
         precondition(!q1.questionText.contains("<b>"))
 
         let t0 = DispatchTime.now().uptimeNanoseconds
@@ -168,13 +180,18 @@ struct ParserPerfParityProbe {{
         trim_start = webview.index("public func trimTransientMemoryOnLeave()")
         trim_body = webview[trim_start : webview.index("private func cancelSurfaceLeaveMemoryTrim()", trim_start)]
         assert "pruneTransientJSCachesScript" in trim_body and "WKWebsiteDataTypeMemoryCache" in trim_body
-        assert "WKWebsiteDataTypeCookies" not in trim_body and "WKWebsiteDataTypeLocalStorage" not in trim_body
+        assert "WKWebsiteDataTypeCookies" not in trim_body
+        assert "WKWebsiteDataTypeLocalStorage" not in trim_body
         assert "cancelSurfaceLeaveMemoryTrim()" in webview
 
         for token in ("struct PreparedSentenceRow", "lhs.dataEpoch == rhs.dataEpoch", "lhs.clippedMatcher === rhs.clippedMatcher"):
             assert token in draft_paper
         assert "ReviewFlatMarkdownView(" in bench_paper
-        for token in ("hasInlineMarkdownSyntax(", "struct ReviewFlatMarkdownEntry: Identifiable", "lhs.clippedMatcher === rhs.clippedMatcher"):
+        for token in (
+            "hasInlineMarkdownSyntax(",
+            "struct ReviewFlatMarkdownEntry: Identifiable",
+            "lhs.clippedMatcher === rhs.clippedMatcher",
+        ):
             assert token in flat_markdown
 
     def test_practice_auto_capture_richness_upgrade_decisions_end_to_end(self, tmp_path: Path) -> None:
@@ -197,13 +214,25 @@ struct Wave2RichnessProbe {{
                                   questionText: "Q\\(q)", userAnswer: "ans", correctAnswer: "ans", isCorrect: true)
         }}
     }}
-    static func makeMat(_ p: Int, url: String = "", local: String = "", extraBlock: Bool = false, withGroup: Bool = false) -> PracticeMaterialDraft {{
+    static func makeMat(
+        _ p: Int, url: String = "", local: String = "", extraBlock: Bool = false, withGroup: Bool = false
+    ) -> PracticeMaterialDraft {{
         var blocks = [ContentBlock(id: "b\\(p)", label: "A", text: "Part \\(p) transcript")]
-        if extraBlock {{ blocks.append(ContentBlock(id: "b2", label: "B", text: "Additional speaker turn")) }}
-        let groups = withGroup ? [QuestionGroup(groupIndex: 0, qStart: 1, qEnd: 10, questionType: "gap_fill", instruction: "ONE WORD ONLY")] : []
-        return PracticeMaterialDraft(part: p, title: "Part \\(p)", contentBlocks: blocks, questionGroups: groups, audioUrl: url, audioLocalPath: local)
+        if extraBlock {{
+            blocks.append(ContentBlock(id: "b2", label: "B", text: "Additional speaker turn"))
+        }}
+        let groups = withGroup
+            ? [QuestionGroup(groupIndex: 0, qStart: 1, qEnd: 10, questionType: "gap_fill", instruction: "ONE WORD ONLY")]
+            : []
+        return PracticeMaterialDraft(
+            part: p, title: "Part \\(p)", contentBlocks: blocks, questionGroups: groups,
+            audioUrl: url, audioLocalPath: local
+        )
     }}
-    static func makeObj(fp: String, name: String, url: String, items: [CapturedQuestionDraft], raw: Int, dur: Int, parts: [String: Int], mats: [PracticeMaterialDraft]) -> CaptureDraft {{
+    static func makeObj(
+        fp: String, name: String, url: String, items: [CapturedQuestionDraft],
+        raw: Int, dur: Int, parts: [String: Int], mats: [PracticeMaterialDraft]
+    ) -> CaptureDraft {{
         .objectiveTest(CapturedObjectiveTestDraft(
             skill: .listening, testName: name, practicedDate: "2026-12-07", durationMin: dur,
             rawScore: raw, bandScore: nil, totalQuestions: items.count, partBreakdown: parts,
@@ -224,27 +253,52 @@ struct Wave2RichnessProbe {{
         let store = db.attachmentStore
         let session = PracticeAutoCaptureSession.shared
         session.clearAllDismissed()
-        let p1Items = makeItems(10), twoPartItems = makeItems(20)
+        let p1Items = makeItems(10)
+        let twoPartItems = makeItems(20)
 
         // Scenario A: Persisted 1-part + cached audio MUST NOT suppress 2-part upgrade
-        let fpA = "koolearn:listening:wave2-1part-to-2part", urlA = "https://liuxue.koolearn.com/ielts/listen/result/?id=901"
-        let onePartCached = makeObj(fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
-                                    mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3")])
+        let fpA = "koolearn:listening:wave2-1part-to-2part"
+        let urlA = "https://liuxue.koolearn.com/ielts/listen/result/?id=901"
+        let onePartCached = makeObj(
+            fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
+            mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3")]
+        )
         _ = try db.saveCaptureDraft(onePartCached)
         let persistedA = try db.fetchPersistedCaptureRichness(forFingerprint: fpA)!
-        precondition(!persistedA.isIncomplete && persistedA.partCount == 1 && persistedA.tier == 3 && persistedA.cachedMediaCount == 1)
+        precondition(
+            !persistedA.isIncomplete && persistedA.partCount == 1
+                && persistedA.tier == 3 && persistedA.cachedMediaCount == 1
+        )
 
-        let onePartSamePreDownload = makeObj(fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
-                                             mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3")])
-        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(persistedA, draft: onePartSamePreDownload, attachmentStore: store))
+        let onePartSamePreDownload = makeObj(
+            fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
+            mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3")]
+        )
+        precondition(
+            !PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedA, draft: onePartSamePreDownload, attachmentStore: store
+            )
+        )
 
-        let onePartRicherDetail = makeObj(fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
-                                          mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", extraBlock: true, withGroup: true)])
-        precondition(PracticeStudioView.shouldPresentAgainstPersisted(persistedA, draft: onePartRicherDetail, attachmentStore: store))
+        let onePartRicherDetail = makeObj(
+            fp: fpA, name: "剑19 Test 1", url: urlA, items: p1Items, raw: 10, dur: 10, parts: ["1": 10],
+            mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", extraBlock: true, withGroup: true)]
+        )
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedA, draft: onePartRicherDetail, attachmentStore: store
+            )
+        )
 
-        let twoPartNoAudio = makeObj(fp: fpA, name: "剑19 Test 1", url: urlA, items: twoPartItems, raw: 20, dur: 18, parts: ["1": 10, "2": 10],
-                                     mats: [makeMat(1), makeMat(2)])
-        precondition(PracticeStudioView.shouldPresentAgainstPersisted(persistedA, draft: twoPartNoAudio, attachmentStore: store))
+        let twoPartNoAudio = makeObj(
+            fp: fpA, name: "剑19 Test 1", url: urlA, items: twoPartItems,
+            raw: 20, dur: 18, parts: ["1": 10, "2": 10], mats: [makeMat(1), makeMat(2)]
+        )
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedA, draft: twoPartNoAudio, attachmentStore: store
+            )
+        )
 
         let score1PartAudio = CaptureRichnessScore.evaluate(onePartCached, attachmentStore: store)
         let score2PartNoAudio = CaptureRichnessScore.evaluate(twoPartNoAudio, attachmentStore: store)
@@ -253,31 +307,62 @@ struct Wave2RichnessProbe {{
         precondition(!session.shouldSuppress(fingerprint: fpA, incomingRichness: score2PartNoAudio, draft: twoPartNoAudio))
 
         // Scenario B: Incomplete multi-part persisted (missing Part 2 material/audio) ALWAYS allows upgrade
-        let fpB = "koolearn:listening:wave2-incomplete-multipart", urlB = "https://liuxue.koolearn.com/ielts/listen/result/?id=902"
-        let incompleteTwoPart = makeObj(fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems, raw: 18, dur: 20, parts: ["1": 10, "2": 8],
-                                        mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3")])
+        let fpB = "koolearn:listening:wave2-incomplete-multipart"
+        let urlB = "https://liuxue.koolearn.com/ielts/listen/result/?id=902"
+        let incompleteTwoPart = makeObj(
+            fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems,
+            raw: 18, dur: 20, parts: ["1": 10, "2": 8],
+            mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3")]
+        )
         _ = try db.saveCaptureDraft(incompleteTwoPart)
         let persistedIncompleteB = try db.fetchPersistedCaptureRichness(forFingerprint: fpB)!
         precondition(persistedIncompleteB.hasIncompletePartMaterials && persistedIncompleteB.isIncomplete)
 
-        let completeTwoPartPreDownload = makeObj(fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems, raw: 18, dur: 20, parts: ["1": 10, "2": 8],
-                                                 mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3"), makeMat(2, url: "https://chuguo-cos.koocdn.com/p2.mp3")])
-        precondition(PracticeStudioView.shouldPresentAgainstPersisted(persistedIncompleteB, draft: completeTwoPartPreDownload, attachmentStore: store))
+        let completeTwoPartPreDownload = makeObj(
+            fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems,
+            raw: 18, dur: 20, parts: ["1": 10, "2": 8],
+            mats: [
+                makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3"),
+                makeMat(2, url: "https://chuguo-cos.koocdn.com/p2.mp3"),
+            ]
+        )
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedIncompleteB, draft: completeTwoPartPreDownload, attachmentStore: store
+            )
+        )
 
         let scoreIncompleteB = CaptureRichnessScore.evaluate(incompleteTwoPart)
         let scoreCompleteB = CaptureRichnessScore.evaluate(completeTwoPartPreDownload)
         precondition(scoreIncompleteB.tier == 2 && scoreCompleteB.tier == 3 && scoreCompleteB > scoreIncompleteB)
         session.recordDismissed(fingerprint: fpB, richness: scoreIncompleteB)
-        precondition(!session.shouldSuppress(fingerprint: fpB, incomingRichness: scoreCompleteB, draft: completeTwoPartPreDownload))
+        precondition(
+            !session.shouldSuppress(
+                fingerprint: fpB, incomingRichness: scoreCompleteB, draft: completeTwoPartPreDownload
+            )
+        )
 
-        let completeTwoPartCached = makeObj(fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems, raw: 18, dur: 20, parts: ["1": 10, "2": 8],
-                                            mats: [makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3"),
-                                                   makeMat(2, url: "https://chuguo-cos.koocdn.com/p2.mp3", local: "attachments/audio/p2.mp3")])
+        let completeTwoPartCached = makeObj(
+            fp: fpB, name: "剑19 Test 2", url: urlB, items: twoPartItems,
+            raw: 18, dur: 20, parts: ["1": 10, "2": 8],
+            mats: [
+                makeMat(1, url: "https://chuguo-cos.koocdn.com/p1.mp3", local: "attachments/audio/p1.mp3"),
+                makeMat(2, url: "https://chuguo-cos.koocdn.com/p2.mp3", local: "attachments/audio/p2.mp3"),
+            ]
+        )
         _ = try db.saveCaptureDraft(completeTwoPartCached)
         let persistedCompleteB = try db.fetchPersistedCaptureRichness(forFingerprint: fpB)!
         precondition(!persistedCompleteB.hasIncompletePartMaterials && !persistedCompleteB.isIncomplete)
-        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(persistedCompleteB, draft: completeTwoPartPreDownload, attachmentStore: store))
-        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(persistedCompleteB, draft: onePartSamePreDownload, attachmentStore: store))
+        precondition(
+            !PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedCompleteB, draft: completeTwoPartPreDownload, attachmentStore: store
+            )
+        )
+        precondition(
+            !PracticeStudioView.shouldPresentAgainstPersisted(
+                persistedCompleteB, draft: onePartSamePreDownload, attachmentStore: store
+            )
+        )
 
         // Scenario C: Shorter revised writing essay upgrades & bypasses prior essay dismissal
         let fpW = "koolearn:writing:wave2-short-revision"
@@ -287,10 +372,15 @@ struct Wave2RichnessProbe {{
         let writingShort = makeWriting(fp: fpW, essay: essay240, words: 240, dur: 2100)
         _ = try db.saveCaptureDraft(writingLong)
         let persistedW = try db.fetchPersistedCaptureRichness(forFingerprint: fpW)!
-        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(persistedW, draft: writingLong, attachmentStore: store))
-        precondition(PracticeStudioView.shouldPresentAgainstPersisted(persistedW, draft: writingShort, attachmentStore: store))
+        precondition(
+            !PracticeStudioView.shouldPresentAgainstPersisted(persistedW, draft: writingLong, attachmentStore: store)
+        )
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(persistedW, draft: writingShort, attachmentStore: store)
+        )
 
-        let scoreLongW = CaptureRichnessScore.evaluate(writingLong), scoreShortW = CaptureRichnessScore.evaluate(writingShort)
+        let scoreLongW = CaptureRichnessScore.evaluate(writingLong)
+        let scoreShortW = CaptureRichnessScore.evaluate(writingShort)
         session.recordDismissed(fingerprint: fpW, richness: scoreLongW, essayText: essay280)
         precondition(session.shouldSuppress(fingerprint: fpW, incomingRichness: scoreLongW, draft: writingLong))
         precondition(!session.shouldSuppress(fingerprint: fpW, incomingRichness: scoreShortW, draft: writingShort))

@@ -64,13 +64,16 @@ class TestSpeakingCaptureAndSaveCLI:
         for filename, expected_fp, expected_scope, min_questions in fixture_expectations:
             raw_text = (FIXTURES_DIR / filename).read_text(encoding="utf-8")
             parsed = _cli(["parse-capture"], db_path, raw_text)
-            assert (parsed["mode"], parsed["skill"], parsed["capture_fingerprint"], parsed["part_scope"]) == (
-                "structured", "speaking", expected_fp, expected_scope
-            )
+            assert parsed["mode"] == "structured"
+            assert parsed["skill"] == "speaking"
+            assert parsed["capture_fingerprint"] == expected_fp
+            assert parsed["part_scope"] == expected_scope
             assert len(parsed["questions"]) >= min_questions
 
             saved = _cli(["save-capture"], db_path, raw_text)
-            assert saved["mode"] == "speaking" and isinstance(saved["id"], int) and saved["id"] > 0
+            assert saved["mode"] == "speaking"
+            assert isinstance(saved["id"], int)
+            assert saved["id"] > 0
             saved_ids[filename] = saved["id"]
 
         assert saved_ids["koolearn_speaking_cam16_part1_answer.json"] == saved_ids["koolearn_speaking_cam16_part1_my_records.json"]
@@ -79,12 +82,16 @@ class TestSpeakingCaptureAndSaveCLI:
         fp = "koolearn:speaking:q:4179:2026-12-07"
         assert _cli(["capture-fingerprint-exists"], db_path, {"fingerprint": fp}) == {"exists": True}
         richness = _cli(["capture-richness"], db_path, {"fingerprint": fp})["richness"]
-        assert richness is not None and richness["tier"] == 3 and richness["has_uncached_media"] is True
+        assert richness is not None
+        assert richness["tier"] == 3
+        assert richness["has_uncached_media"] is True
 
         pending = _inspect(db_path, "--pending")
         assert pending["count"] == 3
         for item in pending["items"]:
-            assert item["session"]["status"] == "recorded" and item["session"]["band_overall"] is None and item["recorded_turn_count"] >= 1
+            assert item["session"]["status"] == "recorded"
+            assert item["session"]["band_overall"] is None
+            assert item["recorded_turn_count"] >= 1
 
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM practice_logs WHERE skill = 'speaking';").fetchone()[0] == 0
@@ -121,12 +128,17 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
             }],
         })
         session_id = imp1["id"]
-        assert (imp1["mode"], imp1["turn_count"], imp1["recorded_turn_count"], len(imp1["ingested_audio_paths"])) == ("speaking", 1, 1, 2)
+        assert imp1["mode"] == "speaking"
+        assert imp1["turn_count"] == 1
+        assert imp1["recorded_turn_count"] == 1
+        assert len(imp1["ingested_audio_paths"]) == 2
 
         inspected1 = _inspect(db_path, "--id", str(session_id))
         assert inspected1["session"]["status"] == "recorded"
         q1_before = inspected1["turns"][0]
-        assert q1_before["question_audio_exists"] is True and q1_before["user_audio_exists"] is True and q1_before["needs_agy_review"] is True
+        assert q1_before["question_audio_exists"] is True
+        assert q1_before["user_audio_exists"] is True
+        assert q1_before["needs_agy_review"] is True
         assert q1_before["user_audio_duration_sec"] == pytest.approx(1.2, abs=0.05)
         q1_v1_local_path, q1_prompt_local_path = q1_before["user_audio_local_path"], q1_before["question_audio_local_path"]
 
@@ -156,13 +168,18 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
                                   "context": "I find working solo keeps me completely focused.", "meaning_hint": "独自学习/工作"}],
                     "model_answer_highlights": ["vast majority", "getting sidetracked"],
                     "clippable_phrases": [{"phrase": "getting sidetracked",
-                                           "context": "Working solo keeps me focused without getting sidetracked.", "meaning_hint": "分心跑偏"}],
+                                           "context": "Working solo keeps me focused without getting sidetracked.",
+                                           "meaning_hint": "分心跑偏"}],
                 },
                 "model_answer_text": model_answer_q1,
                 "model_answer_audio_source_file": str(q1_model_wav),
             }],
         })
-        assert (upd1["updated"], upd1["status"], upd1["linked_log_id"], upd1["turns_updated"], upd1["alignment_errors"]) == (True, "recorded", None, 1, [])
+        assert upd1["updated"] is True
+        assert upd1["status"] == "recorded"
+        assert upd1["linked_log_id"] is None
+        assert upd1["turns_updated"] == 1
+        assert upd1["alignment_errors"] == []
         assert len(upd1["ingested_audio_paths"]) == 1
         q1_model_local_path = upd1["ingested_audio_paths"][0]
 
@@ -178,16 +195,20 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
                 "user_audio_source_file": str(q2_user_wav),
             }],
         })
-        assert (imp2["id"], imp2["turn_count"], imp2["recorded_turn_count"]) == (session_id, 2, 2)
+        assert imp2["id"] == session_id
+        assert imp2["turn_count"] == 2
+        assert imp2["recorded_turn_count"] == 2
 
         turns_by_key = {t["source_question_key"]: t for t in _inspect(db_path, "--id", str(session_id))["turns"]}
         assert set(turns_by_key.keys()) == {"ielts--c16_ky_t1_p1__1", "ielts--c16_ky_t1_p1__2"}
         q1_after_q2, q2_turn = turns_by_key["ielts--c16_ky_t1_p1__1"], turns_by_key["ielts--c16_ky_t1_p1__2"]
-        assert (q1_after_q2["user_audio_local_path"], q1_after_q2["user_transcript"], q1_after_q2["has_analysis_json"],
-                q1_after_q2["model_answer_text"], q1_after_q2["model_answer_audio_local_path"],
-                q1_after_q2["model_answer_audio_exists"], q1_after_q2["needs_agy_review"]) == (
-            q1_v1_local_path, transcript_v1, True, model_answer_q1, q1_model_local_path, True, False
-        )
+        assert q1_after_q2["user_audio_local_path"] == q1_v1_local_path
+        assert q1_after_q2["user_transcript"] == transcript_v1
+        assert q1_after_q2["has_analysis_json"] is True
+        assert q1_after_q2["model_answer_text"] == model_answer_q1
+        assert q1_after_q2["model_answer_audio_local_path"] == q1_model_local_path
+        assert q1_after_q2["model_answer_audio_exists"] is True
+        assert q1_after_q2["needs_agy_review"] is False
         assert q1_after_q2["model_answer_audio_duration_sec"] == pytest.approx(1.5, abs=0.05)
         assert q2_turn["user_audio_exists"] is True and q2_turn["needs_agy_review"] is True
 
@@ -206,11 +227,14 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         turns_after = {t["source_question_key"]: t for t in _inspect(db_path, "--id", str(session_id))["turns"]}
         q1_rr = turns_after["ielts--c16_ky_t1_p1__1"]
         assert q1_rr["user_audio_local_path"] != q1_v1_local_path
-        assert (q1_rr["user_audio_exists"], q1_rr["user_transcript"], q1_rr["turn_feedback"],
-                q1_rr["has_analysis_json"], q1_rr["needs_agy_review"]) == (True, "", "", False, True)
-        assert (q1_rr["question_audio_local_path"], q1_rr["model_answer_text"], q1_rr["model_answer_audio_local_path"]) == (
-            q1_prompt_local_path, model_answer_q1, q1_model_local_path
-        )
+        assert q1_rr["user_audio_exists"] is True
+        assert q1_rr["user_transcript"] == ""
+        assert q1_rr["turn_feedback"] == ""
+        assert q1_rr["has_analysis_json"] is False
+        assert q1_rr["needs_agy_review"] is True
+        assert q1_rr["question_audio_local_path"] == q1_prompt_local_path
+        assert q1_rr["model_answer_text"] == model_answer_q1
+        assert q1_rr["model_answer_audio_local_path"] == q1_model_local_path
         assert turns_after["ielts--c16_ky_t1_p1__2"]["user_audio_local_path"] == q2_turn["user_audio_local_path"]
 
     def test_strict_validation_rejects_misaligned_annotations_and_lenient_turn_ids_decode(
@@ -288,14 +312,23 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         with open_conn(db_path) as conn:
             legacy_id = conn.execute(
                 """
-                INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md)
+                INSERT INTO speaking_sessions (
+                    practiced_date, topic_title, duration_min, band_overall,
+                    fc_score, lr_score, gra_score, p_score, summary_md
+                )
                 VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 14, 6.5, 6.5, 6.0, 6.5, 6.5, 'Solid baseline.');
                 """
             ).lastrowid
             conn.execute(
                 """
-                INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, criteria_json, speaking_session_id)
-                VALUES ('2026-12-05', 'speaking', 'agy_voice', 'Legacy AGY Voice Mock', 14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', ?);
+                INSERT INTO practice_logs (
+                    practiced_date, skill, source_site, test_name,
+                    duration_min, band_score, criteria_json, speaking_session_id
+                )
+                VALUES (
+                    '2026-12-05', 'speaking', 'agy_voice', 'Legacy AGY Voice Mock',
+                    14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', ?
+                );
                 """,
                 (legacy_id,),
             )
@@ -305,7 +338,8 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert diag_before["speaking_criteria"]["session_count"] == 1
         assert diag_before["speaking_criteria"]["fc"] == pytest.approx(6.5)
         assert diag_before["speaking_criteria"]["lr"] == pytest.approx(6.0)
-        assert len(diag_before["recent_speaking"]) == 1 and diag_before["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
+        assert len(diag_before["recent_speaking"]) == 1
+        assert diag_before["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
         assert _cli(["dashboard-snapshot"], db_path)["skills"]["speaking"] == pytest.approx(6.5)
 
         switcher = _cli(["review-switcher-inspect", "--db", str(db_path), "--segment", "speaking"], db_path)
@@ -355,7 +389,9 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
                 "next_rules": [{"title": "Part 1 展开 3 句", "detail": "观点 + 原因 + 细节例子。"}],
             },
         })
-        assert graded["status"] == "graded" and isinstance(graded["linked_log_id"], int) and graded["linked_log_id"] > 0
+        assert graded["status"] == "graded"
+        assert isinstance(graded["linked_log_id"], int)
+        assert graded["linked_log_id"] > 0
         assert graded["has_review_json"] is True
 
         graded2 = _upd(db_path, recorded_id, {"band_overall": 7.5, "fc_score": 7.5})
@@ -366,7 +402,8 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
             ).fetchone() == (1, 7.5)
 
         diag_after = _cli(["dashboard-diagnostics"], db_path)
-        assert diag_after["speaking_criteria"]["session_count"] == 2 and len(diag_after["recent_speaking"]) == 2
+        assert diag_after["speaking_criteria"]["session_count"] == 2
+        assert len(diag_after["recent_speaking"]) == 2
         assert _inspect(db_path, "--pending")["count"] == 0
 
 
@@ -380,7 +417,9 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             "action": "save-file", "kind": "audio", "source_path": str(sample_wav),
             "extension": "wav", "remote_url": remote_url,
         })["relative_path"]
-        assert rel.startswith("attachments/audio/") and rel.endswith(".wav") and (tmp_path / rel).exists()
+        assert rel.startswith("attachments/audio/")
+        assert rel.endswith(".wav")
+        assert (tmp_path / rel).exists()
         assert _cli(["attachment-index"], db_path, {"action": "lookup", "remote_url": remote_url})["relative_path"] == rel
 
         empty_audit = _cli(["obs-audit-draft"], db_path, {"mode": "speaking", "topic_title": "Empty", "questions": []})
@@ -398,7 +437,9 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             "questions": [{"part": 1, "turn_order": 1, "examiner_question": "Where do you live?",
                            "question_audio_local_path": rel, "user_audio_local_path": rel}],
         })
-        assert clean_audit["anomalies"] == [] and clean_audit["richness_tier"] == 3 and clean_audit["metrics"]["kind"] == "speaking_part1"
+        assert clean_audit["anomalies"] == []
+        assert clean_audit["richness_tier"] == 3
+        assert clean_audit["metrics"]["kind"] == "speaking_part1"
 
     def test_strict_empty_json_clearing_and_side_effect_free_multiturn_preflight(
         self, tmp_path: Path
@@ -412,8 +453,14 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             "source_site": "koolearn", "topic_title": "Preflight Import Check", "part_scope": "part1",
             "capture_fingerprint": "koolearn:speaking:q:9001:2026-12-07",
             "questions": [
-                {"part": 1, "turn_order": 1, "source_question_key": "preflight__1", "examiner_question": "Q1?", "user_audio_source_file": str(valid_wav)},
-                {"part": 1, "turn_order": 2, "source_question_key": "preflight__2", "examiner_question": "Q2?", "user_audio_source_file": str(missing_wav)},
+                {
+                    "part": 1, "turn_order": 1, "source_question_key": "preflight__1", "examiner_question": "Q1?",
+                    "user_audio_source_file": str(valid_wav)
+                },
+                {
+                    "part": 1, "turn_order": 2, "source_question_key": "preflight__2", "examiner_question": "Q2?",
+                    "user_audio_source_file": str(missing_wav)
+                },
             ],
         })
         assert "not found" in err_imp and (not audio_dir.exists() or list(audio_dir.iterdir()) == [])
@@ -421,13 +468,22 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
         sid = _imp(db_path, {
             "source_site": "koolearn", "topic_title": "Preflight Update Check", "part_scope": "part1",
             "capture_fingerprint": "koolearn:speaking:q:9002:2026-12-07",
-            "questions": [{"part": 1, "turn_order": 1, "source_question_key": "preflight_upd__1", "examiner_question": "Do you enjoy reading?"}],
+            "questions": [{
+                "part": 1,
+                "turn_order": 1,
+                "source_question_key": "preflight_upd__1",
+                "examiner_question": "Do you enjoy reading?",
+            }],
         })["id"]
 
         err_upd1 = _cli_fail(["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"], db_path, {
             "turns": [
                 {"source_question_key": "preflight_upd__1", "model_answer_audio_source_file": str(valid_wav)},
-                {"source_question_key": "preflight_upd__2", "examiner_question": "What books do you read?", "model_answer_audio_source_file": str(missing_wav)},
+                {
+                    "source_question_key": "preflight_upd__2",
+                    "examiner_question": "What books do you read?",
+                    "model_answer_audio_source_file": str(missing_wav),
+                },
             ]
         })
         assert "not found" in err_upd1 and (not audio_dir.exists() or list(audio_dir.iterdir()) == [])
@@ -445,7 +501,9 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             {"review": {}, "turns": [{"source_question_key": "preflight_upd__1", "analysis": {}}]},
         ):
             cleared = _upd(db_path, sid, payload)
-            assert (cleared["updated"], cleared["has_review_json"], cleared["alignment_errors"]) == (True, False, [])
+            assert cleared["updated"] is True
+            assert cleared["has_review_json"] is False
+            assert cleared["alignment_errors"] == []
 
 
 class TestSpeakingUpgradeCleanContract:
@@ -489,13 +547,18 @@ class TestSpeakingUpgradeCleanContract:
             decoded = json.loads(conn.execute("SELECT analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)).fetchone()[0])
         assert len(decoded["upgrades"]) == 2
         for item in decoded["upgrades"]:
-            assert set(item.keys()) == {"original", "upgraded", "context", "meaning_hint"} and "reason" not in item
+            assert set(item.keys()) == {"original", "upgraded", "context", "meaning_hint"}
+            assert "reason" not in item
         assert decoded["upgrades"][0] == {k: v for k, v in upgrades_payload[0].items() if k != "reason"}
         assert decoded["upgrades"][1] == upgrades_payload[1]
 
         models_src = (APP_SOURCES / "Data" / "SpeakingReviewModels.swift").read_text(encoding="utf-8")
-        upgrade_block = models_src[models_src.index("public struct SpeakingUpgradeItem:") : models_src.index("public struct SpeakingClippablePhrase:")]
-        assert "reason" not in upgrade_block and "public let meaningHint: String" in upgrade_block and "public let context: String" in upgrade_block
+        up_start = models_src.index("public struct SpeakingUpgradeItem:")
+        up_end = models_src.index("public struct SpeakingClippablePhrase:")
+        upgrade_block = models_src[up_start:up_end]
+        assert "reason" not in upgrade_block
+        assert "public let meaningHint: String" in upgrade_block
+        assert "public let context: String" in upgrade_block
 
         speaking_views = VIEWS_DIR / "Review" / "Speaking"
         prepared_src = (speaking_views / "SpeakingReviewPreparedModels.swift").read_text(encoding="utf-8")
@@ -524,10 +587,21 @@ class TestSpeakingUpgradeCleanContract:
         model_start = pane_src.index("private func modelAnswerScrollView(")
         diag_start = pane_src.index("private var sessionDiagnosisScrollView:")
         empty_start = pane_src.index("// MARK: - Empty-Turns Fallback", diag_start)
-        stage_body, model_branch, diag_branch = pane_src[stage_start:model_start], pane_src[model_start:diag_start], pane_src[diag_start:empty_start]
+        stage_body = pane_src[stage_start:model_start]
+        model_branch = pane_src[model_start:diag_start]
+        diag_branch = pane_src[diag_start:empty_start]
 
         assert "ReviewRetainedTabStage(" in stage_body
-        assert "upgradeComparisonTable(" in model_branch and "sessionDiagnosisContent" not in model_branch and "ReviewNextRulesList(" not in model_branch
-        assert "sessionDiagnosisContent" in diag_branch and "ReviewNextRulesList(" in diag_branch and "topScrollToken" not in diag_branch
-        assert "onPromptSlotHeightChanged(nextHeight)\n                        }\n                        .padding(.top, DS.Space.s6)" in left_src
+        assert "upgradeComparisonTable(" in model_branch
+        assert "sessionDiagnosisContent" not in model_branch
+        assert "ReviewNextRulesList(" not in model_branch
+        assert "sessionDiagnosisContent" in diag_branch
+        assert "ReviewNextRulesList(" in diag_branch
+        assert "topScrollToken" not in diag_branch
+        expected_slot = (
+            "onPromptSlotHeightChanged(nextHeight)\n"
+            "                        }\n"
+            "                        .padding(.top, DS.Space.s6)"
+        )
+        assert expected_slot in left_src
         assert ".padding(.top, DS.Space.s6)" in model_branch and ".padding(.top, DS.Space.s6)" in diag_branch
