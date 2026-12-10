@@ -111,7 +111,7 @@ class TestConcurrentInitAndAtomicMigrations:
             assert rc == 0, f"Concurrent startup/migration failed: rc={rc}, stderr={stderr}"
 
         with open_conn(db_path) as check:
-            assert check.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert check.execute("PRAGMA user_version;").fetchone() == (801,)
             rows = check.execute(
                 "SELECT id, agy_error_type, agy_diagnosis FROM question_items WHERE log_id = 1 AND q_num = 1;"
             ).fetchall()

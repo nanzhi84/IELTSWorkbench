@@ -64,12 +64,17 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "log_id", "part", "title", "subtitle", "content_blocks_json", "question_groups_json",
         "audio_url", "audio_local_path", "audio_duration_sec", "created_at", "updated_at",
     },
+    "obs_sessions": {
+        "session_id", "started_at", "ended_at", "app_version", "build_version",
+        "git_sha", "os_version", "schema_version", "process_name",
+    },
     "obs_ui_events": {"id", "session_id", "ts", "event_type", "entity_type", "entity_id", "duration_ms", "meta_json"},
     "obs_audio_play_spans": {"id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger"},
     "obs_capture_runs": {
         "id", "run_id", "session_id", "ts", "source_url", "page_kind", "capture_fingerprint", "outcome",
         "js_retries", "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
         "raw_capture_id", "quality_json", "anomalies_json", "richness_before", "richness_after", "meta_json",
+        "saved_log_id", "target_table", "attempt_group_id", "parse_source",
     },
     "obs_perf_samples": {"id", "session_id", "ts", "sample_kind", "metric_name", "value", "unit", "meta_json"},
 }
@@ -80,10 +85,13 @@ EXPECTED_INDEXES: set[str] = {
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
     "idx_sturns_session", "idx_sturns_session_qkey", "idx_clips_mastered_date",
     "idx_clips_mastered_priority_date", "idx_clips_skill_source", "idx_materials_log",
+    "idx_raw_captures_status_created",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
     "idx_obs_ui_events_entity", "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
+    "idx_obs_audio_spans_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
-    "idx_obs_capture_runs_raw_capture", "idx_obs_perf_samples_kind_metric_ts",
+    "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
+    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session",
 }
 
 PRUNED_OBSOLETE_INDEXES: set[str] = {
@@ -208,7 +216,7 @@ class TestDatabaseInitialization:
             indexes = db_indexes(conn)
             assert EXPECTED_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_INDEXES - indexes}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -494,7 +502,7 @@ class TestSchemaV5Migration:
             for tbl, exp_cols in EXPECTED_TABLES.items():
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings["schema_version"] == "8.0" and settings["return_date"] == "2027-04-15"
+            assert settings["schema_version"] == "8.1" and settings["return_date"] == "2027-04-15"
             assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
                 "剑16 Test 1 Passage 2",
                 9,
@@ -537,7 +545,7 @@ class TestSchemaV5Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
             assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
                 "不要和 monument 混淆", "", 0, 0, None
             )
@@ -584,8 +592,8 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             cols = table_columns(conn, "writing_submissions")
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute(
                 "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
                 "FROM writing_submissions WHERE id = 1;"
@@ -687,8 +695,8 @@ class TestSchemaV7Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
@@ -762,8 +770,8 @@ class TestSchemaV8Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             plans_cols, tasks_cols = table_columns(conn, "plans"), table_columns(conn, "plan_tasks")
             assert plans_cols == EXPECTED_TABLES["plans"] and tasks_cols == EXPECTED_TABLES["plan_tasks"]
@@ -807,8 +815,8 @@ class TestSchemaV8Migration:
         res = run_cli_raw(["db-stats", "--db", str(db_path)], db_path=db_path)
         assert res.returncode == 0, f"ielts-cli db-stats failed: {res.stdout}\n{res.stderr}"
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "plans") == EXPECTED_TABLES["plans"]
             assert table_columns(conn, "plan_tasks") == EXPECTED_TABLES["plan_tasks"]

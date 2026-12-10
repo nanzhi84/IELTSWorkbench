@@ -335,7 +335,7 @@ class TestSchemaIndexPruningAndQueryPlans:
 
         run_cli_json(["db-stats", "--db", str(db_path)], db_path=db_path)
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
             idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
             idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}

@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "8.0"
-USER_VERSION = 800
+SCHEMA_VERSION = "8.1"
+USER_VERSION = 801
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -186,6 +186,17 @@ TABLE_SCHEMAS: dict[str, str] = {
         updated_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         UNIQUE(log_id, part)
     )""",
+    "obs_sessions": """(
+        session_id     TEXT PRIMARY KEY,
+        started_at     TEXT NOT NULL,
+        ended_at       TEXT,
+        app_version    TEXT,
+        build_version  TEXT,
+        git_sha        TEXT,
+        os_version     TEXT,
+        schema_version TEXT,
+        process_name   TEXT
+    )""",
     "obs_ui_events": """(
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id  TEXT NOT NULL,
@@ -228,7 +239,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         anomalies_json      TEXT,
         richness_before     INTEGER,
         richness_after      INTEGER,
-        meta_json           TEXT
+        meta_json           TEXT,
+        saved_log_id        INTEGER,
+        target_table        TEXT,
+        attempt_group_id    TEXT,
+        parse_source        TEXT
     )""",
     "obs_perf_samples": """(
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -274,6 +289,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", "id desc", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", None, False),
     ("idx_raw_captures_status", "raw_captures(status)", None, False),
+    ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", None, False),
     ("idx_raw_captures_linked_log", "raw_captures(linked_log_id) WHERE linked_log_id IS NOT NULL", "where", False),
     ("idx_plans_active_id", "plans(is_active, id DESC)", None, False),
     ("idx_plan_tasks_plan_sort", "plan_tasks(plan_id, sort_order, id)", None, False),
@@ -283,11 +299,16 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_obs_ui_events_entity", "obs_ui_events(entity_type, entity_id)", None, False),
     ("idx_obs_audio_spans_log_part", "obs_audio_play_spans(log_id, part_index)", None, False),
     ("idx_obs_audio_spans_ts", "obs_audio_play_spans(ts)", None, False),
+    ("idx_obs_audio_spans_session", "obs_audio_play_spans(session_id, ts)", None, False),
     ("idx_obs_capture_runs_ts", "obs_capture_runs(ts)", None, False),
     ("idx_obs_capture_runs_outcome_ts", "obs_capture_runs(outcome, ts)", None, False),
     ("idx_obs_capture_runs_fingerprint", "obs_capture_runs(capture_fingerprint)", None, False),
     ("idx_obs_capture_runs_raw_capture", "obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL", None, False),
+    ("idx_obs_capture_runs_session", "obs_capture_runs(session_id, ts)", None, False),
+    ("idx_obs_capture_runs_group", "obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL", None, False),
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", None, False),
+    ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", None, False),
+    ("idx_obs_perf_samples_session", "obs_perf_samples(session_id, ts)", None, False),
 )
 
 def _index_sql(name: str, on_clause: str, unique: bool = False) -> str:
@@ -341,6 +362,12 @@ COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("priority", "INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1, 2, 3))"),
         ("recall_streak", "INTEGER NOT NULL DEFAULT 0"),
         ("last_recalled_at", "TEXT"),
+    ),
+    "obs_capture_runs": (
+        ("saved_log_id", "INTEGER"),
+        ("target_table", "TEXT"),
+        ("attempt_group_id", "TEXT"),
+        ("parse_source", "TEXT"),
     ),
 }
 

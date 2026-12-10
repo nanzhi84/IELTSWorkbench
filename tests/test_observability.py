@@ -49,6 +49,7 @@ class TestObservabilitySchemaAndMigration:
         with open_conn(db_path) as conn:
             conn.executescript(
                 """
+                DROP TABLE obs_sessions;
                 DROP TABLE obs_ui_events;
                 DROP TABLE obs_audio_play_spans;
                 DROP TABLE obs_capture_runs;
@@ -64,16 +65,20 @@ class TestObservabilitySchemaAndMigration:
         assert (audit["total_runs_scanned"], audit["issue_count"]) == (0, 0)
 
         with open_conn(db_path) as conn:
-            assert {"obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples"}.issubset(db_tables(conn))
+            assert {
+                "obs_sessions", "obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples"
+            }.issubset(db_tables(conn))
             expected_obs_indexes = {
                 "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
                 "idx_obs_ui_events_entity", "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
+                "idx_obs_audio_spans_session",
                 "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
-                "idx_obs_capture_runs_raw_capture", "idx_obs_perf_samples_kind_metric_ts",
+                "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
+                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session",
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (800,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs;").fetchone() == (
                 "Cambridge 18 Test 2", 32, 7.5
             )

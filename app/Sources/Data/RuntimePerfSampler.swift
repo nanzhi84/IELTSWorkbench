@@ -1,6 +1,10 @@
+import CoreFoundation
 import Darwin
 import Foundation
 import os
+
+@_silgen_name("proc_listchildpids")
+private func darwinProcListChildPids(_ ppid: pid_t, _ buffer: UnsafeMutableRawPointer?, _ buffersize: Int32) -> Int32
 
 public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     public let timestamp: String
@@ -12,6 +16,8 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     public let peak_footprint_bytes: UInt64
     public let logical_writes_bytes: UInt64
     public let diskio_bytes_written: UInt64
+    public let disk_writes_delta_bytes: UInt64?
+    public let webkit_phys_footprint_bytes: UInt64?
     public let pkg_idle_wakeups: UInt64
     public let interrupt_wakeups: UInt64
     public let thread_count: Int
@@ -20,6 +26,111 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     public let system_time_ms: Double
     public let active_cpu_pct: Double?
     public let idle_wakeups_per_s: Double?
+
+    private let emitCompressedBytes: Bool
+    private let emitThermalState: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case timestamp, checkpoint, thermal_state_label
+        case phys_footprint_bytes, compressed_bytes, resident_size_bytes, peak_footprint_bytes
+        case logical_writes_bytes, diskio_bytes_written, disk_writes_delta_bytes, webkit_phys_footprint_bytes
+        case pkg_idle_wakeups, interrupt_wakeups, thread_count, thermal_state
+        case user_time_ms, system_time_ms, active_cpu_pct, idle_wakeups_per_s
+    }
+
+    public init(
+        timestamp: String, checkpoint: String, thermal_state_label: String,
+        phys_footprint_bytes: UInt64, compressed_bytes: UInt64, resident_size_bytes: UInt64,
+        peak_footprint_bytes: UInt64, logical_writes_bytes: UInt64, diskio_bytes_written: UInt64,
+        pkg_idle_wakeups: UInt64, interrupt_wakeups: UInt64, thread_count: Int, thermal_state: Int,
+        user_time_ms: Double, system_time_ms: Double, active_cpu_pct: Double?, idle_wakeups_per_s: Double?,
+        disk_writes_delta_bytes: UInt64? = nil, webkit_phys_footprint_bytes: UInt64? = nil,
+        emitCompressedBytes: Bool? = nil, emitThermalState: Bool? = nil
+    ) {
+        self.timestamp = timestamp
+        self.checkpoint = checkpoint
+        self.thermal_state_label = thermal_state_label
+        self.phys_footprint_bytes = phys_footprint_bytes
+        self.compressed_bytes = compressed_bytes
+        self.resident_size_bytes = resident_size_bytes
+        self.peak_footprint_bytes = peak_footprint_bytes
+        self.logical_writes_bytes = logical_writes_bytes
+        self.diskio_bytes_written = diskio_bytes_written
+        self.disk_writes_delta_bytes = disk_writes_delta_bytes
+        self.webkit_phys_footprint_bytes = webkit_phys_footprint_bytes
+        self.pkg_idle_wakeups = pkg_idle_wakeups
+        self.interrupt_wakeups = interrupt_wakeups
+        self.thread_count = thread_count
+        self.thermal_state = thermal_state
+        self.user_time_ms = user_time_ms
+        self.system_time_ms = system_time_ms
+        self.active_cpu_pct = active_cpu_pct
+        self.idle_wakeups_per_s = idle_wakeups_per_s
+        self.emitCompressedBytes = emitCompressedBytes ?? (compressed_bytes > 0)
+        self.emitThermalState = emitThermalState ?? (thermal_state > 0)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let compressed = try c.decode(UInt64.self, forKey: .compressed_bytes)
+        let thermal = try c.decode(Int.self, forKey: .thermal_state)
+        self.init(
+            timestamp: try c.decode(String.self, forKey: .timestamp),
+            checkpoint: try c.decode(String.self, forKey: .checkpoint),
+            thermal_state_label: try c.decode(String.self, forKey: .thermal_state_label),
+            phys_footprint_bytes: try c.decode(UInt64.self, forKey: .phys_footprint_bytes),
+            compressed_bytes: compressed,
+            resident_size_bytes: try c.decode(UInt64.self, forKey: .resident_size_bytes),
+            peak_footprint_bytes: try c.decode(UInt64.self, forKey: .peak_footprint_bytes),
+            logical_writes_bytes: try c.decode(UInt64.self, forKey: .logical_writes_bytes),
+            diskio_bytes_written: try c.decode(UInt64.self, forKey: .diskio_bytes_written),
+            pkg_idle_wakeups: try c.decode(UInt64.self, forKey: .pkg_idle_wakeups),
+            interrupt_wakeups: try c.decode(UInt64.self, forKey: .interrupt_wakeups),
+            thread_count: try c.decode(Int.self, forKey: .thread_count),
+            thermal_state: thermal,
+            user_time_ms: try c.decode(Double.self, forKey: .user_time_ms),
+            system_time_ms: try c.decode(Double.self, forKey: .system_time_ms),
+            active_cpu_pct: try c.decodeIfPresent(Double.self, forKey: .active_cpu_pct),
+            idle_wakeups_per_s: try c.decodeIfPresent(Double.self, forKey: .idle_wakeups_per_s),
+            disk_writes_delta_bytes: try c.decodeIfPresent(UInt64.self, forKey: .disk_writes_delta_bytes),
+            webkit_phys_footprint_bytes: try c.decodeIfPresent(UInt64.self, forKey: .webkit_phys_footprint_bytes),
+            emitCompressedBytes: compressed > 0,
+            emitThermalState: thermal > 0
+        )
+    }
+
+    public static func == (lhs: RuntimePerfSnapshot, rhs: RuntimePerfSnapshot) -> Bool {
+        lhs.timestamp == rhs.timestamp && lhs.checkpoint == rhs.checkpoint
+            && lhs.thermal_state_label == rhs.thermal_state_label
+            && lhs.phys_footprint_bytes == rhs.phys_footprint_bytes
+            && lhs.compressed_bytes == rhs.compressed_bytes
+            && lhs.resident_size_bytes == rhs.resident_size_bytes
+            && lhs.peak_footprint_bytes == rhs.peak_footprint_bytes
+            && lhs.logical_writes_bytes == rhs.logical_writes_bytes
+            && lhs.diskio_bytes_written == rhs.diskio_bytes_written
+            && lhs.disk_writes_delta_bytes == rhs.disk_writes_delta_bytes
+            && lhs.webkit_phys_footprint_bytes == rhs.webkit_phys_footprint_bytes
+            && lhs.pkg_idle_wakeups == rhs.pkg_idle_wakeups
+            && lhs.interrupt_wakeups == rhs.interrupt_wakeups
+            && lhs.thread_count == rhs.thread_count
+            && lhs.thermal_state == rhs.thermal_state
+            && lhs.user_time_ms == rhs.user_time_ms
+            && lhs.system_time_ms == rhs.system_time_ms
+            && lhs.active_cpu_pct == rhs.active_cpu_pct
+            && lhs.idle_wakeups_per_s == rhs.idle_wakeups_per_s
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(timestamp)
+        hasher.combine(checkpoint)
+        hasher.combine(phys_footprint_bytes)
+        hasher.combine(compressed_bytes)
+        hasher.combine(peak_footprint_bytes)
+        hasher.combine(disk_writes_delta_bytes)
+        hasher.combine(webkit_phys_footprint_bytes)
+        hasher.combine(thread_count)
+        hasher.combine(thermal_state)
+    }
 
     public func toPerfSampleDrafts(sessionId: String = "") -> [ObsPerfSampleDraft] {
         let baseMeta = ObsCompactJSON.encodeDictionary(["checkpoint": checkpoint])
@@ -39,12 +150,22 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
         }
         var out = [
             draft(.memory, ObsPerfMetricName.physFootprintBytes, Double(phys_footprint_bytes), "bytes"),
-            draft(.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes"),
             draft(.memory, ObsPerfMetricName.peakFootprintBytes, Double(peak_footprint_bytes), "bytes"),
             draft(.cpu, ObsPerfMetricName.threadCount, Double(thread_count), "count"),
-            draft(.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", thermalMeta),
             draft(.disk, ObsPerfMetricName.diskWritesBytes, Double(max(logical_writes_bytes, diskio_bytes_written)), "bytes", diskMeta),
         ]
+        if compressed_bytes > 0 || emitCompressedBytes {
+            out.append(draft(.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes"))
+        }
+        if let childFootprint = webkit_phys_footprint_bytes, childFootprint > 0 {
+            out.append(draft(.memory, ObsPerfMetricName.webkitPhysFootprintBytes, Double(childFootprint), "bytes"))
+        }
+        if thermal_state > 0 || emitThermalState {
+            out.append(draft(.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", thermalMeta))
+        }
+        if let delta = disk_writes_delta_bytes {
+            out.append(draft(.disk, ObsPerfMetricName.diskWritesDeltaBytes, Double(delta), "bytes", diskMeta))
+        }
         if let active_cpu_pct { out.append(draft(.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct")) }
         if let idle_wakeups_per_s { out.append(draft(.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s")) }
         return out
@@ -55,7 +176,7 @@ public final class ObsSignposter: @unchecked Sendable {
     private let signposter: OSSignposter
 
     public init(category: String = "Performance") {
-        self.signposter = OSSignposter(subsystem: "com.ieltsworkbench.app", category: category)
+        self.signposter = OSSignposter(subsystem: ObsLog.subsystem, category: category)
     }
 
     public func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> (result: T, elapsedMs: Double) {
@@ -68,6 +189,57 @@ public final class ObsSignposter: @unchecked Sendable {
     }
 }
 
+public enum ObsLaunchClock {
+    private final class State: @unchecked Sendable {
+        var mainEntryUptimeNs: UInt64 = 0
+        var processAgeAtMainMs: Double?
+    }
+
+    private static let lock = UnfairLock()
+    private static let state = State()
+
+    @discardableResult
+    public static func markMainEntryIfNeeded() -> UInt64 {
+        lock.withLock {
+            if state.mainEntryUptimeNs == 0 {
+                state.mainEntryUptimeNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                state.processAgeAtMainMs = RuntimePerfSampler.elapsedSinceProcessStartMs()
+            }
+            return state.mainEntryUptimeNs
+        }
+    }
+
+    public static var mainEntryUptimeNs: UInt64 { markMainEntryIfNeeded() }
+
+    public static var processAgeAtMainMs: Double? {
+        _ = markMainEntryIfNeeded()
+        return lock.withLock { state.processAgeAtMainMs }
+    }
+
+    public static func monotonicElapsedMs(
+        since startUptimeNs: UInt64,
+        nowNs: UInt64 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+    ) -> Double {
+        guard nowNs >= startUptimeNs else { return 0 }
+        return Double(nowNs - startUptimeNs) / 1_000_000.0
+    }
+
+    public static func elapsedSinceMainEntryMs(
+        nowNs: UInt64 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+    ) -> Double {
+        monotonicElapsedMs(since: markMainEntryIfNeeded(), nowNs: nowNs)
+    }
+
+    public static func computeMonotonicTTIMs(
+        firstFrameMs: Double,
+        initialQueryMs: Double,
+        currentElapsedMs: Double? = nil
+    ) -> Double {
+        let nowMs = currentElapsedMs ?? elapsedSinceMainEntryMs()
+        return max(0, max(nowMs, max(firstFrameMs, initialQueryMs)))
+    }
+}
+
 public final class RuntimePerfSampler: @unchecked Sendable {
     public static let shared = RuntimePerfSampler()
 
@@ -77,12 +249,23 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         return info.denom == 0 ? mach_timebase_info_data_t(numer: 1, denom: 1) : info
     }()
 
+    private struct PreviousSample {
+        let wallNs: UInt64
+        let cpuTimeNs: UInt64
+        let totalWakeups: UInt64
+        let diskWritesBytes: UInt64
+        let compressedBytes: UInt64
+        let thermalState: Int
+    }
+
     private let stateLock = UnfairLock()
-    private var previousSample: (wallNs: UInt64, cpuTimeNs: UInt64, totalWakeups: UInt64)?
+    private var previousSample: PreviousSample?
 
     private init() {}
 
     public static func monotonicUptimeNanoseconds() -> UInt64 { ticksToNanoseconds(mach_continuous_time()) }
+
+    public static func activeUptimeNanoseconds() -> UInt64 { ticksToNanoseconds(mach_absolute_time()) }
 
     public static func elapsedSinceProcessStartMs() -> Double? {
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
@@ -110,6 +293,7 @@ public final class RuntimePerfSampler: @unchecked Sendable {
             }
         } == KERN_SUCCESS
         let vmPhys = vmOk ? UInt64(vmInfo.phys_footprint) : 0
+        let compressed = vmOk ? UInt64(vmInfo.compressed) : 0
 
         var rusage = rusage_info_v4()
         let rusageOk = withUnsafeMutablePointer(to: &rusage) {
@@ -121,39 +305,98 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         let systemTimeNs = rusageOk ? Self.ticksToNanoseconds(rusage.ri_system_time) : 0
         let pkgIdleWakeups = rusageOk ? rusage.ri_pkg_idle_wkups : 0
         let interruptWakeups = rusageOk ? rusage.ri_interrupt_wkups : 0
+        let logicalWrites = rusageOk ? rusage.ri_logical_writes : 0
+        let diskioWrites = rusageOk ? rusage.ri_diskio_byteswritten : 0
+        let currentDiskWrites = max(logicalWrites, diskioWrites)
         let finalPhys = (vmPhys > 0 || !rusageOk) ? vmPhys : rusage.ri_phys_footprint
 
+        let childFootprint = Self.sampleChildProcessFootprintBytes()
         let (thermalLevel, thermalLabel) = Self.currentThermalState()
         let totalCpuNs = userTimeNs &+ systemTimeNs
         let totalWakeups = pkgIdleWakeups &+ interruptWakeups
-        let (activeCpuPct, wakeupsPerSec): (Double?, Double?) = stateLock.withLock {
-            defer { previousSample = (nowWallNs, totalCpuNs, totalWakeups) }
-            guard let prev = previousSample, nowWallNs > prev.wallNs else { return (nil, nil) }
-            let elapsedNs = nowWallNs - prev.wallNs
-            guard elapsedNs >= 1_000_000 else { return (nil, nil) }
-            let deltaCpu = totalCpuNs >= prev.cpuTimeNs ? (totalCpuNs - prev.cpuTimeNs) : 0
-            let deltaWakeups = totalWakeups >= prev.totalWakeups ? (totalWakeups - prev.totalWakeups) : 0
-            return (
-                (Double(deltaCpu) / Double(elapsedNs)) * 100.0,
-                Double(deltaWakeups) / (Double(elapsedNs) / 1_000_000_000.0)
-            )
-        }
+
+        let deltaState: (cpuPct: Double?, wakeupsPerSec: Double?, diskDelta: UInt64?, emitCompressed: Bool, emitThermal: Bool) =
+            stateLock.withLock {
+                defer {
+                    previousSample = PreviousSample(
+                        wallNs: nowWallNs, cpuTimeNs: totalCpuNs, totalWakeups: totalWakeups,
+                        diskWritesBytes: currentDiskWrites, compressedBytes: compressed, thermalState: thermalLevel
+                    )
+                }
+                guard let prev = previousSample else {
+                    return (nil, nil, nil, compressed > 0, thermalLevel > 0)
+                }
+                let emitComp = compressed > 0 || compressed != prev.compressedBytes
+                let emitTherm = thermalLevel > 0 || thermalLevel != prev.thermalState
+                let diskDelta: UInt64? = currentDiskWrites >= prev.diskWritesBytes
+                    ? (currentDiskWrites - prev.diskWritesBytes) : nil
+                guard nowWallNs > prev.wallNs else {
+                    return (nil, nil, diskDelta, emitComp, emitTherm)
+                }
+                let elapsedNs = nowWallNs - prev.wallNs
+                guard elapsedNs >= 1_000_000 else {
+                    return (nil, nil, diskDelta, emitComp, emitTherm)
+                }
+                let deltaCpu = totalCpuNs >= prev.cpuTimeNs ? (totalCpuNs - prev.cpuTimeNs) : 0
+                let deltaWakeups = totalWakeups >= prev.totalWakeups ? (totalWakeups - prev.totalWakeups) : 0
+                return (
+                    (Double(deltaCpu) / Double(elapsedNs)) * 100.0,
+                    Double(deltaWakeups) / (Double(elapsedNs) / 1_000_000_000.0),
+                    diskDelta,
+                    emitComp,
+                    emitTherm
+                )
+            }
 
         return RuntimePerfSnapshot(
             timestamp: ts, checkpoint: checkpoint, thermal_state_label: thermalLabel,
-            phys_footprint_bytes: finalPhys, compressed_bytes: vmOk ? UInt64(vmInfo.compressed) : 0,
+            phys_footprint_bytes: finalPhys, compressed_bytes: compressed,
             resident_size_bytes: vmOk ? UInt64(vmInfo.resident_size) : 0,
             peak_footprint_bytes: rusageOk ? max(rusage.ri_lifetime_max_phys_footprint, finalPhys) : vmPhys,
-            logical_writes_bytes: rusageOk ? rusage.ri_logical_writes : 0,
-            diskio_bytes_written: rusageOk ? rusage.ri_diskio_byteswritten : 0,
+            logical_writes_bytes: logicalWrites,
+            diskio_bytes_written: diskioWrites,
             pkg_idle_wakeups: pkgIdleWakeups, interrupt_wakeups: interruptWakeups,
             thread_count: Self.currentThreadCount(), thermal_state: thermalLevel,
             user_time_ms: Double(userTimeNs) / 1_000_000.0, system_time_ms: Double(systemTimeNs) / 1_000_000.0,
-            active_cpu_pct: activeCpuPct, idle_wakeups_per_s: wakeupsPerSec
+            active_cpu_pct: deltaState.cpuPct, idle_wakeups_per_s: deltaState.wakeupsPerSec,
+            disk_writes_delta_bytes: deltaState.diskDelta,
+            webkit_phys_footprint_bytes: childFootprint > 0 ? childFootprint : nil,
+            emitCompressedBytes: deltaState.emitCompressed,
+            emitThermalState: deltaState.emitThermal
         )
     }
 
-    private static func ticksToNanoseconds(_ ticks: UInt64) -> UInt64 {
+    internal static func sampleChildProcessFootprintBytes(parentPid: pid_t = getpid()) -> UInt64 {
+        let estimated = darwinProcListChildPids(parentPid, nil, 0)
+        guard estimated > 0 else { return 0 }
+        let capacity = min(max(Int(estimated), 16), 256)
+        var pids = [pid_t](repeating: 0, count: capacity)
+        let bufferBytes = Int32(capacity * MemoryLayout<pid_t>.stride)
+        let count = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+            guard let base = buf.baseAddress else { return 0 }
+            return darwinProcListChildPids(parentPid, base, bufferBytes)
+        }
+        guard count > 0 else { return 0 }
+        let limit = min(Int(count), capacity)
+        var totalFootprint: UInt64 = 0
+        for idx in 0..<limit {
+            let childPid = pids[idx]
+            guard childPid > 0, childPid != parentPid else { continue }
+            var childRusage = rusage_info_v4()
+            let rc = withUnsafeMutablePointer(to: &childRusage) {
+                $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
+                    proc_pid_rusage(childPid, RUSAGE_INFO_V4, $0)
+                }
+            }
+            if rc == 0 {
+                let (sum, overflow) = totalFootprint.addingReportingOverflow(childRusage.ri_phys_footprint)
+                totalFootprint = overflow ? UInt64.max : sum
+            }
+        }
+        return totalFootprint
+    }
+
+    internal static func ticksToNanoseconds(_ ticks: UInt64) -> UInt64 {
         let tb = timebase
         guard tb.numer != tb.denom else { return ticks }
         let (high, low) = ticks.multipliedFullWidth(by: UInt64(tb.numer))
@@ -183,6 +426,190 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         case .serious: return (2, "serious")
         case .critical: return (3, "critical")
         @unknown default: return (-1, "unknown")
+        }
+    }
+}
+
+public final class MainThreadHangObserver: @unchecked Sendable {
+    public let thresholdMs: Double
+
+    private final class ObserverHolder: @unchecked Sendable {
+        var startObserver: CFRunLoopObserver?
+        var endObserver: CFRunLoopObserver?
+        var turnStartActiveNs: UInt64 = 0
+        var isRunning = false
+    }
+
+    private let lock = UnfairLock()
+    private let holder = ObserverHolder()
+    private let onHang: @Sendable (Double) -> Void
+
+    public init(thresholdMs: Double = 250.0, onHang: @escaping @Sendable (Double) -> Void) {
+        self.thresholdMs = max(16.0, thresholdMs)
+        self.onHang = onHang
+    }
+
+    public convenience init(
+        thresholdMs: Double = 250.0,
+        recorder: ObservabilityRecorder,
+        metaProvider: (@Sendable () -> [String: String])? = nil
+    ) {
+        self.init(thresholdMs: thresholdMs) { [weak recorder] hangMs in
+            guard let recorder else { return }
+            var meta = metaProvider?() ?? [:]
+            meta["source"] = "runloop_observer"
+            meta["threshold_ms"] = String(format: "%.0f", max(16.0, thresholdMs))
+            recorder.recordPerfSample(
+                kind: .fluidity,
+                metricName: ObsPerfMetricName.hangMs,
+                value: (hangMs * 1000.0).rounded() / 1000.0,
+                unit: "ms",
+                meta: meta
+            )
+            ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", hangMs), privacy: .public)ms")
+        }
+    }
+
+    deinit {
+        let (startObs, endObs) = lock.withLock { () -> (CFRunLoopObserver?, CFRunLoopObserver?) in
+            let s = holder.startObserver
+            let e = holder.endObserver
+            holder.startObserver = nil
+            holder.endObserver = nil
+            holder.turnStartActiveNs = 0
+            holder.isRunning = false
+            return (s, e)
+        }
+        if startObs != nil || endObs != nil {
+            let mainRL = CFRunLoopGetMain()
+            if let s = startObs {
+                CFRunLoopRemoveObserver(mainRL, s, .commonModes)
+                CFRunLoopObserverInvalidate(s)
+            }
+            if let e = endObs {
+                CFRunLoopRemoveObserver(mainRL, e, .commonModes)
+                CFRunLoopObserverInvalidate(e)
+            }
+        }
+    }
+
+    public func start() {
+        let shouldAttach = lock.withLock { () -> Bool in
+            guard !holder.isRunning else { return false }
+            holder.isRunning = true
+            return true
+        }
+        guard shouldAttach else { return }
+        if Thread.isMainThread {
+            attachOnMainRunLoop()
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.attachOnMainRunLoop()
+            }
+        }
+    }
+
+    private final class DetachBox: @unchecked Sendable {
+        let startObserver: CFRunLoopObserver?
+        let endObserver: CFRunLoopObserver?
+        init(_ start: CFRunLoopObserver?, _ end: CFRunLoopObserver?) {
+            self.startObserver = start
+            self.endObserver = end
+        }
+        func detachOnMain() {
+            let mainRL = CFRunLoopGetMain()
+            if let s = startObserver {
+                CFRunLoopRemoveObserver(mainRL, s, .commonModes)
+                CFRunLoopObserverInvalidate(s)
+            }
+            if let e = endObserver {
+                CFRunLoopRemoveObserver(mainRL, e, .commonModes)
+                CFRunLoopObserverInvalidate(e)
+            }
+        }
+    }
+
+    public func stop() {
+        let box = lock.withLock { () -> DetachBox? in
+            holder.isRunning = false
+            holder.turnStartActiveNs = 0
+            let s = holder.startObserver
+            let e = holder.endObserver
+            holder.startObserver = nil
+            holder.endObserver = nil
+            return (s != nil || e != nil) ? DetachBox(s, e) : nil
+        }
+        guard let box else { return }
+        if Thread.isMainThread {
+            box.detachOnMain()
+        } else {
+            DispatchQueue.main.async { box.detachOnMain() }
+        }
+    }
+
+    private func attachOnMainRunLoop() {
+        let stillRunning = lock.withLock { holder.isRunning && holder.startObserver == nil && holder.endObserver == nil }
+        guard stillRunning else { return }
+
+        let startActivities: CFRunLoopActivity = [.entry, .afterWaiting, .beforeTimers]
+        let endActivities: CFRunLoopActivity = [.beforeWaiting, .exit]
+
+        let startObs = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, startActivities.rawValue, true, 0) {
+            [weak self] _, activity in
+            self?.handleRunLoopActivity(activity, isEndPhase: false)
+        }
+        let endObs = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, endActivities.rawValue, true, CFIndex.max) {
+            [weak self] _, activity in
+            self?.handleRunLoopActivity(activity, isEndPhase: true)
+        }
+
+        let mainRL = CFRunLoopGetMain()
+        let attached = lock.withLock { () -> Bool in
+            guard holder.isRunning, let startObs, let endObs else { return false }
+            holder.startObserver = startObs
+            holder.endObserver = endObs
+            holder.turnStartActiveNs = 0
+            return true
+        }
+        if attached, let startObs, let endObs {
+            CFRunLoopAddObserver(mainRL, startObs, .commonModes)
+            CFRunLoopAddObserver(mainRL, endObs, .commonModes)
+        } else {
+            if let startObs { CFRunLoopObserverInvalidate(startObs) }
+            if let endObs { CFRunLoopObserverInvalidate(endObs) }
+        }
+    }
+
+    private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
+        let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
+        var detectedHangMs: Double?
+        lock.withLock {
+            guard holder.isRunning else {
+                holder.turnStartActiveNs = 0
+                return
+            }
+            if isEndPhase {
+                if holder.turnStartActiveNs > 0 && nowNs > holder.turnStartActiveNs {
+                    let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
+                    if elapsedMs >= thresholdMs && elapsedMs.isFinite {
+                        detectedHangMs = elapsedMs
+                    }
+                }
+                holder.turnStartActiveNs = 0
+            } else if activity.contains(.beforeTimers) {
+                if holder.turnStartActiveNs > 0 && nowNs > holder.turnStartActiveNs {
+                    let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
+                    if elapsedMs >= thresholdMs && elapsedMs.isFinite {
+                        detectedHangMs = elapsedMs
+                    }
+                }
+                holder.turnStartActiveNs = nowNs
+            } else if holder.turnStartActiveNs == 0 {
+                holder.turnStartActiveNs = nowNs
+            }
+        }
+        if let hangMs = detectedHangMs {
+            onHang(hangMs)
         }
     }
 }

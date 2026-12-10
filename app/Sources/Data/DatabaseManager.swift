@@ -3,17 +3,34 @@ import Foundation
 import SQLite3
 
 public enum DatabaseError: Error, LocalizedError, Sendable {
-    case openFailed(path: String, message: String)
-    case prepareFailed(sql: String, message: String)
-    case executionFailed(sql: String, message: String)
+    case openFailed(path: String, message: String, extendedCode: Int32 = 0)
+    case prepareFailed(sql: String, message: String, extendedCode: Int32 = 0)
+    case executionFailed(sql: String, message: String, extendedCode: Int32 = 0)
     case invalidData(String)
+    case readOnlyDatabase
+
+    public var sqliteExtendedCode: Int32? {
+        switch self {
+        case .openFailed(_, _, let code), .prepareFailed(_, _, let code), .executionFailed(_, _, let code):
+            return code != 0 ? code : nil
+        case .invalidData, .readOnlyDatabase:
+            return nil
+        }
+    }
 
     public var errorDescription: String? {
+        func codeTag(_ code: Int32) -> String { code != 0 ? " [sqlite=\(code)]" : "" }
         switch self {
-        case .openFailed(let path, let message): return "Failed to open SQLite database at \(path): \(message)"
-        case .prepareFailed(let sql, let message): return "SQLite prepare failed (\(message)): \(sql)"
-        case .executionFailed(let sql, let message): return "SQLite execution failed (\(message)): \(sql)"
-        case .invalidData(let reason): return "Invalid database data: \(reason)"
+        case .openFailed(let path, let message, let code):
+            return "Failed to open SQLite database at \(path)\(codeTag(code)): \(message)"
+        case .prepareFailed(let sql, let message, let code):
+            return "SQLite prepare failed\(codeTag(code)) (\(message)): \(sql)"
+        case .executionFailed(let sql, let message, let code):
+            return "SQLite execution failed\(codeTag(code)) (\(message)): \(sql)"
+        case .invalidData(let reason):
+            return "Invalid database data: \(reason)"
+        case .readOnlyDatabase:
+            return "Database is opened in read-only mode; write operations are forbidden."
         }
     }
 }
@@ -48,13 +65,16 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
         let validRange: ClosedRange<Int>
         var blockCount = 0
         var groupCount = 0
-        var audioCount = 0
+        var audioParts = Set<Int>()
+        var extraAudioCount = 0
         var imageCount = 0
         var cachedMediaCount = 0
         var hasUncachedMedia = false
         var hasAnyRow = false
         var materialParts = Set<Int>()
         var partState: [Int: (hasBlocks: Bool, hasAudio: Bool)] = [:]
+
+        var audioCount: Int { audioParts.count + extraAudioCount }
 
         init(skill: Skill?) {
             self.skill = skill
@@ -70,7 +90,11 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             groupCount += groups
             let hasAudio = !audioUrl.isEmpty || !audioLocal.isEmpty
             if hasAudio {
-                audioCount += 1
+                if skill == .listening && validRange.contains(part) {
+                    audioParts.insert(part)
+                } else {
+                    extraAudioCount += 1
+                }
                 if isCached(audioLocal) { cachedMediaCount += 1 } else { hasUncachedMedia = true }
             }
             let prev = partState[part] ?? (false, false)
@@ -99,7 +123,7 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             let partCount = !covered.isEmpty ? covered.count : ((itemCount > 0 || hasAnyRow) ? 1 : 0)
             let hasMaterials = blockCount > 0 || groupCount > 0
             let hasMedia = audioCount > 0 || imageCount > 0
-            let rawTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : 1)
+            let rawTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : (itemCount == 0 ? 0 : 1))
             let score = CaptureRichnessScore(
                 partCount: partCount, tier: incomplete ? min(rawTier, 2) : rawTier,
                 itemCount: itemCount, cachedMediaCount: cachedMediaCount,
@@ -125,14 +149,13 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             return acc.finalize(itemCount: objective.items.count, expectedParts: itemParts).score
 
         case .writing(let w):
-            let primaryLocal = w.imagePath.trimmed
-            let primaryImage = !primaryLocal.isEmpty || !w.imageUrl.trimmed.isEmpty
-            let extraUrls = w.extraImageUrls.filter { !$0.trimmed.isEmpty }
-            let extraLocals = w.extraImagePaths.map(\.trimmed).filter { !$0.isEmpty }
+            let remoteUrls = LenientJSON.dedupTrimmedStrings([w.imageUrl] + w.extraImageUrls)
+            let localPaths = LenientJSON.dedupTrimmedStrings([w.imagePath] + w.extraImagePaths)
+            let imageCount = max(remoteUrls.count, localPaths.count)
             return Self.writingScore(
-                hasPrompt: !w.promptText.trimmed.isEmpty, hasEssay: !w.essayText.trimmed.isEmpty, wordCount: w.wordCount,
-                imageCount: (primaryImage ? 1 : 0) + max(extraUrls.count, extraLocals.count),
-                cachedMediaCount: (isCached(primaryLocal) ? 1 : 0) + extraLocals.filter(isCached).count
+                hasPrompt: !w.promptText.trimmed.isEmpty, hasEssay: !w.essayText.trimmed.isEmpty,
+                wordCount: max(0, w.wordCount), imageCount: imageCount,
+                cachedMediaCount: localPaths.filter(isCached).count
             )
 
         case .speaking(let s):
@@ -184,10 +207,13 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     internal static func writingScore(
         hasPrompt: Bool, hasEssay: Bool, wordCount: Int, imageCount: Int, cachedMediaCount: Int
     ) -> CaptureRichnessScore {
-        let tier = (hasPrompt && hasEssay && imageCount > 0) ? 3 : ((hasPrompt && hasEssay) ? 2 : 1)
+        let clampedWords = max(0, wordCount)
+        let tier = (hasPrompt && hasEssay && imageCount > 0) ? 3
+            : ((hasPrompt && hasEssay) ? 2 : ((hasPrompt || hasEssay) ? 1 : 0))
+        let partCount = (hasPrompt || hasEssay || imageCount > 0 || clampedWords > 0) ? 1 : 0
         return CaptureRichnessScore(
-            partCount: 1, tier: tier, itemCount: wordCount, cachedMediaCount: cachedMediaCount,
-            detailScore: wordCount + imageCount * 50 + (hasPrompt ? 20 : 0)
+            partCount: partCount, tier: tier, itemCount: clampedWords, cachedMediaCount: cachedMediaCount,
+            detailScore: clampedWords + imageCount * 50 + (hasPrompt ? 20 : 0)
         )
     }
 }
@@ -265,6 +291,7 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
 
 public final class DatabaseManager: @unchecked Sendable {
     public let databasePath: String
+    public let isReadOnly: Bool
     public let attachmentStore: AttachmentStore
 
     internal final class SQLiteConnection: @unchecked Sendable {
@@ -277,6 +304,7 @@ public final class DatabaseManager: @unchecked Sendable {
         let handle: OpaquePointer
         let isReadOnly: Bool
         let databasePath: String
+        weak var owner: DatabaseManager?
         var transactionDepth = 0
 
         private var statementCache: [String: CachedStatement] = [:]
@@ -284,10 +312,11 @@ public final class DatabaseManager: @unchecked Sendable {
         private var controlStmts: [OpaquePointer?] = Array(repeating: nil, count: 5)
         private var isClosed = false
 
-        init(handle: OpaquePointer, isReadOnly: Bool, databasePath: String) {
+        init(handle: OpaquePointer, isReadOnly: Bool, databasePath: String, owner: DatabaseManager? = nil) {
             self.handle = handle
             self.isReadOnly = isReadOnly
             self.databasePath = databasePath
+            self.owner = owner
         }
 
         deinit { close() }
@@ -309,6 +338,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
 
         func lastErrorMessage() -> String { isClosed ? "Database closed" : String(cString: sqlite3_errmsg(handle)) }
+        func lastExtendedErrorCode() -> Int32 { isClosed ? 0 : sqlite3_extended_errcode(handle) }
         func beginDeferred() throws { _ = try runControl(0, sql: "BEGIN DEFERRED;") }
         func beginImmediate() throws { _ = try runControl(1, sql: "BEGIN IMMEDIATE;") }
         func commitTransaction() throws { _ = try runControl(2, sql: "COMMIT;") }
@@ -325,14 +355,15 @@ public final class DatabaseManager: @unchecked Sendable {
                 controlStmts[slot] = stmt
             }
             defer { sqlite3_reset(stmt) }
-            let rc = DatabaseManager.stepWithRetry(stmt, resetOnRetry: true)
+            let rc = DatabaseManager.stepWithRetry(stmt, resetOnRetry: true, owner: owner, sql: sql)
             if rc == SQLITE_ROW { return sqlite3_column_int64(stmt, 0) }
             if rc == SQLITE_DONE { return nil }
-            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+            throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
         }
 
         func withStatement<T>(_ sql: String, cacheable: Bool = true, _ body: (OpaquePointer) throws -> T) throws -> T {
             guard !isClosed else { throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.") }
+            let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let stmt: OpaquePointer
             var cachedKey: String?
 
@@ -367,14 +398,21 @@ public final class DatabaseManager: @unchecked Sendable {
                 } else {
                     sqlite3_finalize(stmt)
                 }
+                let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                if endNs > startNs {
+                    let elapsedNs = endNs - startNs
+                    if elapsedNs >= DatabaseManager.slowQueryThresholdNs {
+                        owner?.recordSlowQuery(elapsedMs: Double(elapsedNs) / 1_000_000.0, sql: sql)
+                    }
+                }
             }
             return try body(stmt)
         }
 
         @inline(__always)
         func stepDone(_ stmt: OpaquePointer, sql: String) throws {
-            guard DatabaseManager.stepWithRetry(stmt) == SQLITE_DONE else {
-                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+            guard DatabaseManager.stepWithRetry(stmt, owner: owner, sql: sql) == SQLITE_DONE else {
+                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
             }
         }
 
@@ -406,10 +444,10 @@ public final class DatabaseManager: @unchecked Sendable {
         ) throws -> T? {
             try withStatement(sql, cacheable: cacheable) { stmt in
                 bindParams(stmt, repeat each params)
-                let rc = DatabaseManager.stepWithRetry(stmt)
+                let rc = DatabaseManager.stepWithRetry(stmt, owner: owner, sql: sql)
                 if rc == SQLITE_ROW { return try map(SQLiteRow(stmt: stmt)) }
                 if rc == SQLITE_DONE { return nil }
-                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
+                throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
             }
         }
 
@@ -433,10 +471,14 @@ public final class DatabaseManager: @unchecked Sendable {
                 bindParams(stmt, repeat each params)
                 let r = SQLiteRow(stmt: stmt)
                 while true {
-                    let rc = DatabaseManager.stepWithRetry(stmt)
+                    let rc = DatabaseManager.stepWithRetry(stmt, owner: owner, sql: sql)
                     if rc == SQLITE_ROW { try row(r) }
                     else if rc == SQLITE_DONE { break }
-                    else { throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage()) }
+                    else {
+                        throw DatabaseError.executionFailed(
+                            sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode()
+                        )
+                    }
                 }
             }
         }
@@ -462,11 +504,12 @@ public final class DatabaseManager: @unchecked Sendable {
                 if rc == SQLITE_OK, let prepared = stmt { return prepared }
                 if let stmt { sqlite3_finalize(stmt) }
                 if DatabaseManager.isBusyOrLocked(rc) && attempt < DatabaseManager.maxBusyRetries {
+                    owner?.recordBusyRetry(rc: rc, attempt: attempt + 1, context: sql)
                     DatabaseManager.sleepForBusyRetry(attempt: attempt)
                     attempt += 1
                     continue
                 }
-                throw DatabaseError.prepareFailed(sql: sql, message: lastErrorMessage())
+                throw DatabaseError.prepareFailed(sql: sql, message: lastErrorMessage(), extendedCode: lastExtendedErrorCode())
             }
         }
     }
@@ -777,8 +820,8 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private let cacheLock = UnfairLock()
     private var versionCheckConn: SQLiteConnection?
-    private var lastObservedDataVersion: Int64 = 0
-    private var hasObservedDataVersion: Bool = false
+    private var externalChangeEpoch: Int64 = 0
+    private var lastObservedDataVersion: Int64? = nil
     private var readCache = ReadCache()
     private var mutationEpoch: UInt64 = 1
     private var domainEpochs = DomainEpochs()
@@ -788,11 +831,50 @@ public final class DatabaseManager: @unchecked Sendable {
     private var inFlightObservabilityWrites: Int = 0
     private var lastAllStudyClipCountHint: Int = 256
 
-    private static let currentUserVersion: Int64 = 800
+    private let runtimeMetricsLock = UnfairLock()
+    private var busyRetryCountValue: Int64 = 0
+    private var slowQueryCountValue: Int64 = 0
+    private var maxQueryMsValue: Double = 0
+
+    internal static let currentSchemaVersionString = "8.1"
+    private static let currentUserVersion: Int64 = 801
     private static let maxBusyRetries = 6
     private static let busyRetryBaseMicros: UInt32 = 2_000
+    internal static let slowQueryThresholdNs: UInt64 = 100_000_000
 
     public var currentMutationEpoch: UInt64 { cacheLock.withLock { mutationEpoch } }
+
+    public func runtimeMetrics() -> DatabaseRuntimeMetrics {
+        runtimeMetricsLock.withLock {
+            DatabaseRuntimeMetrics(
+                busy_retry_count: busyRetryCountValue,
+                slow_query_count: slowQueryCountValue,
+                max_query_ms: (maxQueryMsValue * 1000.0).rounded() / 1000.0
+            )
+        }
+    }
+
+    internal func recordBusyRetry(rc: Int32, attempt: Int, context: String) {
+        runtimeMetricsLock.withLock { busyRetryCountValue += 1 }
+        ObsLog.database.warning(
+            "SQLite busy/locked retry #\(attempt) (rc=\(rc)) on \(Self.abbreviatedSQL(context), privacy: .public)"
+        )
+    }
+
+    internal func recordSlowQuery(elapsedMs: Double, sql: String) {
+        runtimeMetricsLock.withLock {
+            slowQueryCountValue += 1
+            if elapsedMs > maxQueryMsValue { maxQueryMsValue = elapsedMs }
+        }
+        ObsLog.database.warning(
+            "Slow SQLite query (\(String(format: "%.1f", elapsedMs), privacy: .public)ms): \(Self.abbreviatedSQL(sql), privacy: .public)"
+        )
+    }
+
+    private static func abbreviatedSQL(_ sql: String) -> String {
+        let collapsed = DataDomainUtil.collapseWhitespace(sql)
+        return collapsed.count > 160 ? String(collapsed.prefix(159)) + "…" : collapsed
+    }
 
     private func invalidateAllCacheLocked() {
         readCache.clearAll()
@@ -885,12 +967,17 @@ public final class DatabaseManager: @unchecked Sendable {
             .path
     }
 
-    public init(path: String? = nil) throws {
+    public init(path: String? = nil, readOnly: Bool = false) throws {
         let resolved = path ?? Self.resolveDatabasePath()
         self.databasePath = resolved
+        self.isReadOnly = readOnly
         self.attachmentStore = AttachmentStore(databasePath: resolved)
         self.isInMemoryDatabase = (resolved == ":memory:" || resolved.hasPrefix("file::memory:"))
-        try openAndInitialize()
+        if readOnly {
+            try openReadOnlyMode()
+        } else {
+            try openAndInitialize()
+        }
     }
 
     deinit {
@@ -919,26 +1006,64 @@ public final class DatabaseManager: @unchecked Sendable {
     PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4096; PRAGMA mmap_size = 67108864;
     """
 
-    private func openSQLiteHandle(flags: Int32) throws -> OpaquePointer {
+    private func openSQLiteHandle(flags: Int32, pathOverride: String? = nil) throws -> OpaquePointer {
         var handle: OpaquePointer?
-        let rc = sqlite3_open_v2(databasePath, &handle, flags, nil)
+        let targetPath = pathOverride ?? databasePath
+        let rc = sqlite3_open_v2(targetPath, &handle, flags, nil)
         guard rc == SQLITE_OK, let opened = handle else {
+            let extCode = handle.map { sqlite3_extended_errcode($0) } ?? rc
             let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "Unknown error"
             if let handle { sqlite3_close_v2(handle) }
-            throw DatabaseError.openFailed(path: databasePath, message: message)
+            throw DatabaseError.openFailed(path: databasePath, message: message, extendedCode: extCode)
         }
         return opened
     }
 
     private func openReadOnlyConnection(pragmasSQL: String) throws -> SQLiteConnection {
-        let handle = try openSQLiteHandle(flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX)
-        let conn = SQLiteConnection(handle: handle, isReadOnly: true, databasePath: databasePath)
+        let flags = SQLITE_OPEN_READONLY | (isReadOnly ? SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_NOMUTEX)
+        let handle = try openSQLiteHandle(flags: flags)
+        let conn = SQLiteConnection(handle: handle, isReadOnly: true, databasePath: databasePath, owner: self)
         do {
             try executeRaw(pragmasSQL, on: conn)
             return conn
         } catch {
             conn.close()
             throw error
+        }
+    }
+
+    private func openReadOnlyMode() throws {
+        if isInMemoryDatabase {
+            throw DatabaseError.openFailed(path: databasePath, message: "In-memory database cannot be opened in read-only mode.")
+        }
+        var st = Darwin.stat()
+        guard stat(databasePath, &st) == 0 else {
+            let err = errno
+            throw DatabaseError.openFailed(
+                path: databasePath,
+                message: "Database file does not exist or is unreadable (errno=\(err): \(String(cString: strerror(err))))."
+            )
+        }
+        let conn = try openReadOnlyConnection(pragmasSQL: Self.readSessionPragmasSQL)
+        do {
+            _ = try conn.queryInt64("SELECT 1 FROM sqlite_master LIMIT 1;", cacheable: false)
+        } catch {
+            conn.close()
+            throw error
+        }
+        readPoolLock.withLock { idleReadConnections.append(conn) }
+    }
+
+    private static func shouldDiscardConnection(for error: Error) -> Bool {
+        switch error {
+        case DatabaseError.openFailed:
+            return true
+        case DatabaseError.prepareFailed(_, _, let code), DatabaseError.executionFailed(_, _, let code):
+            let primary = code & 0xFF
+            return primary == SQLITE_CORRUPT || primary == SQLITE_IOERR || primary == SQLITE_SCHEMA
+                || primary == SQLITE_NOTADB || primary == SQLITE_PROTOCOL
+        default:
+            return false
         }
     }
 
@@ -971,7 +1096,12 @@ public final class DatabaseManager: @unchecked Sendable {
         do {
             return try body(conn)
         } catch {
-            if case DatabaseError.openFailed = error { shouldDiscard = true }
+            if Self.shouldDiscardConnection(for: error) {
+                shouldDiscard = true
+                ObsLog.database.error(
+                    "Evicting pooled read connection after SQLite error: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
+                )
+            }
             throw error
         }
     }
@@ -1088,7 +1218,8 @@ public final class DatabaseManager: @unchecked Sendable {
         invalidating domains: CacheDomain, invalidateAttachments: Bool, isObservability: Bool = false,
         _ body: (SQLiteConnection) throws -> (value: T, didMutate: Bool)
     ) throws -> T {
-        try writeQueue.sync {
+        if isReadOnly { throw DatabaseError.readOnlyDatabase }
+        return try writeQueue.sync {
             guard let conn = writeConn else { throw DatabaseError.openFailed(path: databasePath, message: "Database handle is closed.") }
             cacheLock.withLock {
                 if inFlightWrites == 0 && inFlightObservabilityWrites == 0 && versionCheckConn != nil {
@@ -1102,8 +1233,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 var shouldInvalidateDedup = false
                 cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
-                    guard committed && (isObservability || didMutate) else { return }
-                    let probeDV = try? versionCheckConn?.queryDataVersion()
+                    guard committed else { return }
                     let writerDV = try? conn.queryDataVersion()
                     let externalChanged: Bool
                     if let writerDV {
@@ -1113,13 +1243,16 @@ public final class DatabaseManager: @unchecked Sendable {
                     } else {
                         externalChanged = versionCheckConn != nil
                     }
+                    if externalChanged {
+                        externalChangeEpoch &+= 1
+                    }
                     if isObservability {
                         if externalChanged {
                             invalidateAllCacheLocked()
                             shouldInvalidateDedup = true
                             attachmentWriteEpoch &+= 1
                         }
-                    } else {
+                    } else if didMutate {
                         let effectiveDomains: CacheDomain = externalChanged ? .all : domains
                         mutationEpoch &+= 1
                         domainEpochs.bump(effectiveDomains)
@@ -1132,10 +1265,26 @@ public final class DatabaseManager: @unchecked Sendable {
                             readCache.persistedCaptureRichness = [:]
                         }
                         readCache.clear(effectiveDomains)
+                    } else if externalChanged {
+                        invalidateAllCacheLocked()
+                        shouldInvalidateDedup = true
+                        attachmentWriteEpoch &+= 1
                     }
-                    if let probeDV {
-                        lastObservedDataVersion = probeDV
-                        hasObservedDataVersion = true
+                    if !isInMemoryDatabase, let probeConn = versionCheckConn {
+                        do {
+                            if let probeDV = try probeConn.queryDataVersion() {
+                                lastObservedDataVersion = probeDV
+                            }
+                        } catch {
+                            ObsLog.database.error(
+                                "Post-write data_version sync failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
+                            )
+                            if Self.shouldDiscardConnection(for: error) {
+                                probeConn.close()
+                                versionCheckConn = nil
+                                lastObservedDataVersion = nil
+                            }
+                        }
                     }
                 }
                 if shouldInvalidateDedup { invalidateStudyClipDedupCacheUnlocked() }
@@ -1149,25 +1298,55 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func ensureVersionProbeLocked() -> SQLiteConnection? {
         if let existing = versionCheckConn { return existing }
-        guard !isInMemoryDatabase, let opened = try? openReadOnlyConnection(pragmasSQL: Self.versionProbePragmasSQL) else { return nil }
-        versionCheckConn = opened
-        return opened
+        guard !isInMemoryDatabase else { return nil }
+        do {
+            let opened = try openReadOnlyConnection(pragmasSQL: Self.versionProbePragmasSQL)
+            versionCheckConn = opened
+            return opened
+        } catch {
+            ObsLog.database.error(
+                "Failed opening version probe connection: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
+            )
+            return nil
+        }
     }
 
     @discardableResult
     private func refreshExternalDataVersionLocked() -> Bool {
         if isInMemoryDatabase || inFlightWrites > 0 || inFlightObservabilityWrites > 0 { return false }
-        guard let probeConn = ensureVersionProbeLocked(), let currentDV = try? probeConn.queryDataVersion() else {
+        guard let probeConn = ensureVersionProbeLocked() else {
+            externalChangeEpoch &+= 1
             invalidateAllCacheLocked()
             return true
         }
-        if !hasObservedDataVersion {
+        let currentDV: Int64?
+        do {
+            currentDV = try probeConn.queryDataVersion()
+        } catch {
+            ObsLog.database.error(
+                "Version probe PRAGMA data_version failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
+            )
+            if Self.shouldDiscardConnection(for: error) {
+                probeConn.close()
+                versionCheckConn = nil
+                lastObservedDataVersion = nil
+            }
+            externalChangeEpoch &+= 1
+            invalidateAllCacheLocked()
+            return true
+        }
+        guard let currentDV else {
+            externalChangeEpoch &+= 1
+            invalidateAllCacheLocked()
+            return true
+        }
+        guard let previousDV = lastObservedDataVersion else {
             lastObservedDataVersion = currentDV
-            hasObservedDataVersion = true
             return false
         }
-        guard currentDV != lastObservedDataVersion else { return false }
+        guard currentDV != previousDV else { return false }
         lastObservedDataVersion = currentDV
+        externalChangeEpoch &+= 1
         invalidateAllCacheLocked()
         return true
     }
@@ -1253,7 +1432,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 }
             }
             let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
-            let conn = SQLiteConnection(handle: try openSQLiteHandle(flags: flags), isReadOnly: false, databasePath: databasePath)
+            let conn = SQLiteConnection(handle: try openSQLiteHandle(flags: flags), isReadOnly: false, databasePath: databasePath, owner: self)
             self.writeConn = conn
 
             try executeRaw(Self.writeSessionPragmasSQL, on: conn)
@@ -1323,12 +1502,16 @@ public final class DatabaseManager: @unchecked Sendable {
             + ["(name = 'idx_sturns_session_qkey' AND INSTR(LOWER(sql), 'where') > 0)"]
     ).joined(separator: " OR ")
 
+    private static let expectedFastSchemaIndexCount: Int =
+        upgradedIndexDefinitions.count + 1 + coreCoveringIndexNames.count + obsIndexNames.count
+
     private static let fastSchemaReadySQL = """
     SELECT CASE WHEN
         SUM(CASE WHEN type = 'table' AND name IN (
             'practice_logs', 'writing_submissions', 'speaking_sessions', 'speaking_turns', 'study_clips',
-            'plans', 'plan_tasks', 'obs_ui_events', 'obs_audio_play_spans', 'obs_capture_runs', 'obs_perf_samples'
-        ) THEN 1 ELSE 0 END) = 11
+            'plans', 'plan_tasks', 'obs_sessions', 'obs_ui_events', 'obs_audio_play_spans',
+            'obs_capture_runs', 'obs_perf_samples'
+        ) THEN 1 ELSE 0 END) = 12
         AND SUM(CASE WHEN type = 'table' AND name = 'study_clips' AND INSTR(LOWER(sql), 'priority') > 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'speaking_sessions'
             AND INSTR(LOWER(sql), 'capture_fingerprint') > 0 AND INSTR(LOWER(sql), 'review_json') > 0 THEN 1 ELSE 0 END) = 1
@@ -1337,8 +1520,11 @@ public final class DatabaseManager: @unchecked Sendable {
         AND SUM(CASE WHEN type = 'table' AND name = 'plans'
             AND INSTR(LOWER(sql), 'diagnosis_summary') = 0 AND INSTR(LOWER(sql), 'top_weaknesses_json') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'plan_tasks' AND INSTR(LOWER(sql), 'detail') = 0 THEN 1 ELSE 0 END) = 1
+        AND SUM(CASE WHEN type = 'table' AND name = 'obs_capture_runs'
+            AND INSTR(LOWER(sql), 'saved_log_id') > 0 AND INSTR(LOWER(sql), 'target_table') > 0
+            AND INSTR(LOWER(sql), 'attempt_group_id') > 0 AND INSTR(LOWER(sql), 'parse_source') > 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'index'
-            AND (\(upgradedIndexChecksSQL) OR name IN (\(sqlQuotedList(coreCoveringIndexNames + obsIndexNames)))) THEN 1 ELSE 0 END) = 27
+            AND (\(upgradedIndexChecksSQL) OR name IN (\(sqlQuotedList(coreCoveringIndexNames + obsIndexNames)))) THEN 1 ELSE 0 END) = \(expectedFastSchemaIndexCount)
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(obsoleteIndexNames))) THEN 1 ELSE 0 END) = 0
     THEN 1 ELSE 0 END FROM sqlite_master;
     """
@@ -1381,6 +1567,8 @@ public final class DatabaseManager: @unchecked Sendable {
         ("study_clips", "INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1, 2, 3))", ["priority"]),
         ("study_clips", "INTEGER NOT NULL DEFAULT 0", ["recall_streak"]),
         ("study_clips", "TEXT", ["last_recalled_at"]),
+        ("obs_capture_runs", "INTEGER", ["saved_log_id"]),
+        ("obs_capture_runs", "TEXT", ["target_table", "attempt_group_id", "parse_source"]),
     ]
 
     private func ensureSchemaUnlocked(
@@ -1543,8 +1731,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {
+        let ver = Self.currentSchemaVersionString
         let defaults = [
-            ("schema_version", "8.0"), ("return_date", "2027-03-01"), ("stage1_overall", "6.5"),
+            ("schema_version", ver), ("return_date", "2027-03-01"), ("stage1_overall", "6.5"),
             ("stage1_min", "6.0"), ("stage2_overall", "7.0"), ("stage2_min", "6.5"), ("active_stage", "1"),
         ]
         try conn.execBatch("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", items: defaults, cacheable: false) {
@@ -1552,36 +1741,59 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         try executeRaw(
             """
-            INSERT INTO settings (key, value, updated_at) VALUES ('schema_version', '8.0', datetime('now', 'localtime'))
-            ON CONFLICT(key) DO UPDATE SET value = '8.0', updated_at = datetime('now', 'localtime');
+            INSERT INTO settings (key, value, updated_at) VALUES ('schema_version', '\(ver)', datetime('now', 'localtime'))
+            ON CONFLICT(key) DO UPDATE SET value = '\(ver)', updated_at = datetime('now', 'localtime');
             """,
             on: conn
         )
     }
 
     public func databaseChangeToken() -> String {
-        let dvToken: String = cacheLock.withLock {
-            if inFlightObservabilityWrites > 0 {
-                return hasObservedDataVersion ? "dv:\(lastObservedDataVersion):ep:\(mutationEpoch)" : "dv:fallback:ep:\(mutationEpoch)"
+        cacheLock.withLock {
+            if isInMemoryDatabase || inFlightWrites > 0 || inFlightObservabilityWrites > 0 {
+                return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
             }
-            if let probeConn = ensureVersionProbeLocked(), let dv = try? probeConn.queryDataVersion() {
-                if hasObservedDataVersion && dv != lastObservedDataVersion { invalidateAllCacheLocked() }
+            guard let probeConn = ensureVersionProbeLocked() else {
+                ObsLog.error("databaseChangeToken could not acquire version probe connection.", category: "Database")
+                return "me:\(mutationEpoch)|ext:fallback"
+            }
+            do {
+                guard let dv = try probeConn.queryDataVersion() else {
+                    ObsLog.error("databaseChangeToken received nil PRAGMA data_version.", category: "Database")
+                    return "me:\(mutationEpoch)|ext:fallback"
+                }
+                if let prev = lastObservedDataVersion, dv != prev {
+                    externalChangeEpoch &+= 1
+                    invalidateAllCacheLocked()
+                }
                 lastObservedDataVersion = dv
-                hasObservedDataVersion = true
-                return "dv:\(dv):ep:\(mutationEpoch)"
+                return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
+            } catch {
+                ObsLog.error(
+                    "databaseChangeToken probe failed: \(ObsSanitizer.sanitizeText(error.localizedDescription))",
+                    category: "Database"
+                )
+                if Self.shouldDiscardConnection(for: error) {
+                    probeConn.close()
+                    versionCheckConn = nil
+                    lastObservedDataVersion = nil
+                }
+                return "me:\(mutationEpoch)|ext:fallback"
             }
-            return "dv:fallback:ep:\(mutationEpoch)"
         }
-        var result = dvToken
-        result.reserveCapacity(dvToken.utf8.count + 48)
-        for suffix in ["", "-wal"] {
-            var st = Darwin.stat()
-            if stat(suffix.isEmpty ? databasePath : (databasePath + suffix), &st) == 0 {
-                let ms = Int64(st.st_mtimespec.tv_sec) * 1000 + Int64(st.st_mtimespec.tv_nsec / 1_000_000)
-                result += "|\(suffix):\(ms):\(Int64(st.st_size))"
+    }
+
+    public static func hasExternalChange(from oldToken: String, to newToken: String) -> Bool {
+        guard !oldToken.isEmpty else { return false }
+        func extSegment(_ token: String) -> String? {
+            for part in token.split(separator: "|") where part.hasPrefix("ext:") {
+                let value = String(part.dropFirst(4))
+                return value == "fallback" ? nil : value
             }
+            return nil
         }
-        return result
+        guard let oldExt = extSegment(oldToken), let newExt = extSegment(newToken) else { return true }
+        return oldExt != newExt
     }
 
     public func fetchSettings() throws -> [String: String] {
@@ -2740,6 +2952,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func pruneOrphanAttachments(minimumAgeSeconds: TimeInterval = 60) throws -> Int {
+        if isReadOnly { throw DatabaseError.readOnlyDatabase }
         var totalDeleted = 0
         for attempt in 0..<2 {
             let (epochBefore, dvBefore) = cacheLock.withLock {
@@ -3929,7 +4142,7 @@ public final class DatabaseManager: @unchecked Sendable {
             } else if rc == SQLITE_DONE {
                 break
             } else {
-                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage())
+                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
             }
         }
 
@@ -4200,15 +4413,17 @@ public final class DatabaseManager: @unchecked Sendable {
     ) throws -> StudyClip {
         try conn.withStatement(sql) { stmt in
             bindParams(stmt, repeat each params)
-            let rc = Self.stepWithRetry(stmt)
+            let rc = Self.stepWithRetry(stmt, owner: self, sql: sql)
             guard rc == SQLITE_ROW else {
                 if rc == SQLITE_DONE, let notFoundId { throw DatabaseError.invalidData("Study clip \(notFoundId) not found.") }
-                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage())
+                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
             }
             let clip = try readStudyClipRow(SQLiteRow(stmt: stmt))
-            var drainRC = Self.stepWithRetry(stmt)
-            while drainRC == SQLITE_ROW { drainRC = Self.stepWithRetry(stmt) }
-            guard drainRC == SQLITE_DONE else { throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage()) }
+            var drainRC = Self.stepWithRetry(stmt, owner: self, sql: sql)
+            while drainRC == SQLITE_ROW { drainRC = Self.stepWithRetry(stmt, owner: self, sql: sql) }
+            guard drainRC == SQLITE_DONE else {
+                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
+            }
             return clip
         }
     }
@@ -4828,6 +5043,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func saveRawSnapshot(_ draft: RawSnapshotDraft) throws -> Int64 {
+        let sanitizedURL = ObsSanitizer.sanitizeURL(draft.sourceUrl)
         func insertSnapshot(on conn: SQLiteConnection) throws -> Int64 {
             try inTransaction(on: conn) {
                 let sql = """
@@ -4835,7 +5051,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     VALUES (?, ?, ?, ?, ?, ?);
                     """
                 try conn.exec(
-                    sql, draft.sourceUrl, draft.pageTitle, draft.skillHint,
+                    sql, sanitizedURL, draft.pageTitle, draft.skillHint,
                     draft.payloadJson, draft.status.rawValue, draft.linkedLogId
                 )
                 return sqlite3_last_insert_rowid(conn.handle)
@@ -4856,11 +5072,14 @@ public final class DatabaseManager: @unchecked Sendable {
         usleep(base + UInt32.random(in: 0...(base / 2)))
     }
 
-    internal static func stepWithRetry(_ stmt: OpaquePointer, resetOnRetry: Bool = false) -> Int32 {
+    internal static func stepWithRetry(
+        _ stmt: OpaquePointer, resetOnRetry: Bool = false, owner: DatabaseManager? = nil, sql: String = ""
+    ) -> Int32 {
         var attempt = 0
         while true {
             let rc = sqlite3_step(stmt)
             if isBusyOrLocked(rc) && attempt < maxBusyRetries {
+                owner?.recordBusyRetry(rc: rc, attempt: attempt + 1, context: sql)
                 if resetOnRetry { sqlite3_reset(stmt) }
                 sleepForBusyRetry(attempt: attempt)
                 attempt += 1
@@ -4903,19 +5122,28 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func executeRaw(_ sql: String, on conn: SQLiteConnection) throws {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        defer {
+            let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+            if endNs > startNs, (endNs - startNs) >= Self.slowQueryThresholdNs {
+                recordSlowQuery(elapsedMs: Double(endNs - startNs) / 1_000_000.0, sql: sql)
+            }
+        }
         var attempt = 0
         while true {
             var errMsg: UnsafeMutablePointer<CChar>?
             let rc = sqlite3_exec(conn.handle, sql, nil, nil, &errMsg)
             if rc == SQLITE_OK { return }
+            let extCode = conn.lastExtendedErrorCode() != 0 ? conn.lastExtendedErrorCode() : rc
             let message = errMsg.map { String(cString: $0) } ?? conn.lastErrorMessage()
             if let errMsg { sqlite3_free(errMsg) }
             if Self.isBusyOrLocked(rc) && attempt < Self.maxBusyRetries {
+                recordBusyRetry(rc: rc, attempt: attempt + 1, context: sql)
                 Self.sleepForBusyRetry(attempt: attempt)
                 attempt += 1
                 continue
             }
-            throw DatabaseError.executionFailed(sql: sql, message: message)
+            throw DatabaseError.executionFailed(sql: sql, message: message, extendedCode: extCode)
         }
     }
 
@@ -5095,7 +5323,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     fileprivate static func logWarning(_ message: String) {
-        if let data = ("[IELTSData] \(message)\n").data(using: .utf8) { try? FileHandle.standardError.write(contentsOf: data) }
+        ObsLog.database.warning("\(ObsSanitizer.sanitizeText(message), privacy: .public)")
     }
 
     private static let speakingSessionsBodySQL = """
@@ -5209,6 +5437,11 @@ public final class DatabaseManager: @unchecked Sendable {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), UNIQUE(log_id, part)
     );
+    CREATE TABLE IF NOT EXISTS obs_sessions (
+        session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
+        app_version TEXT, build_version TEXT, git_sha TEXT,
+        os_version TEXT, schema_version TEXT, process_name TEXT
+    );
     CREATE TABLE IF NOT EXISTS obs_ui_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
         event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT, duration_ms INTEGER, meta_json TEXT
@@ -5224,7 +5457,8 @@ public final class DatabaseManager: @unchecked Sendable {
         js_retries INTEGER NOT NULL DEFAULT 0, parse_ms REAL NOT NULL DEFAULT 0, media_ms REAL NOT NULL DEFAULT 0,
         db_ms REAL NOT NULL DEFAULT 0, payload_bytes INTEGER NOT NULL DEFAULT 0,
         error_code TEXT, error_detail TEXT, raw_capture_id INTEGER, quality_json TEXT,
-        anomalies_json TEXT, richness_before INTEGER, richness_after INTEGER, meta_json TEXT
+        anomalies_json TEXT, richness_before INTEGER, richness_after INTEGER, meta_json TEXT,
+        saved_log_id INTEGER, target_table TEXT, attempt_group_id TEXT, parse_source TEXT
     );
     CREATE TABLE IF NOT EXISTS obs_perf_samples (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
@@ -5239,12 +5473,18 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_session ON obs_audio_play_spans(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_ts ON obs_capture_runs(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_outcome_ts ON obs_capture_runs(outcome, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_fingerprint ON obs_capture_runs(capture_fingerprint);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_raw_capture ON obs_capture_runs(raw_capture_id)
         WHERE raw_capture_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_session ON obs_capture_runs(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_group ON obs_capture_runs(attempt_group_id)
+        WHERE attempt_group_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_ts ON obs_perf_samples(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
     """
 
     private static let postMigrationIndexSQL = """
@@ -5271,6 +5511,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_sturns_session_qkey ON speaking_turns(session_id, source_question_key)
         WHERE source_question_key != '';
     CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
+    CREATE INDEX IF NOT EXISTS idx_raw_captures_status_created ON raw_captures(status, created_at DESC, id DESC);
     """
 }
 
@@ -5296,25 +5537,29 @@ extension String: SQLiteBindable {
 }
 extension Int64: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        sqlite3_bind_int64(stmt, index, self)
+        let rc = sqlite3_bind_int64(stmt, index, self)
+        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64 failed (rc=\(rc)) at parameter index \(index).") }
         index += 1
     }
 }
 extension Int: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        sqlite3_bind_int64(stmt, index, Int64(self))
+        let rc = sqlite3_bind_int64(stmt, index, Int64(self))
+        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64(Int) failed (rc=\(rc)) at parameter index \(index).") }
         index += 1
     }
 }
 extension Double: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        if isFinite { sqlite3_bind_double(stmt, index, self) } else { sqlite3_bind_null(stmt, index) }
+        let rc = isFinite ? sqlite3_bind_double(stmt, index, self) : sqlite3_bind_null(stmt, index)
+        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_double failed (rc=\(rc)) at parameter index \(index).") }
         index += 1
     }
 }
 extension Bool: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        sqlite3_bind_int64(stmt, index, self ? 1 : 0)
+        let rc = sqlite3_bind_int64(stmt, index, self ? 1 : 0)
+        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64(Bool) failed (rc=\(rc)) at parameter index \(index).") }
         index += 1
     }
 }
