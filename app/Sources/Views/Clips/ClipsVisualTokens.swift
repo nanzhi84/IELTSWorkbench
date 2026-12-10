@@ -4,10 +4,6 @@ import SwiftUI
 // MARK: - Domain-Scoped Clips Helpers (Zero Cross-Module Extensions on IELTSData/Foundation)
 
 enum ClipsHelpers {
-    nonisolated static func trimmed(_ text: String) -> String {
-        text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     static func chipTone(for priority: StudyClipPriority) -> DSChip.Tone {
         switch priority {
         case .high: .accent
@@ -17,17 +13,16 @@ enum ClipsHelpers {
     }
 
     static func headword(for clip: StudyClip, metadata: PreparedClipConsolidationMetadata) -> String {
-        let selected = trimmed(metadata.display.selectedText)
-        return selected.isEmpty ? trimmed(clip.contextSentence) : selected
+        metadata.display.selectedText.dsNonEmpty ?? clip.contextSentence.dsTrimmed
     }
 
     static func speakablePrimaryText(for clip: StudyClip, metadata: PreparedClipConsolidationMetadata) -> String {
-        let context = trimmed(clip.contextSentence)
+        let context = clip.contextSentence.dsTrimmed
         return (metadata.isFullSentence && !context.isEmpty) ? context : headword(for: clip, metadata: metadata)
     }
 
     static func parseSprintMode(_ raw: String) -> (enter: Bool, autoReveal: Bool) {
-        let mode = trimmed(raw).lowercased()
+        let mode = raw.dsTrimmed.lowercased()
         return (["1", "true", "revealed"].contains(mode), mode == "revealed")
     }
 
@@ -79,10 +74,6 @@ struct ClipItemActions {
 
 // MARK: - Serialized Background SQLite Queue
 
-struct ClipUncheckedSendableBox<Value>: @unchecked Sendable {
-    let value: Value
-}
-
 /// Serialized FIFO background queue for all `study_clips` SQLite mutations and write-ordered reloads.
 final class ClipAsyncWriteQueue: @unchecked Sendable {
     static let shared = ClipAsyncWriteQueue()
@@ -114,7 +105,7 @@ enum ClipContextHighlighter {
         let isDarkMode: Bool
     }
 
-    private static let cache = ReviewBoundedCache<CacheKey, AttributedString>(countLimit: 64)
+    private static let cache = BoundedValueCache<CacheKey, AttributedString>(countLimit: 64)
 
     static func highlightedSentence(
         for clip: StudyClip, colorScheme: ColorScheme = .light, metadata: PreparedClipConsolidationMetadata? = nil

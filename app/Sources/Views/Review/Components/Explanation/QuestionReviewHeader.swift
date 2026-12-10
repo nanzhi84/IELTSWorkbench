@@ -68,7 +68,7 @@ struct QuestionReviewHeader: View {
             if compactOrder, shouldShowErrorPicker { errorTag(.leading) }
             if context.skill == .listening, let ts = audioTimestampSec, let onPlayAudio = context.onPlayAudio {
                 InlineAudioTrigger(
-                    label: .timestamp(ts), size: .compact, icon: .play3, isReady: context.isAudioReady,
+                    timestamp: ts, size: .compact, icon: .play3, isReady: context.isAudioReady,
                     isPlaying: false, help: "重播 R", action: { onPlayAudio(item) }
                 )
                 .intentReveal(isVisible: controlsRevealed)

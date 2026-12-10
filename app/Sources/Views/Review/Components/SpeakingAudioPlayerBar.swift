@@ -1,10 +1,6 @@
 import Combine
 import SwiftUI
 
-extension Double {
-    var positiveFiniteDuration: Double? { (isFinite && self > 0) ? self : nil }
-}
-
 enum SpeakingAudioTrackKind: String, Hashable, Sendable {
     case question
     case userAnswer
@@ -49,7 +45,7 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: nil) }
     }
 
-    func playTrack(_ trackId: SpeakingAudioTrackID, localURL: URL, seekTo seconds: Double, knownDuration: Double? = nil) {
+    func playTrack(_ trackId: SpeakingAudioTrackID, localURL: URL, seekTo seconds: Double) {
         seekOrLoad(trackId: trackId, localURL: localURL, seconds: seconds, autoPlay: true)
     }
 
@@ -127,7 +123,7 @@ struct SpeakingAudioPlayerBar: View {
                 scrubbingTrackId = nil
                 if isActiveTrack { base.cancelPendingScrub() }
             }
-        )
+        ) { EmptyView() }
         .onChange(of: trackId) { oldTrackId, _ in
             scrubbingTrackId = nil
             if controller.activeTrackId == oldTrackId { base.cancelPendingScrub() }

@@ -440,7 +440,7 @@ struct ReviewCriteriaDiagnosisList: View {
                             Text(ReviewFormatting.band(score)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
                         }
                     }
-                    if let cleaned = item.summary.replacingOccurrences(of: "`", with: "").nonEmptyReview {
+                    if let cleaned = item.summary.replacingOccurrences(of: "`", with: "").dsNonEmpty {
                         ClippableText(cleaned, tone: .secondary, clip: clip)
                     }
                 }
@@ -466,8 +466,8 @@ struct ReviewNextRulesList: View {
             Text("下次提分").font(DS.Font.title).foregroundStyle(DS.Color.ink)
             VStack(alignment: .leading, spacing: DS.Space.s3) {
                 ForEach(Array(rules.enumerated()), id: \.element.id) { idx, rule in
-                    let title = rule.title.trimmedReviewText
-                    let detail = rule.detail.trimmedReviewText
+                    let title = rule.title.dsTrimmed
+                    let detail = rule.detail.dsTrimmed
                     let hasBoth = !title.isEmpty && !detail.isEmpty
                     HStack(alignment: .top, spacing: DS.Space.s2) {
                         Text("\(idx + 1).")

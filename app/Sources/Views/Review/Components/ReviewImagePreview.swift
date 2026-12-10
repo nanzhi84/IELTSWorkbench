@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 struct ReviewZoomedImageItem: Identifiable {
@@ -8,18 +9,16 @@ struct ReviewZoomedImageItem: Identifiable {
 }
 
 struct DSMediaPlaceholder: View {
-    var icon: ReiconName = .image3
     let message: String
-    var minHeight: CGFloat = 120
 
     var body: some View {
         VStack(spacing: DS.Space.s2) {
-            Reicon(icon, size: .standard, color: DS.Color.inkSecondary)
+            Reicon(.image3, size: .standard, color: DS.Color.inkSecondary)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 .multilineTextAlignment(.center).lineLimit(2)
         }
         .padding(DS.Space.s4)
-        .frame(maxWidth: .infinity, minHeight: minHeight)
+        .frame(maxWidth: .infinity, minHeight: 120)
         .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
         .accessibilityElement(children: .combine).accessibilityLabel(message)
     }
@@ -46,7 +45,7 @@ struct ReviewImageTile: View {
     @State private var loadedImage: NSImage?
     @State private var loadedPath: String?
     @State private var didAttemptLoad = false
-    private static let tileMaxPx: CGFloat = 1600
+    private nonisolated static let tileMaxPx: CGFloat = 1600
 
     init(
         resolvedPath: String, title: String, maxImageHeight: CGFloat = 320,
@@ -57,7 +56,7 @@ struct ReviewImageTile: View {
         self.maxImageHeight = maxImageHeight
         self.helpText = helpText
         self.onZoom = onZoom
-        let warm = ReviewLocalImageCache.warmCachedImage(forResolvedPath: resolvedPath, maxPixelDimension: Self.tileMaxPx)
+        let warm = AttachmentStore.cachedImage(atPath: resolvedPath, maxPixelSize: Self.tileMaxPx)
         self._loadedImage = State(initialValue: warm)
         self._loadedPath = State(initialValue: warm != nil ? resolvedPath : nil)
     }
@@ -93,12 +92,14 @@ struct ReviewImageTile: View {
         .task(id: resolvedPath) {
             let targetPath = resolvedPath
             if loadedPath != targetPath {
-                let warm = ReviewLocalImageCache.warmCachedImage(forResolvedPath: targetPath, maxPixelDimension: Self.tileMaxPx)
+                let warm = AttachmentStore.cachedImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx)
                 loadedImage = warm
                 loadedPath = warm != nil ? targetPath : nil
                 didAttemptLoad = false
             }
-            let fresh = await ReviewLocalImageCache.loadImage(fromResolvedPath: targetPath, maxPixelDimension: Self.tileMaxPx)
+            let fresh = await Task.detached(priority: .userInitiated) {
+                AttachmentStore.loadImage(atPath: targetPath, maxPixelSize: Self.tileMaxPx).map(UncheckedSendableBox.init)
+            }.value?.value
             guard !Task.isCancelled, resolvedPath == targetPath else { return }
             didAttemptLoad = true
             loadedImage = fresh

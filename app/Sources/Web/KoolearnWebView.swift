@@ -204,7 +204,6 @@ public final class KoolearnWebController: ObservableObject {
         didSet { if oldValue != isPracticeSurfaceVisible { updateEffectiveWebViewVisibility() } }
     }
     public var observabilityRecorder: ObservabilityRecorder?
-    public var onAutoCaptureDetected: ((CaptureDraft, String) -> Void)?
     public var onAutoCaptureDetectedWithContext: ((CaptureDraft, String, CaptureRunContext) -> Void)?
     public var onAutoCaptureFailed: ((AutoCaptureFailureEvent) -> Void)?
     public var onExplicitReload: (() -> Void)?
@@ -659,7 +658,6 @@ public final class KoolearnWebController: ObservableObject {
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
         }
         cookieObserver = nil
-        onAutoCaptureDetected = nil
         onAutoCaptureDetectedWithContext = nil
         onAutoCaptureFailed = nil
         onExplicitReload = nil
@@ -1502,7 +1500,6 @@ public final class KoolearnWebController: ObservableObject {
         }
         scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
         if let handlerWithContext = onAutoCaptureDetectedWithContext { handlerWithContext(parseResult.draft, resolvedFp, runContext) }
-        else if let handler = onAutoCaptureDetected { handler(parseResult.draft, resolvedFp) }
         else {
             let kindPart = info.kindLabel == "objective" ? "" : "\(info.kindLabel) "
             let detail = "Auto-capture handler was not attached when \(kindPart)draft arrived."

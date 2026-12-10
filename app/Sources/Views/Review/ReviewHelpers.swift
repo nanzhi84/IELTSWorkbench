@@ -1,18 +1,10 @@
 import AppKit
 import IELTSData
-import ImageIO
 import SwiftUI
 
 // MARK: - Shared Review Utilities
 
 extension String {
-    var trimmedReviewText: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var nonEmptyReview: String? {
-        let trimmed = trimmedReviewText
-        return trimmed.isEmpty ? nil : trimmed
-    }
-
     var collapsedReviewWhitespace: String {
         replacingOccurrences(of: "\u{00A0}", with: " ")
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
@@ -21,7 +13,7 @@ extension String {
 
     func truncatedReviewText(maxChars: Int) -> String {
         guard count > maxChars else { return self }
-        return String(self[..<index(startIndex, offsetBy: max(1, maxChars - 1))]).trimmedReviewText + "…"
+        return String(self[..<index(startIndex, offsetBy: max(1, maxChars - 1))]).dsTrimmed + "…"
     }
 }
 
@@ -44,40 +36,6 @@ extension Array {
     }
 }
 
-final class ReviewBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
-    private final class KeyBox: NSObject {
-        let key: Key
-        private let cachedHash: Int
-        init(_ key: Key) { (self.key, cachedHash) = (key, key.hashValue) }
-        override var hash: Int { cachedHash }
-        override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox).map { cachedHash == $0.cachedHash && key == $0.key } ?? false }
-    }
-
-    private final class ValueBox: NSObject {
-        let value: Value
-        init(_ value: Value) { self.value = value }
-    }
-
-    private let cache = NSCache<KeyBox, ValueBox>()
-
-    init(countLimit: Int, registerPurge: Bool = true) {
-        cache.countLimit = max(1, countLimit)
-        if registerPurge { ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAllObjects() } }
-    }
-
-    func clear() { cache.removeAllObjects() }
-    func value(forKey key: Key) -> Value? { cache.object(forKey: KeyBox(key))?.value }
-    func set(_ value: Value, forKey key: Key) { cache.setObject(ValueBox(value), forKey: KeyBox(key)) }
-
-    func getOrInsert(_ key: Key, build: () -> Value) -> Value {
-        let boxed = KeyBox(key)
-        if let existing = cache.object(forKey: boxed) { return existing.value }
-        let built = build()
-        cache.setObject(ValueBox(built), forKey: boxed)
-        return built
-    }
-}
-
 final class ReviewLockedLazy<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var cached: Value?
@@ -91,12 +49,6 @@ final class ReviewLockedLazy<Value>: @unchecked Sendable {
             return built
         }
     }
-}
-
-@MainActor
-final class ReviewUnobservedBox<Value>: ObservableObject {
-    var value: Value
-    init(_ value: Value) { self.value = value }
 }
 
 @MainActor
@@ -162,12 +114,6 @@ final class ReviewTaskGate: ObservableObject {
     }
 }
 
-enum ReviewClipEquality {
-    static func equal(_ lhs: ClippableTextContext?, _ rhs: ClippableTextContext?) -> Bool {
-        lhs.flatMap { l in rhs.map { l.isStructurallyEqual(to: $0) } } ?? (lhs == nil && rhs == nil)
-    }
-}
-
 struct ReviewClipState {
     var texts: [String] = []
     var version: UInt64 = 0
@@ -187,21 +133,21 @@ struct ReviewClipState {
     private func contains(_ candidate: String) -> Bool { texts.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame } }
 
     mutating func applyOptimistic(_ selectedText: String) {
-        guard let trimmed = selectedText.nonEmptyReview, !contains(trimmed) else { return }
+        guard let trimmed = selectedText.dsNonEmpty, !contains(trimmed) else { return }
         texts.append(trimmed)
         optimisticKeys.insert(trimmed.lowercased())
         version &+= 1
     }
 
     mutating func rollback(_ selectedText: String) {
-        guard let key = selectedText.nonEmptyReview?.lowercased(), optimisticKeys.remove(key) != nil else { return }
+        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticKeys.remove(key) != nil else { return }
         let prev = texts.count
-        texts.removeAll { $0.trimmedReviewText.lowercased() == key }
+        texts.removeAll { $0.dsTrimmed.lowercased() == key }
         if texts.count != prev { version &+= 1 }
     }
 
     mutating func confirm(_ selectedText: String?) {
-        guard let trimmed = selectedText?.nonEmptyReview else { return }
+        guard let trimmed = selectedText?.dsNonEmpty else { return }
         optimisticKeys.remove(trimmed.lowercased())
         guard !contains(trimmed) else { return }
         texts.append(trimmed)
@@ -222,7 +168,7 @@ struct ReviewClipSaveContext {
         clipState: Binding<ReviewClipState>,
         onClipSaved: (() -> Void)? = nil,
         onDataChanged: (() -> Void)? = nil,
-        onShowNotice: ((String, Bool) -> Void)? = nil
+        onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
     ) -> Self {
         Self(
             databaseManager: databaseManager,
@@ -230,7 +176,7 @@ struct ReviewClipSaveContext {
                 clipState.wrappedValue.confirm($0)
                 if let onClipSaved { onClipSaved() } else { onDataChanged?() }
             },
-            onError: { onShowNotice?("保存词句失败：\($0)", true) },
+            onError: { onShowNotice?("保存词句失败：\($0)", .error) },
             onOptimisticSave: { clipState.wrappedValue.applyOptimistic($0) },
             onSaveRollback: { clipState.wrappedValue.rollback($0) }
         )
@@ -290,15 +236,15 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         in pane: Pane, phrase: String, contextSentence: String, noteHint: String,
         skill: Skill, sourceTest: String, sourceURL: String = "", anchorRect: CGRect
     ) {
-        guard let cleanPhrase = phrase.nonEmptyReview else { return }
+        guard let cleanPhrase = phrase.dsNonEmpty else { return }
         selectionCoordinator.clearSelection()
-        let finalCtx = contextSentence.nonEmptyReview ?? cleanPhrase
+        let finalCtx = contextSentence.dsNonEmpty ?? cleanPhrase
         let r = StudyClip.resolveHighlightRange(selectedText: cleanPhrase, contextSentence: finalCtx, start: 0, end: cleanPhrase.count)
         present(
             in: pane,
             draft: SelectionClipDraft(
                 selectedText: cleanPhrase, contextSentence: finalCtx, highlightStart: r.start, highlightEnd: r.end,
-                note: "", meaning: noteHint.trimmedReviewText, skill: skill, sourceTest: sourceTest.trimmedReviewText,
+                note: "", meaning: noteHint.dsTrimmed, skill: skill, sourceTest: sourceTest.dsTrimmed,
                 sourceURL: sourceURL, anchorX: Double(anchorRect.minX), anchorY: Double(anchorRect.minY),
                 anchorWidth: Double(anchorRect.width), anchorHeight: Double(anchorRect.height),
                 overlapsHighlight: false, pageHighlightCount: 0
@@ -321,7 +267,7 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         sourceURL: String = "", save: ReviewClipSaveContext, clearSelection: (() -> Void)? = nil
     ) {
         saveDraft(
-            payload.toSelectionClipDraft(skill: skill, sourceTest: sourceTest.trimmedReviewText, sourceURL: sourceURL),
+            payload.toSelectionClipDraft(skill: skill, sourceTest: sourceTest.dsTrimmed, sourceURL: sourceURL),
             in: pane, save: save, clearSelection: clearSelection
         )
     }
@@ -355,19 +301,18 @@ extension ReviewClipPaneHost {
     init(
         coordinator: ReviewMultiPaneClipCoordinator<Pane>, pane: Pane,
         clipTargetContext: ReviewClipTargetContext, clippedTexts: [String],
-        save: ReviewClipSaveContext, contextSave: ReviewClipSaveContext? = nil,
+        save: ReviewClipSaveContext,
         beforePresent: (() -> Void)? = nil, onLookUp: ((SelectionClipDraft) -> Bool)? = nil,
         onClearSelection: (() -> Void)? = nil, onContextClearSelection: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) {
-        let activeSave = contextSave ?? save
         let ctx = ClippableTextContext(
             clippedTexts: clippedTexts, overlayAnchorRef: coordinator.anchorRef(for: pane),
             selectionCoordinator: coordinator.selectionCoordinator,
             onClipSelection: { [weak coordinator] payload in
                 beforePresent?()
                 coordinator?.present(in: pane, draft: payload.toSelectionClipDraft(
-                    skill: clipTargetContext.skill, sourceTest: clipTargetContext.sourceTest.trimmedReviewText,
+                    skill: clipTargetContext.skill, sourceTest: clipTargetContext.sourceTest.dsTrimmed,
                     sourceURL: clipTargetContext.sourceURL
                 ))
             },
@@ -375,12 +320,12 @@ extension ReviewClipPaneHost {
                 beforePresent?()
                 coordinator?.quickSaveSelection(
                     in: pane, payload: payload, skill: clipTargetContext.skill,
-                    sourceTest: clipTargetContext.sourceTest, sourceURL: clipTargetContext.sourceURL, save: activeSave
+                    sourceTest: clipTargetContext.sourceTest, sourceURL: clipTargetContext.sourceURL, save: save
                 )
             },
             onClearSelection: onContextClearSelection ?? { coordinator.dismissAllClips() },
             onLookUp: { [weak coordinator] term, point in
-                if let cleaned = term.nonEmptyReview { coordinator?.lookupStore(for: pane).trigger(term: cleaned, at: point) }
+                if let cleaned = term.dsNonEmpty { coordinator?.lookupStore(for: pane).trigger(term: cleaned, at: point) }
             }
         )
         self.init(
@@ -390,59 +335,40 @@ extension ReviewClipPaneHost {
     }
 }
 
-struct ReviewClipSelectableText: View {
-    enum Source {
-        case reading(String)
-        case lazyAttributed(AnyHashable, () -> NSAttributedString)
-    }
-
-    let source: Source
-    var clippableTargets: [ReviewClippableTarget] = []
-    var wholeUnitMenuTitle = "整段"
-    var sentenceMenuTitle = "所在原句"
-    let clip: ClippableTextContext
-
-    var body: some View {
-        switch source {
-        case .reading(let text):
-            ReviewSelectableTextView(
-                plainText: text, font: DS.Font.nsReading, color: DS.Color.nsInk, lineSpacing: DS.Font.lineSpacingReading,
-                clippableTargets: clippableTargets, clippedTexts: clip.clippedTexts,
-                wholeUnitMenuTitle: wholeUnitMenuTitle, sentenceMenuTitle: sentenceMenuTitle,
-                overlayAnchorRef: clip.overlayAnchorRef, selectionCoordinator: clip.selectionCoordinator,
-                onClipSelection: clip.onClipSelection, onQuickClip: clip.onQuickClip,
-                onClearSelection: clip.onClearSelection, onLookUp: clip.onLookUp
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-        case .lazyAttributed(let contentKey, let builder):
-            ReviewSelectableTextView(
-                contentKey: contentKey, attributedTextBuilder: builder, clippedTexts: clip.clippedTexts,
-                wholeUnitMenuTitle: wholeUnitMenuTitle, sentenceMenuTitle: sentenceMenuTitle,
-                overlayAnchorRef: clip.overlayAnchorRef, selectionCoordinator: clip.selectionCoordinator,
-                onClipSelection: clip.onClipSelection, onQuickClip: clip.onQuickClip,
-                onClearSelection: clip.onClearSelection, onLookUp: clip.onLookUp
-            )
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-    }
-}
-
 enum ReviewTextSpanSearch {
     static func isASCIIAlnum(_ ch: Character) -> Bool { ch.isASCII && (ch.isLetter || ch.isNumber) }
 
-    static func enclosingSentence(for range: Range<String.Index>, in text: String, fallback: String? = nil) -> String {
-        let extracted = ReviewSentenceExtractor.extract(selectedRange: NSRange(range, in: text), in: text).contextSentence
-        return extracted.isEmpty ? (fallback ?? text.trimmedReviewText) : extracted
+    static func isWordBoundarySafe(
+        _ range: Range<String.Index>, in text: String,
+        checkLeading: Bool, checkTrailing: Bool, allowUnderscore: Bool = false
+    ) -> Bool {
+        let isWord: (Character) -> Bool = { isASCIIAlnum($0) || (allowUnderscore && $0 == "_") }
+        if checkLeading && range.lowerBound > text.startIndex && isWord(text[text.index(before: range.lowerBound)]) { return false }
+        if checkTrailing && range.upperBound < text.endIndex && isWord(text[range.upperBound]) { return false }
+        return true
     }
 
-    static func findNonOverlappingRange(
-        of needle: String, in haystack: String, usedRanges: [Range<String.Index>]
+    static func enclosingSentence(for range: Range<String.Index>, in text: String, fallback: String? = nil) -> String {
+        let extracted = ReviewSentenceExtractor.extract(selectedRange: NSRange(range, in: text), in: text).contextSentence
+        return extracted.isEmpty ? (fallback ?? text.dsTrimmed) : extracted
+    }
+
+    static func findRange(
+        of needle: String, in haystack: String, passes: [(String.CompareOptions, Bool)],
+        occupied: [Range<String.Index>] = [], checkEndpoints: Bool = true, allowUnderscore: Bool = false
     ) -> Range<String.Index>? {
         guard !needle.isEmpty, !haystack.isEmpty else { return nil }
-        for options in [[], [.caseInsensitive, .diacriticInsensitive]] as [String.CompareOptions] {
+        let isWord: (Character) -> Bool = { isASCIIAlnum($0) || (allowUnderscore && $0 == "_") }
+        let checkL = !checkEndpoints || (needle.first.map(isWord) ?? false)
+        let checkR = !checkEndpoints || (needle.last.map(isWord) ?? false)
+        for (options, requireBoundary) in passes {
             var start = haystack.startIndex
-            while start < haystack.endIndex, let found = haystack.range(of: needle, options: options, range: start..<haystack.endIndex) {
-                if !usedRanges.contains(where: { $0.overlaps(found) }) { return found }
+            while start < haystack.endIndex,
+                  let found = haystack.range(of: needle, options: options, range: start..<haystack.endIndex) {
+                if !occupied.contains(where: { $0.overlaps(found) })
+                    && (!requireBoundary || isWordBoundarySafe(
+                        found, in: haystack, checkLeading: checkL, checkTrailing: checkR, allowUnderscore: allowUnderscore
+                    )) { return found }
                 start = found.upperBound
             }
         }
@@ -453,20 +379,7 @@ enum ReviewTextSpanSearch {
         of needle: String, in haystack: String,
         options: String.CompareOptions = [.caseInsensitive], allowUnderscore: Bool = false
     ) -> Range<String.Index>? {
-        guard !needle.isEmpty, !haystack.isEmpty else { return nil }
-        let isWord: (Character) -> Bool = { isASCIIAlnum($0) || (allowUnderscore && $0 == "_") }
-        let checkL = needle.first.map(isWord) ?? false
-        let checkR = needle.last.map(isWord) ?? false
-        var start = haystack.startIndex
-        while start < haystack.endIndex,
-              let range = haystack.range(of: needle, options: options, range: start..<haystack.endIndex) {
-            let prevOk = !checkL || range.lowerBound == haystack.startIndex
-                || !isWord(haystack[haystack.index(before: range.lowerBound)])
-            let nextOk = !checkR || range.upperBound == haystack.endIndex || !isWord(haystack[range.upperBound])
-            if prevOk && nextOk { return range }
-            start = range.upperBound
-        }
-        return nil
+        findRange(of: needle, in: haystack, passes: [(options, true)], allowUnderscore: allowUnderscore)
     }
 
     static func buildClippableTargets(
@@ -475,12 +388,13 @@ enum ReviewTextSpanSearch {
         var targets: [ReviewClippableTarget] = []
         var seen = Set<String>()
         var occupied: [Range<String.Index>] = []
+        let passes: [(String.CompareOptions, Bool)] = [([], false), ([.caseInsensitive, .diacriticInsensitive], false)]
         for item in items {
-            guard let phrase = item.phrase.nonEmptyReview, seen.insert(phrase.lowercased()).inserted else { continue }
-            let enclosing = findNonOverlappingRange(of: phrase, in: text, usedRanges: occupied).map { found in
+            guard let phrase = item.phrase.dsNonEmpty, seen.insert(phrase.lowercased()).inserted else { continue }
+            let enclosing = findRange(of: phrase, in: text, passes: passes, occupied: occupied).map { found in
                 occupied.append(found)
-                return enclosingSentence(for: found, in: text, fallback: text.trimmedReviewText)
-            } ?? item.fallbackContext.nonEmptyReview ?? text
+                return enclosingSentence(for: found, in: text, fallback: text.dsTrimmed)
+            } ?? item.fallbackContext.dsNonEmpty ?? text
             targets.append(.init(phrase: phrase, context: enclosing, meaningHint: item.hint))
         }
         return targets
@@ -572,7 +486,7 @@ struct ReviewSentenceScrollPane<ScrollID: Hashable, Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @StateObject private var viewportHeightBox = ReviewUnobservedBox<CGFloat>(0)
+    @StateObject private var viewportHeightBox = UnobservedBox<CGFloat>(0)
 
     var body: some View {
         ScrollViewReader { scrollProxy in
@@ -633,7 +547,7 @@ enum ReviewQuestionMutationHelper {
     static func applyingGuessedToggle(_ isGuessed: Bool, to item: QuestionItem) -> QuestionItem {
         let lucky = ListeningErrorType.guessedLucky.rawValue
         if isGuessed {
-            return item.isCorrect ? replacing(item, isGuessed: true, autoErrorType: item.autoErrorType.nonEmptyReview ?? lucky) : item
+            return item.isCorrect ? replacing(item, isGuessed: true, autoErrorType: item.autoErrorType.dsNonEmpty ?? lucky) : item
         }
         return replacing(
             item, isGuessed: false,
@@ -643,17 +557,17 @@ enum ReviewQuestionMutationHelper {
     }
 
     static func applyingErrorType(_ errorType: String?, to item: QuestionItem) -> QuestionItem {
-        replacing(item, agyErrorType: errorType?.trimmedReviewText ?? "")
+        replacing(item, agyErrorType: errorType?.dsTrimmed ?? "")
     }
 
     static func resolveGroupImagePaths(for groups: [QuestionGroup], attachmentStore: AttachmentStore) -> [Int: [String]] {
         var result: [Int: [String]] = [:]
         func resolve(_ relPath: String?) -> String? {
-            relPath?.nonEmptyReview.flatMap(attachmentStore.existingFileURL(forRelativePath:))?.standardizedFileURL.path
+            relPath?.dsNonEmpty.flatMap(attachmentStore.existingFileURL(forRelativePath:))?.standardizedFileURL.path
         }
         for group in groups {
             var resolved = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageLocalPaths ?? []).compactMap(resolve)])
-            let remotes = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageUrls ?? []).compactMap(\.nonEmptyReview)])
+            let remotes = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageUrls ?? []).compactMap(\.dsNonEmpty)])
             if resolved.count < remotes.count {
                 resolved = ObjectiveReviewNavigation.collectUniqueTexts([
                     resolved, remotes.compactMap { resolve(attachmentStore.cachedRelativePath(forRemoteURL: $0)) },
@@ -730,26 +644,26 @@ enum ReviewFormatting {
 
     static func stripTrailingBlankUnderscores(_ raw: String) -> String {
         replace(raw, regex: trailingBlankUnderscoreRegex, with: "")
-            .replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",").trimmedReviewText
+            .replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",").dsTrimmed
     }
 
     static func cleanGroupRubric(_ rawInstruction: String, fallbackQuestionText: String? = nil) -> String {
-        var text = rawInstruction.collapsedReviewWhitespace.trimmedReviewText
+        var text = rawInstruction.collapsedReviewWhitespace.dsTrimmed
         if (text.isEmpty || text.lowercased().hasSuffix("from the")), let fallback = fallbackQuestionText {
             let collapsed = fallback.collapsedReviewWhitespace
             let poolRange = listOfHeadingsPoolRegex?.firstMatch(in: collapsed, range: nsRange(collapsed))
                 .flatMap { Range($0.range, in: collapsed) }
                 ?? collapsed.range(of: "List of Headings", options: [.caseInsensitive, .backwards])
-            if let r = poolRange, let cand = String(collapsed[..<r.lowerBound]).nonEmptyReview, cand.count > text.count { text = cand }
+            if let r = poolRange, let cand = String(collapsed[..<r.lowerBound]).dsNonEmpty, cand.count > text.count { text = cand }
         }
         text = replace(text, regex: leadingQuestionsPrefixRegex, with: "")
         for p in [",", ".", "?", ":", ";"] { text = text.replacingOccurrences(of: " \(p)", with: p) }
         for (regex, template) in rubricRangeRegexes { text = replace(text, regex: regex, with: template) }
-        return text.trimmedReviewText
+        return text.dsTrimmed
     }
 
     static func splitRubricParagraphs(_ rubric: String) -> [String] {
-        guard let trimmed = rubric.nonEmptyReview else { return [] }
+        guard let trimmed = rubric.dsNonEmpty else { return [] }
         guard let ms = rubricSentenceGapRegex?.matches(in: trimmed, range: nsRange(trimmed)), !ms.isEmpty else { return [trimmed] }
         let abbrevs = ["e.g.", "i.e.", "mr.", "mrs.", "ms.", "dr.", "st.", "no."]
         var segments: [String] = []
@@ -757,10 +671,10 @@ enum ReviewFormatting {
         for match in ms {
             guard let gap = Range(match.range, in: trimmed),
                   !abbrevs.contains(where: trimmed[start..<gap.lowerBound].lowercased().hasSuffix) else { continue }
-            if let piece = String(trimmed[start..<gap.lowerBound]).nonEmptyReview { segments.append(piece) }
+            if let piece = String(trimmed[start..<gap.lowerBound]).dsNonEmpty { segments.append(piece) }
             start = gap.upperBound
         }
-        if let tail = String(trimmed[start...]).nonEmptyReview { segments.append(tail) }
+        if let tail = String(trimmed[start...]).dsNonEmpty { segments.append(tail) }
         return segments.isEmpty ? [trimmed] : segments
     }
 
@@ -773,11 +687,11 @@ enum ReviewFormatting {
         for (first, second, third, r1, r2, r3) in tfngMarkerTriples {
             guard let s1 = find(r1, from: rubric.startIndex), let s2 = find(r2, from: s1.upperBound),
                   let s3 = find(r3, from: s2.upperBound),
-                  let d1 = String(rubric[s1.upperBound..<s2.lowerBound]).nonEmptyReview,
-                  let d2 = String(rubric[s2.upperBound..<s3.lowerBound]).nonEmptyReview,
-                  let d3 = String(rubric[s3.upperBound..<end]).nonEmptyReview else { continue }
+                  let d1 = String(rubric[s1.upperBound..<s2.lowerBound]).dsNonEmpty,
+                  let d2 = String(rubric[s2.upperBound..<s3.lowerBound]).dsNonEmpty,
+                  let d3 = String(rubric[s3.upperBound..<end]).dsNonEmpty else { continue }
             return TFNGRubricParts(
-                intro: String(rubric[..<s1.lowerBound]).trimmedReviewText,
+                intro: String(rubric[..<s1.lowerBound]).dsTrimmed,
                 legend: [.init(label: first, description: d1), .init(label: second, description: d2), .init(label: third, description: d3)]
             )
         }
@@ -881,7 +795,7 @@ enum QuestionPromptClue {
         }
         return String(text[startIdx..<endIdx]).trimmingCharacters(in: snippetTrimChars)
             .collapsedReviewWhitespace.replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",")
-            .nonEmptyReview?.truncatedReviewText(maxChars: 150)
+            .dsNonEmpty?.truncatedReviewText(maxChars: 150)
     }
 
     private static func extractNumberedStatement(for qNum: Int, from text: String) -> String? {
@@ -967,119 +881,6 @@ struct ReviewFlowLayout: Layout {
             maxW = max(maxW, x)
         }
         return (maxW, rowH > 0 ? y + rowH : 0)
-    }
-}
-
-// MARK: - Shared Off-Main-Thread Local Image Cache
-
-struct ReviewDecodedBitmap: Sendable {
-    let cgImage: CGImage
-    let logicalSize: CGSize
-    let byteCost: Int
-}
-
-enum ReviewLocalImageCache {
-    private final class Store: @unchecked Sendable {
-        let imageCache = NSCache<NSString, NSImage>()
-        private let lock = NSLock()
-        private var keyMap: [String: String] = [:]
-
-        init() {
-            imageCache.countLimit = 12
-            imageCache.totalCostLimit = 16 * 1024 * 1024
-            ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.purge() }
-        }
-
-        func purge() {
-            imageCache.removeAllObjects()
-            lock.withLock { keyMap.removeAll(keepingCapacity: false) }
-        }
-
-        func warm(for requestKey: String) -> NSImage? {
-            lock.withLock { keyMap[requestKey] }.flatMap { imageCache.object(forKey: $0 as NSString) }
-        }
-
-        func recordKey(_ versionedKey: String, for requestKey: String) {
-            lock.withLock {
-                if keyMap.count > 64 { keyMap.removeAll(keepingCapacity: true) }
-                keyMap[requestKey] = versionedKey
-            }
-        }
-    }
-
-    private static let store = Store()
-    private static func positive(_ value: CGFloat?) -> CGFloat? { value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } }
-    private static func pixelBucket(for cap: CGFloat?) -> Int { positive(cap).map { Int($0.rounded()) } ?? 0 }
-    private static func requestKey(_ path: String, cap: CGFloat?) -> String {
-        let px = pixelBucket(for: cap)
-        return px > 0 ? "\(path)|px\(px)" : path
-    }
-
-    static func warmCachedImage(forResolvedPath path: String, maxPixelDimension: CGFloat? = nil) -> NSImage? {
-        store.warm(for: requestKey(path, cap: maxPixelDimension))
-    }
-
-    static func versionedKey(forResolvedPath path: String, maxPixelDimension: CGFloat? = nil) -> String? {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
-        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
-        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
-        return "\(path)|\(mtime.isFinite ? Int64((mtime * 1000.0).rounded()) : 0)|\(size)|px\(pixelBucket(for: maxPixelDimension))"
-    }
-
-    static func decodeBitmap(fromPath path: String, maxPixelDimension: CGFloat? = nil) -> ReviewDecodedBitmap? {
-        let url = URL(fileURLWithPath: path)
-        let cap = positive(maxPixelDimension)
-        func make(_ cg: CGImage, size: CGSize?) -> ReviewDecodedBitmap {
-            ReviewDecodedBitmap(
-                cgImage: cg, logicalSize: size ?? CGSize(width: cg.width, height: cg.height),
-                byteCost: max(1, cg.bytesPerRow * cg.height)
-            )
-        }
-        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
-            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-            func prop(_ key: CFString, _ fallback: CGFloat = 0) -> CGFloat { positive(props?[key] as? CGFloat) ?? fallback }
-            let (pw, ph) = (prop(kCGImagePropertyPixelWidth), prop(kCGImagePropertyPixelHeight))
-            let (dpiW, dpiH) = (prop(kCGImagePropertyDPIWidth, 72), prop(kCGImagePropertyDPIHeight, 72))
-            let downsample = cap.map { max(pw, ph) > $0 } ?? false
-            let cgImage: CGImage? = (downsample ? cap : nil).flatMap {
-                CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: Int($0.rounded()),
-                    kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceShouldCacheImmediately: true,
-                ] as CFDictionary)
-            } ?? CGImageSourceCreateImageAtIndex(source, 0, [
-                kCGImageSourceShouldCache: true, kCGImageSourceShouldCacheImmediately: true,
-            ] as CFDictionary)
-            if let cgImage {
-                let logical = (!downsample && pw > 0 && ph > 0) ? CGSize(width: pw / (dpiW / 72), height: ph / (dpiH / 72)) : nil
-                return make(cgImage, size: logical)
-            }
-        }
-        guard let fallback = NSImage(contentsOf: url),
-              let cgImage = fallback.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
-        let logical = (positive(fallback.size.width) != nil && positive(fallback.size.height) != nil) ? fallback.size : nil
-        return make(cgImage, size: logical)
-    }
-
-    @MainActor
-    static func loadImage(fromResolvedPath path: String, maxPixelDimension: CGFloat? = nil) async -> NSImage? {
-        let reqKey = requestKey(path, cap: maxPixelDimension)
-        let decoded: (key: String, bitmap: ReviewDecodedBitmap?)? = await Task.detached(priority: .userInitiated) {
-            guard let key = versionedKey(forResolvedPath: path, maxPixelDimension: maxPixelDimension) else { return nil }
-            if store.imageCache.object(forKey: key as NSString) != nil { return (key, nil) }
-            return decodeBitmap(fromPath: path, maxPixelDimension: maxPixelDimension).map { (key, $0) }
-        }.value
-        guard let decoded else { return nil }
-        let image: NSImage
-        if let existing = store.imageCache.object(forKey: decoded.key as NSString) {
-            image = existing
-        } else if let bitmap = decoded.bitmap {
-            image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
-            store.imageCache.setObject(image, forKey: decoded.key as NSString, cost: max(0, bitmap.byteCost))
-        } else {
-            return nil
-        }
-        store.recordKey(decoded.key, for: reqKey)
-        return image
     }
 }
 

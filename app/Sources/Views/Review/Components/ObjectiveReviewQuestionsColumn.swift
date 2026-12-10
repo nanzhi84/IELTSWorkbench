@@ -206,7 +206,7 @@ struct ObjectiveReviewCoreState {
     mutating func handleLoadResult<M: ObjectiveAttemptModel>(
         _ result: Result<M, Error>, targetLogId: Int64, isActive: Bool, resetSelection: Bool, extraFlag: Bool = false,
         model: inout M, onlyWrong: Bool, selectedErrorType: String?, epoch: inout UInt64,
-        errorPrefix: String, onShowNotice: ((String, Bool) -> Void)?,
+        errorPrefix: String, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?,
         ensureValid: () -> Void, onCommitted: (M) -> Void, applyCaptureScroll: () -> Void
     ) {
         guard isActive else {
@@ -233,7 +233,7 @@ struct ObjectiveReviewCoreState {
             }
         case .failure(let error):
             if model.logId != targetLogId { failedLogId = targetLogId }
-            onShowNotice?("\(errorPrefix)：\(error.localizedDescription)", true)
+            onShowNotice?("\(errorPrefix)：\(error.localizedDescription)", .error)
         }
     }
 
@@ -366,11 +366,11 @@ enum ObjectiveReviewNavigation {
         pair: ParaphrasePair, sourceCandidateTexts: [String], evidenceQuote: String?,
         diagnosis: String, skill: Skill, sourceTest: String, sourceURL: String
     ) -> SelectionClipDraft? {
-        guard let right = pair.source.nonEmptyReview else { return nil }
-        let left = pair.question.trimmedReviewText
+        guard let right = pair.source.dsNonEmpty else { return nil }
+        let left = pair.question.dsTrimmed
         let resolved = (sourceCandidateTexts + [evidenceQuote ?? ""])
             .lazy.compactMap { extractSentenceContaining(right, in: $0) }.first
-            ?? diagnosis.nonEmptyReview.flatMap { extractSentenceContaining(right, in: $0) }
+            ?? diagnosis.dsNonEmpty.flatMap { extractSentenceContaining(right, in: $0) }
                 .flatMap { $0.contextSentence.count <= 240 ? $0 : nil }
             ?? resolvedResult(selected: right, context: left.isEmpty ? right : "\(left) → \(right)", start: 0, end: right.count)
         return SelectionClipDraft(
@@ -383,7 +383,7 @@ enum ObjectiveReviewNavigation {
     }
 
     private static func extractSentenceContaining(_ needle: String, in rawText: String) -> ReviewSentenceExtractor.Result? {
-        guard let trimmed = needle.nonEmptyReview, !rawText.isEmpty else { return nil }
+        guard let trimmed = needle.dsNonEmpty, !rawText.isEmpty else { return nil }
         let normHaystack = ReviewSentenceExtractor.normalizeForMatching(rawText)
         guard let matchRange = normHaystack.range(
             of: ReviewSentenceExtractor.normalizeForMatching(trimmed), options: [.caseInsensitive, .diacriticInsensitive]
@@ -400,9 +400,9 @@ enum ObjectiveReviewNavigation {
     ) -> SourceTextHighlightState {
         SourceTextHighlightState(
             activeBlockId: activeBlockId,
-            evidenceQuote: focusedQuoteOverride?.nonEmptyReview ?? anchor?.evidenceQuote.nonEmptyReview,
+            evidenceQuote: focusedQuoteOverride?.dsNonEmpty ?? anchor?.evidenceQuote.dsNonEmpty,
             secondaryQuotes: anchor?.secondaryQuotes ?? [],
-            paraphraseSources: (anchor?.paraphrasePairs ?? []).compactMap(\.source.nonEmptyReview),
+            paraphraseSources: (anchor?.paraphrasePairs ?? []).compactMap(\.source.dsNonEmpty),
             clippedTexts: clippedTexts
         )
     }
@@ -421,7 +421,7 @@ final class ObjectiveReviewMutationCoordinator {
         kind: MutationKind, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
         databaseManager: DatabaseManager, currentLogId: @escaping () -> Int64?,
         apply: @escaping (Int64, QuestionItem) -> Void,
-        onDataMutated: @escaping () -> Void, onShowNotice: ((String, Bool) -> Void)?
+        onDataMutated: @escaping () -> Void, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     ) {
         let itemId = item.id
         let previousItem = questions.first { $0.id == itemId } ?? item
@@ -450,7 +450,7 @@ final class ObjectiveReviewMutationCoordinator {
                 if let self, currentLogId() == targetLogId, self.itemMutationGeneration[itemId] == nextGen {
                     apply(itemId, previousItem)
                 }
-                onShowNotice?("\(errorPrefix)：\(err)", true)
+                onShowNotice?("\(errorPrefix)：\(err)", .error)
             } else {
                 onDataMutated()
             }
@@ -485,7 +485,6 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     var onLogChanged: (() -> Void)? = nil
     let onKeyDown: (NSEvent) -> Bool
     let onApplyCaptureScrollToCards: () -> Void
-    let onEnsureValidSelection: () -> Void
     let onPartFocusChanged: (ReviewPartFocusRequest?) -> Void
     let onSelectQuestion: (QuestionItem) -> Void
     let onSelectQuestionNumber: (Int) -> Void
@@ -494,8 +493,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     let paraphraseContextCandidatesProvider: ((QuestionItem) -> [String])?
     let onDataMutated: () -> Void
     let onClipSaved: (() -> Void)?
-    let onShowNotice: ((String, Bool) -> Void)?
-    let onShowTypedNotice: ((String, DSStatusPill.Kind) -> Void)?
+    let onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     let leftPane: (PracticeLog, ReviewClipSaveContext) -> LeftPane
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -519,21 +517,17 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         onLoad(resetSelection, extraFlag)
     }
 
-    private func makeClipSave(useTypedNotice: Bool) -> ReviewClipSaveContext {
+    private var clipSave: ReviewClipSaveContext {
         .standard(
-            databaseManager: databaseManager, clipState: $state.clips, onClipSaved: onClipSaved, onDataChanged: onDataMutated,
-            onShowNotice: useTypedNotice ? { msg, _ in emitNotice(msg, kind: .error) } : onShowNotice
+            databaseManager: databaseManager, clipState: $state.clips,
+            onClipSaved: onClipSaved, onDataChanged: onDataMutated, onShowNotice: onShowNotice
         )
-    }
-
-    private func emitNotice(_ message: String, kind: DSStatusPill.Kind) {
-        if let onShowTypedNotice { onShowTypedNotice(message, kind) } else { onShowNotice?(message, kind == .error) }
     }
 
     private func rebuildAndEnsureSelection() {
         onBumpDataEpoch()
         state.derivedListState = .compute(for: model, onlyWrong: onlyWrong, selectedErrorType: selectedErrorType)
-        onEnsureValidSelection()
+        state.ensureValidSelection(in: state.derivedListState.filteredQuestions)
     }
 
     private func mutateQuestion(_ item: QuestionItem, kind: ObjectiveReviewMutationCoordinator.MutationKind) {
@@ -579,7 +573,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                         ratioStorageKey: "ielts.review.splitRatio.\(skill == .listening ? "listening" : "reading")",
                         isActive: isActive, leftVersion: leftVersion, rightVersion: rightVersion
                     ) {
-                        leftPane(log, makeClipSave(useTypedNotice: false))
+                        leftPane(log, clipSave)
                     } right: {
                         questionsColumn(for: log, maxContentWidth: nil)
                     }
@@ -653,8 +647,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         ReviewClipPaneHost(
             coordinator: hosts.clips, pane: .question,
             clipTargetContext: ReviewClipTargetContext(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl),
-            clippedTexts: state.clips.texts, save: makeClipSave(useTypedNotice: true),
-            contextSave: makeClipSave(useTypedNotice: false),
+            clippedTexts: state.clips.texts, save: clipSave,
             beforePresent: { hosts.dismissSourceOverlays(onlyIfDraftActive: false) },
             onContextClearSelection: {
                 hosts.questionClipController.dismiss()
@@ -686,7 +679,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     .coordinateSpace(name: scrollSpaceName)
                     .onChange(of: state.scrollToQuestionToken) { _, _ in
                         guard let targetId = state.selectedQuestionId else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                        dsWithMotion(reduceMotion: reduceMotion, duration: 0.18) {
                             proxy.scrollTo("question-\(targetId)", anchor: .center)
                         }
                     }
@@ -708,10 +701,10 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
             onSelectQuestion: onSelectQuestion, onSelectQuestionNumber: onSelectQuestionNumber,
             onToggleGuessed: { mutateQuestion($0, kind: .toggleGuessed) },
             onUpdateErrorType: { item, newCode in
-                let activeFilter = selectedErrorType?.trimmedReviewText ?? ""
+                let activeFilter = selectedErrorType?.dsTrimmed ?? ""
                 let nextCode = ReviewQuestionMutationHelper.applyingErrorType(newCode, to: item).effectiveErrorType
                 mutateQuestion(item, kind: .updateErrorType(newCode))
-                if !activeFilter.isEmpty && nextCode != activeFilter { emitNotice("已移出当前筛选", kind: .info) }
+                if !activeFilter.isEmpty && nextCode != activeFilter { onShowNotice?("已移出当前筛选", .info) }
             },
             onPlayAudio: onPlayAudio, onTapParaphrase: onTapParaphrase,
             onQuickClipParaphrase: { item, pair in
@@ -721,13 +714,13 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl
                 ) {
                     hosts.dismissSourceOverlays(onlyIfDraftActive: false)
-                    hosts.clips.saveDraft(draft, in: .question, save: makeClipSave(useTypedNotice: true))
+                    hosts.clips.saveDraft(draft, in: .question, save: clipSave)
                 }
             },
             onPreviewImage: { state.zoomedImage = ReviewZoomedImageItem(image: $0, title: $1) }
         )
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            if let trimmedNotes = log.notes.nonEmptyReview {
+            if let trimmedNotes = log.notes.dsNonEmpty {
                 ClippableText(trimmedNotes, tone: .secondary, menuTitle: "笔记", clip: clipContext)
             }
             if derivedListState.filteredQuestions.isEmpty {

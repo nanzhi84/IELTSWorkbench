@@ -7,7 +7,7 @@ struct ExplanationProse: View {
     let onTap: () -> Void
 
     var body: some View {
-        let trimmed = diagnosis.trimmedReviewText
+        let trimmed = diagnosis.dsTrimmed
         if !trimmed.isEmpty {
             let formatted = DiagnosisFormatter.attributedDiagnosis(diagnosis: trimmed, correctAnswer: correctAnswer)
             Group {

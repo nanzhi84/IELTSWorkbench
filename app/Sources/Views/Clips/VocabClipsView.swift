@@ -74,10 +74,10 @@ public struct VocabClipsView: View {
     @State private var ignoreNextNavigationFilterChange: ClipNavigationFilter?
     @State private var priorityMutationGenerations: [Int64: UInt64] = [:]
     @State private var priorityInFlightBaseline: [Int64: StudyClipPriority] = [:]
-    @StateObject private var detailCommandHolder = ReviewUnobservedBox(ClipsDetailCommandBox())
-    @State private var searchRevealBox = ReviewUnobservedBox(ClipsSearchRevealState())
+    @StateObject private var detailCommandHolder = UnobservedBox(ClipsDetailCommandBox())
+    @State private var searchRevealBox = UnobservedBox(ClipsSearchRevealState())
     @State private var noteFlusher = ClipNoteFlushCoordinator()
-    @State private var speechHolder = ReviewUnobservedBox(ClipSpeechPlayer())
+    @State private var speechHolder = UnobservedBox(ClipSpeechPlayer())
 
     private var speechPlayer: ClipSpeechPlayer { speechHolder.value }
     private var detailCommandBox: ClipsDetailCommandBox { detailCommandHolder.value }
@@ -275,7 +275,7 @@ public struct VocabClipsView: View {
         DSPageToolbar {
             HStack(spacing: DS.Space.s2) {
                 DesktopMenuButton(
-                    title: currentScopeDisplayName, trailingChevron: true, maxWidth: nil,
+                    title: currentScopeDisplayName, maxWidth: nil,
                     debugId: "clips-scope-menu", alignment: .leading, tooltip: currentScopeDisplayName
                 ) {
                     let plan = DesktopMenuDebugBridge.shared.isDebugOverlayEnabled
@@ -311,7 +311,7 @@ public struct VocabClipsView: View {
             HStack(spacing: DS.Space.s3) {
                 DesktopMenuButton(
                     title: ClipsPriorityMenuBuilder.toolbarButtonTitle(priorityFilter: priorityFilter, sortOrder: sortOrder),
-                    trailingChevron: true, maxWidth: nil, debugId: "clips-priority-menu", alignment: .trailing,
+                    maxWidth: nil, debugId: "clips-priority-menu", alignment: .trailing,
                     tooltip: ClipsPriorityMenuBuilder.toolbarTooltip(priorityFilter: priorityFilter, sortOrder: sortOrder)
                 ) {
                     ClipsPriorityMenuBuilder.buildFilterAndSortNodes(
@@ -441,8 +441,7 @@ public struct VocabClipsView: View {
                     }
                     .onChange(of: listScrollToken) { _, _ in
                         guard let targetId = listScrollTargetId else { return }
-                        if reduceMotion { scrollProxy.scrollTo(targetId, anchor: .center) }
-                        else { withAnimation(.easeOut(duration: DS.Motion.select)) { scrollProxy.scrollTo(targetId, anchor: .center) } }
+                        dsWithMotion(reduceMotion: reduceMotion) { scrollProxy.scrollTo(targetId, anchor: .center) }
                     }
                 }
             }
@@ -491,7 +490,7 @@ public struct VocabClipsView: View {
     }
 
     private func recomputeFilteredRows(bumpRevision: Bool = true) {
-        let trimmed = ClipsHelpers.trimmed(searchQuery)
+        let trimmed = searchQuery.dsTrimmed
         if trimmed.isEmpty && priorityFilter == .all {
             filteredRowModels = data.rowModels
             filteredRowIds = nil
@@ -630,7 +629,7 @@ public struct VocabClipsView: View {
     }
 
     private static func removingClipFromSkillSourceGroups(_ clip: StudyClip, groups: [ClipSkillSourceGroup]) -> [ClipSkillSourceGroup] {
-        let src = ClipsHelpers.trimmed(clip.sourceTest)
+        let src = clip.sourceTest.dsTrimmed
         return groups.compactMap { group in
             guard group.skill == clip.skill else { return group }
             var dec = false
@@ -736,7 +735,7 @@ public struct VocabClipsView: View {
     }
 
     private func persistNoteAsync(clipId: Int64, note: String, isDetached: Bool) {
-        let trimmed = ClipsHelpers.trimmed(note)
+        let trimmed = note.dsTrimmed
         let previousClip = isDetached ? nil : rowModel(for: clipId)?.clip
         if let previousClip { applyUpdatedClipInPlace(ClipsHelpers.updating(previousClip, note: trimmed)) }
         let db = databaseManager
@@ -749,7 +748,7 @@ public struct VocabClipsView: View {
                     noteFlusher.markPersisted(saved.note, for: clipId)
                     return
                 }
-                let latestDraft = noteFlusher.activeClipId == clipId ? ClipsHelpers.trimmed(noteFlusher.draftNote) : nil
+                let latestDraft = noteFlusher.activeClipId == clipId ? noteFlusher.draftNote.dsTrimmed : nil
                 if latestDraft == nil || latestDraft == saved.note {
                     noteFlusher.markPersisted(saved.note, for: clipId)
                     applyUpdatedClipInPlace(saved, bumpEpoch: false)
@@ -1026,16 +1025,15 @@ private struct CompactClipRowModel: Identifiable, Equatable, Sendable {
 
     static func build(from clip: StudyClip) -> CompactClipRowModel {
         let resolved = clip.resolvedDisplaySelection
-        let selected = ClipsHelpers.trimmed(resolved.selectedText)
-        let trimmedContext = ClipsHelpers.trimmed(clip.contextSentence)
+        let selected = resolved.selectedText.dsTrimmed
+        let trimmedContext = clip.contextSentence.dsTrimmed
         let headword = selected.isEmpty ? trimmedContext : selected
         let hasDistinct = StudyClipConsolidationEngine.hasDistinctContextSentence(clip, display: resolved)
         let isFull = StudyClipConsolidationEngine.isFullSentenceClip(clip, display: resolved)
         func firstLine(_ text: String) -> String? {
-            text.split(whereSeparator: \.isNewline).lazy.map { ClipsHelpers.trimmed(String($0)) }.first { !$0.isEmpty }
+            text.split(whereSeparator: \.isNewline).lazy.compactMap { String($0).dsNonEmpty }.first
         }
-        let cleaned = hasDistinct
-            ? ClipsHelpers.trimmed(StudyClipConsolidationEngine.cleanedDisplayContext(for: clip).sentence) : ""
+        let cleaned = hasDistinct ? StudyClipConsolidationEngine.cleanedDisplayContext(for: clip).sentence.dsTrimmed : ""
         let preview = firstLine(clip.meaning) ?? firstLine(clip.note) ?? (cleaned.isEmpty ? clip.skill.displayName : cleaned)
         return CompactClipRowModel(
             clip: clip, headword: headword, previewLine: preview,

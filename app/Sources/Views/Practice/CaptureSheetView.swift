@@ -391,7 +391,7 @@ public struct CaptureSheetView: View {
                         }
                         .transition(.opacity)
                     } else if !Self.writingImageRefs(for: writing).isEmpty {
-                        DSMediaPlaceholder(icon: .image3, message: "保存后本地缓存题图")
+                        DSMediaPlaceholder(message: "保存后本地缓存题图")
                     }
                     readingText(writing.essayText)
                 }
@@ -722,14 +722,14 @@ public struct CaptureSheetView: View {
 
     nonisolated private static func loadWritingChartBitmaps(
         for writing: CapturedWritingDraft, attachmentStore: AttachmentStore
-    ) -> [ReviewDecodedBitmap] {
+    ) -> [DecodedAttachmentBitmap] {
         var seen = Set<String>()
         return writingImageRefs(for: writing).compactMap { ref in
             guard let url = resolvedCachedMediaURL(
                 localPath: ref.localPath, remoteURL: ref.remoteURL,
                 sourceUrl: writing.sourceUrl, attachmentStore: attachmentStore
             ), seen.insert(url.standardizedFileURL.path).inserted else { return nil }
-            return ReviewLocalImageCache.decodeBitmap(fromPath: url.path, maxPixelDimension: 1200)
+            return AttachmentStore.decodeBitmap(atPath: url.path, maxPixelSize: 1200)
         }
     }
 

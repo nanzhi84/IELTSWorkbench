@@ -41,15 +41,14 @@ struct SpeakingReviewView: View {
     let databaseManager: DatabaseManager
     var refreshToken = 0
     var isActive = true
-    var rightTabStore: SubjectiveReviewRightTabStore? = nil
+    let rightTabStore: SubjectiveReviewRightTabStore
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
-    var onShowNotice: ((String, Bool) -> Void)? = nil
+    var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
-    @StateObject private var localRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
-    @StateObject private var promptMirrorBox = ReviewUnobservedBox(SpeakingPromptMirrorStore())
+    @StateObject private var promptMirrorBox = UnobservedBox(SpeakingPromptMirrorStore())
     @StateObject private var audioController = SpeakingAudioPlaybackController()
-    @StateObject private var expansionBox = ReviewUnobservedBox(ReviewSentenceExpansionStore())
+    @StateObject private var expansionBox = UnobservedBox(ReviewSentenceExpansionStore())
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
         (.left, SelectionClipHostBox()), (.right, SelectionClipHostBox()),
     ])
@@ -61,7 +60,6 @@ struct SpeakingReviewView: View {
     @State private var selectedTurnId: Int64?
     @State private var turnTopScrollToken = UUID()
 
-    private var activeRightTabStore: SubjectiveReviewRightTabStore { rightTabStore ?? localRightTabBox.value }
     private var promptMirrorStore: SpeakingPromptMirrorStore { promptMirrorBox.value }
     private var expansionStore: ReviewSentenceExpansionStore { expansionBox.value }
 
@@ -101,7 +99,7 @@ struct SpeakingReviewView: View {
             isActive: isActive, isKeyDownActive: isKeyboardNavEnabled,
             leftVersion: { paneVersion(for: $0, status: nil, sessionTitle: sessionTitle, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, status: $0.status, sessionTitle: sessionTitle, matcherId: matcherId) },
-            rightTabStore: activeRightTabStore,
+            rightTabStore: rightTabStore,
             onBeforeTabSwitch: { clipHost.dismissAll() },
             onKeyDown: handleSpeakingKeyDown
         ) { leftPane(for: $0, sessionTitle: sessionTitle) }
@@ -132,7 +130,7 @@ struct SpeakingReviewView: View {
                 clipState.reset()
                 LocalDictionaryPopoverPresenter.shared.dismiss()
                 clipHost.clearAllLookups()
-                activeRightTabStore.reset()
+                rightTabStore.reset()
                 expansionStore.resetAll()
                 promptMirrorStore.reset()
                 loaded.loadedSessionId = nil
@@ -193,7 +191,7 @@ struct SpeakingReviewView: View {
                 totalTurnCount: loaded.turns.totalTurnCount,
                 structuredReview: loaded.resolvedReview(for: activeSession),
                 summaryEntries: loaded.resolvedSummaryEntries(for: activeSession, isLoading: loadGate.isRunning),
-                rightTabStore: activeRightTabStore, promptMirrorStore: promptMirrorStore,
+                rightTabStore: rightTabStore, promptMirrorStore: promptMirrorStore,
                 topScrollToken: turnTopScrollToken, audioController: audioController,
                 clipContext: clipContext,
                 onClipUpgrade: { presentUpgradeClip(upgrade: $0, sessionTitle: sessionTitle, anchorRect: $1) },
@@ -277,7 +275,7 @@ struct SpeakingReviewView: View {
         let summaryMd = activeSession.summaryMd
         let reviewJSON = activeSession.reviewJSON
         let sourceTest = ReviewRecordHierarchy.speakingClipSourceTest(for: activeSession)
-        let legacySourceTest = activeSession.topicTitle.trimmedReviewText
+        let legacySourceTest = activeSession.topicTitle.dsTrimmed
         let db = databaseManager
         let attachmentStore = db.attachmentStore
 
@@ -305,7 +303,7 @@ struct SpeakingReviewView: View {
 
                 let env = ProcessInfo.processInfo.environment
                 let persistedTurn = !isFirstLoad ? selectedTurnId.flatMap { id in sessionTurns.turns.first { $0.id == id } } : nil
-                let envTurn = env["IELTS_CAPTURE_SPEAKING_TURN_INDEX"]?.nonEmptyReview.flatMap(Int.init).flatMap {
+                let envTurn = env["IELTS_CAPTURE_SPEAKING_TURN_INDEX"]?.dsNonEmpty.flatMap(Int.init).flatMap {
                     sessionTurns.turns.isEmpty ? nil : sessionTurns.turns[min(max(0, $0), sessionTurns.turns.count - 1)]
                 }
                 let resolvedTurn = persistedTurn ?? envTurn ?? sessionTurns.turns.first
@@ -319,12 +317,12 @@ struct SpeakingReviewView: View {
                     )
                 }
                 let autoplayKind = env["IELTS_CAPTURE_SPEAKING_AUTOPLAY"].flatMap {
-                    Self.autoplayTrackMap[$0.trimmedReviewText.lowercased()]
+                    Self.autoplayTrackMap[$0.dsTrimmed.lowercased()]
                 }
                 if let resolvedTurn, isFirstLoad, let autoplayKind, let asset = resolvedTurn.audioAsset(for: autoplayKind) {
                     audioController.playTrack(
                         SpeakingAudioTrackID(turnId: resolvedTurn.id, kind: autoplayKind),
-                        localURL: asset.url, seekTo: 3.0, knownDuration: asset.duration
+                        localURL: asset.url, seekTo: 3.0
                     )
                 }
                 if let activeURL = audioController.base.loadedURL,
@@ -333,7 +331,7 @@ struct SpeakingReviewView: View {
                 }
             case .failure(let error):
                 loaded.loadedSessionId = sessionId
-                onShowNotice?("加载口语复盘失败：\(error.localizedDescription)", true)
+                onShowNotice?("加载口语复盘失败：\(error.localizedDescription)", .error)
             }
         }
     }
@@ -348,8 +346,8 @@ struct SpeakingReviewView: View {
     }
 
     private func presentUpgradeClip(upgrade: SpeakingUpgradePhrase, sessionTitle: String, anchorRect: CGRect) {
-        let hint = upgrade.noteHint.trimmedReviewText
-        let orig = upgrade.original.trimmedReviewText
+        let hint = upgrade.noteHint.dsTrimmed
+        let orig = upgrade.original.dsTrimmed
         clipHost.presentDirectPhrase(
             in: .right, phrase: upgrade.upgraded, contextSentence: upgrade.upgradedContextSentence,
             noteHint: !hint.isEmpty ? hint : (orig.isEmpty ? "" : "原表达：\(orig)"),

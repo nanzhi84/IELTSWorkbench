@@ -1,9 +1,7 @@
 import SwiftUI
 
 public struct DSPageToolbar<L: View, C: View, T: View>: View {
-    public enum Progress: Equatable, Sendable { case none, determinate(Double) }
-
-    var progress: Progress = .none
+    var progress: Double? = nil
     @ViewBuilder var leading: () -> L
     @ViewBuilder var center: () -> C
     @ViewBuilder var trailing: () -> T
@@ -19,7 +17,7 @@ public struct DSPageToolbar<L: View, C: View, T: View>: View {
                 center()
             }
             .padding(.horizontal, DS.Space.s6).frame(height: DS.Space.toolbarHeight).frame(maxWidth: .infinity)
-            if case .determinate(let value) = progress { DSProgressHairline(progress: value) }
+            if let progress { DSProgressHairline(progress: progress) }
         }
         .frame(maxWidth: .infinity).background(DS.Color.canvas)
     }

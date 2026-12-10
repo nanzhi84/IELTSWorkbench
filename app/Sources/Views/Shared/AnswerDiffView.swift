@@ -114,14 +114,14 @@ public struct AnswerDiffView: View {
         let text = displayCorrect
         return answerBox {
             Group {
-                if AnswerDisplayClassifier.isShortToken(text) || clip == nil {
-                    Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent).lineLimit(1)
-                        .textSelection(.enabled)
-                } else {
+                if let clip, !AnswerDisplayClassifier.isShortToken(text) {
                     ClippableText(
                         text, style: .bodyStrong, tone: .accent, maxLines: nil,
                         menuTitle: "答案", fillsWidth: false, clip: clip, onTap: onTap
                     )
+                } else {
+                    Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent).lineLimit(1)
+                        .textSelection(.enabled)
                 }
             }
             .fixedSize(horizontal: true, vertical: false).layoutPriority(2)

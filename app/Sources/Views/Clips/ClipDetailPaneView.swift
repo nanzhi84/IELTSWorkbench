@@ -14,7 +14,7 @@ final class ClipNoteFlushCoordinator {
 
     func syncActive(clipId: Int64?, draft: String, lastPersisted: String, error: String? = nil) {
         (activeClipId, draftNote, lastPersistedNote) = (clipId, draft, lastPersisted)
-        (lastEnqueuedNote, lastSaveError, suppressNextFlush) = (ClipsHelpers.trimmed(lastPersisted), error, false)
+        (lastEnqueuedNote, lastSaveError, suppressNextFlush) = (lastPersisted.dsTrimmed, error, false)
     }
 
     func load(clip: StudyClip) -> (draft: String, error: String?) {
@@ -31,14 +31,14 @@ final class ClipNoteFlushCoordinator {
     }
 
     func markEnqueued(_ note: String, for clipId: Int64) {
-        if activeClipId == clipId { lastEnqueuedNote = ClipsHelpers.trimmed(note) }
+        if activeClipId == clipId { lastEnqueuedNote = note.dsTrimmed }
     }
 
     func markPersisted(_ note: String, for clipId: Int64) {
         failedDraftsByClipId.removeValue(forKey: clipId)
         guard activeClipId == clipId else { return }
         lastPersistedNote = note
-        lastEnqueuedNote = ClipsHelpers.trimmed(note)
+        lastEnqueuedNote = note.dsTrimmed
         lastSaveError = nil
     }
 
@@ -47,7 +47,7 @@ final class ClipNoteFlushCoordinator {
         failedDraftsByClipId[clipId] = (kept, errorMessage)
         if activeClipId == clipId {
             draftNote = kept
-            lastEnqueuedNote = ClipsHelpers.trimmed(lastPersistedNote)
+            lastEnqueuedNote = lastPersistedNote.dsTrimmed
             lastSaveError = errorMessage
         }
     }
@@ -60,7 +60,7 @@ final class ClipNoteFlushCoordinator {
 
     func pendingSaveIfNeeded(markEnqueued shouldMark: Bool = false) -> (clipId: Int64, note: String)? {
         guard !suppressNextFlush, let clipId = activeClipId else { return nil }
-        let trimmed = ClipsHelpers.trimmed(draftNote)
+        let trimmed = draftNote.dsTrimmed
         guard trimmed != lastEnqueuedNote else { return nil }
         if shouldMark { lastEnqueuedNote = trimmed }
         return (clipId, trimmed)
@@ -68,8 +68,8 @@ final class ClipNoteFlushCoordinator {
 
     func resolveFlush(draft: String, for clipId: Int64?, force: Bool) -> (note: String?, clearError: Bool) {
         guard let clipId, !suppressNextFlush else { return (nil, false) }
-        let trimmedNew = ClipsHelpers.trimmed(draft)
-        let trimmedPersisted = ClipsHelpers.trimmed(lastPersistedNote)
+        let trimmedNew = draft.dsTrimmed
+        let trimmedPersisted = lastPersistedNote.dsTrimmed
         let baseline = force ? trimmedPersisted : lastEnqueuedNote
         guard trimmedNew != baseline else {
             if trimmedNew == trimmedPersisted { clearFailedDraft(for: clipId) }
@@ -90,8 +90,8 @@ final class ClipNoteFlushCoordinator {
 /// Bounded cache of `PreparedClipConsolidationMetadata` registered with `ViewsMemoryCacheRegistry`.
 final class ClipPreparedMetadataCache: @unchecked Sendable {
     static let shared = ClipPreparedMetadataCache()
-    private let cache = ReviewBoundedCache<ClipTextKey, PreparedClipConsolidationMetadata>(countLimit: 64, registerPurge: false)
-    private init() { ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.clear() } }
+    private let cache = BoundedValueCache<ClipTextKey, PreparedClipConsolidationMetadata>(countLimit: 64, registerMemoryPurge: false)
+    private init() { ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAll() } }
 
     func metadata(for clip: StudyClip) -> PreparedClipConsolidationMetadata {
         cache.getOrInsert(ClipTextKey(clip)) { StudyClipConsolidationEngine.prepareMetadata(for: clip) }
@@ -132,8 +132,8 @@ struct ClipDetailPaneView: View, Equatable {
     @State private var isNoteFocused = false
 
     private static let topScrollAnchorId = "clips-detail-top-anchor"
-    private var trimmedContextSentence: String { ClipsHelpers.trimmed(clip.contextSentence) }
-    private var trimmedMeaning: String { ClipsHelpers.trimmed(clip.meaning) }
+    private var trimmedContextSentence: String { clip.contextSentence.dsTrimmed }
+    private var trimmedMeaning: String { clip.meaning.dsTrimmed }
     private var displayedProgressLabel: String {
         let target = StudyClipConsolidationEngine.masteryTargetStreak
         return "\(clip.isMastered ? target : min(target, max(0, clip.recallStreak)))/\(target)"

@@ -24,7 +24,7 @@ struct WritingPromptPopoverView: View {
 
     var body: some View {
         let headerTitle = ReviewRecordHierarchy.writingDisplayTitle(for: submission)
-        let trimmedPrompt = submission.promptText.trimmedReviewText
+        let trimmedPrompt = submission.promptText.dsTrimmed
         let width = clampedDim(viewportSize?.width, target: hasCharts ? 560 : 440, floor: 240, inset: 72)
         let maxHeight = clampedDim(viewportSize?.height, target: hasCharts ? 420 : 320, floor: 200, inset: 200)
         VStack(alignment: .leading, spacing: DS.Space.s4) {

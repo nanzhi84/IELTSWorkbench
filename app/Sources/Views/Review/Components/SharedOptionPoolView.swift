@@ -15,7 +15,7 @@ public struct SharedOptionPoolView: View, Equatable {
             && lhs.bottomPadding == rhs.bottomPadding && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
     }
 
-    private var normalizedType: String { group.questionType.trimmedReviewText.lowercased() }
+    private var normalizedType: String { group.questionType.dsTrimmed.lowercased() }
     private var canUseTwoColumnWordBank: Bool {
         (normalizedType == "summary_word_bank" || normalizedType == "word_bank") && group.options.count >= 4
     }

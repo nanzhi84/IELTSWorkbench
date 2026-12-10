@@ -46,10 +46,10 @@ enum ReviewFlatMarkdownCache {
         let markdown: String
     }
 
-    private static let cache = ReviewBoundedCache<CacheKey, [ReviewFlatMarkdownEntry]>(countLimit: 48)
+    private static let cache = BoundedValueCache<CacheKey, [ReviewFlatMarkdownEntry]>(countLimit: 48)
 
     static func cachedEntries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry]? {
-        cache.value(forKey: CacheKey(style: style, markdown: markdown))
+        cache.value(for: CacheKey(style: style, markdown: markdown))
     }
 
     static func entries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry] {
@@ -160,9 +160,9 @@ struct ReviewFlatMarkdownView: View, Equatable {
 
     private func lineView(_ line: ReviewFlatMarkdownLine, wholeUnitMenuTitle: String) -> some View {
         let contentKey = AnyHashable(LineKey(id: line.id, style: style, runs: line.runs))
-        return ReviewClipSelectableText(
-            source: .lazyAttributed(contentKey, { line.makeNSAttributedString(style: style) }),
-            wholeUnitMenuTitle: wholeUnitMenuTitle, clip: clip
+        return ClippableText(
+            contentKey: contentKey, lazyAttributed: { line.makeNSAttributedString(style: style) },
+            menuTitle: wholeUnitMenuTitle, clip: clip
         )
     }
 

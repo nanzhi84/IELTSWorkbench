@@ -125,7 +125,7 @@ internal final class DesktopMenuSession {
     deinit {
         timers.values.forEach { $0.cancel() }
         closeFadeTask?.cancel()
-        SharedEventMonitorTokenBox.removeSafely(eventMonitor)
+        WindowKeyDownMonitor.removeMonitorSafely(eventMonitor)
         if let o = resignObserver { NotificationCenter.default.removeObserver(o) }
         let lingering: [NSWindow] = levels.map(\.panel).reversed() + (debugOverlay.map { [$0.panel] } ?? [])
         let host = hostWindow

@@ -16,12 +16,12 @@ enum SpeakingDisplayFormatting {
     ]
 
     static func partScopeLabel(_ raw: String) -> String {
-        guard let trimmed = raw.nonEmptyReview else { return "" }
+        guard let trimmed = raw.dsNonEmpty else { return "" }
         return partLabels[trimmed.lowercased()] ?? trimmed
     }
 
     static func criterionDisplayTitle(for criterion: SpeakingCriterionFeedback) -> String {
-        guard let trimmed = criterion.code.nonEmptyReview else { return "评分项" }
+        guard let trimmed = criterion.code.dsNonEmpty else { return "评分项" }
         return criterionTitles[trimmed.uppercased()] ?? trimmed
     }
 
@@ -145,7 +145,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
                 label = "Q\(qNum)"
             }
             let rawPreview = prepared.turn.part == 2 ? (prepared.cueCardLines.first ?? prepared.trimmedQuestion) : prepared.trimmedQuestion
-            let preview = rawPreview.collapsedReviewWhitespace.trimmedReviewText.truncatedReviewText(maxChars: 60)
+            let preview = rawPreview.collapsedReviewWhitespace.dsTrimmed.truncatedReviewText(maxChars: 60)
             let suffix = prepared.isUnrecorded ? " · 未录制" : (prepared.isRecordedButUngraded ? " · 待复盘" : "")
             let item = SpeakingTurnNavItem(
                 id: prepared.id, part: prepared.turn.part, displayLabel: label,
@@ -165,10 +165,10 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     }
 
     static func build(from turn: SpeakingTurn, attachmentStore: AttachmentStore) async -> PreparedSpeakingTurn {
-        let trimmedQuestion = turn.examinerQuestion.trimmedReviewText
-        let trimmedTranscript = turn.userTranscript.trimmedReviewText
-        let trimmedFeedback = turn.turnFeedback.trimmedReviewText
-        let trimmedModelAnswer = turn.modelAnswerText.trimmedReviewText
+        let trimmedQuestion = turn.examinerQuestion.dsTrimmed
+        let trimmedTranscript = turn.userTranscript.dsTrimmed
+        let trimmedFeedback = turn.turnFeedback.dsTrimmed
+        let trimmedModelAnswer = turn.modelAnswerText.dsTrimmed
 
         let analysis = turn.decodedAnalysis
         let fallbackAnalysis = analysis == nil ? SpeakingTurnAnalysisPayload.fallback(from: turn) : nil
@@ -177,11 +177,11 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         )
 
         let structuredUpgrades: [SpeakingUpgradePhrase] = (analysis?.upgrades ?? []).enumerated().compactMap { idx, item in
-            let upg = item.upgraded.trimmedReviewText
+            let upg = item.upgraded.dsTrimmed
             guard !upg.isEmpty else { return nil }
-            let orig = item.original.trimmedReviewText
+            let orig = item.original.dsTrimmed
             let meaningHint = item.meaningHint.trimmingCharacters(in: .whitespacesAndNewlines)
-            let context = item.context.trimmedReviewText
+            let context = item.context.dsTrimmed
             return SpeakingUpgradePhrase(
                 id: "struct-upg-\(idx)-\(upg.lowercased().prefix(18))", original: orig, upgraded: upg,
                 originalContextSentence: SpeakingUpgradePhrase.resolveOriginalContextSentence(original: orig, in: trimmedTranscript),
@@ -193,8 +193,8 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             ? structuredUpgrades
             : (trimmedFeedback.isEmpty ? [] : SpeakingUpgradePhrase.extract(from: trimmedFeedback, transcript: trimmedTranscript))
 
-        let effectiveSummaryText = analysis?.summary.nonEmptyReview
-            ?? stripDuplicateUpgradeLines(from: fallbackAnalysis?.summary.nonEmptyReview ?? trimmedFeedback, upgrades: upgrades)
+        let effectiveSummaryText = analysis?.summary.dsNonEmpty
+            ?? stripDuplicateUpgradeLines(from: fallbackAnalysis?.summary.dsNonEmpty ?? trimmedFeedback, upgrades: upgrades)
 
         async let qAsset = resolveAudioAsset(turn.questionAudioLocalPath, stored: turn.questionAudioDurationSec, store: attachmentStore)
         async let uAsset = resolveAudioAsset(turn.userAudioLocalPath, stored: turn.userAudioDurationSec, store: attachmentStore)
@@ -208,12 +208,12 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
 
         let hasUserRecording = audioAssets[.userAnswer] != nil || turn.hasUserAudio
         let hasUserSignals = analysis.map {
-            $0.estimatedBand != nil || !$0.summary.trimmedReviewText.isEmpty || !$0.inlineAnnotations.isEmpty
+            $0.estimatedBand != nil || !$0.summary.dsTrimmed.isEmpty || !$0.inlineAnnotations.isEmpty
                 || !$0.pronunciationNotes.isEmpty || !$0.fluencyNotes.isEmpty
         } ?? false
         let isUnrecorded = !(hasUserRecording || !trimmedTranscript.isEmpty || !trimmedFeedback.isEmpty || hasUserSignals)
         let cueCardLines = turn.part == 2
-            ? turn.examinerQuestion.components(separatedBy: .newlines).compactMap { $0.trimmingCharacters(in: .whitespaces).nonEmptyReview }
+            ? turn.examinerQuestion.components(separatedBy: .newlines).compactMap { $0.trimmingCharacters(in: .whitespaces).dsNonEmpty }
             : []
 
         return PreparedSpeakingTurn(
@@ -244,7 +244,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         var claimed: [Range<String.Index>] = []
         var unlocated: [SpeakingInlineAnnotation] = []
         for ann in annotations {
-            if let needle = ann.originalSlice.nonEmptyReview,
+            if let needle = ann.originalSlice.dsNonEmpty,
                let found = ReviewInlineDiffBuilder.findNonOverlapping(needle: needle, in: transcript, existing: claimed) {
                 claimed.append(found)
                 matched.append((found, ann))
@@ -280,7 +280,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             }
             let start = cursor
             cursor = end + 1
-            guard let unitText = String(transcript[rawSpans[start].lowerBound..<rawSpans[end].upperBound]).nonEmptyReview else { continue }
+            guard let unitText = String(transcript[rawSpans[start].lowerBound..<rawSpans[end].upperBound]).dsNonEmpty else { continue }
             let unitIndex = units.count
             let unitAnns = located.filter { $0.start >= start && $0.start <= end }
                 .sorted { $0.range.lowerBound < $1.range.lowerBound }.map(\.annotation)
@@ -320,31 +320,31 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     }
 
     private static func hasAnnotationDetail(_ ann: SpeakingInlineAnnotation) -> Bool {
-        !ann.replacement.trimmedReviewText.isEmpty || !ann.note.trimmedReviewText.isEmpty || !ann.ipaOrTip.trimmedReviewText.isEmpty
+        !ann.replacement.dsTrimmed.isEmpty || !ann.note.dsTrimmed.isEmpty || !ann.ipaOrTip.dsTrimmed.isEmpty
     }
 
     private static func buildMergedPointBullets(
         fluencyNotes: [String], pronunciationNotes: [String],
         unlocatedAnnotations: [SpeakingInlineAnnotation], sentenceUnits: [SpeakingSentenceUnit]
     ) -> [String] {
-        let expandedNotes = Set(sentenceUnits.flatMap(\.detailedAnnotations).compactMap(\.note.nonEmptyReview))
+        let expandedNotes = Set(sentenceUnits.flatMap(\.detailedAnnotations).compactMap(\.note.dsNonEmpty))
         var result: [String] = []
         var seen = Set<String>()
         func add(_ raw: String, checkKey: String? = nil) {
-            guard let trimmed = raw.nonEmptyReview, !expandedNotes.contains(trimmed),
+            guard let trimmed = raw.dsNonEmpty, !expandedNotes.contains(trimmed),
                   checkKey.map({ !expandedNotes.contains($0) }) ?? true, seen.insert(trimmed).inserted else { return }
             result.append(trimmed)
         }
         (fluencyNotes + pronunciationNotes).forEach { add($0) }
         for ann in unlocatedAnnotations {
             let cat = SpeakingDisplayFormatting.categoryDisplayName(for: ann.category)
-            if let note = ann.note.nonEmptyReview {
+            if let note = ann.note.dsNonEmpty {
                 add("\(cat) · \(note)", checkKey: note)
             } else {
-                let orig = ann.originalSlice.trimmedReviewText
-                let repl = ann.replacement.trimmedReviewText
+                let orig = ann.originalSlice.dsTrimmed
+                let repl = ann.replacement.dsTrimmed
                 let primary = (!orig.isEmpty && !repl.isEmpty) ? "\(orig) → \(repl)" : (!repl.isEmpty ? repl : orig)
-                let parts = [primary, ann.ipaOrTip.trimmedReviewText].filter { !$0.isEmpty }
+                let parts = [primary, ann.ipaOrTip.dsTrimmed].filter { !$0.isEmpty }
                 if !parts.isEmpty { add("\(cat) · \(parts.joined(separator: " "))") }
             }
         }
@@ -352,16 +352,16 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     }
 
     private static func stripDuplicateUpgradeLines(from rawSummary: String, upgrades: [SpeakingUpgradePhrase]) -> String {
-        let loweredUpgrades = upgrades.compactMap { $0.upgraded.nonEmptyReview?.lowercased() }
+        let loweredUpgrades = upgrades.compactMap { $0.upgraded.dsNonEmpty?.lowercased() }
         guard !rawSummary.isEmpty, !loweredUpgrades.isEmpty else { return rawSummary }
         func isDup(_ s: String) -> Bool {
             (s.contains("→") || s.contains("->") || s.contains("⇒")) && loweredUpgrades.contains(where: s.lowercased().contains)
         }
         return rawSummary.components(separatedBy: .newlines).compactMap { line -> String? in
-            guard let trimmed = line.nonEmptyReview else { return nil }
+            guard let trimmed = line.dsNonEmpty else { return nil }
             guard isDup(trimmed) else { return trimmed }
             for sep in ["；", ";", "。"] where trimmed.contains(sep) {
-                let kept = trimmed.components(separatedBy: sep).compactMap(\.nonEmptyReview).filter { !isDup($0) }
+                let kept = trimmed.components(separatedBy: sep).compactMap(\.dsNonEmpty).filter { !isDup($0) }
                 guard !kept.isEmpty else { return nil }
                 let joined = kept.joined(separator: sep)
                 return sep == "。" && !joined.hasSuffix("。") ? (joined + "。") : joined
@@ -380,7 +380,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     private static func resolveAudioAsset(
         _ rawPath: String, stored: Double?, store: AttachmentStore
     ) async -> SpeakingAudioAsset? {
-        guard let url = rawPath.nonEmptyReview.flatMap(store.existingFileURL(forRelativePath:)) else { return nil }
+        guard let url = rawPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:)) else { return nil }
         if let valid = stored?.positiveFiniteDuration { return SpeakingAudioAsset(url: url, duration: valid) }
         let secs = (try? await AVURLAsset(url: url).load(.duration)).map(CMTimeGetSeconds)
         return SpeakingAudioAsset(url: url, duration: secs?.positiveFiniteDuration)
@@ -392,19 +392,19 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         guard !modelAnswerText.isEmpty, let analysis else { return [] }
         var hintsByLower: [String: (context: String, hint: String)] = [:]
         for item in analysis.clippablePhrases {
-            if let key = item.phrase.nonEmptyReview?.lowercased(), hintsByLower[key] == nil {
-                hintsByLower[key] = (item.context.trimmedReviewText, item.meaningHint.trimmedReviewText)
+            if let key = item.phrase.dsNonEmpty?.lowercased(), hintsByLower[key] == nil {
+                hintsByLower[key] = (item.context.dsTrimmed, item.meaningHint.dsTrimmed)
             }
         }
         let highlightItems = analysis.modelAnswerHighlights.map { raw -> (String, String, String) in
-            let meta = hintsByLower[raw.trimmedReviewText.lowercased()]
+            let meta = hintsByLower[raw.dsTrimmed.lowercased()]
             return (raw, meta?.context ?? "", meta?.hint ?? "")
         }
         let phraseItems: [(String, String, String)] = analysis.clippablePhrases.compactMap { item in
-            guard let phrase = item.phrase.nonEmptyReview,
+            guard let phrase = item.phrase.dsNonEmpty,
                   modelAnswerText.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return nil }
-            let hint = item.meaningHint.nonEmptyReview ?? hintsByLower[phrase.lowercased()]?.hint ?? ""
-            return (phrase, item.context.trimmedReviewText, hint)
+            let hint = item.meaningHint.dsNonEmpty ?? hintsByLower[phrase.lowercased()]?.hint ?? ""
+            return (phrase, item.context.dsTrimmed, hint)
         }
         return ReviewTextSpanSearch.buildClippableTargets(in: modelAnswerText, items: highlightItems + phraseItems)
     }
@@ -428,7 +428,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             for marker in ["→", "->"] {
                 guard let markerRange = feedback.range(of: marker) else { continue }
                 let prefix = SpeakingUpgradePhrase.stripAfterLastColon(String(feedback[..<markerRange.lowerBound]))
-                if appendMatch(prefix.trimmedReviewText.trimmingCharacters(in: SpeakingUpgradePhrase.quoteTrimChars)) { break }
+                if appendMatch(prefix.dsTrimmed.trimmingCharacters(in: SpeakingUpgradePhrase.quoteTrimChars)) { break }
             }
         }
         return spans
@@ -451,12 +451,12 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
     )
 
     static func extract(from feedback: String, transcript: String = "") -> [SpeakingUpgradePhrase] {
-        let trimmed = feedback.trimmedReviewText
+        let trimmed = feedback.dsTrimmed
         guard !trimmed.isEmpty else { return [] }
         var results: [SpeakingUpgradePhrase] = []
         var seen = Set<String>()
         for rawClause in trimmed.components(separatedBy: CharacterSet(charactersIn: "；;\n")) {
-            guard let clause = rawClause.nonEmptyReview, let ex = extractUpgradeFromClause(clause),
+            guard let clause = rawClause.dsNonEmpty, let ex = extractUpgradeFromClause(clause),
                   seen.insert(ex.upgraded.lowercased()).inserted else { continue }
             results.append(.init(
                 id: "upg-\(results.count)-\(ex.upgraded.lowercased().prefix(18))", original: ex.original, upgraded: ex.upgraded,
@@ -513,7 +513,7 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
 
     private static func cleanSpan(_ raw: String) -> String {
         raw.replacingOccurrences(of: "**", with: "")
-            .trimmedReviewText.trimmingCharacters(in: spanTrimChars).trimmedReviewText
+            .dsTrimmed.trimmingCharacters(in: spanTrimChars).dsTrimmed
     }
 
     private static func containsLatinLetters(_ text: String) -> Bool { text.contains { $0.isASCII && $0.isLetter } }

@@ -210,7 +210,7 @@ private struct PlanTaskRow: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(task: PlanTask, onToggle: @escaping () -> Void, onNavigate: @escaping (String) -> Void) {
-        let trimmed = task.targetPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = task.targetPath.dsTrimmed
         self.task = task
         self.trimmedTargetPath = trimmed
         self.isJumpable = KoolearnWebController.parsePlanTaskTarget(trimmed).isJumpable
@@ -224,11 +224,12 @@ private struct PlanTaskRow: View, Equatable {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         let fill = dsInteractiveFill(isDisabled: !isJumpable, isPressed: isBodyPressed, isActive: false, isHovered: isRowHovered)
         HStack(alignment: .top, spacing: DS.Space.s3) {
-            DSCheckboxButton(
-                isChecked: task.isDone, label: task.isDone ? "取消完成" : "标记完成",
-                slotWidth: DS.Space.iconFlushSlotWidth, slotHeight: Self.firstLineSlotHeight,
-                hitSize: DS.Space.iconHitSize, iconSize: .body, showsHoverFill: !isJumpable
-            ) { if reduceMotion { onToggle() } else { withAnimation(.easeOut(duration: DS.Motion.select), onToggle) } }
+            DSIconButton(
+                task.isDone ? .tickCircle : .circleEmpty, label: task.isDone ? "取消完成" : "标记完成",
+                layout: .slot(width: DS.Space.iconFlushSlotWidth, height: Self.firstLineSlotHeight),
+                showsHoverFill: !isJumpable
+            ) { dsWithMotion(reduceMotion: reduceMotion) { onToggle() } }
+            .accessibilityAddTraits(task.isDone ? .isSelected : [])
             if isJumpable {
                 DSPressableButton(action: { onNavigate(trimmedTargetPath) }) { isPressed in
                     HStack(alignment: .top, spacing: DS.Space.s2) {
