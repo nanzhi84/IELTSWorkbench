@@ -188,6 +188,8 @@ public struct ReviewView: View {
     @State private var readingStore = SegmentRecordStore<PracticeLog>()
     @State private var writingStore = SegmentRecordStore<WritingSubmission>()
     @State private var speakingStore = SegmentRecordStore<SpeakingSession>()
+    @State private var drillProgressBySegment: [ReviewSegment: [Int64: ReviewDrillProgressSummary]] = [:]
+    @State private var activeVerification: ReviewVerificationRequest?
 
     @StateObject private var writingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
     @StateObject private var speakingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
@@ -235,10 +237,31 @@ public struct ReviewView: View {
         }
     }
 
+    private var isBrowseVisible: Bool { activeVerification == nil }
+    private var isBrowseActive: Bool { isActive && isBrowseVisible }
+
+    private var currentDrillProgress: ReviewDrillProgressSummary? {
+        guard let key = activeRecordKey else { return nil }
+        return drillProgressBySegment[key.segment]?[key.recordId]
+    }
+
+    private var hasActiveVerificationControl: Bool {
+        (currentDrillProgress?.totalCount ?? 0) > 0
+    }
+
+    private func skillForSegment(_ segment: ReviewSegment) -> Skill {
+        switch segment {
+        case .listening: .listening
+        case .reading: .reading
+        case .writing: .writing
+        case .speaking: .speaking
+        }
+    }
+
     private func needsSegmentReload(_ s: ReviewSegment) -> Bool { !loadedSegments.contains(s) || dirtySegments.contains(s) }
 
     private func syncActiveRecordDwell(reason: String) {
-        dwellTracker.sync(recorder: observabilityRecorder, isTabActive: isActive, record: activeRecordKey, reason: reason)
+        dwellTracker.sync(recorder: observabilityRecorder, isTabActive: isBrowseActive, record: activeRecordKey, reason: reason)
     }
 
     private func dismissTransientOverlays() {
@@ -263,12 +286,43 @@ public struct ReviewView: View {
     }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            toolbar
-            contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+        let browseVisible = isBrowseVisible
+        let browseActive = isBrowseActive
+        let verificationActive = isActive && activeVerification != nil
+
+        ZStack {
+            VStack(spacing: 0) {
+                toolbar
+                contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .background(DS.Color.canvas)
+            .opacity(browseVisible ? 1 : 0)
+            .allowsHitTesting(browseVisible)
+            .accessibilityHidden(!browseVisible)
+            .environment(\.isIntentRevealActive, browseActive)
+            .zIndex(0)
+
+            ZStack {
+                if let request = activeVerification {
+                    ReviewVerificationSprintView(
+                        databaseManager: databaseManager,
+                        request: request,
+                        isActive: verificationActive,
+                        observabilityRecorder: observabilityRecorder,
+                        onProgressChanged: { handleVerificationProgressChanged(for: request.segment) },
+                        onShowNotice: onShowNotice,
+                        onExit: exitVerification
+                    )
+                    .id(request.id)
+                    .environment(\.isIntentRevealActive, verificationActive)
+                    .transition(.opacity)
+                }
+            }
+            .allowsHitTesting(activeVerification != nil)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.20), value: activeVerification != nil)
+            .zIndex(1)
         }
         .background(DS.Color.canvas)
-        .environment(\.isIntentRevealActive, isActive)
         .onAppear {
             mountedSegments.insert(selectedSegment)
             if memoryEvictionBox.value == nil {
@@ -324,6 +378,9 @@ public struct ReviewView: View {
             activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
         }
         .onChange(of: activeRecordKey) { _, _ in syncActiveRecordDwell(reason: "record_switch") }
+        .onChange(of: activeVerification) { _, next in
+            syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
+        }
         .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
         .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
         .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
@@ -420,25 +477,35 @@ public struct ReviewView: View {
         case .speaking: ReviewRecordHierarchy.buildSpeakingMenu(sessions: speakingStore.records, selectedId: speakingStore.selected?.id)
         }
         let seg = selectedSegment
-        return Self.mapToDesktopMenuNodes(rawNodes) { id in
+        let progressMap = drillProgressBySegment[seg] ?? [:]
+        return Self.mapToDesktopMenuNodes(rawNodes, progressMap: progressMap) { id in
             pendingNavigationRequest = nil
             selectRecord(id, in: seg)
         }
     }
 
     private static func mapToDesktopMenuNodes(
-        _ nodes: [ReviewRecordMenuNode], onSelect: @escaping (Int64) -> Void
+        _ nodes: [ReviewRecordMenuNode],
+        progressMap: [Int64: ReviewDrillProgressSummary],
+        onSelect: @escaping (Int64) -> Void
     ) -> [DesktopMenuNode] {
         nodes.map { node in
             switch node {
-            case .group(let id, let items): .group(id: id, items: mapToDesktopMenuNodes(items, onSelect: onSelect))
+            case .group(let id, let items):
+                return .group(id: id, items: mapToDesktopMenuNodes(items, progressMap: progressMap, onSelect: onSelect))
             case .submenu(let id, let title, let trailingText, let isSelected, let preservesSingleChild, let children):
-                .submenu(
+                return .submenu(
                     id: id, title: title, trailingText: trailingText, isSelected: isSelected,
-                    preservesSingleChild: preservesSingleChild, children: mapToDesktopMenuNodes(children, onSelect: onSelect)
+                    preservesSingleChild: preservesSingleChild,
+                    children: mapToDesktopMenuNodes(children, progressMap: progressMap, onSelect: onSelect)
                 )
             case .item(let id, let title, let trailingText, let isSelected, let recordId):
-                .item(id: id, title: title, trailingText: trailingText, isSelected: isSelected) { onSelect(recordId) }
+                let decoratedTrailing: String? = {
+                    guard progressMap[recordId]?.isRecordPassed == true else { return trailingText }
+                    if let base = trailingText?.dsNonEmpty { return "\(base) · 已过" }
+                    return "已过"
+                }()
+                return .item(id: id, title: title, trailingText: decoratedTrailing, isSelected: isSelected) { onSelect(recordId) }
             }
         }
     }
@@ -447,32 +514,81 @@ public struct ReviewView: View {
     private var rightToolbarControls: some View {
         switch selectedSegment {
         case .listening, .reading:
-            DesktopMenuButton(
-                title: currentFilterButtonTitle, chevron: .persistent, flushRail: .trailing,
-                debugId: "review-filter-menu", alignment: .trailing, tooltip: "筛选题目", nodes: buildFilterMenuNodes
-            )
+            HStack(alignment: .center, spacing: DS.Space.s3) {
+                DesktopMenuButton(
+                    title: currentFilterButtonTitle, chevron: .persistent,
+                    flushRail: hasActiveVerificationControl ? .none : .trailing,
+                    debugId: "review-filter-menu", alignment: .trailing, tooltip: "筛选题目", nodes: buildFilterMenuNodes
+                )
+                verificationToolbarControl
+            }
+            .fixedSize()
         case .writing:
             if let sub = writingStore.selected {
-                ReviewSubjectiveScoreStripLeaf(
-                    isGraded: sub.status == .graded, overall: sub.bandOverall,
-                    criteria: [
-                        (sub.taskType.primaryCriterionCode, sub.trScore),
-                        ("CC", sub.ccScore), ("LR", sub.lrScore), ("GRA", sub.graScore),
-                    ],
-                    ungradedTitle: "待批改",
-                    canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON, fallbackMd: sub.feedbackMd),
-                    rightTabStore: writingRightTabBox.value
-                )
+                HStack(alignment: .center, spacing: DS.Space.s3) {
+                    ReviewSubjectiveScoreStripLeaf(
+                        isGraded: sub.status == .graded, overall: sub.bandOverall,
+                        criteria: [
+                            (sub.taskType.primaryCriterionCode, sub.trScore),
+                            ("CC", sub.ccScore), ("LR", sub.lrScore), ("GRA", sub.graScore),
+                        ],
+                        ungradedTitle: "待批改",
+                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON, fallbackMd: sub.feedbackMd),
+                        rightTabStore: writingRightTabBox.value
+                    )
+                    verificationToolbarControl
+                }
+                .fixedSize()
             }
         case .speaking:
             if let session = speakingStore.selected {
-                ReviewSubjectiveScoreStripLeaf(
-                    isGraded: session.status == .graded, overall: session.bandOverall,
-                    criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
-                    ungradedTitle: "待复盘",
-                    canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON, fallbackMd: session.summaryMd),
-                    rightTabStore: speakingRightTabBox.value
-                )
+                HStack(alignment: .center, spacing: DS.Space.s3) {
+                    ReviewSubjectiveScoreStripLeaf(
+                        isGraded: session.status == .graded, overall: session.bandOverall,
+                        criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
+                        ungradedTitle: "待复盘",
+                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON, fallbackMd: session.summaryMd),
+                        rightTabStore: speakingRightTabBox.value
+                    )
+                    verificationToolbarControl
+                }
+                .fixedSize()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var verificationToolbarControl: some View {
+        if let summary = currentDrillProgress, summary.totalCount > 0 {
+            if summary.isRecordPassed {
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    HStack(alignment: .center, spacing: DS.Space.s1) {
+                        Reicon(.tickCircle, size: .inline, color: DS.Color.inkSecondary)
+                        Text("已通过")
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("复盘验收已通过（\(summary.passedCount)/\(summary.totalCount)）")
+
+                    DSTextButton("重测", muted: true, flushRail: .trailing, tooltip: "重新完整验收（保留已有通关记录）") {
+                        enterVerification(isRetest: true)
+                    }
+                }
+                .fixedSize()
+            } else {
+                let buttonTitle = summary.passedCount > 0
+                    ? "继续验收 \(summary.passedCount)/\(summary.totalCount)"
+                    : "开始验收"
+                DSPrimaryButton(
+                    buttonTitle,
+                    compact: true,
+                    tooltip: "复盘验收：已通过 \(summary.passedCount) / \(summary.totalCount) 题"
+                ) {
+                    enterVerification(isRetest: false)
+                }
+                .fixedSize()
             }
         }
     }
@@ -538,7 +654,7 @@ public struct ReviewView: View {
         _ segment: ReviewSegment, in mounted: Set<ReviewSegment>, @ViewBuilder content: (Bool) -> Content
     ) -> some View {
         if mounted.contains(segment) {
-            let segActive = isActive && selectedSegment == segment
+            let segActive = isBrowseActive && selectedSegment == segment
             segmentSurface(for: segment, isSegmentActive: segActive) { content(segActive) }
         }
     }
@@ -644,6 +760,7 @@ public struct ReviewView: View {
         guard let req = request, req.nonce != lastAppliedNavigationNonce else { return }
         lastAppliedNavigationNonce = req.nonce
         pendingNavigationRequest = req
+        if activeVerification != nil { activeVerification = nil }
         guard req.hasExplicitTarget, let targetId = req.targetRecordId else {
             if isActive { scheduleDeferredPendingNavigationClear(nonce: req.nonce, segment: req.segment) }
             return
@@ -657,6 +774,7 @@ public struct ReviewView: View {
 
     private func reloadSegmentDataAsync(_ segment: ReviewSegment, autoFocusErrorFilter: Bool) {
         let db = databaseManager
+        reloadDrillProgressAsync(for: segment)
         switch segment {
         case .listening, .reading:
             let skill: Skill = segment == .listening ? .listening : .reading
@@ -741,6 +859,67 @@ public struct ReviewView: View {
                 onShowNotice?("定位错因记录失败：\(error.localizedDescription)", .error)
             }
         }
+    }
+
+    private func reloadDrillProgressAsync(for segment: ReviewSegment) {
+        let db = databaseManager
+        let skill = skillForSegment(segment)
+        let recorder = observabilityRecorder
+        gate("drills-\(segment.rawValue)").run(work: {
+            try db.fetchReviewDrillProgressMap(forSkill: skill)
+        }) { result in
+            switch result {
+            case .success(let map):
+                drillProgressBySegment[segment] = map
+            case .failure(let error):
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.drills.error(
+                    "Failed to load review drill progress map (skill=\(skill.rawValue, privacy: .public)): \(detail, privacy: .public)"
+                )
+                recorder?.recordUIEvent(
+                    type: .uiError,
+                    entityType: "review_drills",
+                    entityId: "progress_map_load_failed",
+                    meta: [
+                        "source": "review_drills",
+                        "skill": skill.rawValue,
+                        "message": detail,
+                    ]
+                )
+                onShowNotice?("加载\(segment.title)验收进度失败：\(detail)", .error)
+            }
+        }
+    }
+
+    private func enterVerification(isRetest: Bool) {
+        guard let active = activeRecordKey else { return }
+        let skill = ReviewDrillSkill(skillForSegment(active.segment))
+        let target = ReviewDrillTarget.forSkill(skill, recordId: active.recordId)
+        let request = ReviewVerificationRequest(
+            segment: active.segment,
+            target: target,
+            recordTitle: currentRecordButtonTitle,
+            isRetest: isRetest
+        )
+        dismissTransientOverlays()
+        if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
+        dsWithMotion(reduceMotion: reduceMotion, duration: 0.20) {
+            activeVerification = request
+        }
+    }
+
+    private func exitVerification() {
+        let segment = activeVerification?.segment ?? selectedSegment
+        dismissTransientOverlays()
+        dsWithMotion(reduceMotion: reduceMotion, duration: 0.20) {
+            activeVerification = nil
+        }
+        reloadDrillProgressAsync(for: segment)
+    }
+
+    private func handleVerificationProgressChanged(for segment: ReviewSegment) {
+        reloadDrillProgressAsync(for: segment)
+        onDataMutated()
     }
 
     private func handleClipSaved() { if let onClipSaved { onClipSaved() } else { onDataMutated() } }
