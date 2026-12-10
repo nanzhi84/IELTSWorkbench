@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 import IELTSData
 import SwiftUI
 
@@ -76,11 +75,10 @@ enum ReviewInlineDiffBuilder {
                 noteHint: payload.noteHint, anchorRect: payload.anchorRect
             )
         }
+        func norm(_ s: String) -> String { ReviewSentenceExtractor.normalizeSpaces(s).trimmedReviewText }
         let renderedSpaces = ReviewSentenceExtractor.normalizeSpaces(diffResult.renderedText)
-        let renderedNorm = renderedSpaces.trimmedReviewText
-        let contextNorm = ReviewSentenceExtractor.normalizeSpaces(payload.contextSentence).trimmedReviewText
-        let correctedNorm = ReviewSentenceExtractor.normalizeSpaces(diffResult.correctedSentence).trimmedReviewText
-        let originalNorm = ReviewSentenceExtractor.normalizeSpaces(diffResult.original).trimmedReviewText
+        let (renderedNorm, contextNorm) = (renderedSpaces.trimmedReviewText, norm(payload.contextSentence))
+        let (correctedNorm, originalNorm) = (norm(diffResult.correctedSentence), norm(diffResult.original))
         let fellBack = renderedNorm != correctedNorm && renderedNorm != originalNorm
             && (contextNorm == renderedNorm || (!contextNorm.isEmpty && renderedNorm.contains(contextNorm)
                 && !correctedNorm.contains(contextNorm) && !originalNorm.contains(contextNorm)))

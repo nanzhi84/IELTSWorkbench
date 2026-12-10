@@ -1,5 +1,3 @@
-import AppKit
-import IELTSData
 import SwiftUI
 
 struct SpeakingUserAttemptPaneView: View {
@@ -375,7 +373,7 @@ private struct SpeakingSentenceAnnotationsContent: View {
             let parts = [item.tip, item.note].filter { !$0.isEmpty }
             let hint = !parts.isEmpty ? parts.joined(separator: "；")
                 : ((!item.original.isEmpty && !item.replacement.isEmpty) ? "原表达：\(item.original)" : "")
-            let source = item.replacement.isEmpty ? unit.text : unit.diffResult.correctedSentence
+            let source = item.replacement.isEmpty ? unit.text : unit.display.diffResult.correctedSentence
             let context = SpeakingUpgradePhrase.findTranscriptRange(of: phrase, in: source)
                 .map { ReviewTextSpanSearch.enclosingSentence(for: $0, in: source, fallback: source) }
                 ?? (source.isEmpty ? phrase : source)

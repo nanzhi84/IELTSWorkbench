@@ -5,21 +5,16 @@ struct QuestionReviewHeader: View {
     let item: QuestionItem
     let correctAnswer: String
     let isSelected: Bool
-    let skill: Skill
     let audioTimestampSec: Double?
-    let isAudioReady: Bool
     let shouldShowErrorPicker: Bool
     let controlsRevealed: Bool
-    let clip: ClippableTextContext
-    let onSelect: () -> Void
-    let onPlayAudio: (() -> Void)?
-    let onToggleGuessed: () -> Void
-    let onUpdateErrorType: (String?) -> Void
+    let context: ObjectiveReviewColumnContext
     let onErrorMenuOpenChanged: (Bool) -> Void
 
     private var answerState: AnswerDiffView.State { !item.isCorrect ? .wrong : (item.isGuessed ? .guessed : .correct) }
     private var hasTrailingControls: Bool {
-        (skill == .listening && audioTimestampSec != nil && onPlayAudio != nil) || item.isCorrect || shouldShowErrorPicker
+        (context.skill == .listening && audioTimestampSec != nil && context.onPlayAudio != nil)
+            || item.isCorrect || shouldShowErrorPicker
     }
 
     var body: some View {
@@ -50,7 +45,8 @@ struct QuestionReviewHeader: View {
         AnswerDiffView(
             userAnswer: LegacyReviewRecovery.normalizeAnswerDisplay(item.userAnswer),
             correctAnswer: correctAnswer, state: answerState, isExpanded: isSelected,
-            singleLine: singleLine, firstLineHeight: DS.Font.lh20, clip: clip, onTap: onSelect
+            singleLine: singleLine, firstLineHeight: DS.Font.lh20, clip: context.clipContext,
+            onTap: { context.onSelectQuestion(item) }
         )
         .reviewLeadingFill().layoutPriority(1)
     }
@@ -64,16 +60,16 @@ struct QuestionReviewHeader: View {
     private func trailingControlsCluster(compactOrder: Bool) -> some View {
         let errorTag: (DesktopMenuAlignment) -> ErrorTypeTag = {
             ErrorTypeTag(
-                skill: skill, errorCode: item.effectiveErrorType, alignment: $0,
-                onUpdateErrorType: onUpdateErrorType, onOpenChanged: onErrorMenuOpenChanged
+                skill: context.skill, errorCode: item.effectiveErrorType, alignment: $0,
+                onUpdateErrorType: { context.onUpdateErrorType(item, $0) }, onOpenChanged: onErrorMenuOpenChanged
             )
         }
         return HStack(alignment: .center, spacing: DS.Space.s4) {
             if compactOrder, shouldShowErrorPicker { errorTag(.leading) }
-            if skill == .listening, let ts = audioTimestampSec, let onPlayAudio {
+            if context.skill == .listening, let ts = audioTimestampSec, let onPlayAudio = context.onPlayAudio {
                 InlineAudioTrigger(
-                    label: .timestamp(ts), size: .compact, icon: .play3, isReady: isAudioReady,
-                    isPlaying: false, help: "重播 R", action: onPlayAudio
+                    label: .timestamp(ts), size: .compact, icon: .play3, isReady: context.isAudioReady,
+                    isPlaying: false, help: "重播 R", action: { onPlayAudio(item) }
                 )
                 .intentReveal(isVisible: controlsRevealed)
             }
@@ -82,7 +78,7 @@ struct QuestionReviewHeader: View {
                 let label = isGuessed ? "取消蒙对" : "标记为蒙对"
                 DSIconButton(
                     .messageQuestion, label: label, tooltip: label,
-                    layout: .compactSlot, isActive: isGuessed, action: onToggleGuessed
+                    layout: .compactSlot, isActive: isGuessed, action: { context.onToggleGuessed(item) }
                 )
                 .intentReveal(isVisible: controlsRevealed || isGuessed)
             }

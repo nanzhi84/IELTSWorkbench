@@ -152,22 +152,21 @@ enum ReviewClickAnchorResolver {
     static func resolveClickAnchorRect(in overlayAnchorRef: ReviewOverlayAnchorRef) -> CGRect {
         let hitSize = DS.Space.iconHitSize
         guard let anchorView = overlayAnchorRef.anchorView, let window = anchorView.window,
-              anchorView.bounds.width.isFinite, anchorView.bounds.height.isFinite,
-              anchorView.bounds.width > 0, anchorView.bounds.height > 0
+              case let b = anchorView.bounds, b.width.isFinite, b.height.isFinite, b.width > 0, b.height > 0
         else { return CGRect(x: 240, y: 180, width: hitSize, height: hitSize) }
         let localPoint = anchorView.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-        let topDownY = anchorView.isFlipped ? localPoint.y : (anchorView.bounds.height - localPoint.y)
-        if anchorView.bounds.insetBy(dx: -160, dy: -160).contains(localPoint) {
+        let topDownY = anchorView.isFlipped ? localPoint.y : (b.height - localPoint.y)
+        if b.insetBy(dx: -160, dy: -160).contains(localPoint) {
             let half = hitSize * 0.5
             return CGRect(
-                x: min(max(localPoint.x - half, 0), max(0, anchorView.bounds.width - hitSize)),
-                y: min(max(topDownY - half, 0), max(0, anchorView.bounds.height - hitSize)),
+                x: min(max(localPoint.x - half, 0), max(0, b.width - hitSize)),
+                y: min(max(topDownY - half, 0), max(0, b.height - hitSize)),
                 width: hitSize, height: hitSize
             )
         }
         return CGRect(
-            x: max(120, min(anchorView.bounds.width - hitSize - DS.Space.splitInset, anchorView.bounds.width * 0.72)),
-            y: max(80, anchorView.bounds.height * 0.35), width: hitSize, height: hitSize
+            x: max(120, min(b.width - hitSize - DS.Space.splitInset, b.width * 0.72)),
+            y: max(80, b.height * 0.35), width: hitSize, height: hitSize
         )
     }
 }

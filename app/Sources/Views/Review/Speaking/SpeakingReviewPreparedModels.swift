@@ -1,9 +1,6 @@
 import AVFoundation
-import AppKit
-import Foundation
 import IELTSData
 import NaturalLanguage
-import SwiftUI
 
 enum SpeakingDisplayFormatting {
     private static let partLabels: [String: String] = [
@@ -77,9 +74,8 @@ struct SpeakingSentenceUnit: Identifiable, Equatable, Sendable {
     let index: Int
     let text: String
     let detailedAnnotations: [SpeakingInlineAnnotation]
-    let diffResult: ReviewInlineDiffBuilder.NSInlineDiffResult
     let display: PreparedSentenceDisplay
-    var isExpandable: Bool { !detailedAnnotations.isEmpty }
+    var isExpandable: Bool { display.isExpandable }
 
     static func == (lhs: SpeakingSentenceUnit, rhs: SpeakingSentenceUnit) -> Bool {
         lhs.index == rhs.index && lhs.text == rhs.text
@@ -304,9 +300,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
                 contextCandidates: hasDiff ? [diff.correctedSentence, unitText] : [unitText],
                 menuExtras: menuItems.map { ReviewSelectableContextMenuExtras(clipItems: $0, copyItems: $0) }
             )
-            units.append(SpeakingSentenceUnit(
-                index: unitIndex, text: unitText, detailedAnnotations: detailed, diffResult: diff, display: display
-            ))
+            units.append(SpeakingSentenceUnit(index: unitIndex, text: unitText, detailedAnnotations: detailed, display: display))
         }
         return (units, unlocated)
     }
@@ -387,9 +381,9 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         _ rawPath: String, stored: Double?, store: AttachmentStore
     ) async -> SpeakingAudioAsset? {
         guard let url = rawPath.nonEmptyReview.flatMap(store.existingFileURL(forRelativePath:)) else { return nil }
-        if let stored, stored.isFinite, stored > 0 { return SpeakingAudioAsset(url: url, duration: stored) }
+        if let valid = stored?.positiveFiniteDuration { return SpeakingAudioAsset(url: url, duration: valid) }
         let secs = (try? await AVURLAsset(url: url).load(.duration)).map(CMTimeGetSeconds)
-        return SpeakingAudioAsset(url: url, duration: secs.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil })
+        return SpeakingAudioAsset(url: url, duration: secs?.positiveFiniteDuration)
     }
 
     private static func buildModelAnswerClippableTargets(
@@ -409,8 +403,8 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         let phraseItems: [(String, String, String)] = analysis.clippablePhrases.compactMap { item in
             guard let phrase = item.phrase.nonEmptyReview,
                   modelAnswerText.range(of: phrase, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return nil }
-            let hint = item.meaningHint.trimmedReviewText
-            return (phrase, item.context.trimmedReviewText, !hint.isEmpty ? hint : (hintsByLower[phrase.lowercased()]?.hint ?? ""))
+            let hint = item.meaningHint.nonEmptyReview ?? hintsByLower[phrase.lowercased()]?.hint ?? ""
+            return (phrase, item.context.trimmedReviewText, hint)
         }
         return ReviewTextSpanSearch.buildClippableTargets(in: modelAnswerText, items: highlightItems + phraseItems)
     }
@@ -434,7 +428,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             for marker in ["→", "->"] {
                 guard let markerRange = feedback.range(of: marker) else { continue }
                 let prefix = SpeakingUpgradePhrase.stripAfterLastColon(String(feedback[..<markerRange.lowerBound]))
-                if appendMatch(prefix.trimmedReviewText.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”`"))) { break }
+                if appendMatch(prefix.trimmedReviewText.trimmingCharacters(in: SpeakingUpgradePhrase.quoteTrimChars)) { break }
             }
         }
         return spans
@@ -449,6 +443,9 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
     let upgradedContextSentence: String
     var noteHint = ""
 
+    static let quoteTrimChars = CharacterSet(charactersIn: "\"'“”`")
+    private static let stopChars = CharacterSet(charactersIn: "。！？（(")
+    private static let spanTrimChars = quoteTrimChars.union(CharacterSet(charactersIn: "‘’`。.,，"))
     private static let quotedRecommendationRegex: NSRegularExpression? = try? NSRegularExpression(
         pattern: "[\"“‘`]([^\"”’`\\n]{4,140})[\"”’`]"
     )
@@ -488,7 +485,6 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
     }
 
     private static func extractUpgradeFromClause(_ clause: String) -> (original: String, upgraded: String)? {
-        let stopChars = CharacterSet(charactersIn: "。！？（(")
         for marker in ["→", "->", "⇒", "升档为", "替换为", "改为"] {
             guard let markerRange = clause.range(of: marker) else { continue }
             var left = stripAfterLastColon(String(clause[..<markerRange.lowerBound]))
@@ -517,7 +513,7 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
 
     private static func cleanSpan(_ raw: String) -> String {
         raw.replacingOccurrences(of: "**", with: "")
-            .trimmedReviewText.trimmingCharacters(in: CharacterSet(charactersIn: "\"'“”‘’`。.,，")).trimmedReviewText
+            .trimmedReviewText.trimmingCharacters(in: spanTrimChars).trimmedReviewText
     }
 
     private static func containsLatinLetters(_ text: String) -> Bool { text.contains { $0.isASCII && $0.isLetter } }

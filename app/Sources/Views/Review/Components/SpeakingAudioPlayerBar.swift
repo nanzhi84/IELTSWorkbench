@@ -1,6 +1,9 @@
 import Combine
-import Foundation
 import SwiftUI
+
+extension Double {
+    var positiveFiniteDuration: Double? { (isFinite && self > 0) ? self : nil }
+}
 
 enum SpeakingAudioTrackKind: String, Hashable, Sendable {
     case question
@@ -33,11 +36,8 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         activeTrackId == trackId && base.loadedURL == localURL
     }
 
-    private static func positiveDuration(_ value: Double?) -> Double? { value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } }
-
     func effectiveDuration(for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double?) -> Double? {
-        if isActiveTrack(trackId, localURL: localURL), let active = Self.positiveDuration(base.duration) { return active }
-        return Self.positiveDuration(knownDuration)
+        (isActiveTrack(trackId, localURL: localURL) ? base.duration.positiveFiniteDuration : nil) ?? knownDuration?.positiveFiniteDuration
     }
 
     private func isCurrentTrack(_ trackId: SpeakingAudioTrackID, localURL: URL) -> Bool {
@@ -58,8 +58,7 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         if isCurrentTrack(trackId, localURL: localURL) {
             base.seek(to: base.currentTime + delta, autoPlay: nil)
         } else if delta > 0 {
-            let upper = Self.positiveDuration(knownDuration) ?? delta
-            loadAndPlay(trackId: trackId, localURL: localURL, seekTo: min(delta, upper))
+            loadAndPlay(trackId: trackId, localURL: localURL, seekTo: min(delta, knownDuration?.positiveFiniteDuration ?? delta))
         }
     }
 

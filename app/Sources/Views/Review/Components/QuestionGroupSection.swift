@@ -33,6 +33,8 @@ private struct CachedQuestionSheetItem: Sendable {
 }
 
 private struct CachedGroupSheetModel: Sendable {
+    let validQuestionNumbers: Set<Int>
+    let sortedValidNums: [Int]
     let hasRubric: Bool
     let tfngIntroLines: [String]?
     let tfngLegend: [ReviewFormatting.TFNGRubricParts.LegendRow]?
@@ -48,6 +50,13 @@ private struct CachedGroupSheetModel: Sendable {
 
     func standardRubricNSAttributed() -> [NSAttributedString] {
         standardRubricLines.isEmpty ? [] : lazyStandard.get { standardRubricLines.map(ReviewFormatting.nsFormattedRubricAttributedString) }
+    }
+
+    func itemMeta(for item: QuestionItem, resolvedRawStem: String) -> CachedQuestionSheetItem {
+        QuestionGroupSheetCache.itemMeta(
+            for: item, resolvedRawStem: resolvedRawStem,
+            validQuestionNumbers: validQuestionNumbers, sortedValidNums: sortedValidNums
+        )
     }
 }
 
@@ -99,6 +108,7 @@ private enum QuestionGroupSheetCache {
                 }
                 : []
             return CachedGroupSheetModel(
+                validQuestionNumbers: validQuestionNumbers, sortedValidNums: sortedValidNums,
                 hasRubric: !cleaned.isEmpty, tfngIntroLines: tfng.map { ReviewFormatting.splitRubricParagraphs($0.intro) },
                 tfngLegend: tfng?.legend,
                 tfngLegendKeyWidth: tfng != nil ? min(96, max(DS.Space.optionKeyColumn, maxW)) : DS.Space.optionKeyColumn,
@@ -135,42 +145,25 @@ private enum QuestionGroupSheetCache {
 
 public struct QuestionGroupSection: View, Equatable {
     let groupModel: ObjectiveReviewGroupRenderModel
-    let skill: Skill
     var showPartPrefix = false
     let recoveryBundle: RecoveredQuestionGroupBundle
     var predecodedAnchorsByQId: [Int64: EvidenceAnchor] = [:]
     var selectedQuestionId: Int64? = nil
-    var isAudioReady = false
-    let focusCoordinator: ScrollReadingFocusCoordinator
-    var scrollSpaceName = "reviewQuestionsViewport"
-    var viewportHeight: CGFloat = 0
     let dataEpoch: UInt64
-    let clipContext: ReviewQuestionClipContext
     var audioTimestampProvider: ((QuestionItem) -> Double?)? = nil
-    let onSelectQuestion: (QuestionItem) -> Void
-    let onSelectQuestionNumber: (Int) -> Void
-    let onToggleGuessed: (QuestionItem) -> Void
-    let onUpdateErrorType: (QuestionItem, String?) -> Void
-    var onPlayAudio: ((QuestionItem) -> Void)? = nil
-    var onTapParaphrase: ((QuestionItem, String) -> Void)? = nil
-    let onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void
-    let onPreviewImage: (NSImage, String) -> Void
+    let context: ObjectiveReviewColumnContext
 
     private var group: QuestionGroup { groupModel.group }
     private var allGroupQuestions: [QuestionItem] { groupModel.allGroupQuestions }
     private var visibleQuestions: [QuestionItem] { groupModel.visibleQuestions }
+    private var clipContext: ReviewQuestionClipContext { context.clipContext }
 
     private static let leadingBlankRegex = try? NSRegularExpression(pattern: #"^\s*(\d{1,2})\s*_{2,}"#)
 
     public static func == (lhs: QuestionGroupSection, rhs: QuestionGroupSection) -> Bool {
-        lhs.groupModel == rhs.groupModel && lhs.skill == rhs.skill
-            && lhs.showPartPrefix == rhs.showPartPrefix && lhs.selectedQuestionId == rhs.selectedQuestionId
-            && lhs.isAudioReady == rhs.isAudioReady && lhs.viewportHeight == rhs.viewportHeight
-            && lhs.scrollSpaceName == rhs.scrollSpaceName && lhs.focusCoordinator === rhs.focusCoordinator
-            && (lhs.onPlayAudio != nil) == (rhs.onPlayAudio != nil)
-            && (lhs.onTapParaphrase != nil) == (rhs.onTapParaphrase != nil)
-            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
-            && lhs.dataEpoch == rhs.dataEpoch
+        lhs.groupModel == rhs.groupModel && lhs.showPartPrefix == rhs.showPartPrefix
+            && lhs.selectedQuestionId == rhs.selectedQuestionId
+            && lhs.context == rhs.context && lhs.dataEpoch == rhs.dataEpoch
     }
 
     private var trimmedSharedStem: String { group.sharedStem.trimmedReviewText }
@@ -195,15 +188,12 @@ public struct QuestionGroupSection: View, Equatable {
         return showPartPrefix ? "Part \(groupModel.partNumber) \(base)" : base
     }
 
-    private func multiMCQOptions(validNums: Set<Int>, sortedValidNums: [Int]) -> [QuestionOption] {
+    private func multiMCQOptions(sheetModel: CachedGroupSheetModel) -> [QuestionOption] {
         if !group.options.isEmpty { return group.options }
         for item in allGroupQuestions {
             if let recovered = recoveryBundle.optionsByQNum[item.qNum], !recovered.isEmpty { return recovered }
-            let meta = QuestionGroupSheetCache.itemMeta(
-                for: item, resolvedRawStem: resolvedQuestionStem(for: item),
-                validQuestionNumbers: validNums, sortedValidNums: sortedValidNums
-            )
-            if !meta.decodedOptions.isEmpty { return meta.decodedOptions }
+            let opts = sheetModel.itemMeta(for: item, resolvedRawStem: resolvedQuestionStem(for: item)).decodedOptions
+            if !opts.isEmpty { return opts }
         }
         return []
     }
@@ -211,11 +201,10 @@ public struct QuestionGroupSection: View, Equatable {
     public var body: some View {
         let groupType = effectiveGroupType
         let validNums = Set(allGroupQuestions.map(\.qNum))
-        let sortedValidNums = validNums.sorted()
         let sheetModel = QuestionGroupSheetCache.model(
             effectiveGroupType: groupType, rawInstruction: group.instruction, trimmedSharedStem: trimmedSharedStem,
             fallbackQuestionText: allGroupQuestions.first?.questionText,
-            validQuestionNumbers: validNums, sortedValidNums: sortedValidNums
+            validQuestionNumbers: validNums, sortedValidNums: validNums.sorted()
         )
         VStack(alignment: .leading, spacing: 0) {
             Text(questionsRangeTitle)
@@ -223,7 +212,7 @@ public struct QuestionGroupSection: View, Equatable {
                 .lineLimit(1).truncationMode(.tail).reviewLeadingFill()
             rubricSection(sheetModel: sheetModel)
             groupDiagramImagesSection
-            questionSheetContent(groupType: groupType, validNums: validNums, sortedValidNums: sortedValidNums, sheetModel: sheetModel)
+            questionSheetContent(groupType: groupType, sheetModel: sheetModel)
             if !visibleQuestions.isEmpty { answerBreakdownSection.padding(.top, DS.Space.s6) }
         }
         .reviewLeadingFill()
@@ -237,7 +226,7 @@ public struct QuestionGroupSection: View, Equatable {
                 ForEach(Array(paths.enumerated()), id: \.element) { idx, path in
                     let title = paths.count > 1 ? "\(questionsRangeTitle) 图 \(idx + 1)" : questionsRangeTitle
                     ReviewImageTile(resolvedPath: path, title: title, maxImageHeight: 280, helpText: "放大查看") {
-                        onPreviewImage($0, title)
+                        context.onPreviewImage($0, title)
                     }
                     .id(path)
                 }
@@ -285,31 +274,24 @@ public struct QuestionGroupSection: View, Equatable {
     }
 
     @ViewBuilder
-    private func questionSheetContent(
-        groupType: String, validNums: Set<Int>, sortedValidNums: [Int], sheetModel: CachedGroupSheetModel
-    ) -> some View {
+    private func questionSheetContent(groupType: String, sheetModel: CachedGroupSheetModel) -> some View {
         switch groupType {
-        case "gap_fill", "summary_word_bank", "word_bank":
-            if !trimmedSharedStem.isEmpty {
-                notesAndSummarySheetView(groupType: groupType, noteLines: sheetModel.noteLines)
-            } else {
-                flatNumberedStatementsView(validNums: validNums, sortedValidNums: sortedValidNums)
-            }
+        case let t where !trimmedSharedStem.isEmpty && ["gap_fill", "summary_word_bank", "word_bank"].contains(t):
+            notesAndSummarySheetView(groupType: groupType, noteLines: sheetModel.noteLines)
+        case "multi_mcq", "multiple_selection":
+            multiSelectSheetView(sheetModel: sheetModel)
         case "heading", "headings", "list_of_headings",
              "matching", "match", "feature_matching", "info_matching", "paragraph_matching",
              "map", "map_labeling", "diagram", "diagram_labeling":
             VStack(alignment: .leading, spacing: 0) {
                 if !group.options.isEmpty { SharedOptionPoolView(group: group, clipContext: clipContext).equatable() }
-                itemSheetList(
-                    spacing: DS.Space.s4, topPadding: group.options.isEmpty ? DS.Space.s4 : 0,
-                    validNums: validNums, sortedValidNums: sortedValidNums
-                ) { item, meta, isSelected, select in
-                    numberedItemStatement(item, meta: meta, isSelected: isSelected, onTap: select)
+                itemSheetList(spacing: DS.Space.s4, topPadding: group.options.isEmpty ? DS.Space.s4 : 0, sheetModel: sheetModel) {
+                    numberedItemStatement($0, meta: $1, isSelected: $2, onTap: $3)
                 }
             }
             .reviewLeadingFill()
         case "mcq", "multiple_choice", "single_choice":
-            itemSheetList(spacing: DS.Space.s6, validNums: validNums, sortedValidNums: sortedValidNums) { item, meta, isSelected, select in
+            itemSheetList(spacing: DS.Space.s6, sheetModel: sheetModel) { item, meta, isSelected, select in
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
                     numberedItemStatement(item, meta: meta, isSelected: isSelected, onTap: select)
                     mcqOptionsList(
@@ -319,10 +301,19 @@ public struct QuestionGroupSection: View, Equatable {
                 }
                 .reviewLeadingFill()
             }
-        case "multi_mcq", "multiple_selection":
-            multiSelectSheetView(validNums: validNums, sortedValidNums: sortedValidNums)
         default:
-            flatNumberedStatementsView(validNums: validNums, sortedValidNums: sortedValidNums)
+            let activeQNum = selectedQNumInGroup
+            itemSheetList(spacing: DS.Space.s4, sheetModel: sheetModel) { item, meta, isSelected, select in
+                if let blank = meta.blank {
+                    let blankText = inlineBlankClippableText(
+                        blank: blank, keyPrefix: "stmt-blank-\(item.id)", activeQNum: activeQNum, menuTitle: "题干", onTap: select
+                    )
+                    if meta.startsWithOwnBlank { blankText }
+                    else { numberedRow(label: "\(item.qNum)", isSelected: isSelected) { blankText } }
+                } else {
+                    numberedItemStatement(item, meta: meta, isSelected: isSelected, onTap: select)
+                }
+            }
         }
     }
 
@@ -343,13 +334,10 @@ public struct QuestionGroupSection: View, Equatable {
             LazyVStack(alignment: .leading, spacing: DS.Space.s2) {
                 ForEach(Array(noteLines.enumerated()), id: \.offset) { index, entry in
                     let lineQNums = entry.blank.blankQNums
-                    let tapHandler: (() -> Void)? = lineQNums.isEmpty ? nil : {
-                        if let current = activeQNum, let idx = lineQNums.firstIndex(of: current), lineQNums.count > 1 {
-                            onSelectQuestionNumber(lineQNums[(idx + 1) % lineQNums.count])
-                        } else if let first = lineQNums.first {
-                            onSelectQuestionNumber(first)
-                        }
-                    }
+                    let tapHandler: (() -> Void)? = lineQNums.first.map { first in {
+                        let next = activeQNum.flatMap(lineQNums.firstIndex(of:)).map { lineQNums[($0 + 1) % lineQNums.count] } ?? first
+                        context.onSelectQuestionNumber(next)
+                    }}
                     let bodyView = notesLineBody(
                         entry: entry, index: index,
                         previousIsHeading: index > 0 && noteLines[index - 1].line.kind == .heading,
@@ -410,30 +398,27 @@ public struct QuestionGroupSection: View, Equatable {
     }
 
     private func itemSheetList<RowContent: View>(
-        spacing: CGFloat, topPadding: CGFloat = DS.Space.s4, validNums: Set<Int>, sortedValidNums: [Int],
+        spacing: CGFloat, topPadding: CGFloat = DS.Space.s4, sheetModel: CachedGroupSheetModel,
         @ViewBuilder row: @escaping (QuestionItem, CachedQuestionSheetItem, Bool, @escaping () -> Void) -> RowContent
     ) -> some View {
         LazyVStack(alignment: .leading, spacing: spacing) {
             ForEach(allGroupQuestions) { item in
                 let isSelected = item.id == selectedQuestionId
-                let select = { onSelectQuestionNumber(item.qNum) }
-                let meta = QuestionGroupSheetCache.itemMeta(
-                    for: item, resolvedRawStem: resolvedQuestionStem(for: item),
-                    validQuestionNumbers: validNums, sortedValidNums: sortedValidNums
-                )
+                let select = { context.onSelectQuestionNumber(item.qNum) }
+                let meta = sheetModel.itemMeta(for: item, resolvedRawStem: resolvedQuestionStem(for: item))
                 selectableQuestionSheetRow(isSelected: isSelected, onTap: select) { row(item, meta, isSelected, select) }
             }
         }
         .reviewLeadingFill().padding(.top, topPadding)
     }
 
-    private func multiSelectSheetView(validNums: Set<Int>, sortedValidNums: [Int]) -> some View {
+    private func multiSelectSheetView(sheetModel: CachedGroupSheetModel) -> some View {
         let rangeLabel = qStart == qEnd ? "\(qStart)" : "\(qStart)–\(qEnd)"
         let rangeKeyWidth: CGFloat = qStart == qEnd ? DS.Space.s6 : DS.Space.hangingGutter
         let promptText = !trimmedSharedStem.isEmpty ? trimmedSharedStem : (allGroupQuestions.first.map(resolvedQuestionStem) ?? "")
         let isGroupSelected = selectedQNumInGroup != nil
         let select = {
-            if let target = visibleQuestions.first ?? allGroupQuestions.first { onSelectQuestionNumber(target.qNum) }
+            if let target = visibleQuestions.first ?? allGroupQuestions.first { context.onSelectQuestionNumber(target.qNum) }
         }
         return selectableQuestionSheetRow(isSelected: isGroupSelected, onTap: select) {
             VStack(alignment: .leading, spacing: DS.Space.s2) {
@@ -441,33 +426,13 @@ public struct QuestionGroupSection: View, Equatable {
                     numberLabel: rangeLabel, keyWidth: rangeKeyWidth, stem: promptText, isSelected: isGroupSelected, onTap: select
                 )
                 mcqOptionsList(
-                    multiMCQOptions(validNums: validNums, sortedValidNums: sortedValidNums),
+                    multiMCQOptions(sheetModel: sheetModel),
                     leadingPadding: rangeKeyWidth + DS.Space.s2, onTap: select
                 )
             }
             .reviewLeadingFill()
         }
         .padding(.top, DS.Space.s4)
-    }
-
-    private func flatNumberedStatementsView(validNums: Set<Int>, sortedValidNums: [Int]) -> some View {
-        let activeQNum = selectedQNumInGroup
-        return itemSheetList(
-            spacing: DS.Space.s4, validNums: validNums, sortedValidNums: sortedValidNums
-        ) { item, meta, isSelected, select in
-            if let blank = meta.blank {
-                let blankText = inlineBlankClippableText(
-                    blank: blank, keyPrefix: "stmt-blank-\(item.id)", activeQNum: activeQNum, menuTitle: "题干", onTap: select
-                )
-                if meta.startsWithOwnBlank {
-                    blankText
-                } else {
-                    numberedRow(label: "\(item.qNum)", isSelected: isSelected) { blankText }
-                }
-            } else {
-                numberedItemStatement(item, meta: meta, isSelected: isSelected, onTap: select)
-            }
-        }
     }
 
     private func selectableQuestionSheetRow<Content: View>(
@@ -528,16 +493,9 @@ public struct QuestionGroupSection: View, Equatable {
         LazyVStack(alignment: .leading, spacing: DS.Space.s6) {
             ForEach(visibleQuestions) { item in
                 QuestionReviewCard(
-                    item: item, skill: skill,
-                    isSelected: item.id == selectedQuestionId, predecodedAnchor: predecodedAnchorsByQId[item.id],
-                    audioTimestampSec: audioTimestampProvider?(item), isAudioReady: isAudioReady,
-                    focusCoordinator: focusCoordinator, scrollSpaceName: scrollSpaceName,
-                    viewportHeight: viewportHeight, clipContext: clipContext,
-                    onSelect: { onSelectQuestion(item) }, onToggleGuessed: { onToggleGuessed(item) },
-                    onUpdateErrorType: { onUpdateErrorType(item, $0) },
-                    onPlayAudio: onPlayAudio.map { h in { h(item) } },
-                    onTapParaphrase: onTapParaphrase.map { h in { h(item, $0) } },
-                    onQuickClipParaphrase: { onQuickClipParaphrase(item, $0) }
+                    item: item, isSelected: item.id == selectedQuestionId,
+                    predecodedAnchor: predecodedAnchorsByQId[item.id],
+                    audioTimestampSec: audioTimestampProvider?(item), context: context
                 )
                 .id("question-\(item.id)")
             }

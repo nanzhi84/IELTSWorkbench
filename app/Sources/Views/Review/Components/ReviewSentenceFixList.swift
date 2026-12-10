@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 public struct ReviewSentenceFixItem: Identifiable, Hashable, Sendable {

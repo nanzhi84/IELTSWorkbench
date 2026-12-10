@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 
 struct SentenceScrollRequest: Equatable, Hashable {

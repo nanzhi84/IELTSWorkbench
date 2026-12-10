@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 
 /// Display-only formatting helpers for `ExplanationProse` (raw DB answers/diagnoses are never mutated).
 enum DiagnosisFormatter {

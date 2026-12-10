@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 import SwiftUI
 
 enum ReviewFlatMarkdownStyle: Hashable, Sendable { case structured, flatBody }
@@ -125,21 +124,11 @@ enum ReviewFlatMarkdownCache {
 
 struct ReviewFlatMarkdownView: View, Equatable {
     let markdown: String
-    let style: ReviewFlatMarkdownStyle
-    let preparsedEntries: [ReviewFlatMarkdownEntry]?
+    var style: ReviewFlatMarkdownStyle = .structured
+    var preparsedEntries: [ReviewFlatMarkdownEntry]? = nil
     let clip: ClippableTextContext
-    private let clippedMatcher: ClippedTextMatcher
 
-    init(
-        markdown: String, style: ReviewFlatMarkdownStyle = .structured,
-        preparsedEntries: [ReviewFlatMarkdownEntry]? = nil, clip: ClippableTextContext
-    ) {
-        self.markdown = markdown
-        self.style = style
-        self.preparsedEntries = preparsedEntries
-        self.clip = clip
-        self.clippedMatcher = clip.clippedMatcher
-    }
+    private var clippedMatcher: ClippedTextMatcher { clip.clippedMatcher }
 
     static func == (lhs: ReviewFlatMarkdownView, rhs: ReviewFlatMarkdownView) -> Bool {
         lhs.markdown == rhs.markdown && lhs.style == rhs.style && lhs.preparsedEntries == rhs.preparsedEntries

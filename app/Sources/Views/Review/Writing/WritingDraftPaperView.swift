@@ -1,4 +1,3 @@
-import AppKit
 import IELTSData
 import SwiftUI
 
@@ -53,7 +52,6 @@ struct WritingDraftPaperView: View {
 
     private var structuredSentenceStream: some View {
         let prepared = WritingDraftSentenceCache.prepared(for: submission.id, review: review)
-        let clippedMatcher = clipContext.clippedMatcher
         let clipSourceKey = WritingSentenceClipSourceKey(
             submissionId: submission.id,
             sourceTest: ReviewRecordHierarchy.writingClipSourceTest(for: submission),
@@ -89,7 +87,7 @@ struct WritingDraftPaperView: View {
                                         dataEpoch: dataEpoch, preparedRow: row, clipSourceKey: clipSourceKey,
                                         isExpanded: expandedIndices.contains(sentence.index) && row.isExpandable,
                                         isLast: sentence.index == lastIdx, clipContext: clipContext,
-                                        clippedMatcher: clippedMatcher, scrollCoordinateSpace: Self.scrollViewportSpace,
+                                        scrollCoordinateSpace: Self.scrollViewportSpace,
                                         viewportHeight: hasUserScrolled ? scrollViewportHeight : 0,
                                         hasUserScrolled: hasUserScrolled, readingFocusCoordinator: readingFocusCoordinator,
                                         onToggle: {
@@ -205,47 +203,43 @@ private enum WritingDraftSentenceCache {
                         )
                     }
                 }
-                return (sentence.index, buildRow(sentence: sentence, diffResult: diff, clippableTargets: targets))
+                let corrected = diff.correctedSentence
+                let hasCorrected = corrected != sentence.original
+                var entries: [(title: String, text: String, hint: String)] = [
+                    ("原句", sentence.original, sentence.hasRewrite ? sentence.band7Rewrite : sentence.rationale),
+                ]
+                if hasCorrected { entries.append(("修正句", corrected, sentence.rationale)) }
+                if sentence.hasRewrite { entries.append(("升档句", sentence.band7Rewrite, sentence.rationale)) }
+
+                var clipItems = entries.map {
+                    ReviewExtraMenuItem(title: $0.title, text: $0.text, contextSentence: $0.text, noteHint: $0.hint)
+                }
+                if let primary = targets.first {
+                    clipItems.append(.init(
+                        title: "高分表达", text: primary.phrase, contextSentence: primary.context, noteHint: primary.meaningHint
+                    ))
+                }
+                let detailedInlineFixes = sentence.detailedInlineFixes
+                let trimmedRationale = sentence.rationale.trimmedReviewText
+                let isExpandable = sentence.hasRewrite || !trimmedRationale.isEmpty || !detailedInlineFixes.isEmpty
+                let key = WritingSentenceDiffContentKey(index: sentence.index, original: sentence.original, fixes: sentence.inlineFixes)
+                let candidates = hasCorrected ? [corrected, sentence.original] : [sentence.original]
+                let display = PreparedSentenceDisplay(
+                    rowId: AnyHashable(sentence.index), isExpandable: isExpandable, diffResult: diff,
+                    contentKey: AnyHashable(key), contextCandidates: candidates,
+                    menuExtras: ReviewSelectableContextMenuExtras(
+                        clipItems: clipItems,
+                        copyItems: entries.map { ReviewExtraMenuItem(title: $0.title, text: $0.text, contextSentence: $0.text) },
+                        fallbackLookupTerm: targets.first?.phrase
+                    )
+                )
+                return (sentence.index, PreparedSentenceRow(
+                    sentence: sentence, display: display, clippableTargets: targets,
+                    detailedInlineFixes: detailedInlineFixes, trimmedRationale: trimmedRationale
+                ))
             })
             return PreparedData(paragraphGroups: review.sentencesGroupedByParagraph, rowByIndex: rows)
         }
-    }
-
-    private static func buildRow(
-        sentence: WritingSentenceReview, diffResult: ReviewInlineDiffBuilder.NSInlineDiffResult,
-        clippableTargets: [ReviewClippableTarget]
-    ) -> PreparedSentenceRow {
-        let corrected = diffResult.correctedSentence
-        let hasCorrected = corrected != sentence.original
-        var entries: [(title: String, text: String, hint: String)] = [
-            ("原句", sentence.original, sentence.hasRewrite ? sentence.band7Rewrite : sentence.rationale),
-        ]
-        if hasCorrected { entries.append(("修正句", corrected, sentence.rationale)) }
-        if sentence.hasRewrite { entries.append(("升档句", sentence.band7Rewrite, sentence.rationale)) }
-
-        var clipItems = entries.map { ReviewExtraMenuItem(title: $0.title, text: $0.text, contextSentence: $0.text, noteHint: $0.hint) }
-        if let primary = clippableTargets.first {
-            clipItems.append(.init(
-                title: "高分表达", text: primary.phrase, contextSentence: primary.context, noteHint: primary.meaningHint
-            ))
-        }
-        let detailedInlineFixes = sentence.detailedInlineFixes
-        let trimmedRationale = sentence.rationale.trimmedReviewText
-        let isExpandable = sentence.hasRewrite || !trimmedRationale.isEmpty || !detailedInlineFixes.isEmpty
-        let contentKey = WritingSentenceDiffContentKey(index: sentence.index, original: sentence.original, fixes: sentence.inlineFixes)
-        let display = PreparedSentenceDisplay(
-            rowId: AnyHashable(sentence.index), isExpandable: isExpandable, diffResult: diffResult,
-            contentKey: AnyHashable(contentKey), contextCandidates: hasCorrected ? [corrected, sentence.original] : [sentence.original],
-            menuExtras: ReviewSelectableContextMenuExtras(
-                clipItems: clipItems,
-                copyItems: entries.map { ReviewExtraMenuItem(title: $0.title, text: $0.text, contextSentence: $0.text) },
-                fallbackLookupTerm: clippableTargets.first?.phrase
-            )
-        )
-        return PreparedSentenceRow(
-            sentence: sentence, display: display, clippableTargets: clippableTargets,
-            detailedInlineFixes: detailedInlineFixes, trimmedRationale: trimmedRationale
-        )
     }
 }
 
@@ -268,12 +262,13 @@ private struct WritingSentenceRow: View, Equatable {
     let isExpanded: Bool
     let isLast: Bool
     let clipContext: ClippableTextContext
-    let clippedMatcher: ClippedTextMatcher
     let scrollCoordinateSpace: String
     let viewportHeight: CGFloat
     let hasUserScrolled: Bool
     let readingFocusCoordinator: ScrollReadingFocusCoordinator
     let onToggle: () -> Void
+
+    private var clippedMatcher: ClippedTextMatcher { clipContext.clippedMatcher }
 
     static func == (lhs: WritingSentenceRow, rhs: WritingSentenceRow) -> Bool {
         lhs.isExpanded == rhs.isExpanded && lhs.isLast == rhs.isLast && lhs.dataEpoch == rhs.dataEpoch

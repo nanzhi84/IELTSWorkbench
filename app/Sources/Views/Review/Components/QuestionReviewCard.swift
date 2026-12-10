@@ -1,36 +1,20 @@
-import AppKit
 import IELTSData
 import SwiftUI
 
 struct QuestionReviewCard: View {
     let item: QuestionItem
-    let skill: Skill
     var isSelected = false
     var predecodedAnchor: EvidenceAnchor? = nil
     var audioTimestampSec: Double? = nil
-    var isAudioReady = false
-    let focusCoordinator: ScrollReadingFocusCoordinator
-    var scrollSpaceName = "reviewQuestionsViewport"
-    var viewportHeight: CGFloat = 0
-    let clipContext: ReviewQuestionClipContext
-    let onSelect: () -> Void
-    let onToggleGuessed: () -> Void
-    let onUpdateErrorType: (String?) -> Void
-    var onPlayAudio: (() -> Void)? = nil
-    var onTapParaphrase: ((String) -> Void)? = nil
-    let onQuickClipParaphrase: (ParaphrasePair) -> Void
+    let context: ObjectiveReviewColumnContext
 
     func hasSameRowContent(as other: QuestionReviewCard) -> Bool {
-        item == other.item && skill == other.skill
-            && isSelected == other.isSelected && predecodedAnchor == other.predecodedAnchor
-            && audioTimestampSec == other.audioTimestampSec && isAudioReady == other.isAudioReady
-            && (onPlayAudio != nil) == (other.onPlayAudio != nil)
-            && (onTapParaphrase != nil) == (other.onTapParaphrase != nil)
-            && clipContext.isStructurallyEqual(to: other.clipContext)
+        item == other.item && isSelected == other.isSelected && predecodedAnchor == other.predecodedAnchor
+            && audioTimestampSec == other.audioTimestampSec && context.isCardContentEqual(to: other.context)
     }
 
     var body: some View {
-        ObservedFocusQuestionRow(coordinator: focusCoordinator, card: self)
+        ObservedFocusQuestionRow(coordinator: context.focusCoordinator, card: self)
     }
 }
 
@@ -47,8 +31,8 @@ private struct ObservedFocusQuestionRow: View {
         .equatable()
         .background(
             ReviewScrollFocusRowReporter(
-                rowId: rowKey, coordinateSpaceName: card.scrollSpaceName,
-                viewportHeight: card.viewportHeight, coordinator: coordinator
+                rowId: rowKey, coordinateSpaceName: card.context.scrollSpaceName,
+                viewportHeight: card.context.viewportHeight, coordinator: coordinator
             )
         )
     }
@@ -85,15 +69,14 @@ private struct QuestionReviewRowBody: View, Equatable {
         let hasProse = !trimmedDiagnosis.isEmpty
         let normalizedCorrect = LegacyReviewRecovery.normalizeAnswerDisplay(item.correctAnswer).nonEmptyReview ?? item.correctAnswer
         let rowKey = AnyHashable(item.id)
+        let ctx = card.context
+        let selectSelf = { ctx.onSelectQuestion(item) }
 
         VStack(alignment: .leading, spacing: DS.Space.s2) {
             QuestionReviewHeader(
                 item: item, correctAnswer: normalizedCorrect, isSelected: card.isSelected,
-                skill: card.skill, audioTimestampSec: card.audioTimestampSec, isAudioReady: card.isAudioReady,
-                shouldShowErrorPicker: shouldShowErrorPicker,
-                controlsRevealed: isErrorMenuOpen || coordinatorRevealed,
-                clip: card.clipContext, onSelect: card.onSelect, onPlayAudio: card.onPlayAudio,
-                onToggleGuessed: card.onToggleGuessed, onUpdateErrorType: card.onUpdateErrorType,
+                audioTimestampSec: card.audioTimestampSec, shouldShowErrorPicker: shouldShowErrorPicker,
+                controlsRevealed: isErrorMenuOpen || coordinatorRevealed, context: ctx,
                 onErrorMenuOpenChanged: { open in
                     isErrorMenuOpen = open
                     if open { focusCoordinator.activeRowId = rowKey }
@@ -104,7 +87,7 @@ private struct QuestionReviewRowBody: View, Equatable {
                 VStack(alignment: .leading, spacing: 0) {
                     if hasProse {
                         ExplanationProse(
-                            diagnosis: trimmedDiagnosis, correctAnswer: normalizedCorrect, clip: card.clipContext, onTap: card.onSelect
+                            diagnosis: trimmedDiagnosis, correctAnswer: normalizedCorrect, clip: ctx.clipContext, onTap: selectSelf
                         )
                     }
                     if !pairs.isEmpty {
@@ -123,7 +106,7 @@ private struct QuestionReviewRowBody: View, Equatable {
                     .fill(card.isSelected ? DS.Color.fillHover : Color.clear)
                     .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: card.isSelected)
                     .padding(-DS.Space.s3).allowsHitTesting(false)
-                Color.clear.contentShape(Rectangle()).onTapGesture(perform: card.onSelect)
+                Color.clear.contentShape(Rectangle()).onTapGesture(perform: selectSelf)
             }
         }
         .onHover { hovering in
@@ -131,7 +114,7 @@ private struct QuestionReviewRowBody: View, Equatable {
             else if focusCoordinator.hoveredRowId == rowKey { focusCoordinator.hoveredRowId = nil }
         }
         .contextMenu {
-            if item.isCorrect { Button(item.isGuessed ? "取消蒙对" : "标记为蒙对", action: card.onToggleGuessed) }
+            if item.isCorrect { Button(item.isGuessed ? "取消蒙对" : "标记为蒙对") { ctx.onToggleGuessed(item) } }
         }
     }
 
@@ -142,15 +125,16 @@ private struct QuestionReviewRowBody: View, Equatable {
         let rows = pairs.enumerated().map {
             ReviewComparisonRow(id: $0, left: $1.question.trimmedReviewText, right: $1.source.trimmedReviewText)
         }
-        let isListening = card.skill == .listening
+        let ctx = card.context
+        let isListening = ctx.skill == .listening
         return ReviewComparisonTable(
             leftHeader: "题干", rightHeader: isListening ? "原音同义替换" : "原文同义替换", rows: rows,
-            clip: card.clipContext, leftMenuTitle: "题干表达", rightMenuTitle: isListening ? "原音表达" : "原文表达",
+            clip: ctx.clipContext, leftMenuTitle: "题干表达", rightMenuTitle: isListening ? "原音表达" : "原文表达",
             showsLeadBar: false, showsHeader: false,
-            onTapRow: card.onTapParaphrase.map { handler in { handler(pair($0).source) } }
+            onTapRow: ctx.onTapParaphrase.map { handler in { handler(item, pair($0).source) } }
         ) { row, isRowHovered in
             DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .compactSlot) {
-                card.onQuickClipParaphrase(pair(row))
+                ctx.onQuickClipParaphrase(item, pair(row))
             }
             .intentReveal(isVisible: isRowHovered, suppressedBy: focusCoordinator)
         }

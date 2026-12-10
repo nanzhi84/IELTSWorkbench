@@ -179,22 +179,30 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
         private struct Slot<V: View> {
             var host: NSHostingView<RetainedTabHostRoot<V>>?
             var version: AnyHashable?
-            var isDirty = false
 
-            mutating func teardown() {
+            mutating func teardown(dirty: inout Bool) {
                 host?.layer?.removeAllAnimations()
                 host?.removeFromSuperview()
                 host = nil
                 version = nil
-                isDirty = false
+                dirty = false
             }
 
-            mutating func sync(
-                targetVersion: AnyHashable, activity: RetainedTabActivityState, builder: () -> V, in container: NSView
+            mutating func reconcile(
+                isActive: Bool, shows: Bool, recordChanged: Bool, targetVersion: AnyHashable,
+                dirty: inout Bool, activity: RetainedTabActivityState, builder: () -> V, in container: NSView
             ) -> (coldMounted: Bool, mutated: Bool) {
+                if !shows || (recordChanged && !isActive) {
+                    teardown(dirty: &dirty)
+                    return (false, false)
+                }
+                guard isActive else {
+                    if host != nil, version != targetVersion { dirty = true }
+                    return (false, false)
+                }
                 let coldMounted: Bool
                 if let existing = host {
-                    guard isDirty || version != targetVersion else { return (false, false) }
+                    guard dirty || version != targetVersion else { return (false, false) }
                     existing.rootView = RetainedTabHostRoot(activity: activity, content: builder())
                     coldMounted = false
                 } else {
@@ -208,7 +216,7 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
                     coldMounted = true
                 }
                 version = targetVersion
-                isDirty = false
+                dirty = false
                 return (coldMounted, !coldMounted)
             }
         }
@@ -217,14 +225,8 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
         private var isSurfaceActive = true
         private var primary = Slot<Primary>()
         private var secondary = Slot<Secondary>()
-        private var isPrimaryDirty: Bool {
-            get { primary.isDirty }
-            set { primary.isDirty = newValue }
-        }
-        private var isSecondaryDirty: Bool {
-            get { secondary.isDirty }
-            set { secondary.isDirty = newValue }
-        }
+        private var isPrimaryDirty = false
+        private var isSecondaryDirty = false
         private var lastRecordIdentity: AnyHashable?
         private var currentTab: SubjectiveReviewRightTab?
         private var transitionGeneration: UInt64 = 0
@@ -261,16 +263,16 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
             _ = resetTransition()
             evictionToken?.cancel()
             evictionToken = nil
-            primary.teardown()
-            secondary.teardown()
+            primary.teardown(dirty: &isPrimaryDirty)
+            secondary.teardown(dirty: &isSecondaryDirty)
             currentTab = nil
             lastRecordIdentity = nil
         }
 
         private func evictInactiveHost() {
             _ = resetTransition()
-            if currentTab != .modelAnswer { primary.teardown() }
-            if currentTab != .diagnosis { secondary.teardown() }
+            if currentTab != .modelAnswer { primary.teardown(dirty: &isPrimaryDirty) }
+            if currentTab != .diagnosis { secondary.teardown(dirty: &isSecondaryDirty) }
             if let tab = currentTab { Self.withoutImplicitCA { Self.resetLayer(hostView(for: tab), visible: true, alpha: 1.0) } }
         }
 
@@ -293,22 +295,17 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
             let targetTab: SubjectiveReviewRightTab = (parent.showsPrimary && parent.showsSecondary)
                 ? parent.activeTab : (parent.showsPrimary ? .modelAnswer : .diagnosis)
 
-            if !parent.showsPrimary || (recordChanged && targetTab != .modelAnswer) { primary.teardown() }
-            if !parent.showsSecondary || (recordChanged && targetTab != .diagnosis) { secondary.teardown() }
-            if targetTab != .modelAnswer, parent.showsPrimary, primary.host != nil, primary.version != parent.primaryVersion {
-                isPrimaryDirty = true
-            }
-            if targetTab != .diagnosis, parent.showsSecondary, secondary.host != nil, secondary.version != parent.secondaryVersion {
-                isSecondaryDirty = true
-            }
-
-            let slotResult: (coldMounted: Bool, mutated: Bool) = switch targetTab {
-            case .modelAnswer where parent.showsPrimary:
-                primary.sync(targetVersion: parent.primaryVersion, activity: activityState, builder: parent.primary, in: container)
-            case .diagnosis where parent.showsSecondary:
-                secondary.sync(targetVersion: parent.secondaryVersion, activity: activityState, builder: parent.secondary, in: container)
-            default: (false, false)
-            }
+            let primaryRes = primary.reconcile(
+                isActive: targetTab == .modelAnswer, shows: parent.showsPrimary, recordChanged: recordChanged,
+                targetVersion: parent.primaryVersion, dirty: &isPrimaryDirty,
+                activity: activityState, builder: parent.primary, in: container
+            )
+            let secondaryRes = secondary.reconcile(
+                isActive: targetTab == .diagnosis, shows: parent.showsSecondary, recordChanged: recordChanged,
+                targetVersion: parent.secondaryVersion, dirty: &isSecondaryDirty,
+                activity: activityState, builder: parent.secondary, in: container
+            )
+            let slotResult = targetTab == .modelAnswer ? primaryRes : secondaryRes
 
             let previousTab = currentTab
             currentTab = targetTab
@@ -370,28 +367,23 @@ struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentab
             }
 
             let targetOut = CATransform3DMakeTranslation(-startX * 0.75, 0, 0)
-            let fromRest = forceStartFromRest || incoming.isHidden
-            let curOutOp = outLayer.presentation()?.opacity ?? Float(outgoing.alphaValue)
-            let curOutTx = outLayer.presentation()?.transform ?? outLayer.transform
-            let curInOp: Float = fromRest ? 0.0 : (inLayer.presentation()?.opacity ?? Float(incoming.alphaValue))
-            let curInTx = fromRest ? CATransform3DMakeTranslation(startX, 0, 0) : (inLayer.presentation()?.transform ?? inLayer.transform)
+            func layerState(_ view: NSView, _ layer: CALayer, fromRest: Bool) -> (Float, CATransform3D) {
+                fromRest ? (0, CATransform3DMakeTranslation(startX, 0, 0))
+                    : (layer.presentation()?.opacity ?? Float(view.alphaValue), layer.presentation()?.transform ?? layer.transform)
+            }
+            let (curOutOp, curOutTx) = layerState(outgoing, outLayer, fromRest: false)
+            let (curInOp, curInTx) = layerState(incoming, inLayer, fromRest: forceStartFromRest || incoming.isHidden)
             let timing = SubjectiveTabMotion.coreAnimationTimingFunction()
             let duration = SubjectiveTabMotion.duration
-            outgoing.isHidden = false
-            incoming.isHidden = false
+            Self.withoutImplicitCA {
+                Self.resetLayer(outgoing, visible: true, alpha: 0.0)
+                outLayer.transform = targetOut
+                Self.resetLayer(incoming, visible: true, alpha: 1.0)
+            }
             let boundsChanged = incoming.frame != container.bounds
             if boundsChanged { incoming.frame = container.bounds }
             if boundsChanged || incomingNeedsLayout { incoming.layoutSubtreeIfNeeded() }
             container.addSubview(incoming, positioned: .above, relativeTo: outgoing)
-
-            Self.withoutImplicitCA {
-                outLayer.removeAllAnimations()
-                inLayer.removeAllAnimations()
-                outgoing.alphaValue = 0.0
-                outLayer.transform = targetOut
-                incoming.alphaValue = 1.0
-                inLayer.transform = CATransform3DIdentity
-            }
 
             CATransaction.begin()
             CATransaction.setAnimationDuration(duration)
