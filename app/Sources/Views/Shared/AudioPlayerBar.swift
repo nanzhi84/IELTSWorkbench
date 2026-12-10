@@ -7,7 +7,7 @@ public final class AudioPlaybackTimeState: ObservableObject {
 
     @discardableResult
     public func update(_ seconds: Double) -> Bool {
-        let safe = seconds.isFinite ? max(0, seconds) : 0
+        let safe = LocalAudioPlaybackEngine.finiteNonNegative(seconds)
         let changed = abs(currentTime - safe) >= 0.05 || (safe == 0 && currentTime != 0)
         if changed { currentTime = safe }
         return changed
@@ -19,7 +19,7 @@ public final class AudioPlaybackWholeSecondState: ObservableObject {
     @Published public private(set) var displayedSecond = 0
 
     public func update(seconds: Double) {
-        let wholeSec = Int(min(seconds.isFinite ? max(0, seconds) : 0, 359_999).rounded(.down))
+        let wholeSec = Int(min(LocalAudioPlaybackEngine.finiteNonNegative(seconds), 359_999).rounded(.down))
         if displayedSecond != wholeSec { displayedSecond = wholeSec }
     }
 }
@@ -49,7 +49,7 @@ public struct AudioScrubberDivider: Identifiable, Equatable, Sendable {
     public let seconds: Double
     init(id: String, seconds: Double) {
         self.id = id
-        self.seconds = seconds.isFinite ? max(0, seconds) : 0
+        self.seconds = LocalAudioPlaybackEngine.finiteNonNegative(seconds)
     }
 }
 
@@ -61,7 +61,7 @@ public struct AudioScrubberMarker: Identifiable, Equatable, Sendable {
 
     init(id: String, seconds: Double, tooltip: String, accessibilityLabel: String) {
         self.id = id
-        self.seconds = seconds.isFinite ? max(0, seconds) : 0
+        self.seconds = LocalAudioPlaybackEngine.finiteNonNegative(seconds)
         self.tooltip = tooltip
         self.accessibilityLabel = accessibilityLabel
     }
@@ -155,7 +155,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
 
     @ViewBuilder
     private func barContent(secondaryVisible: Bool) -> some View {
-        let trimmedError = errorMessage?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmedError = errorMessage?.dsTrimmed ?? ""
         if !trimmedError.isEmpty && !isPlayEnabled && !isLoading {
             AudioPlayerStatusRow(icon: .warning, message: trimmedError, trailing: trailing)
         } else {
@@ -331,7 +331,7 @@ private struct AudioPlayerScrubberTrack: View {
     @State private var isTrackHovered = false
 
     private func resolvedTime(_ seconds: Double, _ width: CGFloat, _ dur: Double) -> CGFloat {
-        dur > 0 ? width * min(max((seconds.isFinite ? max(0, seconds) : 0) / dur, 0), 1) : 0
+        dur > 0 ? width * min(max(LocalAudioPlaybackEngine.finiteNonNegative(seconds) / dur, 0), 1) : 0
     }
 
     @ViewBuilder
@@ -343,7 +343,7 @@ private struct AudioPlayerScrubberTrack: View {
     var body: some View {
         GeometryReader { proxy in
             let w = proxy.size.width.isFinite ? max(1, proxy.size.width) : 1
-            let dur = duration.isFinite ? max(0, duration) : 0
+            let dur = LocalAudioPlaybackEngine.finiteNonNegative(duration)
             let canScrub = isScrubEnabled && dur > 0
             let showKnob = canScrub && (isTrackHovered || isScrubbing)
 

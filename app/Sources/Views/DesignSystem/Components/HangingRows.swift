@@ -3,17 +3,15 @@ import SwiftUI
 public struct HangingIconRow<Content: View>: View {
     var icon: ReiconName?
     var iconColor: Color = DS.Color.inkSecondary
-    var iconSize: Reicon.OpticalSize = .body
     var gutter: CGFloat = DS.Space.s9
-    var firstLineHeight: CGFloat = DS.Font.lh20
     @ViewBuilder var content: () -> Content
 
     public var body: some View {
         HStack(alignment: .top, spacing: 0) {
             Group {
-                if let icon { Reicon(icon, size: iconSize, color: iconColor) } else { Color.clear }
+                if let icon { Reicon(icon, size: .body, color: iconColor) } else { Color.clear }
             }
-            .frame(width: iconSize.frameSize, height: firstLineHeight, alignment: .center)
+            .frame(width: Reicon.OpticalSize.body.frameSize, height: DS.Font.lh20, alignment: .center)
             .frame(width: gutter, alignment: .leading)
             content().frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }

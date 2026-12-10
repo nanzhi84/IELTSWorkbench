@@ -1,7 +1,30 @@
 import AppKit
 import SwiftUI
 
+internal extension String {
+    var dsTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var dsNonEmpty: String? {
+        let t = dsTrimmed
+        return t.isEmpty ? nil : t
+    }
+}
+
+internal func dsWithMotion(reduceMotion: Bool, duration: Double = DS.Motion.select, _ body: () -> Void) {
+    if reduceMotion { body() } else { withAnimation(.easeOut(duration: duration), body) }
+}
+
+internal final class DSPassiveNSView: NSView {
+    var usesFlippedCoordinates = false
+    override var isFlipped: Bool { usesFlippedCoordinates }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 internal extension View {
+    @ViewBuilder
+    func dsInSlot(_ slot: CGSize?) -> some View {
+        if let slot { Color.clear.frame(width: slot.width, height: slot.height).overlay { self } } else { self }
+    }
+
     @ViewBuilder
     func dsOptionalHelp(_ tooltip: String?) -> some View {
         if let tooltip, !tooltip.isEmpty { help(tooltip) } else { self }
@@ -108,7 +131,7 @@ public struct DSOutsetRoundedRectShape: Shape, Equatable {
 }
 
 extension DSOutsetRoundedRectShape {
-    init(cornerRadius: CGFloat = DS.Radius.r8, horizontalOutset: CGFloat = 0, verticalOutset: CGFloat = 0) {
+    init(cornerRadius: CGFloat = DS.Radius.r8, horizontalOutset: CGFloat, verticalOutset: CGFloat = 0) {
         self.init(
             cornerRadius: cornerRadius, leadingOutset: horizontalOutset,
             trailingOutset: horizontalOutset, verticalOutset: verticalOutset
@@ -179,17 +202,17 @@ public struct DSIconButton: View {
 
         var metrics: (slot: CGSize?, hit: CGFloat, icon: Reicon.OpticalSize) {
             switch self {
-            case .fixed: return (nil, DS.Space.iconHitSize, .standard)
-            case .inlineSlot: return (CGSize(width: DS.Space.iconSlotSize, height: DS.Font.lh20), DS.Space.iconHitSize, .body)
-            case .flushSlot: return (CGSize(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20), DS.Space.iconHitSize, .body)
-            case .compactSlot: return (CGSize(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20), DS.Space.compactHitSize, .body)
-            case .slot(let w, let h, let hit): return (CGSize(width: w, height: h), hit, .body)
+            case .fixed: (nil, DS.Space.iconHitSize, .standard)
+            case .inlineSlot: (CGSize(width: DS.Space.iconSlotSize, height: DS.Font.lh20), DS.Space.iconHitSize, .body)
+            case .flushSlot: (CGSize(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20), DS.Space.iconHitSize, .body)
+            case .compactSlot: (CGSize(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20), DS.Space.compactHitSize, .body)
+            case .slot(let w, let h, let hit): (CGSize(width: w, height: h), hit, .body)
             }
         }
     }
 
     private let icon: ReiconName
-    private let accessibilityLabelText: String
+    private let label: String
     private let tooltip: String?
     private let layout: LayoutMode
     private let iconSize: Reicon.OpticalSize
@@ -215,10 +238,9 @@ public struct DSIconButton: View {
                 fill: fill, isDisabled: isDisabled, isHovered: isHovered, reduceMotion: reduceMotion
             )
         }
-        .dsInteractiveControl(isDisabled: isDisabled, isHovered: $isHovered, label: accessibilityLabelText, tooltip: tooltip)
+        .dsInteractiveControl(isDisabled: isDisabled, isHovered: $isHovered, label: label, tooltip: tooltip)
 
-        if let slot = m.slot { Color.clear.frame(width: slot.width, height: slot.height).overlay { button } }
-        else { button }
+        button.dsInSlot(m.slot)
     }
 }
 
@@ -229,9 +251,8 @@ extension DSIconButton {
         showsHoverFill: Bool = true, isDisabled: Bool = false, action: @escaping () -> Void
     ) {
         self.init(
-            icon: icon, accessibilityLabelText: label, tooltip: tooltip, layout: layout,
-            iconSize: iconSize ?? layout.metrics.icon, isActive: isActive, isAccented: isAccented,
-            showsHoverFill: showsHoverFill, isDisabled: isDisabled, action: action
+            icon: icon, label: label, tooltip: tooltip, layout: layout, iconSize: iconSize ?? layout.metrics.icon,
+            isActive: isActive, isAccented: isAccented, showsHoverFill: showsHoverFill, isDisabled: isDisabled, action: action
         )
     }
 }
@@ -304,12 +325,9 @@ public struct DSPrimaryButton: View {
 
 public struct DSSecondaryButton: View {
     private let content: DSFilledButton
-    public init(
-        _ title: String, icon: ReiconName? = nil, compact: Bool = false,
-        isDisabled: Bool = false, tooltip: String? = nil, action: @escaping () -> Void
-    ) {
+    public init(_ title: String, icon: ReiconName? = nil, compact: Bool = false, tooltip: String? = nil, action: @escaping () -> Void) {
         content = DSFilledButton(
-            isPrimary: false, title: title, icon: icon, compact: compact, isDisabled: isDisabled, tooltip: tooltip, action: action
+            isPrimary: false, title: title, icon: icon, compact: compact, isDisabled: false, tooltip: tooltip, action: action
         )
     }
     public var body: some View { content }
@@ -432,7 +450,7 @@ public struct DSLoadingState: View {
             .task {
                 try? await Task.sleep(nanoseconds: 120_000_000)
                 guard !Task.isCancelled else { return }
-                if reduceMotion { isVisible = true } else { withAnimation(.easeOut(duration: DS.Motion.reveal)) { isVisible = true } }
+                dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) { isVisible = true }
             }
     }
 }

@@ -9,31 +9,22 @@ public struct DSChip: View, Equatable {
     }
 
     public let title: String
-    public let icon: ReiconName?
     public let tone: Tone
     public let size: Size
     internal let backgroundOverride: Color?
 
-    private var foregroundColor: Color {
-        tone == .accent ? DS.Color.accent : (tone == .muted ? DS.Color.inkSecondary : DS.Color.ink)
-    }
-
-    private var backgroundColor: Color {
-        backgroundOverride ?? (tone == .accent ? DS.Color.accentTint : DS.Color.fillHover)
+    init(_ title: String, tone: Tone = .neutral, size: Size = .regular, backgroundOverride: Color? = nil) {
+        self.title = title
+        self.tone = tone
+        self.size = size
+        self.backgroundOverride = backgroundOverride
     }
 
     public var body: some View {
-        HStack(alignment: .center, spacing: DS.Space.s1) {
-            if let icon { Reicon(icon, size: .inline, color: foregroundColor) }
-            Text(title).font(DS.Font.body).foregroundStyle(foregroundColor).lineLimit(1).truncationMode(.tail)
-        }
-        .padding(.horizontal, DS.Space.s2).frame(height: size.height)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(backgroundColor))
-    }
-}
-
-extension DSChip {
-    init(_ title: String, icon: ReiconName? = nil, tone: Tone = .neutral, size: Size = .regular, backgroundOverride: Color? = nil) {
-        self.init(title: title, icon: icon, tone: tone, size: size, backgroundOverride: backgroundOverride)
+        let fg = tone == .accent ? DS.Color.accent : (tone == .muted ? DS.Color.inkSecondary : DS.Color.ink)
+        let bg = backgroundOverride ?? (tone == .accent ? DS.Color.accentTint : DS.Color.fillHover)
+        Text(title).font(DS.Font.body).foregroundStyle(fg).lineLimit(1).truncationMode(.tail)
+            .padding(.horizontal, DS.Space.s2).frame(height: size.height)
+            .background(RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(bg))
     }
 }

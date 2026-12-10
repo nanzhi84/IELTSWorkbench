@@ -22,14 +22,15 @@ internal struct DesktopMenuSafeAimTriangle: Equatable, Sendable {
     }
 
     func reanchored(to newPoint: CGPoint) -> Self {
-        Self(
-            levelIndex: levelIndex, parentRowId: parentRowId, anchorPoint: newPoint,
-            parentMenuFrame: parentMenuFrame, submenuFrame: submenuFrame, opensRight: opensRight
-        )
+        var copy = self
+        copy.anchorPoint = newPoint
+        return copy
     }
 }
 
 internal enum DesktopMenuSafeAimGeometry {
+    private static let margin: CGFloat = 16
+
     static func exceedsJitterDeadzone(from a: CGPoint, to b: CGPoint, threshold: CGFloat = 2.0) -> Bool {
         hypot(b.x - a.x, b.y - a.y) >= threshold
     }
@@ -40,40 +41,37 @@ internal enum DesktopMenuSafeAimGeometry {
         return !(ds.contains { $0 < -epsilon } && ds.contains { $0 > epsilon })
     }
 
-    private static func clampCoord(_ value: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ size: CGFloat, _ m: CGFloat) -> CGFloat {
-        min(max(value, lo + m), max(lo + m, hi - m - size))
+    private static func clampedRect(x: CGFloat, y: CGFloat, size: CGSize, in bounds: CGRect) -> CGRect {
+        func clamp(_ v: CGFloat, _ lo: CGFloat, _ hi: CGFloat, _ s: CGFloat) -> CGFloat {
+            min(max(v, lo + margin), max(lo + margin, hi - margin - s))
+        }
+        return CGRect(
+            x: clamp(x, bounds.minX, bounds.maxX, size.width),
+            y: clamp(y, bounds.minY, bounds.maxY, size.height),
+            width: size.width, height: size.height
+        )
     }
 
     static func rootMenuFrame(
         triggerRectInScreen: CGRect, menuSize: CGSize, visibleBounds: CGRect, alignment: DesktopMenuAlignment
     ) -> CGRect {
-        let m: CGFloat = 16
         let desiredX = alignment == .leading ? triggerRectInScreen.minX : (triggerRectInScreen.maxX - menuSize.width)
         let belowY = triggerRectInScreen.minY - 4 - menuSize.height
         let aboveY = triggerRectInScreen.maxY + 4
-        let preferBelow = belowY >= visibleBounds.minY + m || aboveY + menuSize.height > visibleBounds.maxY - m
-        return CGRect(
-            x: clampCoord(desiredX, visibleBounds.minX, visibleBounds.maxX, menuSize.width, m),
-            y: clampCoord(preferBelow ? belowY : aboveY, visibleBounds.minY, visibleBounds.maxY, menuSize.height, m),
-            width: menuSize.width, height: menuSize.height
-        )
+        let preferBelow = belowY >= visibleBounds.minY + margin || aboveY + menuSize.height > visibleBounds.maxY - margin
+        return clampedRect(x: desiredX, y: preferBelow ? belowY : aboveY, size: menuSize, in: visibleBounds)
     }
 
     static func submenuFrame(
         parentMenuFrame: CGRect, parentRowFrameInScreen: CGRect, submenuSize: CGSize, visibleBounds: CGRect
     ) -> CGRect {
-        let m: CGFloat = 16
         let rightX = parentMenuFrame.maxX + 4
         let leftX = parentMenuFrame.minX - 4 - submenuSize.width
         let preferRight = (visibleBounds.maxX - parentMenuFrame.maxX) >= (parentMenuFrame.minX - visibleBounds.minX)
-        let resolvedX: CGFloat = rightX + submenuSize.width <= visibleBounds.maxX - m
+        let desiredX: CGFloat = rightX + submenuSize.width <= visibleBounds.maxX - margin
             ? rightX
-            : (leftX >= visibleBounds.minX + m
-                ? leftX : clampCoord(preferRight ? rightX : leftX, visibleBounds.minX, visibleBounds.maxX, submenuSize.width, m))
-        let clampedY = clampCoord(
-            parentRowFrameInScreen.maxY + 8 - submenuSize.height, visibleBounds.minY, visibleBounds.maxY, submenuSize.height, m
-        )
-        return CGRect(x: resolvedX, y: clampedY, width: submenuSize.width, height: submenuSize.height)
+            : (leftX >= visibleBounds.minX + margin ? leftX : (preferRight ? rightX : leftX))
+        return clampedRect(x: desiredX, y: parentRowFrameInScreen.maxY + 8 - submenuSize.height, size: submenuSize, in: visibleBounds)
     }
 
     static func deepestLevelContaining(point: CGPoint, levelFrames: [CGRect]) -> Int? {

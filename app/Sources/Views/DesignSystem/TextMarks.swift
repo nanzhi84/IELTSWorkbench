@@ -9,20 +9,20 @@ public extension DS {
         public func nsAttributes() -> [NSAttributedString.Key: Any] {
             switch self {
             case .deleted:
-                return [
+                [
                     .foregroundColor: DS.Color.nsInkSecondary,
                     .strikethroughStyle: NSUnderlineStyle.single.rawValue,
                     .strikethroughColor: DS.Color.nsInkSecondary,
                 ]
             case .saved:
-                return [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: DS.Color.nsAccent]
+                [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: DS.Color.nsAccent]
             case .paraphrase(let active):
-                return [
+                [
                     .underlineStyle: NSUnderlineStyle([.single, .patternDot]).rawValue,
                     .underlineColor: active ? DS.Color.nsAccent : DS.Color.nsInkSecondary,
                 ]
             case .guessed:
-                return [.underlineStyle: NSUnderlineStyle([.single, .patternDash]).rawValue, .underlineColor: DS.Color.nsInkSecondary]
+                [.underlineStyle: NSUnderlineStyle([.single, .patternDash]).rawValue, .underlineColor: DS.Color.nsInkSecondary]
             }
         }
 
@@ -53,10 +53,10 @@ public extension DS {
 public extension Text {
     func textMark(_ mark: DS.TextMark) -> Text {
         switch mark {
-        case .deleted: return foregroundStyle(DS.Color.inkSecondary).strikethrough(true, color: DS.Color.inkSecondary)
-        case .saved: return underline(true, pattern: .solid, color: DS.Color.accent)
-        case .paraphrase(let active): return underline(true, pattern: .dot, color: active ? DS.Color.accent : DS.Color.inkSecondary)
-        case .guessed: return underline(true, pattern: .dash, color: DS.Color.inkSecondary)
+        case .deleted: foregroundStyle(DS.Color.inkSecondary).strikethrough(true, color: DS.Color.inkSecondary)
+        case .saved: underline(true, pattern: .solid, color: DS.Color.accent)
+        case .paraphrase(let active): underline(true, pattern: .dot, color: active ? DS.Color.accent : DS.Color.inkSecondary)
+        case .guessed: underline(true, pattern: .dash, color: DS.Color.inkSecondary)
         }
     }
 }

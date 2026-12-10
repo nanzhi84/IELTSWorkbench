@@ -4,7 +4,7 @@ private enum AnswerDisplayClassifier {
     private static let fixedShortTokens: Set<String> = ["TRUE", "FALSE", "NOT GIVEN", "YES", "NO", "NG"]
 
     static func isNoteAnswer(_ answer: String) -> Bool {
-        let t = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = answer.dsTrimmed
         guard !t.isEmpty else { return false }
         return t.count > 24 || t.unicodeScalars.contains {
             let v = $0.value
@@ -14,7 +14,7 @@ private enum AnswerDisplayClassifier {
     }
 
     static func isShortToken(_ answer: String) -> Bool {
-        let t = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = answer.dsTrimmed
         guard !t.isEmpty else { return false }
         if fixedShortTokens.contains(t.uppercased()) { return true }
         let s = t.unicodeScalars
@@ -36,11 +36,8 @@ public struct AnswerDiffView: View {
     public var clip: ClippableTextContext? = nil
     public var onTap: (() -> Void)? = nil
 
-    private var displayUser: String { userAnswer.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var displayCorrect: String {
-        let t = correctAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
-        return t.isEmpty ? correctAnswer : t
-    }
+    private var displayUser: String { userAnswer.dsTrimmed }
+    private var displayCorrect: String { correctAnswer.dsNonEmpty ?? correctAnswer }
 
     private func answerBox<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         AnswerFirstLineBoxLayout(firstLineHeight: DS.Font.lh20, boxHeight: firstLineHeight) { content() }
@@ -57,19 +54,11 @@ public struct AnswerDiffView: View {
     private func correctOnlyView(tone: ClippableText.Tone, mark: DS.TextMark?) -> some View {
         let text = displayCorrect
         let isShort = AnswerDisplayClassifier.isShortToken(text)
-        let limit: Int? = singleLine ? 1 : nil
         return answerBox {
-            if isShort || clip == nil {
-                plainStyledText(
-                    text, color: tone == .ink ? DS.Color.ink : DS.Color.inkSecondary,
-                    mark: mark, lineLimit: limit, selectable: !isShort
-                )
-            } else {
-                ClippableText(
-                    text, style: .body, tone: tone, mark: mark, maxLines: limit,
-                    menuTitle: "答案", fillsWidth: false, clip: clip, onTap: onTap
-                )
-            }
+            clippableOrPlain(
+                text, tone: tone, mark: mark, lineLimit: singleLine ? 1 : nil,
+                menuTitle: "答案", selectable: !isShort, allowClip: !isShort
+            )
         }
     }
 
@@ -112,17 +101,10 @@ public struct AnswerDiffView: View {
                             .padding(.horizontal, strikeOutset).allowsHitTesting(false)
                     }
             } else {
-                let limit: Int? = (isTruncatedNote || singleLine) ? 1 : nil
-                Group {
-                    if let clip {
-                        ClippableText(
-                            user, style: .body, tone: .secondary, mark: .deleted, maxLines: limit,
-                            menuTitle: "作答", fillsWidth: false, clip: clip, onTap: onTap
-                        )
-                    } else {
-                        plainStyledText(user, color: DS.Color.inkSecondary, mark: .deleted, lineLimit: limit, selectable: true)
-                    }
-                }
+                clippableOrPlain(
+                    user, tone: .secondary, mark: .deleted, lineLimit: (isTruncatedNote || singleLine) ? 1 : nil,
+                    menuTitle: "作答", selectable: true, allowClip: true
+                )
                 .dsOptionalHelp(isTruncatedNote ? user : nil)
             }
         }
@@ -131,18 +113,35 @@ public struct AnswerDiffView: View {
     private var wrongCorrectView: some View {
         let text = displayCorrect
         return answerBox {
-            if AnswerDisplayClassifier.isShortToken(text) || clip == nil {
-                Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent).lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false).textSelection(.enabled).layoutPriority(2)
-            } else {
-                ClippableText(
-                    text, style: .bodyStrong, tone: .accent, maxLines: nil,
-                    menuTitle: "答案", fillsWidth: false, clip: clip, onTap: onTap
-                )
-                .fixedSize(horizontal: true, vertical: false).layoutPriority(2)
+            Group {
+                if AnswerDisplayClassifier.isShortToken(text) || clip == nil {
+                    Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent).lineLimit(1)
+                        .textSelection(.enabled)
+                } else {
+                    ClippableText(
+                        text, style: .bodyStrong, tone: .accent, maxLines: nil,
+                        menuTitle: "答案", fillsWidth: false, clip: clip, onTap: onTap
+                    )
+                }
             }
+            .fixedSize(horizontal: true, vertical: false).layoutPriority(2)
         }
         .layoutPriority(2)
+    }
+
+    @ViewBuilder
+    private func clippableOrPlain(
+        _ text: String, tone: ClippableText.Tone, mark: DS.TextMark?,
+        lineLimit: Int?, menuTitle: String, selectable: Bool, allowClip: Bool
+    ) -> some View {
+        if allowClip, let clip {
+            ClippableText(
+                text, style: .body, tone: tone, mark: mark, maxLines: lineLimit,
+                menuTitle: menuTitle, fillsWidth: false, clip: clip, onTap: onTap
+            )
+        } else {
+            plainStyledText(text, color: tone.colors.swiftUI, mark: mark, lineLimit: lineLimit, selectable: selectable)
+        }
     }
 
     @ViewBuilder

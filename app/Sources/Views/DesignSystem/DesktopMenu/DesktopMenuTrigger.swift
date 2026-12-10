@@ -33,13 +33,9 @@ private struct DesktopMenuTrigger<Label: View>: View {
             return .handled
         }
         .onChange(of: isDisabled) { _, disabled in if disabled && isOpen { closeIfMine() } }
-        .onAppear {
-            if let debugId, !debugId.isEmpty {
-                DesktopMenuDebugBridge.shared.register(debugId: debugId) { openMenu(toggleIfOpen: false) }
-            }
-        }
+        .onAppear { DesktopMenuDebugBridge.shared.register(debugId: debugId) { openMenu(toggleIfOpen: false) } }
         .onDisappear {
-            if let debugId, !debugId.isEmpty { DesktopMenuDebugBridge.shared.unregister(debugId: debugId) }
+            DesktopMenuDebugBridge.shared.unregister(debugId: debugId)
             closeIfMine()
             anchorBox.view = nil
         }
@@ -156,11 +152,10 @@ public struct DesktopMenuIconButton: View {
 
     public var body: some View {
         let m = layout.metrics
-        let outsets = m.slot.map {
-            NSEdgeInsets(
-                top: max(0, (m.hit - $0.height) * 0.5), left: max(0, (m.hit - $0.width) * 0.5),
-                bottom: max(0, (m.hit - $0.height) * 0.5), right: max(0, (m.hit - $0.width) * 0.5)
-            )
+        let outsets = m.slot.map { slot -> NSEdgeInsets in
+            let dv = max(0, (m.hit - slot.height) * 0.5)
+            let dh = max(0, (m.hit - slot.width) * 0.5)
+            return NSEdgeInsets(top: dv, left: dh, bottom: dv, right: dh)
         } ?? NSEdgeInsetsZero
 
         DesktopMenuTrigger(
@@ -169,14 +164,11 @@ public struct DesktopMenuIconButton: View {
         ) { isOpen, isPressed in
             let engaged = !isDisabled && (isOpen || isHovered || isPressed)
             let fill = dsInteractiveFill(isDisabled: isDisabled, isPressed: isPressed, isActive: isOpen, isHovered: isHovered)
-            let pill = dsIconPill(
+            dsIconPill(
                 icon, iconSize: iconSize, hitSize: m.hit, foreground: engaged ? DS.Color.ink : DS.Color.inkSecondary,
                 fill: fill, isDisabled: isDisabled, isHovered: isHovered, reduceMotion: reduceMotion
             )
-            .dsTrackHover($isHovered).accessibilityLabel(label)
-
-            if let slot = m.slot { Color.clear.frame(width: slot.width, height: slot.height).overlay { pill } }
-            else { pill }
+            .dsTrackHover($isHovered).accessibilityLabel(label).dsInSlot(m.slot)
         }
     }
 }
@@ -219,7 +211,6 @@ public struct DesktopMenuChipTrigger: View {
                 ? (tone == .accent ? DS.Color.accentHighlight : DS.Color.fillPressed)
                 : (isHovered ? (tone == .accent ? DS.Color.accentHighlight : DS.Color.fillSelected) : nil)
             DSChip(title, tone: tone, size: size, backgroundOverride: bg)
-                .contentShape(DSOutsetRoundedRectShape(cornerRadius: DS.Radius.r8, verticalOutset: vOutset))
                 .dsHoverOpacity(isDisabled: false, isHovered: isHovered, reduceMotion: reduceMotion)
                 .dsTrackHover($isHovered).accessibilityLabel(title)
         }
@@ -229,12 +220,11 @@ public struct DesktopMenuChipTrigger: View {
 @MainActor private final class MenuAnchorBox { weak var view: NSView? }
 
 private struct MenuTriggerAnchorRepresentable: NSViewRepresentable {
-    final class AnchorNSView: NSView { override func hitTest(_ point: NSPoint) -> NSView? { nil } }
     let box: MenuAnchorBox
-    func makeNSView(context: Context) -> AnchorNSView {
-        let v = AnchorNSView()
+    func makeNSView(context: Context) -> DSPassiveNSView {
+        let v = DSPassiveNSView()
         box.view = v
         return v
     }
-    func updateNSView(_ nsView: AnchorNSView, context: Context) { box.view = nsView }
+    func updateNSView(_ nsView: DSPassiveNSView, context: Context) { box.view = nsView }
 }

@@ -20,16 +20,13 @@ public enum ErrorTypeMenuBuilder {
     }
 
     public static func shortLabel(skill: Skill, code: String) -> String {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "待归因" }
+        guard let trimmed = code.dsNonEmpty else { return "待归因" }
         return skill == .reading ? ReadingErrorType.shortName(for: trimmed) : ListeningErrorType.shortName(for: trimmed)
     }
 
     public static func isUnattributed(code: String) -> Bool {
-        let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty
-            || trimmed == ReadingErrorType.needsReview.rawValue
-            || trimmed == ListeningErrorType.needsReview.rawValue
+        guard let trimmed = code.dsNonEmpty else { return true }
+        return trimmed == ReadingErrorType.needsReview.rawValue || trimmed == ListeningErrorType.needsReview.rawValue
     }
 
     private static func item(
@@ -38,21 +35,29 @@ public enum ErrorTypeMenuBuilder {
         .item(id: id, title: title, isSelected: selected) { onSelect(value) }
     }
 
+    private static func coreGroups(
+        skill: Skill, current: String?, includeGuessedLucky: Bool = true, useShortTitles: Bool = true,
+        stdId: String, nrId: String, onSelect: @escaping (String?) -> Void
+    ) -> [DesktopMenuNode] {
+        let (std, nr) = entries(for: skill)
+        return [
+            .group(id: stdId, items: std.filter { includeGuessedLucky || !$0.isLucky }.map {
+                item("err-\($0.raw)", useShortTitles ? $0.short : $0.display, selected: current == $0.raw, value: $0.raw, onSelect: onSelect)
+            }),
+            .group(id: nrId, items: [
+                item("err-needs-review", useShortTitles ? nr.short : nr.display, selected: current == nr.raw, value: nr.raw, onSelect: onSelect),
+            ]),
+        ]
+    }
+
     public static func pickerNodes(
         skill: Skill, current: String, includeGuessedLucky: Bool = true, includeClear: Bool = true,
         useShortTitles: Bool = false, onSelect: @escaping (String?) -> Void
     ) -> [DesktopMenuNode] {
-        let (std, nr) = entries(for: skill)
-        let stdItems = std.filter { includeGuessedLucky || !$0.isLucky }.map {
-            item("err-\($0.raw)", useShortTitles ? $0.short : $0.display, selected: current == $0.raw, value: $0.raw, onSelect: onSelect)
-        }
-        let nrTitle = useShortTitles ? nr.short : nr.display
-        var groups: [DesktopMenuNode] = [
-            .group(id: "standard", items: stdItems),
-            .group(id: "needs-review", items: [
-                item("err-needs-review", nrTitle, selected: current == nr.raw, value: nr.raw, onSelect: onSelect),
-            ]),
-        ]
+        var groups = coreGroups(
+            skill: skill, current: current, includeGuessedLucky: includeGuessedLucky, useShortTitles: useShortTitles,
+            stdId: "standard", nrId: "needs-review", onSelect: onSelect
+        )
         if includeClear {
             groups.append(.group(id: "clear", items: [item("err-clear", "清除归因", selected: false, value: nil, onSelect: onSelect)]))
         }
@@ -60,16 +65,8 @@ public enum ErrorTypeMenuBuilder {
     }
 
     public static func filterNodes(skill: Skill, current: String?, onSelect: @escaping (String?) -> Void) -> [DesktopMenuNode] {
-        let (std, nr) = entries(for: skill)
         let allSel = current == nil || current?.isEmpty == true
-        return [
-            .group(id: "err-all-group", items: [item("err-all", "全部错因", selected: allSel, value: nil, onSelect: onSelect)]),
-            .group(id: "err-standard-group", items: std.map {
-                item("err-\($0.raw)", $0.short, selected: current == $0.raw, value: $0.raw, onSelect: onSelect)
-            }),
-            .group(id: "err-needs-review-group", items: [
-                item("err-needs-review", nr.short, selected: current == nr.raw, value: nr.raw, onSelect: onSelect),
-            ]),
-        ]
+        return [.group(id: "err-all-group", items: [item("err-all", "全部错因", selected: allSel, value: nil, onSelect: onSelect)])]
+            + coreGroups(skill: skill, current: current, stdId: "err-standard-group", nrId: "err-needs-review-group", onSelect: onSelect)
     }
 }

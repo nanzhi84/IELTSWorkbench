@@ -378,13 +378,9 @@ public final class WorkbenchController: ObservableObject {
         pressureSource.resume()
         self.memoryPressureSource = pressureSource
 
-        if let injectedDB = databaseManager {
-            configureObservabilityIfNeeded(for: injectedDB)
-            startInitialDatabaseLoad(existingDB: injectedDB)
-        } else {
-            self._isDatabaseLoading = true
-            startInitialDatabaseLoad(existingDB: nil)
-        }
+        if let injectedDB = databaseManager { configureObservabilityIfNeeded(for: injectedDB) }
+        else { self._isDatabaseLoading = true }
+        startInitialDatabaseLoad(existingDB: databaseManager)
     }
 
     deinit {
@@ -1007,11 +1003,15 @@ public final class WorkbenchController: ObservableObject {
             webController.loadPracticeTarget(target)
         case .review(let target):
             cancelPendingPlanNavigation()
-            guard let db = _databaseManager else {
+            let failReview: (String) -> Void = { [weak self] message in
+                guard let self else { return }
                 recordNav("review", target.skill.rawValue, false)
-                applyReviewTargetNavigation(skill: target.skill, errorFilter: target.errorCode, part: target.part, emit: true)
+                self.applyReviewTargetNavigation(skill: target.skill, errorFilter: target.errorCode, part: target.part, emit: true)
+                self.showNotice(message, kind: .error)
+            }
+            guard let db = _databaseManager else {
+                failReview("本地数据库尚未就绪，已切至「复盘·\(target.skill.displayName)」。")
                 selectedTab = .review
-                showNotice("本地数据库尚未就绪，已切至「复盘·\(target.skill.displayName)」。", kind: .error)
                 return
             }
             let gen = planNavigationGeneration
@@ -1031,9 +1031,7 @@ public final class WorkbenchController: ObservableObject {
                     )
                     if !resolved.found { self.showNotice("未找到对应复盘记录，已切至「复盘·\(target.skill.displayName)」。", kind: .info) }
                 case .failure(let error):
-                    recordNav("review", target.skill.rawValue, false)
-                    self.applyReviewTargetNavigation(skill: target.skill, errorFilter: target.errorCode, part: target.part, emit: true)
-                    self.showNotice("定位复盘记录失败：\(error.localizedDescription)", kind: .error)
+                    failReview("定位复盘记录失败：\(error.localizedDescription)")
                 }
             })
         }

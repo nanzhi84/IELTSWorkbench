@@ -15,8 +15,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
     }
 
     private static let lookupQueue = DispatchQueue(label: "ielts.workbench.local-dictionary-popover", qos: .userInitiated)
-    private var cache: [CacheKey: (entry: LocalDictionaryEntry?, access: UInt64)] = [:]
-    private var accessClock: UInt64 = 0
+    private let cache = BoundedValueCache<CacheKey, LocalDictionaryEntry?>(countLimit: 64, registerMemoryPurge: false)
     private var requestGeneration: UInt64 = 0
     private var activePopover: NSPopover?
     private var escapeKeyMonitor: Any?
@@ -31,7 +30,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
 
     deinit { SharedEventMonitorTokenBox.removeSafely(escapeKeyMonitor) }
 
-    public func clearCache() { cache.removeAll(keepingCapacity: false) }
+    public func clearCache() { cache.removeAll() }
 
     public func dismiss() {
         requestGeneration &+= 1
@@ -52,11 +51,9 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         requestGeneration &+= 1
         let generation = requestGeneration
 
-        if let cached = cache[cacheKey] {
-            accessClock &+= 1
-            cache[cacheKey] = (cached.entry, accessClock)
+        if let cached = cache.value(for: cacheKey) {
             return finishLookup(
-                term: normalized, entry: cached.entry, cacheHit: true, startNs: startNs,
+                term: normalized, entry: cached, cacheHit: true, startNs: startNs,
                 rect: positioningRect, view: positioningView, edge: preferredEdge
             )
         }
@@ -69,12 +66,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
             }
             guard let self, self.requestGeneration == generation,
                   let view = positioningView, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return }
-            if self.cache[cacheKey] == nil, self.cache.count >= 64,
-               let oldest = self.cache.min(by: { $0.value.access < $1.value.access })?.key {
-                self.cache.removeValue(forKey: oldest)
-            }
-            self.accessClock &+= 1
-            self.cache[cacheKey] = (resolved, self.accessClock)
+            self.cache.set(resolved, for: cacheKey)
             self.finishLookup(
                 term: normalized, entry: resolved, cacheHit: false, startNs: startNs,
                 rect: positioningRect, view: view, edge: preferredEdge
@@ -170,7 +162,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
             let len = CFStringGetLength(cfStr)
             guard len > 0,
                   let raw = DCSCopyTextDefinition(nil, cfStr, CFRangeMake(0, len))?.takeRetainedValue() as String? else { continue }
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = raw.dsTrimmed
             if !trimmed.isEmpty,
                let parsed = LocalDictionaryFormatter.parse(definition: trimmed, queriedTerm: candidate, preferredAccent: preferredAccent) {
                 return parsed
@@ -217,7 +209,7 @@ private struct LocalDictionaryPopoverView: View {
                 VStack(alignment: .leading, spacing: DS.Space.s1) {
                     Text(entry?.headword ?? queriedTerm).font(DS.Font.title).foregroundStyle(DS.Color.ink)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    if let pron = entry?.pronunciation, !pron.isEmpty { bodyText(pron, lineLimit: 2) }
+                    if let pron = entry?.pronunciation?.dsNonEmpty { bodyText(pron, lineLimit: 2) }
                 }
             }
             if let entry, !entry.sections.isEmpty {
@@ -253,17 +245,17 @@ private struct LocalDictionaryPopoverView: View {
             if section.label != nil || section.pronunciation != nil || section.grammarNote != nil {
                 VStack(alignment: .leading, spacing: DS.Space.s1) {
                     HStack(alignment: .center, spacing: DS.Space.s2) {
-                        if let label = section.label, !label.isEmpty { DSChip(label, tone: section.isPromotedMatch ? .accent : .muted) }
-                        if let pron = section.pronunciation, !pron.isEmpty { bodyText(pron) }
+                        if let label = section.label?.dsNonEmpty { DSChip(label, tone: section.isPromotedMatch ? .accent : .muted) }
+                        if let pron = section.pronunciation?.dsNonEmpty { bodyText(pron) }
                     }
-                    if let grammar = section.grammarNote, !grammar.isEmpty { bodyText(grammar) }
+                    if let grammar = section.grammarNote?.dsNonEmpty { bodyText(grammar) }
                 }
             }
             ForEach(Array(section.senses.enumerated()), id: \.offset) { _, sense in
                 VStack(alignment: .leading, spacing: DS.Space.s1) {
                     if !sense.definition.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
-                            if let marker = sense.marker, !marker.isEmpty {
+                            if let marker = sense.marker?.dsNonEmpty {
                                 Text(marker).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.inkSecondary).fixedSize()
                             }
                             bodyText(sense.definition, color: DS.Color.ink, multiline: true)

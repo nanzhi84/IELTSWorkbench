@@ -6,8 +6,14 @@ public struct DSInlineBanner<Actions: View>: View {
     private let message: String
     private let icon: ReiconName
     private let style: Style
-    private let horizontalInset: CGFloat
     private let actions: Actions
+
+    init(_ message: String, icon: ReiconName = .warning, style: Style = .bar, @ViewBuilder actions: () -> Actions) {
+        self.message = message
+        self.icon = icon
+        self.style = style
+        self.actions = actions()
+    }
 
     public var body: some View {
         let isBar = style == .bar
@@ -19,7 +25,7 @@ public struct DSInlineBanner<Actions: View>: View {
             Spacer(minLength: DS.Space.s3)
             HStack(alignment: .center, spacing: DS.Space.s2) { actions }.fixedSize()
         }
-        .padding(.horizontal, isBar ? horizontalInset : DS.Space.s3)
+        .padding(.horizontal, isBar ? DS.Space.s6 : DS.Space.s3)
         .padding(.vertical, isBar ? 0 : DS.Space.s1)
         .frame(minHeight: isBar ? DS.Space.s12 : DS.Space.buttonHeight)
         .frame(maxWidth: .infinity, alignment: isBar ? .center : .leading)
@@ -30,17 +36,8 @@ public struct DSInlineBanner<Actions: View>: View {
     }
 }
 
-extension DSInlineBanner {
-    init(
-        _ message: String, icon: ReiconName = .warning, style: Style = .bar,
-        horizontalInset: CGFloat = DS.Space.s6, @ViewBuilder actions: () -> Actions
-    ) {
-        self.init(message: message, icon: icon, style: style, horizontalInset: horizontalInset, actions: actions())
-    }
-}
-
 extension DSInlineBanner where Actions == EmptyView {
-    init(_ message: String, icon: ReiconName = .warning, style: Style = .bar, horizontalInset: CGFloat = DS.Space.s6) {
-        self.init(message, icon: icon, style: style, horizontalInset: horizontalInset) { EmptyView() }
+    init(_ message: String, icon: ReiconName = .warning, style: Style = .bar) {
+        self.init(message, icon: icon, style: style) { EmptyView() }
     }
 }

@@ -14,13 +14,12 @@ public final class DesktopMenuDebugBridge {
     public var registeredDebugIds: [String] { triggers.keys.sorted() }
 
     private init() {
-        let raw = ProcessInfo.processInfo.environment["IELTS_MENU_DEBUG"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let raw = ProcessInfo.processInfo.environment["IELTS_MENU_DEBUG"]?.dsTrimmed.lowercased()
         self.envDebugOverlayEnabled = raw == "1" || raw == "true" || raw == "yes"
     }
 
-    internal func register(debugId: String, openAction: @escaping () -> Void) { if !debugId.isEmpty { triggers[debugId] = openAction } }
-    internal func unregister(debugId: String) { if !debugId.isEmpty { triggers.removeValue(forKey: debugId) } }
+    internal func register(debugId: String?, openAction: @escaping () -> Void) { if let id = debugId?.dsNonEmpty { triggers[id] = openAction } }
+    internal func unregister(debugId: String?) { if let id = debugId?.dsNonEmpty { triggers.removeValue(forKey: id) } }
 
     @discardableResult
     public func openMenu(
@@ -245,7 +244,6 @@ internal final class DesktopMenuSession {
             Self.detachWindows(activeLevels.reversed().map(\.panel), from: host)
             self.levels.removeAll()
             self.triangles.removeAll()
-            self.lastPointer.removeAll()
             if DesktopMenuManager.shared.activeSession == nil,
                let tv = self.triggerView, let hw = self.hostWindow { hw.makeFirstResponder(tv) }
             self.onClosed(self.triggerId)
@@ -472,8 +470,8 @@ internal final class DesktopMenuSession {
         case 36, 76, 49:
             if let row = highlighted, !row.isDisabled { handleRowActivation(row, inLevel: activeIdx) }
         default:
-            let chars = event.charactersIgnoringModifiers?.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let chars, chars.count == 1, let target = chars.lowercased().first, !rows.isEmpty else { return false }
+            guard let chars = event.charactersIgnoringModifiers?.dsTrimmed, chars.count == 1,
+                  let target = chars.lowercased().first, !rows.isEmpty else { return false }
             let start = hiIdx.map { ($0 + 1) % rows.count } ?? 0
             guard let match = (0..<rows.count).lazy.map({ rows[(start + $0) % rows.count] })
                 .first(where: { !$0.isDisabled && $0.title.lowercased().first == target }) else { return false }
