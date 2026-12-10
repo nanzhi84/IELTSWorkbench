@@ -2786,10 +2786,10 @@ public final class DatabaseManager: @unchecked Sendable {
             let mediaJSON = r.str(4).trimmed
             let groupImages: [QuestionGroupImageBackfillState] = mediaJSON.isEmpty ? []
                 : LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: mediaJSON).compactMap { g in
-                    let remoteCount = (g.image_urls ?? []).filter { !$0.trimmed.isEmpty }.count
-                    let reqDiagram = Self.isVisualDiagramQuestionType(g.question_type ?? "")
+                    let remoteCount = g.imageUrls.filter { !$0.trimmed.isEmpty }.count
+                    let reqDiagram = Self.isVisualDiagramQuestionType(g.questionType)
                     guard remoteCount > 0 || reqDiagram else { return nil }
-                    return (remoteCount, (g.image_local_paths ?? []).map(\.trimmed).filter { !$0.isEmpty }, reqDiagram)
+                    return (remoteCount, g.imageLocalPaths.map(\.trimmed).filter { !$0.isEmpty }, reqDiagram)
                 }
             summaryByLogId[r.i64(0), default: ([], [:])].partsByNumber[r.i(1)] = (r.bool(2), r.str(3).trimmed, groupImages)
         }
@@ -2898,7 +2898,7 @@ public final class DatabaseManager: @unchecked Sendable {
         let groupImgSQL = "SELECT question_groups_json FROM practice_materials WHERE INSTR(question_groups_json, 'image_local_paths') > 0;"
         try conn.forEachRow(groupImgSQL) { r in
             for g in LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: r.str(0)) {
-                for p in g.image_local_paths ?? [] { if let t = DataDomainUtil.nonEmpty(p) { referenced.insert(t) } }
+                for p in g.imageLocalPaths { if let t = DataDomainUtil.nonEmpty(p) { referenced.insert(t) } }
             }
         }
         return referenced
@@ -4301,9 +4301,22 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct RichnessGroupMediaLite: Decodable {
-        let question_type: String?
-        let image_urls: [String]?
-        let image_local_paths: [String]?
+        let questionType: String
+        let imageUrls: [String]
+        let imageLocalPaths: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case questionType = "question_type"
+            case imageUrls = "image_urls"
+            case imageLocalPaths = "image_local_paths"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            questionType = c.lossyStr(.questionType)
+            imageUrls = c.decodeLossyArrayIfPresent(String.self, forKey: .imageUrls)
+            imageLocalPaths = c.decodeLossyArrayIfPresent(String.self, forKey: .imageLocalPaths)
+        }
     }
 
     private func isLocalAttachmentPresent(_ path: String) -> Bool {
@@ -4404,8 +4417,8 @@ public final class DatabaseManager: @unchecked Sendable {
             if !mediaJSON.isEmpty {
                 for g in LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: mediaJSON) {
                     acc.addGroupImages(
-                        urls: g.image_urls, locals: g.image_local_paths,
-                        requiresDiagram: Self.isVisualDiagramQuestionType(g.question_type ?? ""), isCached: isLocalAttachmentPresent
+                        urls: g.imageUrls, locals: g.imageLocalPaths,
+                        requiresDiagram: Self.isVisualDiagramQuestionType(g.questionType), isCached: isLocalAttachmentPresent
                     )
                 }
             }
