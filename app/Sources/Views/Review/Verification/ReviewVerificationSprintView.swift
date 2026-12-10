@@ -101,7 +101,6 @@ struct ReviewVerificationSprintView: View {
 
     private var verificationToolbar: some View {
         let showProgress = (session.phase == .active || session.phase == .summary) && session.initialUniqueCount > 0
-        let focusLabel = session.phase == .active ? (session.currentDrill?.record.focusLabel.dsNonEmpty ?? "") : ""
 
         return DSPageToolbar(progress: showProgress ? session.progressFraction : nil) {
             DSTextButton("复盘", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回复盘 Esc", action: exitVerification)
@@ -112,15 +111,7 @@ struct ReviewVerificationSprintView: View {
                     .foregroundStyle(DS.Color.ink)
             }
         } trailing: {
-            if !focusLabel.isEmpty {
-                Text(focusLabel)
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: 240, alignment: .trailing)
-                    .help(focusLabel)
-            }
+            EmptyView()
         }
     }
 

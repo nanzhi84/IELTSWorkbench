@@ -29,6 +29,7 @@ struct SpeakingReviewView: View {
         }
 
         func resolvedSummaryEntries(for session: SpeakingSession, isLoading: Bool) -> [ReviewFlatMarkdownEntry] {
+            if resolvedReview(for: session) != nil { return [] }
             if summarySource == session.summaryMd { return summaryEntries }
             if let cached = ReviewFlatMarkdownCache.cachedEntries(for: session.summaryMd, style: .flatBody) { return cached }
             return isLoading ? [] : ReviewFlatMarkdownCache.entries(for: session.summaryMd, style: .flatBody)
@@ -318,7 +319,9 @@ struct SpeakingReviewView: View {
             let rawTurns = try db.fetchSpeakingTurns(sessionId: sessionId)
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
             let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
-            let summaryEntries = ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody)
+            let summaryEntries = (review == nil && !summaryMd.dsTrimmed.isEmpty)
+                ? ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody)
+                : []
             let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
             if elapsedMs > 50.0 {

@@ -851,7 +851,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
     public let speakingSessionId: Int64?
     public let speakingTurnId: Int64?
     public let sortOrder: Int
-    public let focusLabel: String
     public let payloadJSON: String
     public let explanation: String
     public let isPassed: Bool
@@ -871,7 +870,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         speakingSessionId: Int64? = nil,
         speakingTurnId: Int64? = nil,
         sortOrder: Int = 0,
-        focusLabel: String = "",
         payloadJSON: String = "{}",
         explanation: String = "",
         isPassed: Bool = false,
@@ -890,7 +888,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         self.speakingSessionId = speakingSessionId
         self.speakingTurnId = speakingTurnId
         self.sortOrder = sortOrder
-        self.focusLabel = focusLabel
         self.payloadJSON = payloadJSON
         self.explanation = explanation
         self.isPassed = isPassed
@@ -956,7 +953,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         case speakingSessionId = "speaking_session_id"
         case speakingTurnId = "speaking_turn_id"
         case sortOrder = "sort_order"
-        case focusLabel = "focus_label"
         case payloadJSON = "payload_json"
         case isPassed = "is_passed"
         case passedAt = "passed_at"
@@ -977,7 +973,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         try c.encOrNil(speakingSessionId, forKey: .speakingSessionId)
         try c.encOrNil(speakingTurnId, forKey: .speakingTurnId)
         try c.encode(sortOrder, forKey: .sortOrder)
-        try c.encode(focusLabel, forKey: .focusLabel)
         try c.encode(payloadJSON, forKey: .payloadJSON)
         try c.encode(explanation, forKey: .explanation)
         try c.encode(isPassed, forKey: .isPassed)
@@ -995,7 +990,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
     public var questionItemId: Int64?
     public var speakingTurnId: Int64?
     public var sortOrder: Int?
-    public var focusLabel: String
     public var clozePayload: ClozeDrillPayload?
     public var spokenPayload: SpokenShortAnswerPayload?
     public var payloadJSON: String?
@@ -1007,7 +1001,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         questionItemId: Int64? = nil,
         speakingTurnId: Int64? = nil,
         sortOrder: Int? = nil,
-        focusLabel: String = "",
         clozePayload: ClozeDrillPayload,
         explanation: String = ""
     ) {
@@ -1016,7 +1009,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         self.questionItemId = questionItemId
         self.speakingTurnId = speakingTurnId
         self.sortOrder = sortOrder
-        self.focusLabel = focusLabel.trimmed
         self.clozePayload = clozePayload
         self.spokenPayload = nil
         self.payloadJSON = nil
@@ -1029,7 +1021,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         questionItemId: Int64? = nil,
         speakingTurnId: Int64? = nil,
         sortOrder: Int? = nil,
-        focusLabel: String = "",
         spokenPayload: SpokenShortAnswerPayload,
         explanation: String = ""
     ) {
@@ -1038,7 +1029,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         self.questionItemId = questionItemId
         self.speakingTurnId = speakingTurnId
         self.sortOrder = sortOrder
-        self.focusLabel = focusLabel.trimmed
         self.clozePayload = nil
         self.spokenPayload = spokenPayload
         self.payloadJSON = nil
@@ -1051,7 +1041,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         questionItemId: Int64? = nil,
         speakingTurnId: Int64? = nil,
         sortOrder: Int? = nil,
-        focusLabel: String = "",
         payloadJSON: String,
         explanation: String = ""
     ) {
@@ -1060,7 +1049,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         self.questionItemId = questionItemId
         self.speakingTurnId = speakingTurnId
         self.sortOrder = sortOrder
-        self.focusLabel = focusLabel.trimmed
         self.clozePayload = nil
         self.spokenPayload = nil
         self.payloadJSON = payloadJSON
@@ -1073,7 +1061,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         case questionItemId = "question_item_id"
         case speakingTurnId = "speaking_turn_id"
         case sortOrder = "sort_order"
-        case focusLabel = "focus_label"
         case payloadJSON = "payload_json"
     }
 
@@ -1084,7 +1071,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         self.questionItemId = c.decInt(.questionItemId).map(Int64.init)
         self.speakingTurnId = c.decInt(.speakingTurnId).map(Int64.init)
         self.sortOrder = c.decInt(.sortOrder)
-        self.focusLabel = c.decStr(.focusLabel).trimmed
         self.explanation = c.decStr(.explanation).trimmed
         self.payloadJSON = c.decOptStr(.payloadJSON)
         self.clozePayload = nil
@@ -1125,7 +1111,6 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         try c.encOrNil(questionItemId, forKey: .questionItemId)
         try c.encOrNil(speakingTurnId, forKey: .speakingTurnId)
         try c.encOrNil(sortOrder, forKey: .sortOrder)
-        try c.encode(focusLabel, forKey: .focusLabel)
         if let clozePayload {
             try c.encode(clozePayload, forKey: .payload)
         } else if let spokenPayload {

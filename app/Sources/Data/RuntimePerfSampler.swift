@@ -133,15 +133,15 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     }
 
     public func toPerfSampleDrafts(sessionId: String = "") -> [ObsPerfSampleDraft] {
-        let baseMeta = ObsCompactJSON.encodeDictionary(["checkpoint": checkpoint])
-        let thermalMeta = ObsCompactJSON.encodeDictionary(["checkpoint": checkpoint, "label": thermal_state_label])
-        let diskMeta = ObsCompactJSON.encodeDictionary([
-            "checkpoint": checkpoint,
-            "logical_writes_bytes": "\(logical_writes_bytes)",
-            "diskio_bytes_written": "\(diskio_bytes_written)",
-        ])
+        let thermalMeta = ObsCompactJSON.encodeDictionary(["label": thermal_state_label])
+        let diskMeta: String? = (logical_writes_bytes > 0 && diskio_bytes_written > 0 && logical_writes_bytes != diskio_bytes_written)
+            ? ObsCompactJSON.encodeDictionary([
+                "logical_writes_bytes": "\(logical_writes_bytes)",
+                "diskio_bytes_written": "\(diskio_bytes_written)",
+            ])
+            : nil
         func draft(
-            _ kind: ObsPerfSampleKind, _ metric: String, _ value: Double, _ unit: String, _ meta: String? = baseMeta
+            _ kind: ObsPerfSampleKind, _ metric: String, _ value: Double, _ unit: String, _ meta: String? = nil
         ) -> ObsPerfSampleDraft {
             ObsPerfSampleDraft(
                 sessionId: sessionId, ts: timestamp, sampleKind: kind,
@@ -164,7 +164,7 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
             out.append(draft(.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", thermalMeta))
         }
         if let delta = disk_writes_delta_bytes {
-            out.append(draft(.disk, ObsPerfMetricName.diskWritesDeltaBytes, Double(delta), "bytes", diskMeta))
+            out.append(draft(.disk, ObsPerfMetricName.diskWritesDeltaBytes, Double(delta), "bytes"))
         }
         if let active_cpu_pct { out.append(draft(.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct")) }
         if let idle_wakeups_per_s { out.append(draft(.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s")) }

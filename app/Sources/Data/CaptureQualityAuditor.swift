@@ -25,7 +25,6 @@ public struct CaptureQualityMetrics: Codable, Equatable, Hashable, Sendable {
     public var duplicateQuestionNumbers: [Int] = []
     public var missingCorrectAnswerCount: Int = 0
     public var missingQuestionTextCount: Int = 0
-    public var missingTranscriptExcerptCount: Int = 0
     public var missingOfficialExplanationCount: Int = 0
     public var materialCount: Int = 0
     public var contentBlockCount: Int = 0
@@ -55,7 +54,6 @@ public struct CaptureQualityMetrics: Codable, Equatable, Hashable, Sendable {
         case duplicateQuestionNumbers = "duplicate_question_numbers"
         case missingCorrectAnswerCount = "missing_correct_answer_count"
         case missingQuestionTextCount = "missing_question_text_count"
-        case missingTranscriptExcerptCount = "missing_transcript_excerpt_count"
         case missingOfficialExplanationCount = "missing_official_explanation_count"
         case materialCount = "material_count"
         case contentBlockCount = "content_block_count"
@@ -73,6 +71,110 @@ public struct CaptureQualityMetrics: Codable, Equatable, Hashable, Sendable {
         case richnessScore = "richness_score"
         case richnessBefore = "richness_before"
         case richnessAfter = "richness_after"
+    }
+
+    public init(
+        kind: String, isFullTest: Bool = false, expectedQuestions: Int? = nil,
+        questionCount: Int = 0, partCount: Int = 0, distinctParts: [Int] = [],
+        missingQuestionNumbers: [Int] = [], duplicateQuestionNumbers: [Int] = [],
+        missingCorrectAnswerCount: Int = 0, missingQuestionTextCount: Int = 0,
+        missingOfficialExplanationCount: Int = 0, materialCount: Int = 0,
+        contentBlockCount: Int = 0, questionGroupCount: Int = 0, expectedAudioParts: Int = 0,
+        audioUrlCount: Int = 0, audioLocalCachedCount: Int = 0, failedMediaDownloads: Int = 0,
+        expectedImageCount: Int = 0, imageLocalCachedCount: Int = 0,
+        wordCount: Int? = nil, hasPromptText: Bool? = nil, hasEssayText: Bool? = nil,
+        richnessTier: Int, richnessScore: Int, richnessBefore: Int? = nil, richnessAfter: Int
+    ) {
+        self.kind = kind
+        self.isFullTest = isFullTest
+        self.expectedQuestions = expectedQuestions
+        self.questionCount = questionCount
+        self.partCount = partCount
+        self.distinctParts = distinctParts
+        self.missingQuestionNumbers = missingQuestionNumbers
+        self.duplicateQuestionNumbers = duplicateQuestionNumbers
+        self.missingCorrectAnswerCount = missingCorrectAnswerCount
+        self.missingQuestionTextCount = missingQuestionTextCount
+        self.missingOfficialExplanationCount = missingOfficialExplanationCount
+        self.materialCount = materialCount
+        self.contentBlockCount = contentBlockCount
+        self.questionGroupCount = questionGroupCount
+        self.expectedAudioParts = expectedAudioParts
+        self.audioUrlCount = audioUrlCount
+        self.audioLocalCachedCount = audioLocalCachedCount
+        self.failedMediaDownloads = failedMediaDownloads
+        self.expectedImageCount = expectedImageCount
+        self.imageLocalCachedCount = imageLocalCachedCount
+        self.wordCount = wordCount
+        self.hasPromptText = hasPromptText
+        self.hasEssayText = hasEssayText
+        self.richnessTier = richnessTier
+        self.richnessScore = richnessScore
+        self.richnessBefore = richnessBefore
+        self.richnessAfter = richnessAfter
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let score = try c.def(.richnessScore, 0)
+        self.init(
+            kind: try c.def(.kind, ""),
+            isFullTest: try c.def(.isFullTest, false),
+            expectedQuestions: try c.opt(.expectedQuestions),
+            questionCount: try c.def(.questionCount, 0),
+            partCount: try c.def(.partCount, 0),
+            distinctParts: try c.def(.distinctParts, []),
+            missingQuestionNumbers: try c.def(.missingQuestionNumbers, []),
+            duplicateQuestionNumbers: try c.def(.duplicateQuestionNumbers, []),
+            missingCorrectAnswerCount: try c.def(.missingCorrectAnswerCount, 0),
+            missingQuestionTextCount: try c.def(.missingQuestionTextCount, 0),
+            missingOfficialExplanationCount: try c.def(.missingOfficialExplanationCount, 0),
+            materialCount: try c.def(.materialCount, 0),
+            contentBlockCount: try c.def(.contentBlockCount, 0),
+            questionGroupCount: try c.def(.questionGroupCount, 0),
+            expectedAudioParts: try c.def(.expectedAudioParts, 0),
+            audioUrlCount: try c.def(.audioUrlCount, 0),
+            audioLocalCachedCount: try c.def(.audioLocalCachedCount, 0),
+            failedMediaDownloads: try c.def(.failedMediaDownloads, 0),
+            expectedImageCount: try c.def(.expectedImageCount, 0),
+            imageLocalCachedCount: try c.def(.imageLocalCachedCount, 0),
+            wordCount: try c.opt(.wordCount),
+            hasPromptText: try c.opt(.hasPromptText),
+            hasEssayText: try c.opt(.hasEssayText),
+            richnessTier: try c.def(.richnessTier, 0),
+            richnessScore: score,
+            richnessBefore: try c.opt(.richnessBefore),
+            richnessAfter: try c.def(.richnessAfter, score)
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .kind)
+        if isFullTest { try c.encode(true, forKey: .isFullTest) }
+        try c.encodeIfPresent(expectedQuestions, forKey: .expectedQuestions)
+        if questionCount > 0 { try c.encode(questionCount, forKey: .questionCount) }
+        if partCount > 0 { try c.encode(partCount, forKey: .partCount) }
+        if !distinctParts.isEmpty { try c.encode(distinctParts, forKey: .distinctParts) }
+        if !missingQuestionNumbers.isEmpty { try c.encode(missingQuestionNumbers, forKey: .missingQuestionNumbers) }
+        if !duplicateQuestionNumbers.isEmpty { try c.encode(duplicateQuestionNumbers, forKey: .duplicateQuestionNumbers) }
+        if missingCorrectAnswerCount > 0 { try c.encode(missingCorrectAnswerCount, forKey: .missingCorrectAnswerCount) }
+        if missingQuestionTextCount > 0 { try c.encode(missingQuestionTextCount, forKey: .missingQuestionTextCount) }
+        if missingOfficialExplanationCount > 0 { try c.encode(missingOfficialExplanationCount, forKey: .missingOfficialExplanationCount) }
+        if materialCount > 0 { try c.encode(materialCount, forKey: .materialCount) }
+        if contentBlockCount > 0 { try c.encode(contentBlockCount, forKey: .contentBlockCount) }
+        if questionGroupCount > 0 { try c.encode(questionGroupCount, forKey: .questionGroupCount) }
+        if expectedAudioParts > 0 { try c.encode(expectedAudioParts, forKey: .expectedAudioParts) }
+        if audioUrlCount > 0 { try c.encode(audioUrlCount, forKey: .audioUrlCount) }
+        if audioLocalCachedCount > 0 { try c.encode(audioLocalCachedCount, forKey: .audioLocalCachedCount) }
+        if failedMediaDownloads > 0 { try c.encode(failedMediaDownloads, forKey: .failedMediaDownloads) }
+        if expectedImageCount > 0 { try c.encode(expectedImageCount, forKey: .expectedImageCount) }
+        if imageLocalCachedCount > 0 { try c.encode(imageLocalCachedCount, forKey: .imageLocalCachedCount) }
+        try c.encodeIfPresent(wordCount, forKey: .wordCount)
+        try c.encodeIfPresent(hasPromptText, forKey: .hasPromptText)
+        try c.encodeIfPresent(hasEssayText, forKey: .hasEssayText)
+        try c.encode(richnessTier, forKey: .richnessTier)
+        try c.encode(richnessScore, forKey: .richnessScore)
     }
 }
 
@@ -232,7 +334,7 @@ public enum CaptureQualityAuditor {
             }
         }
 
-        var (missingCorrect, missingQText, missingUncoveredQText, missingExcerpt, missingExplanation, emptyUserAnswers) = (0, 0, 0, 0, 0, 0)
+        var (missingCorrect, missingQText, missingUncoveredQText, missingExplanation, emptyUserAnswers) = (0, 0, 0, 0, 0)
         for item in items {
             if isBlank(item.correctAnswer) { missingCorrect += 1 }
             if isBlank(item.userAnswer) { emptyUserAnswers += 1 }
@@ -240,7 +342,6 @@ public enum CaptureQualityAuditor {
                 missingQText += 1
                 if !sharedStemCoveredQNums.contains(item.qNum) { missingUncoveredQText += 1 }
             }
-            if isBlank(item.transcriptExcerpt) { missingExcerpt += 1 }
             if isBlank(item.officialExplanation) { missingExplanation += 1 }
         }
         col.addCount(missingCorrect, "missing_correct_answer", "error", "\(missingCorrect) question item(s) missing correct_answer.")
@@ -265,7 +366,7 @@ public enum CaptureQualityAuditor {
         if !distinctParts.isEmpty {
             let missingParts = distinctParts.filter { part in
                 let hasBlocks = (materialsByPart[part] ?? []).contains { !$0.contentBlocks.isEmpty }
-                return !hasBlocks && (draft.skill == .reading || !(itemsByPart[part] ?? []).contains { !isBlank($0.transcriptExcerpt) })
+                return !hasBlocks && (draft.skill == .reading || !(itemsByPart[part] ?? []).contains { !isBlank($0.officialExplanation) })
             }
             if draft.skill == .reading {
                 col.addParts(missingParts, "missing_reading_passage", "error", "Reading part(s) missing passage content blocks.")
@@ -294,8 +395,7 @@ public enum CaptureQualityAuditor {
                 else if col.checkLocalMediaCache && !cachedLocal { uncachedAudio.append(part) }
 
                 let partBlocks = mats.flatMap(\.contentBlocks)
-                let partHasAudioDuration = mats.contains { ($0.audioDurationSec ?? 0) > 0 }
-                if partBlocks.count >= 3 || (!partBlocks.isEmpty && partHasAudioDuration) {
+                if partBlocks.count >= 3 {
                     let hasAnyTimestamp = partBlocks.contains { $0.startSec != nil || $0.endSec != nil }
                     if !hasAnyTimestamp { missingTimestampParts.append(part) }
                 }
@@ -356,7 +456,7 @@ public enum CaptureQualityAuditor {
             questionCount: items.count, partCount: distinctParts.count, distinctParts: distinctParts,
             missingQuestionNumbers: missingQNums, duplicateQuestionNumbers: duplicateQNums,
             missingCorrectAnswerCount: missingCorrect, missingQuestionTextCount: missingQText,
-            missingTranscriptExcerptCount: missingExcerpt, missingOfficialExplanationCount: missingExplanation,
+            missingOfficialExplanationCount: missingExplanation,
             materialCount: materials.count, contentBlockCount: blockCount, questionGroupCount: groupCount,
             expectedAudioParts: expectedAudioParts, audioUrlCount: audioUrlCount, audioLocalCachedCount: audioLocalCachedCount,
             failedMediaDownloads: col.failedMediaDownloads, expectedImageCount: expectedImageCount,

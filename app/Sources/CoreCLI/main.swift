@@ -342,7 +342,7 @@ private func speakingInspectInfo(
             "user_transcript": j(t.userTranscript), "turn_feedback": j(t.turnFeedback), "has_analysis_json": j(dec != nil),
             "analysis_source": j(reviewSource(hasStructured: dec != nil, hasFallback: eff != nil)),
             "effective_analysis": jo(eff), "alignment_errors": j(errs), "model_answer_text": j(t.modelAnswerText),
-            "needs_agy_review": j(t.needsAgyReview), "recorded_at": jo(t.recordedAt),
+            "needs_agy_review": j(t.needsAgyReview),
             "created_at": j(t.createdAt), "updated_at": j(t.updatedAt),
         ]
         putAudio("question_audio", url: t.questionAudioUrl, local: t.questionAudioLocalPath, dur: t.questionAudioDurationSec, into: &obj)
@@ -352,10 +352,10 @@ private func speakingInspectInfo(
     }
     let sessionJSON: JSONVal = [
         "id": j(session.id), "practiced_date": j(session.practicedDate), "topic_title": j(session.topicTitle),
-        "part_scope": j(session.partScope), "duration_min": j(session.durationMin), "status": j(session.status.rawValue),
+        "part_scope": j(session.partScope), "status": j(session.status.rawValue),
         "band_overall": jo(session.bandOverall), "fc_score": jo(session.fcScore), "lr_score": jo(session.lrScore),
         "gra_score": jo(session.graScore), "p_score": jo(session.pScore), "summary_md": j(session.summaryMd),
-        "source_site": j(session.sourceSite), "capture_fingerprint": j(session.captureFingerprint),
+        "capture_fingerprint": j(session.captureFingerprint),
         "source_url": j(session.sourceUrl), "graded_at": jo(session.gradedAt),
         "created_at": j(session.createdAt), "updated_at": j(session.updatedAt),
     ]
@@ -610,7 +610,7 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
         do {
             let skills = ["listening", "reading", "writing", "speaking"]
             let errCodes = ["spelling_form", "distractor_trap", "missed_blank", "needs_review", "tfng_logic", "synonym_miss"]
-            let logCols = "practiced_date, skill, source_site, test_name, raw_score, band_score, total_questions, capture_fingerprint"
+            let logCols = "practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint"
             try insertBatched("INSERT INTO practice_logs (\(logCols))", (1...logCount).map { i in
                 let isL = (i % 2 == 0), totalQ = (i % 3 == 0) ? 40 : (isL ? 10 : 13)
                 let rawScore = max(1, min(totalQ, (totalQ * (60 + (i % 30))) / 100))
@@ -618,7 +618,7 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
                 let day = String(format: "2026-%02d-%02d", 1 + (i % 11), 1 + (i % 27))
                 let base = "剑\(14 + i % 6) Test \(1 + (i / 4) % 4)"
                 let name = (i % 3 == 0) ? base : "\(base) \(isL ? "Part" : "Passage") \(1 + i % (isL ? 4 : 3))"
-                return "('\(day)','\(isL ? "listening" : "reading")','koolearn','\(name)',\(rawScore),\(bandSQL),\(totalQ),'bench-fp-\(i)')"
+                return "('\(day)','\(isL ? "listening" : "reading")','\(name)',\(rawScore),\(bandSQL),\(totalQ),'bench-fp-\(i)')"
             })
             let qCols = "log_id, q_num, part, question_type, user_answer, correct_answer, is_correct, is_guessed, auto_error_type"
             try insertBatched("INSERT INTO question_items (\(qCols))", (1...logCount).flatMap { logIdx in
@@ -644,8 +644,8 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
                      'Overall, renewable energy rose sharply.', 182, 'graded', 6.5, 6.5, 6.5, 6.5, 6.0),
                     ('task2', '剑18 Test 1 Task 2', 'Some believe remote work improves productivity.',
                      'Although remote work offers flexibility, collaboration remains vital.', 278, 'graded', 7.0, 7.0, 7.0, 7.0, 6.5);
-                INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score)
-                    VALUES ('2026-12-01', 'Urban Transport', 14, 6.5, 6.5, 6.5, 6.0, 6.5);
+                INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, gra_score, p_score)
+                    VALUES ('2026-12-01', 'Urban Transport', 6.5, 6.5, 6.5, 6.0, 6.5);
                 INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{}');
                 INSERT INTO plan_tasks (plan_id, sort_order, skill, title, is_done)
                     VALUES (1, 1, 'listening', 'Review Part 3 distractors', 0), (1, 2, 'reading', 'Drill TFNG logic', 1);
@@ -717,7 +717,7 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     ]
     let batch: [ListeningClassificationInput] = (1...batchSize).map { i in
         let t = templates[i % 8]
-        return .init(qNum: i, part: t.0, userAnswer: t.1, correctAnswer: t.2, isCorrect: t.3, isGuessed: t.4, transcriptExcerpt: t.5)
+        return .init(qNum: i, part: t.0, userAnswer: t.1, correctAnswer: t.2, isCorrect: t.3, isGuessed: t.4, officialExplanation: t.5)
     }
     let classifyUs = benchMeanMicros(coldRuns) { _ = ErrorClassifier.classifyListening(batch) }
     let classifyOps = Double(batchSize) / max(classifyUs / 1_000_000.0, 1e-9)
@@ -1337,7 +1337,7 @@ private func handleObsRecordBatch(args: [String]) throws {
             runId: r.str("run_id") ?? "", sessionId: r.str("session_id") ?? "", ts: r.str("ts") ?? "",
             sourceUrl: try r.reqStr("source_url"), pageKind: try r.reqStr("page_kind"),
             captureFingerprint: r.str("capture_fingerprint"), outcome: outcome,
-            jsRetries: r.int("js_retries") ?? 0, parseMs: r.dbl("parse_ms") ?? 0, mediaMs: r.dbl("media_ms") ?? 0,
+            parseMs: r.dbl("parse_ms") ?? 0, mediaMs: r.dbl("media_ms") ?? 0,
             dbMs: r.dbl("db_ms") ?? 0, payloadBytes: r.int("payload_bytes") ?? 0,
             errorCode: r.str("error_code"), errorDetail: r.str("error_detail"), rawCaptureId: r.int64("raw_capture_id"),
             qualityJSON: r.str("quality_json"), anomaliesJSON: r.str("anomalies_json"),
@@ -2662,9 +2662,8 @@ private func runCLI() throws {
             ))
         case "speaking":
             draft = .speaking(.init(
-                sourceSite: "web", topicTitle: inp.str("topic_title") ?? inp.str("test_name") ?? "Audit Speaking",
+                topicTitle: inp.str("topic_title") ?? inp.str("test_name") ?? "Audit Speaking",
                 partScope: inp.str("part_scope") ?? "", practicedDate: inp.str("practiced_date") ?? DateFormatting.todayISODate(),
-                durationMin: inp.int("duration_min"),
                 questions: try inp.decodeArray(CapturedSpeakingQuestionDraft.self, forKey: "questions"),
                 captureFingerprint: "", sourceUrl: inp.str("source_url") ?? ""
             ))

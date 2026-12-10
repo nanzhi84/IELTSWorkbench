@@ -172,7 +172,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
         }
         let stageRaw = Int((settingsMap["active_stage"] ?? "").trimmed) ?? 1
         self.init(
-            schemaVersion: settingsMap["schema_version"] ?? "8.0",
+            schemaVersion: settingsMap["schema_version"] ?? "9.1",
             returnDate: settingsMap["return_date"] ?? "2027-03-01",
             stage1Overall: band("stage1_overall", fallback: 6.5),
             stage1Min: band("stage1_min", fallback: 6.0),
@@ -217,7 +217,7 @@ internal enum LenientJSON {
 
     static let sortedEncoder: JSONEncoder = {
         let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys]
+        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return e
     }()
 
@@ -475,6 +475,20 @@ public struct QuestionGroup: Codable, Identifiable, Hashable, Sendable {
             imageUrls: c.decTrimmedStringsOrNil(.imageUrls), imageLocalPaths: c.decTrimmedStringsOrNil(.imageLocalPaths)
         )
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(groupIndex, forKey: .groupIndex)
+        try c.encode(qStart, forKey: .qStart)
+        try c.encode(qEnd, forKey: .qEnd)
+        try c.encode(questionType, forKey: .questionType)
+        try c.encode(instruction, forKey: .instruction)
+        try c.encode(sharedStem, forKey: .sharedStem)
+        try c.encode(options, forKey: .options)
+        if allowReuse { try c.encode(true, forKey: .allowReuse) }
+        try c.encodeIfPresent(imageUrls, forKey: .imageUrls)
+        try c.encodeIfPresent(imageLocalPaths, forKey: .imageLocalPaths)
+    }
 }
 
 public struct ParaphrasePair: Codable, Hashable, Sendable {
@@ -536,6 +550,17 @@ extension EvidenceAnchor {
             audioStartSec: c.decDbl(.audioStartSec), audioEndSec: c.decDbl(.audioEndSec)
         )
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(blockId, forKey: .blockId)
+        try c.encode(blockLabel, forKey: .blockLabel)
+        try c.encode(evidenceQuote, forKey: .evidenceQuote)
+        try c.encode(secondaryQuotes, forKey: .secondaryQuotes)
+        try c.encode(paraphrasePairs, forKey: .paraphrasePairs)
+        try c.encodeIfPresent(audioStartSec, forKey: .audioStartSec)
+    }
 }
 
 public struct PracticeMaterial: Codable, Identifiable, Hashable, Sendable {
@@ -543,31 +568,27 @@ public struct PracticeMaterial: Codable, Identifiable, Hashable, Sendable {
     public let logId: Int64
     public let part: Int
     public let title: String
-    public let subtitle: String
     public let contentBlocks: [ContentBlock]
     public let questionGroups: [QuestionGroup]
     public let audioUrl: String
     public let audioLocalPath: String
-    public let audioDurationSec: Double?
     public let createdAt: String
     public let updatedAt: String
 
     public init(
-        id: Int64, logId: Int64, part: Int, title: String = "", subtitle: String = "",
+        id: Int64, logId: Int64, part: Int, title: String = "",
         contentBlocks: [ContentBlock] = [], questionGroups: [QuestionGroup] = [],
-        audioUrl: String = "", audioLocalPath: String = "", audioDurationSec: Double? = nil,
+        audioUrl: String = "", audioLocalPath: String = "",
         createdAt: String = "", updatedAt: String = ""
     ) {
         self.id = id
         self.logId = logId
         self.part = part
         self.title = title
-        self.subtitle = subtitle
         self.contentBlocks = contentBlocks
         self.questionGroups = questionGroups
         self.audioUrl = audioUrl
         self.audioLocalPath = audioLocalPath
-        self.audioDurationSec = audioDurationSec
         self.createdAt = createdAt
         self.updatedAt = updatedAt
     }
@@ -585,47 +606,41 @@ public struct PracticeMaterial: Codable, Identifiable, Hashable, Sendable {
 public struct PracticeMaterialDraft: Codable, Hashable, Sendable {
     public var part: Int
     public var title: String
-    public var subtitle: String
     public var contentBlocks: [ContentBlock]
     public var questionGroups: [QuestionGroup]
     public var audioUrl: String
     public var audioLocalPath: String
-    public var audioDurationSec: Double?
 
     public init(
-        part: Int, title: String = "", subtitle: String = "",
+        part: Int, title: String = "",
         contentBlocks: [ContentBlock] = [], questionGroups: [QuestionGroup] = [],
-        audioUrl: String = "", audioLocalPath: String = "", audioDurationSec: Double? = nil
+        audioUrl: String = "", audioLocalPath: String = ""
     ) {
         self.part = part
         self.title = title
-        self.subtitle = subtitle
         self.contentBlocks = contentBlocks
         self.questionGroups = questionGroups
         self.audioUrl = audioUrl
         self.audioLocalPath = audioLocalPath
-        self.audioDurationSec = audioDurationSec
     }
 
     public var contentBlocksJSON: String { LenientJSON.encodeArray(contentBlocks) }
     public var questionGroupsJSON: String { LenientJSON.encodeArray(questionGroups) }
 
     private enum CodingKeys: String, CodingKey {
-        case part, title, subtitle
+        case part, title
         case contentBlocks = "content_blocks"
         case questionGroups = "question_groups"
         case audioUrl = "audio_url"
         case audioLocalPath = "audio_local_path"
-        case audioDurationSec = "audio_duration_sec"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            part: try c.def(.part, 1), title: try c.def(.title, ""), subtitle: try c.def(.subtitle, ""),
+            part: try c.def(.part, 1), title: try c.def(.title, ""),
             contentBlocks: try c.def(.contentBlocks, []), questionGroups: try c.def(.questionGroups, []),
-            audioUrl: try c.def(.audioUrl, ""), audioLocalPath: try c.def(.audioLocalPath, ""),
-            audioDurationSec: try c.opt(.audioDurationSec)
+            audioUrl: try c.def(.audioUrl, ""), audioLocalPath: try c.def(.audioLocalPath, "")
         )
     }
 }
@@ -634,14 +649,11 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
     public let practicedDate: String
     public let skill: Skill
-    public let sourceSite: String
     public let testName: String
-    public let durationMin: Int?
     public let rawScore: Int?
     public let bandScore: Double?
     public var totalQuestions: Int = 0
     public let partBreakdownJSON: String
-    public let criteriaJSON: String
     public let notes: String
     public let writingSubmissionId: Int64?
     public let speakingSessionId: Int64?
@@ -750,7 +762,6 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
     public let correctAnswer: String
     public let isCorrect: Bool
     public let isGuessed: Bool
-    public let transcriptExcerpt: String
     public let autoErrorType: String
     public let agyErrorType: String
     public let agyDiagnosis: String
@@ -763,7 +774,7 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: Int64, logId: Int64, qNum: Int, part: Int, questionType: String, questionText: String,
         userAnswer: String, correctAnswer: String, isCorrect: Bool, isGuessed: Bool,
-        transcriptExcerpt: String, autoErrorType: String, agyErrorType: String, agyDiagnosis: String,
+        autoErrorType: String, agyErrorType: String, agyDiagnosis: String,
         createdAt: String, groupIndex: Int? = nil, optionsJson: String = "[]",
         officialExplanation: String = "", evidenceAnchorJson: String = "{}"
     ) {
@@ -777,7 +788,6 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
         self.correctAnswer = correctAnswer
         self.isCorrect = isCorrect
         self.isGuessed = isGuessed
-        self.transcriptExcerpt = transcriptExcerpt
         self.autoErrorType = autoErrorType
         self.agyErrorType = agyErrorType
         self.agyDiagnosis = agyDiagnosis
@@ -791,9 +801,7 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
     public var decodedOptions: [QuestionOption] { LenientJSON.decodeLossyArray(QuestionOption.self, from: optionsJson) }
     public var decodedEvidenceAnchor: EvidenceAnchor? { EvidenceAnchor.decode(from: evidenceAnchorJson) }
 
-    public var effectiveOfficialExplanation: String {
-        DataDomainUtil.nonEmpty(officialExplanation) ?? transcriptExcerpt.trimmed
-    }
+    public var effectiveOfficialExplanation: String { officialExplanation.trimmed }
 
     public var effectiveErrorType: String {
         DataDomainUtil.nonEmpty(agyErrorType)
@@ -889,7 +897,6 @@ public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
     public let practicedDate: String
     public let topicTitle: String
     public var partScope: String = ""
-    public var durationMin: Int = 0
     public var status: SpeakingStatus = .graded
     public var bandOverall: Double? = nil
     public var fcScore: Double? = nil
@@ -898,7 +905,6 @@ public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
     public var pScore: Double? = nil
     public var summaryMd: String = ""
     public var reviewJSON: String = "{}"
-    public var sourceSite: String = "agy_voice"
     public var captureFingerprint: String = ""
     public var sourceUrl: String = ""
     public var gradedAt: String? = nil
@@ -928,7 +934,6 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
     public var modelAnswerText: String = ""
     public var modelAnswerAudioLocalPath: String = ""
     public var modelAnswerAudioDurationSec: Double? = nil
-    public var recordedAt: String? = nil
     public let createdAt: String
     public let updatedAt: String
 
@@ -1819,7 +1824,6 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
     public let correctAnswer: String
     public let isCorrect: Bool
     public var isGuessed: Bool
-    public let transcriptExcerpt: String
     public var autoErrorType: String
     public let groupIndex: Int?
     public let options: [QuestionOption]
@@ -1828,7 +1832,7 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
     public init(
         qNum: Int, part: Int, questionType: String = "", questionText: String = "",
         userAnswer: String, correctAnswer: String, isCorrect: Bool, isGuessed: Bool = false,
-        transcriptExcerpt: String = "", autoErrorType: String = "", groupIndex: Int? = nil,
+        autoErrorType: String = "", groupIndex: Int? = nil,
         options: [QuestionOption] = [], officialExplanation: String = ""
     ) {
         self.qNum = qNum
@@ -1839,7 +1843,6 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
         self.correctAnswer = correctAnswer
         self.isCorrect = isCorrect
         self.isGuessed = isGuessed
-        self.transcriptExcerpt = transcriptExcerpt
         self.autoErrorType = autoErrorType
         self.groupIndex = groupIndex
         self.options = options
@@ -1857,32 +1860,35 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
         case correctAnswer = "correct_answer"
         case isCorrect = "is_correct"
         case isGuessed = "is_guessed"
-        case transcriptExcerpt = "transcript_excerpt"
         case autoErrorType = "auto_error_type"
         case groupIndex = "group_index"
         case officialExplanation = "official_explanation"
     }
 
+    private enum LegacyCodingKeys: String, CodingKey {
+        case transcriptExcerpt = "transcript_excerpt"
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        let rawExplanation = try c.def(.officialExplanation, "")
+        let legacyTranscript = (try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.transcriptExcerpt) ?? ""
         self.init(
             qNum: try c.req(.qNum), part: try c.def(.part, 1),
             questionType: try c.def(.questionType, ""), questionText: try c.def(.questionText, ""),
             userAnswer: try c.def(.userAnswer, ""), correctAnswer: try c.def(.correctAnswer, ""),
             isCorrect: try c.req(.isCorrect), isGuessed: try c.def(.isGuessed, false),
-            transcriptExcerpt: try c.def(.transcriptExcerpt, ""), autoErrorType: try c.def(.autoErrorType, ""),
+            autoErrorType: try c.def(.autoErrorType, ""),
             groupIndex: try c.opt(.groupIndex), options: try c.def(.options, []),
-            officialExplanation: try c.def(.officialExplanation, "")
+            officialExplanation: DataDomainUtil.nonEmpty(rawExplanation) ?? legacyTranscript
         )
     }
 }
 
 public struct CapturedObjectiveTestDraft: Codable, Hashable, Sendable {
     public let skill: Skill
-    public var sourceSite: String
     public var testName: String
     public var practicedDate: String
-    public var durationMin: Int?
     public var rawScore: Int
     public var bandScore: Double?
     public var totalQuestions: Int
@@ -1894,17 +1900,15 @@ public struct CapturedObjectiveTestDraft: Codable, Hashable, Sendable {
     public var materials: [PracticeMaterialDraft]
 
     public init(
-        skill: Skill, sourceSite: String = "web", testName: String,
-        practicedDate: String = DateFormatting.todayISODate(), durationMin: Int? = nil,
+        skill: Skill, testName: String,
+        practicedDate: String = DateFormatting.todayISODate(),
         rawScore: Int, bandScore: Double?, totalQuestions: Int? = nil,
         partBreakdown: [String: Int], items: [CapturedQuestionDraft], notes: String = "",
         captureFingerprint: String = "", sourceUrl: String = "", materials: [PracticeMaterialDraft] = []
     ) {
         self.skill = skill
-        self.sourceSite = sourceSite
         self.testName = testName
         self.practicedDate = practicedDate
-        self.durationMin = durationMin
         self.rawScore = rawScore
         self.bandScore = bandScore
         self.totalQuestions = totalQuestions ?? items.count
@@ -2008,13 +2012,12 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
     public var userAudioLocalPath: String
     public var userAudioDurationSec: Double?
     public var userTranscript: String
-    public var recordedAt: String?
 
     public init(
         part: Int = 1, turnOrder: Int = 1, sourceQuestionKey: String = "", examinerQuestion: String = "",
         questionAudioUrl: String = "", questionAudioLocalPath: String = "", questionAudioDurationSec: Double? = nil,
         userAudioUrl: String = "", userAudioLocalPath: String = "", userAudioDurationSec: Double? = nil,
-        userTranscript: String = "", recordedAt: String? = nil
+        userTranscript: String = ""
     ) {
         self.part = min(3, max(1, part))
         self.turnOrder = max(1, turnOrder)
@@ -2027,7 +2030,6 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
         self.userAudioLocalPath = userAudioLocalPath
         self.userAudioDurationSec = userAudioDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
         self.userTranscript = userTranscript
-        self.recordedAt = recordedAt
     }
 
     public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
@@ -2053,7 +2055,6 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
         case userAudioLocalPath = "user_audio_local_path"
         case userAudioDurationSec = "user_audio_duration_sec"
         case userTranscript = "user_transcript"
-        case recordedAt = "recorded_at"
     }
 
     public init(from decoder: Decoder) throws {
@@ -2065,31 +2066,27 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
             questionAudioDurationSec: c.decDbl(.questionAudioDurationSec),
             userAudioUrl: c.decStr(.userAudioUrl), userAudioLocalPath: c.decStr(.userAudioLocalPath),
             userAudioDurationSec: c.decDbl(.userAudioDurationSec),
-            userTranscript: c.decStr(.userTranscript), recordedAt: c.decOptStr(.recordedAt)
+            userTranscript: c.decStr(.userTranscript)
         )
     }
 }
 
 public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
-    public var sourceSite: String
     public var topicTitle: String
     public var partScope: String
     public var practicedDate: String
-    public var durationMin: Int?
     public var questions: [CapturedSpeakingQuestionDraft]
     public var captureFingerprint: String
     public var sourceUrl: String
 
     public init(
-        sourceSite: String = "web", topicTitle: String, partScope: String = "",
-        practicedDate: String = DateFormatting.todayISODate(), durationMin: Int? = nil,
+        topicTitle: String, partScope: String = "",
+        practicedDate: String = DateFormatting.todayISODate(),
         questions: [CapturedSpeakingQuestionDraft], captureFingerprint: String = "", sourceUrl: String = ""
     ) {
-        self.sourceSite = sourceSite
         self.topicTitle = topicTitle
         self.partScope = partScope
         self.practicedDate = practicedDate
-        self.durationMin = durationMin
         self.questions = questions
         self.captureFingerprint = captureFingerprint
         self.sourceUrl = sourceUrl
@@ -2098,11 +2095,9 @@ public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
     public var recordedQuestionCount: Int { questions.filter(\.hasUserAudio).count }
 
     private enum CodingKeys: String, CodingKey {
-        case sourceSite = "source_site"
         case topicTitle = "topic_title"
         case partScope = "part_scope"
         case practicedDate = "practiced_date"
-        case durationMin = "duration_min"
         case questions
         case captureFingerprint = "capture_fingerprint"
         case sourceUrl = "source_url"
@@ -2111,9 +2106,8 @@ public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            sourceSite: c.decStr(.sourceSite, "web"), topicTitle: c.decStr(.topicTitle), partScope: c.decStr(.partScope),
+            topicTitle: c.decStr(.topicTitle), partScope: c.decStr(.partScope),
             practicedDate: DataDomainUtil.nonEmpty(c.decStr(.practicedDate)) ?? DateFormatting.todayISODate(),
-            durationMin: c.decInt(.durationMin),
             questions: c.decLossy(CapturedSpeakingQuestionDraft.self, .questions),
             captureFingerprint: c.decStr(.captureFingerprint), sourceUrl: c.decStr(.sourceUrl)
         )
@@ -2181,7 +2175,6 @@ extension CaptureDraft: Encodable {
             try c.put("topic_title", d.topicTitle)
             try c.put("part_scope", d.partScope)
             try c.put("practiced_date", d.practicedDate)
-            try c.putNil("duration_min", d.durationMin)
             try c.put("questions", d.questions)
             try c.put("capture_fingerprint", d.captureFingerprint)
             try c.put("source_url", d.sourceUrl)

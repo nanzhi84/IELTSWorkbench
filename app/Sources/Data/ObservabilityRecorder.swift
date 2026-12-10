@@ -64,8 +64,11 @@ public actor ObservabilityRecorder {
         type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
         durationMs: Int? = nil, meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
     ) {
-        let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(meta)
-        let resolvedMetaJSON = metaJSON ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
+        let sanitizedMeta = ObsCompactJSON.sanitizeUIEventMetaDictionary(
+            ObsSanitizer.sanitizeMetaDictionary(meta), eventType: type.rawValue
+        )
+        let resolvedMetaJSON = ObsCompactJSON.normalizeUIEventMetaJSON(metaJSON, eventType: type.rawValue)
+            ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
         let eventTS = ts ?? ""
         if type == .uiError {
             let msg = sanitizedMeta?["message"] ?? sanitizedMeta?["error"] ?? sanitizedMeta?["detail"] ?? entityId ?? "UI error"
@@ -93,15 +96,16 @@ public actor ObservabilityRecorder {
     }
 
     public nonisolated func recordUIEvent(_ draft: ObsUIEventDraft) {
+        let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
         if draft.eventType == ObsUIEventType.uiError.rawValue {
             recordRecentError(
                 source: draft.entityType ?? "ui",
                 code: draft.entityId,
-                message: draft.metaJSON ?? "UI error",
+                message: normalizedMeta ?? "UI error",
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
-        enqueueStamped(draft) { $0.batch.uiEvents.append($1) }
+        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.uiEvents.append($1) }
     }
 
     @discardableResult
@@ -141,7 +145,7 @@ public actor ObservabilityRecorder {
         recordPerfSample(ObsPerfSampleDraft(
             sessionId: sessionId, ts: ts ?? "", sampleKind: kind,
             metricName: metricName, value: value, unit: unit,
-            metaJSON: metaJSON ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
+            metaJSON: ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON) ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
         ))
     }
 

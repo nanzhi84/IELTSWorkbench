@@ -885,8 +885,8 @@ public final class DatabaseManager: @unchecked Sendable {
     private var slowQueryCountValue: Int64 = 0
     private var maxQueryMsValue: Double = 0
 
-    internal static let currentSchemaVersionString = "9.0"
-    private static let currentUserVersion: Int64 = 900
+    internal static let currentSchemaVersionString = "9.1"
+    private static let currentUserVersion: Int64 = 901
     private static let maxBusyRetries = 6
     private static let busyRetryBaseMicros: UInt32 = 2_000
     internal static let slowQueryThresholdNs: UInt64 = 100_000_000
@@ -1548,6 +1548,18 @@ public final class DatabaseManager: @unchecked Sendable {
         "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
         "idx_clips_mastered_updated", "idx_clips_skill_source_updated", "idx_clips_dedup_norm",
         "idx_clips_dedup_selected", "idx_clips_skill_trim_source", "idx_clips_skill_lower_source_updated",
+        "idx_materials_log", "idx_raw_captures_status", "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+    ]
+
+    private static let obsoleteColumns: [(table: String, cols: [String])] = [
+        ("practice_logs", ["criteria_json", "source_site", "duration_min"]),
+        ("speaking_sessions", ["source_site", "duration_min"]),
+        ("practice_materials", ["subtitle", "audio_duration_sec"]),
+        ("speaking_turns", ["recorded_at"]),
+        ("question_items", ["transcript_excerpt"]),
+        ("obs_capture_runs", ["js_retries"]),
+        ("obs_sessions", ["process_name"]),
+        ("review_drills", ["focus_label"]),
     ]
 
     private static func sqlQuotedList(_ items: [String]) -> String { items.map { "'\($0)'" }.joined(separator: ", ") }
@@ -1585,23 +1597,37 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let fastSchemaReadySQL = """
     SELECT CASE WHEN
         SUM(CASE WHEN type = 'table' AND name IN (
-            'practice_logs', 'writing_submissions', 'speaking_sessions', 'speaking_turns', 'study_clips',
+            'settings', 'practice_logs', 'question_items', 'practice_materials', 'raw_captures',
+            'writing_submissions', 'speaking_sessions', 'speaking_turns', 'study_clips',
             'plans', 'plan_tasks', 'review_drills', 'obs_sessions', 'obs_ui_events', 'obs_audio_play_spans',
             'obs_capture_runs', 'obs_perf_samples'
-        ) THEN 1 ELSE 0 END) = 13
+        ) THEN 1 ELSE 0 END) = 17
+        AND SUM(CASE WHEN type = 'table' AND name = 'practice_logs'
+            AND INSTR(LOWER(sql), 'criteria_json') = 0 AND INSTR(LOWER(sql), 'source_site') = 0
+            AND INSTR(LOWER(sql), 'duration_min') = 0 THEN 1 ELSE 0 END) = 1
+        AND SUM(CASE WHEN type = 'table' AND name = 'question_items'
+            AND INSTR(LOWER(sql), 'official_explanation') > 0 AND INSTR(LOWER(sql), 'transcript_excerpt') = 0 THEN 1 ELSE 0 END) = 1
+        AND SUM(CASE WHEN type = 'table' AND name = 'practice_materials'
+            AND INSTR(LOWER(sql), 'subtitle') = 0 AND INSTR(LOWER(sql), 'audio_duration_sec') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'study_clips' AND INSTR(LOWER(sql), 'priority') > 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'speaking_sessions'
-            AND INSTR(LOWER(sql), 'capture_fingerprint') > 0 AND INSTR(LOWER(sql), 'review_json') > 0 THEN 1 ELSE 0 END) = 1
+            AND INSTR(LOWER(sql), 'capture_fingerprint') > 0 AND INSTR(LOWER(sql), 'review_json') > 0
+            AND INSTR(LOWER(sql), 'source_site') = 0 AND INSTR(LOWER(sql), 'duration_min') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'speaking_turns'
-            AND INSTR(LOWER(sql), 'analysis_json') > 0 AND INSTR(LOWER(sql), 'model_answer_audio_local_path') > 0 THEN 1 ELSE 0 END) = 1
+            AND INSTR(LOWER(sql), 'analysis_json') > 0 AND INSTR(LOWER(sql), 'model_answer_audio_local_path') > 0
+            AND INSTR(LOWER(sql), 'recorded_at') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'plans'
             AND INSTR(LOWER(sql), 'diagnosis_summary') = 0 AND INSTR(LOWER(sql), 'top_weaknesses_json') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'plan_tasks' AND INSTR(LOWER(sql), 'detail') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'review_drills'
-            AND INSTR(LOWER(sql), 'payload_json') > 0 AND INSTR(LOWER(sql), 'is_passed') > 0 THEN 1 ELSE 0 END) = 1
+            AND INSTR(LOWER(sql), 'payload_json') > 0 AND INSTR(LOWER(sql), 'is_passed') > 0
+            AND INSTR(LOWER(sql), 'focus_label') = 0 THEN 1 ELSE 0 END) = 1
+        AND SUM(CASE WHEN type = 'table' AND name = 'obs_sessions'
+            AND INSTR(LOWER(sql), 'process_name') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'obs_capture_runs'
             AND INSTR(LOWER(sql), 'saved_log_id') > 0 AND INSTR(LOWER(sql), 'target_table') > 0
-            AND INSTR(LOWER(sql), 'attempt_group_id') > 0 AND INSTR(LOWER(sql), 'parse_source') > 0 THEN 1 ELSE 0 END) = 1
+            AND INSTR(LOWER(sql), 'attempt_group_id') > 0 AND INSTR(LOWER(sql), 'parse_source') > 0
+            AND INSTR(LOWER(sql), 'js_retries') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'index'
             AND (\(upgradedIndexChecksSQL) OR name IN (\(sqlQuotedList(coreCoveringIndexNames + obsIndexNames + reviewDrillsIndexNames)))) THEN 1 ELSE 0 END) = \(expectedFastSchemaIndexCount)
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(obsoleteIndexNames))) THEN 1 ELSE 0 END) = 0
@@ -1629,7 +1655,6 @@ public final class DatabaseManager: @unchecked Sendable {
         ("speaking_sessions", "TEXT NOT NULL DEFAULT ''", ["part_scope", "capture_fingerprint", "source_url", "updated_at"]),
         ("speaking_sessions", "TEXT NOT NULL DEFAULT 'graded' CHECK (status IN ('recorded','graded'))", ["status"]),
         ("speaking_sessions", "TEXT NOT NULL DEFAULT '{}'", ["review_json"]),
-        ("speaking_sessions", "TEXT NOT NULL DEFAULT 'agy_voice'", ["source_site"]),
         ("speaking_sessions", "TEXT", ["graded_at"]),
         ("speaking_turns", "TEXT NOT NULL DEFAULT ''", [
             "source_question_key", "question_audio_url", "question_audio_local_path", "user_audio_url",
@@ -1637,7 +1662,6 @@ public final class DatabaseManager: @unchecked Sendable {
         ]),
         ("speaking_turns", "REAL", ["question_audio_duration_sec", "user_audio_duration_sec", "model_answer_audio_duration_sec"]),
         ("speaking_turns", "TEXT NOT NULL DEFAULT '{}'", ["analysis_json"]),
-        ("speaking_turns", "TEXT", ["recorded_at"]),
         ("question_items", "INTEGER", ["group_index"]),
         ("question_items", "TEXT NOT NULL DEFAULT '[]'", ["options_json"]),
         ("question_items", "TEXT NOT NULL DEFAULT ''", ["official_explanation"]),
@@ -1673,6 +1697,7 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         try rebuildLegacyTablesIfNeededUnlocked(on: conn)
         try inTransaction(on: conn) {
+            try migrateTranscriptExcerptUnlocked(on: conn)
             try deduplicateQuestionItemsUnlocked(on: conn)
             try executeRaw(
                 """
@@ -1688,12 +1713,36 @@ public final class DatabaseManager: @unchecked Sendable {
             try upgradeLegacyIndexesUnlocked(on: conn)
             try executeRaw(Self.postMigrationIndexSQL, on: conn)
             try executeRaw(Self.coveringIndexSQL, on: conn)
+            try dropObsoleteColumnsUnlocked(on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
             try executeRaw("PRAGMA user_version = \(Self.currentUserVersion);", on: conn)
         }
         try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
         conn.clearStatementCache()
         invalidateStudyClipDedupCacheUnlocked()
+    }
+
+    private func migrateTranscriptExcerptUnlocked(on conn: SQLiteConnection) throws {
+        let cols = try fetchTableColumnsUnlocked(table: "question_items", on: conn)
+        guard cols["transcript_excerpt"] != nil, cols["official_explanation"] != nil else { return }
+        try executeRaw(
+            """
+            UPDATE question_items
+            SET official_explanation = transcript_excerpt
+            WHERE TRIM(COALESCE(official_explanation, '')) = ''
+              AND TRIM(COALESCE(transcript_excerpt, '')) != '';
+            """,
+            on: conn
+        )
+    }
+
+    private func dropObsoleteColumnsUnlocked(on conn: SQLiteConnection) throws {
+        for group in Self.obsoleteColumns {
+            let existing = try fetchTableColumnsUnlocked(table: group.table, on: conn)
+            for col in group.cols where existing[col] != nil {
+                try executeRaw("ALTER TABLE \(group.table) DROP COLUMN \(col);", on: conn)
+            }
+        }
     }
 
     private func upgradeLegacyIndexesUnlocked(on conn: SQLiteConnection) throws {
@@ -2561,10 +2610,10 @@ public final class DatabaseManager: @unchecked Sendable {
             let (testName, _, _) = testNamePool.intern(r.stmt, index: 3)
             logs.append(PracticeLog(
                 id: logId, practicedDate: lastDate.columnString(r.stmt, index: 1), skill: parsedSkill,
-                sourceSite: "", testName: testName, durationMin: nil,
+                testName: testName,
                 rawScore: r.optInt(4), bandScore: bandScore, totalQuestions: effectiveTotal,
                 partBreakdownJSON: ((dashboardMode && isObjective) || needsPartMeta) ? r.jsonObj(7) : "{}",
-                criteriaJSON: "{}", notes: "", writingSubmissionId: nil, speakingSessionId: nil,
+                notes: "", writingSubmissionId: nil, speakingSessionId: nil,
                 createdAt: lastCreated.columnString(r.stmt, index: 8), captureFingerprint: "", sourceUrl: ""
             ))
         }
@@ -2582,11 +2631,11 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static let practiceLogFullSelectSQL = """
-    SELECT pl.id, pl.practiced_date, pl.skill, pl.source_site, pl.test_name, pl.duration_min,
+    SELECT pl.id, pl.practiced_date, pl.skill, pl.test_name,
            pl.raw_score, pl.band_score,
            CASE WHEN pl.total_questions > 0 THEN pl.total_questions
                 ELSE (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id) END AS effective_total_questions,
-           pl.part_breakdown_json, pl.criteria_json, pl.notes,
+           pl.part_breakdown_json, pl.notes,
            pl.writing_submission_id, pl.speaking_session_id, pl.created_at, pl.capture_fingerprint, pl.source_url
     FROM practice_logs pl
     """
@@ -2597,11 +2646,11 @@ public final class DatabaseManager: @unchecked Sendable {
             return nil
         }
         return PracticeLog(
-            id: r.i64(0), practicedDate: r.str(1), skill: parsedSkill, sourceSite: r.str(3), testName: r.str(4),
-            durationMin: r.optInt(5), rawScore: r.optInt(6), bandScore: r.optDbl(7), totalQuestions: r.i(8),
-            partBreakdownJSON: r.str(9), criteriaJSON: r.str(10), notes: r.str(11),
-            writingSubmissionId: r.optI64(12), speakingSessionId: r.optI64(13),
-            createdAt: createdCache.columnString(r.stmt, index: 14), captureFingerprint: r.str(15), sourceUrl: r.str(16)
+            id: r.i64(0), practicedDate: r.str(1), skill: parsedSkill, testName: r.str(3),
+            rawScore: r.optInt(4), bandScore: r.optDbl(5), totalQuestions: r.i(6),
+            partBreakdownJSON: r.str(7), notes: r.str(8),
+            writingSubmissionId: r.optI64(9), speakingSessionId: r.optI64(10),
+            createdAt: createdCache.columnString(r.stmt, index: 11), captureFingerprint: r.str(12), sourceUrl: r.str(13)
         )
     }
 
@@ -2659,7 +2708,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private static let questionItemsByLogSQL = """
     SELECT id, log_id, q_num, part, question_type, question_text, user_answer, correct_answer,
-           is_correct, is_guessed, transcript_excerpt, auto_error_type, agy_error_type, agy_diagnosis,
+           is_correct, is_guessed, auto_error_type, agy_error_type, agy_diagnosis,
            created_at, group_index, options_json, official_explanation, evidence_anchor_json
     FROM question_items WHERE log_id = ? ORDER BY q_num ASC, id ASC;
     """
@@ -2670,10 +2719,10 @@ public final class DatabaseManager: @unchecked Sendable {
             QuestionItem(
                 id: r.i64(0), logId: r.i64(1), qNum: r.i(2), part: r.i(3),
                 questionType: r.str(4), questionText: r.str(5), userAnswer: r.str(6), correctAnswer: r.str(7),
-                isCorrect: r.bool(8), isGuessed: r.bool(9), transcriptExcerpt: r.str(10),
-                autoErrorType: r.str(11), agyErrorType: r.str(12), agyDiagnosis: r.str(13),
-                createdAt: lastCreated.columnString(r.stmt, index: 14), groupIndex: r.optInt(15),
-                optionsJson: r.str(16), officialExplanation: r.str(17), evidenceAnchorJson: r.str(18)
+                isCorrect: r.bool(8), isGuessed: r.bool(9),
+                autoErrorType: r.str(10), agyErrorType: r.str(11), agyDiagnosis: r.str(12),
+                createdAt: lastCreated.columnString(r.stmt, index: 13), groupIndex: r.optInt(14),
+                optionsJson: r.str(15), officialExplanation: r.str(16), evidenceAnchorJson: r.str(17)
             )
         }
     }
@@ -2715,19 +2764,19 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static let practiceMaterialsByLogSQL = """
-    SELECT id, log_id, part, title, subtitle, content_blocks_json, question_groups_json,
-           audio_url, audio_local_path, audio_duration_sec, created_at, updated_at
+    SELECT id, log_id, part, title, content_blocks_json, question_groups_json,
+           audio_url, audio_local_path, created_at, updated_at
     FROM practice_materials WHERE log_id = ? ORDER BY part ASC, id ASC;
     """
 
     private func fetchPracticeMaterialsUnlocked(logId: Int64, on conn: SQLiteConnection) throws -> [PracticeMaterial] {
         try conn.queryRows(Self.practiceMaterialsByLogSQL, logId, reserveCapacity: 4) { r in
             PracticeMaterial(
-                id: r.i64(0), logId: r.i64(1), part: r.i(2), title: r.str(3), subtitle: r.str(4),
-                contentBlocks: PracticeMaterial.decodeContentBlocks(from: r.str(5)),
-                questionGroups: PracticeMaterial.decodeQuestionGroups(from: r.str(6)),
-                audioUrl: r.str(7), audioLocalPath: r.str(8), audioDurationSec: r.optDbl(9),
-                createdAt: r.str(10), updatedAt: r.str(11)
+                id: r.i64(0), logId: r.i64(1), part: r.i(2), title: r.str(3),
+                contentBlocks: PracticeMaterial.decodeContentBlocks(from: r.str(4)),
+                questionGroups: PracticeMaterial.decodeQuestionGroups(from: r.str(5)),
+                audioUrl: r.str(6), audioLocalPath: r.str(7),
+                createdAt: r.str(8), updatedAt: r.str(9)
             )
         }
     }
@@ -2750,50 +2799,46 @@ public final class DatabaseManager: @unchecked Sendable {
         let validMaterials = materials.filter { (1...4).contains($0.part) }
         guard !validMaterials.isEmpty else { return }
 
-        var existingByPart: [Int: (String, String, String, String, String, String, Double?)] = [:]
+        var existingByPart: [Int: (String, String, String, String, String)] = [:]
         let exSQL = """
-        SELECT part, title, subtitle, content_blocks_json, question_groups_json,
-               audio_url, audio_local_path, audio_duration_sec FROM practice_materials WHERE log_id = ?;
+        SELECT part, title, content_blocks_json, question_groups_json,
+               audio_url, audio_local_path FROM practice_materials WHERE log_id = ?;
         """
         try conn.forEachRow(exSQL, logId) { r in
             existingByPart[r.i(0)] = (
-                r.str(1).trimmed, r.str(2).trimmed, r.str(3), r.str(4), r.str(5).trimmed, r.str(6).trimmed, r.optDbl(7)
+                r.str(1).trimmed, r.str(2), r.str(3), r.str(4).trimmed, r.str(5).trimmed
             )
         }
 
         let sql = """
         INSERT INTO practice_materials (
-            log_id, part, title, subtitle, content_blocks_json, question_groups_json,
-            audio_url, audio_local_path, audio_duration_sec, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+            log_id, part, title, content_blocks_json, question_groups_json,
+            audio_url, audio_local_path, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
         ON CONFLICT(log_id, part) DO UPDATE SET
-            title = excluded.title, subtitle = excluded.subtitle,
+            title = excluded.title,
             content_blocks_json = excluded.content_blocks_json, question_groups_json = excluded.question_groups_json,
             audio_url = excluded.audio_url, audio_local_path = excluded.audio_local_path,
-            audio_duration_sec = excluded.audio_duration_sec, updated_at = datetime('now', 'localtime');
+            updated_at = datetime('now', 'localtime');
         """
         try conn.execBatch(sql, items: validMaterials) { stmt, m in
             var title = m.title.trimmed
-            var subtitle = m.subtitle.trimmed
             var blocksJSON = m.contentBlocksJSON
             var groupsJSON = m.questionGroupsJSON
             var audioUrl = m.audioUrl.trimmed
             var audioLocal = m.audioLocalPath.trimmed
-            var duration: Double? = (m.audioDurationSec.map { $0.isFinite && $0 > 0 } == true) ? m.audioDurationSec : nil
             if let ex = existingByPart[m.part] {
                 title = Self.pickRicherTitle(existing: ex.0, incoming: title)
-                if !ex.1.isEmpty && (subtitle.isEmpty || subtitle.count < ex.1.count) { subtitle = ex.1 }
-                let exBlocks = PracticeMaterial.decodeContentBlocks(from: ex.2)
+                let exBlocks = PracticeMaterial.decodeContentBlocks(from: ex.1)
                 if !exBlocks.isEmpty && (m.contentBlocks.isEmpty
-                    || Self.contentBlocksRichness(m.contentBlocks) < Self.contentBlocksRichness(exBlocks)) { blocksJSON = ex.2 }
-                let exGroups = PracticeMaterial.decodeQuestionGroups(from: ex.3)
+                    || Self.contentBlocksRichness(m.contentBlocks) < Self.contentBlocksRichness(exBlocks)) { blocksJSON = ex.1 }
+                let exGroups = PracticeMaterial.decodeQuestionGroups(from: ex.2)
                 let merged = Self.mergeQuestionGroupsPreservingRichness(existing: exGroups, incoming: m.questionGroups)
-                groupsJSON = merged.isEmpty ? (exGroups.isEmpty ? groupsJSON : ex.3) : LenientJSON.encodeArray(merged)
-                if audioUrl.isEmpty { audioUrl = ex.4 }
-                audioLocal = Self.preferLocalPath(existing: ex.5, incoming: audioLocal)
-                duration = duration ?? ex.6
+                groupsJSON = merged.isEmpty ? (exGroups.isEmpty ? groupsJSON : ex.2) : LenientJSON.encodeArray(merged)
+                if audioUrl.isEmpty { audioUrl = ex.3 }
+                audioLocal = Self.preferLocalPath(existing: ex.4, incoming: audioLocal)
             }
-            bindParams(stmt, logId, m.part, title, subtitle, blocksJSON, groupsJSON, audioUrl, audioLocal, duration)
+            bindParams(stmt, logId, m.part, title, blocksJSON, groupsJSON, audioUrl, audioLocal)
         }
     }
 
@@ -3467,11 +3512,25 @@ public final class DatabaseManager: @unchecked Sendable {
         return texts
     }
 
-    public func updateWritingReviewJSON(id: Int64, reviewJSON: String) throws {
+    private static func canonicalizeWritingReviewJSON(_ reviewJSON: String) throws -> String {
         let normalized = DataDomainUtil.nonEmpty(reviewJSON) ?? "{}"
-        guard let data = normalized.data(using: .utf8), (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
+        guard let data = normalized.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
+        else {
             throw DatabaseError.invalidData("review_json must be a valid JSON object.")
         }
+        if parsed.isEmpty { return "{}" }
+        let compactRaw: String = (try? JSONSerialization.data(
+            withJSONObject: parsed, options: [.sortedKeys, .withoutEscapingSlashes]
+        )).flatMap { String(data: $0, encoding: .utf8) } ?? normalized
+        if let decoded = WritingReviewPayload.decode(from: normalized) {
+            return LenientJSON.encodeJSON(decoded, fallback: compactRaw)
+        }
+        return compactRaw
+    }
+
+    public func updateWritingReviewJSON(id: Int64, reviewJSON: String) throws {
+        let normalized = try Self.canonicalizeWritingReviewJSON(reviewJSON)
         try performConditionalWrite(invalidating: .writing) { conn in
             let didUpdate = try inTransaction(on: conn) { () -> Bool in
                 guard let existing = try conn.queryOne(
@@ -3493,10 +3552,7 @@ public final class DatabaseManager: @unchecked Sendable {
         strictDrills: Bool = true,
         resetDrillProgress: Bool = false
     ) throws -> ReviewDrillSyncResult? {
-        let normalized = DataDomainUtil.nonEmpty(reviewJSON) ?? "{}"
-        guard let data = normalized.data(using: .utf8), (try? JSONSerialization.jsonObject(with: data)) is [String: Any] else {
-            throw DatabaseError.invalidData("review_json must be a valid JSON object.")
-        }
+        let normalized = try Self.canonicalizeWritingReviewJSON(reviewJSON)
         let domains: CacheDomain = drills != nil ? [.writing, .reviewDrills] : .writing
         return try performWriteTx(invalidating: domains) { conn in
             guard let existing = try conn.queryOne(
@@ -3536,9 +3592,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static let speakingSessionSelectColumnsSQL = """
-    id, practiced_date, topic_title, part_scope, duration_min, status,
+    id, practiced_date, topic_title, part_scope, status,
     band_overall, fc_score, lr_score, gra_score, p_score, summary_md, review_json,
-    source_site, capture_fingerprint, source_url, graded_at, created_at, updated_at
+    capture_fingerprint, source_url, graded_at, created_at, updated_at
     """
 
     private static let speakingTurnSelectColumnsSQL = """
@@ -3546,7 +3602,7 @@ public final class DatabaseManager: @unchecked Sendable {
     question_audio_url, question_audio_local_path, question_audio_duration_sec,
     user_audio_url, user_audio_local_path, user_audio_duration_sec, user_transcript, turn_feedback,
     analysis_json, model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec,
-    recorded_at, created_at, updated_at
+    created_at, updated_at
     """
 
     public func fetchSpeakingSessions() throws -> [SpeakingSession] {
@@ -3632,8 +3688,8 @@ public final class DatabaseManager: @unchecked Sendable {
         question_audio_url, question_audio_local_path, question_audio_duration_sec,
         user_audio_url, user_audio_local_path, user_audio_duration_sec,
         user_transcript, turn_feedback, analysis_json,
-        model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec, recorded_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
+        model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', 'localtime'))
     ON CONFLICT(id) DO UPDATE SET
         source_question_key = excluded.source_question_key, examiner_question = excluded.examiner_question,
         question_audio_url = excluded.question_audio_url,
@@ -3645,18 +3701,18 @@ public final class DatabaseManager: @unchecked Sendable {
         analysis_json = excluded.analysis_json, model_answer_text = excluded.model_answer_text,
         model_answer_audio_local_path = excluded.model_answer_audio_local_path,
         model_answer_audio_duration_sec = excluded.model_answer_audio_duration_sec,
-        recorded_at = excluded.recorded_at, updated_at = excluded.updated_at;
+        updated_at = excluded.updated_at;
     """
 
     private static func bindSpeakingTurnUpsert(
         _ stmt: OpaquePointer, id: Int64?, sessionId: Int64, part: Int, turnOrder: Int, sourceKey: String, question: String,
         qUrl: String, qLocal: String, qDur: Double?, uUrl: String, uLocal: String, uDur: Double?,
         transcript: String, feedback: String, analysisJSON: String,
-        modelText: String, modelAudioLocal: String, modelAudioDur: Double?, recordedAt: String?
+        modelText: String, modelAudioLocal: String, modelAudioDur: Double?
     ) {
         bindParams(
             stmt, id, sessionId, part, turnOrder, sourceKey, question, qUrl, qLocal, qDur,
-            uUrl, uLocal, uDur, transcript, feedback, analysisJSON, modelText, modelAudioLocal, modelAudioDur, recordedAt
+            uUrl, uLocal, uDur, transcript, feedback, analysisJSON, modelText, modelAudioLocal, modelAudioDur
         )
     }
 
@@ -3805,22 +3861,24 @@ public final class DatabaseManager: @unchecked Sendable {
         let finalTopic = Self.preferNonEmpty(update.topicTitle, fallback: exSess.topicTitle)
         let finalScope = Self.preferNonEmpty(update.partScope, fallback: exSess.partScope)
         let finalDate = Self.preferNonEmpty(update.practicedDate, fallback: exSess.practicedDate)
-        let finalDur = max(0, update.durationMin ?? exSess.durationMin)
         let exBands = [exSess.bandOverall, exSess.fcScore, exSess.lrScore, exSess.graScore, exSess.pScore]
         let fb = zip(bands, exBands).map { $0 ?? $1 }
         let finalStatus = update.status ?? ((bands[0] != nil && bands[1...4].contains { $0 != nil }) ? .graded : exSess.status)
         let gradedClause = (finalStatus == .graded && DataDomainUtil.nonEmpty(exSess.gradedAt) == nil)
             ? "graded_at = datetime('now', 'localtime'), " : ""
+        let finalReviewJSON = resolvedReviewJSON ?? exSess.reviewJSON
+        let hasStructuredSessionReview = SpeakingSessionReviewPayload.decode(from: finalReviewJSON) != nil
+        let finalSummaryMd = hasStructuredSessionReview ? "" : (update.summaryMd ?? exSess.summaryMd)
 
         let updateSessSQL = """
-        UPDATE speaking_sessions SET practiced_date = ?, topic_title = ?, part_scope = ?, duration_min = ?, status = ?,
+        UPDATE speaking_sessions SET practiced_date = ?, topic_title = ?, part_scope = ?, status = ?,
             band_overall = ?, fc_score = ?, lr_score = ?, gra_score = ?, p_score = ?, summary_md = ?, review_json = ?,
             \(gradedClause)updated_at = datetime('now', 'localtime') WHERE id = ?;
         """
         try conn.exec(
-            updateSessSQL, finalDate, finalTopic, finalScope, finalDur, finalStatus.rawValue,
-            fb[0], fb[1], fb[2], fb[3], fb[4], update.summaryMd ?? exSess.summaryMd,
-            resolvedReviewJSON ?? exSess.reviewJSON, sessionId
+            updateSessSQL, finalDate, finalTopic, finalScope, finalStatus.rawValue,
+            fb[0], fb[1], fb[2], fb[3], fb[4], finalSummaryMd,
+            finalReviewJSON, sessionId
         )
 
         let turnsById = Dictionary(uniqueKeysWithValues: exTurns.map { ($0.id, $0) })
@@ -3832,6 +3890,9 @@ public final class DatabaseManager: @unchecked Sendable {
             let (ex, question) = try Self.resolveSpeakingTurnMatch(
                 tu, idx: idx, sessionId: sessionId, existingTurns: exTurns, byId: turnsById, byKey: turnsByKey
             )
+            let finalAnalysisJSON = resolvedTurnAnalyses[idx] ?? ex?.analysisJSON ?? "{}"
+            let hasStructuredTurnAnalysis = SpeakingTurnAnalysisPayload.decode(from: finalAnalysisJSON) != nil
+            let finalTurnFeedback = hasStructuredTurnAnalysis ? "" : (tu.turnFeedback ?? ex?.turnFeedback ?? "")
             Self.bindSpeakingTurnUpsert(
                 stmt, id: ex?.id, sessionId: sessionId,
                 part: ex?.part ?? min(3, max(1, tu.part ?? 1)),
@@ -3844,33 +3905,29 @@ public final class DatabaseManager: @unchecked Sendable {
                 uLocal: Self.preferNonEmpty(tu.userAudioLocalPath, fallback: ex?.userAudioLocalPath ?? ""),
                 uDur: tu.userAudioDurationSec ?? ex?.userAudioDurationSec,
                 transcript: tu.userTranscript ?? ex?.userTranscript ?? "",
-                feedback: tu.turnFeedback ?? ex?.turnFeedback ?? "",
-                analysisJSON: resolvedTurnAnalyses[idx] ?? ex?.analysisJSON ?? "{}",
+                feedback: finalTurnFeedback,
+                analysisJSON: finalAnalysisJSON,
                 modelText: tu.modelAnswerText ?? ex?.modelAnswerText ?? "",
                 modelAudioLocal: Self.preferNonEmpty(tu.modelAnswerAudioLocalPath, fallback: ex?.modelAnswerAudioLocalPath ?? ""),
-                modelAudioDur: tu.modelAnswerAudioDurationSec ?? ex?.modelAnswerAudioDurationSec,
-                recordedAt: ex?.recordedAt
+                modelAudioDur: tu.modelAnswerAudioDurationSec ?? ex?.modelAnswerAudioDurationSec
             )
         }
 
         var linkedLogId: Int64?
         if update.syncPracticeLog, finalStatus == .graded, let band = fb[0] {
-            let criteria = [("FC", fb[1]), ("LR", fb[2]), ("GRA", fb[3]), ("P", fb[4])]
-                .reduce(into: [String: Double]()) { if let v = $1.1 { $0[$1.0] = v } }
-            let criteriaJSON = criteria.isEmpty ? "{}" : LenientJSON.encodeJSON(criteria, fallback: "{}")
             let exLogId = try conn.queryInt64(
                 "SELECT id FROM practice_logs WHERE speaking_session_id = ? ORDER BY id ASC LIMIT 1;", sessionId
             )
             let upsertLogSQL = """
-            INSERT INTO practice_logs (id, practiced_date, skill, source_site, test_name, duration_min, band_score,
-                criteria_json, speaking_session_id, capture_fingerprint, source_url)
-            VALUES (?, ?, 'speaking', ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO practice_logs (id, practiced_date, skill, test_name, band_score,
+                speaking_session_id, capture_fingerprint, source_url)
+            VALUES (?, ?, 'speaking', ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET practiced_date = excluded.practiced_date, test_name = excluded.test_name,
-                duration_min = excluded.duration_min, band_score = excluded.band_score, criteria_json = excluded.criteria_json;
+                band_score = excluded.band_score;
             """
             try conn.exec(
-                upsertLogSQL, exLogId, finalDate, exSess.sourceSite.isEmpty ? "agy_voice" : exSess.sourceSite, finalTopic,
-                finalDur > 0 ? finalDur : nil, band, criteriaJSON, sessionId, exSess.captureFingerprint, exSess.sourceUrl
+                upsertLogSQL, exLogId, finalDate, finalTopic,
+                band, sessionId, exSess.captureFingerprint, exSess.sourceUrl
             )
             linkedLogId = exLogId ?? sqlite3_last_insert_rowid(conn.handle)
         }
@@ -3888,7 +3945,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private static let reviewDrillSelectColumnsSQL = """
     id, skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id,
-    speaking_turn_id, sort_order, focus_label, payload_json, explanation, is_passed, passed_at,
+    speaking_turn_id, sort_order, payload_json, explanation, is_passed, passed_at,
     attempt_count, last_attempt_at, created_at, updated_at
     """
 
@@ -3900,7 +3957,7 @@ public final class DatabaseManager: @unchecked Sendable {
         guard let skill = ReviewDrillSkill(rawValue: r.str(1)),
               let kind = ReviewDrillKind(rawValue: r.str(2))
         else { return nil }
-        let rawPayload = r.str(10)
+        let rawPayload = r.str(9)
         return ReviewDrillRecord(
             id: r.i64(0),
             skill: skill,
@@ -3911,15 +3968,14 @@ public final class DatabaseManager: @unchecked Sendable {
             speakingSessionId: r.optI64(6),
             speakingTurnId: r.optI64(7),
             sortOrder: r.i(8),
-            focusLabel: r.str(9),
             payloadJSON: rawPayload.trimmed.isEmpty ? "{}" : rawPayload,
-            explanation: r.str(11),
-            isPassed: r.bool(12),
-            passedAt: r.optStr(13),
-            attemptCount: r.i(14),
-            lastAttemptAt: r.optStr(15),
-            createdAt: r.str(16),
-            updatedAt: r.str(17)
+            explanation: r.str(10),
+            isPassed: r.bool(11),
+            passedAt: r.optStr(12),
+            attemptCount: r.i(13),
+            lastAttemptAt: r.optStr(14),
+            createdAt: r.str(15),
+            updatedAt: r.str(16)
         )
     }
 
@@ -4237,7 +4293,6 @@ public final class DatabaseManager: @unchecked Sendable {
         let speakingSessionId: Int64?
         let speakingTurnId: Int64?
         let sortOrder: Int
-        let focusLabel: String
         let payloadJSON: String
         let signature: String
         let explanation: String
@@ -4313,7 +4368,6 @@ public final class DatabaseManager: @unchecked Sendable {
                 speakingSessionId: speakingId,
                 speakingTurnId: draft.speakingTurnId,
                 sortOrder: sortOrder,
-                focusLabel: draft.focusLabel.trimmed,
                 payloadJSON: payloadJSON,
                 signature: signature,
                 explanation: draft.explanation.trimmed
@@ -4331,13 +4385,13 @@ public final class DatabaseManager: @unchecked Sendable {
         let insertSQL = """
         INSERT INTO review_drills (
             skill, drill_kind, log_id, question_item_id, writing_submission_id,
-            speaking_session_id, speaking_turn_id, sort_order, focus_label,
+            speaking_session_id, speaking_turn_id, sort_order,
             payload_json, explanation, is_passed, passed_at, attempt_count, last_attempt_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL);
         """
         let updateSQL = """
         UPDATE review_drills
-        SET question_item_id = ?, speaking_turn_id = ?, focus_label = ?, payload_json = ?,
+        SET question_item_id = ?, speaking_turn_id = ?, payload_json = ?,
             explanation = ?, updated_at = datetime('now', 'localtime')
         WHERE id = ?;
         """
@@ -4360,7 +4414,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     bindParams(
                         stmt, item.skill.rawValue, item.drillKind.rawValue, item.logId, item.questionItemId,
                         item.writingSubmissionId, item.speakingSessionId, item.speakingTurnId, item.sortOrder,
-                        item.focusLabel, item.payloadJSON, item.explanation
+                        item.payloadJSON, item.explanation
                     )
                 }
                 insertedCount = prepared.count
@@ -4384,7 +4438,6 @@ public final class DatabaseManager: @unchecked Sendable {
                     if reused.isPassed { preservedPassedCount += 1 }
                     if reused.questionItemId != item.questionItemId
                         || reused.speakingTurnId != item.speakingTurnId
-                        || reused.focusLabel != item.focusLabel
                         || reused.payloadJSON != item.payloadJSON
                         || reused.explanation != item.explanation
                     {
@@ -4406,7 +4459,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 try conn.execBatch(updateSQL, items: toUpdate) { stmt, pair in
                     let item = pair.item
                     bindParams(
-                        stmt, item.questionItemId, item.speakingTurnId, item.focusLabel,
+                        stmt, item.questionItemId, item.speakingTurnId,
                         item.payloadJSON, item.explanation, pair.id
                     )
                 }
@@ -4417,7 +4470,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     bindParams(
                         stmt, item.skill.rawValue, item.drillKind.rawValue, item.logId, item.questionItemId,
                         item.writingSubmissionId, item.speakingSessionId, item.speakingTurnId, item.sortOrder,
-                        item.focusLabel, item.payloadJSON, item.explanation
+                        item.payloadJSON, item.explanation
                     )
                 }
                 insertedCount = toInsert.count
@@ -4745,23 +4798,23 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func readSpeakingSessionRow(_ r: SQLiteRow) -> SpeakingSession {
-        let rawReview = r.str(12)
-        let created = r.str(17)
-        let updRaw = r.str(18)
+        let rawReview = r.str(11)
+        let created = r.str(15)
+        let updRaw = r.str(16)
         return SpeakingSession(
             id: r.i64(0), practicedDate: r.str(1), topicTitle: r.str(2), partScope: r.str(3),
-            durationMin: r.i(4), status: SpeakingStatus.parse(r.str(5)),
-            bandOverall: r.optDbl(6), fcScore: r.optDbl(7), lrScore: r.optDbl(8), graScore: r.optDbl(9), pScore: r.optDbl(10),
-            summaryMd: r.str(11), reviewJSON: rawReview.trimmed.isEmpty ? "{}" : rawReview,
-            sourceSite: r.str(13), captureFingerprint: r.str(14), sourceUrl: r.str(15),
-            gradedAt: r.optStr(16), createdAt: created, updatedAt: updRaw.trimmed.isEmpty ? created : updRaw
+            status: SpeakingStatus.parse(r.str(4)),
+            bandOverall: r.optDbl(5), fcScore: r.optDbl(6), lrScore: r.optDbl(7), graScore: r.optDbl(8), pScore: r.optDbl(9),
+            summaryMd: r.str(10), reviewJSON: rawReview.trimmed.isEmpty ? "{}" : rawReview,
+            captureFingerprint: r.str(12), sourceUrl: r.str(13),
+            gradedAt: r.optStr(14), createdAt: created, updatedAt: updRaw.trimmed.isEmpty ? created : updRaw
         )
     }
 
     private func readSpeakingTurnRow(_ r: SQLiteRow) -> SpeakingTurn {
         let rawAnalysis = r.str(14)
-        let created = r.str(19)
-        let updRaw = r.str(20)
+        let created = r.str(18)
+        let updRaw = r.str(19)
         return SpeakingTurn(
             id: r.i64(0), sessionId: r.i64(1), part: r.i(2), turnOrder: r.i(3),
             sourceQuestionKey: r.str(4), examinerQuestion: r.str(5),
@@ -4769,7 +4822,7 @@ public final class DatabaseManager: @unchecked Sendable {
             userAudioUrl: r.str(9), userAudioLocalPath: r.str(10), userAudioDurationSec: r.optDbl(11),
             userTranscript: r.str(12), turnFeedback: r.str(13), analysisJSON: rawAnalysis.trimmed.isEmpty ? "{}" : rawAnalysis,
             modelAnswerText: r.str(15), modelAnswerAudioLocalPath: r.str(16), modelAnswerAudioDurationSec: r.optDbl(17),
-            recordedAt: r.optStr(18), createdAt: created, updatedAt: updRaw.trimmed.isEmpty ? created : updRaw
+            createdAt: created, updatedAt: updRaw.trimmed.isEmpty ? created : updRaw
         )
     }
 
@@ -5918,8 +5971,8 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let insertQuestionItemPrefixSQL = """
     INSERT INTO question_items (
         log_id, q_num, part, question_type, question_text, user_answer, correct_answer, is_correct,
-        is_guessed, transcript_excerpt, auto_error_type, group_index, options_json, official_explanation
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        is_guessed, auto_error_type, group_index, options_json, official_explanation
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     """
     private static let insertQuestionItemSQL = "\(insertQuestionItemPrefixSQL) ON CONFLICT(log_id, q_num) DO NOTHING;"
 
@@ -5928,7 +5981,7 @@ public final class DatabaseManager: @unchecked Sendable {
     ) {
         bindParams(
             stmt, logId, item.qNum, item.part, Self.normalizeStoredQuestionType(item.questionType), item.questionText,
-            item.userAnswer, item.correctAnswer, item.isCorrect, item.isGuessed, item.transcriptExcerpt, item.autoErrorType,
+            item.userAnswer, item.correctAnswer, item.isCorrect, item.isGuessed, item.autoErrorType,
             item.groupIndex, item.optionsJSON, trimExplanation ? item.officialExplanation.trimmed : item.officialExplanation
         )
     }
@@ -5971,12 +6024,12 @@ public final class DatabaseManager: @unchecked Sendable {
                 return existingLogId
             }
             let logSQL = """
-            INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score,
-                total_questions, part_breakdown_json, criteria_json, notes, capture_fingerprint, source_url)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?);
+            INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score,
+                total_questions, part_breakdown_json, notes, capture_fingerprint, source_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             try conn.exec(
-                logSQL, practicedDate, draft.skill.rawValue, draft.sourceSite, draft.testName, draft.durationMin,
+                logSQL, practicedDate, draft.skill.rawValue, draft.testName,
                 draft.rawScore, persistedBand, totalQuestions, breakdownJSON, draft.notes, fp, draft.sourceUrl.trimmed
             )
             let logId = sqlite3_last_insert_rowid(conn.handle)
@@ -5992,14 +6045,14 @@ public final class DatabaseManager: @unchecked Sendable {
         allowClearGuessed: Bool, on conn: SQLiteConnection
     ) throws {
         let headerSQL = """
-            SELECT test_name, duration_min, raw_score, band_score, total_questions,
+            SELECT test_name, raw_score, band_score, total_questions,
                    part_breakdown_json, notes, source_url FROM practice_logs WHERE id = ?;
             """
         let h = try conn.queryOne(headerSQL, logId) { r in
-            (testName: r.str(0), duration: r.optInt(1), rawScore: r.optInt(2), bandScore: r.optDbl(3),
-             totalQuestions: r.i(4), breakdownJSON: r.str(5), notes: r.str(6), sourceUrl: r.str(7))
+            (testName: r.str(0), rawScore: r.optInt(1), bandScore: r.optDbl(2),
+             totalQuestions: r.i(3), breakdownJSON: r.str(4), notes: r.str(5), sourceUrl: r.str(6))
         } ?? (
-            testName: "", duration: nil, rawScore: nil, bandScore: nil, totalQuestions: 0, breakdownJSON: "{}", notes: "", sourceUrl: ""
+            testName: "", rawScore: nil, bandScore: nil, totalQuestions: 0, breakdownJSON: "{}", notes: "", sourceUrl: ""
         )
 
         let incomingCovers = totalQuestions >= h.totalQuestions && (totalQuestions > 0 || h.totalQuestions == 0)
@@ -6013,11 +6066,11 @@ public final class DatabaseManager: @unchecked Sendable {
         let resolvedUrl = (h.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : h.sourceUrl
 
         let updateLogSQL = """
-        UPDATE practice_logs SET test_name = ?, duration_min = ?, raw_score = ?, band_score = ?,
+        UPDATE practice_logs SET test_name = ?, raw_score = ?, band_score = ?,
             total_questions = ?, part_breakdown_json = ?, notes = ?, source_url = ? WHERE id = ?;
         """
         try conn.exec(
-            updateLogSQL, Self.pickRicherTitle(existing: h.testName, incoming: draft.testName), draft.durationMin ?? h.duration,
+            updateLogSQL, Self.pickRicherTitle(existing: h.testName, incoming: draft.testName),
             incomingCovers ? draft.rawScore : h.rawScore, resolvedBand, incomingCovers ? totalQuestions : h.totalQuestions,
             resolvedBreakdown, resolvedNotes, resolvedUrl, logId
         )
@@ -6051,7 +6104,6 @@ public final class DatabaseManager: @unchecked Sendable {
                      THEN excluded.question_type
                 ELSE question_type END,
             question_text = CASE WHEN TRIM(question_text) = '' THEN excluded.question_text ELSE question_text END,
-            transcript_excerpt = CASE WHEN TRIM(transcript_excerpt) = '' THEN excluded.transcript_excerpt ELSE transcript_excerpt END,
             group_index = COALESCE(group_index, excluded.group_index),
             options_json = CASE WHEN TRIM(options_json) IN ('', '[]') AND TRIM(excluded.options_json) NOT IN ('', '[]')
                 THEN excluded.options_json ELSE options_json END,
@@ -6185,9 +6237,9 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func upsertSpeakingCaptureTurnsUnlocked(
         sessionId: Int64, existingTurns: [SpeakingTurn], questions: [CapturedSpeakingQuestionDraft], on conn: SQLiteConnection
-    ) throws -> (parts: Set<Int>, totalAudioSec: Double) {
+    ) throws -> Set<Int> {
         let exByKey = Self.indexSpeakingTurnsByKey(existingTurns)
-        var allParts = Set(existingTurns.map(\.part)), totalSec = 0.0, touchedIds = Set<Int64>()
+        var allParts = Set(existingTurns.map(\.part)), touchedIds = Set<Int64>()
         func keepOrLocal(_ existing: String?, _ incoming: String) -> String {
             guard let existing else { return incoming }
             let ex = existing.trimmed
@@ -6199,7 +6251,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let inKey = q.sourceQuestionKey.trimmed, inQ = q.examinerQuestion.trimmed
             let inQU = q.questionAudioUrl.trimmed, inQL = q.questionAudioLocalPath.trimmed
             let inUU = q.userAudioUrl.trimmed, inUL = q.userAudioLocalPath.trimmed
-            let inTr = q.userTranscript.trimmed, inRec = DataDomainUtil.nonEmpty(q.recordedAt)
+            let inTr = q.userTranscript.trimmed
             let matchedByKey = existingTurns.isEmpty ? nil : Self.matchExistingSpeakingTurn(
                 in: existingTurns, byKey: exByKey, key: inKey, part: part, order: order, question: inQ
             )
@@ -6228,7 +6280,6 @@ public final class DatabaseManager: @unchecked Sendable {
                     ? inQ : $0.examinerQuestion
             } ?? inQ
             let uDur = changed ? q.userAudioDurationSec : (ex?.userAudioDurationSec ?? q.userAudioDurationSec)
-            totalSec += (uDur ?? 0.0)
             Self.bindSpeakingTurnUpsert(
                 stmt, id: ex?.id, sessionId: sessionId, part: ex?.part ?? part, turnOrder: ex?.turnOrder ?? order,
                 sourceKey: DataDomainUtil.nonEmpty(ex?.sourceQuestionKey) ?? inKey, question: mergedQ,
@@ -6239,12 +6290,10 @@ public final class DatabaseManager: @unchecked Sendable {
                 transcript: changed ? inTr : (DataDomainUtil.nonEmpty(ex?.userTranscript) ?? inTr),
                 feedback: changed ? "" : (ex?.turnFeedback ?? ""), analysisJSON: changed ? "{}" : (ex?.analysisJSON ?? "{}"),
                 modelText: ex?.modelAnswerText ?? "", modelAudioLocal: ex?.modelAnswerAudioLocalPath ?? "",
-                modelAudioDur: ex?.modelAnswerAudioDurationSec,
-                recordedAt: changed ? (inRec ?? ex?.recordedAt) : (ex?.recordedAt ?? inRec)
+                modelAudioDur: ex?.modelAnswerAudioDurationSec
             )
         }
-        for t in existingTurns where !touchedIds.contains(t.id) { totalSec += (t.userAudioDurationSec ?? 0.0) }
-        return (allParts, totalSec)
+        return allParts
     }
 
     @discardableResult
@@ -6252,13 +6301,9 @@ public final class DatabaseManager: @unchecked Sendable {
         let fp = draft.captureFingerprint.trimmed
         let trimmedUrl = draft.sourceUrl.trimmed
         let topicTitle = DataDomainUtil.nonEmpty(draft.topicTitle) ?? "口语练习"
-        let sourceSite = DataDomainUtil.nonEmpty(draft.sourceSite) ?? "web"
         let practicedDate = DataDomainUtil.nonEmpty(draft.practicedDate) ?? DateFormatting.todayISODate()
         let incomingParts = Set(draft.questions.map(\.part)).filter { (1...3).contains($0) }
         let partScope = DataDomainUtil.nonEmpty(draft.partScope) ?? Self.deriveSpeakingPartScope(parts: incomingParts)
-        func ceilMinutes(_ sec: Double) -> Int { sec > 0 ? max(1, Int((sec / 60.0).rounded(.up))) : 0 }
-        let estDurationMin = (draft.durationMin.flatMap { $0 > 0 ? $0 : nil })
-            ?? ceilMinutes(draft.questions.reduce(0.0) { $0 + ($1.userAudioDurationSec ?? 0.0) })
 
         return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
             var matchedSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn)
@@ -6272,34 +6317,30 @@ public final class DatabaseManager: @unchecked Sendable {
                let exSess = try fetchSpeakingSessionUnlocked(id: exSessId, on: conn)
             {
                 let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: exSessId, on: conn)
-                let merged = try upsertSpeakingCaptureTurnsUnlocked(
+                let mergedParts = try upsertSpeakingCaptureTurnsUnlocked(
                     sessionId: exSessId, existingTurns: exTurns, questions: draft.questions, on: conn
                 )
                 let resolvedTitle = (exSess.status == .graded && !exSess.topicTitle.trimmed.isEmpty)
                     ? exSess.topicTitle : Self.pickRicherTitle(existing: exSess.topicTitle, incoming: topicTitle)
                 let resolvedScope = Self.deriveSpeakingPartScope(
-                    parts: merged.parts, fallback: exSess.partScope.isEmpty ? partScope : exSess.partScope
+                    parts: mergedParts, fallback: exSess.partScope.isEmpty ? partScope : exSess.partScope
                 )
                 let resolvedUrl = (exSess.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : exSess.sourceUrl
                 let updateSessSQL = """
-                UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, duration_min = ?, source_url = ?,
+                UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, source_url = ?,
                     updated_at = datetime('now', 'localtime') WHERE id = ?;
                 """
-                try conn.exec(
-                    updateSessSQL, resolvedTitle, resolvedScope,
-                    max(exSess.durationMin, max(estDurationMin, ceilMinutes(merged.totalAudioSec))),
-                    resolvedUrl, exSessId
-                )
+                try conn.exec(updateSessSQL, resolvedTitle, resolvedScope, resolvedUrl, exSessId)
                 return exSessId
             }
 
             let insertSessSQL = """
-            INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, duration_min, status, band_overall,
-                fc_score, lr_score, gra_score, p_score, summary_md, review_json, source_site, capture_fingerprint,
+            INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall,
+                fc_score, lr_score, gra_score, p_score, summary_md, review_json, capture_fingerprint,
                 source_url, graded_at, updated_at)
-            VALUES (?, ?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '', '{}', ?, ?, ?, NULL, datetime('now', 'localtime'));
+            VALUES (?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '', '{}', ?, ?, NULL, datetime('now', 'localtime'));
             """
-            try conn.exec(insertSessSQL, practicedDate, topicTitle, partScope, estDurationMin, sourceSite, fp, trimmedUrl)
+            try conn.exec(insertSessSQL, practicedDate, topicTitle, partScope, fp, trimmedUrl)
             let sessionId = sqlite3_last_insert_rowid(conn.handle)
             _ = try upsertSpeakingCaptureTurnsUnlocked(sessionId: sessionId, existingTurns: [], questions: draft.questions, on: conn)
             return sessionId
@@ -6594,10 +6635,10 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let speakingSessionsBodySQL = """
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         practiced_date TEXT NOT NULL, topic_title TEXT NOT NULL, part_scope TEXT NOT NULL DEFAULT '',
-        duration_min INTEGER DEFAULT 0, status TEXT NOT NULL DEFAULT 'graded' CHECK (status IN ('recorded','graded')),
+        status TEXT NOT NULL DEFAULT 'graded' CHECK (status IN ('recorded','graded')),
         band_overall REAL, fc_score REAL, lr_score REAL, gra_score REAL, p_score REAL,
         summary_md TEXT DEFAULT '', review_json TEXT NOT NULL DEFAULT '{}',
-        source_site TEXT NOT NULL DEFAULT 'agy_voice', capture_fingerprint TEXT NOT NULL DEFAULT '',
+        capture_fingerprint TEXT NOT NULL DEFAULT '',
         source_url TEXT NOT NULL DEFAULT '', graded_at TEXT,
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
@@ -6606,10 +6647,10 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let practiceLogsBodySQL = """
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         practiced_date TEXT NOT NULL, skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-        source_site TEXT NOT NULL DEFAULT 'koolearn', test_name TEXT NOT NULL,
-        duration_min INTEGER, raw_score INTEGER, band_score REAL,
+        test_name TEXT NOT NULL,
+        raw_score INTEGER, band_score REAL,
         total_questions INTEGER NOT NULL DEFAULT 0,
-        part_breakdown_json TEXT DEFAULT '{}', criteria_json TEXT DEFAULT '{}', notes TEXT DEFAULT '',
+        part_breakdown_json TEXT DEFAULT '{}', notes TEXT DEFAULT '',
         writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE SET NULL,
         speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE SET NULL,
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
@@ -6652,7 +6693,7 @@ public final class DatabaseManager: @unchecked Sendable {
         q_num INTEGER NOT NULL, part INTEGER NOT NULL, question_type TEXT DEFAULT '', question_text TEXT DEFAULT '',
         user_answer TEXT DEFAULT '', correct_answer TEXT NOT NULL,
         is_correct INTEGER NOT NULL, is_guessed INTEGER NOT NULL DEFAULT 0,
-        transcript_excerpt TEXT DEFAULT '', auto_error_type TEXT DEFAULT '',
+        auto_error_type TEXT DEFAULT '',
         agy_error_type TEXT DEFAULT '', agy_diagnosis TEXT DEFAULT '',
         group_index INTEGER, options_json TEXT NOT NULL DEFAULT '[]',
         official_explanation TEXT NOT NULL DEFAULT '', evidence_anchor_json TEXT NOT NULL DEFAULT '{}',
@@ -6676,7 +6717,7 @@ public final class DatabaseManager: @unchecked Sendable {
         user_transcript TEXT NOT NULL DEFAULT '', turn_feedback TEXT DEFAULT '',
         analysis_json TEXT NOT NULL DEFAULT '{}', model_answer_text TEXT NOT NULL DEFAULT '',
         model_answer_audio_local_path TEXT NOT NULL DEFAULT '', model_answer_audio_duration_sec REAL,
-        recorded_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS idx_sturns_session ON speaking_turns(session_id, part, turn_order);
@@ -6696,9 +6737,9 @@ public final class DatabaseManager: @unchecked Sendable {
     );
     CREATE TABLE IF NOT EXISTS practice_materials (
         id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
-        part INTEGER NOT NULL CHECK (part BETWEEN 1 AND 4), title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '',
+        part INTEGER NOT NULL CHECK (part BETWEEN 1 AND 4), title TEXT NOT NULL DEFAULT '',
         content_blocks_json TEXT NOT NULL DEFAULT '[]', question_groups_json TEXT NOT NULL DEFAULT '[]',
-        audio_url TEXT NOT NULL DEFAULT '', audio_local_path TEXT NOT NULL DEFAULT '', audio_duration_sec REAL,
+        audio_url TEXT NOT NULL DEFAULT '', audio_local_path TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), UNIQUE(log_id, part)
     );
@@ -6712,7 +6753,6 @@ public final class DatabaseManager: @unchecked Sendable {
         speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
         speaking_turn_id INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
         sort_order INTEGER NOT NULL DEFAULT 0,
-        focus_label TEXT NOT NULL DEFAULT '',
         payload_json TEXT NOT NULL DEFAULT '{}',
         explanation TEXT NOT NULL DEFAULT '',
         is_passed INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
@@ -6736,7 +6776,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE TABLE IF NOT EXISTS obs_sessions (
         session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
         app_version TEXT, build_version TEXT, git_sha TEXT,
-        os_version TEXT, schema_version TEXT, process_name TEXT
+        os_version TEXT, schema_version TEXT
     );
     CREATE TABLE IF NOT EXISTS obs_ui_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
@@ -6750,7 +6790,7 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE TABLE IF NOT EXISTS obs_capture_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, ts TEXT NOT NULL,
         source_url TEXT NOT NULL, page_kind TEXT NOT NULL, capture_fingerprint TEXT, outcome TEXT NOT NULL,
-        js_retries INTEGER NOT NULL DEFAULT 0, parse_ms REAL NOT NULL DEFAULT 0, media_ms REAL NOT NULL DEFAULT 0,
+        parse_ms REAL NOT NULL DEFAULT 0, media_ms REAL NOT NULL DEFAULT 0,
         db_ms REAL NOT NULL DEFAULT 0, payload_bytes INTEGER NOT NULL DEFAULT 0,
         error_code TEXT, error_detail TEXT, raw_capture_id INTEGER, quality_json TEXT,
         anomalies_json TEXT, richness_before INTEGER, richness_after INTEGER, meta_json TEXT,
@@ -6766,7 +6806,6 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_session_ts ON obs_ui_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_type_ts ON obs_ui_events(event_type, ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_session ON obs_audio_play_spans(session_id, ts);
@@ -6780,7 +6819,6 @@ public final class DatabaseManager: @unchecked Sendable {
         WHERE attempt_group_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_ts ON obs_perf_samples(ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
     """
 
     private static let reviewDrillsIndexSQL = """
@@ -6794,9 +6832,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let postMigrationIndexSQL = """
     CREATE INDEX IF NOT EXISTS idx_logs_capture_fingerprint ON practice_logs(capture_fingerprint);
     CREATE INDEX IF NOT EXISTS idx_writing_capture_fingerprint ON writing_submissions(capture_fingerprint);
-    CREATE INDEX IF NOT EXISTS idx_materials_log ON practice_materials(log_id, part);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_question_items_log_qnum ON question_items(log_id, q_num);
-    CREATE INDEX IF NOT EXISTS idx_raw_captures_status ON raw_captures(status);
     CREATE INDEX IF NOT EXISTS idx_plans_active_id ON plans(is_active, id DESC);
     CREATE INDEX IF NOT EXISTS idx_plan_tasks_plan_sort ON plan_tasks(plan_id, sort_order, id);
     """ + "\n" + observabilityIndexSQL + "\n" + reviewDrillsIndexSQL

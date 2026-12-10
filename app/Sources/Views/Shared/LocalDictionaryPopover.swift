@@ -92,7 +92,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
             let ms = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
             recordLookupEvent(
                 term: term, found: entry != nil, durationMs: Int(ms.rounded()),
-                extra: ["cache_hit": cacheHit ? "1" : "0", "lookup_ms": String(format: "%.2f", ms)]
+                extra: ["cache_hit": cacheHit ? "1" : "0"]
             )
         }
         guard view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return }

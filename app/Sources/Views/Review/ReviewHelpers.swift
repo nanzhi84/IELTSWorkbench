@@ -543,7 +543,7 @@ enum ReviewQuestionMutationHelper {
             questionType: item.questionType, questionText: item.questionText,
             userAnswer: item.userAnswer, correctAnswer: item.correctAnswer,
             isCorrect: item.isCorrect, isGuessed: isGuessed ?? item.isGuessed,
-            transcriptExcerpt: item.transcriptExcerpt, autoErrorType: autoErrorType ?? item.autoErrorType,
+            autoErrorType: autoErrorType ?? item.autoErrorType,
             agyErrorType: agyErrorType ?? item.agyErrorType, agyDiagnosis: item.agyDiagnosis,
             createdAt: item.createdAt, groupIndex: item.groupIndex, optionsJson: item.optionsJson,
             officialExplanation: item.officialExplanation, evidenceAnchorJson: item.evidenceAnchorJson

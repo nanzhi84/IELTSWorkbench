@@ -308,7 +308,7 @@ public final class WorkbenchController: ObservableObject {
 
             recordUI(
                 .tabSwitch, entityType: "tab", entityId: newValue.rawValue, durationMs: prevDurationMs,
-                meta: ["from": previousTab.rawValue, "to": newValue.rawValue, "prev_duration_ms": "\(prevDurationMs)"]
+                meta: ["from": previousTab.rawValue, "to": newValue.rawValue]
             )
             recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
         }
@@ -579,9 +579,6 @@ public final class WorkbenchController: ObservableObject {
             meta: [
                 "from": _selectedTab.rawValue,
                 "to": "app_terminate",
-                "last_tab": _selectedTab.rawValue,
-                "dwell_ms": "\(lastDwellMs)",
-                "prev_duration_ms": "\(lastDwellMs)",
                 "reason": "app_terminate",
             ]
         )
@@ -919,7 +916,6 @@ public final class WorkbenchController: ObservableObject {
     ) -> [ObsPerfSampleDraft] {
         let snapshot = RuntimePerfSampler.shared.sample(checkpoint: checkpoint)
         var drafts = snapshot.toPerfSampleDrafts(sessionId: sessionId)
-        let meta = ObsCompactJSON.encodeDictionary(["checkpoint": checkpoint])
         func statFileSizeBytes(_ path: String) -> UInt64? {
             var st = stat()
             return (stat(path, &st) == 0 && st.st_size >= 0) ? UInt64(st.st_size) : nil
@@ -932,7 +928,7 @@ public final class WorkbenchController: ObservableObject {
             bytes.map {
                 ObsPerfSampleDraft(
                     sessionId: sessionId, ts: snapshot.timestamp, sampleKind: .disk,
-                    metricName: name, value: Double($0), unit: "bytes", metaJSON: meta
+                    metricName: name, value: Double($0), unit: "bytes", metaJSON: nil
                 )
             }
         }

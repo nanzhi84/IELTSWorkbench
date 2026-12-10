@@ -271,6 +271,63 @@ public enum ObsCompactJSON {
         guard let dict, !dict.isEmpty else { return nil }
         return encode(dict)
     }
+
+    public static func normalizeOptionalMetaJSON(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = DataDomainUtil.trimWS(raw)
+        guard !trimmed.isEmpty, trimmed != "{}" else { return nil }
+        if trimmed.first == "{", trimmed.last == "}" {
+            let inner = DataDomainUtil.trimWS(String(trimmed.dropFirst().dropLast()))
+            if inner.isEmpty { return nil }
+        }
+        return trimmed
+    }
+
+    public static func redundantUIEventMetaKeys(for eventType: String) -> Set<String> {
+        switch eventType {
+        case ObsUIEventType.tabSwitch.rawValue:
+            return ["prev_duration_ms", "dwell_ms", "last_tab"]
+        case ObsUIEventType.clipRecall.rawValue:
+            return ["clip_id"]
+        case ObsUIEventType.dictLookup.rawValue:
+            return ["lookup_ms"]
+        case ObsUIEventType.testOpen.rawValue, ObsUIEventType.testLeave.rawValue:
+            return ["record_id"]
+        default:
+            return []
+        }
+    }
+
+    public static func sanitizeUIEventMetaDictionary(_ dict: [String: String]?, eventType: String) -> [String: String]? {
+        guard var dict, !dict.isEmpty else { return nil }
+        let redundant = redundantUIEventMetaKeys(for: eventType)
+        if !redundant.isEmpty {
+            for key in redundant { dict.removeValue(forKey: key) }
+        }
+        return dict.isEmpty ? nil : dict
+    }
+
+    public static func normalizeUIEventMetaJSON(_ raw: String?, eventType: String) -> String? {
+        guard let normalized = normalizeOptionalMetaJSON(raw) else { return nil }
+        let redundant = redundantUIEventMetaKeys(for: eventType)
+        guard !redundant.isEmpty,
+              let data = normalized.data(using: .utf8),
+              var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return normalized }
+        var removedAny = false
+        for key in redundant where obj.removeValue(forKey: key) != nil {
+            removedAny = true
+        }
+        guard removedAny else { return normalized }
+        if obj.isEmpty { return nil }
+        guard JSONSerialization.isValidJSONObject(obj),
+              let compact = try? JSONSerialization.data(
+                  withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]
+              ),
+              let encoded = String(data: compact, encoding: .utf8)
+        else { return normalized }
+        return encoded
+    }
 }
 
 public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
@@ -415,7 +472,7 @@ public struct ObsUIEventDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let entityType: String?
     public let entityId: String?
     public let durationMs: Int?
-    public let metaJSON: String?
+    public var metaJSON: String?
 
     public init(
         sessionId: String = "", ts: String = "", rawEventType: String,
@@ -470,7 +527,6 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let pageKind: String
     public let captureFingerprint: String?
     public let outcome: String
-    public let jsRetries: Int
     public let parseMs: Double
     public let mediaMs: Double
     public let dbMs: Double
@@ -491,7 +547,7 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public init(
         runId: String = "", sessionId: String = "", ts: String = "",
         sourceUrl: String, pageKind: String, captureFingerprint: String? = nil,
-        outcome: ObsCaptureOutcome, jsRetries: Int = 0, parseMs: Double = 0, mediaMs: Double = 0, dbMs: Double = 0,
+        outcome: ObsCaptureOutcome, parseMs: Double = 0, mediaMs: Double = 0, dbMs: Double = 0,
         payloadBytes: Int = 0, errorCode: String? = nil, errorDetail: String? = nil, rawCaptureId: Int64? = nil,
         qualityJSON: String? = nil, anomaliesJSON: String? = nil,
         richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil,
@@ -504,7 +560,6 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
         self.pageKind = pageKind
         self.captureFingerprint = captureFingerprint
         self.outcome = outcome.rawValue
-        self.jsRetries = jsRetries
         self.parseMs = parseMs
         self.mediaMs = mediaMs
         self.dbMs = dbMs
@@ -576,7 +631,6 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
     public let page_kind: String
     public let capture_fingerprint: String?
     public let outcome: String
-    public let js_retries: Int
     public let parse_ms: Double
     public let media_ms: Double
     public let db_ms: Double
@@ -596,7 +650,7 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
 
     public init(
         id: Int64, run_id: String, session_id: String, ts: String, source_url: String, page_kind: String,
-        capture_fingerprint: String?, outcome: String, js_retries: Int, parse_ms: Double, media_ms: Double,
+        capture_fingerprint: String?, outcome: String, parse_ms: Double, media_ms: Double,
         db_ms: Double, payload_bytes: Int, error_code: String?, error_detail: String?, raw_capture_id: Int64?,
         quality_json: String?, anomalies_json: String?, richness_before: Int?, richness_after: Int?, meta_json: String?,
         saved_log_id: Int64? = nil, target_table: String? = nil, attempt_group_id: String? = nil, parse_source: String? = nil
@@ -609,7 +663,6 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
         self.page_kind = page_kind
         self.capture_fingerprint = capture_fingerprint
         self.outcome = outcome
-        self.js_retries = js_retries
         self.parse_ms = parse_ms
         self.media_ms = media_ms
         self.db_ms = db_ms
@@ -650,7 +703,6 @@ public struct ObsSessionRecord: Codable, Identifiable, Hashable, Sendable {
     public let git_sha: String?
     public let os_version: String?
     public let schema_version: String?
-    public let process_name: String?
 }
 
 public struct ObsRecentErrorEvent: Codable, Equatable, Hashable, Sendable {

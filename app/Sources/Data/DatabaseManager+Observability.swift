@@ -206,7 +206,8 @@ extension DatabaseManager {
                 ) {
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.eventType, $1.entityType,
-                        $1.entityId, $1.durationMs.map(Int64.init), $1.metaJSON
+                        $1.entityId, $1.durationMs.map(Int64.init),
+                        ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
                     )
                 }
 
@@ -228,15 +229,15 @@ extension DatabaseManager {
                     batch.captureRuns,
                     sql: """
                     INSERT INTO obs_capture_runs (
-                        run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome, js_retries,
+                        run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
                         parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
                         quality_json, anomalies_json, richness_before, richness_after, meta_json,
                         saved_log_id, target_table, attempt_group_id, parse_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(run_id) DO UPDATE SET
                         ts = excluded.ts,
                         capture_fingerprint = COALESCE(excluded.capture_fingerprint, obs_capture_runs.capture_fingerprint),
-                        outcome = excluded.outcome, js_retries = excluded.js_retries,
+                        outcome = excluded.outcome,
                         parse_ms = excluded.parse_ms, media_ms = excluded.media_ms, db_ms = excluded.db_ms,
                         payload_bytes = excluded.payload_bytes, error_code = excluded.error_code, error_detail = excluded.error_detail,
                         raw_capture_id = COALESCE(excluded.raw_capture_id, obs_capture_runs.raw_capture_id),
@@ -255,9 +256,10 @@ extension DatabaseManager {
                     let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
-                        r.outcome, r.jsRetries, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
+                        r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
                         r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
-                        r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter, r.metaJSON,
+                        r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
+                        ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
                         r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
                     )
                 }
@@ -268,7 +270,12 @@ extension DatabaseManager {
                     INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
                     VALUES (?, ?, ?, ?, ?, ?, ?);
                     """
-                ) { bindParams($0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName, $1.value, $1.unit, $1.metaJSON) }
+                ) {
+                    bindParams(
+                        $0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName,
+                        $1.value, $1.unit, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                    )
+                }
                 return written
             }
         }
@@ -281,32 +288,29 @@ extension DatabaseManager {
         buildVersion: String? = nil,
         gitSha: String? = nil,
         osVersion: String? = nil,
-        schemaVersion: String? = nil,
-        processName: String? = nil
+        schemaVersion: String? = nil
     ) throws {
         guard let trimmedId = DataDomainUtil.nonEmpty(sessionId) else {
             throw DatabaseError.invalidData("session_id must not be empty.")
         }
         let resolvedSchema = schemaVersion ?? Self.currentSchemaVersionString
         let resolvedOS = osVersion ?? ProcessInfo.processInfo.operatingSystemVersionString
-        let resolvedProc = processName ?? ProcessInfo.processInfo.processName
         try performObservabilityWrite { conn in
             try inTransaction(on: conn) {
                 let sql = """
                 INSERT INTO obs_sessions (
-                    session_id, started_at, app_version, build_version, git_sha, os_version, schema_version, process_name
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    session_id, started_at, app_version, build_version, git_sha, os_version, schema_version
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(session_id) DO UPDATE SET
                     started_at = COALESCE(obs_sessions.started_at, excluded.started_at),
                     app_version = COALESCE(excluded.app_version, obs_sessions.app_version),
                     build_version = COALESCE(excluded.build_version, obs_sessions.build_version),
                     git_sha = COALESCE(excluded.git_sha, obs_sessions.git_sha),
                     os_version = COALESCE(excluded.os_version, obs_sessions.os_version),
-                    schema_version = COALESCE(excluded.schema_version, obs_sessions.schema_version),
-                    process_name = COALESCE(excluded.process_name, obs_sessions.process_name);
+                    schema_version = COALESCE(excluded.schema_version, obs_sessions.schema_version);
                 """
                 try conn.exec(
-                    sql, trimmedId, startedAt, appVersion, buildVersion, gitSha, resolvedOS, resolvedSchema, resolvedProc
+                    sql, trimmedId, startedAt, appVersion, buildVersion, gitSha, resolvedOS, resolvedSchema
                 )
             }
         }
@@ -328,14 +332,14 @@ extension DatabaseManager {
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'obs_sessions' LIMIT 1;", cacheable: false
             ) else { return [] }
             let sql = """
-            SELECT session_id, started_at, ended_at, app_version, build_version, git_sha, os_version, schema_version, process_name
+            SELECT session_id, started_at, ended_at, app_version, build_version, git_sha, os_version, schema_version
             FROM obs_sessions ORDER BY started_at DESC LIMIT ?;
             """
             return try conn.queryRows(sql, clampedLimit) { r in
                 ObsSessionRecord(
                     session_id: r.str(0), started_at: r.str(1), ended_at: r.optStr(2),
                     app_version: r.optStr(3), build_version: r.optStr(4), git_sha: r.optStr(5),
-                    os_version: r.optStr(6), schema_version: r.optStr(7), process_name: r.optStr(8)
+                    os_version: r.optStr(6), schema_version: r.optStr(7)
                 )
             }
         }
@@ -528,22 +532,58 @@ extension DatabaseManager {
             ? "saved_log_id, target_table, attempt_group_id, parse_source"
             : "NULL, NULL, NULL, NULL"
         return """
-        id, run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome, js_retries,
+        id, run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
         parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
         quality_json, anomalies_json, richness_before, richness_after, meta_json, \(tail)
         """
     }
 
+    private static func decodeLegacyCaptureMeta(_ raw: String?) -> [String: Any]? {
+        guard let text = DataDomainUtil.nonEmpty(raw),
+              let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              !obj.isEmpty
+        else { return nil }
+        return obj
+    }
+
+    private static func legacyMetaString(_ meta: [String: Any]?, key: String) -> String? {
+        guard let val = meta?[key] else { return nil }
+        if let s = val as? String { return DataDomainUtil.nonEmpty(s) }
+        if let n = val as? NSNumber { return DataDomainUtil.nonEmpty(n.stringValue) }
+        return nil
+    }
+
+    private static func legacyMetaInt64(_ meta: [String: Any]?, key: String) -> Int64? {
+        guard let val = meta?[key] else { return nil }
+        if let n = val as? NSNumber { return n.int64Value }
+        if let s = val as? String { return Int64(DataDomainUtil.trimWS(s)) }
+        return nil
+    }
+
     private static func readCaptureRunRow(_ r: SQLiteRow) -> ObsCaptureRunRecord {
-        ObsCaptureRunRecord(
+        let metaJSON = r.optStr(19)
+        var savedLogID = r.optI64(20)
+        var targetTable = DataDomainUtil.nonEmpty(r.optStr(21))
+        var attemptGroupID = DataDomainUtil.nonEmpty(r.optStr(22))
+        var parseSource = DataDomainUtil.nonEmpty(r.optStr(23))
+        if (savedLogID == nil || targetTable == nil || attemptGroupID == nil || parseSource == nil),
+           let legacyMeta = decodeLegacyCaptureMeta(metaJSON)
+        {
+            if savedLogID == nil { savedLogID = legacyMetaInt64(legacyMeta, key: "saved_log_id") }
+            if targetTable == nil { targetTable = legacyMetaString(legacyMeta, key: "target_table") }
+            if attemptGroupID == nil { attemptGroupID = legacyMetaString(legacyMeta, key: "attempt_group_id") }
+            if parseSource == nil { parseSource = legacyMetaString(legacyMeta, key: "parse_source") }
+        }
+        return ObsCaptureRunRecord(
             id: r.i64(0), run_id: r.str(1), session_id: r.str(2), ts: r.str(3), source_url: r.str(4),
-            page_kind: r.str(5), capture_fingerprint: r.optStr(6), outcome: r.str(7), js_retries: r.i(8),
-            parse_ms: r.dbl(9), media_ms: r.dbl(10), db_ms: r.dbl(11), payload_bytes: r.i(12),
-            error_code: r.optStr(13), error_detail: r.optStr(14), raw_capture_id: r.optI64(15),
-            quality_json: r.optStr(16), anomalies_json: r.optStr(17),
-            richness_before: r.optInt(18), richness_after: r.optInt(19), meta_json: r.optStr(20),
-            saved_log_id: r.optI64(21), target_table: r.optStr(22),
-            attempt_group_id: r.optStr(23), parse_source: r.optStr(24)
+            page_kind: r.str(5), capture_fingerprint: r.optStr(6), outcome: r.str(7),
+            parse_ms: r.dbl(8), media_ms: r.dbl(9), db_ms: r.dbl(10), payload_bytes: r.i(11),
+            error_code: r.optStr(12), error_detail: r.optStr(13), raw_capture_id: r.optI64(14),
+            quality_json: r.optStr(15), anomalies_json: r.optStr(16),
+            richness_before: r.optInt(17), richness_after: r.optInt(18), meta_json: metaJSON,
+            saved_log_id: savedLogID, target_table: targetTable,
+            attempt_group_id: attemptGroupID, parse_source: parseSource
         )
     }
 
@@ -656,8 +696,8 @@ extension DatabaseManager {
                        COUNT(*) AS fallback_cnt,
                        SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
                 FROM obs_ui_events
-                \(andPrefix)entity_id IS NOT NULL AND entity_id != ''
-                  AND (event_type IN ('test_open', 'test_leave') OR entity_type IN ('test', 'practice_log'))
+                \(andPrefix)event_type IN ('test_open', 'test_leave')
+                  AND entity_id IS NOT NULL AND entity_id != ''
                 GROUP BY entity_id
                 ORDER BY (CASE WHEN open_cnt > 0 THEN open_cnt ELSE fallback_cnt END) DESC, total_dur DESC, entity_id ASC
                 LIMIT ?;
@@ -678,9 +718,8 @@ extension DatabaseManager {
                        COUNT(*) AS cnt,
                        SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
                 FROM obs_ui_events
-                \(andPrefix)entity_id IS NOT NULL AND entity_id != ''
-                  AND NOT (event_type IN ('test_open', 'test_leave') OR entity_type IN ('test', 'practice_log'))
-                  AND (event_type = 'question_click' OR entity_type = 'question')
+                \(andPrefix)event_type = 'question_click'
+                  AND entity_id IS NOT NULL AND entity_id != ''
                 GROUP BY entity_id
                 ORDER BY cnt DESC, total_dur DESC, entity_id ASC
                 LIMIT ?;
@@ -697,10 +736,8 @@ extension DatabaseManager {
                        COUNT(*) AS cnt,
                        SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
                 FROM obs_ui_events
-                \(andPrefix)entity_id IS NOT NULL AND entity_id != ''
-                  AND NOT (event_type IN ('test_open', 'test_leave') OR entity_type IN ('test', 'practice_log'))
-                  AND NOT (event_type = 'question_click' OR entity_type = 'question')
-                  AND (event_type IN ('clip_open', 'clip_recall') OR entity_type = 'clip')
+                \(andPrefix)event_type IN ('clip_open', 'clip_recall')
+                  AND entity_id IS NOT NULL AND entity_id != ''
                 GROUP BY entity_id
                 ORDER BY cnt DESC, total_dur DESC, entity_id ASC
                 LIMIT ?;
@@ -838,17 +875,17 @@ extension DatabaseManager {
                 let errorCode = r.optStr(5) ?? ""
                 let anomaliesJSON = r.optStr(6) ?? ""
                 let metaJSON = r.optStr(7) ?? ""
-                let attemptGroup = DataDomainUtil.nonEmpty(r.optStr(8)) ?? runId
-                let parseSource = DataDomainUtil.nonEmpty(r.optStr(9))
+                let colGroup = DataDomainUtil.nonEmpty(r.optStr(8))
+                let colParseSource = DataDomainUtil.nonEmpty(r.optStr(9))
+                let legacyMeta = (colGroup == nil || colParseSource == nil) ? Self.decodeLegacyCaptureMeta(metaJSON) : nil
+                let attemptGroup = colGroup ?? Self.legacyMetaString(legacyMeta, key: "attempt_group_id") ?? runId
+                let parseSource = colParseSource ?? Self.legacyMetaString(legacyMeta, key: "parse_source")
 
                 byOutcome[outcomeStr, default: 0] += 1
                 if errorCode == "snapshot_fallback" || anomaliesJSON.contains("\"snapshot_fallback\"") {
                     snapshotFallbackCount += 1
                 }
-                if parseSource == "dom_fallback"
-                    || metaJSON.contains("\"parse_source\":\"dom_fallback\"")
-                    || metaJSON.contains("\"parse_source\": \"dom_fallback\"")
-                {
+                if parseSource == "dom_fallback" {
                     domFallbackCount += 1
                 }
                 if parseMs > 0 && parseMs.isFinite { parseVals.append(parseMs) }

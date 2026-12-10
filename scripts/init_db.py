@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "9.0"
-USER_VERSION = 900
+SCHEMA_VERSION = "9.1"
+USER_VERSION = 901
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -47,7 +47,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         practiced_date      TEXT NOT NULL,
         topic_title         TEXT NOT NULL,
         part_scope          TEXT NOT NULL DEFAULT '',
-        duration_min        INTEGER DEFAULT 0,
         status              TEXT NOT NULL DEFAULT 'graded' CHECK (status IN ('recorded','graded')),
         band_overall        REAL,
         fc_score            REAL,
@@ -56,7 +55,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         p_score             REAL,
         summary_md          TEXT DEFAULT '',
         review_json         TEXT NOT NULL DEFAULT '{}',
-        source_site         TEXT NOT NULL DEFAULT 'agy_voice',
         capture_fingerprint TEXT NOT NULL DEFAULT '',
         source_url          TEXT NOT NULL DEFAULT '',
         graded_at           TEXT,
@@ -67,14 +65,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         id                    INTEGER PRIMARY KEY AUTOINCREMENT,
         practiced_date        TEXT NOT NULL,
         skill                 TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-        source_site           TEXT NOT NULL DEFAULT 'koolearn',
         test_name             TEXT NOT NULL,
-        duration_min          INTEGER,
         raw_score             INTEGER,
         band_score            REAL,
         total_questions       INTEGER NOT NULL DEFAULT 0,
         part_breakdown_json   TEXT DEFAULT '{}',
-        criteria_json         TEXT DEFAULT '{}',
         notes                 TEXT DEFAULT '',
         writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE SET NULL,
         speaking_session_id   INTEGER REFERENCES speaking_sessions(id) ON DELETE SET NULL,
@@ -93,7 +88,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         correct_answer       TEXT NOT NULL,
         is_correct           INTEGER NOT NULL,
         is_guessed           INTEGER NOT NULL DEFAULT 0,
-        transcript_excerpt   TEXT DEFAULT '',
         auto_error_type      TEXT DEFAULT '',
         agy_error_type       TEXT DEFAULT '',
         agy_diagnosis        TEXT DEFAULT '',
@@ -132,7 +126,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         model_answer_text               TEXT NOT NULL DEFAULT '',
         model_answer_audio_local_path   TEXT NOT NULL DEFAULT '',
         model_answer_audio_duration_sec REAL,
-        recorded_at                     TEXT,
         created_at                      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at                      TEXT NOT NULL DEFAULT ''
     )""",
@@ -176,12 +169,10 @@ TABLE_SCHEMAS: dict[str, str] = {
         log_id               INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
         part                 INTEGER NOT NULL CHECK (part BETWEEN 1 AND 4),
         title                TEXT NOT NULL DEFAULT '',
-        subtitle             TEXT NOT NULL DEFAULT '',
         content_blocks_json  TEXT NOT NULL DEFAULT '[]',
         question_groups_json TEXT NOT NULL DEFAULT '[]',
         audio_url            TEXT NOT NULL DEFAULT '',
         audio_local_path     TEXT NOT NULL DEFAULT '',
-        audio_duration_sec   REAL,
         created_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         UNIQUE(log_id, part)
@@ -196,7 +187,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         speaking_session_id     INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
         speaking_turn_id        INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
         sort_order              INTEGER NOT NULL DEFAULT 0,
-        focus_label             TEXT NOT NULL DEFAULT '',
         payload_json            TEXT NOT NULL DEFAULT '{}',
         explanation             TEXT NOT NULL DEFAULT '',
         is_passed               INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
@@ -225,8 +215,7 @@ TABLE_SCHEMAS: dict[str, str] = {
         build_version  TEXT,
         git_sha        TEXT,
         os_version     TEXT,
-        schema_version TEXT,
-        process_name   TEXT
+        schema_version TEXT
     )""",
     "obs_ui_events": """(
         id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,7 +247,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         page_kind           TEXT NOT NULL,
         capture_fingerprint TEXT,
         outcome             TEXT NOT NULL,
-        js_retries          INTEGER NOT NULL DEFAULT 0,
         parse_ms            REAL NOT NULL DEFAULT 0,
         media_ms            REAL NOT NULL DEFAULT 0,
         db_ms               REAL NOT NULL DEFAULT 0,
@@ -296,7 +284,20 @@ OBSOLETE_INDEXES: tuple[str, ...] = (
     "idx_clips_skill_source_updated", "idx_clips_dedup_norm",
     "idx_clips_dedup_selected", "idx_clips_skill_trim_source",
     "idx_clips_skill_lower_source_updated",
+    "idx_materials_log", "idx_raw_captures_status",
+    "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
 )
+
+OBSOLETE_COLUMNS: dict[str, tuple[str, ...]] = {
+    "practice_logs": ("criteria_json", "source_site", "duration_min"),
+    "speaking_sessions": ("source_site", "duration_min"),
+    "practice_materials": ("subtitle", "audio_duration_sec"),
+    "speaking_turns": ("recorded_at",),
+    "question_items": ("transcript_excerpt",),
+    "obs_capture_runs": ("js_retries",),
+    "obs_sessions": ("process_name",),
+    "review_drills": ("focus_label",),
+}
 
 INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_logs_skill_date", "practice_logs(skill, practiced_date DESC, id DESC)", "id desc", False),
@@ -312,14 +313,12 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_speaking_status_date_id", "speaking_sessions(status, practiced_date DESC, id DESC)", None, False),
     ("idx_sturns_session", "speaking_turns(session_id, part, turn_order)", None, False),
     ("idx_sturns_session_qkey", "speaking_turns(session_id, source_question_key) WHERE source_question_key != ''", None, False),
-    ("idx_materials_log", "practice_materials(log_id, part)", None, False),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", None, True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", "is_correct", False),
     ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type) WHERE is_correct = 0 OR is_guessed = 1", None, False),
     ("idx_clips_mastered_date", "study_clips(is_mastered, created_at DESC, id DESC)", "id desc", False),
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", "id desc", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", None, False),
-    ("idx_raw_captures_status", "raw_captures(status)", None, False),
     ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", None, False),
     ("idx_raw_captures_linked_log", "raw_captures(linked_log_id) WHERE linked_log_id IS NOT NULL", "where", False),
     ("idx_plans_active_id", "plans(is_active, id DESC)", None, False),
@@ -327,7 +326,6 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", None, False),
     ("idx_obs_ui_events_session_ts", "obs_ui_events(session_id, ts)", None, False),
     ("idx_obs_ui_events_type_ts", "obs_ui_events(event_type, ts)", None, False),
-    ("idx_obs_ui_events_entity", "obs_ui_events(entity_type, entity_id)", None, False),
     ("idx_obs_audio_spans_log_part", "obs_audio_play_spans(log_id, part_index)", None, False),
     ("idx_obs_audio_spans_ts", "obs_audio_play_spans(ts)", None, False),
     ("idx_obs_audio_spans_session", "obs_audio_play_spans(session_id, ts)", None, False),
@@ -339,7 +337,6 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_obs_capture_runs_group", "obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL", None, False),
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", None, False),
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", None, False),
-    ("idx_obs_perf_samples_session", "obs_perf_samples(session_id, ts)", None, False),
     ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", "where", False),
     ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", "where", False),
     ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", "where", False),
@@ -366,7 +363,6 @@ COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("part_scope", "TEXT NOT NULL DEFAULT ''"),
         ("status", "TEXT NOT NULL DEFAULT 'graded' CHECK (status IN ('recorded','graded'))"),
         ("review_json", "TEXT NOT NULL DEFAULT '{}'"),
-        ("source_site", "TEXT NOT NULL DEFAULT 'agy_voice'"),
         ("capture_fingerprint", "TEXT NOT NULL DEFAULT ''"),
         ("source_url", "TEXT NOT NULL DEFAULT ''"),
         ("graded_at", "TEXT"),
@@ -384,7 +380,6 @@ COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("model_answer_text", "TEXT NOT NULL DEFAULT ''"),
         ("model_answer_audio_local_path", "TEXT NOT NULL DEFAULT ''"),
         ("model_answer_audio_duration_sec", "REAL"),
-        ("recorded_at", "TEXT"),
         ("updated_at", "TEXT NOT NULL DEFAULT ''"),
     ),
     "question_items": (
@@ -544,6 +539,26 @@ def _deduplicate_question_items(conn: sqlite3.Connection) -> None:
         """
     )
 
+def _migrate_transcript_excerpt_to_official_explanation(conn: sqlite3.Connection) -> None:
+    cols = {row[1] for row in _table_info(conn, "question_items")}
+    if "transcript_excerpt" not in cols or "official_explanation" not in cols:
+        return
+    conn.execute(
+        """
+        UPDATE question_items
+        SET official_explanation = transcript_excerpt
+        WHERE TRIM(COALESCE(official_explanation, '')) = ''
+          AND TRIM(COALESCE(transcript_excerpt, '')) != '';
+        """
+    )
+
+def _drop_obsolete_columns(conn: sqlite3.Connection) -> None:
+    for table, dead_cols in OBSOLETE_COLUMNS.items():
+        existing = {row[1] for row in _table_info(conn, table)}
+        for col in dead_cols:
+            if col in existing:
+                conn.execute(f"ALTER TABLE {table} DROP COLUMN {col};")
+
 def _sync_indexes(conn: sqlite3.Connection) -> None:
     for obsolete in OBSOLETE_INDEXES:
         conn.execute(f"DROP INDEX IF EXISTS {obsolete};")
@@ -592,6 +607,7 @@ def init_db(db_path: Path | None = None) -> Path:
         _run_legacy_table_rebuilds(conn)
 
         with _immediate_tx(conn):
+            _migrate_transcript_excerpt_to_official_explanation(conn)
             _deduplicate_question_items(conn)
             conn.execute(
                 """
@@ -604,6 +620,7 @@ def init_db(db_path: Path | None = None) -> Path:
             conn.execute("UPDATE speaking_sessions SET updated_at = created_at WHERE TRIM(updated_at) = '';")
             conn.execute("UPDATE speaking_turns SET updated_at = created_at WHERE TRIM(updated_at) = '';")
             _sync_indexes(conn)
+            _drop_obsolete_columns(conn)
             conn.executemany("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", DEFAULT_SETTINGS)
             conn.execute(
                 """

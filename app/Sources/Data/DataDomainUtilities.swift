@@ -344,7 +344,7 @@ internal enum DataDomainUtil {
         return decoded
     }
 
-    static func resolveValidatedJSONObject<T: Encodable>(
+    static func resolveValidatedJSONObject<T: Codable>(
         payload: T?, isEmpty: (T) -> Bool, rawJSON: String?, fieldName: String
     ) throws -> String? {
         if let payload { return isEmpty(payload) ? "{}" : LenientJSON.encodeJSON(payload, fallback: "{}") }
@@ -352,10 +352,16 @@ internal enum DataDomainUtil {
         let trimmed = trimWS(raw)
         let normalized = trimmed.isEmpty ? "{}" : trimmed
         guard let data = normalized.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: []),
-              parsed is [String: Any]
+              let parsed = try? JSONSerialization.jsonObject(with: data, options: []) as? [String: Any]
         else { throw DatabaseError.invalidData("\(fieldName) must be a valid JSON object.") }
-        return normalized
+        if parsed.isEmpty { return "{}" }
+        let compactRaw = (try? JSONSerialization.data(
+            withJSONObject: parsed, options: [.sortedKeys, .withoutEscapingSlashes]
+        )).flatMap { String(data: $0, encoding: .utf8) } ?? normalized
+        if let decoded = try? LenientJSON.decoder.decode(T.self, from: data), !isEmpty(decoded) {
+            return LenientJSON.encodeJSON(decoded, fallback: compactRaw)
+        }
+        return compactRaw
     }
 
     static func isRemoteURL(_ raw: String) -> Bool {

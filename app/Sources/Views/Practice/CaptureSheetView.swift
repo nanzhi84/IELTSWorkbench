@@ -68,7 +68,7 @@ enum PracticeDraftHelpers {
 
     nonisolated static func makeCaptureRunDraft(
         draft: CaptureDraft? = nil, fingerprint: String, runContext: CaptureRunContext?, outcome: ObsCaptureOutcome,
-        sourceUrlOverride: String? = nil, pageKindOverride: String? = nil, jsRetriesOverride: Int? = nil,
+        sourceUrlOverride: String? = nil, pageKindOverride: String? = nil,
         mediaMs: Double = 0, dbMs: Double = 0,
         errorCode: String? = nil, errorDetail: String? = nil, rawCaptureId: Int64? = nil,
         qualityJSON: String? = nil, anomaliesJSON: String? = nil,
@@ -84,17 +84,8 @@ enum PracticeDraftHelpers {
         let resolvedParseSource = parseSourceOverride?.dsNonEmpty ?? runContext?.parseSource
         let resolvedTargetTable = targetTable?.dsNonEmpty ?? (savedLogID != nil ? draft.map(Self.targetTable(for:)) : nil)
         var mergedExtra = metaExtra ?? [:]
-        if let resolvedAttemptGroupID, runContext?.attemptGroupID == nil, mergedExtra["attempt_group_id"] == nil {
-            mergedExtra["attempt_group_id"] = resolvedAttemptGroupID
-        }
-        if let resolvedParseSource, runContext?.parseSource == nil, mergedExtra["parse_source"] == nil {
-            mergedExtra["parse_source"] = resolvedParseSource
-        }
-        if let savedLogID, mergedExtra["saved_log_id"] == nil {
-            mergedExtra["saved_log_id"] = "\(savedLogID)"
-        }
-        if let resolvedTargetTable, mergedExtra["target_table"] == nil {
-            mergedExtra["target_table"] = resolvedTargetTable
+        for redundantKey in ["attempt_group_id", "parse_source", "saved_log_id", "target_table"] {
+            mergedExtra.removeValue(forKey: redundantKey)
         }
         let metaJSON: String? = if let runContext {
             runContext.makeMetaJSON(extra: mergedExtra)
@@ -104,7 +95,7 @@ enum PracticeDraftHelpers {
         return ObsCaptureRunDraft(
             runId: runContext?.runId ?? UUID().uuidString.lowercased(),
             sourceUrl: sourceUrl, pageKind: pageKind, captureFingerprint: fingerprint.isEmpty ? nil : fingerprint,
-            outcome: outcome, jsRetries: jsRetriesOverride ?? runContext?.jsRetries ?? 0, parseMs: runContext?.parseMs ?? 0,
+            outcome: outcome, parseMs: runContext?.parseMs ?? 0,
             mediaMs: mediaMs, dbMs: dbMs, payloadBytes: runContext?.payloadBytes ?? 0,
             errorCode: errorCode, errorDetail: errorDetail, rawCaptureId: rawCaptureId,
             qualityJSON: qualityJSON, anomaliesJSON: anomaliesJSON,
@@ -788,8 +779,6 @@ public struct CaptureSheetView: View {
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
                     let targetTable = PracticeDraftHelpers.targetTable(for: finalDraft)
-                    baseMeta["saved_log_id"] = "\(savedLogId)"
-                    baseMeta["target_table"] = targetTable
                     resolvedOutcome = outcome
                     resolvedErrorCode = code
                     resolvedErrorDetail = detail

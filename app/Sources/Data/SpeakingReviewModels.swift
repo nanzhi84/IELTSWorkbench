@@ -282,6 +282,13 @@ extension ReviewCriterionFeedback {
         summary = c.decStr(.summary)
         codeTokens = c.decLossyFallback(String.self, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(code, forKey: .code)
+        try c.encodeIfPresent(score, forKey: .score)
+        try c.encode(summary, forKey: .summary)
+    }
 }
 
 public typealias SpeakingCriterionFeedback = ReviewCriterionFeedback
@@ -394,7 +401,6 @@ public struct SpeakingSessionReviewUpdate: Codable, Hashable, Sendable {
     public var topicTitle: String? = nil
     public var partScope: String? = nil
     public var practicedDate: String? = nil
-    public var durationMin: Int? = nil
     public var status: SpeakingStatus? = nil
     public var bandOverall: Double? = nil
     public var fcScore: Double? = nil
@@ -412,7 +418,6 @@ public struct SpeakingSessionReviewUpdate: Codable, Hashable, Sendable {
         case topicTitle = "topic_title"
         case partScope = "part_scope"
         case practicedDate = "practiced_date"
-        case durationMin = "duration_min"
         case bandOverall = "band_overall"
         case fcScore = "fc_score"
         case lrScore = "lr_score"
@@ -437,7 +442,6 @@ extension SpeakingSessionReviewUpdate {
         topicTitle = c.decOptStr(.topicTitle)
         partScope = c.decOptStr(.partScope)
         practicedDate = c.decOptStr(.practicedDate)
-        durationMin = c.decInt(.durationMin)
         status = try? c.opt(.status)
         bandOverall = c.decDbl(.bandOverall)
         fcScore = c.decDbl(.fcScore)

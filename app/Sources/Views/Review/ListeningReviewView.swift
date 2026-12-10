@@ -323,7 +323,7 @@ struct ListeningReviewView: View {
                 return hit
             }
         }
-        let excerpt = item.transcriptExcerpt.dsTrimmed
+        let excerpt = item.effectiveOfficialExplanation
         if excerpt.count >= 12, !["定位词", "解题思路", "文中对应点"].contains(where: excerpt.hasPrefix) {
             return pool.first(where: { filter($0) && textOf($0).localizedCaseInsensitiveContains(excerpt) })
         }

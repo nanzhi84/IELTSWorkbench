@@ -145,6 +145,12 @@ extension WritingModelParagraph {
         text = c.decStr(.text)
         highlights = c.decLossy(HighlightElement.self, .highlights).map(\.phrase).filter { !DataDomainUtil.isBlank($0) }
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(text, forKey: .text)
+        try c.encode(highlights, forKey: .highlights)
+    }
 }
 
 public struct WritingModelEssay: Codable, Hashable, Sendable {
@@ -182,6 +188,11 @@ extension WritingModelEssay {
             title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0,
             paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras
         )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(paragraphs, forKey: .paragraphs)
     }
 }
 
@@ -534,6 +545,11 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
 }
 
 extension WritingReviewPayload {
+    private struct EncodedCriterion: Encodable {
+        let code: String
+        let summary: String
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = c.decInt(.schemaVersion) ?? 1
@@ -543,6 +559,16 @@ extension WritingReviewPayload {
         sentences = c.decLossy(WritingSentenceReview.self, .sentences)
         modelEssay = (try? c.opt(.modelEssay)) ?? .empty
         nextRules = c.decLossyFallback(WritingNextRule.self, .nextRules, decoder, fallback: LegacyCodingKeys.nextEssayRules)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schemaVersion, forKey: .schemaVersion)
+        try c.encode(executiveDiagnosis, forKey: .executiveDiagnosis)
+        try c.encode(criteria.map { EncodedCriterion(code: $0.code, summary: $0.summary) }, forKey: .criteria)
+        try c.encode(sentences, forKey: .sentences)
+        try c.encode(modelEssay, forKey: .modelEssay)
+        try c.encode(nextRules, forKey: .nextRules)
     }
 }
 

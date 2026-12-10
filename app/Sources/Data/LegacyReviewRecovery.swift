@@ -334,11 +334,11 @@ public enum LegacyReviewRecovery {
     }
 
     public static func normalizeReadingMaterial(_ material: PracticeMaterial) -> PracticeMaterial {
-        func clone(_ title: String, _ subtitle: String, _ blocks: [ContentBlock]) -> PracticeMaterial {
+        func clone(_ title: String, _ blocks: [ContentBlock]) -> PracticeMaterial {
             PracticeMaterial(
-                id: material.id, logId: material.logId, part: material.part, title: title, subtitle: subtitle,
+                id: material.id, logId: material.logId, part: material.part, title: title,
                 contentBlocks: blocks, questionGroups: material.questionGroups, audioUrl: material.audioUrl,
-                audioLocalPath: material.audioLocalPath, audioDurationSec: material.audioDurationSec,
+                audioLocalPath: material.audioLocalPath,
                 createdAt: material.createdAt, updatedAt: material.updatedAt
             )
         }
@@ -352,14 +352,9 @@ public enum LegacyReviewRecovery {
             }
         }
 
-        var (title, subtitle) = (collapse(material.title), collapse(material.subtitle))
+        var title = collapse(material.title)
         if isSectionLabel(title) { title = "" }
-        if isSectionLabel(subtitle) { subtitle = "" }
-        if title.isEmpty && !subtitle.isEmpty {
-            title = subtitle
-            subtitle = ""
-        }
-        guard !material.contentBlocks.isEmpty else { return clone(title, subtitle, []) }
+        guard !material.contentBlocks.isEmpty else { return clone(title, []) }
 
         func popLeadingCandidate(_ accept: (String, ContentBlock) -> Bool) -> String? {
             guard working.count >= 2, let first = working.first, !isLetteredParagraphBlock(first) else { return nil }
@@ -394,11 +389,11 @@ public enum LegacyReviewRecovery {
             title = promoted
         }
         stripLabels(&working)
-        if !title.isEmpty && subtitle.isEmpty,
-           let sub = popLeadingCandidate({ text, next in
-               isReadingHeaderCandidate(text, maxLen: 159, maxWords: 24, relaxedMaxWords: isLetteredParagraphBlock(next) ? 30 : nil)
-           })
-        { subtitle = sub }
+        if !title.isEmpty {
+            _ = popLeadingCandidate { text, next in
+                isReadingHeaderCandidate(text, maxLen: 159, maxWords: 24, relaxedMaxWords: isLetteredParagraphBlock(next) ? 30 : nil)
+            }
+        }
 
         let finalBlocks: [ContentBlock] = working.contains(where: isLetteredParagraphBlock)
             ? working.map { b in
@@ -407,7 +402,7 @@ public enum LegacyReviewRecovery {
                 return (idL ?? lbL).map { rekey(b, id: $0, label: lbL ?? $0) } ?? b
             }
             : working.enumerated().map { rekey($1, id: "p\($0 + 1)", label: "\($0 + 1)") }
-        return clone(title, subtitle, finalBlocks)
+        return clone(title, finalBlocks)
     }
 
     private static func appendHeadings(_ raw: String, into result: inout [NoteStemLine]) {

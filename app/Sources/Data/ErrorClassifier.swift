@@ -7,11 +7,11 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
     public let correctAnswer: String
     public let isCorrect: Bool
     public let isGuessed: Bool
-    public let transcriptExcerpt: String
+    public let officialExplanation: String
 
     public init(
         qNum: Int, part: Int = 1, userAnswer: String, correctAnswer: String,
-        isCorrect: Bool, isGuessed: Bool = false, transcriptExcerpt: String = ""
+        isCorrect: Bool, isGuessed: Bool = false, officialExplanation: String = ""
     ) {
         self.qNum = qNum
         self.part = part
@@ -19,7 +19,7 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
         self.correctAnswer = correctAnswer
         self.isCorrect = isCorrect
         self.isGuessed = isGuessed
-        self.transcriptExcerpt = transcriptExcerpt
+        self.officialExplanation = officialExplanation
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -29,6 +29,10 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
         case correctAnswer = "correct_answer"
         case isCorrect = "is_correct"
         case isGuessed = "is_guessed"
+        case officialExplanation = "official_explanation"
+    }
+
+    private enum LegacyCodingKeys: String, CodingKey {
         case transcriptExcerpt = "transcript_excerpt"
     }
 
@@ -40,7 +44,9 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
         correctAnswer = try c.def(.correctAnswer, "")
         isCorrect = try c.req(.isCorrect)
         isGuessed = try c.def(.isGuessed, false)
-        transcriptExcerpt = try c.def(.transcriptExcerpt, "")
+        let rawExplanation = try c.def(.officialExplanation, "")
+        let legacyTranscript = (try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.transcriptExcerpt) ?? ""
+        officialExplanation = DataDomainUtil.nonEmpty(rawExplanation) ?? legacyTranscript
     }
 }
 
@@ -136,7 +142,7 @@ public enum ErrorClassifier {
         let inputs = drafts.map {
             ListeningClassificationInput(
                 qNum: $0.qNum, part: $0.part, userAnswer: $0.userAnswer, correctAnswer: $0.correctAnswer,
-                isCorrect: $0.isCorrect, isGuessed: $0.isGuessed, transcriptExcerpt: $0.transcriptExcerpt
+                isCorrect: $0.isCorrect, isGuessed: $0.isGuessed, officialExplanation: $0.officialExplanation
             )
         }
         return zip(drafts, classifyListening(inputs)).map { draft, result in
@@ -157,7 +163,7 @@ public enum ErrorClassifier {
             isSpelling = candidates.contains { isSpellingOrFormError(user: normalizedUser, correct: $0) }
         }
         if isSpelling { return ListeningErrorType.spellingForm.rawValue }
-        return isDistractorTrap(normalizedUser: normalizedUser, transcriptExcerpt: item.transcriptExcerpt)
+        return isDistractorTrap(normalizedUser: normalizedUser, referenceText: item.officialExplanation)
             ? ListeningErrorType.distractorTrap.rawValue
             : ListeningErrorType.needsReview.rawValue
     }
@@ -394,14 +400,14 @@ public enum ErrorClassifier {
         }
     }
 
-    private static func isDistractorTrap(normalizedUser: String, transcriptExcerpt: String) -> Bool {
-        guard !transcriptExcerpt.isEmpty else { return false }
+    private static func isDistractorTrap(normalizedUser: String, referenceText: String) -> Bool {
+        guard !referenceText.isEmpty else { return false }
 
         if DataDomainUtil.isPureASCII(normalizedUser) {
             let nLen = normalizedUser.utf8.count
             guard nLen >= 3, nLen <= maxEditDistanceLength else { return false }
             var uCopy = normalizedUser
-            var tCopy = transcriptExcerpt
+            var tCopy = referenceText
             let asciiOutcome: Bool? = uCopy.withUTF8 { uBuf in
                 tCopy.withUTF8 { tBuf in
                     let tLen = tBuf.count
@@ -438,7 +444,7 @@ public enum ErrorClassifier {
         }
 
         guard normalizedUser.count >= 3, normalizedUser.count <= maxEditDistanceLength,
-              let transcript = DataDomainUtil.nonEmpty(transcriptExcerpt)
+              let transcript = DataDomainUtil.nonEmpty(referenceText)
         else { return false }
         var searchStart = transcript.startIndex
         while searchStart < transcript.endIndex,

@@ -126,7 +126,7 @@ private final class ReviewDwellTracker {
         activeResumeUptime = isForegroundCounting ? ProcessInfo.processInfo.systemUptime : nil
         recorder?.recordUIEvent(
             type: .testOpen, entityType: next.entityType, entityId: next.entityId,
-            meta: ["skill": next.segment.rawValue, "record_id": "\(next.recordId)", "reason": reason]
+            meta: ["skill": next.segment.rawValue, "reason": reason]
         )
     }
 
@@ -160,7 +160,7 @@ private final class ReviewDwellTracker {
         accumulatedActiveSec = 0
         recorder?.recordUIEvent(
             type: .testLeave, entityType: active.entityType, entityId: active.entityId, durationMs: durationMs,
-            meta: ["skill": active.segment.rawValue, "record_id": "\(active.recordId)", "reason": reason]
+            meta: ["skill": active.segment.rawValue, "reason": reason]
         )
     }
 }

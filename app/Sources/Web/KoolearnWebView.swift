@@ -65,7 +65,6 @@ public struct CaptureRunContext: Sendable {
     public let pageKind: String
     public let captureFingerprint: String
     public let triggerSource: String
-    public let jsRetries: Int
     public let completenessTier: Int
     public let payloadBytes: Int
     public let parseMs: Double
@@ -86,7 +85,7 @@ public struct CaptureRunContext: Sendable {
 
     public init(
         runId: String = UUID().uuidString.lowercased(), sourceUrl: String, pageKind: String,
-        captureFingerprint: String = "", triggerSource: String = "unknown", jsRetries: Int = 0,
+        captureFingerprint: String = "", triggerSource: String = "unknown",
         completenessTier: Int = 0, parseMs: Double = 0, payloadBytes: Int = 0,
         parseErrorCode: String? = nil, parseErrorDetail: String? = nil,
         parseDiagnostics: [CaptureParseDiagnostic] = [], bridgeDiagnostics: [String: Int] = [:],
@@ -101,7 +100,6 @@ public struct CaptureRunContext: Sendable {
         self.pageKind = pageKind
         self.captureFingerprint = captureFingerprint
         self.triggerSource = triggerSource.isEmpty ? "unknown" : triggerSource
-        self.jsRetries = max(0, jsRetries)
         self.completenessTier = max(0, completenessTier)
         self.parseMs = max(0, parseMs.isFinite ? parseMs : 0)
         self.payloadBytes = max(0, payloadBytes)
@@ -136,7 +134,7 @@ public struct CaptureRunContext: Sendable {
         }
         self.init(
             runId: runId, sourceUrl: sourceUrl, pageKind: parseResult.pageKind, captureFingerprint: fingerprint,
-            triggerSource: triggerSource, jsRetries: t?.jsRetries ?? 0, completenessTier: t?.completenessTier ?? 0,
+            triggerSource: triggerSource, completenessTier: t?.completenessTier ?? 0,
             parseMs: parseResult.parseMs, payloadBytes: payloadData.count, parseErrorCode: parseResult.errorCode,
             parseErrorDetail: parseResult.errorDetail, parseDiagnostics: parseResult.diagnostics,
             bridgeDiagnostics: t?.diagnosticsMap ?? [:], rawPayloadData: payloadData,
@@ -151,8 +149,6 @@ public struct CaptureRunContext: Sendable {
         var meta = parseMeta
         if !triggerSource.isEmpty && triggerSource != "unknown" { meta["trigger_source"] = triggerSource }
         if completenessTier > 0 { meta["completeness_tier"] = "\(completenessTier)" }
-        if let attemptGroupID, !attemptGroupID.isEmpty { meta["attempt_group_id"] = attemptGroupID }
-        if let parseSource, !parseSource.isEmpty { meta["parse_source"] = parseSource }
         if let routeToDispatchMs { meta["route_to_dispatch_ms"] = String(format: "%.2f", routeToDispatchMs) }
         if let jsCaptureMs { meta["js_capture_ms"] = String(format: "%.2f", jsCaptureMs) }
         if let evalJsMs { meta["eval_js_ms"] = String(format: "%.2f", evalJsMs) }
@@ -163,6 +159,9 @@ public struct CaptureRunContext: Sendable {
         if let prePersistedRawCaptureID { meta["pre_persisted_raw_capture_id"] = "\(prePersistedRawCaptureID)" }
         for (k, v) in bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
         for (k, v) in extra { meta[k] = v }
+        for redundantKey in ["attempt_group_id", "parse_source", "saved_log_id", "target_table"] {
+            meta.removeValue(forKey: redundantKey)
+        }
         return ObsCompactJSON.encodeDictionary(meta)
     }
 }
@@ -999,7 +998,6 @@ public final class KoolearnWebController: ObservableObject {
             _ outcome: ObsCaptureOutcome, code: String, detail: String? = nil, evalJsMs: Double? = nil, error: Error
         ) throws -> Never {
             var meta: [String: String] = ["trigger_source": "manual_capture"]
-            if let fallbackAttemptGroupID { meta["attempt_group_id"] = fallbackAttemptGroupID }
             if let evalJsMs, evalJsMs.isFinite { meta["eval_js_ms"] = String(format: "%.2f", max(0, evalJsMs)) }
             recordFailureRun(
                 runId: runId, sourceUrl: activeUrlString, outcome: outcome, code: code, detail: detail ?? error.localizedDescription,
@@ -1558,7 +1556,7 @@ public final class KoolearnWebController: ObservableObject {
 
     private func recordFailureRun(
         runId: String = UUID().uuidString.lowercased(), sourceUrl: String, pageKind: String = "unknown",
-        fp: String? = nil, outcome: ObsCaptureOutcome, jsRetries: Int = 0, parseMs: Double = 0,
+        fp: String? = nil, outcome: ObsCaptureOutcome, parseMs: Double = 0,
         payloadBytes: Int = 0, code: String? = nil, detail: String? = nil, qualityJSON: String? = nil,
         anomaliesJSON: String? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil,
         rawData: Data? = nil, rawTitle: String = "", rawSkillHint: String = "unknown", dedupKey: String? = nil,
@@ -1570,7 +1568,7 @@ public final class KoolearnWebController: ObservableObject {
         let makeDraft: @Sendable (Int64?) -> ObsCaptureRunDraft = { rawId in
             ObsCaptureRunDraft(
                 runId: runId, sourceUrl: sourceUrl, pageKind: pageKind, captureFingerprint: fpOpt,
-                outcome: outcome, jsRetries: jsRetries, parseMs: parseMs, payloadBytes: payloadBytes,
+                outcome: outcome, parseMs: parseMs, payloadBytes: payloadBytes,
                 errorCode: code, errorDetail: detail, rawCaptureId: rawId ?? rawCaptureID, qualityJSON: qualityJSON,
                 anomaliesJSON: anomaliesJSON, richnessAfter: richnessAfter, metaJSON: metaJSON,
                 attemptGroupID: attemptGroupID, parseSource: parseSource
@@ -1603,7 +1601,7 @@ public final class KoolearnWebController: ObservableObject {
     ) {
         recordFailureRun(
             runId: ctx.runId, sourceUrl: ctx.sourceUrl, pageKind: ctx.pageKind, fp: fp, outcome: outcome,
-            jsRetries: ctx.jsRetries, parseMs: ctx.parseMs, payloadBytes: ctx.payloadBytes, code: code,
+            parseMs: ctx.parseMs, payloadBytes: ctx.payloadBytes, code: code,
             detail: detail, qualityJSON: qualityJSON, anomaliesJSON: anomaliesJSON,
             richnessAfter: richnessAfter, metaJSON: ctx.makeMetaJSON(), rawData: rawData,
             rawTitle: title, rawSkillHint: skillHint, dedupKey: dedupKey,
@@ -1628,8 +1626,7 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func recordCancelledCaptureRun(meta: ActiveAutoCaptureRunMeta, reason: String) {
-        var metaDict: [String: String] = ["trigger_source": meta.triggerSource]
-        if let groupID = meta.attemptGroupID, !groupID.isEmpty { metaDict["attempt_group_id"] = groupID }
+        let metaDict: [String: String] = ["trigger_source": meta.triggerSource]
         recordFailureRun(
             runId: meta.runId, sourceUrl: meta.sourceUrl, fp: meta.fingerprint, outcome: .cancelledSuperseded,
             payloadBytes: meta.payloadBytes, code: reason, detail: "Auto-capture parse task cancelled (\(reason)).",
@@ -1737,7 +1734,6 @@ public final class KoolearnWebController: ObservableObject {
             return try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
         }()
         var meta: [String: String] = ["failure_reason": event.reason]
-        if let resolvedAttemptGroupID { meta["attempt_group_id"] = resolvedAttemptGroupID }
         if let routeMs = event.routeToDispatchMs { meta["route_to_dispatch_ms"] = String(format: "%.2f", routeMs) }
         if !event.triggerSource.isEmpty { meta["trigger_source"] = event.triggerSource }
         if !event.detail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(event.detail, maxLength: 160) }
@@ -1753,7 +1749,7 @@ public final class KoolearnWebController: ObservableObject {
         let pageKind = event.pageKind.isEmpty ? "unknown" : event.pageKind
         recordFailureRun(
             sourceUrl: event.url, pageKind: pageKind, fp: event.fingerprint, outcome: .incomplete,
-            jsRetries: event.retries, payloadBytes: cachedRaw?.count ?? 0, code: event.reason,
+            payloadBytes: cachedRaw?.count ?? 0, code: event.reason,
             detail: anomaly.message, anomaliesJSON: ObsCompactJSON.encode([anomaly]),
             metaJSON: ObsCompactJSON.encodeDictionary(meta), rawData: cachedRaw, rawSkillHint: pageKind,
             dedupKey: "fail|\(routeKey)|\(event.fingerprint)|\(event.reason)",
@@ -1770,10 +1766,9 @@ public final class KoolearnWebController: ObservableObject {
         func fail(_ code: String, _ detail: String, fp: String = "", attemptGroupID: String? = nil, raw: String? = nil) -> (Data, String, String?)? {
             let anomalies = ObsCompactJSON.encode([CaptureQualityAnomaly(code: code, severity: "error", message: detail)])
             let resolvedGroup = resolveAttemptGroupID(explicit: attemptGroupID, for: URL(string: sourceUrl) ?? currentURL)
-            let metaJSON = resolvedGroup.flatMap { ObsCompactJSON.encodeDictionary(["attempt_group_id": $0]) }
             recordFailureRun(
                 runId: runId, sourceUrl: sourceUrl, fp: fp, outcome: .parseError,
-                code: code, detail: detail, anomaliesJSON: anomalies, metaJSON: metaJSON,
+                code: code, detail: detail, anomaliesJSON: anomalies, metaJSON: nil,
                 rawData: raw?.data(using: .utf8), attemptGroupID: resolvedGroup
             )
             notifyIncompleteIfNeeded(fp)

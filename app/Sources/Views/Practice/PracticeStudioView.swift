@@ -307,7 +307,6 @@ public struct PracticeStudioView: View {
             message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(suffix)."
         )
         var meta: [String: String] = ["failure_reason": event.reason]
-        if let groupID = event.attemptGroupID?.dsNonEmpty { meta["attempt_group_id"] = groupID }
         if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
             meta["route_to_dispatch_ms"] = String(format: "%.2f", max(0, routeMs))
         }
@@ -319,7 +318,7 @@ public struct PracticeStudioView: View {
         for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
         return PracticeDraftHelpers.makeCaptureRunDraft(
             draft: nil, fingerprint: event.fingerprint.dsTrimmed, runContext: nil, outcome: .incomplete,
-            sourceUrlOverride: event.url, pageKindOverride: pageKind, jsRetriesOverride: event.retries,
+            sourceUrlOverride: event.url, pageKindOverride: pageKind,
             errorCode: event.reason, errorDetail: anomaly.message, rawCaptureId: rawCaptureId,
             anomaliesJSON: ObsCompactJSON.encode([anomaly]), metaExtra: meta,
             attemptGroupIDOverride: event.attemptGroupID
@@ -968,14 +967,16 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             if let resolvedLookupMs, resolvedLookupMs.isFinite {
                 metaExtra["richness_lookup_ms"] = String(format: "%.2f", max(0, resolvedLookupMs))
             }
+            let mergedAnomaliesJSON = KoolearnCaptureParser.mergeAnomaliesJSON(
+                audit: audit, parseDiagnostics: item.runContext?.parseDiagnostics ?? [], extraAnomalies: extra
+            )
+            let isCleanDuplicate = (mergedAnomaliesJSON == "[]" && dbLookupError == nil && !audit.hasRegression)
             recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
                 draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
                 outcome: .skippedDuplicate,
                 sourceUrlOverride: item.runContext?.sourceUrl.dsNonEmpty ?? PracticeDraftHelpers.draftMetadata(of: item.draft).url,
-                qualityJSON: audit.qualityJSON,
-                anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(
-                    audit: audit, parseDiagnostics: item.runContext?.parseDiagnostics ?? [], extraAnomalies: extra
-                ),
+                qualityJSON: isCleanDuplicate ? nil : audit.qualityJSON,
+                anomaliesJSON: mergedAnomaliesJSON,
                 richnessBefore: richnessBefore,
                 richnessAfter: (skipReason == "session_dismissed" && richnessBefore == nil) ? nil : audit.richnessScore,
                 metaExtra: metaExtra
