@@ -1,6 +1,6 @@
 # IELTS Workbench 本地可观测性规范
 
-本文档定义 `IELTS Workbench` 的本地可观测性架构原则、SQLite Schema v9.0 观测与复盘验收表及索引字典、跨表时区契约、事件与性能指标口径、抓取链路遥测与审计规则、复盘验收与离线语音汇总口径、统一日志与脱敏/隐私护栏，以及数据留存和健康预算。
+本文档定义 `IELTS Workbench` 的本地可观测性架构原则、SQLite Schema v9.1 观测与复盘验收表及精简索引字典、低噪载荷约定、跨表时区契约、事件与性能指标口径、抓取链路遥测与审计规则、复盘验收与离线语音汇总口径、统一日志与脱敏/隐私护栏，以及数据留存和健康预算。
 
 全部表结构、枚举常量与采样实现以 [init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift)、[ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift)、[ReviewVerificationEngine.swift](../../app/Sources/Data/ReviewVerificationEngine.swift)、[DatabaseManager.swift](../../app/Sources/Data/DatabaseManager.swift)、[DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift)、[ObservabilityRecorder.swift](../../app/Sources/Data/ObservabilityRecorder.swift)、[RuntimePerfSampler.swift](../../app/Sources/Data/RuntimePerfSampler.swift)、[CaptureQualityAuditor.swift](../../app/Sources/Data/CaptureQualityAuditor.swift) 与 [LocalOfflineSpeechRecognizer.swift](../../app/Sources/Views/Shared/LocalOfflineSpeechRecognizer.swift) 为事实源。
 
@@ -34,13 +34,13 @@
 
 ---
 
-## 2. Schema v9.0 完整字典与时区契约
+## 2. Schema v9.1 完整字典与时区契约
 
-当前数据库基线为 **Schema v9.0**（`PRAGMA user_version = 900`，`settings.schema_version = '9.0'`，全库共 17 张表：12 张业务领域表 + 5 张 `obs_*` 观测表）。从 v8.0/v8.1（`user_version = 800/801`）升级至 v9.0 为纯增量无损幂等迁移：新增第 12 张业务领域表 `review_drills` 与 5 条局部索引，完整保留 v8.1 新增的 `obs_sessions` 表、`obs_capture_runs` 4 个扩展列及既有 17 条观测/诊断索引。
+当前数据库基线为 **Schema v9.1**（`PRAGMA user_version = 901`，`settings.schema_version = '9.1'`，全库共 17 张表：12 张业务领域表 + 5 张 `obs_*` 观测表，42 条显式索引）。从 v9.0（`user_version = 900`）升级至 v9.1 为无损幂等瘦身迁移（亦支持自 v8.0/v8.1 连续无损升级）：保留 v9.0 新增的第 12 张业务领域表 `review_drills` 与 5 条局部索引及 v8.1 新增的 `obs_sessions` 表、`obs_capture_runs` 4 个扩展列；将 `question_items.transcript_excerpt` 非空残留迁入 `official_explanation` 后移除 11 个零 UI 死列（含观测列 `obs_sessions.process_name`、`obs_capture_runs.js_retries` 及 9 个业务死列），下线 4 条冗余/过度索引（`idx_materials_log`、`idx_raw_captures_status`、`idx_obs_ui_events_entity`、`idx_obs_perf_samples_session`），并对观测表启用低噪载荷约定（见第 2.5 节）。
 
 ### 2.1 观测表清单（5 张）
 
-#### 1) `obs_sessions`（v8.1 新增，会话版本与环境元表）
+#### 1) `obs_sessions`（v8.1 新增，会话版本与环境元表；v9.1 已移除死列 `process_name`）
 
 | 列名 | 类型与约束 | 说明 |
 |---|---|---|
@@ -51,8 +51,7 @@
 | `build_version` | `TEXT` | `Info.plist` 中的 `CFBundleVersion`（构建号，来自 `git rev-list --count HEAD`） |
 | `git_sha` | `TEXT` | `Info.plist` 中的 `IELTSGitSHA`（12 位短 SHA，脏工作区带 `-dirty`） |
 | `os_version` | `TEXT` | `ProcessInfo.operatingSystemVersionString` |
-| `schema_version` | `TEXT` | 开库时的 Schema 版本（如 `9.0`） |
-| `process_name` | `TEXT` | 进程名（如 `IELTSWorkbench`、`ielts-cli`） |
+| `schema_version` | `TEXT` | 开库时的 Schema 版本（如 `9.1`） |
 
 #### 2) `obs_ui_events`（交互、导航与运行时健康事件流）
 
@@ -65,7 +64,7 @@
 | `entity_type` | `TEXT` | 关联实体类别（如 `test`、`practice_log`、`question`、`clip`、`web`、`ui`） |
 | `entity_id` | `TEXT` | 关联实体标识（如 `log_id`、`q_num`、`clip_id`、页面分段名） |
 | `duration_ms` | `INTEGER` | 停留或操作耗时（毫秒，可空） |
-| `meta_json` | `TEXT` | 紧凑有序 JSON 扩展字段（写入前自动经 `ObsSanitizer` 脱敏） |
+| `meta_json` | `TEXT` | 紧凑有序 JSON 扩展字段（写入前自动经 `ObsSanitizer` 脱敏）；**v9.1 低噪约定**：不复读表列字段，无扩展字段时存 `NULL`（不再存 `"{}"`） |
 
 #### 3) `obs_audio_play_spans`（听/口语音频有效播放区间）
 
@@ -81,7 +80,7 @@
 | `playback_rate` | `REAL NOT NULL DEFAULT 1.0` | 播放倍速（`> 0`） |
 | `trigger` | `TEXT NOT NULL` | 触发来源（见第 3.2 节） |
 
-#### 4) `obs_capture_runs`（抓取链路单次执行与质量审计记录）
+#### 4) `obs_capture_runs`（抓取链路单次执行与质量审计记录；v9.1 已移除死列 `js_retries`）
 
 | 列名 | 类型与约束 | 说明 |
 |---|---|---|
@@ -93,7 +92,6 @@
 | `page_kind` | `TEXT NOT NULL` | 页面类别（`listening`、`reading`、`writing`、`writing_task1`、`writing_task2`、`speaking` 等） |
 | `capture_fingerprint` | `TEXT` | 套题/作答去重指纹 |
 | `outcome` | `TEXT NOT NULL` | 执行终态（见第 3.4 节 `ObsCaptureOutcome`） |
-| `js_retries` | `INTEGER NOT NULL DEFAULT 0` | JS 侧自动退避重试次数 |
 | `parse_ms` | `REAL NOT NULL DEFAULT 0` | Swift 结构化解析耗时（毫秒） |
 | `media_ms` | `REAL NOT NULL DEFAULT 0` | 音频/图表媒体缓存耗时（毫秒） |
 | `db_ms` | `REAL NOT NULL DEFAULT 0` | 业务库落盘耗时（毫秒） |
@@ -101,11 +99,11 @@
 | `error_code` | `TEXT` | 规范化错误码（如 `invalid_json`、`snapshot_fallback`、`media_download_failed`） |
 | `error_detail` | `TEXT` | 脱敏并截断（≤ 512 字符）的错误详情 |
 | `raw_capture_id` | `INTEGER` | 关联的 `raw_captures.id`（用于 `obs-raw-capture --id` 下钻） |
-| `quality_json` | `TEXT` | `CaptureQualityMetrics` 紧凑 JSON |
+| `quality_json` | `TEXT` | `CaptureQualityMetrics` 紧凑 JSON（**v9.1 低噪约定**：省略零值冗余键；无异常的纯 `skipped_duplicate` 运行可省略并存 `NULL`） |
 | `anomalies_json` | `TEXT` | `[CaptureQualityAnomaly]` 紧凑 JSON（无异常时为 `[]`） |
 | `richness_before` | `INTEGER` | 覆盖/升级前库内既有富度分（`detailScore`） |
 | `richness_after` | `INTEGER` | 本次解析结果的富度分（`detailScore`） |
-| `meta_json` | `TEXT` | 扩展遥测 JSON（含 `route_to_dispatch_ms`、`js_capture_ms`、`eval_js_ms`、`recent_errors`、媒体缓存命中/下载拆分、兜底拒因等） |
+| `meta_json` | `TEXT` | 扩展遥测 JSON（含 `route_to_dispatch_ms`、`js_capture_ms`、`eval_js_ms`、`recent_errors`、媒体缓存命中/下载拆分、兜底拒因等；**v9.1 起不再双写已独立建列的 `saved_log_id`/`target_table`/`attempt_group_id`/`parse_source`**，无其余扩展字段存 `NULL`） |
 | `saved_log_id` | `INTEGER` | **v8.1 新增**：本次落盘写入的业务记录主键 ID |
 | `target_table` | `TEXT` | **v8.1 新增**：`saved_log_id` 对应的目标业务表名（`practice_logs`、`writing_submissions`、`speaking_sessions` 等） |
 | `attempt_group_id` | `TEXT` | **v8.1 新增**：同页抓取尝试组 ID（由 JS 侧生成，串联同页防抖、退避重试、手动重抓与失败上报） |
@@ -122,7 +120,7 @@
 | `metric_name` | `TEXT NOT NULL` | 指标名（见第 3.3 节） |
 | `value` | `REAL NOT NULL` | 有限浮点数采样值（非有限值落盘前丢弃） |
 | `unit` | `TEXT NOT NULL` | 计量单位（`ms`、`bytes`、`pct`、`count`、`level`、`wakeups_per_s`、`s`） |
-| `meta_json` | `TEXT` | 采样上下文元数据（如 `checkpoint`、`clock_source`、`db_changed`、`source`、MetricKit 截断堆栈等） |
+| `meta_json` | `TEXT` | 采样诊断上下文 JSON（**v9.1 低噪约定**：仅在携带有效诊断负载如 `db_changed`、`clock_source`、`hang_ms` 上下文、MetricKit `callStackTree`、内存压力级别等时写入，常规检查点为 `NULL`） |
 
 ### 2.2 复盘验收表（v9.0 新增：`review_drills`，第 12 张业务领域表）
 
@@ -156,14 +154,13 @@
 
 ### 2.3 全部索引清单
 
-以下 16 个 `obs_*` 索引、1 个关联诊断索引以及 **5 个 `review_drills` 局部索引（v9.0 新增）**由 `init_db.py` 与 `DatabaseManager.swift` 双端同步维护：
+以下 14 个 `obs_*` 索引、1 个关联诊断索引以及 **5 个 `review_drills` 局部索引（v9.0 新增）**由 `init_db.py` 与 `DatabaseManager.swift` 双端同步维护（合计 20 条观测/诊断/验收索引，全库显式索引总计 42 条）：
 
 | 索引名 | 所属表与定义 | 主要服务的查询 |
 |---|---|---|
 | `idx_obs_ui_events_ts` | `obs_ui_events(ts)` | 时间窗范围查询与按 TTL 清理 |
 | `idx_obs_ui_events_session_ts` | `obs_ui_events(session_id, ts)` | 按会话筛选事件流与近期会话聚合 |
-| `idx_obs_ui_events_type_ts` | `obs_ui_events(event_type, ts)` | 按事件类型筛选、`GROUP BY event_type` 与 `review_drills_summary` 聚合 |
-| `idx_obs_ui_events_entity` | `obs_ui_events(entity_type, entity_id)` | 高频套题/错题/词句实体统计 |
+| `idx_obs_ui_events_type_ts` | `obs_ui_events(event_type, ts)` | 按事件类型筛选、`GROUP BY event_type`、高频实体统计与 `review_drills_summary` 聚合 |
 | `idx_obs_audio_spans_log_part` | `obs_audio_play_spans(log_id, part_index)` | 听力/口语分 Part 播放聚合与热区关联 |
 | `idx_obs_audio_spans_ts` | `obs_audio_play_spans(ts)` | 时间窗过滤与 TTL 清理 |
 | `idx_obs_audio_spans_session` | `obs_audio_play_spans(session_id, ts)` | **v8.1 新增**：按会话过滤音频播放段 |
@@ -175,13 +172,18 @@
 | `idx_obs_capture_runs_group` | `obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL` | **v8.1 新增**：按 `attempt_group_id` 串联同页多次抓取 |
 | `idx_obs_perf_samples_kind_metric_ts` | `obs_perf_samples(sample_kind, metric_name, ts)` | 按类别与指标名做分位数聚合（含 `drill_eval_ms` 与 3 个离线语音延迟指标） |
 | `idx_obs_perf_samples_ts` | `obs_perf_samples(ts)` | **v8.1 新增**：全表时间窗扫描与 TTL 清理 |
-| `idx_obs_perf_samples_session` | `obs_perf_samples(session_id, ts)` | **v8.1 新增**：按会话筛选性能指标 |
-| `idx_raw_captures_status_created` | `raw_captures(status, created_at DESC, id DESC)` | **v8.1 新增**：待解析/失败快照倒序检索 |
+| `idx_raw_captures_status_created` | `raw_captures(status, created_at DESC, id DESC)` | **v8.1 新增**：待解析/失败快照倒序检索（并前缀覆盖 `status` 单列查询） |
 | `idx_review_drills_log` | `review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL` | **v9.0 新增**：听/读套题有序拉取验收题与 `< 0.1ms` 进度聚合 |
 | `idx_review_drills_writing` | `review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL` | **v9.0 新增**：写作篇目有序拉取验收题与通关聚合 |
 | `idx_review_drills_speaking` | `review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL` | **v9.0 新增**：口语场次有序拉取验收题与通关聚合 |
 | `idx_review_drills_qitem` | `review_drills(question_item_id) WHERE question_item_id IS NOT NULL` | **v9.0 新增**：按 `question_items.id` 关联与外键级联删除加速 |
 | `idx_review_drills_sturn` | `review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL` | **v9.0 新增**：按 `speaking_turns.id` 关联与外键级联删除加速 |
+
+**Schema v9.1 已下线 4 条冗余/过度索引**（均于迁移时幂等 `DROP INDEX IF EXISTS` 清理）：
+- `idx_materials_log`（`practice_materials(log_id, part)`）：与建表 `UNIQUE(log_id, part)` 自动唯一索引 100% 重复；
+- `idx_raw_captures_status`（`raw_captures(status)`）：已被 `idx_raw_captures_status_created` 严格前缀覆盖；
+- `idx_obs_ui_events_entity`（`obs_ui_events(entity_type, entity_id)`）：查询统一走 `idx_obs_ui_events_type_ts`，移除以消除 `obs_ui_events` 索引体积反超表体；
+- `idx_obs_perf_samples_session`（`obs_perf_samples(session_id, ts)`）：保留 `idx_obs_perf_samples_ts` 与 `idx_obs_perf_samples_kind_metric_ts`，移除以避免性能表索引体积反超表体。
 
 ### 2.4 时区契约与跨表 SQL 换算
 
@@ -205,11 +207,27 @@ FROM raw_captures rc
 WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 ```
 
+### 2.5 低噪载荷约定（Schema v9.1）
+
+为抑制观测表随使用时长产生的体积膨胀，同时完整保留排障所需的真实诊断信号，Schema v9.1 对 3 张核心观测表的 JSON 载荷执行以下低噪约束：
+
+1. **`obs_perf_samples.meta_json`（按需写入，常规检查点为 `NULL`）**：
+   - 仅在携带有效诊断负载时写入紧凑 JSON，包括：`warm_resume_ms` 的 `db_changed` / 活跃页上下文、`pre_main_ms` 的 `clock_source`、`hang_ms` 的 `source` 与活跃页/分段上下文、MetricKit `callStackTree` 与异常明细、内存压力级别（`memory_pressure`）、`thermal_state` 档位标签、`disk_writes_bytes` 逻辑/物理写盘明细，以及 `obs_dropped_overflow` / `obs_failed_flush` 累计上下文。
+   - 常规 `RuntimePerfSampler` 检查点（如 `launch_tti`、`tab_switch`、`app_resign_active`、`capture_complete`、`app_terminate`）不再向每条采样重复写入 `{"checkpoint":"..."}` 常量；无有效诊断负载时统一存 `NULL`。
+2. **`obs_ui_events.meta_json`（零表列复读，空值存 `NULL`）**：
+   - 严禁在 `meta_json` 中复读表列已有字段（例如 `tab_switch` 不再重复写与 `duration_ms` 同值的 `prev_duration_ms`、`clip_recall` 不再重复写与 `entity_id` 同值的 `clip_id`、`dict_lookup` 不再重复写与 `duration_ms` 同值的 `lookup_ms`、`test_open`/`test_leave` 不再重复写 `record_id`）。
+   - 无额外扩展字段时统一存 `NULL`，不再写入空对象字符串 `"{}"`。
+3. **`obs_capture_runs`（去双写 + 精简质量快照）**：
+   - `meta_json` 不再双写已提升为独立列的 `saved_log_id`、`target_table`、`attempt_group_id`、`parse_source`（读路径优先读独立列，仅在独立列为空时回退读取历史行 `meta_json`），无其余遥测扩展字段时存 `NULL`。
+   - `quality_json` 采用紧凑 JSON 并省略零值冗余键，仅编码非零或具有审计意义的字段；无异常的纯 `skipped_duplicate` 运行可省略 `quality_json` 存 `NULL`。
+
 ---
 
 ## 3. 事件与指标字典
 
 ### 3.1 `ObsUIEventType` 完整字典（29 项）
+
+> 遵循第 2.5 节 v9.1 低噪约定：`meta_json` 仅记录表列（`entity_type`、`entity_id`、`duration_ms`）未涵盖的扩展属性，空值统一存 `NULL`。
 
 | `event_type` | 分组 | 典型 `entity_type` / `entity_id` | `duration_ms` 与核心 `meta_json` 说明 |
 |---|---|---|---|
@@ -331,7 +349,7 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 
 #### 1) JS 桥接层遥测字段（[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js)）
 
-自动抓取 IPC 信封、手动 `capture()` 与 `autoCaptureFailed` IPC 统一透传以下可观测字段（由 Swift 侧解析并结合 Swift 端 `eval_js_ms` 写入 `obs_capture_runs.attempt_group_id` 与 `meta_json`）：
+自动抓取 IPC 信封、手动 `capture()` 与 `autoCaptureFailed` IPC 统一透传以下可观测字段（由 Swift 侧解析后将 `attempt_group_id`、`saved_log_id`、`target_table`、`parse_source` 写入各自独立列，仅将 `route_to_dispatch_ms`、`js_capture_ms`、`eval_js_ms`、`recent_errors`、媒体拆分与兜底拒因等其余遥测字段写入 `obs_capture_runs.meta_json`，严禁在 `meta_json` 重复双写上述 4 个独立列）：
 
 | 字段 | 类型 | 语义与生命周期 |
 |---|---|---|
