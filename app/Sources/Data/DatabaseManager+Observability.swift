@@ -341,9 +341,13 @@ extension DatabaseManager {
         }
     }
 
-    public func fetchLatestCaptureRichnessScore(forFingerprint fingerprint: String) throws -> Int? {
+    public func fetchLatestCaptureRichnessScore(
+        forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft? = nil
+    ) throws -> Int? {
         guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return nil }
-        if let persisted = try fetchPersistedCaptureRichness(forFingerprint: trimmed) { return persisted.detailScore }
+        if let persisted = try fetchPersistedCaptureRichness(forFingerprint: trimmed, fallbackDraft: draft) {
+            return persisted.detailScore
+        }
         let sql = """
         SELECT richness_after FROM obs_capture_runs
         WHERE capture_fingerprint = ? AND richness_after IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1;

@@ -218,6 +218,12 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     }
 }
 
+public enum PersistedCaptureMatchKind: String, Equatable, Sendable {
+    case exactFingerprint = "exact_fingerprint"
+    case writingContentFallback = "writing_content_fallback"
+    case speakingAudioFallback = "speaking_audio_fallback"
+}
+
 public struct PersistedCaptureRichness: Equatable, Sendable {
     public let tier: Int
     public let detailScore: Int
@@ -228,6 +234,10 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
     public let cachedMediaCount: Int
     public let hasIncompletePartMaterials: Bool
     public let speakingTurnStamps: [String: PersistedSpeakingTurnStamp]?
+    public let dedupMatchKind: PersistedCaptureMatchKind
+    public let matchedRecordId: Int64?
+    public let matchedFingerprint: String?
+    public let speakingFallbackNeedsCacheBackfill: Bool
 
     public var isIncomplete: Bool { hasUncachedMedia || hasIncompletePartMaterials }
 
@@ -241,7 +251,10 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
     public init(
         tier: Int, detailScore: Int, essayNormalizedText: String? = nil, hasUncachedMedia: Bool = false,
         partCount: Int = 0, itemCount: Int = 0, cachedMediaCount: Int = 0,
-        hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil
+        hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil,
+        dedupMatchKind: PersistedCaptureMatchKind = .exactFingerprint,
+        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil,
+        speakingFallbackNeedsCacheBackfill: Bool = false
     ) {
         self.tier = tier
         self.detailScore = detailScore
@@ -252,17 +265,26 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
         self.cachedMediaCount = cachedMediaCount
         self.hasIncompletePartMaterials = hasIncompletePartMaterials
         self.speakingTurnStamps = speakingTurnStamps
+        self.dedupMatchKind = dedupMatchKind
+        self.matchedRecordId = matchedRecordId
+        self.matchedFingerprint = matchedFingerprint
+        self.speakingFallbackNeedsCacheBackfill = speakingFallbackNeedsCacheBackfill
     }
 
     internal init(
         score: CaptureRichnessScore, essayNormalizedText: String? = nil, hasUncachedMedia: Bool = false,
-        hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil
+        hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil,
+        dedupMatchKind: PersistedCaptureMatchKind = .exactFingerprint,
+        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil,
+        speakingFallbackNeedsCacheBackfill: Bool = false
     ) {
         self.init(
             tier: score.tier, detailScore: score.detailScore, essayNormalizedText: essayNormalizedText,
             hasUncachedMedia: hasUncachedMedia, partCount: score.partCount, itemCount: score.itemCount,
             cachedMediaCount: score.cachedMediaCount, hasIncompletePartMaterials: hasIncompletePartMaterials,
-            speakingTurnStamps: speakingTurnStamps
+            speakingTurnStamps: speakingTurnStamps, dedupMatchKind: dedupMatchKind,
+            matchedRecordId: matchedRecordId, matchedFingerprint: matchedFingerprint,
+            speakingFallbackNeedsCacheBackfill: speakingFallbackNeedsCacheBackfill
         )
     }
 
@@ -272,6 +294,9 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
     }
 
     public func shouldUpgrade(for incoming: CaptureDraft, attachmentStore: AttachmentStore? = nil) -> Bool {
+        if case .speaking = incoming, dedupMatchKind == .speakingAudioFallback {
+            return speakingFallbackNeedsCacheBackfill
+        }
         if isIncomplete || CaptureRichnessScore.evaluate(incoming, attachmentStore: attachmentStore) > richnessScore { return true }
         if case .writing(let writing) = incoming {
             let incomingEssay = DatabaseManager.canonicalWritingComparisonText(writing.essayText)
@@ -282,6 +307,20 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
             let persistedMap = speakingTurnStamps ?? [:]
             for q in speaking.questions {
                 guard let stamp = persistedMap[q.normalizedMergeKey] else { return true }
+                if DatabaseManager.isSameSpeakingUserAudio(
+                    existingUrl: stamp.userAudioUrl, existingLocal: stamp.userAudioLocalPath,
+                    incomingUrl: q.userAudioUrl, incomingLocal: q.userAudioLocalPath,
+                    attachmentStore: attachmentStore
+                ) {
+                    let userNeedsLocal = stamp.userAudioLocalPath.trimmed.isEmpty && q.hasUserAudio
+                    let qNeedsUpgrade = PersistedSpeakingTurnStamp(
+                        questionAudioUrl: stamp.questionAudioUrl, questionAudioLocalPath: stamp.questionAudioLocalPath
+                    ).needsUpgrade(for: PersistedSpeakingTurnStamp(
+                        questionAudioUrl: q.questionAudioUrl, questionAudioLocalPath: q.questionAudioLocalPath
+                    ))
+                    if userNeedsLocal || qNeedsUpgrade { return true }
+                    continue
+                }
                 if stamp.needsUpgrade(for: q.audioStamp) { return true }
             }
         }
@@ -2812,6 +2851,72 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let koolearnWriteHtmlIdRegex = DataDomainUtil.rx(
         #"/ielts/write/([^/?#]+?)(?:\.(?:html\.json|html|json))$"#, [.caseInsensitive]
     )
+    private static let speakingRecordFilenameRegex = DataDomainUtil.rx(
+        #"ieltsrecord_\d{10,}"#, [.caseInsensitive]
+    )
+    private static let speakingMultiSlashRegex = DataDomainUtil.rx(#"/{2,}"#)
+    private static let speakingHtmlIdRegex = DataDomainUtil.rx(
+        #"/ielts/speak/([^/?#]+?)(?:\.(?:html\.json|html|json))$"#, [.caseInsensitive]
+    )
+    private static let speakingFingerprintEntityRegex = DataDomainUtil.rx(
+        #"^[^:]+:speaking:(?:q|part23):([^:]+)(?::\d{4}-\d{2}-\d{2})?$"#, [.caseInsensitive]
+    )
+
+    internal static func canonicalSpeakingAudioMatchKey(_ raw: String) -> String {
+        guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return "" }
+        guard var comps = URLComponents(string: trimmed) else {
+            return AttachmentStore.canonicalRemoteURLKey(trimmed) ?? trimmed
+        }
+        comps.scheme = comps.scheme?.lowercased()
+        comps.host = comps.host?.lowercased()
+        let normPath = DataDomainUtil.replaceMatches(speakingMultiSlashRegex, in: comps.path, with: "/")
+        let hasUniqueRecordingToken = speakingRecordFilenameRegex?.firstMatch(
+            in: normPath, options: [], range: NSRange(normPath.startIndex..., in: normPath)
+        ) != nil
+        if hasUniqueRecordingToken, let host = comps.host, !host.isEmpty {
+            return "\(host)\(normPath.lowercased())"
+        }
+        comps.path = normPath
+        return DataDomainUtil.nonEmpty(comps.string) ?? AttachmentStore.canonicalRemoteURLKey(trimmed) ?? trimmed
+    }
+
+    internal static func isSameSpeakingUserAudio(
+        existingUrl: String, existingLocal: String, incomingUrl: String, incomingLocal: String,
+        attachmentStore: AttachmentStore? = nil
+    ) -> Bool {
+        let exLocal = existingLocal.trimmed
+        let inLocalRaw = incomingLocal.trimmed
+        if !exLocal.isEmpty && !inLocalRaw.isEmpty { return exLocal == inLocalRaw }
+        let inResolvedLocal = !inLocalRaw.isEmpty
+            ? inLocalRaw
+            : (incomingUrl.trimmed.isEmpty ? "" : (attachmentStore?.cachedRelativePath(forRemoteURL: incomingUrl.trimmed) ?? ""))
+        if !exLocal.isEmpty && !inResolvedLocal.isEmpty && exLocal == inResolvedLocal { return true }
+        let exUrlKey = canonicalSpeakingAudioMatchKey(existingUrl)
+        let inUrlKey = canonicalSpeakingAudioMatchKey(incomingUrl)
+        return !exUrlKey.isEmpty && !inUrlKey.isEmpty && exUrlKey == inUrlKey
+    }
+
+    private static func extractSpeakingEntityId(fingerprint: String, sourceUrl: String) -> String? {
+        if let hit = DataDomainUtil.nonEmpty(DataDomainUtil.firstCapture(speakingFingerprintEntityRegex, in: fingerprint.trimmed)) {
+            return hit.lowercased()
+        }
+        guard let trimmed = DataDomainUtil.nonEmpty(sourceUrl), let comps = URLComponents(string: trimmed) else { return nil }
+        let lowerPath = comps.path.lowercased()
+        guard lowerPath.contains("/speak") else { return nil }
+        let nonEntity: Set<String> = ["answer", "result", "list", "index", "practice", "part2", "part3", "part23"]
+        func validId(_ raw: String?) -> String? {
+            let norm = (raw ?? "").trimmed.lowercased()
+            return (!norm.isEmpty && !nonEntity.contains(norm)) ? norm : nil
+        }
+        if let items = comps.queryItems {
+            for key in ["id", "questionId", "question_id", "parentLabelId"] {
+                if let hit = validId(items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value) {
+                    return hit
+                }
+            }
+        }
+        return validId(DataDomainUtil.firstCapture(speakingHtmlIdRegex, in: lowerPath))
+    }
 
     public static func canonicalWritingComparisonText(_ raw: String) -> String {
         DataDomainUtil.collapseWhitespace(raw)
@@ -5506,10 +5611,27 @@ public final class DatabaseManager: @unchecked Sendable {
                 if let loaded { return loaded }
             }
         }
-        guard case .writing(let writing)? = draft else { return nil }
-        return try performReadTx { conn in
-            guard let id = try findDuplicateWritingSubmissionIdUnlocked(for: writing, on: conn) else { return nil }
-            return try fetchWritingPersistedRichnessUnlocked(submissionId: id, on: conn)
+        switch draft {
+        case .writing(let writing)?:
+            return try performReadTx { conn in
+                guard let id = try findDuplicateWritingSubmissionIdUnlocked(for: writing, on: conn) else { return nil }
+                return try fetchWritingPersistedRichnessUnlocked(
+                    submissionId: id, matchKind: .writingContentFallback, on: conn
+                )
+            }
+        case .speaking(let speaking)?:
+            return try performReadTx { conn in
+                guard let match = try findDuplicateSpeakingSessionMatchUnlocked(for: speaking, on: conn) else { return nil }
+                return try fetchSpeakingPersistedRichnessUnlocked(
+                    sessionId: match.sessionId,
+                    matchKind: .speakingAudioFallback,
+                    matchedFingerprint: DataDomainUtil.nonEmpty(match.fingerprint),
+                    speakingFallbackNeedsCacheBackfill: match.singleSessionCovered && !match.allMatchedAudioCached,
+                    on: conn
+                )
+            }
+        default:
+            return nil
         }
     }
 
@@ -5563,9 +5685,11 @@ public final class DatabaseManager: @unchecked Sendable {
         return PersistedCaptureRichness(score: fin.score, hasUncachedMedia: fin.hasUncached, hasIncompletePartMaterials: fin.incomplete)
     }
 
-    private func fetchWritingPersistedRichnessUnlocked(submissionId: Int64, on conn: SQLiteConnection) throws -> PersistedCaptureRichness? {
+    private func fetchWritingPersistedRichnessUnlocked(
+        submissionId: Int64, matchKind: PersistedCaptureMatchKind = .exactFingerprint, on conn: SQLiteConnection
+    ) throws -> PersistedCaptureRichness? {
         let sql = """
-            SELECT prompt_text, essay_text, word_count, image_path, extra_image_paths_json
+            SELECT prompt_text, essay_text, word_count, image_path, extra_image_paths_json, capture_fingerprint
             FROM writing_submissions WHERE id = ? LIMIT 1;
             """
         return try conn.queryOne(sql, submissionId) { r in
@@ -5580,7 +5704,9 @@ public final class DatabaseManager: @unchecked Sendable {
                     hasPrompt: !prompt.isEmpty, hasEssay: !essay.isEmpty, wordCount: max(0, r.i(2)),
                     imageCount: allImages.count, cachedMediaCount: cached
                 ),
-                essayNormalizedText: essay, hasUncachedMedia: cached < allImages.count
+                essayNormalizedText: essay, hasUncachedMedia: cached < allImages.count,
+                dedupMatchKind: matchKind, matchedRecordId: submissionId,
+                matchedFingerprint: DataDomainUtil.nonEmpty(r.str(5))
             )
         }
     }
@@ -5624,7 +5750,143 @@ public final class DatabaseManager: @unchecked Sendable {
         return foundId
     }
 
-    private func fetchSpeakingPersistedRichnessUnlocked(sessionId: Int64, on conn: SQLiteConnection) throws -> PersistedCaptureRichness? {
+    private struct SpeakingDuplicateMatch {
+        let sessionId: Int64
+        let fingerprint: String
+        let allMatchedAudioCached: Bool
+        let singleSessionCovered: Bool
+    }
+
+    private func findDuplicateSpeakingSessionMatchUnlocked(
+        for draft: CapturedSpeakingDraft, on conn: SQLiteConnection
+    ) throws -> SpeakingDuplicateMatch? {
+        let recordedQuestions = draft.questions.filter(\.hasUserAudio)
+        guard !recordedQuestions.isEmpty else { return nil }
+
+        struct IncomingTarget {
+            let sourceKeyLower: String
+            let part: Int
+            let audioUrl: String
+            let audioLocal: String
+        }
+        let targets: [IncomingTarget] = recordedQuestions.map { q in
+            IncomingTarget(
+                sourceKeyLower: q.sourceQuestionKey.trimmed.lowercased(),
+                part: min(3, max(1, q.part)),
+                audioUrl: q.userAudioUrl.trimmed,
+                audioLocal: q.userAudioLocalPath.trimmed
+            )
+        }
+        let incomingEntityId = Self.extractSpeakingEntityId(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl
+        )
+
+        struct SessionAccum {
+            let sessionId: Int64
+            let isGraded: Bool
+            let fingerprint: String
+            var matchedIndices: Set<Int> = []
+            var matchedCachedIndices: Set<Int> = []
+            var totalRecordedTurns: Int = 0
+        }
+
+        var bySession: [Int64: SessionAccum] = [:]
+        var coveredGlobally = Set<Int>()
+        var cachedGlobally = Set<Int>()
+
+        let sql = """
+        SELECT t.session_id, s.status, s.capture_fingerprint, s.source_url,
+               t.part, t.source_question_key, t.user_audio_url, t.user_audio_local_path
+        FROM speaking_turns t
+        JOIN speaking_sessions s ON s.id = t.session_id
+        WHERE TRIM(t.user_audio_url) != '' OR TRIM(t.user_audio_local_path) != '';
+        """
+        try conn.forEachRow(sql) { r in
+            let sid = r.i64(0)
+            let isGraded = r.str(1).trimmed.lowercased() == "graded"
+            let sessFp = r.str(2).trimmed
+            let sessUrl = r.str(3).trimmed
+            let turnPart = r.i(4)
+            let turnKeyLower = r.str(5).trimmed.lowercased()
+            let turnAudioUrl = r.str(6).trimmed
+            let turnAudioLocal = r.str(7).trimmed
+
+            var acc = bySession[sid] ?? SessionAccum(sessionId: sid, isGraded: isGraded, fingerprint: sessFp)
+            acc.totalRecordedTurns += 1
+
+            let turnLocalCached = !turnAudioLocal.isEmpty && isLocalAttachmentPresent(turnAudioLocal)
+            var sessEntityIdCache: String??
+            func resolvedSessEntityId() -> String? {
+                if let cached = sessEntityIdCache { return cached }
+                let computed = Self.extractSpeakingEntityId(fingerprint: sessFp, sourceUrl: sessUrl)
+                sessEntityIdCache = computed
+                return computed
+            }
+
+            for (idx, target) in targets.enumerated() {
+                guard Self.isSameSpeakingUserAudio(
+                    existingUrl: turnAudioUrl, existingLocal: turnAudioLocal,
+                    incomingUrl: target.audioUrl, incomingLocal: target.audioLocal,
+                    attachmentStore: attachmentStore
+                ) else { continue }
+
+                if !target.sourceKeyLower.isEmpty && !turnKeyLower.isEmpty {
+                    guard target.sourceKeyLower == turnKeyLower else { continue }
+                } else {
+                    guard target.part == turnPart else { continue }
+                    if let inEnt = incomingEntityId, let rowEnt = resolvedSessEntityId(), inEnt != rowEnt { continue }
+                }
+
+                acc.matchedIndices.insert(idx)
+                coveredGlobally.insert(idx)
+                if turnLocalCached {
+                    acc.matchedCachedIndices.insert(idx)
+                    cachedGlobally.insert(idx)
+                }
+            }
+            bySession[sid] = acc
+        }
+
+        // Strict invariant: EVERY incoming recorded question must already exist in DB.
+        guard coveredGlobally.count == targets.count else { return nil }
+
+        func rank(_ a: SessionAccum, _ b: SessionAccum) -> Bool {
+            if a.isGraded != b.isGraded { return a.isGraded }
+            if a.matchedIndices.count != b.matchedIndices.count { return a.matchedIndices.count > b.matchedIndices.count }
+            if a.matchedCachedIndices.count != b.matchedCachedIndices.count {
+                return a.matchedCachedIndices.count > b.matchedCachedIndices.count
+            }
+            if a.totalRecordedTurns != b.totalRecordedTurns { return a.totalRecordedTurns > b.totalRecordedTurns }
+            return a.sessionId > b.sessionId
+        }
+
+        let fullSessions = bySession.values.filter { $0.matchedIndices.count == targets.count }
+        if let best = fullSessions.sorted(by: rank).first {
+            return SpeakingDuplicateMatch(
+                sessionId: best.sessionId,
+                fingerprint: best.fingerprint,
+                allMatchedAudioCached: best.matchedCachedIndices.count == targets.count,
+                singleSessionCovered: true
+            )
+        }
+
+        let partialSessions = bySession.values.filter { !$0.matchedIndices.isEmpty }
+        guard let bestPartial = partialSessions.sorted(by: rank).first else { return nil }
+        return SpeakingDuplicateMatch(
+            sessionId: bestPartial.sessionId,
+            fingerprint: bestPartial.fingerprint,
+            allMatchedAudioCached: cachedGlobally.count == targets.count,
+            singleSessionCovered: false
+        )
+    }
+
+    private func fetchSpeakingPersistedRichnessUnlocked(
+        sessionId: Int64,
+        matchKind: PersistedCaptureMatchKind = .exactFingerprint,
+        matchedFingerprint: String? = nil,
+        speakingFallbackNeedsCacheBackfill: Bool = false,
+        on conn: SQLiteConnection
+    ) throws -> PersistedCaptureRichness? {
         let turns = try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn)
         var stamps: [String: PersistedSpeakingTurnStamp] = [:]
         stamps.reserveCapacity(turns.count)
@@ -5636,7 +5898,11 @@ public final class DatabaseManager: @unchecked Sendable {
                 stamp.questionAudioUrl, stamp.questionAudioLocalPath, stamp.userAudioUrl, stamp.userAudioLocalPath
             )
         }
-        return PersistedCaptureRichness(score: ev.score, hasUncachedMedia: ev.hasUncachedMedia, speakingTurnStamps: stamps)
+        return PersistedCaptureRichness(
+            score: ev.score, hasUncachedMedia: ev.hasUncachedMedia, speakingTurnStamps: stamps,
+            dedupMatchKind: matchKind, matchedRecordId: sessionId, matchedFingerprint: matchedFingerprint,
+            speakingFallbackNeedsCacheBackfill: speakingFallbackNeedsCacheBackfill
+        )
     }
 
     @discardableResult
@@ -5934,13 +6200,28 @@ public final class DatabaseManager: @unchecked Sendable {
             let inQU = q.questionAudioUrl.trimmed, inQL = q.questionAudioLocalPath.trimmed
             let inUU = q.userAudioUrl.trimmed, inUL = q.userAudioLocalPath.trimmed
             let inTr = q.userTranscript.trimmed, inRec = DataDomainUtil.nonEmpty(q.recordedAt)
-            let ex = existingTurns.isEmpty ? nil : Self.matchExistingSpeakingTurn(
+            let matchedByKey = existingTurns.isEmpty ? nil : Self.matchExistingSpeakingTurn(
                 in: existingTurns, byKey: exByKey, key: inKey, part: part, order: order, question: inQ
             )
+            let ex: SpeakingTurn? = matchedByKey ?? {
+                guard !inUU.isEmpty || !inUL.isEmpty else { return nil }
+                return existingTurns.first { cand in
+                    !touchedIds.contains(cand.id)
+                        && cand.part == part
+                        && Self.isSameSpeakingUserAudio(
+                            existingUrl: cand.userAudioUrl, existingLocal: cand.userAudioLocalPath,
+                            incomingUrl: inUU, incomingLocal: inUL, attachmentStore: attachmentStore
+                        )
+                }
+            }()
             var changed = false
             if let ex {
                 touchedIds.insert(ex.id)
-                changed = ex.audioStamp.hasUserAudioChanged(comparedTo: q.audioStamp)
+                let sameAudio = Self.isSameSpeakingUserAudio(
+                    existingUrl: ex.userAudioUrl, existingLocal: ex.userAudioLocalPath,
+                    incomingUrl: inUU, incomingLocal: inUL, attachmentStore: attachmentStore
+                )
+                changed = !sameAudio && ex.audioStamp.hasUserAudioChanged(comparedTo: q.audioStamp)
             }
             let mergedQ = ex.map {
                 (!inQ.isEmpty && ($0.examinerQuestion.trimmed.isEmpty || inQ.count > $0.examinerQuestion.trimmed.count))
@@ -5980,7 +6261,14 @@ public final class DatabaseManager: @unchecked Sendable {
             ?? ceilMinutes(draft.questions.reduce(0.0) { $0 + ($1.userAudioDurationSec ?? 0.0) })
 
         return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
-            if let exSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn),
+            var matchedSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn)
+            if matchedSessId == nil,
+               let dup = try findDuplicateSpeakingSessionMatchUnlocked(for: draft, on: conn),
+               dup.singleSessionCovered
+            {
+                matchedSessId = dup.sessionId
+            }
+            if let exSessId = matchedSessId,
                let exSess = try fetchSpeakingSessionUnlocked(id: exSessId, on: conn)
             {
                 let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: exSessId, on: conn)

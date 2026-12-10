@@ -427,6 +427,9 @@ public struct PracticeStudioView: View {
         incomingRichness: CaptureRichnessScore? = nil, attachmentStore: AttachmentStore? = nil
     ) -> Bool {
         guard let persisted else { return true }
+        if case .speaking = draft, persisted.dedupMatchKind == .speakingAudioFallback {
+            return persisted.shouldUpgrade(for: draft, attachmentStore: attachmentStore)
+        }
         if persisted.hasIncompletePartMaterials || persisted.hasUncachedMedia || persisted.isIncomplete
             || persisted.shouldUpgrade(for: draft, attachmentStore: attachmentStore) { return true }
         let incoming = incomingRichness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: attachmentStore)
@@ -944,7 +947,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func recordSkippedDuplicateRun(
         _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String,
-        dbLookupError: String? = nil, richnessLookupMs: Double? = nil
+        dbLookupError: String? = nil, richnessLookupMs: Double? = nil,
+        extraMeta: [String: String] = [:]
     ) {
         guard let recorder = resolvedRecorder else { return }
         let store = databaseManager?.attachmentStore
@@ -959,7 +963,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                     code: "db_richness_lookup_failed", severity: "warning", message: "Persisted richness lookup failed: \($0)"
                 )]
             } ?? []
-            var metaExtra: [String: String] = ["skip_reason": skipReason]
+            var metaExtra = extraMeta
+            metaExtra["skip_reason"] = skipReason
             if let resolvedLookupMs, resolvedLookupMs.isFinite {
                 metaExtra["richness_lookup_ms"] = String(format: "%.2f", max(0, resolvedLookupMs))
             }
@@ -1037,10 +1042,18 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             }.value
             guard !Task.isCancelled, let self else { return }
             if !lookup.shouldPresent {
+                let isAudioMatch = lookup.persisted?.dedupMatchKind == .speakingAudioFallback
+                var dedupMeta: [String: String] = [:]
+                if isAudioMatch, let persisted = lookup.persisted {
+                    dedupMeta["dedup_match_kind"] = persisted.dedupMatchKind.rawValue
+                    if let matchedId = persisted.matchedRecordId { dedupMeta["matched_session_id"] = "\(matchedId)" }
+                    if let matchedFp = persisted.matchedFingerprint?.dsNonEmpty { dedupMeta["matched_fingerprint"] = matchedFp }
+                }
                 self.recordSkippedDuplicateRun(
                     item, richnessBefore: lookup.persisted?.detailScore,
-                    skipReason: "already_persisted", dbLookupError: lookup.error,
-                    richnessLookupMs: lookup.lookupMs
+                    skipReason: isAudioMatch ? "already_persisted_audio_match" : "already_persisted",
+                    dbLookupError: lookup.error, richnessLookupMs: lookup.lookupMs,
+                    extraMeta: dedupMeta
                 )
                 self.advanceSpeakingSaveQueue(for: fp)
                 return

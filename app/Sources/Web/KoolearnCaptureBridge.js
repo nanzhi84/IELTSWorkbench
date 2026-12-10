@@ -737,7 +737,7 @@
     }
     const best = asArr(respBody.data?.resultList).reduce((acc, item) => {
       const url = isObj(item) ? recordingUrlOf(item) : "";
-      const timeMs = url ? normalizeSpeakingTimeMs(item, "") : 0;
+      const timeMs = url ? normalizeSpeakingTimeMs(item, url) : 0;
       return url && (!acc || timeMs > acc.timeMs) ? { url, timeMs } : acc;
     }, null);
     if (!best) return { kind, items: [] };

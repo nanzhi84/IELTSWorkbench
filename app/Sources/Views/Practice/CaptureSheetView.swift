@@ -619,12 +619,15 @@ public struct CaptureSheetView: View {
             let pageKind = KoolearnCaptureParser.canonicalPageKind(for: finalDraft, fallback: runContext?.pageKind ?? "unknown")
 
             var richnessBefore: Int?
+            var persistedBefore: PersistedCaptureRichness?
             var richnessLookupError: String?
             var measuredRichnessLookupMs: Double?
             if !fp.isEmpty {
                 let lookupStart = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                do { richnessBefore = try db.fetchLatestCaptureRichnessScore(forFingerprint: fp) }
-                catch {
+                do {
+                    persistedBefore = try db.fetchPersistedCaptureRichness(forFingerprint: fp, fallbackDraft: finalDraft)
+                    richnessBefore = persistedBefore?.detailScore
+                } catch {
                     richnessLookupError = error.localizedDescription
                     logger.notice("Failed to fetch richness_before: \(error.localizedDescription, privacy: .public)")
                 }
@@ -669,6 +672,11 @@ public struct CaptureSheetView: View {
                 }
                 if resolvedMediaCachedCount > 0 { baseMeta["cached_media_count"] = "\(resolvedMediaCachedCount)" }
                 if resolvedMediaRejectedHostCount > 0 { baseMeta["rejected_host_count"] = "\(resolvedMediaRejectedHostCount)" }
+                if let persistedBefore, persistedBefore.dedupMatchKind != .exactFingerprint {
+                    baseMeta["dedup_match_kind"] = persistedBefore.dedupMatchKind.rawValue
+                    if let matchedId = persistedBefore.matchedRecordId { baseMeta["matched_record_id"] = "\(matchedId)" }
+                    if let matchedFp = persistedBefore.matchedFingerprint?.dsNonEmpty { baseMeta["matched_fingerprint"] = matchedFp }
+                }
                 let totalRichnessLookupMs: Double? = switch (richnessLookupMs, measuredRichnessLookupMs) {
                 case let (a?, b?): max(0, a) + max(0, b)
                 case let (a?, nil): max(0, a)
@@ -774,7 +782,7 @@ public struct CaptureSheetView: View {
                                 runContext?.parseErrorDetail
                             )
                         } else {
-                            ((richnessBefore != nil || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
+                            ((persistedBefore != nil || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
                         }
                     let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }

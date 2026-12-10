@@ -7,7 +7,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from conftest import FIXTURES_DIR, PURIFIER_SWIFT, REPO_ROOT, run_bridge_harness, strip_css_comments
+from conftest import (
+    FIXTURES_DIR,
+    PURIFIER_SWIFT,
+    REPO_ROOT,
+    compile_and_run_swift,
+    create_attachment,
+    init_db,
+    open_conn,
+    run_bridge_harness,
+    strip_css_comments,
+)
 
 API_BASE = "https://liuxue.koolearn.com/chuguoapi/ielts"
 REC_BASE = "https://example.invalid/speaking/recordings"
@@ -438,6 +448,32 @@ class TestSpeakingBridgeCapture:
             ],
         })
         assert len(result["autoCaptures"]) == 1
+
+    def test_student_list_picks_newest_by_url_timestamp_when_create_time_missing(self) -> None:
+        older_ms = 1796700000000
+        newer_ms = older_ms + 86400 * 1000
+        older_url = f"{REC_BASE}/ieltsRecord_{older_ms}.mp3"
+        newer_url = f"{REC_BASE}/ieltsRecord_{newer_ms}.mp3"
+        result = run_speaking_timeline({
+            "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+            "startMs": newer_ms + 3600 * 1000,
+            "nextData": _cam16_part1_next_data("my"),
+            "steps": [
+                _fetch(
+                    f"{API_BASE}/recordingWall/studentList?labelId=1081&parentQuestionCode=ielts--c16_ky_t1_p1"
+                    "&childQuestionCode=ielts--c16_ky_t1_p1__1&pageSize=20&pageNo=1",
+                    {"status": 0, "data": {"totalCount": 2, "resultList": [
+                        {"id": 70011, "recordingUrl": older_url, "recordingTime": 30000, "userType": 0},
+                        {"id": 70012, "recordingUrl": newer_url, "recordingTime": 29500, "userType": 0},
+                    ]}},
+                ),
+                {"type": "advance", "ms": 1000},
+            ],
+        })
+        assert len(result["autoCaptures"]) == 1
+        assert result["autoCaptures"][0]["message"]["source_fingerprint"] == (
+            f"koolearn:speaking:q:4179:{local_ymd_from_ms(newer_ms)}"
+        )
 
 
 def _extract_purifier_css_and_observer_js() -> tuple[str, str]:
@@ -874,3 +910,508 @@ class TestKoolearnPurifierAlignmentAndPalette:
                 sel_without_not = re.sub(r":not\([^)]*\)", "", sel_clean)
                 for token in protected_tokens:
                     assert token not in sel_without_not, f"Bridge-critical selector `{token}` hidden by `{sel_clean}`"
+
+
+class TestSpeakingCrossFingerprintDedup:
+    def test_merged_graded_session_blocks_stale_my_record_ghost_and_logs_audio_dedup(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "speaking_cross_fp_dedup.db"
+        init_db(db_path, timeout=15.0)
+
+        audio_rel_paths = [
+            "audio/q1_prompt.mp3", "audio/q2_prompt.mp3", "audio/q3_prompt.mp3", "audio/q4_prompt.mp3",
+            "audio/u1_1207.mp3", "audio/u2_1208.mp3", "audio/u3_1208.mp3", "audio/u4_1208.mp3",
+            "audio/p2_backfill.mp3", "audio/multi_a.mp3", "audio/multi_b.mp3",
+        ]
+        for rel in audio_rel_paths:
+            create_attachment(db_path, rel, b"ID3\x03\x00\x00\x00\x00\x00\x0fDUMMYMP3DATA")
+
+        swift_src = f"""
+import Foundation
+import IELTSData
+import IELTSWeb
+import IELTSViews
+
+@main
+struct SpeakingCrossFingerprintDedupHarness {{
+    @MainActor
+    static func waitUntil(timeoutMs: Int = 3000, _ predicate: () -> Bool) async {{
+        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
+        while !predicate() && Date() < deadline {{
+            try? await Task.sleep(nanoseconds: 15_000_000)
+        }}
+    }}
+
+    @MainActor
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-speaking-dedup", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let q1Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/08/ieltsRecord_1796713700243.mp3"
+        let q2Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796780508433.mp3"
+        let q3Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796780587872.mp3"
+        let q4Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796780654004.mp3"
+
+        let mergedSessionDraft = CapturedSpeakingDraft(
+            sourceSite: "koolearn",
+            topicTitle: "剑16 Test 1 Part 1 一起工作/学习的人",
+            partScope: "part1",
+            practicedDate: "2026-12-08",
+            durationMin: 3,
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
+                    questionAudioLocalPath: "attachments/audio/q1_prompt.mp3",
+                    userAudioUrl: q1Url, userAudioLocalPath: "attachments/audio/u1_1207.mp3",
+                    userAudioDurationSec: 30.02, recordedAt: "2026-12-07 23:08:20"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c16_ky_t1_p1__2",
+                    examinerQuestion: "What kinds of things do you study with other people?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q2.mp3",
+                    questionAudioLocalPath: "attachments/audio/q2_prompt.mp3",
+                    userAudioUrl: q2Url, userAudioLocalPath: "attachments/audio/u2_1208.mp3",
+                    userAudioDurationSec: 30.04, recordedAt: "2026-12-09T01:41:48.850Z"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 3, sourceQuestionKey: "ielts--c16_ky_t1_p1__3",
+                    examinerQuestion: "Are there times when you study better by yourself?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q3.mp3",
+                    questionAudioLocalPath: "attachments/audio/q3_prompt.mp3",
+                    userAudioUrl: q3Url, userAudioLocalPath: "attachments/audio/u3_1208.mp3",
+                    userAudioDurationSec: 29.44, recordedAt: "2026-12-09T01:43:08.184Z"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 4, sourceQuestionKey: "ielts--c16_ky_t1_p1__4",
+                    examinerQuestion: "Is it important to like the people you study with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q4.mp3",
+                    questionAudioLocalPath: "attachments/audio/q4_prompt.mp3",
+                    userAudioUrl: q4Url, userAudioLocalPath: "attachments/audio/u4_1208.mp3",
+                    userAudioDurationSec: 30.04, recordedAt: "2026-12-09T01:44:14.364Z"
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:4179:2026-12-08",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my"
+        )
+        let session1Id = try db.saveSpeakingCapture(mergedSessionDraft)
+        let reviewJSON = {json.dumps(json.dumps({
+            "status": "graded",
+            "band_overall": 5.0,
+            "fc_score": 5.0,
+            "lr_score": 5.0,
+            "gra_score": 5.0,
+            "p_score": 5.5,
+            "summary_md": "Graded summary",
+            "turns": [
+                {
+                    "source_question_key": "ielts--c16_ky_t1_p1__1",
+                    "user_transcript": "I spend most of my time studying myself.",
+                    "turn_feedback": "Q1 graded feedback",
+                },
+                {
+                    "source_question_key": "ielts--c16_ky_t1_p1__2",
+                    "user_transcript": "I study math with classmates.",
+                    "turn_feedback": "Q2 graded feedback",
+                },
+            ],
+        }))}
+        let reviewUpdate = try JSONDecoder().decode(SpeakingSessionReviewUpdate.self, from: Data(reviewJSON.utf8))
+        _ = try db.updateSpeakingReview(sessionId: session1Id, update: reviewUpdate)
+
+        // Seed stale pre-merge obs_capture_runs history for the old 12-07 fingerprint
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            runId: "run-historical-1207",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+            pageKind: "speaking",
+            captureFingerprint: "koolearn:speaking:q:4179:2026-12-07",
+            outcome: .skippedDuplicate,
+            richnessBefore: 180,
+            richnessAfter: 180,
+            metaJSON: "{{\\"skip_reason\\":\\"already_persisted\\"}}"
+        ))
+        _ = await recorder.flushNow()
+
+        // 1. Revisit 4179.html?tab=my on 12-10: only Q1 (12-07 recording) arrives with 12-07 fingerprint
+        let staleMyRecordDraft = CapturedSpeakingDraft(
+            sourceSite: "koolearn",
+            topicTitle: "剑16 Test 1 Part 1",
+            partScope: "part1",
+            practicedDate: "2026-12-07",
+            durationMin: 1,
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
+                    userAudioUrl: q1Url, userAudioDurationSec: 30.04, recordedAt: "2026-12-08T07:08:20Z"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c16_ky_t1_p1__2",
+                    examinerQuestion: "What kinds of things do you study with other people?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q2.mp3"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 3, sourceQuestionKey: "ielts--c16_ky_t1_p1__3",
+                    examinerQuestion: "Are there times when you study better by yourself?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q3.mp3"
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 4, sourceQuestionKey: "ielts--c16_ky_t1_p1__4",
+                    examinerQuestion: "Is it important to like the people you study with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q4.mp3"
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:4179:2026-12-07",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my"
+        )
+
+        let staleRichness = try db.fetchPersistedCaptureRichness(
+            forFingerprint: staleMyRecordDraft.captureFingerprint,
+            fallbackDraft: .speaking(staleMyRecordDraft)
+        )
+        precondition(staleRichness != nil, "Expected cross-fingerprint audio fallback match for stale 12-07 draft")
+        precondition(staleRichness?.dedupMatchKind == .speakingAudioFallback,
+                     "Expected speakingAudioFallback match kind")
+        precondition(staleRichness?.matchedRecordId == session1Id,
+                     "Expected matchedRecordId == \\(session1Id)")
+        precondition(staleRichness?.matchedFingerprint == "koolearn:speaking:q:4179:2026-12-08",
+                     "Expected matchedFingerprint to point to merged 12-08 session")
+        precondition(staleRichness?.speakingFallbackNeedsCacheBackfill == false,
+                     "Cached local user audio must not request backfill")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                staleRichness, draft: .speaking(staleMyRecordDraft), attachmentStore: db.attachmentStore
+            ) == false,
+            "Stale 12-07 my_record draft must NOT pass shouldPresentAgainstPersisted"
+        )
+
+        var savedToastCount = 0
+        var lastSavedTitle = ""
+        var saveFailCount = 0
+        let coord = PracticeAutoCaptureCoordinator()
+        coord.configure(
+            webController: nil,
+            databaseManager: db,
+            observabilityRecorder: recorder,
+            isActive: true,
+            isPresentingSheet: false,
+            onPresentDraft: {{ _, _, _ in }},
+            onSpeakingAutoSaved: {{ title, _, _, _, _ in
+                savedToastCount += 1
+                lastSavedTitle = title
+            }},
+            onSpeakingAutoSaveFailed: {{ _ in saveFailCount += 1 }}
+        )
+        coord.handleAutoCaptureDetected(
+            draft: .speaking(staleMyRecordDraft),
+            fingerprint: staleMyRecordDraft.captureFingerprint,
+            runContext: CaptureRunContext(
+                runId: "run-stale-1207",
+                sourceUrl: staleMyRecordDraft.sourceUrl,
+                pageKind: "speaking",
+                captureFingerprint: staleMyRecordDraft.captureFingerprint,
+                triggerSource: "network:speaking_my_record",
+                completenessTier: 3
+            )
+        )
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        _ = await recorder.flushNow()
+
+        precondition(savedToastCount == 0, "Stale my_record must NEVER fire onSpeakingAutoSaved toast, got \\(savedToastCount)")
+        precondition(saveFailCount == 0, "Unexpected speaking auto-save failure")
+        let countAfterStale = try db.fetchSpeakingSessions().count
+        precondition(countAfterStale == 1, "Ghost 12-07 session must NOT be inserted")
+
+        // 2. URL drift (http, single slash, signed COS query params) must still dedup & preserve graded feedback on manual save
+        var urlDriftDraft = staleMyRecordDraft
+        urlDriftDraft.questions[0].userAudioUrl =
+            "http://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796713700243.mp3?sign=tmp&t=999"
+        let driftRichness = try db.fetchPersistedCaptureRichness(
+            forFingerprint: urlDriftDraft.captureFingerprint,
+            fallbackDraft: .speaking(urlDriftDraft)
+        )
+        precondition(driftRichness?.dedupMatchKind == .speakingAudioFallback, "URL drift must still match via audio fallback")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                driftRichness, draft: .speaking(urlDriftDraft), attachmentStore: db.attachmentStore
+            ) == false,
+            "URL drift variant must NOT trigger auto-save"
+        )
+        let manualMergedId = try db.saveSpeakingCapture(urlDriftDraft)
+        precondition(manualMergedId == session1Id, "Manual save of stale draft must merge onto \\(session1Id), got \\(manualMergedId)")
+        let countAfterManual = try db.fetchSpeakingSessions().count
+        precondition(countAfterManual == 1, "Manual save of stale draft must not create ghost session")
+        let s1After = try db.fetchSpeakingSession(id: session1Id)!
+        precondition(s1After.status == .graded && s1After.bandOverall == 5.0 && s1After.practicedDate == "2026-12-08",
+                     "Graded session metadata must remain intact")
+        let s1TurnsAfter = try db.fetchSpeakingTurns(sessionId: session1Id)
+        precondition(s1TurnsAfter.count == 4 && s1TurnsAfter.filter(\\.hasUserAudio).count == 4,
+                     "All 4 recorded turns must remain intact")
+        precondition(s1TurnsAfter[0].turnFeedback == "Q1 graded feedback" && s1TurnsAfter[0].userTranscript.contains("studying myself"),
+                     "URL drift merge must NOT wipe Q1 graded feedback/transcript")
+
+        // 3. Genuine new-day attempt with brand-new recording must create a NEW session & fire toast
+        let newDayDraft = CapturedSpeakingDraft(
+            sourceSite: "koolearn",
+            topicTitle: "剑16 Test 1 Part 1",
+            partScope: "part1",
+            practicedDate: "2026-12-10",
+            durationMin: 1,
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
+                    userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website//2026/12/10/ieltsRecord_1796959200000.mp3",
+                    userAudioDurationSec: 28.5, recordedAt: "2026-12-10T16:00:00Z"
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:4179:2026-12-10",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer/?id=4179&test=999001"
+        )
+        let newDayRichness = try db.fetchPersistedCaptureRichness(
+            forFingerprint: newDayDraft.captureFingerprint,
+            fallbackDraft: .speaking(newDayDraft)
+        )
+        precondition(newDayRichness == nil, "Brand-new recording on new date must NOT dedup against 12-08 session")
+        coord.handleAutoCaptureDetected(
+            draft: .speaking(newDayDraft),
+            fingerprint: newDayDraft.captureFingerprint,
+            runContext: CaptureRunContext(
+                runId: "run-new-day-1210",
+                sourceUrl: newDayDraft.sourceUrl,
+                pageKind: "speaking",
+                captureFingerprint: newDayDraft.captureFingerprint,
+                triggerSource: "network:speaking_submit",
+                completenessTier: 3
+            )
+        )
+        await waitUntil {{ savedToastCount == 1 }}
+        _ = await recorder.flushNow()
+        precondition(savedToastCount == 1 && !lastSavedTitle.isEmpty, "Genuine new-day recording must save and emit toast")
+        let countAfterNewDay = try db.fetchSpeakingSessions().count
+        precondition(countAfterNewDay == 2, "Genuine new-day recording must create session 2")
+
+        // 4. Mixed draft (old cached Q1 + brand-new Q2) must NOT overwrite graded session 1
+        let mixedDraft = CapturedSpeakingDraft(
+            sourceSite: "koolearn",
+            topicTitle: "剑16 Test 1 Part 1",
+            partScope: "part1",
+            practicedDate: "2026-12-11",
+            durationMin: 1,
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    userAudioUrl: q1Url, userAudioDurationSec: 30.02
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c16_ky_t1_p1__2",
+                    examinerQuestion: "What kinds of things do you study with other people?",
+                    userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website//2026/12/11/ieltsRecord_1797045600000.mp3",
+                    userAudioDurationSec: 27.0
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:4179:2026-12-11",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer/?id=4179&test=999002"
+        )
+        let mixedRichness = try db.fetchPersistedCaptureRichness(
+            forFingerprint: mixedDraft.captureFingerprint, fallbackDraft: .speaking(mixedDraft)
+        )
+        precondition(
+            mixedRichness == nil,
+            "Mixed old+new recordings must NOT dedup against graded session 1"
+        )
+        let mixedId = try db.saveSpeakingCapture(mixedDraft)
+        precondition(mixedId != session1Id, "Mixed draft must create its own session, not overwrite session 1")
+        let s1TurnsAfterMixed = try db.fetchSpeakingTurns(sessionId: session1Id)
+        precondition(s1TurnsAfterMixed[1].turnFeedback == "Q2 graded feedback", "Session 1 Q2 graded feedback must stay intact")
+
+        // 5. Missing local cache on matched session allows in-place cache backfill without creating ghost session
+        let p2Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796781172639.mp3"
+        let uncachedP2 = CapturedSpeakingDraft(
+            sourceSite: "koolearn",
+            topicTitle: "剑16 Test 1 Part 2",
+            partScope: "part2",
+            practicedDate: "2026-12-08",
+            durationMin: 2,
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 2, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p2",
+                    examinerQuestion: "Describe a tourist attraction.",
+                    userAudioUrl: p2Url, userAudioLocalPath: "", userAudioDurationSec: 120.0
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:4180:2026-12-08",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4180.html?tab=my&type=part2"
+        )
+        let p2SessionId = try db.saveSpeakingCapture(uncachedP2)
+        var staleP2Backfill = uncachedP2
+        staleP2Backfill.practicedDate = "2026-12-07"
+        staleP2Backfill.captureFingerprint = "koolearn:speaking:q:4180:2026-12-07"
+        staleP2Backfill.questions[0].userAudioLocalPath = "attachments/audio/p2_backfill.mp3"
+
+        let p2RichnessBefore = try db.fetchPersistedCaptureRichness(
+            forFingerprint: staleP2Backfill.captureFingerprint,
+            fallbackDraft: .speaking(staleP2Backfill)
+        )
+        precondition(p2RichnessBefore?.dedupMatchKind == .speakingAudioFallback, "Uncached P2 must still match audio fallback")
+        precondition(p2RichnessBefore?.speakingFallbackNeedsCacheBackfill == true, "Missing local cache must request backfill")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                p2RichnessBefore, draft: .speaking(staleP2Backfill), attachmentStore: db.attachmentStore
+            ) == true,
+            "Uncached audio fallback must allow in-place cache backfill"
+        )
+        let p2MergedId = try db.saveSpeakingCapture(staleP2Backfill)
+        precondition(p2MergedId == p2SessionId, "Backfill must merge in-place onto \\(p2SessionId), got \\(p2MergedId)")
+        let p2RichnessAfter = try db.fetchPersistedCaptureRichness(
+            forFingerprint: staleP2Backfill.captureFingerprint,
+            fallbackDraft: .speaking(staleP2Backfill)
+        )
+        precondition(p2RichnessAfter?.speakingFallbackNeedsCacheBackfill == false,
+                     "After cache backfill, fallback must report cached")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                p2RichnessAfter, draft: .speaking(staleP2Backfill), attachmentStore: db.attachmentStore
+            ) == false,
+            "After cache backfill, revisit must be suppressed"
+        )
+
+        // 6. Multi-session coverage suppresses creating a 3rd duplicate session
+        let uMultiA = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/01/ieltsRecord_1796100000001.mp3"
+        let uMultiB = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/02/ieltsRecord_1796186400002.mp3"
+        _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
+            sourceSite: "koolearn", topicTitle: "Multi A", partScope: "part1", practicedDate: "2026-12-01",
+            questions: [CapturedSpeakingQuestionDraft(
+                part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p1__1",
+                examinerQuestion: "Q1?", userAudioUrl: uMultiA, userAudioLocalPath: "attachments/audio/multi_a.mp3"
+            )],
+            captureFingerprint: "koolearn:speaking:q:5001:2026-12-01",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
+        ))
+        _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
+            sourceSite: "koolearn", topicTitle: "Multi B", partScope: "part1", practicedDate: "2026-12-02",
+            questions: [CapturedSpeakingQuestionDraft(
+                part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c17_ky_t1_p1__2",
+                examinerQuestion: "Q2?", userAudioUrl: uMultiB, userAudioLocalPath: "attachments/audio/multi_b.mp3"
+            )],
+            captureFingerprint: "koolearn:speaking:q:5001:2026-12-02",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
+        ))
+        let combinedMulti = CapturedSpeakingDraft(
+            sourceSite: "koolearn", topicTitle: "Multi Combined", partScope: "part1", practicedDate: "2026-12-05",
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p1__1",
+                    examinerQuestion: "Q1?", userAudioUrl: uMultiA
+                ),
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c17_ky_t1_p1__2",
+                    examinerQuestion: "Q2?", userAudioUrl: uMultiB
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:q:5001:2026-12-05",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
+        )
+        let multiRichness = try db.fetchPersistedCaptureRichness(
+            forFingerprint: combinedMulti.captureFingerprint,
+            fallbackDraft: .speaking(combinedMulti)
+        )
+        precondition(multiRichness?.dedupMatchKind == .speakingAudioFallback,
+                     "Cross-session full audio coverage must match speakingAudioFallback")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                multiRichness, draft: .speaking(combinedMulti), attachmentStore: db.attachmentStore
+            ) == false,
+            "Cross-session full audio coverage must suppress duplicate save"
+        )
+
+        // 7. Stale historical obs_capture_runs must NOT mislabel a fresh INSERT as upgraded
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            runId: "run-orphan-history",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/6001.html?tab=my",
+            pageKind: "speaking",
+            captureFingerprint: "koolearn:speaking:q:6001:2026-12-10",
+            outcome: .saved,
+            richnessBefore: nil,
+            richnessAfter: 180
+        ))
+        _ = await recorder.flushNow()
+        let freshAfterHistory = CapturedSpeakingDraft(
+            sourceSite: "koolearn", topicTitle: "Fresh 6001", partScope: "part1", practicedDate: "2026-12-10",
+            questions: [CapturedSpeakingQuestionDraft(
+                part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c18_ky_t1_p1__1",
+                examinerQuestion: "Fresh Q1?",
+                userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website//2026/12/10/ieltsRecord_1796959999999.mp3"
+            )],
+            captureFingerprint: "koolearn:speaking:q:6001:2026-12-10",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/6001.html?tab=my"
+        )
+        let freshRes = await CaptureSheetView.persistAndAuditDraft(
+            .speaking(freshAfterHistory),
+            databaseManager: db,
+            wasUpdatingExisting: false,
+            runContext: CaptureRunContext(
+                runId: "run-fresh-after-history",
+                sourceUrl: freshAfterHistory.sourceUrl,
+                pageKind: "speaking",
+                captureFingerprint: freshAfterHistory.captureFingerprint,
+                triggerSource: "network:speaking_submit",
+                completenessTier: 2
+            ),
+            observabilityRecorder: recorder
+        )
+        if case .failure(let err) = freshRes {{ preconditionFailure("Fresh save failed: \\(err)") }}
+        _ = await recorder.flushNow()
+        print("OK:\\(session1Id)")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path,
+            "speaking_cross_fp_dedup",
+            swift_src,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "SwiftUI"),
+            parse_as_library=True,
+            run_timeout=30.0,
+        ).strip()
+        assert out.startswith("OK:"), out
+        session1_id = out.split(":", 1)[1]
+
+        conn = open_conn(db_path)
+        try:
+            rows = {
+                row[0]: {
+                    "outcome": row[1],
+                    "richness_before": row[2],
+                    "richness_after": row[3],
+                    "meta": json.loads(row[4] or "{}"),
+                }
+                for row in conn.execute(
+                    "SELECT run_id, outcome, richness_before, richness_after, meta_json FROM obs_capture_runs;"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+
+        stale_run = rows["run-stale-1207"]
+        assert stale_run["outcome"] == "skipped_duplicate"
+        assert stale_run["richness_before"] == 300
+        assert stale_run["meta"]["skip_reason"] == "already_persisted_audio_match"
+        assert stale_run["meta"]["dedup_match_kind"] == "speaking_audio_fallback"
+        assert stale_run["meta"]["matched_session_id"] == session1_id
+        assert stale_run["meta"]["matched_fingerprint"] == "koolearn:speaking:q:4179:2026-12-08"
+
+        new_day_run = rows["run-new-day-1210"]
+        assert new_day_run["outcome"] == "saved"
+        assert new_day_run["richness_before"] is None
+
+        fresh_run = rows["run-fresh-after-history"]
+        assert fresh_run["outcome"] == "saved"
+        assert fresh_run["richness_before"] is None
+
