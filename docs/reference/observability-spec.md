@@ -1,8 +1,8 @@
 # IELTS Workbench 本地可观测性规范
 
-本文档定义 `IELTS Workbench` 的本地可观测性架构原则、SQLite Schema v8.1 观测表与索引字典、跨表时区契约、事件与性能指标口径、抓取链路遥测与审计规则、统一日志与脱敏护栏，以及数据留存和健康预算。
+本文档定义 `IELTS Workbench` 的本地可观测性架构原则、SQLite Schema v9.0 观测与复盘验收表及索引字典、跨表时区契约、事件与性能指标口径、抓取链路遥测与审计规则、复盘验收与离线语音汇总口径、统一日志与脱敏/隐私护栏，以及数据留存和健康预算。
 
-全部表结构、枚举常量与采样实现以 [init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift)、[DatabaseManager.swift](../../app/Sources/Data/DatabaseManager.swift)、[DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift)、[ObservabilityRecorder.swift](../../app/Sources/Data/ObservabilityRecorder.swift)、[RuntimePerfSampler.swift](../../app/Sources/Data/RuntimePerfSampler.swift) 与 [CaptureQualityAuditor.swift](../../app/Sources/Data/CaptureQualityAuditor.swift) 为事实源。
+全部表结构、枚举常量与采样实现以 [init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift)、[ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift)、[ReviewVerificationEngine.swift](../../app/Sources/Data/ReviewVerificationEngine.swift)、[DatabaseManager.swift](../../app/Sources/Data/DatabaseManager.swift)、[DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift)、[ObservabilityRecorder.swift](../../app/Sources/Data/ObservabilityRecorder.swift)、[RuntimePerfSampler.swift](../../app/Sources/Data/RuntimePerfSampler.swift)、[CaptureQualityAuditor.swift](../../app/Sources/Data/CaptureQualityAuditor.swift) 与 [LocalOfflineSpeechRecognizer.swift](../../app/Sources/Views/Shared/LocalOfflineSpeechRecognizer.swift) 为事实源。
 
 ---
 
@@ -34,9 +34,9 @@
 
 ---
 
-## 2. Schema v8.1 完整字典与时区契约
+## 2. Schema v9.0 完整字典与时区契约
 
-当前数据库基线为 **Schema v8.1**（`PRAGMA user_version = 801`，`settings.schema_version = '8.1'`）。从 v8.0（`user_version = 800`）升级至 v8.1 为无损幂等迁移：新增 `obs_sessions` 表，为 `obs_capture_runs` 追加 4 列，并新增 6 个观测/诊断索引。
+当前数据库基线为 **Schema v9.0**（`PRAGMA user_version = 900`，`settings.schema_version = '9.0'`，全库共 17 张表：12 张业务领域表 + 5 张 `obs_*` 观测表）。从 v8.0/v8.1（`user_version = 800/801`）升级至 v9.0 为纯增量无损幂等迁移：新增第 12 张业务领域表 `review_drills` 与 5 条局部索引，完整保留 v8.1 新增的 `obs_sessions` 表、`obs_capture_runs` 4 个扩展列及既有 17 条观测/诊断索引。
 
 ### 2.1 观测表清单（5 张）
 
@@ -51,7 +51,7 @@
 | `build_version` | `TEXT` | `Info.plist` 中的 `CFBundleVersion`（构建号，来自 `git rev-list --count HEAD`） |
 | `git_sha` | `TEXT` | `Info.plist` 中的 `IELTSGitSHA`（12 位短 SHA，脏工作区带 `-dirty`） |
 | `os_version` | `TEXT` | `ProcessInfo.operatingSystemVersionString` |
-| `schema_version` | `TEXT` | 开库时的 Schema 版本（如 `8.1`） |
+| `schema_version` | `TEXT` | 开库时的 Schema 版本（如 `9.0`） |
 | `process_name` | `TEXT` | 进程名（如 `IELTSWorkbench`、`ielts-cli`） |
 
 #### 2) `obs_ui_events`（交互、导航与运行时健康事件流）
@@ -124,15 +124,45 @@
 | `unit` | `TEXT NOT NULL` | 计量单位（`ms`、`bytes`、`pct`、`count`、`level`、`wakeups_per_s`、`s`） |
 | `meta_json` | `TEXT` | 采样上下文元数据（如 `checkpoint`、`clock_source`、`db_changed`、`source`、MetricKit 截断堆栈等） |
 
-### 2.2 全部索引清单
+### 2.2 复盘验收表（v9.0 新增：`review_drills`，第 12 张业务领域表）
 
-以下 16 个 `obs_*` 索引与 1 个关联诊断索引由 `init_db.py` 与 `DatabaseManager.swift` 双端同步维护（标注「v8.1 新增」的 6 个索引覆盖时间窗扫描、会话筛选、`attempt_group_id` 串联与快照队列查询）：
+`review_drills` 统一承载听力、阅读、写作与口语四科的结构化复盘验收题及一次性通关状态，采用**读写权分离**与**单一真相实时聚合**（任意记录满足 `total_count > 0 AND passed_count == total_count` 即视为「已复盘通过」）：AGY 仅通过 `ielts-cli` 写入题目定义字段，Mac App 仅在本地判分后更新用户进度列（`is_passed`、`passed_at`、`attempt_count`、`last_attempt_at`、`updated_at`），重测失败绝不清空既有 `is_passed = 1` / `passed_at`。
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 自增主键 |
+| `skill` | `TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking'))` | 所属科目（4 科小写枚举） |
+| `drill_kind` | `TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_short_answer'))` | 验收题型（听/读/写固定 `cloze`，口语固定 `spoken_short_answer`） |
+| `log_id` | `INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE` | 听/读关联套题主键（听/读必填，写/口为 `NULL`） |
+| `question_item_id` | `INTEGER REFERENCES question_items(id) ON DELETE CASCADE` | 听/读关联错题主键（可选，须归属同一 `log_id`；写/口为 `NULL`） |
+| `writing_submission_id` | `INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE` | 写作关联作文主键（写作必填，其余科目为 `NULL`） |
+| `speaking_session_id` | `INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE` | 口语关联场次主键（口语必填，其余科目为 `NULL`） |
+| `speaking_turn_id` | `INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE` | 口语关联问答轮次主键（可选，须归属同一 `speaking_session_id`；非口语为 `NULL`） |
+| `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 同一目标记录内的展示与重排序号 |
+| `focus_label` | `TEXT NOT NULL DEFAULT ''` | 验收舞台顶栏右侧展示的精简考点标签 |
+| `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 规范化紧凑 JSON 题目负载（`ClozeDrillPayload` 或 `SpokenShortAnswerPayload`） |
+| `explanation` | `TEXT NOT NULL DEFAULT ''` | 判分未通过时展示的纯文本教学解析 |
+| `is_passed` | `INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1))` | 是否已独立通过（`0` 未通过 / `1` 已通过；重测失败不回退为 `0`） |
+| `passed_at` | `TEXT` | 首次通过时间戳（本机本地时间，未通过为 `NULL`） |
+| `attempt_count` | `INTEGER NOT NULL DEFAULT 0` | 累计判分尝试次数 |
+| `last_attempt_at` | `TEXT` | 最近一次判分尝试时间戳（本机本地时间） |
+| `created_at` | `TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))` | 创建时间（本机本地时间） |
+| `updated_at` | `TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))` | 更新时间（本机本地时间） |
+
+表级互斥 `CHECK` 约束强制三路外键严格排他：
+- `listening` / `reading`：`drill_kind = 'cloze'`、`log_id IS NOT NULL` 且 `writing_submission_id`、`speaking_session_id`、`speaking_turn_id` 均为 `NULL`；
+- `writing`：`drill_kind = 'cloze'`、`writing_submission_id IS NOT NULL` 且 `log_id`、`question_item_id`、`speaking_session_id`、`speaking_turn_id` 均为 `NULL`；
+- `speaking`：`drill_kind = 'spoken_short_answer'`、`speaking_session_id IS NOT NULL` 且 `log_id`、`question_item_id`、`writing_submission_id` 均为 `NULL`。
+
+### 2.3 全部索引清单
+
+以下 16 个 `obs_*` 索引、1 个关联诊断索引以及 **5 个 `review_drills` 局部索引（v9.0 新增）**由 `init_db.py` 与 `DatabaseManager.swift` 双端同步维护：
 
 | 索引名 | 所属表与定义 | 主要服务的查询 |
 |---|---|---|
 | `idx_obs_ui_events_ts` | `obs_ui_events(ts)` | 时间窗范围查询与按 TTL 清理 |
 | `idx_obs_ui_events_session_ts` | `obs_ui_events(session_id, ts)` | 按会话筛选事件流与近期会话聚合 |
-| `idx_obs_ui_events_type_ts` | `obs_ui_events(event_type, ts)` | 按事件类型筛选与 `GROUP BY event_type` |
+| `idx_obs_ui_events_type_ts` | `obs_ui_events(event_type, ts)` | 按事件类型筛选、`GROUP BY event_type` 与 `review_drills_summary` 聚合 |
 | `idx_obs_ui_events_entity` | `obs_ui_events(entity_type, entity_id)` | 高频套题/错题/词句实体统计 |
 | `idx_obs_audio_spans_log_part` | `obs_audio_play_spans(log_id, part_index)` | 听力/口语分 Part 播放聚合与热区关联 |
 | `idx_obs_audio_spans_ts` | `obs_audio_play_spans(ts)` | 时间窗过滤与 TTL 清理 |
@@ -143,15 +173,20 @@
 | `idx_obs_capture_runs_raw_capture` | `obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL` | `raw_captures` 反向关联及清理保护白名单 |
 | `idx_obs_capture_runs_session` | `obs_capture_runs(session_id, ts)` | **v8.1 新增**：按会话筛选抓取记录 |
 | `idx_obs_capture_runs_group` | `obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL` | **v8.1 新增**：按 `attempt_group_id` 串联同页多次抓取 |
-| `idx_obs_perf_samples_kind_metric_ts` | `obs_perf_samples(sample_kind, metric_name, ts)` | 按类别与指标名做分位数聚合 |
+| `idx_obs_perf_samples_kind_metric_ts` | `obs_perf_samples(sample_kind, metric_name, ts)` | 按类别与指标名做分位数聚合（含 `drill_eval_ms` 与 3 个离线语音延迟指标） |
 | `idx_obs_perf_samples_ts` | `obs_perf_samples(ts)` | **v8.1 新增**：全表时间窗扫描与 TTL 清理 |
 | `idx_obs_perf_samples_session` | `obs_perf_samples(session_id, ts)` | **v8.1 新增**：按会话筛选性能指标 |
 | `idx_raw_captures_status_created` | `raw_captures(status, created_at DESC, id DESC)` | **v8.1 新增**：待解析/失败快照倒序检索 |
+| `idx_review_drills_log` | `review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL` | **v9.0 新增**：听/读套题有序拉取验收题与 `< 0.1ms` 进度聚合 |
+| `idx_review_drills_writing` | `review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL` | **v9.0 新增**：写作篇目有序拉取验收题与通关聚合 |
+| `idx_review_drills_speaking` | `review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL` | **v9.0 新增**：口语场次有序拉取验收题与通关聚合 |
+| `idx_review_drills_qitem` | `review_drills(question_item_id) WHERE question_item_id IS NOT NULL` | **v9.0 新增**：按 `question_items.id` 关联与外键级联删除加速 |
+| `idx_review_drills_sturn` | `review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL` | **v9.0 新增**：按 `speaking_turns.id` 关联与外键级联删除加速 |
 
-### 2.3 时区契约与跨表 SQL 换算
+### 2.4 时区契约与跨表 SQL 换算
 
 1. **`obs_*` 表统一采用 UTC ISO-8601**：`obs_sessions.started_at`/`ended_at` 与其余 4 张 `obs_*` 表的 `ts` 列均由 `ObsTimestamp` 使用 `gmtime_r` 格式化为 `YYYY-MM-DDTHH:MM:SS.sssZ`（固定 24 字符）。字符串比较与时间先后顺序完全一致，可直接走索引范围扫描（例如 `WHERE ts >= '2026-12-01T00:00:00.000Z'`）。
-2. **业务表与 `raw_captures` 采用本机本地时间**：`practice_logs.created_at`、`writing_submissions.created_at`/`graded_at`、`speaking_sessions.created_at`/`updated_at`、`study_clips.created_at`/`updated_at`、`raw_captures.created_at` 等均以 SQLite `datetime('now', 'localtime')` 写入 `YYYY-MM-DD HH:MM:SS`（无时区后缀）。
+2. **业务表与 `raw_captures` 采用本机本地时间**：`practice_logs.created_at`、`writing_submissions.created_at`/`graded_at`、`speaking_sessions.created_at`/`updated_at`、`study_clips.created_at`/`updated_at`、`review_drills.passed_at`/`last_attempt_at`/`created_at`/`updated_at`、`raw_captures.created_at` 等均以 SQLite `datetime('now', 'localtime')` 写入 `YYYY-MM-DD HH:MM:SS`（无时区后缀）。
 3. **跨表时间关联规则**：严禁直接比较裸 `obs_*.ts` 与裸 `*.created_at`。跨表关联时必须显式对齐到同一时区：
 
 ```sql
@@ -174,7 +209,7 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 
 ## 3. 事件与指标字典
 
-### 3.1 `ObsUIEventType` 完整字典（25 项）
+### 3.1 `ObsUIEventType` 完整字典（29 项）
 
 | `event_type` | 分组 | 典型 `entity_type` / `entity_id` | `duration_ms` 与核心 `meta_json` 说明 |
 |---|---|---|---|
@@ -197,12 +232,16 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 | `dict_lookup` | 词句 | `dict` / 查词来源 | 本地查词气泡触发与耗时 |
 | `capture_sheet_open` | 抓取 | `capture_sheet` / 页面类别 | 手动打开抓取确认 Sheet |
 | `capture_queued` | 抓取 | `capture` / `page_kind` | 抓取任务进入解析/下载队列 |
-| `ui_error` | 故障诊断 | `source_module` / 错误码 | 统一记录所有错误 Toast/告警（含音频加载、图片解码、词句读取失败），同步写 `ObsLog.error` 与近期错误缓冲 |
+| `ui_error` | 故障诊断 | `source_module` / 错误码 | 统一记录所有错误 Toast/告警（含音频加载、图片解码、词句读取、验收落库失败），同步写 `ObsLog.error` 与近期错误缓冲 |
 | `web_health` | Web 健康 | `web` / 事件子类型 | 记录 `WKWebContent` 进程终止（含 30s 内崩溃次数与是否触发手动恢复）、非取消类导航失败（保留 `domain`/`code`/`provisional`、脱敏 host+path）、脚本注入/加载失败、内容规则编译失败 |
 | `auth_state` | 登录态 | `auth` / 状态值 | 仅在登录态真实跃迁、收到 `api_401`/`api_7206`、`dom_api_conflict` 或 4 次探测未决时记录（附白名单 `reason`，严禁记凭证） |
 | `media_gate` | 媒体下载 | `media_gate` / 触发原因 | `MediaDownloadGate` 触发 429/401/403 冷却或 5 分钟请求预算耗尽时的告警 |
 | `memory_purge` | 内存治理 | `memory` / `warning` 或 `critical` | 响应系统内存压力执行 `ViewsMemoryCacheRegistry.purgeAll()` 的处理器数量、耗时与前后足迹变化 |
 | `hotkey_action` | 快捷操作 | `hotkey` / 快捷键标识 | `WindowKeyDownMonitor` 快捷键命中记录 |
+| `drill_session` | 复盘验收 | `practice_log` / `writing_submission` / `speaking_session` 与记录 ID | **v9.0 新增**：四科验收会话起止、通关/中途退出/重测结算；接入 `ObservabilityLifecycleBridge` 暂停/恢复统计净前台时长 `duration_ms`；`meta_json` 含 `skill`、`target_table`、`target_id`、`outcome`（`started`/`passed`/`completed`/`cleared`/`abandoned`/`cancelled`）、`total_count`、`passed_count`、`attempts`、`all_passed`、`is_retest`、`exit_reason` |
+| `drill_attempt` | 复盘验收 | `review_drill` 或科目名 / `drill_id` | **v9.0 新增**：单题本地自动判分记录；`meta_json` 含 `skill`、`drill_kind`（`cloze`/`spoken_short_answer`）、`drill_id`、`attempt_number`、`passed`、`fail_reason`（填空：`empty_input`/`incomplete_and_mismatch`/`mismatch`/`no_blanks`；口语：`empty_transcript`/`word_count_short`/`missing_required`/`forbidden_hit` 或 `+` 组合）、`blank_count`/`correct_blanks` 或 `word_count`/`matched_groups`/`hit_forbidden_count`、`eval_ms`、`is_requeue_retry` |
+| `speech_recognition` | 离线语音 | `offline_speech` 或 `review_drill` / `run_id` 或 `drill_id` | **v9.0 新增**：纯离线 `en-US` 语音引擎阶段遥测（`LocalSpeechTelemetryStage`：`auth_request`/`auth_denied`/`mic_denied`/`on_device_unavailable`/`engine_start`/`first_partial`/`finalized`/`cancelled`/`error`）；`meta_json` 由 `LocalSpeechTelemetryEvent.toObservabilityMeta` 生成（`run_id`、`stage`、`reason`、`locale`、`on_device`、`start_ms`、`first_partial_ms`、`finalize_ms`、`audio_duration_ms`、`partial_update_count`、`word_count`、`no_speech_detected`、`error_domain`、`error_code`、`error_message`、`drill_id`、`speaking_turn_id`），**严禁写入口语转写原文** |
+| `drill_sync` | 复盘验收 | `practice_log` / `writing_submission` / `speaking_session` 与记录 ID | **v9.0 新增**：`ielts-cli review-drills-sync` 与 `writing-review-update`/`speaking-review-update` 同步验收题落库审计；`meta_json` 含 `skill`、`target_table`、`target_id`、`inserted`、`updated`、`preserved_passed`、`deleted`、`strict`、`reset_progress` |
 
 ### 3.2 音频播放段口径（`obs_audio_play_spans`）
 
@@ -232,8 +271,12 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 |---|---|---|
 | `hang_ms` | `ms` | 主线程卡顿时长。日常本地真来源为 `MainThreadHangObserver`（`CFRunLoopObserver`，默认阈值 `250ms`，`meta_json` 含 `source: "runloop_observer"` 与活跃页/分段）；同时兼容 MetricKit `MXHangDiagnostic`（`source: "metrickit"`）。 |
 | `render_ms` | `ms` | 视图渲染模型构建（`buildRenderModel`）或总览数据模型装配超过 `50ms` 阈值时按需落盘的耗时。 |
-| `audio_load_ms` | `ms` | 本地音频从发起加载至 `readyToPlay` 的耗时（慢路径采样）。 |
+| `audio_load_ms` | `ms` | 本地音频从发起加载至 `readyToPlay` 的耗时（慢路径采样，含验收切片音频 `> 50ms` 采样）。 |
 | `image_load_ms` | `ms` | 作文图表与题目大图解码加载耗时（慢路径采样）。 |
+| `drill_eval_ms` | `ms` | **v9.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：本地确定性判分器（`evaluateCloze` / `evaluateSpokenShortAnswer`）单次判分耗时（对应 `ObsSignposter.drills` 区间）。 |
+| `speech_start_ms` | `ms` | **v9.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：`LocalOfflineSpeechRecognizer` 启动 `AVAudioEngine` 与本地 `SFSpeechRecognitionTask` 的耗时（`OfflineSpeech` Signpost `start` 区间）。 |
+| `speech_first_partial_ms` | `ms` | **v9.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：自录音启动至离线 `en-US` 识别器返回首条非空实时转写的延迟。 |
+| `speech_finalize_ms` | `ms` | **v9.0 新增**（`ObsPerfMetricName.reviewDrillMetrics`）：自结束录音（`finishRecording`）至尾音落定（默认 `0.6s` `Task.sleep` 或收到 `isFinal`）完成最终转写的收口耗时（`OfflineSpeech` Signpost `finalize` 区间）。 |
 
 #### C. 内存与缓存回收（`sample_kind = 'memory'`）
 
@@ -329,9 +372,35 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
    - `effective_success_rate` 按 `attempt_group_id`（为空时回退 `run_id`）去重统计：同组只要存在 `saved` 或 `upgraded` 记为有效成功组，仅含失败终态记为失败组，计算 `effective_ok_groups / (effective_ok_groups + effective_fail_groups)`。
    - `parse_ms`、`media_ms`、`db_ms` 的 `avg`/`p50`/`p95` 仅纳入严格大于 `0` 的有限样本，避免跳过或未执行阶段的 `0ms` 拉低延迟分布。
 
+### 3.5 复盘验收与离线语音汇总口径（`ObsSummaryReport.review_drills_summary`）
+
+`DatabaseManager.fetchObservabilitySummary`（及 `ielts-cli obs-summary`）在 `ObsSummaryReport` 中提供可选字段 `review_drills_summary: ObsReviewDrillsSummary?`（Swift 便捷属性 `reviewDrillsSummary`）：
+
+- **向后兼容省略原则**：仅当查询时间窗与会话过滤条件内存在至少 1 条 `drill_session`、`drill_attempt`、`speech_recognition` 或 `drill_sync` 事件时，才执行二次聚合查询并输出 `review_drills_summary`；无相关事件时保持 `nil` 并在 JSON 中省略，确保既有调用方 100% 兼容。
+- **`ObsReviewDrillsSummary` 字段口径**：
+
+| 字段名 | 类型 | 聚合口径说明 |
+|---|---|---|
+| `session_total` | `Int` | 验收会话终态总数（存在终态事件时统计终态行并排除 `started`；仅含 `started` 时回退原始行数） |
+| `session_passed_count` | `Int` | `outcome`/`status`/`action` 为 `passed`、`completed`、`cleared` 的会话数 |
+| `session_abandoned_count` | `Int` | `outcome`/`status`/`action` 为 `abandoned`、`cancelled`、`canceled`、`exited`、`quit` 的会话数 |
+| `session_by_outcome` | `[String: Int]` | `drill_session` 原始终态/动作分布字典 |
+| `attempt_total` | `Int` | `drill_attempt` 总判分次数 |
+| `attempt_passed_count` / `attempt_failed_count` | `Int` | 通过次数与失败次数（优先读 `meta.passed`，回退 `meta.outcome`/`result`） |
+| `attempt_pass_rate` | `Double` | `attempt_passed_count / attempt_total`（保留 4 位小数） |
+| `attempt_by_skill` | `[ObsReviewDrillSkillStat]` | 按 `listening → reading → writing → speaking` 固定顺序输出各科 `attempt_count`、`passed_count`、`failed_count`、`pass_rate` |
+| `attempt_fail_reasons` | `[String: Int]` | 失败尝试的 `fail_reason` / `reason` / `error_code` 计数分布 |
+| `speech_total` | `Int` | `speech_recognition` 遥测事件总数 |
+| `speech_success_count` | `Int` | `outcome`/`status`/`error_code` 为 `success`、`ok`、`recognized`、`finalized` 的次数 |
+| `speech_failed_count` | `Int` | 其余异常或失败终态次数 |
+| `speech_permission_denied_count` | `Int` | `permission_denied`、`denied`、`restricted`、`not_authorized`、`unauthorized`、`mic_denied`、`speech_denied` 次数 |
+| `speech_no_speech_count` | `Int` | `no_speech`、`empty`、`silence`、`no_audio`、`empty_transcript` 次数 |
+| `speech_by_outcome` | `[String: Int]` | 离线语音各状态/终态分布字典 |
+| `sync_count` | `Int` | `drill_sync` 事件总次数（含 `review-drills-sync` 与写作/口语一体回填同步） |
+
 ---
 
-## 4. 统一日志（`ObsLog`）与脱敏护栏（`ObsSanitizer`）
+## 4. 统一日志（`ObsLog`）、脱敏护栏（`ObsSanitizer`）与离线语音隐私保护
 
 ### 4.1 统一日志子系统与分类
 
@@ -347,6 +416,8 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
   - `UI`：错误 Toast 留痕、音频加载/图片解码/字体注册/词句读取异常
   - `Web`：`WKWebContent` 进程终止、导航失败、脚本注入失败、内容规则编译错误、登录态跃迁
   - `Lifecycle`：会话起止、前台恢复、应用退出清理
+  - `ReviewDrills`（`ObsLog.drills` / `ObsSignposter.drills`，**v9.0 新增**）：`syncReviewDrills` 原子同步摘要、本地判分（`beginDrillsInterval(_:)`）、切片音频加载与验收写库错误
+  - `OfflineSpeech`（`ObsLog.speech` / `ObsSignposter.speech`，**v9.0 新增**）及引擎细分分类 `OfflineSpeechRecognizer`（`ObsLog.logger(category: "OfflineSpeechRecognizer")`）：纯离线 `en-US` 语音引擎启停、权限状态、Signpost 区间（`start` / `recording` / `finalize`、`beginSpeechInterval(_:)`）与识别错误
   - `General`：通用默认分类
 
 ### 4.2 常用 `log show` / `log stream` 排查命令
@@ -361,7 +432,10 @@ log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND categ
 # 3. 排查主线程卡顿与内存回收日志
 log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND category == "Performance"' --last 2h --info
 
-# 4. 实时流式观测当前运行实例日志
+# 4. 排查四科复盘验收同步与离线语音识别日志（转写原文默认以 privacy: .private 屏蔽）
+log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND category IN {"ReviewDrills", "OfflineSpeech", "OfflineSpeechRecognizer"}' --last 1h --info
+
+# 5. 实时流式观测当前运行实例日志
 log stream --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench"' --level info
 ```
 
@@ -388,6 +462,18 @@ log stream --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench"' --leve
    - 键名命中敏感参数名时整值替换为 `REDACTED`；
    - 键名包含 `error`/`detail`/`message` 时走 `sanitizeText(..., maxLength: 512)`。
 4. **诊断快照与 JS 侧前置脱敏**：`KoolearnCaptureParser` 对非 JSON 原始文本同样先脱敏再截断，不原样落盘；`KoolearnCaptureBridge.js` 的 `recent_errors` 在跨 IPC 传给 Swift 前已执行一轮凭证脱敏与 160 字符截断。
+
+### 4.4 离线语音识别隐私与防偏置护栏（Schema v9.0 新增）
+
+口语复盘验收（路径 B）使用的 [LocalOfflineSpeechRecognizer.swift](../../app/Sources/Views/Shared/LocalOfflineSpeechRecognizer.swift) 严格遵守以下 5 条本地隐私、防偏置与运行安全红线：
+
+1. **强制纯离线 `en-US`（绝不回退云端）**：固定 `enforcedLocaleIdentifier = "en-US"`，并在创建识别请求时硬性设置 `request.requiresOnDeviceRecognition = true`。权限校验前/后及启动音频引擎前均检查 `recognizer.supportsOnDeviceRecognition`；若离线模型不可用，立即进入 `.onDeviceUnavailable` 状态并上报 `stage = "on_device_unavailable"`，**严禁**静默回退 Apple 云端语音识别。
+2. **零 `contextualStrings` 防识别偏置**：显式设置 `request.contextualStrings = []`，**严禁**将 `SpokenShortAnswerPayload.required_groups[].accepted_phrases` 写入 `contextualStrings`，防止系统语言模型强行把误读词脑补修正为目标表达；英美拼写差异由 [ReviewVerificationEngine.swift](../../app/Sources/Data/ReviewVerificationEngine.swift) 在判分阶段无损归一化。
+3. **转写原文严格隐私保护（`privacy: .private`）**：
+   - `os.Logger` 中涉及实时或最终转写文本的日志均强制使用 `privacy: .private`（`text=\(trimmed, privacy: .private)`、`transcript=\(resolvedTranscript, privacy: .private)`），确保系统统一日志公开流绝不泄露用户口语原文，仅公开 `run_id`、`locale`、`on_device`、`start_ms`、`first_partial_ms`、`finalize_ms`、`audio_duration_ms`、`partial_update_count`、`word_count`、`no_speech_detected` 等聚合指标。
+   - `LocalSpeechRunMetrics.toObservabilityMeta` 与 `LocalSpeechTelemetryEvent.toObservabilityMeta` **绝不携带转写原文**，确保 `obs_ui_events.meta_json` 零口语文本落盘；错误消息经 `ObsSanitizer.sanitizeOptionalText(..., maxLength: 256)` 脱敏截断。
+4. **生命周期自动清理与零空闲定时器**：接入 `ObservabilityLifecycleBridge`，窗口失焦（`app_resign_active`）、隐藏（`window_hidden`）、应用退出（`app_terminate`）或音频硬件变化（`audio_configuration_changed`）时自动停麦并取消识别任务；尾音落定采用一次性 `Task.sleep`（默认 `0.6s`，上限 `1.5s`），RMS 音量经 `50ms` 节流回主线程，全链路零空闲轮询定时器。
+5. **macOS TCC 权限清单强制校验**：[build_app.sh](../../app/scripts/build_app.sh) 生成的 `Info.plist` 必须同时包含 `NSMicrophoneUsageDescription` 与 `NSSpeechRecognitionUsageDescription`，否则首次调用 `SFSpeechRecognizer.requestAuthorization` 会直接触发 macOS TCC `SIGABRT`。
 
 ---
 
@@ -426,4 +512,5 @@ log stream --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench"' --leve
 | 主线程流畅度 | `fluidity/hang_ms`、`render_ms` | 日常会话 `hang_ms`（≥ 250ms）p99 为 0 次，单次上限 < 500ms；慢渲染阈值 50ms | 按时间窗联查 `obs-events` 与 `log show --category Performance` 定位主线程阻塞点 |
 | SQLite 与 WAL | `db_wal_bytes`、`obs_*` 占比、完整性 | `db_wal_bytes` ≤ 2 MB；`quick_check_ok = true`、`foreign_key_violations = 0`、`db_busy_retries = 0`、单条 SQL < 100ms；稳定库 `obs_*` 占比 ≤ 40% | `db_wal_bytes` 接近或超过 4 MB（默认 1000 页自动检查点上限）或 `obs_*` 膨胀时执行 `ielts-cli obs-prune --db data/ielts.db --checkpoint` |
 | 抓取质量 | `effective_success_rate`、`regression_count` | 按 `attempt_group_id` 去重有效成功率 ≥ 98%，`regression_count = 0`，`empty_media_file = 0` | 通过 `obs-audit`、`obs-runs --attempt-group-id` 与 `obs-raw-capture --id` 按 [SOP 5](../runbooks/agy-workflow.md#sop-5按真实新东方快照校准-js-适配器) 校准 |
+| 复盘验收与离线语音 | `drill_eval_ms`、`speech_start_ms`、`speech_finalize_ms`、`review_drills_summary` | `drill_eval_ms` p95 ≤ 10ms；`speech_start_ms` p95 ≤ 500ms；`speech_finalize_ms` 与 `0.6s` 尾音落定一致；`on_device_unavailable` 为 0 | 通过 `obs-summary`、`obs-events --event-type speech_recognition`、`obs-perf --kind fluidity --metric drill_eval_ms` 及 `log show --category OfflineSpeechRecognizer` 排查 |
 | 崩溃与自健康 | `obs-crash-reports`、`obs_dropped_overflow`、`obs_failed_flush` | 新增未符号化崩溃为 0，缓冲溢出与刷盘失败为 0 | 参照 [build-and-verify.md](../runbooks/build-and-verify.md) 使用 `.dSYM` + `atos` 符号化并对照 `obs-sessions` 定位版本 |
