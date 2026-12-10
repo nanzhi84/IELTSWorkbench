@@ -36,7 +36,7 @@
 
 ## 2. Schema v9.1 完整字典与时区契约
 
-当前数据库基线为 **Schema v9.1**（`PRAGMA user_version = 901`，`settings.schema_version = '9.1'`，全库共 17 张表：12 张业务领域表 + 5 张 `obs_*` 观测表，42 条显式索引）。从 v9.0（`user_version = 900`）升级至 v9.1 为无损幂等瘦身迁移（亦支持自 v8.0/v8.1 连续无损升级）：保留 v9.0 新增的第 12 张业务领域表 `review_drills` 与 5 条局部索引及 v8.1 新增的 `obs_sessions` 表、`obs_capture_runs` 4 个扩展列；将 `question_items.transcript_excerpt` 非空残留迁入 `official_explanation` 后移除 11 个零 UI 死列（含观测列 `obs_sessions.process_name`、`obs_capture_runs.js_retries` 及 9 个业务死列），下线 4 条冗余/过度索引（`idx_materials_log`、`idx_raw_captures_status`、`idx_obs_ui_events_entity`、`idx_obs_perf_samples_session`），并对观测表启用低噪载荷约定（见第 2.5 节）。
+当前数据库基线为 **Schema v9.1**（`PRAGMA user_version = 901`，`settings.schema_version = '9.1'`，全库共 17 张表：12 张业务领域表 + 5 张 `obs_*` 观测表，42 条显式索引）。从 v9.0（`user_version = 900`）升级至 v9.1 为无损幂等瘦身迁移（亦支持自 v8.0/v8.1 连续无损升级）：保留 v9.0 新增的第 12 张业务领域表 `review_drills`（17 列）与 5 条局部索引及 v8.1 新增的 `obs_sessions` 表、`obs_capture_runs` 4 个扩展列；将 `question_items.transcript_excerpt` 非空残留迁入 `official_explanation` 后移除 12 个零 UI 死列（含观测列 `obs_sessions.process_name`、`obs_capture_runs.js_retries` 及 10 个业务死列：`practice_logs.{criteria_json, source_site, duration_min}`、`speaking_sessions.{source_site, duration_min}`、`practice_materials.{subtitle, audio_duration_sec}`、`speaking_turns.recorded_at`、`question_items.transcript_excerpt`、`review_drills.focus_label`），下线 4 条冗余/过度索引（`idx_materials_log`、`idx_raw_captures_status`、`idx_obs_ui_events_entity`、`idx_obs_perf_samples_session`），并对观测表启用低噪载荷约定（见第 2.5 节）。
 
 ### 2.1 观测表清单（5 张）
 
@@ -122,7 +122,7 @@
 | `unit` | `TEXT NOT NULL` | 计量单位（`ms`、`bytes`、`pct`、`count`、`level`、`wakeups_per_s`、`s`） |
 | `meta_json` | `TEXT` | 采样诊断上下文 JSON（**v9.1 低噪约定**：仅在携带有效诊断负载如 `db_changed`、`clock_source`、`hang_ms` 上下文、MetricKit `callStackTree`、内存压力级别等时写入，常规检查点为 `NULL`） |
 
-### 2.2 复盘验收表（v9.0 新增：`review_drills`，第 12 张业务领域表）
+### 2.2 复盘验收表（v9.0 新增：`review_drills`，第 12 张业务领域表，共 17 列；v9.1 已移除死列 `focus_label`）
 
 `review_drills` 统一承载听力、阅读、写作与口语四科的结构化复盘验收题及一次性通关状态，采用**读写权分离**与**单一真相实时聚合**（任意记录满足 `total_count > 0 AND passed_count == total_count` 即视为「已复盘通过」）：AGY 仅通过 `ielts-cli` 写入题目定义字段，Mac App 仅在本地判分后更新用户进度列（`is_passed`、`passed_at`、`attempt_count`、`last_attempt_at`、`updated_at`），重测失败绝不清空既有 `is_passed = 1` / `passed_at`。
 
@@ -137,7 +137,6 @@
 | `speaking_session_id` | `INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE` | 口语关联场次主键（口语必填，其余科目为 `NULL`） |
 | `speaking_turn_id` | `INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE` | 口语关联问答轮次主键（可选，须归属同一 `speaking_session_id`；非口语为 `NULL`） |
 | `sort_order` | `INTEGER NOT NULL DEFAULT 0` | 同一目标记录内的展示与重排序号 |
-| `focus_label` | `TEXT NOT NULL DEFAULT ''` | 验收舞台顶栏右侧展示的精简考点标签 |
 | `payload_json` | `TEXT NOT NULL DEFAULT '{}'` | 规范化紧凑 JSON 题目负载（`ClozeDrillPayload` 或 `SpokenShortAnswerPayload`） |
 | `explanation` | `TEXT NOT NULL DEFAULT ''` | 判分未通过时展示的纯文本教学解析 |
 | `is_passed` | `INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1))` | 是否已独立通过（`0` 未通过 / `1` 已通过；重测失败不回退为 `0`） |

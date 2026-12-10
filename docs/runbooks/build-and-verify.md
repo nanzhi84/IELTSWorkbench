@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构、迁移与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v9.1，`PRAGMA user_version = 901`，共 17 张表、42 条显式索引；已无损移除 11 个零 UI 死列与 4 条冗余索引）。
+- 数据库启用 `WAL` 模式，表结构、迁移与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v9.1，`PRAGMA user_version = 901`，共 17 张表、42 条显式索引；已无损移除 12 个零 UI 死列与 4 条冗余索引）。
 
 ---
 
@@ -78,7 +78,7 @@ uv run --with pytest python -m pytest tests/ -v
 ```
 
 测试套件按领域组织在 `tests/` 目录，核心入口包括：
-- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v9.1 全表结构（17 张表、42 条显式索引，含 `review_drills` 与 5 条局部索引，已下线 11 个零 UI 死列与 4 条冗余索引）、v9.0 → v9.1（及历史版本）无损幂等迁移、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
+- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v9.1 全表结构（17 张表、42 条显式索引，含 `review_drills` 与 5 条局部索引，已下线 12 个零 UI 死列与 4 条冗余索引）、v9.0 → v9.1（及历史版本）无损幂等迁移、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
 - [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位与总览近 3 次均值计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。

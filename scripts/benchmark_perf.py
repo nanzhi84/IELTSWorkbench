@@ -410,7 +410,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         for pragma in ("PRAGMA foreign_keys = ON;", "PRAGMA busy_timeout = 5000;", "PRAGMA synchronous = OFF;", "PRAGMA journal_mode = WAL;"):
             conn.execute(pragma)
 
-        w_criteria = json.dumps({"tr": 6.0, "cc": 6.5, "lr": 6.0, "gra": 6.0})
         w_sub_sql = (
             "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, "
             "status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, review_json, capture_fingerprint) "
@@ -418,8 +417,8 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             "'graded', ?, 6.0, 6.5, 6.0, 6.0, 'Structured response.', ?, ?);"
         )
         w_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, "
-            "criteria_json, writing_submission_id, capture_fingerprint) VALUES (?, 'writing', 'koolearn', ?, 25, ?, ?, ?, ?);"
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) "
+            "VALUES (?, 'writing', ?, ?, ?, ?);"
         )
         for idx in range(1, 10 * scale + 1):
             book, test_no, task_num = 15 + (idx % 5), ((idx - 1) % 4) + 1, 1 if idx % 2 == 1 else 2
@@ -427,16 +426,16 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             test_name = canon_name if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{task_num}"
             band, fp = 6.0 + (idx % 3) * 0.5, f"bench-writing-{idx}"
             sub_id = int(conn.execute(w_sub_sql, (f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp)).lastrowid)
-            conn.execute(w_log_sql, (_date(idx), canon_name, band, w_criteria, sub_id, fp))
+            conn.execute(w_log_sql, (_date(idx), canon_name, band, sub_id, fp))
 
         turn_rows: list[tuple[Any, ...]] = []
         s_sess_sql = (
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
-            "VALUES (?, ?, 14, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');"
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
+            "VALUES (?, ?, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');"
         )
         s_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, criteria_json, speaking_session_id) "
-            "VALUES (?, 'speaking', 'agy_voice', ?, 14, ?, ?, ?);"
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id) "
+            "VALUES (?, 'speaking', ?, ?, ?);"
         )
         for idx in range(1, 10 * scale + 1):
             band, topic = 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
@@ -449,7 +448,7 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
                 )
                 for part in (1, 2, 3)
             )
-            conn.execute(s_log_sql, (_date(idx), topic, band, json.dumps({"fc": band, "lr": band, "gra": 6.0, "p": 6.5}), sess_id))
+            conn.execute(s_log_sql, (_date(idx), topic, band, sess_id))
         conn.executemany(
             "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
             turn_rows,
@@ -458,8 +457,8 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         objective_count, question_rows, material_rows = 40 * scale, [], []
         half = objective_count // 2
         obj_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score, total_questions, capture_fingerprint) "
-            "VALUES (?, ?, 'koolearn', ?, 30, ?, ?, 50, ?);"
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint) "
+            "VALUES (?, ?, ?, ?, ?, 50, ?);"
         )
         for idx in range(1, objective_count + 1):
             is_l = idx <= half
@@ -1003,8 +1002,8 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
             conn.execute("BEGIN IMMEDIATE;")
             log_id = int(
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score, total_questions, capture_fingerprint) "
-                    "VALUES ('2026-12-01', 'listening', 'koolearn', ?, 30, 32, 7.5, 40, ?);",
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint) "
+                    "VALUES ('2026-12-01', 'listening', ?, 32, 7.5, 40, ?);",
                     (f"剑19 Test {(b % 4) + 1}", f"wal-batch-{b}"),
                 ).lastrowid
             )

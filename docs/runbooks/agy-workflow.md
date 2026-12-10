@@ -16,7 +16,7 @@
    - 严禁篡改历史原始作答（`user_answer`、`correct_answer`、`is_correct`、`is_guessed`）或伪造练习记录；深度归因只写入 `agy_error_type`、`agy_diagnosis` 与 `evidence_anchor_json`，保留 `auto_error_type` 原始初筛值。
    - 读写同源词句表 `study_clips` 时，严禁篡改原始语境原句（`context_sentence`）、划选片段（`selected_text`）及高亮偏移（`highlight_start`、`highlight_end`）；`note` 为用户独享的「我的备注」（AGY 仅可只读参考，**严禁**覆写或清空），`meaning` 为 AGY `SOP 6` 专属的「语境释义与考点」，`priority` 为词句备考权重（`0` 未标 / `1` 低频背景 / `2` 中频常考 / `3` 高频必背）。`SOP 6` 补释与标权**仅更新 `meaning`、`priority` 与 `updated_at`**（严禁改动 `note`、`selected_text`、`context_sentence`、`highlight_start`、`highlight_end`、`is_mastered`、`recall_streak` 与 `last_recalled_at`，既有非空 `meaning` 保持原样不改写）；达标标记掌握时同步写入 `is_mastered = 1`、`mastered_at`、`recall_streak = 3`、`last_recalled_at` 与 `updated_at`。
    - 写入四科复盘验收表 `review_drills`（Schema v9.1）时严格执行**读写分离**：AGY 仅通过 `ielts-cli review-drills-sync --strict` 或 `writing-review-update` / `speaking-review-update` 顶层 `review_drills` 写入题目定义字段，严禁手动伪造或清空用户通关状态（`is_passed`、`passed_at`、`attempt_count`、`last_attempt_at`），亦严禁修改任何原始作答或既有批改 JSON。
-   - **Schema v9.1 紧凑 JSON 与零冗余双存契约**：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`），且省略已下线死键；存在结构化 `review_json` / `analysis_json` 时，不再同步生成大段冗余 Markdown（`writing_submissions.feedback_md`、`speaking_sessions.summary_md`、`speaking_turns.turn_feedback` 留空 `""`，仅作历史旧数据回退列）；严禁引用或写入 v9.1 已移除的 11 个零 UI 死列（`practice_logs.{criteria_json, source_site, duration_min}`、`speaking_sessions.{source_site, duration_min}`、`speaking_turns.recorded_at`、`practice_materials.{subtitle, audio_duration_sec}`、`question_items.transcript_excerpt`、`obs_capture_runs.js_retries`、`obs_sessions.process_name`）。
+   - **Schema v9.1 紧凑 JSON 与零冗余双存契约**：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`），且省略已下线死键；存在结构化 `review_json` / `analysis_json` 时，不再同步生成大段冗余 Markdown（`writing_submissions.feedback_md`、`speaking_sessions.summary_md`、`speaking_turns.turn_feedback` 留空 `""`，仅作历史旧数据回退列）；严禁引用或写入 v9.1 已移除的 12 个零 UI 死列（`practice_logs.{criteria_json, source_site, duration_min}`、`speaking_sessions.{source_site, duration_min}`、`speaking_turns.recorded_at`、`practice_materials.{subtitle, audio_duration_sec}`、`question_items.transcript_excerpt`、`obs_capture_runs.js_retries`、`obs_sessions.process_name`、`review_drills.focus_label`）。
    - `plans` 表同一时刻至多存在一条 `is_active = 1` 的记录。
    - `plan_tasks` 必须满足**单一动作原子性**与**套题级粒度**：每条任务仅允许包含一个动作（`刷题`、`复盘`、`词句巩固` 或 `AGY 交互`），严禁将「复盘 + 刷题」合并为同一条任务；粒度对齐到单套 Test（仅写作允许按 `Task 1` / `Task 2` 拆分，听力与阅读不拆成单 Part / 单 Passage 碎片任务），`target_path` 严格遵循 [SOP 4](#sop-4基于近期数据更新动态计划) 跳转契约（AGY 交互任务留空 `""`）。
    - 所有科目与错因代码必须严格匹配 [AGENTS.md](../../AGENTS.md) 定义的小写枚举，不得自造新标签。
@@ -34,7 +34,7 @@
 - **目标分数线（可配置）**：从 `settings` 表读取用户两阶段目标分（`stage1_overall` / `stage1_min` 与 `stage2_overall` / `stage2_min`，默认分别为 `6.5 / 单项 >= 6.0` 与 `7.0 / 单项 >= 6.5`）；总分按雅思官方规则 `0.25 -> .5`、`0.75 -> +1.0` 进位。
 - **同源词句表（`study_clips`，第 10 张表）**：单词、短语、分句、整句统一存放在同一结构中，不设类型拆分字段（设计权衡见 [ADR-0004](../adr/0004-unified-study-clips-and-event-driven-capture.md)）。核心列为 `selected_text`、`context_sentence`、`highlight_start`、`highlight_end`、`note`（我的备注，100% 用户独享，AGY 只读）、`meaning`（语境释义与考点，AGY `SOP 6` 专属）、`priority`（词句权重：`0` 未标 / `1` 低频背景 / `2` 中频常考 / `3` 高频必背，默认 `0`；巩固队列按高权重优先顺序 `3 > 2 > 0 > 1` 排序，确保高频核心词句优先浮现且新收未标词句不被埋在低频专词之后）、`skill`（4 科小写枚举）、`source_test`、`source_url`、`is_mastered`（`0` 未掌握 / `1` 已掌握）、`mastered_at`、`recall_streak`（巩固阶梯 `0..3`，`0→1→2→3` 达标自动掌握）、`last_recalled_at`（最近一次巩固或远期抽查时间戳）、`created_at`、`updated_at`；规范化 `(context_sentence, selected_text)` 唯一去重，100% 本地私有、不上传新东方云端且无导出功能。
 - **原文与素材表（`practice_materials`，第 11 张表，Schema v9.1 精简）**：按 `(log_id, part)` 唯一存储每套阅读文章分块或听力脚本分句（`content_blocks_json`）、共享题组指令与选项池（`question_groups_json`，默认省略无用的 `allow_reuse: false`）以及本地离线音频相对路径（`audio_local_path`），供复盘对照与 SOP 1 原文证据锚定使用（v9.1 已移除 `subtitle`、`audio_duration_sec` 及与 `UNIQUE(log_id, part)` 重复的 `idx_materials_log`，音频时长由播放器通过 `AVAsset` 实测）。
-- **复盘验收表（`review_drills`，第 12 张业务表，v9.0 引入 / 现行 Schema v9.1）**：统一存储听/读/写/口四科结构化验收题与一次性通关状态（`drill_kind`：`cloze` 对应听/读/写，`spoken_short_answer` 对应口语；`stimulus.kind`：听力 `audio_clip`、阅读 `passage_block`、写作 `transfer_prompt`）。通过 3 路互斥外键（`log_id`+`question_item_id` / `writing_submission_id` / `speaking_session_id`+`speaking_turn_id`，均带 `ON DELETE CASCADE`）与目标记录绑定；任意记录满足 `total_count > 0 AND passed_count == total_count` 即由库实时聚合判定为「已复盘通过」，Mac App 100% 本地确定性自动判分（口语仅使用纯离线 `en-US` `SFSpeechRecognizer`，零云端、零后台 AI），重测失败绝不清空既有 `is_passed = 1` / `passed_at`。
+- **复盘验收表（`review_drills`，第 12 张业务表，共 17 列，v9.0 引入 / 现行 Schema v9.1）**：统一存储听/读/写/口四科结构化验收题与一次性通关状态（`drill_kind`：`cloze` 对应听/读/写，`spoken_short_answer` 对应口语；`stimulus.kind`：听力 `audio_clip`、阅读 `passage_block`、写作 `transfer_prompt`；v9.1 已移除易剧透目标词的 `focus_label` 列，同步 JSON 不再输出该键）。通过 3 路互斥外键（`log_id`+`question_item_id` / `writing_submission_id` / `speaking_session_id`+`speaking_turn_id`，均带 `ON DELETE CASCADE`）与目标记录绑定；任意记录满足 `total_count > 0 AND passed_count == total_count` 即由库实时聚合判定为「已复盘通过」，Mac App 100% 本地确定性自动判分（口语仅使用纯离线 `en-US` `SFSpeechRecognizer`，零云端、零后台 AI），重测失败绝不清空既有 `is_passed = 1` / `passed_at`。
   - **统一写入 CLI**：`app/.build/debug/ielts-cli review-drills-sync --db data/ielts.db --input-file <json> --strict [--reset-progress]`（单事务校验并原子同步；默认按 `(sort_order, canonical_payload_signature)` 保留既有通关与尝试进度，仅显式传 `--reset-progress` 清零；`writing-review-update` 与 `speaking-review-update` 亦支持顶层 `review_drills: [...]` 单事务一体回填）。
   - **统一只读巡检 CLI**：`app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db [--skill listening|reading|writing|speaking] [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending]`（真只读 `readOnly: true`，返回 `total_count`、`passed_count`、`is_record_passed`、`alignment_errors` 及全库缺失验收题的已批改记录 `missing_drills_records`）。
 
@@ -111,7 +111,6 @@
          {
            "question_item_id": 405,
            "sort_order": 0,
-           "focus_label": "Q14 · 同义替换定位",
            "explanation": "原文用 removing the overlying grass 对应题干去掉表层草皮，从而露出下方 white chalk。",
            "payload": {
              "schema_version": 1,
@@ -235,7 +234,6 @@
      ```json
      {
        "sort_order": 0,
-       "focus_label": "副词搭配 · 趋势描写",
        "explanation": "monotonously 指“单调乏味地”，含贬义，不能形容数据平稳增长；描述图表数据稳步上升应使用 steadily 或 gradually。",
        "payload": {
          "schema_version": 1,
@@ -348,7 +346,6 @@
      {
        "speaking_turn_id": 18,
        "sort_order": 0,
-       "focus_label": "P1 Q2 · 独自学习 + 避开误读",
        "explanation": "表示“独自学习”要带介词 by（study by myself 或 on my own），不能漏介词说 studying myself。",
        "payload": {
          "schema_version": 1,

@@ -252,19 +252,18 @@ def seed_speaking_session(
         if existing > 0 and not force:
             return {"seeded": False, "existing_speaking_sessions": existing}
 
-        duration = int(sample.get("duration_min", 14))
         scores = {k: float(sample[f"{k}_score"]) for k in ("fc", "lr", "gra", "p")}
         band = float(sample["band_overall"])
         session_id = int(
             conn.execute(
                 """
                 INSERT INTO speaking_sessions (
-                    practiced_date, topic_title, duration_min, band_overall,
+                    practiced_date, topic_title, band_overall,
                     fc_score, lr_score, gra_score, p_score, summary_md
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
-                    sample["practiced_date"], sample["topic_title"], duration, band,
+                    sample["practiced_date"], sample["topic_title"], band,
                     scores["fc"], scores["lr"], scores["gra"], scores["p"], sample.get("summary_md", ""),
                 ),
             ).lastrowid
@@ -291,13 +290,11 @@ def seed_speaking_session(
             conn.execute(
                 """
                 INSERT INTO practice_logs (
-                    practiced_date, skill, source_site, test_name,
-                    duration_min, band_score, criteria_json, speaking_session_id
-                ) VALUES (?, 'speaking', 'agy_voice', ?, ?, ?, ?, ?);
+                    practiced_date, skill, test_name, band_score, speaking_session_id
+                ) VALUES (?, 'speaking', ?, ?, ?);
                 """,
                 (
-                    sample["practiced_date"], sample["topic_title"], duration, band,
-                    json.dumps(scores, ensure_ascii=False), session_id,
+                    sample["practiced_date"], sample["topic_title"], band, session_id,
                 ),
             ).lastrowid
         )
