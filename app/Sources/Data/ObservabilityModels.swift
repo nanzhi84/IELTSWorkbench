@@ -4,7 +4,7 @@ import Foundation
 // MARK: - Timestamp & Compact JSON Utilities
 
 public enum ObsTimestamp {
-    public static func nowISO8601() -> String {
+    internal static func nowISO8601() -> String {
         var tv = timeval()
         gettimeofday(&tv, nil)
         return formatEpoch(seconds: tv.tv_sec, milliseconds: Int(tv.tv_usec / 1000))
@@ -76,19 +76,12 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
     case playButton = "play_button"
-    case blockClick = "block_click"
-    case seek = "seek"
-    case questionJump = "question_jump"
-    case replay = "replay"
-    case autoContinue = "auto_continue"
-    case manual = "manual"
+    case seek, replay
 }
 
 public enum ObsCaptureOutcome: String, Codable, CaseIterable, Hashable, Sendable {
-    case saved = "saved"
-    case upgraded = "upgraded"
+    case saved, upgraded, incomplete
     case skippedDuplicate = "skipped_duplicate"
-    case incomplete = "incomplete"
     case parseError = "parse_error"
     case mediaFailed = "media_failed"
     case cancelledSuperseded = "cancelled_superseded"
@@ -122,7 +115,12 @@ public enum ObsPerfMetricName {
 
 // MARK: - Write Drafts
 
-public struct ObsUIEventDraft: Hashable, Sendable {
+internal protocol ObsTimestampedDraft {
+    var sessionId: String { get set }
+    var ts: String { get set }
+}
+
+public struct ObsUIEventDraft: Hashable, Sendable, ObsTimestampedDraft {
     public var sessionId: String
     public var ts: String
     public let eventType: String
@@ -145,7 +143,7 @@ public struct ObsUIEventDraft: Hashable, Sendable {
     }
 }
 
-public struct ObsAudioPlaySpanDraft: Hashable, Sendable {
+public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
     public static let minimumPersistedDurationSec: Double = 0.5
     public var sessionId: String
     public var ts: String
@@ -176,7 +174,7 @@ public struct ObsAudioPlaySpanDraft: Hashable, Sendable {
     }
 }
 
-public struct ObsCaptureRunDraft: Hashable, Sendable {
+public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public var runId: String
     public var sessionId: String
     public var ts: String
@@ -247,7 +245,7 @@ public struct ObsCaptureRunDraft: Hashable, Sendable {
     }
 }
 
-public struct ObsPerfSampleDraft: Hashable, Sendable {
+public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
     public var sessionId: String
     public var ts: String
     public let sampleKind: String
@@ -324,19 +322,6 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
     public let richness_before: Int?
     public let richness_after: Int?
     public let meta_json: String?
-
-    public var isRegression: Bool {
-        richness_before.flatMap { b in richness_after.map { $0 < b } } ?? false
-    }
-
-    public var hasNonEmptyAnomalies: Bool {
-        DataDomainUtil.nonEmpty(anomalies_json).map { $0 != "[]" && $0 != "null" } ?? false
-    }
-
-    public var hasIssue: Bool {
-        (ObsCaptureOutcome(rawValue: outcome)?.isFailure ?? false)
-            || hasNonEmptyAnomalies || isRegression || DataDomainUtil.nonEmpty(error_code) != nil
-    }
 }
 
 public struct RawCapturePruneResult: Codable, Equatable, Hashable, Sendable {

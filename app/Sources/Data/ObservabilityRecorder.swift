@@ -13,10 +13,9 @@ public struct ObservabilityRecorderStats: Codable, Equatable, Hashable, Sendable
 /// Non-blocking observability recorder with `os_unfair_lock` staging and zero-idle coalesced flush timer.
 public actor ObservabilityRecorder {
     public nonisolated let sessionId: String
-    public nonisolated let flushBatchSize: Int
-    public nonisolated let maxBufferedItems: Int
-    public nonisolated let flushIntervalSeconds: TimeInterval
-
+    private let flushBatchSize: Int
+    private let maxBufferedItems: Int
+    private let flushIntervalSeconds: TimeInterval
     private let database: DatabaseManager
 
     private final class StagingBox: @unchecked Sendable {
@@ -58,20 +57,23 @@ public actor ObservabilityRecorder {
         durationMs: Int? = nil, meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
     ) {
         recordUIEvent(ObsUIEventDraft(
-            sessionId: sessionId, ts: resolvedTimestamp(ts), rawEventType: type.rawValue,
+            sessionId: sessionId, ts: ts ?? "", rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
             metaJSON: metaJSON ?? ObsCompactJSON.encodeDictionary(meta)
         ))
     }
 
-    private nonisolated func stampAndEnqueue<T>(_ draft: T, setSid: (inout T) -> Void, append: (StagingBox, T) -> Void) {
+    private nonisolated func enqueueStamped<T: ObsTimestampedDraft>(
+        _ draft: T, extra: ((inout T) -> Void)? = nil, append: (StagingBox, T) -> Void
+    ) {
         var item = draft
-        setSid(&item)
+        extra?(&item)
+        stampSessionAndTS(&item)
         enqueue { append($0, item) }
     }
 
     public nonisolated func recordUIEvent(_ draft: ObsUIEventDraft) {
-        stampAndEnqueue(draft, setSid: { stampSessionAndTS(&$0.sessionId, &$0.ts) }) { $0.batch.uiEvents.append($1) }
+        enqueueStamped(draft) { $0.batch.uiEvents.append($1) }
     }
 
     @discardableResult
@@ -80,14 +82,13 @@ public actor ObservabilityRecorder {
             stagingLock.withLock { staging.droppedShortAudioSpanCount += 1 }
             return false
         }
-        stampAndEnqueue(draft, setSid: { stampSessionAndTS(&$0.sessionId, &$0.ts) }) { $0.batch.audioSpans.append($1) }
+        enqueueStamped(draft) { $0.batch.audioSpans.append($1) }
         return true
     }
 
     public nonisolated func recordCaptureRun(_ draft: ObsCaptureRunDraft) {
-        stampAndEnqueue(draft, setSid: {
+        enqueueStamped(draft, extra: {
             if $0.runId.isEmpty { $0.runId = UUID().uuidString.lowercased() }
-            stampSessionAndTS(&$0.sessionId, &$0.ts)
         }) { $0.batch.captureRuns.append($1) }
     }
 
@@ -96,7 +97,7 @@ public actor ObservabilityRecorder {
         meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
     ) {
         recordPerfSample(ObsPerfSampleDraft(
-            sessionId: sessionId, ts: resolvedTimestamp(ts), sampleKind: kind,
+            sessionId: sessionId, ts: ts ?? "", sampleKind: kind,
             metricName: metricName, value: value, unit: unit,
             metaJSON: metaJSON ?? ObsCompactJSON.encodeDictionary(meta)
         ))
@@ -104,7 +105,7 @@ public actor ObservabilityRecorder {
 
     public nonisolated func recordPerfSample(_ draft: ObsPerfSampleDraft) {
         guard draft.value.isFinite else { return }
-        stampAndEnqueue(draft, setSid: { stampSessionAndTS(&$0.sessionId, &$0.ts) }) { $0.batch.perfSamples.append($1) }
+        enqueueStamped(draft) { $0.batch.perfSamples.append($1) }
     }
 
     public nonisolated func recordPerfSamples(_ drafts: [ObsPerfSampleDraft]) {
@@ -114,7 +115,7 @@ public actor ObservabilityRecorder {
         enqueue {
             $0.batch.perfSamples.append(contentsOf: valid.map { draft in
                 var item = draft
-                self.stampSessionAndTS(&item.sessionId, &item.ts, now: now)
+                self.stampSessionAndTS(&item, now: now)
                 return item
             })
         }
@@ -154,13 +155,9 @@ public actor ObservabilityRecorder {
 
     private enum EnqueueAction { case none, scheduleTimer, flushImmediately }
 
-    private nonisolated func resolvedTimestamp(_ explicit: String?) -> String {
-        (explicit?.isEmpty == false ? explicit : nil) ?? ObsTimestamp.nowISO8601()
-    }
-
-    private nonisolated func stampSessionAndTS(_ sid: inout String, _ ts: inout String, now: String? = nil) {
-        if sid.isEmpty { sid = sessionId }
-        if ts.isEmpty { ts = now ?? ObsTimestamp.nowISO8601() }
+    private nonisolated func stampSessionAndTS<T: ObsTimestampedDraft>(_ item: inout T, now: String? = nil) {
+        if item.sessionId.isEmpty { item.sessionId = sessionId }
+        if item.ts.isEmpty { item.ts = now ?? ObsTimestamp.nowISO8601() }
     }
 
     private nonisolated func enqueue(_ mutate: (StagingBox) -> Void) {
@@ -213,11 +210,12 @@ public actor ObservabilityRecorder {
     }
 
     private nonisolated func requeueOnFailure(_ failed: ObsBatch) {
+        func prepend<T>(_ dst: inout [T], _ src: [T]) { if !src.isEmpty { dst.insert(contentsOf: src, at: 0) } }
         stagingLock.withLock {
-            if !failed.uiEvents.isEmpty { staging.batch.uiEvents.insert(contentsOf: failed.uiEvents, at: 0) }
-            if !failed.audioSpans.isEmpty { staging.batch.audioSpans.insert(contentsOf: failed.audioSpans, at: 0) }
-            if !failed.captureRuns.isEmpty { staging.batch.captureRuns.insert(contentsOf: failed.captureRuns, at: 0) }
-            if !failed.perfSamples.isEmpty { staging.batch.perfSamples.insert(contentsOf: failed.perfSamples, at: 0) }
+            prepend(&staging.batch.uiEvents, failed.uiEvents)
+            prepend(&staging.batch.audioSpans, failed.audioSpans)
+            prepend(&staging.batch.captureRuns, failed.captureRuns)
+            prepend(&staging.batch.perfSamples, failed.perfSamples)
             enforceBufferCapLocked()
         }
     }

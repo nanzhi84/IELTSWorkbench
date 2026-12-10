@@ -29,43 +29,34 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
             "logical_writes_bytes": "\(logical_writes_bytes)",
             "diskio_bytes_written": "\(diskio_bytes_written)",
         ])
-        var rows: [(ObsPerfSampleKind, String, Double, String, String?)] = [
-            (.memory, ObsPerfMetricName.physFootprintBytes, Double(phys_footprint_bytes), "bytes", baseMeta),
-            (.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes", baseMeta),
-            (.memory, ObsPerfMetricName.peakFootprintBytes, Double(peak_footprint_bytes), "bytes", baseMeta),
-            (.cpu, ObsPerfMetricName.threadCount, Double(thread_count), "count", baseMeta),
-            (.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", thermalMeta),
-            (
-                .disk, ObsPerfMetricName.diskWritesBytes,
-                Double(max(logical_writes_bytes, diskio_bytes_written)), "bytes", diskMeta
-            ),
-        ]
-        if let active_cpu_pct { rows.append((.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct", baseMeta)) }
-        if let idle_wakeups_per_s {
-            rows.append((.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s", baseMeta))
-        }
-        return rows.map {
+        func draft(
+            _ kind: ObsPerfSampleKind, _ metric: String, _ value: Double, _ unit: String, _ meta: String? = baseMeta
+        ) -> ObsPerfSampleDraft {
             ObsPerfSampleDraft(
-                sessionId: sessionId, ts: timestamp, sampleKind: $0.0,
-                metricName: $0.1, value: $0.2, unit: $0.3, metaJSON: $0.4
+                sessionId: sessionId, ts: timestamp, sampleKind: kind,
+                metricName: metric, value: value, unit: unit, metaJSON: meta
             )
         }
+        var out = [
+            draft(.memory, ObsPerfMetricName.physFootprintBytes, Double(phys_footprint_bytes), "bytes"),
+            draft(.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes"),
+            draft(.memory, ObsPerfMetricName.peakFootprintBytes, Double(peak_footprint_bytes), "bytes"),
+            draft(.cpu, ObsPerfMetricName.threadCount, Double(thread_count), "count"),
+            draft(.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", thermalMeta),
+            draft(.disk, ObsPerfMetricName.diskWritesBytes, Double(max(logical_writes_bytes, diskio_bytes_written)), "bytes", diskMeta),
+        ]
+        if let active_cpu_pct { out.append(draft(.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct")) }
+        if let idle_wakeups_per_s { out.append(draft(.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s")) }
+        return out
     }
 }
 
 /// Lightweight `OSSignposter` wrapper for Instruments & runtime interval timing.
 public final class ObsSignposter: @unchecked Sendable {
-    public static let subsystem = "com.ieltsworkbench.app"
-    public let category: String
     private let signposter: OSSignposter
 
     public init(category: String = "Performance") {
-        self.category = category
-        self.signposter = OSSignposter(subsystem: Self.subsystem, category: category)
-    }
-
-    public func emitEvent(_ name: StaticString) {
-        signposter.emitEvent(name, id: signposter.makeSignpostID())
+        self.signposter = OSSignposter(subsystem: "com.ieltsworkbench.app", category: category)
     }
 
     public func measure<T>(_ name: StaticString, _ body: () throws -> T) rethrows -> (result: T, elapsedMs: Double) {

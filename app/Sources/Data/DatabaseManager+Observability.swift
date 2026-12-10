@@ -110,14 +110,14 @@ public struct ObsPerfReport: Codable, Hashable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(total_samples, forKey: .total_samples)
         try c.encode(by_category, forKey: .by_category)
-        if let live_sample { try c.encode(live_sample, forKey: .live_sample) } else { try c.encodeNil(forKey: .live_sample) }
+        try c.encodeNullable(live_sample, forKey: .live_sample)
     }
 }
 
 // MARK: - DatabaseManager Observability Extensions
 
 extension DatabaseManager {
-    public static let prunedRawPayloadTombstone = #"{"pruned":true}"#
+    private static let prunedRawPayloadTombstone = #"{"pruned":true}"#
 
     /// Persists an observability batch in one transaction without invalidating business caches
     /// or bumping `mutationEpoch`. Defensively enforces `end_sec - start_sec >= 0.5` on audio spans.
@@ -211,9 +211,7 @@ extension DatabaseManager {
         SELECT richness_after FROM obs_capture_runs
         WHERE capture_fingerprint = ? AND richness_after IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1;
         """
-        return try performRead { conn in
-            try conn.queryOne(sql, bind: { bindParams($0, trimmed) }, map: { SQLiteRow(stmt: $0).optInt(0) }) ?? nil
-        }
+        return try performRead { conn in try conn.queryOne(sql, trimmed) { $0.optInt(0) } ?? nil }
     }
 
     public func pruneOldCleanRawCaptures(olderThanDays: Int = 14, keepLatestClean: Int = 20) throws -> RawCapturePruneResult {
@@ -233,7 +231,7 @@ extension DatabaseManager {
                     OR (richness_before IS NOT NULL AND richness_after IS NOT NULL AND richness_after < richness_before)
                 );
                 """
-                try conn.forEachRow(protectedSQL) { protectedIds.insert(sqlite3_column_int64($0, 0)) }
+                try conn.forEachRow(protectedSQL) { protectedIds.insert($0.i64(0)) }
 
                 let isOldExpr = clampedDays > 0
                     ? "CASE WHEN datetime(created_at) < datetime('now', 'localtime', ?) THEN 1 ELSE 0 END" : "1"
@@ -247,10 +245,9 @@ extension DatabaseManager {
                 var keptClean = 0
                 var cleanSeen = 0
                 try conn.forEachRow(scanSQL, bind: { stmt in
-                    bindText(stmt, index: 1, value: tombstone)
-                    if clampedDays > 0 { bindText(stmt, index: 2, value: "-\(clampedDays) days") }
-                }) { stmt in
-                    let r = SQLiteRow(stmt: stmt)
+                    bindParams(stmt, tombstone)
+                    if clampedDays > 0 { bindParams(stmt, startingAt: 2, "-\(clampedDays) days") }
+                }) { r in
                     let id = r.i64(0)
                     let status = r.str(1)
                     if status == "failed" || protectedIds.contains(id) {
@@ -290,9 +287,8 @@ extension DatabaseManager {
             """
             let runs: [ObsCaptureRunRecord] = try conn.queryRows(sql, bind: { stmt in
                 if let sinceParam { bindParams(stmt, sinceParam, clampedLimit) } else { bindParams(stmt, clampedLimit) }
-            }) { stmt in
-                let r = SQLiteRow(stmt: stmt)
-                return ObsCaptureRunRecord(
+            }) { r in
+                ObsCaptureRunRecord(
                     id: r.i64(0), run_id: r.str(1), session_id: r.str(2), ts: r.str(3), source_url: r.str(4),
                     page_kind: r.str(5), capture_fingerprint: r.optStr(6), outcome: r.str(7), js_retries: r.i(8),
                     parse_ms: r.dbl(9), media_ms: r.dbl(10), db_ms: r.dbl(11), payload_bytes: r.i(12),
@@ -306,9 +302,12 @@ extension DatabaseManager {
             var regressions = 0
             let issues = runs.filter { run in
                 counts[run.outcome, default: 0] += 1
-                if run.hasNonEmptyAnomalies { anomalous += 1 }
-                if run.isRegression { regressions += 1 }
-                return run.hasIssue
+                let hasAnomalies = DataDomainUtil.nonEmpty(run.anomalies_json).map { $0 != "[]" && $0 != "null" } ?? false
+                let isRegression = run.richness_before.flatMap { b in run.richness_after.map { $0 < b } } ?? false
+                if hasAnomalies { anomalous += 1 }
+                if isRegression { regressions += 1 }
+                return (ObsCaptureOutcome(rawValue: run.outcome)?.isFailure ?? false)
+                    || hasAnomalies || isRegression || DataDomainUtil.nonEmpty(run.error_code) != nil
             }
             return ObsCaptureAuditReport(
                 total_runs_scanned: runs.count, issue_count: issues.count,
@@ -347,8 +346,7 @@ extension DatabaseManager {
             SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms
             FROM obs_ui_events \(sinceClause) ORDER BY ts ASC, id ASC;
             """
-            try conn.forEachRow(uiSQL, bind: bindSince) { stmt in
-                let r = SQLiteRow(stmt: stmt)
+            try conn.forEachRow(uiSQL, bind: bindSince) { r in
                 let sid = r.str(0)
                 let ts = r.str(1)
                 let ev = r.str(2)
@@ -386,8 +384,7 @@ extension DatabaseManager {
             var totalPlayed = 0.0
             var audioMap: [PairKey<Int64, Int>: AudioAcc] = [:]
             let audioSQL = "SELECT log_id, part_index, start_sec, end_sec, playback_rate, trigger FROM obs_audio_play_spans \(sinceClause);"
-            try conn.forEachRow(audioSQL, bind: bindSince) { stmt in
-                let r = SQLiteRow(stmt: stmt)
+            try conn.forEachRow(audioSQL, bind: bindSince) { r in
                 let start = r.dbl(2)
                 let end = r.dbl(3)
                 let dur = max(0.0, end - start)
@@ -404,8 +401,8 @@ extension DatabaseManager {
             }
             let perLogPart = audioMap.map { k, a in
                 ObsAudioLogPartStat(
-                    log_id: k.a, part_index: k.b, span_count: a.count, total_played_sec: Self.round3(a.played),
-                    avg_playback_rate: Self.round3(a.count > 0 ? a.rateSum / Double(a.count) : 1.0), triggers: a.triggers
+                    log_id: k.a, part_index: k.b, span_count: a.count, total_played_sec: Self.roundScale(a.played),
+                    avg_playback_rate: Self.roundScale(a.count > 0 ? a.rateSum / Double(a.count) : 1.0), triggers: a.triggers
                 )
             }.sorted {
                 ($0.span_count, $0.total_played_sec, $1.log_id, $1.part_index)
@@ -416,7 +413,7 @@ extension DatabaseManager {
             for (key, acc) in audioMap {
                 guard let blocksJSON = try conn.queryOne(
                     "SELECT content_blocks_json FROM practice_materials WHERE log_id = ? AND part = ? LIMIT 1;",
-                    bind: { bindParams($0, key.a, key.b) }, map: { SQLiteRow(stmt: $0).str(0) }
+                    key.a, key.b, map: { $0.str(0) }
                 ), !blocksJSON.isEmpty else { continue }
                 for block in PracticeMaterial.decodeContentBlocks(from: blocksJSON) {
                     guard let bStart = block.startSec, let bEnd = block.endSec, bEnd > bStart else { continue }
@@ -426,7 +423,7 @@ extension DatabaseManager {
                     blockHeats.append(ObsTranscriptBlockHeat(
                         log_id: key.a, part_index: key.b, hit_count: overlaps.count, block_id: block.id, label: block.label,
                         text_preview: t.count > 120 ? String(t.prefix(120)) + "..." : t,
-                        start_sec: bStart, end_sec: bEnd, total_overlap_sec: Self.round3(overlaps.reduce(0, +))
+                        start_sec: bStart, end_sec: bEnd, total_overlap_sec: Self.roundScale(overlaps.reduce(0, +))
                     ))
                 }
             }
@@ -441,8 +438,7 @@ extension DatabaseManager {
             var mediaSum = 0.0
             var dbSum = 0.0
             let runsSQL = "SELECT outcome, parse_ms, media_ms, db_ms FROM obs_capture_runs \(sinceClause);"
-            try conn.forEachRow(runsSQL, bind: bindSince) { stmt in
-                let r = SQLiteRow(stmt: stmt)
+            try conn.forEachRow(runsSQL, bind: bindSince) { r in
                 totalRuns += 1
                 byOutcome[r.str(0), default: 0] += 1
                 parseSum += r.dbl(1)
@@ -461,17 +457,17 @@ extension DatabaseManager {
                     top_clips: topEntities(clipAcc), recent_sessions: recentSessions
                 ),
                 audio_play_spans: ObsAudioPlaySummary(
-                    total_spans: totalSpans, total_played_sec: Self.round3(totalPlayed),
+                    total_spans: totalSpans, total_played_sec: Self.roundScale(totalPlayed),
                     per_log_part: perLogPart, transcript_block_heat: topHeat
                 ),
                 capture_runs: ObsCaptureRunsSummary(
                     total_runs: totalRuns, success_count: ok, skipped_duplicate_count: dup,
                     failure_count: fail, cancelled_count: oc(.cancelledSuperseded),
-                    overall_success_rate: totalRuns > 0 ? Self.round4(Double(ok + dup) / totalD) : 0,
-                    effective_success_rate: (ok + fail) > 0 ? Self.round4(Double(ok) / Double(ok + fail)) : 0,
-                    avg_parse_ms: totalRuns > 0 ? Self.round3(parseSum / totalD) : 0,
-                    avg_media_ms: totalRuns > 0 ? Self.round3(mediaSum / totalD) : 0,
-                    avg_db_ms: totalRuns > 0 ? Self.round3(dbSum / totalD) : 0, by_outcome: byOutcome
+                    overall_success_rate: totalRuns > 0 ? Self.roundScale(Double(ok + dup) / totalD, scale: 10_000) : 0,
+                    effective_success_rate: (ok + fail) > 0 ? Self.roundScale(Double(ok) / Double(ok + fail), scale: 10_000) : 0,
+                    avg_parse_ms: totalRuns > 0 ? Self.roundScale(parseSum / totalD) : 0,
+                    avg_media_ms: totalRuns > 0 ? Self.roundScale(mediaSum / totalD) : 0,
+                    avg_db_ms: totalRuns > 0 ? Self.roundScale(dbSum / totalD) : 0, by_outcome: byOutcome
                 )
             )
         }
@@ -480,27 +476,18 @@ extension DatabaseManager {
     public func fetchPerfReport(
         sinceTS: String? = nil, sampleKind: String? = nil, liveSample: RuntimePerfSnapshot? = nil
     ) throws -> ObsPerfReport {
-        let sinceParam = DataDomainUtil.nonEmpty(sinceTS)
-        let kindParam = DataDomainUtil.nonEmpty(sampleKind)
+        let filters: [(String, String)] = [
+            DataDomainUtil.nonEmpty(sinceTS).map { ("ts >= ?", $0) },
+            DataDomainUtil.nonEmpty(sampleKind).map { ("sample_kind = ?", $0) },
+        ].compactMap { $0 }
 
         return try performRead { conn in
-            var clauses: [String] = []
-            var params: [String] = []
-            if let sinceParam {
-                clauses.append("ts >= ?")
-                params.append(sinceParam)
-            }
-            if let kindParam {
-                clauses.append("sample_kind = ?")
-                params.append(kindParam)
-            }
-            let whereClause = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+            let whereClause = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
             let sql = "SELECT sample_kind, metric_name, value, unit, ts FROM obs_perf_samples \(whereClause) ORDER BY ts ASC, id ASC;"
 
             var totalSamples = 0
             var buckets: [PairKey<String, String>: (unit: String, values: [Double], latest: Double, latestTs: String)] = [:]
-            try conn.forEachRow(sql, bind: { bindStrings($0, params) }) { stmt in
-                let r = SQLiteRow(stmt: stmt)
+            try conn.forEachRow(sql, bind: { bindStrings($0, filters.map(\.1)) }) { r in
                 let val = r.dbl(2)
                 let unit = r.str(3)
                 let ts = r.str(4)
@@ -520,10 +507,11 @@ extension DatabaseManager {
                 let n = sorted.count
                 byCategory[key.a, default: []].append(ObsPerfMetricAggregate(
                     sample_kind: key.a, metric_name: key.b, unit: b.unit, latest_ts: b.latestTs, count: n,
-                    min: Self.round3(sorted.first ?? 0), max: Self.round3(sorted.last ?? 0),
-                    avg: Self.round3(n > 0 ? sorted.reduce(0.0, +) / Double(n) : 0),
-                    p50: Self.round3(Self.percentile(sorted, p: 0.50)), p95: Self.round3(Self.percentile(sorted, p: 0.95)),
-                    latest: Self.round3(b.latest)
+                    min: Self.roundScale(sorted.first ?? 0), max: Self.roundScale(sorted.last ?? 0),
+                    avg: Self.roundScale(n > 0 ? sorted.reduce(0.0, +) / Double(n) : 0),
+                    p50: Self.roundScale(Self.percentile(sorted, p: 0.50)),
+                    p95: Self.roundScale(Self.percentile(sorted, p: 0.95)),
+                    latest: Self.roundScale(b.latest)
                 ))
             }
             for kind in byCategory.keys { byCategory[kind]?.sort { $0.metric_name < $1.metric_name } }
@@ -541,6 +529,5 @@ extension DatabaseManager {
         return sorted.count == 1 ? sorted[0] : sorted[max(0, min(sorted.count - 1, Int(ceil(Double(sorted.count) * p)) - 1))]
     }
 
-    private static func round3(_ v: Double) -> Double { (v * 1000.0).rounded() / 1000.0 }
-    private static func round4(_ v: Double) -> Double { (v * 10000.0).rounded() / 10000.0 }
+    private static func roundScale(_ v: Double, scale: Double = 1000) -> Double { (v * scale).rounded() / scale }
 }
