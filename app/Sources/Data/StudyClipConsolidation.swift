@@ -208,19 +208,9 @@ public enum ConsolidationMode: String, Codable, CaseIterable, Identifiable, Hash
 
 public enum ConsolidationModePreference: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case smart = "smart"
-    case audioDictation = "audio_dictation"
-    case contextCloze = "context_cloze"
-    case sentenceRecall = "sentence_recall"
 
     public var id: String { rawValue }
-    public var displayName: String {
-        switch self {
-        case .smart: return "智能路由"
-        case .audioDictation: return "听音听写"
-        case .contextCloze: return "语境完形"
-        case .sentenceRecall: return "纯回想翻卡"
-        }
-    }
+    public var displayName: String { "智能路由" }
 }
 
 public struct ClozePrompt: Codable, Hashable, Sendable {
@@ -493,29 +483,26 @@ public enum StudyClipConsolidationEngine {
         return best >= 3
     }
 
-    public static func resolveMode(
-        for clip: StudyClip, preference: ConsolidationModePreference = .smart, isMuted: Bool = false
-    ) -> ConsolidationMode {
-        if preference == .sentenceRecall { return .sentenceRecall }
+    public static func resolveMode(for clip: StudyClip) -> ConsolidationMode {
         let s = analyzeShape(for: clip)
         let selCharCount = s.display.selectedText.trimmed.count
         if s.full || s.wc > maxTypedPhraseWordCount || selCharCount >= fullSentenceCharThreshold { return .sentenceRecall }
         let hasCue = !DataDomainUtil.isBlank(clip.meaning) || !DataDomainUtil.isBlank(clip.note)
         let order: [ConsolidationMode]
-        switch preference {
-        case .audioDictation: order = [.audioDictation, .contextCloze, .cueToExpression]
-        case .contextCloze: order = [.contextCloze, .audioDictation, .cueToExpression]
-        case .sentenceRecall: return .sentenceRecall
-        case .smart:
-            switch clip.skill {
-            case .listening: order = [.audioDictation, .contextCloze, .cueToExpression]
-            case .reading: order = [.contextCloze, .audioDictation, .cueToExpression]
-            case .writing, .speaking: order = [.cueToExpression, .contextCloze, .audioDictation]
-            }
+        switch clip.skill {
+        case .listening: order = [.audioDictation, .contextCloze, .cueToExpression]
+        case .reading: order = [.contextCloze, .audioDictation, .cueToExpression]
+        case .writing, .speaking: order = [.cueToExpression, .contextCloze, .audioDictation]
         }
         return order.first {
-            ($0 == .audioDictation && !isMuted) || ($0 == .contextCloze && s.hasUsableCloze) || ($0 == .cueToExpression && hasCue)
+            $0 == .audioDictation || ($0 == .contextCloze && s.hasUsableCloze) || ($0 == .cueToExpression && hasCue)
         } ?? .sentenceRecall
+    }
+
+    public static func resolveMode(
+        for clip: StudyClip, preference _: ConsolidationModePreference, isMuted _: Bool = false
+    ) -> ConsolidationMode {
+        resolveMode(for: clip)
     }
 
     private static func buildClozePrompt(

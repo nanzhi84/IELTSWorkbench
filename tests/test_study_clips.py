@@ -15,6 +15,7 @@ from conftest import (
     LEGACY_V6_STUDY_CLIPS_DDL,
     REPO_ROOT,
     VIEWS_DIR,
+    compile_and_run_swift,
     db_indexes,
     db_tables,
     extract_brace_block,
@@ -940,7 +941,7 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         )["id"]
 
         assert _cmd("clip-resolve-mode", {"id": listening_id}, db_path)["mode"] == "audio_dictation"
-        assert _cmd("clip-resolve-mode", {"id": listening_id, "is_muted": True}, db_path)["mode"] == "context_cloze"
+        assert _cmd("clip-resolve-mode", {"id": listening_id, "is_muted": True}, db_path)["mode"] == "audio_dictation"
         assert _cmd("clip-resolve-mode", {"id": reading_id}, db_path)["mode"] == "context_cloze"
         short_res = _cmd("clip-resolve-mode", {"id": short_ctx_id}, db_path)
         assert short_res["surrounding_word_count"] < 3 and short_res["mode"] == "audio_dictation"
@@ -981,7 +982,7 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
         for req, (exp_full, exp_distinct, exp_mode, exp_typing) in [
             ({"id": standalone_word_id}, (False, False, "audio_dictation", True)),
-            ({"id": standalone_word_id, "is_muted": True}, (False, False, "cue_to_expression", True)),
+            ({"id": standalone_word_id, "is_muted": True}, (False, False, "audio_dictation", True)),
             ({"id": standalone_phrase_id}, (False, False, "cue_to_expression", True)),
             ({"id": standalone_empty_ctx_id}, (False, False, "audio_dictation", True)),
             ({"id": standalone_punct_id}, (False, False, "audio_dictation", True)),
@@ -1076,7 +1077,8 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
         for req, (exp_mode, exp_typing, exp_full, exp_cloze) in [
             ({"id": clip_4w_id}, ("context_cloze", True, False, True)),
-            ({"id": clip_4w_id, "preference": "sentence_recall"}, ("sentence_recall", False, False, True)),
+            ({"id": clip_4w_id, "preference": "sentence_recall"}, ("context_cloze", True, False, True)),
+            ({"id": clip_4w_id, "preference": "audio_dictation"}, ("context_cloze", True, False, True)),
             ({"id": clip_5w_id}, ("context_cloze", True, False, True)),
             ({"id": clip_6w_id}, ("cue_to_expression", True, False, True)),
             ({"id": standalone_4w_id}, ("cue_to_expression", True, False, False)),
@@ -1219,8 +1221,8 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         )["id"]
         bank_res = _cmd("clip-resolve-mode", {"id": bank_id}, db_path)
         assert bank_res["has_usable_cloze_context"] is False and bank_res["mode"] == "audio_dictation"
-        bank_muted = _cmd("clip-resolve-mode", {"id": bank_id, "is_muted": True}, db_path)
-        assert bank_muted["has_usable_cloze_context"] is False and bank_muted["mode"] == "cue_to_expression"
+        bank_legacy_muted = _cmd("clip-resolve-mode", {"id": bank_id, "is_muted": True}, db_path)
+        assert bank_legacy_muted["has_usable_cloze_context"] is False and bank_legacy_muted["mode"] == "audio_dictation"
 
     def test_sprint_queue_prioritizes_high_medium_unrated_low_while_preserving_cooldown_and_spot_check(
         self, tmp_path: Path
@@ -1281,6 +1283,119 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
         q_cli = _cli(["clip-sprint-queue", "--db", str(db_path), "--now", now_str, "--max-count", "20"], db_path)
         assert [i["clip"]["id"] for i in q_cli["items"]] == expected_ids
+
+    def test_sprint_single_algorithm_no_mute_and_desktop_menu_gutter_contract(self, tmp_path: Path) -> None:
+        consolidation_src = (APP_SOURCES / "Data" / "StudyClipConsolidation.swift").read_text(encoding="utf-8")
+        pref_body = extract_method_body(consolidation_src, r"public enum ConsolidationModePreference\b[^{]*\{")
+        assert 'case smart = "smart"' in pref_body
+        for removed_case in ("case audioDictation", "case contextCloze", "case sentenceRecall", "纯回想翻卡"):
+            assert removed_case not in pref_body
+        resolve_body = extract_method_body(
+            consolidation_src, r"public static func resolveMode\s*\(\s*for\s+clip\s*:\s*StudyClip\s*\)[^{]*\{"
+        )
+        assert "isMuted" not in resolve_body
+        assert "preference" not in resolve_body
+        assert "switch clip.skill {" in resolve_body
+
+        sprint_src = (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
+        for forbidden in (
+            "sprintModePreference", "sprintMuted", "modePreferenceRaw", "modePreference", "isMuted",
+            "clips-sprint-settings-menu", "m7:mode", "m7:mute", "静音", "高频优先", "按权重优先", "mode_pref",
+        ):
+            assert forbidden not in sprint_src, f"ClipConsolidationSprintView must not retain {forbidden!r}"
+
+        toolbar_body = extract_method_body(sprint_src, r"private var sprintToolbar\s*:\s*some\s+View\s*\{")
+        assert "DesktopMenuButton(" in toolbar_body
+        assert 'debugId: "clips-sprint-accent-menu"' in toolbar_body
+        assert "ClipsScopeMenuBuilder.accentOptionItems(" in toolbar_body
+        assert "DesktopMenuIconButton(" not in toolbar_body
+        assert "accentMenuGroup(" not in toolbar_body
+
+        menu_builders_src = (VIEWS_DIR / "Clips" / "ClipsMenuBuilders.swift").read_text(encoding="utf-8")
+        assert "static func accentOptionItems(" in menu_builders_src
+
+        menu_model_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuModel.swift").read_text(encoding="utf-8")
+        init_body = extract_method_body(menu_model_src, r"init\s*\(\s*nodes\s*:\s*\[DesktopMenuNode\]\s*\)\s*\{")
+        assert "anyCheck = true" not in init_body, "Unchecked .toggle rows must not force a leading check gutter"
+        assert "anyCheck = anyCheck || row.isChecked" in init_body
+        assert "static func rowLeadingPadding(hasCheckGutter: Bool) -> CGFloat" in menu_model_src
+        assert "compactMinWidth" in menu_model_src
+
+        menu_view_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuView.swift").read_text(encoding="utf-8")
+        row_body = extract_method_body(menu_view_src, r"private func rowView\s*\(\s*for\s+row\s*:\s*DesktopMenuRowModel\s*\)[^{]*\{")
+        assert "if state.model.needsCheckGutter {" in row_body
+        assert "DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter)" in row_body
+
+        swift_probe = r"""
+import AppKit
+import Foundation
+import IELTSData
+import IELTSViews
+
+@main
+struct DesktopMenuGutterProbe {
+    @MainActor
+    static func main() {
+        _ = NSApplication.shared
+        GeistFontRegistry.registerIfNeeded()
+        let window = NSWindow(
+            contentRect: NSRect(x: 100, y: 100, width: 800, height: 600),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        let anchor = NSView(frame: NSRect(x: 600, y: 500, width: 64, height: 32))
+        window.contentView?.addSubview(anchor)
+
+        func measureLogicalWidth(_ nodes: [DesktopMenuNode]) -> CGFloat {
+            DesktopMenuManager.shared.openMenu(triggerId: UUID(), nodes: nodes, triggerView: anchor, alignment: .trailing)
+            let w = (DesktopMenuManager.shared.activePanelWindows.first?.frame.width ?? 0) - 56
+            DesktopMenuManager.shared.closeActiveMenu(animated: false)
+            return w
+        }
+
+        let wideTitle = "LongToggleRowSampleTitleForGutter"
+        let offW = measureLogicalWidth([.toggle(id: "t", title: wideTitle, isOn: false, action: {})])
+        let onW = measureLogicalWidth([.toggle(id: "t", title: wideTitle, isOn: true, action: {})])
+        guard abs((onW - offW) - 16.0) < 0.5 else {
+            fputs("Expected checked toggle gutter delta == 16, got off=\(offW) on=\(onW)\n", stderr)
+            exit(1)
+        }
+
+        let accentW = measureLogicalWidth([
+            .item(id: "uk", title: "英音", isSelected: true, action: {}),
+            .item(id: "us", title: "美音", isSelected: false, action: {}),
+            .item(id: "au", title: "澳音", isSelected: false, action: {}),
+        ])
+        guard abs(accentW - 112.0) < 0.5 else {
+            fputs("Expected compact 1-level accent menu width == 112, got \(accentW)\n", stderr)
+            exit(2)
+        }
+
+        let submenuW = measureLogicalWidth([
+            .submenu(id: "accent", title: "口音", trailingText: "英音", children: [
+                .item(id: "uk", title: "英音", isSelected: true, action: {}),
+                .item(id: "us", title: "美音", isSelected: false, action: {}),
+            ]),
+        ])
+        guard abs(submenuW - 168.0) < 0.5 else {
+            fputs("Expected standard submenu width == 168, got \(submenuW)\n", stderr)
+            exit(3)
+        }
+        print("OK")
+    }
+}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "desktop_menu_gutter_probe",
+            swift_probe,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "CoreText", "SwiftUI"),
+            parse_as_library=True,
+            symlink_views_bundle=True,
+            compile_timeout=60.0,
+            run_timeout=30.0,
+        )
+        assert stdout.strip().splitlines()[-1] == "OK"
 
 class TestDashboardFourSkillDiagnostics:
     def test_empty_database_defaults_weakest_skill_to_listening_with_empty_breakdowns(

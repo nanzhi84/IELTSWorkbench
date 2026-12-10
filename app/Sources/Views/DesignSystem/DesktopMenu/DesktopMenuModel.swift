@@ -76,8 +76,16 @@ internal struct DesktopMenuLevelModel {
     static let outerPadding: CGFloat = DS.Space.s2
     static let rowHeight: CGFloat = DS.Space.menuRowHeight
     static let rowHorizontalPadding: CGFloat = DS.Space.s3
+    static let rowLeadingPaddingWithCheck: CGFloat = DS.Space.s2
     static let groupGap: CGFloat = DS.Space.s2
     static let checkGutterWidth: CGFloat = DS.Space.s4
+    static let compactMinWidth: CGFloat = 112
+    static let standardMinWidth: CGFloat = 168
+    static let maxWidth: CGFloat = 320
+
+    static func rowLeadingPadding(hasCheckGutter: Bool) -> CGFloat {
+        hasCheckGutter ? rowLeadingPaddingWithCheck : rowHorizontalPadding
+    }
 
     let groups: [[DesktopMenuRowModel]]
     let flatRows: [DesktopMenuRowModel]
@@ -102,7 +110,6 @@ internal struct DesktopMenuLevelModel {
                 case .item(let id, let title, let tr, let sel, let dis, let act):
                     row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: dis, kind: .action(act))
                 case .toggle(let id, let title, let on, let tr, let dis, let act):
-                    anyCheck = true
                     row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: on, isDisabled: dis, kind: .action(act))
                 case .submenu(let id, let title, let tr, let sel, _, let ch):
                     row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: false, kind: .submenu(ch))
@@ -163,8 +170,11 @@ internal struct DesktopMenuLevelModel {
         let titleAttrs: [NSAttributedString.Key: Any] = [.font: DS.Font.nsBody]
         let trailAttrs: [NSAttributedString.Key: Any] = [.font: DS.Font.nsBody(tabular: true)]
         let chevronW = Reicon.OpticalSize.chevron.frameSize
-        let base = outerPadding * 2 + rowHorizontalPadding * 2 + (hasCheckGutter ? checkGutterWidth + DS.Space.s1 : 0)
-        let widest = rows.reduce(CGFloat(200)) { acc, row in
+        let leadingPad = rowLeadingPadding(hasCheckGutter: hasCheckGutter)
+        let base = outerPadding * 2 + leadingPad + rowHorizontalPadding + (hasCheckGutter ? checkGutterWidth + DS.Space.s1 : 0)
+        let hasRightColumn = rows.contains { $0.hasSubmenu || ($0.trailingText?.isEmpty == false) }
+        let floorWidth = hasRightColumn ? standardMinWidth : compactMinWidth
+        let widest = rows.reduce(floorWidth) { acc, row in
             var w = base + ceil((row.title as NSString).size(withAttributes: titleAttrs).width)
             if let trailing = row.trailingText, !trailing.isEmpty {
                 w += DS.Space.s4 + ceil((trailing as NSString).size(withAttributes: trailAttrs).width)
@@ -172,6 +182,6 @@ internal struct DesktopMenuLevelModel {
             } else if row.hasSubmenu { w += DS.Space.s3 + chevronW }
             return max(acc, w)
         }
-        return min(320, max(200, ceil(widest / 4.0) * 4.0))
+        return min(maxWidth, max(floorWidth, ceil(widest / 4.0) * 4.0))
     }
 }

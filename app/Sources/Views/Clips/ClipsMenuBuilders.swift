@@ -55,17 +55,23 @@ enum ClipsScopeMenuBuilder {
         }
     }
 
+    static func accentOptionItems(
+        prefix: String, currentAccent: ClipSpeechAccent, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
+    ) -> [DesktopMenuNode] {
+        ClipSpeechAccent.allCases.map { accent in
+            .item(id: "\(prefix):accent:\(accent.rawValue)", title: accent.displayName, isSelected: currentAccent == accent) {
+                onSelectAccent(accent)
+            }
+        }
+    }
+
     static func accentMenuGroup(
         prefix: String, currentAccent: ClipSpeechAccent, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
     ) -> DesktopMenuNode {
         .group(id: "\(prefix):accent-group", items: [
             .submenu(
                 id: "\(prefix):accent", title: "口音", trailingText: currentAccent.displayName,
-                children: ClipSpeechAccent.allCases.map { accent in
-                    .item(id: "\(prefix):accent:\(accent.rawValue)", title: accent.displayName, isSelected: currentAccent == accent) {
-                        onSelectAccent(accent)
-                    }
-                }
+                children: accentOptionItems(prefix: prefix, currentAccent: currentAccent, onSelectAccent: onSelectAccent)
             ),
         ])
     }

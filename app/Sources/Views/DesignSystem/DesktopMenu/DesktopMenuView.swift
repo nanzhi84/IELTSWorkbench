@@ -58,7 +58,8 @@ internal struct DesktopMenuLevelView: View {
                 }
                 if row.hasSubmenu { Reicon(.chevronRight, size: .chevron, color: isHighlighted ? DS.Color.ink : DS.Color.inkSecondary) }
             }
-            .padding(.horizontal, DesktopMenuLevelModel.rowHorizontalPadding)
+            .padding(.leading, DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter))
+            .padding(.trailing, DesktopMenuLevelModel.rowHorizontalPadding)
             .frame(height: DesktopMenuLevelModel.rowHeight).frame(maxWidth: .infinity, alignment: .leading)
             .background(shape.fill(isHighlighted && !row.isDisabled ? DS.Color.fillSelected : .clear))
             .contentShape(shape).opacity(row.isDisabled ? DS.Color.disabledOpacity : 1)

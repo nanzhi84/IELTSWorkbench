@@ -59,7 +59,7 @@ private final class SprintSessionTracker {
 
     func start(
         recorder: ObservabilityRecorder?, scope: String, initialCount: Int,
-        includeEarlyCooldown: Bool, modePreference: String, isTabActive: Bool
+        includeEarlyCooldown: Bool, isTabActive: Bool
     ) {
         self.recorder = recorder
         self.isTabActive = isTabActive
@@ -79,7 +79,7 @@ private final class SprintSessionTracker {
             type: .sprintSession, entityType: "sprint", entityId: sprintId,
             meta: [
                 "phase": "start", "scope": scope, "initial_count": "\(initialCount)",
-                "early_cooldown": includeEarlyCooldown ? "1" : "0", "mode_pref": modePreference,
+                "early_cooldown": includeEarlyCooldown ? "1" : "0",
             ]
         )
     }
@@ -208,8 +208,6 @@ struct ClipConsolidationSprintView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
-    @AppStorage("ielts.workbench.clips.sprintModePreference") private var modePreferenceRaw = ConsolidationModePreference.smart.rawValue
-    @AppStorage("ielts.workbench.clips.sprintMuted") private var isMuted = false
 
     @State private var phase: SprintPhase = .loading
     @State private var queueInfo = ConsolidationSprintQueue(items: [], coolingDownCount: 0, earliestNextReadyDays: nil)
@@ -230,21 +228,18 @@ struct ClipConsolidationSprintView: View {
     @State private var stats = SprintSessionStats()
     @State private var card = CardState()
     @State private var dictionaryLookupToken = 0
-    @State private var isSettingsMenuOpen = false
     @State private var isAudioPromptHovered = false
     @FocusState private var isAnswerFieldFocused: Bool
     @State private var answerFocusGeneration: UInt64 = 0
     @State private var isQuickNoteFocused = false
     @State private var sprintTracker = SprintSessionTracker()
 
-    private var modePreference: ConsolidationModePreference { ConsolidationModePreference(rawValue: modePreferenceRaw) ?? .smart }
     private var currentItem: SprintQueueItem? {
         (phase == .active && queueItems.indices.contains(currentIndex)) ? queueItems[currentIndex] : nil
     }
     private var displayedClip: StudyClip? { card.updatedClip ?? currentItem?.clip }
     private var activeMode: ConsolidationMode {
-        currentItem.map { StudyClipConsolidationEngine.resolveMode(for: $0.clip, preference: modePreference, isMuted: isMuted) }
-            ?? .sentenceRecall
+        currentItem.map { StudyClipConsolidationEngine.resolveMode(for: $0.clip) } ?? .sentenceRecall
     }
     private var currentPhoneticLookupKey: String {
         guard phase == .active, let clip = displayedClip else { return "" }
@@ -301,11 +296,6 @@ struct ClipConsolidationSprintView: View {
                 syncFocusForCurrentMode()
             }
         }
-        .onChange(of: isMuted) { _, muted in
-            if muted { speechPlayer.stop() }
-            if phase == .active && !card.isRevealed { syncFocusForCurrentMode() }
-        }
-        .onChange(of: modePreferenceRaw) { _, _ in if phase == .active && !card.isRevealed { beginActiveCard() } }
         .onChange(of: captureAutoReveal) { _, autoReveal in
             guard phase == .active else { return }
             if autoReveal && !card.isRevealed {
@@ -356,46 +346,22 @@ struct ClipConsolidationSprintView: View {
     }
 
     private var sprintToolbar: some View {
-        let queueCue = queueInfo.highPriorityCount > 0 ? "高频优先 \(queueInfo.highPriorityCount) 题" : "按权重优先"
         let showProgress = (phase == .active || phase == .summary)
-        return IntentRevealContainer(isSelectedOrActive: isSettingsMenuOpen) { isToolbarRevealed in
-            DSPageToolbar(progress: showProgress ? progressFraction : nil) {
-                DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句 Esc", action: exitSprint)
-            } center: {
-                if showProgress && initialUniqueCount > 0 {
-                    Text("\(phase == .summary ? initialUniqueCount : progressStepNumber) / \(initialUniqueCount)")
-                        .font(DS.Font.bodyStrongTabular)
-                        .foregroundStyle(DS.Color.ink)
-                }
-            } trailing: {
-                HStack(alignment: .center, spacing: DS.Space.s3) {
-                    DesktopMenuIconButton(
-                        .more, label: "冲刺设置", layout: .flushSlot, iconSize: .body,
-                        debugId: "clips-sprint-settings-menu", alignment: .trailing, tooltip: "设置",
-                        onOpenChanged: { isSettingsMenuOpen = $0 }
-                    ) {
-                        [
-                            .group(id: "m7:mode-group", items: [
-                                .submenu(
-                                    id: "m7:mode", title: "模式", trailingText: modePreference.displayName,
-                                    children: ConsolidationModePreference.allCases.map { pref in
-                                        .item(id: "m7:mode:\(pref.rawValue)", title: pref.displayName, isSelected: modePreference == pref) {
-                                            modePreferenceRaw = pref.rawValue
-                                        }
-                                    }
-                                ),
-                            ]),
-                            ClipsScopeMenuBuilder.accentMenuGroup(prefix: "m7", currentAccent: speechPlayer.accent) {
-                                speechPlayer.accent = $0
-                            },
-                            .group(id: "m7:mute-group", items: [.toggle(id: "m7:mute", title: "静音", isOn: isMuted) { isMuted.toggle() }]),
-                        ]
-                    }
-                    .intentReveal(isVisible: isToolbarRevealed)
-                    if phase == .active && initialUniqueCount > 0 {
-                        Text(queueCue).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
-                            .lineLimit(1).fixedSize().accessibilityLabel(queueCue)
-                    }
+        return DSPageToolbar(progress: showProgress ? progressFraction : nil) {
+            DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句 Esc", action: exitSprint)
+        } center: {
+            if showProgress && initialUniqueCount > 0 {
+                Text("\(phase == .summary ? initialUniqueCount : progressStepNumber) / \(initialUniqueCount)")
+                    .font(DS.Font.bodyStrongTabular)
+                    .foregroundStyle(DS.Color.ink)
+            }
+        } trailing: {
+            DesktopMenuButton(
+                title: speechPlayer.accent.displayName, style: .muted, flushRail: .trailing,
+                debugId: "clips-sprint-accent-menu", alignment: .trailing, tooltip: "朗读口音"
+            ) {
+                ClipsScopeMenuBuilder.accentOptionItems(prefix: "m7", currentAccent: speechPlayer.accent) {
+                    speechPlayer.accent = $0
                 }
             }
         }
@@ -492,15 +458,14 @@ struct ClipConsolidationSprintView: View {
     private func circularAudioPromptButton(isPlaying: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r24, style: .continuous)
         return DSPressableButton(scalesOnPress: true, action: { playCurrentAudio(sentence: false) }) { isPressed in
-            let baseFill: Color = (!isMuted && (isAudioPromptHovered || isPressed)) ? DS.Color.fillPressed : DS.Color.fillSelected
-            let pressFill: Color = (!isMuted && isPressed) ? DS.Color.fillHover : .clear
+            let baseFill: Color = (isAudioPromptHovered || isPressed) ? DS.Color.fillPressed : DS.Color.fillSelected
+            let pressFill: Color = isPressed ? DS.Color.fillHover : .clear
             Reicon(.volumeHigh, color: isPlaying ? DS.Color.accent : DS.Color.ink)
                 .frame(width: 48, height: 48)
                 .background(shape.fill(baseFill).overlay(shape.fill(pressFill)))
                 .contentShape(shape)
-                .dsHoverOpacity(isDisabled: isMuted, isHovered: isAudioPromptHovered, reduceMotion: reduceMotion)
+                .dsHoverOpacity(isDisabled: false, isHovered: isAudioPromptHovered, reduceMotion: reduceMotion)
         }
-        .disabled(isMuted)
         .dsTrackHover($isAudioPromptHovered)
         .help(activeMode.requiresTyping ? "重播 ⌘R" : "重播 R")
         .accessibilityLabel(isPlaying ? "正在播放发音" : "播放发音")
@@ -548,7 +513,7 @@ struct ClipConsolidationSprintView: View {
                 )
                 DSIconButton(
                     .volumeHigh, label: "朗读", tooltip: activeMode.requiresTyping ? "朗读 ⌘R" : "朗读 R",
-                    layout: .compactSlot, iconSize: .body, isAccented: isPlaying, isDisabled: isMuted
+                    layout: .compactSlot, iconSize: .body, isAccented: isPlaying
                 ) { playCurrentAudio(sentence: false) }
             }
             .intentReveal(isVisible: isRevealed)
@@ -593,7 +558,7 @@ struct ClipConsolidationSprintView: View {
                     ClipHeadwordBlock(
                         headword: cache.targetText, phoneticIPA: phonetic.ipa(for: cache.targetText, accent: speechPlayer.accent),
                         dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingPrompt,
-                        isAudioDisabled: isMuted, audioLabel: "朗读", audioTooltip: "朗读 R", lookupTooltip: "查词",
+                        audioLabel: "朗读", audioTooltip: "朗读 R", lookupTooltip: "查词",
                         isControlsRevealed: isStageRevealed, actionsPlacement: .trailing,
                         onPlayAudio: { playCurrentAudio(sentence: false) },
                         extraActions: { EmptyView() }, trailing: { EmptyView() }
@@ -605,7 +570,7 @@ struct ClipConsolidationSprintView: View {
                         plainSentence: cache.trimmedContextSentence.isEmpty ? cache.targetText : clip.contextSentence,
                         highlightedSentence: cache.highlightedSentence,
                         showsAudioButton: isFull ? !cache.speakablePrimaryText.isEmpty : cache.metadata.hasDistinctContextSentence,
-                        isPlayingAudio: isPlayingSentence, isAudioDisabled: isMuted,
+                        isPlayingAudio: isPlayingSentence,
                         isAudioRevealed: isStageRevealed, onPlayAudio: { playCurrentAudio(sentence: true) }
                     )
                     .padding(.top, isFull ? 0 : DS.Space.s6)
@@ -810,7 +775,6 @@ struct ClipConsolidationSprintView: View {
                         scope: Self.sprintScopeLabel(filter),
                         initialCount: built.items.count,
                         includeEarlyCooldown: includeEarlyCooldown,
-                        modePreference: modePreference.rawValue,
                         isTabActive: isActive
                     )
                     if captureAutoReveal {
@@ -860,7 +824,7 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func autoPlayIfAppropriate() {
-        guard !isMuted, isActive, let clip = currentItem?.clip else { return }
+        guard isActive, let clip = currentItem?.clip else { return }
         let cache = renderCache(for: clip)
         let isCueLessSentence = activeMode == .sentenceRecall
             && cache.maskedMeaning.isEmpty && cache.maskedNote.isEmpty
@@ -869,7 +833,7 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func playCurrentAudio(sentence: Bool) {
-        guard !isMuted, let clip = displayedClip else { return }
+        guard let clip = displayedClip else { return }
         let cache = renderCache(for: clip)
         if sentence {
             let text = cache.trimmedContextSentence.isEmpty ? cache.speakablePrimaryText : cache.trimmedContextSentence

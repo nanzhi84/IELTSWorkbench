@@ -8,7 +8,6 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     let phoneticIPA: String?
     @Binding var dictionaryLookupToken: Int
     let isPlayingAudio: Bool
-    var isAudioDisabled: Bool = false
     let audioLabel: String
     let audioTooltip: String
     let lookupTooltip: String
@@ -25,7 +24,7 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
         let controls = HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
             DSIconButton(
                 .volumeHigh, label: audioLabel, tooltip: audioTooltip, layout: .compactSlot, iconSize: .body,
-                isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
+                isAccented: isPlayingAudio, action: onPlayAudio
             )
             DSIconButton(.book2, label: "查词", tooltip: lookupTooltip, layout: .compactSlot, iconSize: .body) {
                 dictionaryLookupToken &+= 1
@@ -93,7 +92,6 @@ struct ClipContextSentenceRow: View {
     var highlightedSentence: AttributedString = AttributedString()
     var showsAudioButton: Bool = false
     var isPlayingAudio: Bool = false
-    var isAudioDisabled: Bool = false
     var audioLabel: String = "朗读原句"
     var audioTooltip: String = "朗读原句"
     var isAudioRevealed: Bool = false
@@ -116,7 +114,7 @@ struct ClipContextSentenceRow: View {
                     layout: .slot(
                         width: DS.Space.iconFlushSlotWidth, height: Self.readingAxisHeight, hitSize: DS.Space.iconHitSize
                     ),
-                    iconSize: .body, isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
+                    iconSize: .body, isAccented: isPlayingAudio, action: onPlayAudio
                 )
                 .intentReveal(isVisible: isAudioRevealed)
             }
