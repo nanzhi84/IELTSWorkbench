@@ -56,6 +56,13 @@ final class DrillClipAudioController: ObservableObject {
         max(0, effectiveWindowEndSec - windowStartSec)
     }
 
+    var currentRelativeTime: Double {
+        let raw = engine.currentTime
+        guard raw.isFinite else { return 0 }
+        let nonNegative = max(0, raw)
+        return clipDurationSec > 0 ? min(nonNegative, clipDurationSec) : nonNegative
+    }
+
     deinit {
         let box = boundaryBox
         dsRunOnMain { box.removeOnMain() }
@@ -172,6 +179,13 @@ final class DrillClipAudioController: ObservableObject {
         }
     }
 
+    func skip(by delta: Double) {
+        engine.cancelPendingScrub()
+        guard isReady, delta.isFinite, clipDurationSec > 0 else { return }
+        let targetRel = min(max(0, currentRelativeTime + delta), clipDurationSec)
+        seekRelative(to: targetRel)
+    }
+
     func scrubPreview(relativeSeconds: Double) {
         guard isReady, relativeSeconds.isFinite, engine.player != nil else { return }
         let clampedRel = min(max(0, relativeSeconds), clipDurationSec)
@@ -183,7 +197,7 @@ final class DrillClipAudioController: ObservableObject {
         engine.cancelPendingScrub()
         guard isReady, relativeSeconds.isFinite else { return }
         let clampedRel = min(max(0, relativeSeconds), clipDurationSec)
-        seekAbsolute(to: windowStartSec + clampedRel, autoPlay: isPlaying)
+        seekRelative(to: clampedRel)
     }
 
     func cancelScrub() {
@@ -409,6 +423,16 @@ final class DrillClipAudioController: ObservableObject {
         engine.player?.pause()
         isPlaying = false
         engine.updateClocks(clipDurationSec)
+    }
+
+    private func seekRelative(to clampedRelativeSeconds: Double) {
+        if isPlaying && clipDurationSec > 0 && clampedRelativeSeconds >= clipDurationSec - 0.04 {
+            engine.player?.pause()
+            isPlaying = false
+            seekAbsolute(to: windowStartSec + clipDurationSec, autoPlay: false)
+        } else {
+            seekAbsolute(to: windowStartSec + clampedRelativeSeconds, autoPlay: isPlaying)
+        }
     }
 
     private func seekAbsolute(to rawAbsoluteSec: Double, autoPlay: Bool) {

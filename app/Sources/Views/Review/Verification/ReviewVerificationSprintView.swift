@@ -102,18 +102,14 @@ struct ReviewVerificationSprintView: View {
 
     private var verificationToolbar: some View {
         let showProgress = (session.phase == .active || session.phase == .summary) && session.initialUniqueCount > 0
-
-        return DSPageToolbar(progress: showProgress ? session.progressFraction : nil) {
-            DSTextButton("复盘", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回复盘", action: exitVerification)
-        } center: {
-            if showProgress {
-                Text("\(session.progressDisplayStep) / \(session.initialUniqueCount)")
-                    .font(DS.Font.bodyStrongTabular)
-                    .foregroundStyle(DS.Color.ink)
-            }
-        } trailing: {
-            EmptyView()
-        }
+        return SprintStageToolbar(
+            backTitle: "复盘",
+            backTooltip: "返回复盘",
+            currentStep: showProgress ? session.progressDisplayStep : nil,
+            totalSteps: session.initialUniqueCount,
+            progress: showProgress ? session.progressFraction : nil,
+            onBack: exitVerification
+        )
     }
 
     @ViewBuilder
@@ -123,29 +119,26 @@ struct ReviewVerificationSprintView: View {
             DSLoadingState().transition(.opacity)
 
         case .loadError(let message):
-            stateStage(
+            SprintStateStage(
                 icon: .warning,
                 iconColor: DS.Color.ink,
                 title: "加载失败",
                 subtitle: message,
-                metrics: [],
-                secondary: ("返回复盘", exitVerification),
-                primary: ("重试", { session.retryLoad() })
+                secondary: SprintStateAction("返回复盘", action: exitVerification),
+                primary: SprintStateAction("重试") { session.retryLoad() }
             )
 
         case .emptyNoDrills:
-            stateStage(
+            SprintStateStage(
                 icon: .infoCircle3,
                 iconColor: DS.Color.inkSecondary,
                 title: "暂无验收题",
                 subtitle: session.request.recordTitle,
-                metrics: [],
-                secondary: nil,
-                primary: ("返回复盘", exitVerification)
+                primary: SprintStateAction("返回复盘", action: exitVerification)
             )
 
         case .alreadyAllPassed(let totalCount):
-            stateStage(
+            SprintStateStage(
                 icon: .tickCircle,
                 iconColor: DS.Color.accent,
                 title: "已全部通过",
@@ -153,8 +146,8 @@ struct ReviewVerificationSprintView: View {
                 metrics: [
                     DSMetricColumn(label: "已通过", value: "\(totalCount) / \(totalCount)", valueTone: DS.Color.accent, alignment: .center),
                 ],
-                secondary: ("重测", { session.startRetest() }),
-                primary: ("返回复盘", exitVerification)
+                secondary: SprintStateAction("重测") { session.startRetest() },
+                primary: SprintStateAction("返回复盘", action: exitVerification)
             )
 
         case .active:
@@ -166,62 +159,54 @@ struct ReviewVerificationSprintView: View {
     }
 
     private var activeStageCanvas: some View {
-        GeometryReader { geo in
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let entry = session.currentEntry {
-                        Group {
-                            if let clozePayload = entry.drill.clozePayload {
-                                ClozeDrillStageView(
-                                    drill: entry.drill,
-                                    payload: clozePayload,
-                                    inputs: $session.clozeInputs,
-                                    evaluation: clozeEvaluation,
-                                    isRequeueRetry: entry.isRequeueRetry,
-                                    isLastQueueItem: session.isLastQueueItem,
-                                    canSubmit: session.canSubmitCloze,
-                                    audioController: session.audioController,
-                                    focusedBlankIndex: $focusedBlankIndex,
-                                    onSubmit: submitCloze,
-                                    onAdvance: { session.advanceToNext() },
-                                    onReplayAudio: { session.replayListeningSlice() }
-                                )
-                            } else if let spokenPayload = entry.drill.spokenPayload,
-                                      let recognizer = session.speechRecognizer {
-                                SpokenDrillStageView(
-                                    drill: entry.drill,
-                                    payload: spokenPayload,
-                                    evaluation: spokenEvaluation,
-                                    isRequeueRetry: entry.isRequeueRetry,
-                                    isLastQueueItem: session.isLastQueueItem,
-                                    isHoldingSpace: isHoldingSpace,
-                                    noSpeechMessage: session.spokenNoSpeechMessage,
-                                    recognizer: recognizer,
-                                    audioController: session.audioController,
-                                    onToggleQuestionAudio: { session.toggleSpeakingQuestionAudio() },
-                                    onToggleModelAudio: { session.toggleSpeakingModelAudio() },
-                                    onToggleRecordingClick: handleSpokenRecordButtonClick,
-                                    onCancelRecording: {
-                                        clearHoldToSpeakState()
-                                        session.cancelSpokenRecording()
-                                    },
-                                    onAdvance: { session.advanceToNext() }
-                                )
-                            }
-                        }
-                        .id(entry.id)
+        SprintCenteredStageCanvas(maxWidth: DS.Layout.proseMaxWidth) {
+            if let entry = session.currentEntry {
+                Group {
+                    if let clozePayload = entry.drill.clozePayload {
+                        ClozeDrillStageView(
+                            drill: entry.drill,
+                            payload: clozePayload,
+                            inputs: $session.clozeInputs,
+                            evaluation: clozeEvaluation,
+                            isRequeueRetry: entry.isRequeueRetry,
+                            isLastQueueItem: session.isLastQueueItem,
+                            canSubmit: session.canSubmitCloze,
+                            audioController: session.audioController,
+                            focusedBlankIndex: $focusedBlankIndex,
+                            onSubmit: submitCloze,
+                            onAdvance: { session.advanceToNext() },
+                            onReplayAudio: { session.replayListeningSlice() }
+                        )
+                    } else if let spokenPayload = entry.drill.spokenPayload,
+                              let recognizer = session.speechRecognizer {
+                        SpokenDrillStageView(
+                            drill: entry.drill,
+                            payload: spokenPayload,
+                            evaluation: spokenEvaluation,
+                            isRequeueRetry: entry.isRequeueRetry,
+                            isLastQueueItem: session.isLastQueueItem,
+                            isHoldingSpace: isHoldingSpace,
+                            noSpeechMessage: session.spokenNoSpeechMessage,
+                            recognizer: recognizer,
+                            audioController: session.audioController,
+                            onToggleQuestionAudio: { session.toggleSpeakingQuestionAudio() },
+                            onToggleModelAudio: { session.toggleSpeakingModelAudio() },
+                            onToggleRecordingClick: handleSpokenRecordButtonClick,
+                            onCancelRecording: {
+                                clearHoldToSpeakState()
+                                session.cancelSpokenRecording()
+                            },
+                            onAdvance: { session.advanceToNext() }
+                        )
                     }
                 }
-                .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
-                .padding(.horizontal, DS.Space.s9)
-                .padding(.vertical, DS.Space.s12)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+                .id(entry.id)
             }
         }
     }
 
     private var summaryStage: some View {
-        stateStage(
+        SprintStateStage(
             icon: .tickCircle,
             iconColor: DS.Color.accent,
             title: "本轮全部通过",
@@ -246,56 +231,9 @@ struct ReviewVerificationSprintView: View {
                     alignment: .center
                 ),
             ],
-            secondary: ("重测", { session.startRetest() }),
-            primary: ("返回复盘", exitVerification)
+            secondary: SprintStateAction("重测") { session.startRetest() },
+            primary: SprintStateAction("返回复盘", action: exitVerification)
         )
-    }
-
-    private func stateStage(
-        icon: ReiconName,
-        iconColor: Color,
-        title: String,
-        subtitle: String?,
-        metrics: [DSMetricColumn],
-        secondary: (String, () -> Void)?,
-        primary: (String, () -> Void)?
-    ) -> some View {
-        VStack(alignment: .center, spacing: DS.Space.s9) {
-            VStack(alignment: .center, spacing: DS.Space.s2) {
-                Reicon(icon, size: .standard, color: iconColor)
-                Text(title)
-                    .font(DS.Font.title)
-                    .foregroundStyle(DS.Color.ink)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                        .truncationMode(.tail)
-                }
-            }
-
-            if !metrics.isEmpty {
-                HStack(spacing: DS.Space.s12) {
-                    ForEach(Array(metrics.enumerated()), id: \.offset) { _, metric in
-                        metric
-                    }
-                }
-            }
-
-            HStack(spacing: DS.Space.s3) {
-                if let secondary {
-                    DSSecondaryButton(secondary.0, action: secondary.1)
-                }
-                if let primary {
-                    DSPrimaryButton(primary.0, action: primary.1)
-                }
-            }
-        }
-        .frame(maxWidth: DS.Layout.sprintStageMaxWidth)
-        .padding(DS.Space.s12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
     }
 
     private var clozeEvaluation: ClozeDrillEvaluation? {

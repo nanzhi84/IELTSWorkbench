@@ -314,30 +314,39 @@ struct ClipConsolidationSprintView: View {
         case .loading:
             DSLoadingState().transition(.opacity)
         case .loadError(let message):
-            unifiedStateStage(
-                title: "加载失败", subtitle: message.dsNonEmpty, metrics: [],
-                secondary: ("词句", exitSprint), primary: ("重试", { startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown) })
+            SprintStateStage(
+                title: "加载失败", subtitle: message.dsNonEmpty,
+                secondary: SprintStateAction("词句", action: exitSprint),
+                primary: SprintStateAction("重试") { startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown) }
             )
+            .transition(.opacity)
         case .emptyNoClips:
-            unifiedStateStage(title: "暂无词句", metrics: [], secondary: ("词句", exitSprint))
+            SprintStateStage(
+                title: "暂无词句",
+                secondary: SprintStateAction("词句", action: exitSprint)
+            )
+            .transition(.opacity)
         case .emptyAllMastered:
-            unifiedStateStage(
+            SprintStateStage(
                 title: "已全部掌握",
                 metrics: [
                     stageMetric("待巩固", "0"), stageMetric("已掌握", "\(scopeClipCount)", accented: true),
                     stageMetric("远期抽查", "\(StudyClipConsolidationEngine.longTermSpotCheckDays) 天"),
                 ],
-                primary: ("词句", exitSprint)
+                primary: SprintStateAction("词句", action: exitSprint)
             )
+            .transition(.opacity)
         case .emptyCooldownOnly:
-            unifiedStateStage(
+            SprintStateStage(
                 title: "冷却中",
                 metrics: [
                     stageMetric("待巩固", "0"), stageMetric("冷却中", "\(queueInfo.coolingDownCount)"),
                     stageMetric("下次复验", "\(queueInfo.earliestNextReadyDays ?? 1) 天", accented: true),
                 ],
-                secondary: ("词句", exitSprint), primary: ("提前加练", { startSprint(includeEarlyCooldown: true) })
+                secondary: SprintStateAction("词句", action: exitSprint),
+                primary: SprintStateAction("提前加练") { startSprint(includeEarlyCooldown: true) }
             )
+            .transition(.opacity)
         case .active:
             activeStageCanvas.transition(.opacity)
         case .summary:
@@ -347,36 +356,25 @@ struct ClipConsolidationSprintView: View {
 
     private var sprintToolbar: some View {
         let showProgress = (phase == .active || phase == .summary)
-        return DSPageToolbar(progress: showProgress ? progressFraction : nil) {
-            DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句", action: exitSprint)
-        } center: {
-            if showProgress && initialUniqueCount > 0 {
-                Text("\(phase == .summary ? initialUniqueCount : progressStepNumber) / \(initialUniqueCount)")
-                    .font(DS.Font.bodyStrongTabular)
-                    .foregroundStyle(DS.Color.ink)
-            }
-        } trailing: {
-            EmptyView()
-        }
+        return SprintStageToolbar(
+            backTitle: "词句",
+            backTooltip: "返回词句",
+            currentStep: (showProgress && initialUniqueCount > 0) ? (phase == .summary ? initialUniqueCount : progressStepNumber) : nil,
+            totalSteps: initialUniqueCount,
+            progress: showProgress ? progressFraction : nil,
+            onBack: exitSprint
+        )
     }
 
     private var activeStageCanvas: some View {
-        GeometryReader { geo in
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 0) {
-                    if currentItem != nil, let clip = displayedClip {
-                        let cache = renderCache(for: clip)
-                        Group {
-                            if card.isRevealed { revealedStageBody(clip: clip, cache: cache).transition(.opacity) }
-                            else { promptingStageBody(clip: clip, cache: cache).transition(.opacity) }
-                        }
-                        .id(presentationStepId)
-                    }
+        SprintCenteredStageCanvas(maxWidth: DS.Layout.sprintStageMaxWidth) {
+            if currentItem != nil, let clip = displayedClip {
+                let cache = renderCache(for: clip)
+                Group {
+                    if card.isRevealed { revealedStageBody(clip: clip, cache: cache).transition(.opacity) }
+                    else { promptingStageBody(clip: clip, cache: cache).transition(.opacity) }
                 }
-                .frame(maxWidth: DS.Layout.sprintStageMaxWidth, alignment: .leading)
-                .padding(.horizontal, DS.Space.s9)
-                .padding(.vertical, DS.Space.s12)
-                .frame(maxWidth: .infinity, minHeight: geo.size.height, alignment: .center)
+                .id(presentationStepId)
             }
         }
     }
@@ -498,7 +496,7 @@ struct ClipConsolidationSprintView: View {
 
     private func promptingActionRow(isPlaying: Bool, isRevealed: Bool) -> some View {
         let hasTyped = !card.typedInput.dsTrimmed.isEmpty
-        return HStack(alignment: .center, spacing: DS.Space.s2) {
+        return SprintActionRow(spacing: DS.Space.s2) {
             HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
                 DSIconButton(
                     .lampOn, label: "提示", tooltip: "提示",
@@ -510,7 +508,7 @@ struct ClipConsolidationSprintView: View {
                 ) { playCurrentAudio(sentence: false) }
             }
             .intentReveal(isVisible: isRevealed)
-            Spacer(minLength: DS.Space.s4)
+        } trailing: {
             DSPrimaryButton(
                 "揭晓", tooltip: activeMode.requiresTyping && hasTyped ? "校验" : "揭晓"
             ) {
@@ -617,14 +615,14 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func revealedActionRow(hasExistingNote: Bool, isStageRevealed: Bool) -> some View {
-        HStack(alignment: .center, spacing: DS.Space.s3) {
+        SprintActionRow {
             if !card.isEditingQuickNote && !hasExistingNote {
                 DSIconButton(.edit2, label: "备注", tooltip: "备注", layout: .flushSlot, iconSize: .body) {
                     beginQuickNoteEdit(initial: "")
                 }
                 .intentReveal(isVisible: isStageRevealed)
             }
-            Spacer(minLength: DS.Space.s4)
+        } trailing: {
             if !card.hasJudged {
                 DSSecondaryButton("没想起", tooltip: "没想起") { judgeAndAdvance(passed: false, isOverride: false) }
                 DSPrimaryButton("记住了", tooltip: "记住了") { judgeAndAdvance(passed: true, isOverride: false) }
@@ -645,37 +643,11 @@ struct ClipConsolidationSprintView: View {
         DSMetricColumn(label: label, value: value, valueTone: accented ? DS.Color.accent : DS.Color.ink, alignment: .center)
     }
 
-    private func unifiedStateStage(
-        title: String, subtitle: String? = nil, metrics: [DSMetricColumn],
-        secondary: (String, () -> Void)? = nil, primary: (String, () -> Void)? = nil
-    ) -> some View {
-        VStack(alignment: .center, spacing: DS.Space.s9) {
-            VStack(alignment: .center, spacing: DS.Space.s2) {
-                Text(title).font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-                        .multilineTextAlignment(.center).lineLimit(2).truncationMode(.tail)
-                }
-            }
-            if !metrics.isEmpty {
-                HStack(spacing: DS.Space.s12) { ForEach(Array(metrics.enumerated()), id: \.offset) { _, m in m } }
-            }
-            HStack(spacing: DS.Space.s3) {
-                if let secondary { DSSecondaryButton(secondary.0, action: secondary.1) }
-                if let primary { DSPrimaryButton(primary.0, action: primary.1) }
-            }
-        }
-        .frame(maxWidth: DS.Layout.sprintStageMaxWidth)
-        .padding(DS.Space.s12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-        .transition(.opacity)
-    }
-
     private var summaryStage: some View {
         let spotPassed = stats.count(.spotPassed)
         let spotTotal = spotPassed + stats.count(.spotDemoted)
         let highCount = stats.count(.settledHigh)
-        return unifiedStateStage(
+        return SprintStateStage(
             title: "本轮完成", subtitle: highCount > 0 ? "已优先巩固 \(highCount) 项高频词句" : nil,
             metrics: [
                 stageMetric("完成", "\(stats.count(.settled))", accented: true),
@@ -684,8 +656,10 @@ struct ClipConsolidationSprintView: View {
                     ? stageMetric("抽查通过", "\(spotPassed)/\(spotTotal)")
                     : stageMetric("待冷却", "\(stats.count(.coolingDown))"),
             ],
-            secondary: ("词句", exitSprint), primary: ("再来一轮", { startSprint(includeEarlyCooldown: false) })
+            secondary: SprintStateAction("词句", action: exitSprint),
+            primary: SprintStateAction("再来一轮") { startSprint(includeEarlyCooldown: false) }
         )
+        .transition(.opacity)
     }
 
     private func animate(_ duration: Double = 0.14, _ body: () -> Void) {

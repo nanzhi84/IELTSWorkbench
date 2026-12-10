@@ -1758,16 +1758,31 @@ struct SpeechModelProbe {
 
     def test_review_verification_ui_no_hint_post_grade_reveal_and_design_system_contracts(self, tmp_path: Path) -> None:
         verification_dir = VIEWS_DIR / "Review" / "Verification"
+        shared_dir = VIEWS_DIR / "Shared"
         sprint_path = verification_dir / "ReviewVerificationSprintView.swift"
         components_path = verification_dir / "VerificationStageComponents.swift"
         cloze_path = verification_dir / "ClozeDrillStageView.swift"
         spoken_path = verification_dir / "SpokenDrillStageView.swift"
         session_path = verification_dir / "ReviewVerificationSessionModel.swift"
         audio_path = verification_dir / "DrillClipAudioController.swift"
+        scaffold_path = shared_dir / "SprintStageScaffold.swift"
+        inline_cloze_path = shared_dir / "InlineClozeEditor.swift"
+        clips_sprint_path = VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift"
         review_path = VIEWS_DIR / "Review" / "ReviewView.swift"
 
-        for p in (sprint_path, components_path, cloze_path, spoken_path, session_path, audio_path, review_path):
-            assert p.is_file(), f"Missing expected verification UI file: {p}"
+        for p in (
+            sprint_path,
+            components_path,
+            cloze_path,
+            spoken_path,
+            session_path,
+            audio_path,
+            scaffold_path,
+            inline_cloze_path,
+            clips_sprint_path,
+            review_path,
+        ):
+            assert p.is_file(), f"Missing expected verification/shared UI file: {p}"
 
         sprint_raw = sprint_path.read_text(encoding="utf-8")
         components_raw = components_path.read_text(encoding="utf-8")
@@ -1775,6 +1790,9 @@ struct SpeechModelProbe {
         spoken_raw = spoken_path.read_text(encoding="utf-8")
         session_raw = session_path.read_text(encoding="utf-8")
         audio_raw = audio_path.read_text(encoding="utf-8")
+        scaffold_raw = scaffold_path.read_text(encoding="utf-8")
+        inline_cloze_raw = inline_cloze_path.read_text(encoding="utf-8")
+        clips_sprint_raw = clips_sprint_path.read_text(encoding="utf-8")
         review_raw = review_path.read_text(encoding="utf-8")
 
         sprint_code = strip_swift_comments_and_strings(sprint_raw)
@@ -1783,15 +1801,25 @@ struct SpeechModelProbe {
         spoken_code = strip_swift_comments_and_strings(spoken_raw)
         session_code = strip_swift_comments_and_strings(session_raw)
         audio_code = strip_swift_comments_and_strings(audio_raw)
+        scaffold_code = strip_swift_comments_and_strings(scaffold_raw)
+        inline_cloze_code = strip_swift_comments_and_strings(inline_cloze_raw)
+        clips_sprint_code = strip_swift_comments_and_strings(clips_sprint_raw)
 
         # 1. Zero hint buttons / hint state across all sprint, component & stage views
         hint_pat = re.compile(r'"[^"]*(?:显示提示|看提示|首字母提示|给我提示|提示字母)[^"]*"|\bhintLevel\b|\brevealHint\b')
-        for label, raw_src in (("sprint", sprint_raw), ("components", components_raw), ("cloze", cloze_raw), ("spoken", spoken_raw)):
+        for label, raw_src in (
+            ("sprint", sprint_raw),
+            ("components", components_raw),
+            ("inline_cloze", inline_cloze_raw),
+            ("scaffold", scaffold_raw),
+            ("cloze", cloze_raw),
+            ("spoken", spoken_raw),
+        ):
             assert not hint_pat.search(raw_src), f"Forbidden hint UI found in {label} view"
 
         # 2. source_mistake_ref MUST ONLY be rendered post-grading (inside evaluationFeedbackSection), NEVER pre-grading
         assert "sourceMistakeRef" in cloze_code
-        assert "sourceMistakeRef" not in components_code
+        assert "sourceMistakeRef" not in components_code and "sourceMistakeRef" not in inline_cloze_code
         eval_feedback_body = extract_method_body(cloze_code, r"\bfunc\s+evaluationFeedbackSection\b[^{]*\{")
         assert "sourceMistakeRef" in eval_feedback_body
         for pre_grade_prop in (
@@ -1825,6 +1853,8 @@ struct SpeechModelProbe {
             (spoken_path, spoken_code),
             (session_path, session_code),
             (audio_path, audio_code),
+            (scaffold_path, scaffold_code),
+            (inline_cloze_path, inline_cloze_code),
         ):
             assert not forbidden_timers.search(code_src), f"Polling timer forbidden in {p.name}"
             assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*observabilityRecorder", code_src), (
@@ -1836,7 +1866,7 @@ struct SpeechModelProbe {
         assert "ObservableObject" not in tracker_header.group(1)
         assert "@Published" not in extract_class_body(session_code, "ReviewVerificationSessionTracker")
 
-        # 5. Full telemetry & design system wiring contracts
+        # 5. Full telemetry, shared scaffold & design system wiring contracts
         for token in (
             ".drillSession",
             ".drillAttempt",
@@ -1852,9 +1882,24 @@ struct SpeechModelProbe {
         ):
             assert token in session_code, f"ReviewVerificationSessionModel missing {token}"
 
-        assert "DSPageToolbar(" in sprint_code
+        assert "DSPageToolbar(" in scaffold_code
+        assert "minHeight: geo.size.height, alignment: .center" in scaffold_code
+        for scaffold_symbol in (
+            "public struct SprintStageToolbar",
+            "public struct SprintCenteredStageCanvas",
+            "public struct SprintStateStage",
+            "public struct SprintActionRow",
+        ):
+            assert scaffold_symbol in scaffold_code, f"Shared/SprintStageScaffold missing {scaffold_symbol}"
+
+        for sprint_label, src_code in (("ReviewVerificationSprintView", sprint_code), ("ClipConsolidationSprintView", clips_sprint_code)):
+            assert "SprintStageToolbar(" in src_code, f"{sprint_label} must reuse SprintStageToolbar"
+            assert "SprintCenteredStageCanvas(" in src_code, f"{sprint_label} must reuse SprintCenteredStageCanvas"
+            assert "SprintStateStage(" in src_code, f"{sprint_label} must reuse SprintStateStage"
+        assert "unifiedStateStage" not in clips_sprint_code
+        assert "func stateStage(" not in sprint_code
         assert "DS.Layout.proseMaxWidth" in sprint_code
-        assert "minHeight: geo.size.height, alignment: .center" in sprint_code
+
         assert "DS.TextMark.deleted" in cloze_code
         assert "DS.TextMark.deleted" in spoken_code or ".textMark(.deleted)" in spoken_code
         assert "Reicon(.microphone2" in spoken_code
@@ -1862,44 +1907,78 @@ struct SpeechModelProbe {
         assert "case microphone2" in reicon_paths
         assert "ReviewVerificationSprintView(" in review_raw
         assert "fetchReviewDrillProgressMap(forSkill:" in review_raw
-        for code_src in (sprint_code, components_code, cloze_code, spoken_code):
+        for code_src in (sprint_code, components_code, cloze_code, spoken_code, scaffold_code, inline_cloze_code):
             assert not re.search(r"\bColor\s*\(\s*red\s*:|\bFont\.system\s*\(", code_src), (
-                "Verification views must exclusively use DS design system color/font tokens"
+                "Verification & shared views must exclusively use DS design system color/font tokens"
             )
 
         # 6. Zero domain redlines (background CLI / external paid LLM APIs)
         redline_pat = re.compile(r"(?:agy\s+-p|openai\.com|anthropic\.com|generativelanguage\.googleapis\.com)")
-        for raw_src in (sprint_raw, components_raw, cloze_raw, spoken_raw, session_raw, audio_raw):
+        for raw_src in (sprint_raw, components_raw, cloze_raw, spoken_raw, session_raw, audio_raw, scaffold_raw, inline_cloze_raw):
             assert not redline_pat.search(raw_src)
 
-        # 7. Refined Direction B contracts: open editorial canvas, true inline-in-sentence cloze, shared components,
-        #    zero shaded surface boxes, zero dividers, zero left vertical bars, zero shortcut captions
-        for shared_symbol in (
-            "struct VerificationStageActionRow",
-            "struct VerificationEvaluationBanner",
-            "struct InlineClozeFlowLayout",
-            "struct InlineClozeEditorView",
+        # 7. Standardized shared & verification component contracts:
+        #    - Listening verification reuses Shared AudioPlayerBar (zero duplicated slice audio structs)
+        #    - InlineClozeEditor lives in Shared/ with horizontally centered InlineBlankSlot
+        #    - SprintActionRow & VerificationStageComponents reused cleanly across stages
+        assert "AudioPlayerBar(" in cloze_code, "ClozeDrillStageView must reuse shared AudioPlayerBar for Listening"
+        assert "secondaryControls: .persistent" in cloze_code
+        assert "audioController.skip(by:" in cloze_code
+        for dup_audio in ("ListeningDrillSliceAudioBar", "SliceProgressScrubber", "SliceRelativeTimeLeaf"):
+            assert dup_audio not in cloze_code, f"Duplicate listening audio struct {dup_audio} must be removed from ClozeDrillStageView"
+        assert re.search(r"\bfunc\s+skip\s*\(\s*by\s+delta\s*:\s*Double\s*\)", audio_code), (
+            "DrillClipAudioController must define func skip(by delta: Double)"
+        )
+
+        for shared_cloze_symbol in (
+            "public enum ClozeKeyboardRouting",
+            "public enum InlineClozeTokenizer",
+            "public struct InlineClozeFlowLayout",
+            "public struct InlineClozeEditorView",
         ):
-            assert shared_symbol in components_code, f"VerificationStageComponents missing {shared_symbol}"
+            assert shared_cloze_symbol in inline_cloze_code, f"Shared/InlineClozeEditor missing {shared_cloze_symbol}"
+
+        inline_blank_match = re.search(r"\bstruct\s+InlineBlankSlot\b[^{]*\{", inline_cloze_code)
+        assert inline_blank_match is not None
+        inline_blank_body = extract_brace_block(inline_cloze_code, inline_blank_match.end() - 1)
+        assert ".multilineTextAlignment(.center)" in inline_blank_body, (
+            "InlineBlankSlot must horizontally center typed spelling with .multilineTextAlignment(.center)"
+        )
+        assert "alignment: .center" in inline_blank_body
+        assert "alignment: .firstTextBaseline" in inline_blank_body
+
+        for verification_symbol in (
+            "struct VerificationRetryBadge",
+            "struct VerificationEvaluationBanner",
+            "struct VerificationLabeledSection",
+        ):
+            assert verification_symbol in components_code, f"VerificationStageComponents missing {verification_symbol}"
 
         assert "InlineClozeEditorView(" in cloze_code
-        assert "VerificationStageActionRow" in cloze_code and "VerificationStageActionRow" in spoken_code
+        assert "SprintActionRow(" in cloze_code and "SprintActionRow(" in spoken_code and "SprintActionRow(" in clips_sprint_code
         assert "VerificationEvaluationBanner(" in cloze_code and "VerificationEvaluationBanner(" in spoken_code
-        assert "DSInputField(" not in cloze_code and "DSInputField(" not in components_code, (
+        assert "VerificationRetryBadge(" in cloze_code and "VerificationRetryBadge(" in spoken_code
+        assert "VerificationLabeledSection(" in cloze_code and "VerificationLabeledSection(" in spoken_code
+        assert "DSInputField(" not in cloze_code and "DSInputField(" not in components_code and "DSInputField(" not in inline_cloze_code, (
             "Cloze stages must use inline-in-sentence blanks instead of stacked bottom DSInputField boxes"
         )
 
-        for label, code_src in (("components", components_code), ("cloze", cloze_code), ("spoken", spoken_code)):
+        for label, code_src in (
+            ("components", components_code),
+            ("inline_cloze", inline_cloze_code),
+            ("cloze", cloze_code),
+            ("spoken", spoken_code),
+        ):
             assert "DS.Color.surface" not in code_src, f"Open editorial canvas forbids DS.Color.surface card boxes in {label}"
             assert "Divider(" not in code_src, f"Horizontal/vertical Divider() is forbidden in {label}"
             assert "DS.TextMark.guessed" not in code_src, f"Empty blanks must not apply dashed DS.TextMark.guessed underline in {label}"
 
-        assert "DS.Color.hairline" not in components_code and "DS.Color.hairline" not in spoken_code
+        assert "DS.Color.hairline" not in components_code and "DS.Color.hairline" not in inline_cloze_code and "DS.Color.hairline" not in spoken_code
         assert "DS.Color.fillHover" not in eval_feedback_body, "sourceMistakeRef must be unboxed on open canvas"
-        assert "(\\(idx))" not in cloze_raw and "(\\(index))" not in components_raw and "(\\(blankIndex))" not in components_raw
+        assert "(\\(idx))" not in cloze_raw and "(\\(index))" not in inline_cloze_raw and "(\\(blankIndex))" not in inline_cloze_raw
         assert "(\\(result.index))" not in cloze_raw
 
-        cues_body = extract_method_body(components_code, r"\bvar\s+cuesSection\b[^{]*\{")
+        cues_body = extract_method_body(inline_cloze_code, r"\bvar\s+cuesSection\b[^{]*\{")
         assert "DSChip" not in cues_body, "blank.cue must render as plain text without gray DSChip pill fill"
         assert "DS.Color.inkSecondary" in cues_body
 
@@ -1912,7 +1991,7 @@ struct SpeechModelProbe {
             "重播切片 R",
             "继续 Enter",
         ):
-            assert forbidden_cloze_hint not in cloze_raw and forbidden_cloze_hint not in components_raw, (
+            assert forbidden_cloze_hint not in cloze_raw and forbidden_cloze_hint not in inline_cloze_raw and forbidden_cloze_hint not in components_raw, (
                 f"Shortcut caption/key tooltip leaked in cloze UI: {forbidden_cloze_hint}"
             )
 
@@ -1926,26 +2005,28 @@ struct SpeechModelProbe {
             assert forbidden_spoken_hint not in spoken_raw, f"Shortcut caption/key tooltip leaked in SpokenDrillStageView: {forbidden_spoken_hint}"
 
         assert "按住 Space" not in session_raw, "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
-        assert ".onSubmit(" not in components_code, (
+        assert ".onSubmit(" not in inline_cloze_code and ".onSubmit(" not in components_code, (
             "InlineBlankSlot must not wire TextField.onSubmit directly; VerificationKeyEventMonitor owns customizable confirmOrAdvance"
         )
         assert "ClozeKeyboardRouting.resolveConfirm(" in sprint_code, (
             "ReviewVerificationSprintView must route Cloze keyboard confirm through ClozeKeyboardRouting.resolveConfirm"
         )
-        assert "proposedWidth.isFinite" in components_code, (
+        assert "proposedWidth.isFinite" in inline_cloze_code, (
             "InlineClozeFlowLayout.sizeThatFits must guard against non-finite (.infinity) width proposals"
         )
 
-        # 8. Runtime unit probe of InlineClozeTokenizer & ClozeKeyboardRouting
-        tokenizer_probe = r"""
+        # 8. Runtime unit probe of InlineClozeTokenizer, ClozeKeyboardRouting & DrillClipAudioController.skip(by:)
+        probe_wav = _write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
+        tokenizer_probe = f"""
 import Foundation
 import IELTSData
 @testable import IELTSViews
 
 @main
-struct InlineClozeTokenizerProbe {
-    static func main() throws {
-        func summarize(_ template: String) -> [[String: Any]] {
+struct InlineClozeTokenizerProbe {{
+    @MainActor
+    static func main() throws {{
+        func summarize(_ template: String) -> [[String: Any]] {{
             let p = ClozeDrillPayload(
                 template: template,
                 blanks: [
@@ -1955,32 +2036,59 @@ struct InlineClozeTokenizerProbe {
                 ],
                 stimulus: ClozeStimulus(kind: .transferPrompt)
             )
-            return InlineClozeTokenizer.tokenize(p.templateSegments()).map { tok in
-                switch tok {
+            return InlineClozeTokenizer.tokenize(p.templateSegments()).map {{ tok in
+                switch tok {{
                 case .word(_, let text, let glued):
                     return ["kind": "word", "text": text, "glued": glued]
                 case .blank(_, let index, let leading, let trailing, let glued):
                     return ["kind": "blank", "index": index, "leading": leading, "trailing": trailing, "glued": glued]
                 case .lineBreak:
                     return ["kind": "break"]
-                }
-            }
-        }
+                }}
+            }}
+        }}
 
-        func routeLabel(_ blanks: [Int], _ inputs: [Int: String], _ focused: Int?) -> String {
-            switch ClozeKeyboardRouting.resolveConfirm(blankIndices: blanks, inputs: inputs, focusedBlankIndex: focused) {
-            case .focusBlank(let idx): return "focus:\(idx)"
+        func routeLabel(_ blanks: [Int], _ inputs: [Int: String], _ focused: Int?) -> String {{
+            switch ClozeKeyboardRouting.resolveConfirm(blankIndices: blanks, inputs: inputs, focusedBlankIndex: focused) {{
+            case .focusBlank(let idx): return "focus:\\(idx)"
             case .submit: return "submit"
             case nil: return "nil"
-            }
-        }
+            }}
+        }}
+
+        // Runtime DrillClipAudioController.skip(by:) slice-clamped probe
+        let wavURL = URL(fileURLWithPath: {json.dumps(str(probe_wav))})
+        let audio = DrillClipAudioController()
+        let stimulus = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 10.0, audioEndSec: 22.0)
+        audio.configureSlice(trackKey: "listening-drill:77", url: wavURL, stimulus: stimulus, drillId: 77, autoPlay: false)
+        let deadline = Date(timeIntervalSinceNow: 5.0)
+        while !audio.isReady && Date() < deadline {{
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }}
+        let ready = audio.isReady
+        let clipDuration = audio.clipDurationSec
+        audio.skip(by: 5.0)
+        let afterFwd1 = audio.currentRelativeTime
+        let secAfterFwd1 = audio.relativeWholeSecondState.displayedSecond
+        audio.skip(by: 5.0)
+        let afterFwd2 = audio.currentRelativeTime
+        audio.skip(by: 50.0)
+        let afterOvershoot = audio.currentRelativeTime
+        audio.skip(by: -5.0)
+        let afterBack1 = audio.currentRelativeTime
+        audio.skip(by: -100.0)
+        let afterUndershoot = audio.currentRelativeTime
+        audio.skip(by: .nan)
+        let afterNaN = audio.currentRelativeTime
+        let pausedAfterSkips = !audio.isPlaying
+        audio.cleanup()
 
         let out: [String: Any] = [
-            "trailing_dot": summarize("Learn how to {{1}} model {{2}}."),
-            "leading_blank": summarize("{{1}} compelling factor."),
-            "quotes_and_possessive": summarize("He called “{{1}}”, and {{2}}’s work."),
-            "adjacent_dash": summarize("Costs rose {{1}}% in {{2}}–{{3}}."),
-            "newline": summarize("Line one {{1}}.\nLine two {{2}}."),
+            "trailing_dot": summarize("Learn how to {{{{1}}}} model {{{{2}}}}."),
+            "leading_blank": summarize("{{{{1}}}} compelling factor."),
+            "quotes_and_possessive": summarize("He called “{{{{1}}}}”, and {{{{2}}}}’s work."),
+            "adjacent_dash": summarize("Costs rose {{{{1}}}}% in {{{{2}}}}–{{{{3}}}}."),
+            "newline": summarize("Line one {{{{1}}}}.\\nLine two {{{{2}}}}."),
             "route_b1_filled_b2_empty": routeLabel([1, 2], [1: "repair", 2: "   "], 1),
             "route_b1_empty_b2_filled": routeLabel([1, 2], [1: "", 2: "planes"], 2),
             "route_three_blanks_advance_forward": routeLabel([1, 2, 3], [1: "", 2: "mid", 3: ""], 2),
@@ -1989,10 +2097,20 @@ struct InlineClozeTokenizerProbe {
             "route_all_filled_submits": routeLabel([1, 2], [1: "repair", 2: "planes"], 2),
             "route_single_empty": routeLabel([1], [1: "  "], 1),
             "route_single_filled": routeLabel([1], [1: "Another"], 1),
+            "skip_ready": ready,
+            "skip_clip_duration": clipDuration,
+            "skip_after_fwd1": afterFwd1,
+            "skip_sec_after_fwd1": secAfterFwd1,
+            "skip_after_fwd2": afterFwd2,
+            "skip_after_overshoot": afterOvershoot,
+            "skip_after_back1": afterBack1,
+            "skip_after_undershoot": afterUndershoot,
+            "skip_after_nan": afterNaN,
+            "skip_paused_preserved": pausedAfterSkips,
         ]
         print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
-    }
-}
+    }}
+}}
 """
         tok_out = compile_and_run_swift(
             tmp_path,
@@ -2024,3 +2142,13 @@ struct InlineClozeTokenizerProbe {
         assert tok["route_all_filled_submits"] == "submit"
         assert tok["route_single_empty"] == "focus:1"
         assert tok["route_single_filled"] == "submit"
+        assert tok["skip_ready"] is True
+        assert tok["skip_clip_duration"] == pytest.approx(17.5, abs=0.05)
+        assert tok["skip_after_fwd1"] == pytest.approx(5.0, abs=0.05)
+        assert tok["skip_sec_after_fwd1"] == 5
+        assert tok["skip_after_fwd2"] == pytest.approx(10.0, abs=0.05)
+        assert tok["skip_after_overshoot"] == pytest.approx(17.5, abs=0.05)
+        assert tok["skip_after_back1"] == pytest.approx(12.5, abs=0.05)
+        assert tok["skip_after_undershoot"] == pytest.approx(0.0, abs=0.05)
+        assert tok["skip_after_nan"] == pytest.approx(0.0, abs=0.05)
+        assert tok["skip_paused_preserved"] is True

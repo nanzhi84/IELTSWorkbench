@@ -49,7 +49,7 @@ struct ClozeDrillStageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if isRequeueRetry {
-                DSChip("本轮重测", tone: .muted, size: .compact)
+                VerificationRetryBadge()
                     .padding(.bottom, DS.Space.s4)
             }
 
@@ -73,11 +73,7 @@ struct ClozeDrillStageView: View {
     private var stimulusSection: some View {
         switch payload.stimulus.kind {
         case .audioClip:
-            ListeningDrillSliceAudioBar(
-                audioController: audioController,
-                trackKey: "listening-drill:\(drill.id)",
-                onReplay: onReplayAudio
-            )
+            listeningAudioBar
 
         case .passageBlock:
             if drill.readingPassageBlocks.isEmpty {
@@ -85,12 +81,7 @@ struct ClozeDrillStageView: View {
             } else {
                 VStack(alignment: .leading, spacing: DS.Space.s4) {
                     ForEach(drill.readingPassageBlocks) { block in
-                        VStack(alignment: .leading, spacing: DS.Space.s1) {
-                            if !block.label.isEmpty && block.label.count <= 12 {
-                                Text(block.label)
-                                    .font(DS.Font.bodyStrong)
-                                    .foregroundStyle(DS.Color.inkSecondary)
-                            }
+                        VerificationLabeledSection((!block.label.isEmpty && block.label.count <= 12) ? block.label : nil) {
                             Text(block.text)
                                 .font(DS.Font.reading)
                                 .foregroundStyle(DS.Color.ink)
@@ -98,7 +89,6 @@ struct ClozeDrillStageView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .textSelection(.enabled)
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
@@ -130,7 +120,7 @@ struct ClozeDrillStageView: View {
     }
 
     private var promptActionRow: some View {
-        VerificationStageActionRow {
+        SprintActionRow(topPadding: DS.Space.s2) {
             DSPrimaryButton("提交", isDisabled: !canSubmit, tooltip: "提交判分", action: onSubmit)
         }
     }
@@ -169,7 +159,7 @@ struct ClozeDrillStageView: View {
                     .textSelection(.enabled)
             }
 
-            VerificationStageActionRow {
+            SprintActionRow(topPadding: DS.Space.s2) {
                 if payload.stimulus.kind == .audioClip {
                     DSTextButton("重播切片", icon: .rotateRight, muted: true, flushRail: .leading, tooltip: "重播切片", action: onReplayAudio)
                 }
@@ -262,19 +252,9 @@ struct ClozeDrillStageView: View {
         }
         return result
     }
-}
 
-private struct ListeningDrillSliceAudioBar: View {
-    @ObservedObject var audioController: DrillClipAudioController
-    let trackKey: String
-    let onReplay: () -> Void
-
-    @State private var isScrubbing = false
-    @State private var scrubPreviewSeconds: Double = 0
-    @State private var isTrackHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
+    private var listeningAudioBar: some View {
+        let trackKey = "listening-drill:\(drill.id)"
         let isActive = audioController.activeTrackKey == trackKey
         let isReady = isActive && audioController.isReady
         let isPlaying = isActive && audioController.isPlaying
@@ -282,184 +262,42 @@ private struct ListeningDrillSliceAudioBar: View {
         let errorMessage = isActive ? audioController.loadErrorMessage : nil
         let clipDuration = isActive ? audioController.clipDurationSec : 0
         let canInteract = isReady || isLoading
-        let rateTitle = AudioPlayerFormatting.formatRate(audioController.playbackRate)
 
-        Group {
-            if let errorMessage, !errorMessage.isEmpty, !canInteract {
-                HStack(alignment: .center, spacing: DS.Space.s2) {
-                    Reicon(.volumeSlash, size: .body, color: DS.Color.inkSecondary)
-                    Text(errorMessage)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineLimit(2)
-                    Spacer(minLength: DS.Space.s2)
-                    DSTextButton("重试", muted: true, flushRail: .trailing, action: onReplay)
-                }
-            } else {
-                HStack(alignment: .center, spacing: DS.Space.s3) {
-                    DSIconButton(
-                        isPlaying ? .pause3 : .play3,
-                        label: isPlaying ? "暂停切片音频" : "播放切片音频",
-                        tooltip: isPlaying ? "暂停" : "播放",
-                        layout: .flushSlot,
-                        iconSize: .standard,
-                        isAccented: canInteract,
-                        isDisabled: !canInteract
-                    ) {
-                        if isActive { audioController.togglePlayPause() } else { onReplay() }
-                    }
-
-                    DSIconButton(
-                        .rotateRight,
-                        label: "重播切片",
-                        tooltip: "重播切片",
-                        layout: .compactSlot,
-                        iconSize: .body,
-                        isDisabled: !canInteract,
-                        action: onReplay
-                    )
-
-                    SliceProgressScrubber(
-                        timeState: audioController.relativeTimeState,
-                        duration: clipDuration,
-                        isActive: isActive,
-                        isScrubEnabled: isReady && clipDuration > 0,
-                        isScrubbing: $isScrubbing,
-                        scrubPreviewSeconds: $scrubPreviewSeconds,
-                        isTrackHovered: $isTrackHovered,
-                        reduceMotion: reduceMotion,
-                        onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
-                        onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
-                        onCancelScrub: { audioController.cancelScrub() }
-                    )
-                    .frame(maxWidth: .infinity)
-
-                    if isLoading {
-                        ProgressView().controlSize(.small)
-                    }
-
-                    SliceRelativeTimeLeaf(
-                        wholeSecondState: audioController.relativeWholeSecondState,
-                        duration: clipDuration,
-                        isActive: isActive,
-                        isScrubbing: isScrubbing,
-                        scrubPreviewSeconds: scrubPreviewSeconds
-                    )
-
-                    if canInteract {
-                        DesktopMenuButton(
-                            title: rateTitle,
-                            chevron: .none,
-                            style: .muted,
-                            flushRail: .trailing,
-                            compactSlot: true,
-                            debugId: "drill-slice-speed-menu",
-                            alignment: .trailing,
-                            tooltip: "播放速度"
-                        ) {
-                            DrillClipAudioController.supportedRates.map { rate in
-                                let label = AudioPlayerFormatting.formatRate(rate)
-                                return .item(
-                                    id: "drill-speed-\(label)",
-                                    title: label,
-                                    isSelected: abs(audioController.playbackRate - rate) < 0.01
-                                ) {
-                                    audioController.setPlaybackRate(rate)
-                                }
-                            }
-                        }
-                    } else {
-                        Text(rateTitle)
-                            .font(DS.Font.bodyTabular)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .opacity(DS.Color.disabledOpacity)
-                            .fixedSize()
-                    }
-                }
+        return AudioPlayerBar(
+            timeState: audioController.relativeTimeState,
+            wholeSecondState: audioController.relativeWholeSecondState,
+            isActiveTrack: isActive,
+            isPlaying: isPlaying,
+            isLoading: isLoading,
+            isPlayEnabled: canInteract,
+            isScrubEnabled: isReady && clipDuration > 0,
+            isSkipEnabled: isReady && clipDuration > 0,
+            isSpeedMenuEnabled: canInteract,
+            isTimeHighlighted: isReady,
+            duration: clipDuration,
+            playbackRate: audioController.playbackRate,
+            supportedRates: DrillClipAudioController.supportedRates,
+            errorMessage: errorMessage,
+            secondaryControls: .persistent,
+            accessibilityLabel: "听力切片音频",
+            playLabel: "播放切片音频",
+            pauseLabel: "暂停切片音频",
+            playTooltip: "播放",
+            pauseTooltip: "暂停",
+            speedMenuDebugId: "drill-slice-speed-menu",
+            onTogglePlayPause: {
+                if isActive { audioController.togglePlayPause() } else { onReplayAudio() }
+            },
+            onSkip: { audioController.skip(by: $0) },
+            onSelectPlaybackRate: { audioController.setPlaybackRate($0) },
+            onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
+            onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
+            onCancelScrub: { audioController.cancelScrub() }
+        ) {
+            if !canInteract, let errorMessage, !errorMessage.dsTrimmed.isEmpty {
+                DSTextButton("重试", muted: true, flushRail: .trailing, action: onReplayAudio)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-private struct SliceRelativeTimeLeaf: View {
-    @ObservedObject var wholeSecondState: AudioPlaybackWholeSecondState
-    let duration: Double
-    let isActive: Bool
-    let isScrubbing: Bool
-    let scrubPreviewSeconds: Double
-
-    var body: some View {
-        let elapsed = isScrubbing
-            ? AudioPlayerFormatting.formatTime(scrubPreviewSeconds)
-            : (isActive ? AudioPlayerFormatting.formatWholeSeconds(wholeSecondState.displayedSecond) : "00:00")
-        HStack(spacing: DS.Space.s1) {
-            Text(elapsed).foregroundStyle(DS.Color.ink)
-            Text("/").foregroundStyle(DS.Color.inkSecondary)
-            Text(AudioPlayerFormatting.formatTime(duration)).foregroundStyle(DS.Color.inkSecondary)
-        }
-        .font(DS.Font.bodyTabular)
-        .fixedSize()
-    }
-}
-
-private struct SliceProgressScrubber: View {
-    @ObservedObject var timeState: AudioPlaybackTimeState
-    let duration: Double
-    let isActive: Bool
-    let isScrubEnabled: Bool
-    @Binding var isScrubbing: Bool
-    @Binding var scrubPreviewSeconds: Double
-    @Binding var isTrackHovered: Bool
-    let reduceMotion: Bool
-    let onScrubPreview: (Double) -> Void
-    let onCommitScrub: (Double) -> Void
-    let onCancelScrub: () -> Void
-
-    var body: some View {
-        GeometryReader { proxy in
-            let w = proxy.size.width.isFinite ? max(1, proxy.size.width) : 1
-            let dur = duration.isFinite && duration > 0 ? duration : 0
-            let current = isScrubbing ? scrubPreviewSeconds : (isActive ? timeState.currentTime : 0)
-            let progressX = dur > 0 ? w * min(max(current / dur, 0), 1) : 0
-            let showKnob = isScrubEnabled && (isTrackHovered || isScrubbing)
-
-            ZStack(alignment: .leading) {
-                Capsule().fill(DS.Color.hairline).frame(height: 4)
-                Capsule()
-                    .fill(isScrubEnabled ? DS.Color.accent : DS.Color.chartMuted)
-                    .frame(width: progressX, height: 4)
-                    .allowsHitTesting(false)
-                Circle()
-                    .fill(DS.Color.accent)
-                    .frame(width: 12, height: 12)
-                    .opacity(showKnob ? 1 : 0)
-                    .offset(x: max(0, min(w - 12, progressX - 6)))
-                    .allowsHitTesting(false)
-                    .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: showKnob)
-            }
-            .frame(height: 20)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard isScrubEnabled, dur > 0, value.location.x.isFinite else { return }
-                        isScrubbing = true
-                        let preview = min(max(value.location.x / w, 0), 1) * dur
-                        scrubPreviewSeconds = preview
-                        onScrubPreview(preview)
-                    }
-                    .onEnded { value in
-                        isScrubbing = false
-                        guard isScrubEnabled, dur > 0, value.location.x.isFinite else {
-                            onCancelScrub()
-                            return
-                        }
-                        onCommitScrub(min(max(value.location.x / w, 0), 1) * dur)
-                    }
-            )
-            .dsTrackHover($isTrackHovered)
-        }
-        .frame(height: 20)
     }
 }

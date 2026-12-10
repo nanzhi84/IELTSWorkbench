@@ -26,7 +26,7 @@ struct SpokenDrillStageView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s6) {
             if isRequeueRetry {
-                DSChip("本轮重测", tone: .muted, size: .compact)
+                VerificationRetryBadge()
             }
 
             examinerPromptSection
@@ -49,27 +49,18 @@ struct SpokenDrillStageView: View {
 
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             if !drill.examinerQuestion.isEmpty || drill.questionAudioURL != nil {
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    HStack(alignment: .center, spacing: DS.Space.s2) {
-                        Text("Part \(drill.speakingTurnPart)")
-                            .font(DS.Font.bodyStrong)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                        Spacer(minLength: DS.Space.s2)
-                        if drill.questionAudioURL != nil {
-                            if isLoadingQuestion {
-                                ProgressView().controlSize(.small)
-                            }
-                            DSTextButton(
-                                isPlayingQuestion ? "暂停考官原音" : "重播考官问题",
-                                icon: isPlayingQuestion ? .pause3 : .volumeHigh,
-                                muted: !isPlayingQuestion,
-                                flushRail: .trailing,
-                                tooltip: "重播考官问题",
-                                action: onToggleQuestionAudio
-                            )
-                        }
+                VerificationLabeledSection("Part \(drill.speakingTurnPart)", spacing: DS.Space.s2) {
+                    if drill.questionAudioURL != nil {
+                        shortAudioButton(
+                            isPlaying: isPlayingQuestion,
+                            isLoading: isLoadingQuestion,
+                            playTitle: "重播考官问题",
+                            pauseTitle: "暂停考官原音",
+                            tooltip: "重播考官问题",
+                            action: onToggleQuestionAudio
+                        )
                     }
-
+                } content: {
                     if !drill.examinerQuestion.isEmpty {
                         Text(drill.examinerQuestion)
                             .font(DS.Font.title)
@@ -85,13 +76,9 @@ struct SpokenDrillStageView: View {
                             .foregroundStyle(DS.Color.inkSecondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            VStack(alignment: .leading, spacing: DS.Space.s1) {
-                Text("回答意图")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(DS.Color.inkSecondary)
+            VerificationLabeledSection("回答意图") {
                 Text(payload.intentZh)
                     .font(DS.Font.reading)
                     .foregroundStyle(DS.Color.ink)
@@ -180,7 +167,7 @@ struct SpokenDrillStageView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            VerificationStageActionRow {
+            SprintActionRow(topPadding: DS.Space.s2) {
                 if state.isRecording {
                     HStack(alignment: .center, spacing: DS.Space.s3) {
                         DSTextButton("取消", muted: true, flushRail: .leading, tooltip: "取消本次录音", action: onCancelRecording)
@@ -312,16 +299,12 @@ struct SpokenDrillStageView: View {
                 trailingEmphasized: !eval.meetsMinWordCount
             )
 
-            VStack(alignment: .leading, spacing: DS.Space.s1) {
-                Text("离线识别结果")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(DS.Color.inkSecondary)
+            VerificationLabeledSection("离线识别结果") {
                 Text(buildHighlightedTranscript(eval))
                     .lineSpacing(DS.Font.lineSpacingReading)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             if !eval.passed {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
@@ -349,27 +332,18 @@ struct SpokenDrillStageView: View {
             }
 
             if !eval.passed {
-                VStack(alignment: .leading, spacing: DS.Space.s1) {
-                    HStack(alignment: .center, spacing: DS.Space.s2) {
-                        Text("参考示范")
-                            .font(DS.Font.bodyStrong)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                        Spacer(minLength: DS.Space.s2)
-                        if drill.modelAnswerAudioURL != nil {
-                            if isLoadingModel {
-                                ProgressView().controlSize(.small)
-                            }
-                            DSTextButton(
-                                isPlayingModel ? "暂停示范" : "试听示范",
-                                icon: isPlayingModel ? .pause3 : .volumeHigh,
-                                muted: !isPlayingModel,
-                                flushRail: .trailing,
-                                tooltip: "试听示范发音",
-                                action: onToggleModelAudio
-                            )
-                        }
+                VerificationLabeledSection("参考示范") {
+                    if drill.modelAnswerAudioURL != nil {
+                        shortAudioButton(
+                            isPlaying: isPlayingModel,
+                            isLoading: isLoadingModel,
+                            playTitle: "试听示范",
+                            pauseTitle: "暂停示范",
+                            tooltip: "试听示范发音",
+                            action: onToggleModelAudio
+                        )
                     }
-
+                } content: {
                     Text(payload.referenceAnswer)
                         .font(DS.Font.reading)
                         .foregroundStyle(DS.Color.ink)
@@ -383,10 +357,9 @@ struct SpokenDrillStageView: View {
                             .foregroundStyle(DS.Color.inkSecondary)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            VerificationStageActionRow {
+            SprintActionRow(topPadding: DS.Space.s2) {
                 DSPrimaryButton(
                     (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
                     tooltip: "继续",
@@ -394,6 +367,28 @@ struct SpokenDrillStageView: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder
+    private func shortAudioButton(
+        isPlaying: Bool,
+        isLoading: Bool,
+        playTitle: String,
+        pauseTitle: String,
+        tooltip: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        if isLoading {
+            ProgressView().controlSize(.small)
+        }
+        DSTextButton(
+            isPlaying ? pauseTitle : playTitle,
+            icon: isPlaying ? .pause3 : .volumeHigh,
+            muted: !isPlaying,
+            flushRail: .trailing,
+            tooltip: tooltip,
+            action: action
+        )
     }
 
     private func diagnosticLine(_ text: String) -> some View {
