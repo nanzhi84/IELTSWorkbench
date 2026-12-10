@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Source Naming Normalization & 4-Skill Natural Ordering
-
 public enum StudyClipSourceOrganizer {
     public static let unclassifiedDisplayName = "未归类来源"
     private static let cambridgeWritingCodeRegex = DataDomainUtil.rx(
@@ -190,8 +188,6 @@ public enum StudyClipSourceOrganizer {
     }
 }
 
-// MARK: - Consolidation Mode, Diff & State Machine Types
-
 public enum ConsolidationMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case audioDictation = "audio_dictation"
     case contextCloze = "context_cloze"
@@ -362,8 +358,6 @@ public struct PreparedClipConsolidationMetadata: Hashable, Sendable {
     public let cloze: ClozePrompt
 }
 
-// MARK: - Pure Consolidation Engine (A+C 3-Tier Cooldown + 21-Day Spot-Check)
-
 public enum StudyClipConsolidationEngine {
     public static let masteryTargetStreak = 3
     public static let longTermSpotCheckDays = 21
@@ -384,8 +378,6 @@ public enum StudyClipConsolidationEngine {
         f.formatOptions = [.withInternetDateTime]
         return f
     }()
-
-    // MARK: - Clip Shape & Smart Routing
 
     private static func analyzeShape(for clip: StudyClip) -> (
         display: ResolvedClipDisplay, wc: Int, distinct: Bool, full: Bool,
@@ -521,8 +513,6 @@ public enum StudyClipConsolidationEngine {
             ($0 == .audioDictation && !isMuted) || ($0 == .contextCloze && s.hasUsableCloze) || ($0 == .cueToExpression && hasCue)
         } ?? .sentenceRecall
     }
-
-    // MARK: - Cloze Prompt, Anti-Spoiler Masking, Hints & Spelling Diff
 
     private static func buildClozePrompt(
         cleaned: (sentence: String, highlightStart: Int, highlightEnd: Int), display: ResolvedClipDisplay
@@ -905,8 +895,6 @@ public enum StudyClipConsolidationEngine {
         if suf > 0 { push(String(a[(m - suf)..<m]), .matched) }
         return segs
     }
-
-    // MARK: - Local Calendar-Day Cooldown & A+C State Machine
 
     private enum FastTimestampParseResult {
         case local(y: Int, mo: Int, d: Int, h: Int, mi: Int, s: Int, ns: Int)

@@ -1,5 +1,3 @@
-"""Unit tests for the isolated visual acceptance harness (`scripts/capture_ui_screenshots.py`)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -14,7 +12,6 @@ from conftest import FIXTURES_DIR, REPO_ROOT, init_db, load_script_module, open_
 
 SPEAKING_FIXTURE = FIXTURES_DIR / "speaking_session_sample.json"
 harness = load_script_module("capture_ui_screenshots", REPO_ROOT / "scripts" / "capture_ui_screenshots.py")
-
 
 class TestIsolatedVisualDatabase:
     def test_clones_db_and_attachments_and_seeds_speaking_without_touching_source(self, tmp_path: Path) -> None:
@@ -45,13 +42,11 @@ class TestIsolatedVisualDatabase:
             speaking_fixture=SPEAKING_FIXTURE,
         )
 
-        # 1. Source DB must be completely untouched
         assert hashlib.sha256(prod_db.read_bytes()).hexdigest() == before_sha
         assert prod_db.stat().st_mtime_ns == before_mtime
         with sqlite3.connect(f"file:{prod_db}?mode=ro", uri=True) as src_conn:
             assert src_conn.execute("SELECT COUNT(*) FROM speaking_sessions;").fetchone()[0] == 0
 
-        # 2. Isolated temp DB has original rows + seeded Speaking session, turns, and practice_log
         assert temp_db.is_file()
         assert summary["cloned_from_production"] is True
         assert summary["attachments_cloned"] is True
@@ -73,16 +68,13 @@ class TestIsolatedVisualDatabase:
             assert json.loads(speaking_log[2]) == {"fc": 6.5, "lr": 6.5, "gra": 6.0, "p": 6.5}
             assert speaking_log[3] == summary["speaking_seed"]["speaking_session_id"]
 
-        # 3. Cloned attachment is a real file inside isolated work_dir (no symlink escape)
         cloned_img = work_dir / "attachments" / "images" / "chart_sample.png"
         assert cloned_img.is_file() and not cloned_img.is_symlink()
         assert cloned_img.read_bytes() == prod_img.read_bytes()
 
-        # 4. Re-seeding without force is an idempotent no-op
         second_seed = harness.seed_speaking_session(temp_db, fixture_path=SPEAKING_FIXTURE)
         assert second_seed["seeded"] is False
         assert second_seed["existing_speaking_sessions"] == 1
-
 
 class TestCaptureEnvProtocolAndHelpers:
     def test_parse_size_and_png_dimensions(self, tmp_path: Path) -> None:

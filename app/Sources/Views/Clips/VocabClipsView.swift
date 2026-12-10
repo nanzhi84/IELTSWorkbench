@@ -2,7 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-/// Page 4: Unified Study Clips (`词句`) — 2-column Master-Detail + Consolidation Sprint (§4.5).
 public struct VocabClipsView: View {
     private static let clipsSprintNotification = Notification.Name("IELTSCaptureSetClipsSprint")
     private static let clipsHoverNotification = Notification.Name("IELTSCaptureClipsHover")
@@ -219,8 +218,6 @@ public struct VocabClipsView: View {
         else { exitConsolidationSprint() }
     }
 
-    // MARK: - 2-Column Browse Workspace & Toolbar
-
     private var browseWorkspace: some View {
         VStack(spacing: 0) {
             browseToolbar
@@ -358,8 +355,6 @@ public struct VocabClipsView: View {
         }
     }
 
-    // MARK: - Resizable 2-Column Split (32%, min 280pt)
-
     private func masterDetailSplitPane(isSplitVisible: Bool) -> some View {
         let isSplitActive = isActive && !isConsolidating && isSplitVisible
         let activeSelectedClip = selectedClip
@@ -451,8 +446,6 @@ public struct VocabClipsView: View {
         .onHover { searchRevealBox.value.setHovered($0, source: 1) }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isSearchBarVisible)
     }
-
-    // MARK: - Search, Selection, Indexing & Keyboard Navigation
 
     private func openSearch(seedText: String?) {
         if let seedText, !seedText.isEmpty { searchQuery.append(seedText) }
@@ -616,8 +609,6 @@ public struct VocabClipsView: View {
         clipsEpoch &+= 1
         recomputeFilteredRows()
     }
-
-    // MARK: - Async Data Loading & Optimistic Off-MainActor SQLite Mutations
 
     private nonisolated static func isClipConsolidatable(_ clip: StudyClip, now: Date) -> Bool {
         !clip.isMastered || (StudyClipConsolidationEngine.daysSinceLastVerification(for: clip, now: now) ?? -1)
@@ -942,8 +933,6 @@ public struct VocabClipsView: View {
     }
 }
 
-// MARK: - Isolated Leaf Observation Hosts & Command Box
-
 @MainActor
 final class ClipsDetailCommandBox: ObservableObject {
     @Published var focusNoteToken = 0
@@ -1003,8 +992,6 @@ private struct ClipDetailPlaybackHost: View {
         .equatable()
     }
 }
-
-// MARK: - Precomputed Compact Row Display Model & 120fps Equatable List Row
 
 private struct CompactClipRowModel: Identifiable, Equatable, Sendable {
     let clip: StudyClip

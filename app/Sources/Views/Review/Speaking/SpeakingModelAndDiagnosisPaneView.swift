@@ -183,8 +183,6 @@ struct SpeakingModelAndDiagnosisPaneView: View {
         }
     }
 
-    // MARK: - Empty-Turns Fallback (Session Diagnosis Only)
-
     private var sessionOnlyScrollView: some View {
         ReviewProseScrollPane(
             coordinateSpaceName: Self.diagnosisScrollViewportSpace, coordinator: readingFocusCoordinator,

@@ -1,5 +1,3 @@
-"""Tests for offline local macOS dictionary parsing, formatting, and Phase A popover contracts."""
-
 from __future__ import annotations
 
 import json
@@ -8,7 +6,6 @@ from typing import Any
 
 from conftest import APP_SOURCES, REPO_ROOT, run_cli_json
 from test_design_system_lint import strip_css_and_swift_comments, strip_swift_comments_and_strings
-
 
 def _parse_dict(
     definition: str,
@@ -20,7 +17,6 @@ def _parse_dict(
     if menu_title is not None:
         body["menu_title"] = menu_title
     return run_cli_json("dictionary-parse", payload=body, timeout=15.0)
-
 
 class TestOxfordBilingualParsing:
     def test_deliberate_lettered_sections_and_per_section_pronunciations(self) -> None:
@@ -117,7 +113,6 @@ class TestOxfordBilingualParsing:
         assert entry["sections"][1]["grammar_note"] == "[go on sth]"
         assert "出去" not in json.dumps(entry["sections"], ensure_ascii=False)
 
-
 class TestOxfordEnglishParsing:
     def test_noad_glued_syllabified_headword_and_multi_pos(self) -> None:
         raw = (
@@ -181,7 +176,6 @@ class TestOxfordEnglishParsing:
         assert "with regard to the particular aspect specified" in combined
         assert "in the long term" not in combined
 
-
 class TestFallbackAndQueryUtilities:
     def test_lossless_generic_fallback_and_empty_input(self) -> None:
         entry = _parse_dict("刻意 kèyì\n用尽心思；故意地。\n例：刻意追求完美。", "刻意")["entry"]
@@ -219,7 +213,6 @@ class TestFallbackAndQueryUtilities:
             ("Look Up", None), ("查询", None),
         ):
             assert _parse_dict("", "", menu_title=title)["menu_title_term"] == expected
-
 
 class TestLocalDictionaryPopoverContracts:
     def test_zero_show_definition_calls_remain_anywhere_in_app_sources(self) -> None:

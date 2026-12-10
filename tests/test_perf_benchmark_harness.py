@@ -1,5 +1,3 @@
-"""Lightweight verification tests for `scripts/benchmark_perf.py`."""
-
 from __future__ import annotations
 
 import hashlib
@@ -17,7 +15,6 @@ from conftest import APP_DIR, REPO_ROOT, load_script_module
 BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 PROD_DB = REPO_ROOT / "data" / "ielts.db"
 bench = load_script_module("benchmark_perf", BENCH_SCRIPT)
-
 
 class TestPerfBenchmarkHarness:
     def test_darwin_telemetry_samples_current_process(self) -> None:

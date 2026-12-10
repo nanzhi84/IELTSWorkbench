@@ -2,8 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-/// Bounded-cache AppKit `NSAttributedString` inline diff builder & clip payload sanitizer
-/// shared by `WritingDraftPaperView` and `SpeakingUserAttemptPaneView`.
 enum ReviewInlineDiffBuilder {
     struct Edit: Hashable, Sendable {
         enum Mode: Hashable, Sendable { case replace, highlight }

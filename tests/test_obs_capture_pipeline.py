@@ -855,7 +855,7 @@ class TestCaptureObservabilityStaticContracts:
                       "guard presentedSheetItem == nil else { return }", "reconcileSheetPresentationState(", "markActiveSheetSaveFailed("):
             assert token in src
         idx = src.find("public final class PracticeAutoCaptureCoordinator")
-        end = src.find("// MARK: - Safari-Style", idx)
+        end = src.find("private struct PracticeLoadingProgressBar", idx)
         assert idx != -1
         assert end != -1
         assert "@Published" not in src[idx:end]
@@ -964,7 +964,6 @@ struct CoordinatorStateMachineHarness {{
             onPendingCountChanged: {{ pendingCounts.append($0) }}
         )
 
-        // Scenario 1: Rapid sequential C16 T2 Reading P1 -> P2 -> P3
         let p1 = makeReading(1, 4220, 1, 13)
         let p2 = makeReading(2, 4221, 14, 13)
         let p3 = makeReading(3, 4222, 27, 14)
@@ -1014,7 +1013,6 @@ struct CoordinatorStateMachineHarness {{
         precondition(coord.isAwaitingSheetDismissal)
         await mustWait(timeoutMs: 1000) {{ !coord.isAwaitingSheetDismissal && !coord.isPresentingSheet }}
 
-        // Scenario 2: Dismissed P2 suppressed -> Reload clears -> Clean first save
         coord.handleAutoCaptureDetected(
             draft: .objectiveTest(p2),
             fingerprint: p2.captureFingerprint,
@@ -1039,7 +1037,6 @@ struct CoordinatorStateMachineHarness {{
             fingerprint: p2.captureFingerprint, expectDismissCallback: false
         )
 
-        // Scenario 3: Tab-switch queue (!isActive) + desync recovery + Esc dismiss
         coord.isActive = false
         let tabDraft = makeReading(1, 51001, 1, 10)
         coord.handleAutoCaptureDetected(
@@ -1058,7 +1055,6 @@ struct CoordinatorStateMachineHarness {{
         coord.handleSheetDidFinishDismissing(trigger: "sheet_dismiss")
         precondition(!coord.isPresentingSheet)
 
-        // Scenario 4: Manual capture cancel + preserve terminal failures
         let manualDraft = makeReading(2, 52001, 14, 5)
         let mSheet1 = UUID()
         let manualCtx = mkCtx(
@@ -1129,7 +1125,6 @@ struct CoordinatorStateMachineHarness {{
         coord.markActiveSheetSaveFailed(sheetId: dbFailSheet)
         coord.handleSheetCancelled(sheetId: dbFailSheet, trigger: "cancel_button", expectDismissCallback: false)
 
-        // Scenario 5: Shorter revised writing essay while same-fingerprint sheet is open must queue
         let wFp = "koolearn:writing:task2:61001"
         let wUrl = "https://liuxue.koolearn.com/ielts/write/result/?id=61001"
         let w1 = CapturedWritingDraft(

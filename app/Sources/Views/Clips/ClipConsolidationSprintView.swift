@@ -2,7 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-/// Distraction-free Focus Consolidation Sprint (§4.5) implementing the A+C 3-tier cooldown + 21-day spot-check cadence.
 struct ClipConsolidationSprintView: View {
     let databaseManager: DatabaseManager
     let navigationFilter: ClipNavigationFilter
@@ -222,8 +221,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    // MARK: - 56pt Toolbar & Active Stage
-
     private var sprintToolbar: some View {
         let queueCue = queueInfo.highPriorityCount > 0 ? "高频优先 \(queueInfo.highPriorityCount) 题" : "按权重优先"
         let showProgress = (phase == .active || phase == .summary)
@@ -296,8 +293,6 @@ struct ClipConsolidationSprintView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("当前词句权重 \(clip.priority.displayName)")
     }
-
-    // MARK: - Phase A: Prompting Body
 
     private func promptingStageBody(clip: StudyClip, cache: SprintCardRenderCache) -> some View {
         let isPlaying = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
@@ -423,8 +418,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    // MARK: - Phase B: Revealed Stage Body
-
     private func revealedStageBody(clip: StudyClip, cache: SprintCardRenderCache) -> some View {
         let isFull = cache.metadata.isFullSentence
         let trimmedNote = clip.note.dsTrimmed
@@ -539,8 +532,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    // MARK: - Unified Centered Non-Active & Summary Stages
-
     private func stageMetric(_ label: String, _ value: String, accented: Bool = false) -> DSMetricColumn {
         DSMetricColumn(label: label, value: value, valueTone: accented ? DS.Color.accent : DS.Color.ink, alignment: .center)
     }
@@ -587,8 +578,6 @@ struct ClipConsolidationSprintView: View {
             secondary: ("词句", exitSprint), primary: ("再来一轮", { startSprint(includeEarlyCooldown: false) })
         )
     }
-
-    // MARK: - Sprint Lifecycle & State Transitions
 
     private func animate(_ duration: Double = 0.14, _ body: () -> Void) {
         dsWithMotion(reduceMotion: reduceMotion, duration: duration, body)
@@ -761,7 +750,6 @@ struct ClipConsolidationSprintView: View {
         advanceToNextCard()
     }
 
-    /// Applies recall transition optimistically on `MainActor` and persists FIFO on `ClipAsyncWriteQueue`.
     @discardableResult
     private func commitJudgment(for item: SprintQueueItem, passed: Bool, isOverrideFromPass: Bool) -> Bool {
         let clipId = item.clip.id
@@ -879,8 +867,6 @@ struct ClipConsolidationSprintView: View {
         onSyncMutations()
     }
 
-    // MARK: - Inline Quick Note & Pronunciation Helpers
-
     private func beginQuickNoteEdit(initial: String) {
         card.isQuickNoteRowHovered = false
         card.quickNoteDraft = initial
@@ -942,8 +928,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    // MARK: - Strict Keyboard Shortcut Separation
-
     @MainActor
     private func handleSprintKeyDown(_ event: NSEvent, _ isTextInputFocused: Bool) -> Bool {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
@@ -988,8 +972,6 @@ struct ClipConsolidationSprintView: View {
         return (key == "1" && card.passed) ? ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: true) } : false
     }
 }
-
-// MARK: - Precomputed Sprint Card Display Cache
 
 private struct SprintCardRenderCache {
     let clipId: Int64

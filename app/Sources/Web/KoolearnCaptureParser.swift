@@ -230,8 +230,6 @@ public enum KoolearnCaptureParser {
         "complete the summary", "one word only", "no more than",
     ]
 
-    // MARK: - Precompiled Regular Expressions & Entity Map
-
     private static func rx(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: p, options: o)
     }
@@ -335,8 +333,6 @@ public enum KoolearnCaptureParser {
         return items.compactMap(transform).filter { seen.insert($0).inserted }
     }
     private static func dedup(_ items: [String]) -> [String] { dedupMapped(items) { $0 } }
-
-    // MARK: - Public Entry Points
 
     public static func resolveObjectiveResultURL(
         skill: Skill, testName: String, sourceUrl: String, captureFingerprint: String,
@@ -545,8 +541,6 @@ public enum KoolearnCaptureParser {
             evictedResultApiCount: max(0, diag?.int("evicted_result_api") ?? 0)
         )
     }
-
-    // MARK: - Layer 1A: Structured Objective Test (Listening / Reading)
 
     private static func parseStructuredObjective(envelope: Envelope) -> CapturedObjectiveTestDraft? {
         envelope.networkCache.reversed().firstMapped { parseDirectObjectiveEntry(entry: $0, envelope: envelope) }
@@ -917,8 +911,6 @@ public enum KoolearnCaptureParser {
             sourceUrl: envelope.sourceUrl.webTrimmed, materials: attached.materials
         )
     }
-
-    // MARK: - Layer 1C: Structured Speaking
 
     private typealias SpeakingUserRecording = (
         childCode: String, recordingUrl: String, durationSec: Double?, timestampMs: Int64?, recordedAtISO: String?, priority: Int
@@ -1355,8 +1347,6 @@ public enum KoolearnCaptureParser {
         return pool.max { ($0.timestampMs ?? 0) < ($1.timestampMs ?? 0) } ?? pool.first
     }
 
-    // MARK: - Layer 1B: Structured Writing
-
     private typealias WritingTitleFields = (ielts: String?, tree: String?, qName: String?)
     private typealias WritingCacheContext = (
         prompt: String?, promptImageUrls: [String], promptMeta: WritingTitleFields,
@@ -1628,8 +1618,6 @@ public enum KoolearnCaptureParser {
         return tiers.compactMap { $0 }.first ?? "IELTS Writing Practice"
     }
 
-    // MARK: - Koolearn Title & Prompt Helpers
-
     private static func findTreeTestName(in cache: [CacheEntry]) -> String? {
         var coarseFallback: String?
         for entry in cache where entry.lowerURL.contains("getieltstreename") {
@@ -1715,8 +1703,6 @@ public enum KoolearnCaptureParser {
         if let nextQ { tryExtractPrompt(nextQ) }
         return (foundPrompt?.stem, foundPrompt?.images ?? [], foundPrompt?.meta ?? (nil, nil, nil), titleMeta, titleSerialNumber)
     }
-
-    // MARK: - Koolearn Question Root, Children, Options & Part Inference
 
     private static func isMockMultiPartURL(_ url: String) -> Bool {
         ["/mock", "/newmock", "/paper", "/analysis/"].contains { url.lowercased().contains($0) }
@@ -2064,8 +2050,6 @@ public enum KoolearnCaptureParser {
             ?? min(max(fallbackIndex, 1), 4)
     }
 
-    // MARK: - Structured Materials, Reading Blocks, Timed Transcripts & Groups
-
     private struct PartMaterialSeed {
         var title = ""
         var subtitle = ""
@@ -2285,8 +2269,6 @@ public enum KoolearnCaptureParser {
         catch { return warnDecode("Failed to decode explicit question_groups: \(error.localizedDescription)") }
     }
 
-    // MARK: - Reading Passage HTML / Lyric Block Parser
-
     private static func extractReadingContentBlocks(from obj: [String: Any]) -> (title: String, subtitle: String, blocks: [ContentBlock]) {
         let (qInfo, qDict, mDict) = materialSubDicts(from: obj)
         let rawCandidates = [qDict?["stem"], mDict?["stem"], qInfo?["stem"], obj["stem"], obj["passage_html"], obj["passage"]]
@@ -2454,8 +2436,6 @@ public enum KoolearnCaptureParser {
         return (title, subtitle, blocks)
     }
 
-    // MARK: - Listening Timed Transcript & Audio Extraction
-
     private static let lyricTextKeys = ["entext", "text", "en", "content"]
     private static let lyricSpeakerKeys = ["speaker", "role", "speakerName"]
     private static let lyricSortKeys = ["sortNum", "sort_num", "index"]
@@ -2587,8 +2567,6 @@ public enum KoolearnCaptureParser {
     private static func normalizeAudioURL(_ raw: String?, baseURL: String? = nil) -> String? {
         resolveValidatedHTTPMediaURL(raw, baseURL: baseURL)?.absoluteString
     }
-
-    // MARK: - Group & Material Attachment
 
     private static func attachMaterialsAndGroups(
         skill: Skill, items: [CapturedQuestionDraft], partMaterialSeeds: [Int: PartMaterialSeed],
@@ -2773,8 +2751,6 @@ public enum KoolearnCaptureParser {
         }
         return options.count >= 2 ? options : nil
     }
-
-    // MARK: - Cache Ordering, Fingerprint & Normalization Utilities
 
     private static func parseCacheEntries(_ raw: Any?) -> [CacheEntry] {
         guard let list = raw as? [[String: Any]] else { return [] }
@@ -3064,8 +3040,6 @@ public enum KoolearnCaptureParser {
         }
         return extractAnswerValues(raw, diagnostics: diagnostics)
     }
-
-    // MARK: - Fast-Path Regex, HTML, Entity & Image Helpers
 
     private static func firstInt(in text: String) -> Int? {
         var digits: [UInt8] = []

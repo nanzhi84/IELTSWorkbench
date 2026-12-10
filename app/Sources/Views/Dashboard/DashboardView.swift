@@ -2,7 +2,6 @@ import IELTSData
 import IELTSWeb
 import SwiftUI
 
-/// Page 1: Dashboard (`总览`) — Apple-Minimal Open Canvas (§4.2).
 public struct DashboardView: View {
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?

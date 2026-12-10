@@ -1,8 +1,6 @@
 import IELTSData
 import SwiftUI
 
-// MARK: - Domain-Scoped Clips Helpers (Zero Cross-Module Extensions on IELTSData/Foundation)
-
 enum ClipsHelpers {
     static func chipTone(for priority: StudyClipPriority) -> DSChip.Tone {
         switch priority {
@@ -72,9 +70,6 @@ struct ClipItemActions {
     let onRequestDelete: (StudyClip) -> Void
 }
 
-// MARK: - Serialized Background SQLite Queue
-
-/// Serialized FIFO background queue for all `study_clips` SQLite mutations and write-ordered reloads.
 final class ClipAsyncWriteQueue: @unchecked Sendable {
     static let shared = ClipAsyncWriteQueue()
     private let queue = DispatchQueue(label: "ielts.workbench.clips.db-writes", qos: .userInitiated)
@@ -96,8 +91,6 @@ final class ClipAsyncWriteQueue: @unchecked Sendable {
         }
     }
 }
-
-// MARK: - Unified Context Sentence Highlighter with Bounded O(1) Cache (§1.1 & §4.5)
 
 enum ClipContextHighlighter {
     private struct CacheKey: Hashable {

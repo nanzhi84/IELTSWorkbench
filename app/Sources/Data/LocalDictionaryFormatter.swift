@@ -35,7 +35,6 @@ public struct LocalDictionaryEntry: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Pure, offline parser and formatter for plain-text definitions returned by macOS's local DictionaryServices.
 public enum LocalDictionaryFormatter {
     private static let outerTrimCharacters = CharacterSet(charactersIn: "\"'“”‘’()[]{}.,;:!?—–-·•")
     private static let headwordTrimCharacters = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "·•,;"))
@@ -181,8 +180,6 @@ public enum LocalDictionaryFormatter {
         return out
     }
 
-    // MARK: - Query & URL Normalization
-
     public static func normalizeQuery(_ raw: String) -> String {
         guard !raw.isEmpty else { return "" }
         let s = DataDomainUtil.normalizeLineEndings(
@@ -233,8 +230,6 @@ public enum LocalDictionaryFormatter {
         return nil
     }
 
-    // MARK: - Main Parser Entry Point
-
     public static func parse(
         definition: String, queriedTerm: String, preferredAccent: ClipSpeechAccent = .british
     ) -> LocalDictionaryEntry? {
@@ -250,8 +245,6 @@ public enum LocalDictionaryFormatter {
         }
         return parseGenericFallback(raw: raw, queriedTerm: query, preferredAccent: preferredAccent)
     }
-
-    // MARK: - Format Detection
 
     private static func isOxfordBilingualFormat(_ text: String) -> Bool {
         var foundE2 = false
@@ -287,8 +280,6 @@ public enum LocalDictionaryFormatter {
             format: format, sections: sections, rawText: raw
         )
     }
-
-    // MARK: - Oxford Simplified Chinese–English Parser
 
     private static func parseOxfordBilingual(raw: String, queriedTerm: String, preferredAccent: ClipSpeechAccent) -> LocalDictionaryEntry? {
         let line = collapseInlineSpaces(raw, collapseNewlines: true)
@@ -683,8 +674,6 @@ public enum LocalDictionaryFormatter {
         return formatBrEAmEPair(bre: bre, ame: ame, preferredAccent: preferredAccent)
     }
 
-    // MARK: - Oxford English (NOAD / ODE) Parser
-
     private static func parseOxfordEnglish(raw: String, queriedTerm: String, preferredAccent: ClipSpeechAccent) -> LocalDictionaryEntry? {
         let line = collapseInlineSpaces(raw, collapseNewlines: true)
         guard !line.isEmpty else { return nil }
@@ -898,8 +887,6 @@ public enum LocalDictionaryFormatter {
         return (matchedPhrase, pron, LocalDictionarySection(label: sectionLabel, senses: senses, isPromotedMatch: true))
     }
 
-    // MARK: - Lossless Generic Fallback & Helpers
-
     private static func parseGenericFallback(raw: String, queriedTerm: String, preferredAccent: ClipSpeechAccent) -> LocalDictionaryEntry {
         let ipa = PhoneticFormatter.extractStandardIPA(fromDefinition: raw, queriedTerm: queriedTerm, preferredAccent: preferredAccent)
         let lines = raw.split(separator: "\n").compactMap {
@@ -914,7 +901,6 @@ public enum LocalDictionaryFormatter {
 
     private static func cleanHeadwordDisplay(_ raw: String) -> String { raw.trimmingCharacters(in: headwordTrimCharacters) }
 
-    /// Zero-regex UTF-8 whitespace collapser (`[ \t\u00A0]+` or `[ \t\n\u00A0]+` -> `" "`), zero-allocation when clean.
     private static func collapseInlineSpaces(_ text: String, collapseNewlines: Bool) -> String {
         var work = text
         return work.withUTF8 { buf in

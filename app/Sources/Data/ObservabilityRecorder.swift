@@ -10,7 +10,6 @@ public struct ObservabilityRecorderStats: Codable, Equatable, Hashable, Sendable
     public let is_timer_scheduled: Bool
 }
 
-/// Non-blocking observability recorder with `os_unfair_lock` staging and zero-idle coalesced flush timer.
 public actor ObservabilityRecorder {
     public nonisolated let sessionId: String
     private let flushBatchSize: Int
@@ -49,8 +48,6 @@ public actor ObservabilityRecorder {
     }
 
     deinit { delayedFlushTask?.cancel() }
-
-    // MARK: - Non-Blocking Fire-and-Forget Entry Points
 
     public nonisolated func recordUIEvent(
         type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
@@ -121,8 +118,6 @@ public actor ObservabilityRecorder {
         }
     }
 
-    // MARK: - Explicit Flush & Lifecycle
-
     @discardableResult
     public func flushNow() async -> Int {
         cancelDelayedFlushTask()
@@ -150,8 +145,6 @@ public actor ObservabilityRecorder {
             failed_flush_count: failedFlushCount, is_timer_scheduled: delayedFlushTask != nil
         )
     }
-
-    // MARK: - Internal Scheduling & Buffer Management
 
     private enum EnqueueAction { case none, scheduleTimer, flushImmediately }
 

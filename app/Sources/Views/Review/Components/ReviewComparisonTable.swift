@@ -37,7 +37,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
         Group {
             if showsLeadBar {
                 ParaphraseLeadBarLayout {
-                    Capsule().fill(DS.Color.chartMuted).frame(width: 2) // line primitive
+                    Capsule().fill(DS.Color.chartMuted).frame(width: 2)
                     tableGrid
                 }
             } else {

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Shared trailing toolbar score strip for Writing (`TA/TR · CC · LR · GRA`) and Speaking (`FC · LR · GRA · P`).
 struct ReviewScoreStrip: View {
     let overall: Double?
     let criteria: [(label: String, score: Double?)]

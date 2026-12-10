@@ -165,8 +165,6 @@ public enum LegacyReviewRecovery {
         return (text[..<r.lowerBound].trimmed, text[(keepMatchRight ? r.lowerBound : r.upperBound)...].trimmed)
     }
 
-    // MARK: - Public Entry Points
-
     public static func recoverGroups(
         for items: [QuestionItem], existingMaterials: [PracticeMaterial] = []
     ) -> RecoveredQuestionGroupBundle {
@@ -481,8 +479,6 @@ public enum LegacyReviewRecovery {
         return result
     }
 
-    // MARK: - Internal Group Recovery Pipeline
-
     private struct RecoveryState {
         var nextGroupIndex = 0
         var groups: [QuestionGroup] = []
@@ -635,8 +631,6 @@ public enum LegacyReviewRecovery {
         }
     }
 
-    // MARK: - Group Type Specific Parsers
-
     private static func parseHeadingGroup(leadText: String, cluster: [QuestionItem]) -> ParsedGroupComponents {
         let firstQ = cluster.first?.qNum ?? 14
         var bannerRange: Range<String.Index>?
@@ -705,8 +699,6 @@ public enum LegacyReviewRecovery {
             return DataDomainUtil.nonEmpty(stripped).map(cleanPunctuationSpacing)
         }
     }
-
-    // MARK: - Low-Level Parsing Utilities
 
     private static func canonicalizeBaseType(_ raw: String) -> String {
         let lowered = raw.trimmed.lowercased()
@@ -915,8 +907,6 @@ public enum LegacyReviewRecovery {
         default: return nil
         }
     }
-
-    // MARK: - Reading Material & Structured Notes Helpers
 
     private static func isSectionLabel(_ text: String) -> Bool {
         DataDomainUtil.firstMatch(readingPassageSectionLabelRegex, in: collapse(text)) != nil

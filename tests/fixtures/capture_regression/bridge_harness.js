@@ -433,7 +433,6 @@ class History {
 }
 const historyObj = new History();
 
-// Controllable DOM selection (for extractSelectionFromDOM / highlightSelection)
 let currentSelection = {
   isCollapsed: true, rangeCount: 0, anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0,
   toString() { return ""; },
@@ -484,7 +483,6 @@ function configureSelection(spec) {
   };
 }
 
-// Deterministic virtual clock
 const startMs = typeof config.startMs === "number" ? config.startMs : 1796700000000;
 let nowMs = startMs;
 let nextTimerId = 1;
@@ -562,7 +560,6 @@ async function advanceClock(ms) {
   }
 }
 
-// Network mock (fetch + XHR)
 const responseQueues = new Map();
 const lastResponseByUrl = new Map();
 const transportStats = { fetchCalls: 0, xhrCalls: 0 };
@@ -667,7 +664,6 @@ class HostXMLHttpRequest {
   }
 }
 
-// Simulated WebKit message handlers
 const autoCaptureMessages = [];
 const autoCaptureCaptures = [];
 const autoCaptureFailures = [];
@@ -854,7 +850,6 @@ async function runTimeline() {
 
   await flushMicrotasks();
 
-  // Optional scripted requests mode (used by test_koolearn_capture.py)
   let statsBeforeCapture = null;
   let statsAfterCapture = null;
   let captured = null;

@@ -11,7 +11,6 @@ import pytest
 
 from conftest import APP_SOURCES, FIXTURES_DIR, VIEWS_DIR, open_conn, run_cli_json, run_cli_raw
 
-
 def _write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16_000, byte_seed: int = 0) -> Path:
     n_frames = max(160, int(duration_sec * sample_rate))
     frame = bytes([(byte_seed & 0xFF), ((byte_seed >> 8) & 0x7F)])
@@ -22,31 +21,25 @@ def _write_test_wav(path: Path, duration_sec: float = 0.5, sample_rate: int = 16
         wf.writeframes(frame * n_frames)
     return path
 
-
 def _cli(args: list[str], db_path: Path, payload: dict[str, Any] | str | None = None) -> Any:
     if isinstance(payload, str):
         return run_cli_json(args, raw_input=payload, db_path=db_path, timeout=30.0)
     return run_cli_json(args, payload=payload, db_path=db_path, timeout=30.0)
-
 
 def _cli_fail(args: list[str], db_path: Path, payload: dict[str, Any]) -> str:
     res = run_cli_raw(args, payload=payload, db_path=db_path, timeout=30.0)
     assert res.returncode != 0
     return res.stderr
 
-
 def _imp(db_path: Path, payload: dict[str, Any]) -> dict[str, Any]:
     return _cli(["speaking-import", "--db", str(db_path)], db_path, payload)
-
 
 def _inspect(db_path: Path, *extra: str) -> dict[str, Any]:
     return _cli(["speaking-review-inspect", "--db", str(db_path), *extra], db_path)
 
-
 def _upd(db_path: Path, sid: int, payload: dict[str, Any], *, strict: bool = True) -> dict[str, Any]:
     args = ["speaking-review-update", "--db", str(db_path), "--id", str(sid)] + (["--strict"] if strict else [])
     return _cli(args, db_path, payload)
-
 
 class TestSpeakingCaptureAndSaveCLI:
     def test_parse_capture_and_save_capture_all_speaking_fixtures_and_fingerprint_merge(
@@ -95,7 +88,6 @@ class TestSpeakingCaptureAndSaveCLI:
 
         with open_conn(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM practice_logs WHERE skill = 'speaking';").fetchone()[0] == 0
-
 
 class TestIncrementalSpeakingMergeAndReviewCLI:
     def test_incremental_q1_to_q2_merge_rerecord_reset_and_key_collision_guard(
@@ -183,7 +175,6 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert len(upd1["ingested_audio_paths"]) == 1
         q1_model_local_path = upd1["ingested_audio_paths"][0]
 
-        # Incrementally import Q2 ONLY (deliberately using turn_order=1 to verify key-collision guard)
         imp2 = _imp(db_path, {
             **base_meta,
             "questions": [{
@@ -212,7 +203,6 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert q1_after_q2["model_answer_audio_duration_sec"] == pytest.approx(1.5, abs=0.05)
         assert q2_turn["user_audio_exists"] is True and q2_turn["needs_agy_review"] is True
 
-        # Re-record Q1 with genuinely different audio -> resets stale transcript/analysis, keeps model answer & prompt
         imp3 = _imp(db_path, {
             **base_meta,
             "questions": [{
@@ -279,7 +269,6 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
             }]
         })
         assert (ok_upd["turns_updated"], ok_upd["alignment_errors"]) == (1, [])
-
 
 class TestDashboardIsolationSwitcherAndPruneProtection:
     def test_ungraded_speaking_does_not_corrupt_dashboard_and_attachments_survive_prune(
@@ -406,7 +395,6 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert len(diag_after["recent_speaking"]) == 2
         assert _inspect(db_path, "--pending")["count"] == 0
 
-
 class TestSpeakingAuditAndAttachmentSaveFileCLI:
     def test_obs_audit_draft_speaking_and_attachment_index_save_file(self, tmp_path: Path) -> None:
         db_path = tmp_path / "audit_speaking.db"
@@ -505,7 +493,6 @@ class TestSpeakingAuditAndAttachmentSaveFileCLI:
             assert cleared["has_review_json"] is False
             assert cleared["alignment_errors"] == []
 
-
 class TestSpeakingUpgradeCleanContract:
     def test_upgrades_persist_without_reason_and_view_renders_pure_two_column_rows(
         self, tmp_path: Path
@@ -586,7 +573,7 @@ class TestSpeakingUpgradeCleanContract:
         stage_start = pane_src.index("private func turnAndSessionStage(")
         model_start = pane_src.index("private func modelAnswerScrollView(")
         diag_start = pane_src.index("private var sessionDiagnosisScrollView:")
-        empty_start = pane_src.index("// MARK: - Empty-Turns Fallback", diag_start)
+        empty_start = pane_src.index("private var sessionOnlyScrollView:", diag_start)
         stage_body = pane_src[stage_start:model_start]
         model_branch = pane_src[model_start:diag_start]
         diag_branch = pane_src[diag_start:empty_start]

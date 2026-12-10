@@ -256,7 +256,6 @@ struct Wave2RichnessProbe {{
         let p1Items = makeItems(10)
         let twoPartItems = makeItems(20)
 
-        // Scenario A: Persisted 1-part + cached audio MUST NOT suppress 2-part upgrade
         let fpA = "koolearn:listening:wave2-1part-to-2part"
         let urlA = "https://liuxue.koolearn.com/ielts/listen/result/?id=901"
         let onePartCached = makeObj(
@@ -306,7 +305,6 @@ struct Wave2RichnessProbe {{
         precondition(session.shouldSuppress(fingerprint: fpA, incomingRichness: score1PartAudio, draft: onePartCached))
         precondition(!session.shouldSuppress(fingerprint: fpA, incomingRichness: score2PartNoAudio, draft: twoPartNoAudio))
 
-        // Scenario B: Incomplete multi-part persisted (missing Part 2 material/audio) ALWAYS allows upgrade
         let fpB = "koolearn:listening:wave2-incomplete-multipart"
         let urlB = "https://liuxue.koolearn.com/ielts/listen/result/?id=902"
         let incompleteTwoPart = makeObj(
@@ -364,7 +362,6 @@ struct Wave2RichnessProbe {{
             )
         )
 
-        // Scenario C: Shorter revised writing essay upgrades & bypasses prior essay dismissal
         let fpW = "koolearn:writing:wave2-short-revision"
         let essay280 = (1...280).map {{ "draftword\\($0)" }}.joined(separator: " ")
         let essay240 = (1...240).map {{ "revisedword\\($0)" }}.joined(separator: " ")

@@ -2,14 +2,11 @@ import Charts
 import IELTSData
 import SwiftUI
 
-// MARK: - Dashboard Numeric & Formatting Helpers
-
 public enum DashboardChartStyle {
     static func safeClampedDouble(_ value: Double, min lower: Double, max upper: Double) -> Double {
         value.isFinite ? min(max(value, lower), upper) : lower
     }
 
-    /// Allocation-light 1-decimal formatter matching `String(format: "%.1f", value)` (banker's rounding + FMA half-integer fix).
     public static func formatOneDecimal(_ value: Double) -> String {
         guard value.isFinite else { return "0.0" }
         guard abs(value) < 1e14 else { return String(format: "%.1f", value) }
@@ -31,8 +28,6 @@ public enum DashboardChartStyle {
         return clamped > 0 ? min(containerWidth, max(min(minimumBarWidth, containerWidth), containerWidth * CGFloat(clamped))) : 0
     }
 }
-
-// MARK: - Precomputed Immutable Dashboard Render Models
 
 public struct DashboardDailyTrendPoint: Identifiable, Equatable, Sendable {
     public let id: String
@@ -228,8 +223,6 @@ public struct DashboardPreparedModel: Equatable, Sendable {
     }
 }
 
-// MARK: - 4-Skill Band Trend Chart (§4.2, Equatable Canvas + Isolated Leaf Scrubbing)
-
 @MainActor
 private final class TrendChartHoverState: ObservableObject {
     @Published private(set) var hoveredPoint: DashboardDailyTrendPoint?
@@ -409,8 +402,6 @@ private struct DashboardStaticTrendChartCanvas: View, Equatable {
         }
     }
 }
-
-// MARK: - Unified Horizontal Diagnostic Bar Row & Renderer (§4.2)
 
 private struct DashboardHorizontalBarRow: View {
     let row: DashboardPreparedBarRow

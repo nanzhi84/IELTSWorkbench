@@ -1,5 +1,3 @@
-"""Stage 3 Data/SQLite/Dictionary Performance & DB Capture-Resilience tests."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ from conftest import (
     run_cli_json,
 )
 
-
 def _run_swift_data_probe(tmp_path: Path, name: str, swift_code: str, extra_args: list[str] | None = None) -> dict[str, Any]:
     stdout = compile_and_run_swift(
         tmp_path,
@@ -27,7 +24,6 @@ def _run_swift_data_probe(tmp_path: Path, name: str, swift_code: str, extra_args
         run_timeout=30.0,
     )
     return json.loads(stdout)
-
 
 class TestWritingRevisionAndRichnessResilience:
     def test_writing_shorter_ungraded_revision_overwrites_persisted_essay_and_preserves_graded(
@@ -307,7 +303,6 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["after_delete_has_uncached_media"] is True
         assert res["speedup_x"] >= 10.0, f"Expected >=10x ReadCache speedup, got {res['speedup_x']:.2f}x"
 
-
 class TestSchemaIndexPruningAndQueryPlans:
     def test_legacy_db_migration_prunes_obsolete_indexes_and_upgrades_in_place(self, tmp_path: Path) -> None:
         db_path = tmp_path / "legacy_indexes.db"
@@ -411,7 +406,6 @@ class TestSchemaIndexPruningAndQueryPlans:
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
-
 
 class TestStage3RuntimeSpeedupsAndParity:
     def test_dictionary_writing_clips_priority_sort_format_band_and_attachment_store(self, tmp_path: Path) -> None:

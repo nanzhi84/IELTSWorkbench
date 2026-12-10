@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Shared headword + baseline IPA + dictionary lookup anchor + intent-revealed audio/lookup controls.
 struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     enum ActionsPlacement { case inline, trailing }
     private static var focalAxisHeight: CGFloat { 26 }
@@ -86,7 +85,6 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     }
 }
 
-/// Shared reading-scale context sentence row with O(1) highlight + intent-revealed sentence audio trigger.
 struct ClipContextSentenceRow: View {
     private static let readingAxisHeight: CGFloat = 23
 

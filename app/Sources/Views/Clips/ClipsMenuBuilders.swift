@@ -1,8 +1,6 @@
 import IELTSData
 import SwiftUI
 
-// MARK: - M5 Scope Menu Builder
-
 struct ClipsScopeMenuPlan: Equatable, Sendable {
     struct LeafEntry: Equatable, Sendable {
         let id, title, countText: String
@@ -165,8 +163,6 @@ enum ClipsScopeMenuBuilder {
     }
 }
 
-// MARK: - Priority Filter, Sort & Picker DesktopMenu Builders
-
 enum ClipsPriorityMenuBuilder {
     struct PriorityCounts: Equatable, Sendable {
         let total: Int
@@ -242,8 +238,6 @@ enum ClipsPriorityMenuBuilder {
         ]
     }
 }
-
-// MARK: - M6 Clip Action Menu Builder
 
 enum ClipActionMenuBuilder {
     static func buildNodes(

@@ -8,7 +8,6 @@ import AppKit
 import ImageIO
 #endif
 
-// `struct Darwin.flock` shadows `func flock(int, int)` in Swift's Darwin module on macOS.
 @_silgen_name("flock")
 private func bsdFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
@@ -40,8 +39,6 @@ public struct DecodedAttachmentBitmap: @unchecked Sendable {
 }
 #endif
 
-/// Content-addressed local attachment storage rooted beside SQLite:
-/// `<dbDir>/attachments/{audio,images}/<sha256_16>.<ext>`.
 public struct AttachmentStore: Sendable {
     private static let mediaIndexLock = NSLock()
     private static let imageKeyLock = NSLock()
@@ -69,7 +66,6 @@ public struct AttachmentStore: Sendable {
         return c
     }()
 
-    /// Pure in-memory `path -> versionedKeyPrefix` maps so MainActor `cachedImage` avoids `stat()`/`realpath()`.
     private static var pathVersionCache: [String: String] = [:]
     private static var relativeVersionCache: [String: String] = [:]
     #endif
@@ -219,7 +215,6 @@ public struct AttachmentStore: Sendable {
         }
     }
 
-    /// Serializes `media_url_index.json` & promote/prune critical sections intra-process (`NSLock`) and cross-process (`flock`).
     private func withMediaIndexLock<T>(createDirectory: Bool = false, shared: Bool = false, _ body: () throws -> T) rethrows -> T {
         try Self.mediaIndexLock.withLock {
             if createDirectory { try? FileManager.default.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true) }
@@ -253,8 +248,6 @@ public struct AttachmentStore: Sendable {
             _ = try fm.replaceItemAt(targetURL, withItemAt: tempURL)
         }
     }
-
-    // MARK: - Durable Proactive Media URL Index
 
     private func scanLookupKeys(_ keys: [String], in index: inout [String: String], removeStale: Bool) -> (found: String?, mutated: Bool) {
         var mutated = false
@@ -457,8 +450,6 @@ public struct AttachmentStore: Sendable {
         return deletedCount
     }
 
-    // MARK: - Thread-Safe Image Cache & Downsampling
-
     private func invalidateCachedImageKeys(forAbsolutePath absPath: String, relativePath: String?) {
         Self.imageKeyLock.withLock {
             Self.mutationEpochValue &+= 1
@@ -515,7 +506,6 @@ public struct AttachmentStore: Sendable {
         return prefix
     }
 
-    /// O(1) pure in-memory cache lookup with ZERO `stat()`/`access()`/`realpath()` syscalls.
     public static func cachedImage(atPath rawPath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         let prefix = imageKeyLock.withLock {
             pathVersionCache[rawPath]

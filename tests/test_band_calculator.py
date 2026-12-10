@@ -22,7 +22,6 @@ OFFICIAL_ACADEMIC_READING_BANDS: dict[int, float] = {
     **{s: 4.0 for s in range(10, 13)},
 }
 
-
 class TestListeningAndReadingBandConversion:
     @pytest.mark.parametrize(
         ("skill", "table"),
@@ -50,7 +49,6 @@ class TestListeningAndReadingBandConversion:
             assert run_cli_json("band", payload={"skill": "listening", "raw_score": raw_score}, timeout=10.0)["band_score"] == exp_l
             assert run_cli_json("band", payload={"skill": "reading", "raw_score": raw_score}, timeout=10.0)["band_score"] == exp_r
 
-
 class TestBandInputValidation:
     @pytest.mark.parametrize("invalid_raw", [-1, -10, 41, 100])
     def test_out_of_range_raw_score_exits_with_nonzero_status(self, invalid_raw: int) -> None:
@@ -62,18 +60,14 @@ class TestBandInputValidation:
         res = run_cli_raw("band", payload={"skill": invalid_skill, "raw_score": 25}, timeout=10.0)
         assert res.returncode != 0, f"Expected non-zero exit for skill={invalid_skill!r}, got stdout={res.stdout}"
 
-
 class TestOverallBandRounding:
     @pytest.mark.parametrize(
         ("scores", "expected"),
         [
-            # Quarter-point averages round up to half-band
             ([6.0, 6.5, 6.5, 6.0], 6.5), ([6.5, 6.5, 6.0, 6.0], 6.5),
             ([7.0, 6.0, 6.0, 6.0], 6.5), ([0.0, 0.0, 0.5, 0.5], 0.5),
-            # Three-quarter averages round up to next whole band
             ([6.5, 7.0, 7.0, 6.5], 7.0), ([7.5, 6.5, 6.5, 6.5], 7.0),
             ([8.5, 9.0, 9.0, 8.5], 9.0), ([5.5, 6.0, 6.0, 5.5], 6.0),
-            # Eighth-point and exact averages round to nearest half-band
             ([6.0, 6.0, 6.0, 6.0], 6.0), ([6.5, 6.5, 6.5, 6.5], 6.5),
             ([6.0, 6.0, 6.0, 6.5], 6.0), ([6.5, 6.5, 6.5, 6.0], 6.5),
             ([6.5, 6.5, 6.5, 7.0], 6.5), ([7.0, 7.0, 7.0, 6.5], 7.0),
@@ -86,7 +80,6 @@ class TestOverallBandRounding:
     @pytest.mark.parametrize("bad_scores", [[], [-0.5, 6.0, 6.0, 6.0], [9.5, 7.0, 7.0, 7.0]])
     def test_empty_or_invalid_scores_exit_with_nonzero_status(self, bad_scores: list[float]) -> None:
         assert run_cli_raw("overall", payload={"scores": bad_scores}, timeout=10.0).returncode != 0
-
 
 class TestDashboardOverallAggregation:
     def test_dashboard_uses_only_latest_three_records_per_skill(self) -> None:

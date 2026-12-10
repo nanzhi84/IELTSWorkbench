@@ -1,7 +1,6 @@
 import IELTSData
 import SwiftUI
 
-/// Hanging typographic option list for Cambridge IELTS word banks, heading lists, and matching pools.
 public struct SharedOptionPoolView: View, Equatable {
     let group: QuestionGroup
     let clipContext: ReviewQuestionClipContext

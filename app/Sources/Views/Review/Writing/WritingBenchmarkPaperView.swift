@@ -147,8 +147,6 @@ struct WritingBenchmarkPaperView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Model Essay Paragraph Row (Zero Role Pills)
-
     private func modelParagraphRow(_ paragraph: WritingModelParagraph, targets: [ReviewClippableTarget]) -> some View {
         ClippableText(paragraph.text, style: .reading, clippableTargets: targets, clip: clipContext)
     }

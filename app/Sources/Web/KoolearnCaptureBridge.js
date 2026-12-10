@@ -218,7 +218,6 @@
     return Number.isFinite(val) ? val : 0;
   }, 0);
 
-  // Network cache, media, and sticky metadata state
   const networkCache = [];
   const pinnedCacheByPassage = new Map();
   const observedMediaByPassage = new Map();
@@ -229,7 +228,6 @@
   let passageEnteredPerfTime = 0;
   let lastPassageKey = null;
 
-  // Event-driven auto-capture state (zero idle polling)
   const freshRoute = (enteredSeq = 0, triggerSource = "unknown") => ({
     enteredSeq, ready: false, writingSubmit: false, speakingSubmit: false,
     accepted: false, dispatchedFp: "", triggerSource,
@@ -276,7 +274,6 @@
   };
   const restoreMapEntry = (map, k, val) => (val !== undefined ? map.set(k, val) : map.delete(k));
 
-  // Live selection clip & cross-page highlighter state
   let lastSelectionWasActive = false;
   let lastSelectionPayloadHash = "";
   const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:";
@@ -294,7 +291,6 @@
   let isPointerSelecting = false;
   let highlightRestoreAttemptCount = 0;
 
-  // Passive auth & login-state detection state (zero polling, zero PII/token logging)
   const LOGIN_POSITIVE_SELECTOR = clsSel([
     "style_personal-center__", "personal-center__", "style_personal-info__", "personal-info__",
     "style_user-panel-login__", "user-panel-login__", "style_practice-list-login__", "practice-list-login__",
@@ -328,7 +324,6 @@
   let loginObserverStartedAt = 0;
   let loginObserverCapMs = LOGIN_OBSERVER_HYDRATION_CAP_MS;
 
-  // Single multiplexed MutationObserver shared by capture, login, highlight-restore, and Pure Mode purifier.
   let sharedMutationObserver = null;
   let sharedDomObserverPendingReady = false;
   const bodySubtreeSubscribers = new Map();
@@ -829,8 +824,6 @@
     enforceCacheHeapBudget(canonicalPageIdentity(safeHref()) || owningPassageKey);
     discoverAndReportMediaFromNetworkBody(entry.url, body, meta, requestBody, requestPassageKey);
   }
-
-  // MARK: - Event-Driven Auto-Capture & Bounded Backoff
 
   const clearFpState = (fp) => FP_RESET_MAPS.forEach((c) => c.delete(fp));
   const tokenFromObj = (obj, keys) => normalizeEntityToken(extractIdFromObject(obj, keys));
@@ -1702,8 +1695,6 @@
     });
   }
 
-  // MARK: - Passive Login-State Detection (API + Hydration-Safe DOM + Bounded Observers)
-
   const isAllowedPracticeHostNow = () =>
     tryRun(() => KOOLEARN_HOSTS.has(lower(resolveUrl(safeHref())?.hostname)), false);
   const currentAuthRouteKey = () => {
@@ -1991,7 +1982,6 @@
     return detectLoginState();
   }
 
-  // Hook SPA History API (patch History.prototype when inherited to avoid double-firing)
   tryRun(() => {
     if (window.history) {
       const proto = typeof window.History === "function" && window.History.prototype
@@ -2060,7 +2050,6 @@
     }
   }
 
-  // Passive window.fetch observer (never consumes caller's response stream)
   if (typeof window.fetch === "function") {
     const originalFetch = window.fetch;
     window.fetch = function wrappedFetch(input, init) {
@@ -2126,7 +2115,6 @@
     return copy;
   }
 
-  // Passive XMLHttpRequest observer
   if (typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype) {
     const xhrProto = window.XMLHttpRequest.prototype;
     const originalOpen = xhrProto.open;
@@ -2175,8 +2163,6 @@
       };
     }
   }
-
-  // MARK: - Safe DOM Extraction Helpers
 
   const safeQueryAll = (selector) => tryRun(() => {
     const d = doc();
@@ -2447,7 +2433,6 @@
     }
   }
 
-  // Passive HTMLMediaElement & Audio() observer (immune to ResourceTiming 250-entry cap)
   function installPassiveMediaObservers() {
     const recordDomAudio = (node, src) => {
       if (typeof src !== "string" || !src || /\.(?:mp4|webm|mov|m3u8)(\?|#|$)/i.test(src)) return;
@@ -2841,8 +2826,6 @@
     return col.items;
   }
 
-  // MARK: - Deterministic Source Fingerprint
-
   function fnv1aHex(input) {
     const str = String(input || "");
     let h1 = 0x811c9dc5;
@@ -3075,8 +3058,6 @@
     return `koolearn:${skillTag}:hash:${fnv1aHex(parts.join("::"))}`;
   }
 
-  // MARK: - Pure-Local Selection Clip Context Extraction
-
   const normalizeBlockPreservingNewlines = (raw) =>
     String(raw || "").replace(/\r\n?/g, "\n").replace(/\u00A0/g, " ").replace(/[ \t\f\v]+/g, " ").replace(/ *\n */g, "\n").trim();
 
@@ -3250,8 +3231,6 @@
     const ce = cur.getAttribute?.("contenteditable");
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || cur.isContentEditable === true || ce === "" || lower(ce) === "true";
   });
-
-  // MARK: - Canonical Passage Identity, Sticky Test Metadata & SSR Question Extraction
 
   const safeDecodePathComponent = (raw) => tryRun(() => decodeURIComponent(String(raw || "")), String(raw || ""));
   const normalizeEntityToken = (raw) => {
@@ -4015,8 +3994,6 @@
     }, null);
   }
 
-  // MARK: - Live Pure-Mode Selection Bridge (Zero Network, Pure Local)
-
   const isPureModeActive = () => tryRun(() => Boolean(doc()?.documentElement?.classList?.contains("ielts-wb-pure")), false);
 
   function postSelectionMessage(payload) {
@@ -4136,8 +4113,6 @@
       on(d, "scroll", () => { if (lastSelectionWasActive) clearSelectionNotification(); });
     });
   }
-
-  // MARK: - Pure-Local Cross-Page Passage Highlighter (Zero Cloud Upload, Zero DOM Mutation)
 
   const HIGHLIGHT_BLOCK_TAGS = new Set([
     "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DETAILS", "DIALOG", "DIV", "DL", "DT", "FIELDSET",
@@ -4805,8 +4780,6 @@
   installLiveSelectionListeners();
   scheduleHighlightRestoreForCurrentPage();
   installLifecycleListeners();
-
-  // MARK: - Public Bridge API
 
   const serializeCacheEntry = (e) => ({
     url: e.url, method: e.method, status: e.status, timestamp: e.timestamp, body: e.body,

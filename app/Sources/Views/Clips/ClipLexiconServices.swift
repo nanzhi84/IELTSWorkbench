@@ -4,8 +4,6 @@ import CoreServices
 import IELTSData
 import SwiftUI
 
-// MARK: - macOS Local System Dictionary Phonetics (CoreServices)
-
 @MainActor
 final class LocalDictionaryPhonetics {
     static let shared = LocalDictionaryPhonetics()
@@ -86,8 +84,6 @@ struct ClipResolvedPhonetic {
         return Task.isCancelled ? nil : Self(key: key, pronunciation: fetched)
     }
 }
-
-// MARK: - macOS Local Speech Pronunciation Player (AVFoundation, Serialized & Leak-Safe)
 
 @MainActor
 final class ClipSpeechPlayer: NSObject, ObservableObject {

@@ -4,7 +4,6 @@ import IELTSWeb
 import OSLog
 import SwiftUI
 
-/// Page 2: Practice Studio (`刷题`, §4.3).
 public struct PracticeStudioView: View {
     private struct InlineNotice: Equatable {
         let message: String
@@ -130,8 +129,6 @@ public struct PracticeStudioView: View {
             }
         ) { item in captureSheet(for: item) }
     }
-
-    // MARK: - Sheet Adapter, Auto-Capture Wiring & Manual Recovery
 
     private func handleAppear() {
         controller.configureDatabaseManager(databaseManager)
@@ -334,8 +331,6 @@ public struct PracticeStudioView: View {
             || PracticeDraftHelpers.hasDifferentWritingEssay(draft, than: persisted.essayNormalizedText ?? "")
     }
 }
-
-// MARK: - Draft Richness & Event-Driven Auto-Capture Queue Coordinator
 
 public typealias DraftRichness = CaptureRichnessScore
 
@@ -557,8 +552,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
-    // MARK: - Shared Lookup, Queue & Sheet Lifecycle Helpers
-
     private func cancelInFlightLookup(for fp: String, reason: String) {
         guard let existing = inFlightLookupsByFingerprint.removeValue(forKey: fp) else { return }
         existing.task.cancel()
@@ -771,8 +764,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         ))
     }
 
-    // MARK: - Unified Observability Helpers
-
     private func baseCaptureUIMeta(draft: CaptureDraft, runContext: CaptureRunContext?, extra: [String: String]) -> [String: String] {
         var meta = extra
         meta["page_kind"] = KoolearnCaptureParser.canonicalPageKind(for: draft, fallback: runContext?.pageKind ?? "unknown")
@@ -858,8 +849,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private func isStrictlyRicherThanSessionSave(_ item: AutoCaptureItem) -> Bool {
         lastSavedRichnessByFingerprint[item.fingerprint].map { item.richness > $0 } ?? false
     }
-
-    // MARK: - Silent Non-Blocking Speaking Auto-Capture Pipeline (Per-Fingerprint FIFO)
 
     private func enqueueOrStartSilentSpeakingSave(_ item: AutoCaptureItem) {
         guard databaseManager != nil else {
@@ -947,8 +936,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 }
 
-// MARK: - Safari-Style 2pt Top Loading Progress Hairline & Recovery Bar
-
 private struct PracticeLoadingProgressBar: View {
     @ObservedObject var loadProgress: KoolearnLoadProgressState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1006,8 +993,6 @@ private struct PracticeWebProcessRecoveryBar: View {
         }
     }
 }
-
-// MARK: - Isolated Practice Toolbar & Selection Clip Host
 
 private struct PracticeToolbarView: View {
     @ObservedObject var controller: KoolearnWebController
@@ -1166,8 +1151,6 @@ private struct PracticeSelectionClipHost: View {
         .onChange(of: displayedSelectionClip) { _, current in clipHostController.present(current) }
     }
 }
-
-// MARK: - Session Auto-Capture Dismissal Memory & Sheet Identifiable Adapter
 
 @MainActor
 public final class PracticeAutoCaptureSession {

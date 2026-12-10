@@ -1,6 +1,4 @@
 #!/usr/bin/env python3
-"""Authoritative SQLite schema definition and idempotent initializer for IELTS Workbench."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
@@ -254,7 +252,6 @@ OBSOLETE_INDEXES: tuple[str, ...] = (
     "idx_clips_skill_lower_source_updated",
 )
 
-# (index_name, on_clause, upgrade_required_substring_or_None[, is_unique])
 INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_logs_skill_date", "practice_logs(skill, practiced_date DESC, id DESC)", "id desc", False),
     ("idx_logs_date_id", "practice_logs(practiced_date DESC, id DESC)", None, False),
@@ -292,7 +289,6 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_obs_capture_runs_raw_capture", "obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL", None, False),
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", None, False),
 )
-
 
 def _index_sql(name: str, on_clause: str, unique: bool = False) -> str:
     return f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};"
@@ -358,7 +354,6 @@ DEFAULT_SETTINGS: tuple[tuple[str, str], ...] = (
     ("active_stage", "1"),
 )
 
-
 @contextmanager
 def _immediate_tx(conn: sqlite3.Connection) -> Iterator[None]:
     conn.execute("BEGIN IMMEDIATE;")
@@ -370,17 +365,14 @@ def _immediate_tx(conn: sqlite3.Connection) -> Iterator[None]:
             conn.execute("ROLLBACK;")
         raise
 
-
 def _table_info(conn: sqlite3.Connection, table: str) -> list[tuple]:
     return conn.execute(f"PRAGMA table_info({table});").fetchall()
-
 
 def _fetch_sqlite_sequence(conn: sqlite3.Connection, table: str) -> int | None:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence';").fetchone():
         return None
     row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = ?;", (table,)).fetchone()
     return int(row[0]) if row is not None else None
-
 
 def _restore_sqlite_sequence(conn: sqlite3.Connection, table: str, previous_seq: int) -> None:
     current_seq = _fetch_sqlite_sequence(conn, table)
@@ -391,14 +383,12 @@ def _restore_sqlite_sequence(conn: sqlite3.Connection, table: str, previous_seq:
     else:
         conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?);", (table, target_seq))
 
-
 def _rebuild_table(
     conn: sqlite3.Connection,
     table: str,
     needs_rebuild: Callable[[sqlite3.Connection], bool],
     select_overrides: dict[str, str] | None = None,
 ) -> None:
-    """Safely rebuild a legacy table in-place under BEGIN IMMEDIATE with FK & sequence preservation."""
     if not needs_rebuild(conn):
         return
     if conn.in_transaction:
@@ -415,7 +405,6 @@ def _rebuild_table(
     try:
         conn.execute("PRAGMA foreign_keys = OFF;")
         with _immediate_tx(conn):
-            # Re-check inside BEGIN IMMEDIATE to prevent duplicate rebuild races across processes.
             if not needs_rebuild(conn):
                 return
             previous_seq = _fetch_sqlite_sequence(conn, table)
@@ -438,7 +427,6 @@ def _rebuild_table(
         if not conn.in_transaction:
             conn.execute("PRAGMA foreign_keys = ON;")
         conn.isolation_level = prev_iso
-
 
 def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
     score_cols = {"band_overall", "fc_score", "lr_score", "gra_score", "p_score"}
@@ -465,7 +453,6 @@ def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
     )
     for table, predicate, overrides in rebuilds:
         _rebuild_table(conn, table, predicate, overrides)
-
 
 def _deduplicate_question_items(conn: sqlite3.Connection) -> None:
     if not conn.execute(
@@ -494,7 +481,6 @@ def _deduplicate_question_items(conn: sqlite3.Connection) -> None:
         """
     )
 
-
 def _sync_indexes(conn: sqlite3.Connection) -> None:
     for obsolete in OBSOLETE_INDEXES:
         conn.execute(f"DROP INDEX IF EXISTS {obsolete};")
@@ -510,11 +496,9 @@ def _sync_indexes(conn: sqlite3.Connection) -> None:
             conn.execute(f"DROP INDEX IF EXISTS {name};")
         conn.execute(_index_sql(name, on_clause, unique))
 
-
 def resolve_db_path() -> Path:
     override = os.environ.get("IELTS_DB_PATH", "").strip()
     return Path(override).expanduser() if override else DEFAULT_DB_PATH
-
 
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
@@ -522,7 +506,6 @@ def init_db(db_path: Path | None = None) -> Path:
 
     conn = sqlite3.connect(str(target), timeout=5.0, isolation_level=None)
     try:
-        # busy_timeout MUST be configured before WAL/DDL pragmas so concurrent opens wait cleanly.
         for pragma in (
             "PRAGMA busy_timeout = 5000;",
             "PRAGMA journal_mode = WAL;",
@@ -534,7 +517,6 @@ def init_db(db_path: Path | None = None) -> Path:
         ):
             conn.execute(pragma)
 
-        # Phase 1: Atomically create missing tables and add any missing legacy columns.
         with _immediate_tx(conn):
             for table, schema_body in TABLE_SCHEMAS.items():
                 conn.execute(f"CREATE TABLE IF NOT EXISTS {table} {schema_body};")
@@ -544,10 +526,8 @@ def init_db(db_path: Path | None = None) -> Path:
                     if column not in existing:
                         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition};")
 
-        # Phase 2: Legacy table rebuilds (require foreign_keys = OFF outside tx).
         _run_legacy_table_rebuilds(conn)
 
-        # Phase 3: Deduplicate items, backfill totals & timestamps, sync indexes, seed defaults.
         with _immediate_tx(conn):
             _deduplicate_question_items(conn)
             conn.execute(
@@ -580,11 +560,9 @@ def init_db(db_path: Path | None = None) -> Path:
 
     return target
 
-
 def main() -> int:
     print(f"Initialized IELTS Workbench SQLite database at {init_db()}")
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -2,7 +2,6 @@ import Darwin
 import Foundation
 import os
 
-/// Heap-anchored `os_unfair_lock` wrapper with stable memory address and minimal contention overhead.
 internal final class UnfairLock: @unchecked Sendable {
     private let storage: UnsafeMutablePointer<os_unfair_lock_s>
 
@@ -23,8 +22,6 @@ internal final class UnfairLock: @unchecked Sendable {
         return try body()
     }
 }
-
-// MARK: - Core Enums
 
 public enum Skill: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case listening, reading, writing, speaking
@@ -146,8 +143,6 @@ public enum SpeakingStatus: String, Codable, CaseIterable, Hashable, Sendable {
     }
 }
 
-// MARK: - Settings & Target Configuration
-
 public struct TargetConfig: Codable, Hashable, Sendable {
     public let schemaVersion: String
     public let returnDate: String
@@ -198,7 +193,6 @@ public struct TargetConfig: Codable, Hashable, Sendable {
         )
     }
 
-    /// Zero-ICU local-timezone countdown avoiding cold `Calendar.current` init on Dashboard load.
     internal func countdownDaysLocal(from referenceDate: Date = Date()) -> Int? {
         DateFormatting.localYMD(for: referenceDate).flatMap(gregorianDaysRemaining(from:))
             ?? countdownDays(from: referenceDate)
@@ -217,8 +211,6 @@ public struct TargetConfig: Codable, Hashable, Sendable {
         return max(0, calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: target)).day ?? 0)
     }
 }
-
-// MARK: - Lenient JSON Codec Helpers
 
 internal enum LenientJSON {
     static let decoder = JSONDecoder()
@@ -381,8 +373,6 @@ fileprivate extension KeyedEncodingContainer where K == LenientJSON.DynamicKey {
     mutating func put<T: Encodable>(_ key: String, _ value: T) throws { try encode(value, forKey: .init(key)) }
     mutating func putNil<T: Encodable>(_ key: String, _ value: T?) throws { try encOrNil(value, forKey: .init(key)) }
 }
-
-// MARK: - Structured Material & Review Anchor Models (v5.0)
 
 public struct ContentBlock: Codable, Identifiable, Hashable, Sendable {
     public let id: String
@@ -640,8 +630,6 @@ public struct PracticeMaterialDraft: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - SQLite Table Models (All 11 Tables)
-
 public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
     public let practicedDate: String
@@ -693,7 +681,6 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
             ?? [:]
     }
 
-    /// Zero-Foundation fast parser for flat `{"p1":10,"p2":8}` objects; falls back to `LenientJSON.decoder` on escapes/floats.
     private static func parseFastFlatIntMap(_ json: String) -> [String: Int]? {
         var copy = json
         return copy.withUTF8 { buf -> [String: Int]? in
@@ -1002,8 +989,6 @@ public struct StudyPlan: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-// MARK: - Unified Study Clips (Table 10)
-
 public enum StudyClipPriority: Int, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case unrated = 0
     case low = 1
@@ -1286,8 +1271,6 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
         }
         return ResolvedClipDisplay(selectedText: trimmed, highlightStart: base.start, highlightEnd: base.end)
     }
-
-    // MARK: - Selection Boundary Snapping Helpers
 
     private static let singleWordAbbreviations = DataDomainUtil.wordSet("""
         dr mr mrs ms prof st sr jr rev gen gov sen rep capt col lt sgt vs etc fig no vol al approx dept est
@@ -1580,8 +1563,6 @@ public struct SelectionClipDraft: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - Dashboard Aggregation Models
-
 public struct DashboardSkillAverages: Codable, Hashable, Sendable {
     public let listening: Double?
     public let reading: Double?
@@ -1827,8 +1808,6 @@ public struct DashboardSnapshot: Hashable, Sendable {
         self.pendingCaptureCount = pendingCaptureCount
     }
 }
-
-// MARK: - Site-Agnostic Capture Draft Models
 
 public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
     public var id: Int { qNum }
@@ -2217,8 +2196,6 @@ extension CaptureDraft: Encodable {
     }
 }
 
-// MARK: - Date Formatting Helpers
-
 public enum DateFormatting {
     private struct DateCacheKey: Hashable {
         let packedYMD: Int64
@@ -2274,7 +2251,6 @@ public enum DateFormatting {
         return (!validate || c.isValidDate(in: calendar)) ? calendar.date(from: c) : nil
     }
 
-    /// Zero-ICU local-timezone ISO date parser using POSIX `mktime` + packed-YMD cache.
     internal static func parseLocalISODateFast(_ value: String, tzSignature: LocalTZSignature? = nil) -> Date? {
         guard let ymd = parseGregorianISODateYMD(value) else { return nil }
         guard (1970...2099).contains(ymd.year) else { return parseISODate(value) }
@@ -2320,7 +2296,6 @@ public enum DateFormatting {
         return day <= (leap ? 29 : monthDays[month])
     }
 
-    /// Howard Hinnant's O(1) proleptic Gregorian days-since-1970-01-01 calculation.
     @inline(__always)
     internal static func civilDaysFromEpoch(year: Int, month: Int, day: Int) -> Int {
         let y = year - (month <= 2 ? 1 : 0)

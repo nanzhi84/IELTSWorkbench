@@ -5,8 +5,6 @@ import IELTSData
 import IELTSWeb
 import SQLite3
 
-// MARK: - Core CLI Infrastructure (Errors, JSON, Flags)
-
 private enum CLIError: Error, LocalizedError {
     case missingSubcommand, unknownSubcommand(String), emptyInput, invalidArgument(String)
 
@@ -250,8 +248,6 @@ private func runAsyncSync<T: Sendable>(
     return box.value
 }
 
-// MARK: - Domain JSON Builders
-
 private func diagnosticsJSON(_ d: DashboardDiagnostics) -> JSONVal {
     func errArr(_ list: [ErrorTypeStat]) -> JSONVal {
         j(list.map {
@@ -343,8 +339,6 @@ private func speakingInspectInfo(
     ], decoded != nil, allErrors)
 }
 
-// MARK: - Audio Probing & File Ingestion Helpers
-
 private func probeLocalAudioDurationSeconds(at fileURL: URL) -> Double? {
     @Sendable func valid(_ s: Double) -> Double? { (s.isFinite && s > 0 && s < 86_400) ? (s * 100).rounded() / 100 : nil }
     if let f = try? AVAudioFile(forReading: fileURL),
@@ -419,8 +413,6 @@ private struct AudioIngestor {
         if let rel = try ingestPath(raw.str("\(pfx)_source_file"), remote: remote, dur: &dur) { path = rel }
     }
 }
-
-// MARK: - Zero-Reflection Sorted-Key UTF-8 Serializer for `ClipListResult`
 
 private func writeClipListResultJSON(_ result: ClipListResult) throws {
     var buf: [UInt8] = []
@@ -519,8 +511,6 @@ private func writeClipListResultJSON(_ result: ClipListResult) throws {
     raw("}\n")
     try FileHandle.standardOutput.write(contentsOf: buf)
 }
-
-// MARK: - Benchmark Runner
 
 private final class ConcurrentStressAccumulator: @unchecked Sendable {
     private let lock = NSLock()
@@ -789,8 +779,6 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     ]
 }
 
-// MARK: - Subcommand Handlers (Speaking / Observability)
-
 private func handleSpeakingReviewUpdate(args: [String]) throws {
     let flags = try CLIFlags.parse(
         args: args, subcommand: "speaking-review-update", valueFlags: ["db", "id", "input-file"], boolFlags: ["strict"]
@@ -928,8 +916,6 @@ private func parseClipEditArgs(
     }
     return (f, inp, id, useStdin ? try inp?.priority("priority") : flagPrio)
 }
-
-// MARK: - Main CLI Dispatch (All 52 Subcommands)
 
 private func runCLI() throws {
     let args = CommandLine.arguments

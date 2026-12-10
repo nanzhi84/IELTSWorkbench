@@ -15,7 +15,6 @@ struct PreparedSentenceDisplay: Equatable, @unchecked Sendable {
     }
 }
 
-/// Flat click-to-expand sentence row shared by `WritingDraftPaperView` and `SpeakingUserAttemptPaneView`.
 struct ReviewSentenceRow<Expansion: View>: View, Equatable {
     let prepared: PreparedSentenceDisplay
     let isExpanded: Bool

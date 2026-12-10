@@ -5,8 +5,6 @@ import IELTSWeb
 import OSLog
 import SwiftUI
 
-// MARK: - Domain-Scoped Practice Draft & Observability Helpers (Zero Extensions on IELTSData)
-
 enum PracticeDraftHelpers {
     nonisolated static func draftMetadata(of draft: CaptureDraft) -> (fp: String, url: String, title: String, skill: Skill) {
         switch draft {
@@ -86,7 +84,6 @@ enum PracticeDraftHelpers {
     }
 }
 
-/// Capture Confirmation Modal Sheet (`捕获确认`, §4.3).
 public struct CaptureSheetView: View {
     nonisolated private static let logger = Logger(subsystem: "com.ielts.workbench", category: "CaptureSheetView")
     private static let sheetWidth: CGFloat = 680
@@ -171,8 +168,6 @@ public struct CaptureSheetView: View {
             }
         }
     }
-
-    // MARK: - Off-MainActor Initial Preparation
 
     nonisolated private static func checkFingerprintExists(_ fp: String, db: DatabaseManager, kind: String) -> Bool {
         guard !fp.isEmpty else { return false }
@@ -266,8 +261,6 @@ public struct CaptureSheetView: View {
         }
         draft = .objectiveTest(current)
     }
-
-    // MARK: - Shared Sheet Layout Primitives & Mode Views
 
     private func draftTitleBinding(fallback: String) -> Binding<String> {
         Binding(
@@ -482,8 +475,6 @@ public struct CaptureSheetView: View {
         }
     }
 
-    // MARK: - Footer Bar & Async Local SQLite Persistence
-
     private var footerBar: some View {
         let saveTitle = isSaving
             ? (savingStatusLabel.isEmpty ? (isUpdatingExisting ? "更新中…" : "存入中…") : savingStatusLabel)
@@ -676,8 +667,6 @@ public struct CaptureSheetView: View {
         }.value
     }
 
-    // MARK: - Unified Media Cache Resolution & Writing Image Decode
-
     nonisolated private static func isRemoteURLString(_ raw: String) -> Bool {
         let lower = raw.dsTrimmed.lowercased()
         return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
@@ -772,8 +761,6 @@ public struct CaptureSheetView: View {
         return missing.contains(.audio) ? "缓存录音…" : (missing.contains(.image) ? "缓存题图…" : nil)
     }
 }
-
-// MARK: - Objective Question Row & Inline Editable Sheet Title
 
 private struct ObjectiveQuestionCaptureRow: View, Equatable {
     let rowIndex: Int

@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Speaking Review Structured Payloads (Schema v7.0 / Payload v1)
-
 public enum SpeakingErrorCategory: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case grammar, lexical, pronunciation, fluency
 
@@ -255,8 +253,6 @@ extension SpeakingTurnAnalysisPayload {
     }
 }
 
-// MARK: - Shared Review Criterion Feedback & Session-Level Speaking Payload
-
 public struct ReviewCriterionFeedback: Codable, Identifiable, Hashable, Sendable {
     public var id: String { code }
     public let code: String
@@ -319,8 +315,6 @@ extension SpeakingSessionReviewPayload {
         nextRules = c.decLossy(SpeakingNextRule.self, .nextRules)
     }
 }
-
-// MARK: - Atomic Speaking Review Write-Back Models (AGY / CoreCLI)
 
 public struct SpeakingTurnReviewUpdate: Codable, Hashable, Sendable {
     public var turnId: Int64? = nil

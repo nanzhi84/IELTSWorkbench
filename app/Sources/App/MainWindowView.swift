@@ -129,8 +129,6 @@ private extension View {
     }
 }
 
-// MARK: - Scoped Leaf Tab & Overlay Hosts (Eliminate Cross-Tab Re-Evaluation)
-
 private struct WorkbenchToastOverlay: View {
     @ObservedObject var toastStore: WorkbenchToastStore
     let onDismiss: () -> Void
@@ -231,8 +229,6 @@ private struct ClipsTabHost: View {
         )
     }
 }
-
-// MARK: - Sidebar Row & Window Chrome
 
 private struct SidebarRowButton: View {
     let tab: SidebarTab

@@ -18,14 +18,12 @@ public enum DatabaseError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Aggregated refresh payload returned in a single call for UI workbench refreshes.
 public struct WorkbenchRefreshBundle: Sendable {
     public let snapshot: DashboardSnapshot
     public let changeToken: String
     public let mutationEpoch: UInt64
 }
 
-/// Complete off-MainActor hydration bundle for an objective (Listening/Reading) review log.
 public struct ObjectiveLogReviewBundle: Sendable {
     public let logId: Int64
     public let items: [QuestionItem]
@@ -33,8 +31,6 @@ public struct ObjectiveLogReviewBundle: Sendable {
     public let recoveredGroups: RecoveredQuestionGroupBundle
 }
 
-/// Lexicographical capture richness score eliminating scalar-sum aliasing
-/// (`(partCount, tier, itemCount, cachedMediaCount, detailScore)`).
 public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     public let partCount: Int
     public let tier: Int
@@ -113,7 +109,6 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
         }
     }
 
-    /// Evaluates a `CaptureDraft` into a non-aliasing `CaptureRichnessScore`.
     public static func evaluate(_ draft: CaptureDraft, attachmentStore: AttachmentStore? = nil) -> CaptureRichnessScore {
         let isCached: (String) -> Bool = { DataDomainUtil.isLocalCachedPath($0, in: attachmentStore) }
         switch draft {
@@ -197,7 +192,6 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Persisted richness & media caching snapshot for an existing captured attempt.
 public struct PersistedCaptureRichness: Equatable, Sendable {
     public let tier: Int
     public let detailScore: Int
@@ -246,7 +240,6 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
         )
     }
 
-    /// Preserves the 4-field canonical equality contract (`tier`, `detailScore`, `essayNormalizedText`, `hasUncachedMedia`).
     public static func == (lhs: PersistedCaptureRichness, rhs: PersistedCaptureRichness) -> Bool {
         lhs.tier == rhs.tier && lhs.detailScore == rhs.detailScore
             && lhs.essayNormalizedText == rhs.essayNormalizedText && lhs.hasUncachedMedia == rhs.hasUncachedMedia
@@ -270,12 +263,9 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
     }
 }
 
-/// Thread-safe SQLite manager bound to the workspace SSOT database (WAL mode).
 public final class DatabaseManager: @unchecked Sendable {
     public let databasePath: String
     public let attachmentStore: AttachmentStore
-
-    // MARK: - Per-Connection Prepared Statement Cache
 
     internal final class SQLiteConnection: @unchecked Sendable {
         private struct CachedStatement {
@@ -481,8 +471,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    // MARK: - Granular Epoch & Data-Version Read-Through Cache
-
     private struct CacheDomain: OptionSet {
         let rawValue: UInt32
         static let settings      = CacheDomain(rawValue: 1 << 0)
@@ -683,7 +671,6 @@ public final class DatabaseManager: @unchecked Sendable {
         init(_ value: T) { self.value = value }
     }
 
-    /// Growable raw buffer for `StudyClip` slices supporting zero-ARC `moveInitialize` merges.
     private final class RawClipBuffer {
         var ptr: UnsafeMutablePointer<StudyClip>
         var count: Int = 0
@@ -725,7 +712,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    /// O(1) flat byte lookup for `practice_logs.id -> Skill` (0=absent, 1=listening, 2=reading, 3=writing, 4=speaking).
     private struct CompactLogSkillTable {
         var dense: [UInt8]
         var sparse: [Int64: UInt8] = [:]
@@ -756,8 +742,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    // MARK: - Concurrency & Connection Pool State
-
     private let writeQueue = DispatchQueue(label: "com.ieltsworkbench.sqlite.writer")
     private static let asyncWorkQueue = DispatchQueue(
         label: "com.ieltsworkbench.sqlite.async", qos: .userInitiated, attributes: .concurrent
@@ -774,7 +758,6 @@ public final class DatabaseManager: @unchecked Sendable {
     private var hasWriteConnDataVersion: Bool = false
     private let isInMemoryDatabase: Bool
 
-    /// `writeQueue`-confined O(1) dedup index for `upsertStudyClip` matching SQLite `LOWER(TRIM(...))`.
     private struct StudyClipDedupKey: Hashable {
         let selected: String
         let context: String
@@ -923,8 +906,6 @@ public final class DatabaseManager: @unchecked Sendable {
         writeConn?.close()
         writeConn = nil
     }
-
-    // MARK: - Connection Pool & Cache Coordination
 
     private static let readSessionPragmasSQL = """
     PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;
@@ -1262,8 +1243,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return (c.year ?? 1970) * 10_000 + (c.month ?? 1) * 100 + (c.day ?? 1)
     }
 
-    // MARK: - Initialization & Schema
-
     private func openAndInitialize() throws {
         try writeQueue.sync {
             if !isInMemoryDatabase {
@@ -1580,8 +1559,6 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    // MARK: - External Change Detection
-
     public func databaseChangeToken() -> String {
         let dvToken: String = cacheLock.withLock {
             if inFlightObservabilityWrites > 0 {
@@ -1606,8 +1583,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         return result
     }
-
-    // MARK: - Settings
 
     public func fetchSettings() throws -> [String: String] {
         try cachedRead(domains: .settings, lookup: { $0.settings }, store: { $0.settings = $1 }, load: fetchSettingsUnlocked(on:))
@@ -1636,15 +1611,12 @@ public final class DatabaseManager: @unchecked Sendable {
         return map
     }
 
-    // MARK: - Dashboard Aggregations
-
     private static func assembleCompactParts(maxLogId: Int64, chunks: [[(Int64, CompactPartCounts)]]) -> CompactItemPartsTable {
         var table = CompactItemPartsTable(maxLogId: maxLogId)
         for chunk in chunks { for (lid, c) in chunk { table.set(c, forLogId: lid) } }
         return table
     }
 
-    /// Resolves and caches official Band records (direct full tests + auto-assembled objective sets).
     public func fetchObjectiveSet() throws -> [OfficialBandRecord] {
         let domains = CacheDomain.objectiveLogReadDomains
         switch checkCache(domains: domains, { $0.officialBandRecords }) {
@@ -1957,7 +1929,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return (officialRecords, overall, trendPoints)
     }
 
-    // Uses COVERING INDEX idx_qitems_log_part_qnum(log_id, part, q_num, is_correct) directly.
     private static let itemPartBaseSQL = "SELECT log_id, part, COUNT(*), SUM(is_correct) FROM question_items"
     private static let itemPartPerformancesSQL = "\(itemPartBaseSQL) GROUP BY log_id, part;"
     private static let itemPartPerformancesLowerSQL = "\(itemPartBaseSQL) WHERE log_id <= ? GROUP BY log_id, part;"
@@ -2253,8 +2224,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return (criteria, recent)
     }
 
-    // MARK: - Practice Logs & Question Items
-
     public func fetchPracticeLogs(skill: Skill? = nil) throws -> [PracticeLog] {
         let cacheKey = skill?.rawValue ?? "__all__"
         return try cachedRead(
@@ -2445,8 +2414,6 @@ public final class DatabaseManager: @unchecked Sendable {
             return ((), sqlite3_changes(conn.handle) > 0)
         }
     }
-
-    // MARK: - Practice Materials & Attachment Lifecycle
 
     public func fetchPracticeMaterials(logId: Int64) throws -> [PracticeMaterial] {
         try cachedRead(
@@ -2840,8 +2807,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return referenced
     }
 
-    // MARK: - Dynamic Plans & Tasks
-
     private func fetchActivePlanUnlocked(on conn: SQLiteConnection) throws -> StudyPlan? {
         let header: (id: Int64, isActive: Bool, speakingFocus: String, createdAt: String)? = try conn.queryOne(
             "SELECT id, is_active, speaking_focus_json, created_at FROM plans WHERE is_active = 1 ORDER BY id DESC LIMIT 1;"
@@ -3031,8 +2996,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return !target.hasExplicitSelector ? res(sessions.first?.id, by: sessions.first != nil ? "latest" : "none") : res(nil, by: "none")
     }
 
-    // MARK: - Writing Submissions
-
     private static let writingSubmissionSelectColumnsSQL = """
     id, task_type, test_name, prompt_text, image_path, essay_text, word_count, duration_sec, status,
     band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, created_at, graded_at,
@@ -3183,8 +3146,6 @@ public final class DatabaseManager: @unchecked Sendable {
             reviewJSON: (reviewJSON == "{}" || reviewJSON.trimmed.isEmpty) ? "{}" : reviewJSON
         )
     }
-
-    // MARK: - Speaking Sessions & Turns (v7.0 Capture & Review Write-Back)
 
     private static let speakingSessionSelectColumnsSQL = """
     id, practiced_date, topic_title, part_scope, duration_min, status,
@@ -3349,8 +3310,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return (t.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] })?.isEmpty ?? false
     }
 
-    /// Validates a speaking review update (session existence, band ranges, turn matching, and payload alignment)
-    /// without writing to SQLite or ingesting media files. Returns alignment/schema warnings for `--strict` checks.
     public func preflightSpeakingReviewUpdate(sessionId: Int64, update: SpeakingSessionReviewUpdate) throws -> [String] {
         guard let bundle = try fetchSpeakingSessionBundle(id: sessionId) else {
             throw DatabaseError.invalidData("Speaking session \(sessionId) not found.")
@@ -3519,8 +3478,6 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    // MARK: - Raw Captures
-
     public func fetchRawCaptures() throws -> [RawCapture] {
         try performRead { conn in
             let sql = """
@@ -3547,8 +3504,6 @@ public final class DatabaseManager: @unchecked Sendable {
     private func countPendingRawCapturesUnlocked(on conn: SQLiteConnection) throws -> Int {
         Int(try conn.queryInt64("SELECT COUNT(*) FROM raw_captures WHERE status = 'pending';") ?? 0)
     }
-
-    // MARK: - Study Clips CRUD (Unified Context Clips)
 
     private static let studyClipColumnsSQL = """
     id, selected_text, context_sentence, highlight_start, highlight_end, note, meaning, skill, source_test,
@@ -3998,7 +3953,6 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    /// Zero-ARC move merge & bucket aggregation shared by parallel and single-scan StudyClips queries.
     private static func assembleClipList(
         from slices: [StudyClipsSliceScanResult], computeSkillSourceGroups: Bool, sortByPriority: Bool, sortOrder: ClipSortOrder
     ) -> ClipListResult {
@@ -4278,8 +4232,6 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    // MARK: - Capture Fingerprint Deduplication
-
     public func captureFingerprintExists(_ fingerprint: String) throws -> Bool {
         guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return false }
         let sql = """
@@ -4494,8 +4446,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         return PersistedCaptureRichness(score: ev.score, hasUncachedMedia: ev.hasUncachedMedia, speakingTurnStamps: stamps)
     }
-
-    // MARK: - Transactional Capture Persistence
 
     @discardableResult
     public func saveCaptureDraft(_ draft: CaptureDraft, allowClearGuessed: Bool = false) throws -> Int64 {
@@ -4896,8 +4846,6 @@ public final class DatabaseManager: @unchecked Sendable {
             : try performObservabilityWrite(insertSnapshot(on:))
     }
 
-    // MARK: - Low-Level SQLite Helpers
-
     private static func isBusyOrLocked(_ rc: Int32) -> Bool {
         let primary = rc & 0xFF
         return primary == SQLITE_BUSY || primary == SQLITE_LOCKED
@@ -4977,7 +4925,6 @@ public final class DatabaseManager: @unchecked Sendable {
         return n1 == Int(sqlite3_column_bytes(stmt, rhs)) && (n1 == 0 || memcmp(p1, p2, n1) == 0)
     }
 
-    /// Zero-allocation 1-slot cache for monotonic/repeated timestamp columns (inline register words for 19-byte timestamps).
     private struct LastUTF8StringCache {
         private var w0: UInt64 = 0
         private var w1: UInt64 = 0
@@ -5055,7 +5002,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    /// Open-addressed, unaligned 64-bit word-hashed per-scan interner with L1-cache-resident flat byte arena.
     private struct FastSourceTestPool {
         private var entries: [(raw: String, trimmed: String, offset: Int, len: Int)] = [("", "", 0, 0)]
         private var byteArena: [UInt8] = []
@@ -5327,8 +5273,6 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_clips_skill_source ON study_clips(skill, source_test);
     """
 }
-
-// MARK: - Free SQLite Bind & Column Helpers
 
 internal protocol SQLiteBindable { func bindSQLite(to stmt: OpaquePointer, index: inout Int32) }
 extension String: SQLiteBindable {

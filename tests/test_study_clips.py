@@ -99,18 +99,14 @@ CREATE INDEX idx_qitems_error ON question_items(auto_error_type, agy_error_type)
 CREATE INDEX idx_sturns_session ON speaking_turns(session_id, part, turn_order);
 """
 
-
 def _cmd(subcommand: str, payload: dict[str, Any], db_path: Path) -> dict[str, Any]:
     return run_cli_json(subcommand, payload=payload, db_path=db_path, timeout=15.0)
-
 
 def _cli(args: list[str], db_path: Path) -> dict[str, Any]:
     return run_cli_json(args, db_path=db_path, timeout=15.0)
 
-
 def _upsert(db_path: Path, selected_text: str, context_sentence: str, **extra: Any) -> dict[str, Any]:
     return _cmd("clip-upsert", {"selected_text": selected_text, "context_sentence": context_sentence, **extra}, db_path)
-
 
 def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
     init_db(db_path)
@@ -160,7 +156,6 @@ def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
                 (s["practiced_date"], s["topic_title"], s["band_overall"], sid),
             )
         conn.commit()
-
 
 class TestStudyClipsSchemaAndMigration:
     def test_fresh_initialization_creates_study_clips_table_indexes_and_fingerprint_columns(
@@ -342,7 +337,6 @@ class TestStudyClipsSchemaAndMigration:
                 with pytest.raises(sqlite3.IntegrityError):
                     conn.execute("UPDATE study_clips SET priority = ? WHERE id = 1;", (invalid_priority,))
 
-
 class TestStudyClipsStorageAndDeduplication:
     def test_unified_clip_upsert_stores_word_phrase_clause_and_full_sentence(
         self, tmp_path: Path
@@ -515,7 +509,6 @@ class TestStudyClipsStorageAndDeduplication:
             {"definition": "foo noun 1 a sample entry: first example | second | third example.", "queried_term": "foo", "accent": "en-GB"},
             db_path,
         )["parsed"] is None
-
 
 class TestStudyClipsFilteringAndLifecycle:
     def test_clip_list_filters_by_mastered_status_skill_and_source_test(
@@ -713,7 +706,6 @@ class TestStudyClipsFilteringAndLifecycle:
 
         high_only = _cmd("clip-list", {"mastered": "unmastered", "priority": "high", "navigation_mode": True}, db_path)
         assert [c["id"] for c in high_only["clips"]] == [clip_id] and high_only["total_count"] == 4
-
 
 class TestStudyClipsSkillGroupingAndConsolidation:
     def test_four_skill_source_grouping_isolates_part_collisions_sorts_naturally_and_handles_unclassified(
@@ -1022,7 +1014,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         init_db(db_path)
 
         cases = [
-            # Derivational word families & negative prefixes
             ("modesty", "n. 谦逊（形容词 modest「谦虚的」= humble / unassuming）", "n. 谦逊（形容词 ___「谦虚的」= humble / unassuming）"),
             (
                 "impartiality",
@@ -1047,7 +1038,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             ("burial", "n. 埋葬（动词 bury）；burial structures", "n. 埋葬（动词 ___）；___ structures"),
             ("robbers", "n. 盗贼（= thieves，动词 rob）", "n. 盗贼（= thieves，动词 ___）"),
             ("Stoicism", "n. 斯多葛学派；形容词 Stoic", "n. 斯多葛学派；形容词 ___"),
-            # Inflections, irregulars & UK/US spelling variants
             ("unfolds", "v. 展开（原形 unfold，= develops / emerges）", "v. 展开（原形 ___，= develops / emerges）"),
             ("sheds", "搭配 shed light on = 阐明（= clarify / reveal）", "搭配 ___ light on = 阐明（= clarify / reveal）"),
             ("thieves", "n. 盗贼（单数 thief → thieves，= robbers）", "n. 盗贼（单数 ___ → ___，= robbers）"),
@@ -1056,7 +1046,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             ("stylised", "adj. 风格化的（美式 stylized，反义 realistic）", "adj. 风格化的（美式 ___，反义 realistic）"),
             ("worshipped", "v. 崇拜（原形 worship，美式 worshiped，= revered）", "v. 崇拜（原形 ___，美式 ___，= revered）"),
             ("archaeologists", "n. 考古学家（学科 archaeology，形容词 archaeological，美式 archeologist）", "n. 考古学家（学科 ___，形容词 ___，美式 ___）"),
-            # Multi-word phrases
             (
                 "steep slope",
                 "n. 陡坡（steep「陡峭的」↔ gradual，slope「斜坡」= incline / hillside）",
@@ -1075,7 +1064,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 "n. 共生关系（symbiotic = 共生的，名词 symbiosis，= mutually dependent relationship）",
                 "n. 共生关系（___ = 共生的，名词 ___，= mutually dependent ___）",
             ),
-            # Hyphenated syllable spelling hints & embedded IPA
             (
                 "decorate",
                 "v. 装饰（= adorn / embellish，名词 decoration）；拆音节 de-co-rate（词根 decor，读 /ˈdekəreɪt/）",
@@ -1088,7 +1076,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
                 "n. 学徒期（词根 ___ + -ship，拼写 ___，finish an ___）",
             ),
             ("fragile", "adj. 易碎的（= delicate / vulnerable），英音读 /ˈfrædʒaɪl/", "adj. 易碎的（= delicate / vulnerable），英音读 ___"),
-            # False-positive guardrails
             ("virtuous", "adj. 有美德的（名词 virtue，注意区分 virtual，发音 /ˈvɜːtʃuəs/）", "adj. 有美德的（名词 ___，注意区分 virtual，发音 ___）"),
             ("astounding", "adj. 令人震惊的（= astonishing / remarkable，动词 astound）", "adj. 令人震惊的（= astonishing / remarkable，动词 ___）"),
             ("deceased", "adj. 已故的（= dead / late；区分 diseased 与 decreased）", "adj. 已故的（= dead / late；区分 diseased 与 decreased）"),
@@ -1198,7 +1185,6 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
         q_cli = _cli(["clip-sprint-queue", "--db", str(db_path), "--now", now_str, "--max-count", "20"], db_path)
         assert [i["clip"]["id"] for i in q_cli["items"]] == expected_ids
-
 
 class TestDashboardFourSkillDiagnostics:
     def test_empty_database_defaults_weakest_skill_to_listening_with_empty_breakdowns(
@@ -1337,7 +1323,6 @@ class TestDashboardFourSkillDiagnostics:
                 conn.commit()
             assert _cmd("dashboard-diagnostics", {}, db)["weakest_skill"] == expected
 
-
 class TestCaptureFingerprintLookup:
     def test_fingerprint_lookup_detects_practice_and_writing_records_and_ignores_empty_key(
         self, tmp_path: Path
@@ -1425,9 +1410,7 @@ class TestCaptureFingerprintLookup:
                 "paraphrase_miss", "错过 similar to 与 appeared to be 同义替换"
             )
 
-
 class TestClipMeaningRoutingContract:
-    """Regression guards ensuring SOP 2/3/6 separation between system `meaning` and user-owned `note`."""
 
     def test_selection_clip_draft_and_database_manager_forward_meaning_independently(
         self, tmp_path: Path

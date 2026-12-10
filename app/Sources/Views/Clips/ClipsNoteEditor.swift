@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Native macOS borderless multi-line editor backed by `NSTextView` inside an `.overlay` `NSScrollView`.
 struct ClipsMultilineNoteEditor: View {
     @Binding var text: String
     var placeholder: String = "备注"

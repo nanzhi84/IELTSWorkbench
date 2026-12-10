@@ -1,5 +1,3 @@
-"""Comprehensive DOM-range & CSS Custom Highlight API tests for Practice highlighting."""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ const vm = require("vm");
 const config = JSON.parse(fs.readFileSync(0, "utf8"));
 const bridgeCode = fs.readFileSync(config.bridgePath, "utf8");
 
-// --- Minimal faithful W3C DOM + Range + Selection + CSS.highlights runtime ---
 class Node {
   constructor(nodeType) {
     this.nodeType = nodeType;
@@ -689,22 +686,17 @@ process.stdout.write(
 );
 """
 
-
 def _p(text: str, ref: str = "p1") -> dict[str, Any]:
     return {"tag": "p", "ref": ref, "children": [text]}
-
 
 def _sel(start: Any, soff: int, end: Any, eoff: int) -> dict[str, Any]:
     return {"op": "select", "startNode": start, "startOffset": soff, "endNode": end, "endOffset": eoff}
 
-
 def _sel_p1(soff: int, eoff: int) -> dict[str, Any]:
     return _sel(["p1", 0], soff, ["p1", 0], eoff)
 
-
 def _texts(entry: dict[str, Any]) -> list[str]:
     return [h["text"] for h in entry["cssHighlights"]]
-
 
 def _run_dom_scenario(
     *,
@@ -735,7 +727,6 @@ def _run_dom_scenario(
     )
     assert proc.returncode == 0, f"DOM harness failed:\nSTDOUT: {proc.stdout}\nSTDERR: {proc.stderr}"
     return json.loads(proc.stdout)
-
 
 class TestBug2SupersetSubsetSemantics:
     def test_exact_user_repro_123456_subset_34_then_superset_2345(self) -> None:
@@ -918,7 +909,6 @@ class TestBug2SupersetSubsetSemantics:
         assert r["sel_second"]["is_fully_highlighted"] is False
         assert r["h2"]["res"]["count"] == 2
         assert sorted(h["startOffset"] for h in r["h2"]["cssHighlights"]) == [2, 13]
-
 
 class TestBug1HighlightReliabilityFixes:
     def test_cross_block_paragraphs_and_br_render_highlights(self) -> None:
@@ -1143,7 +1133,6 @@ class TestBug1HighlightReliabilityFixes:
         )["results"]["state"]["cssHighlights"]
         assert len(t9c) == 1
         assert (t9c[0]["startOffset"], t9c[0]["endOffset"]) == (46, 50)
-
 
 class TestSwiftWebViewHighlightContract:
     def test_webview_swift_contract_and_invariants(self) -> None:

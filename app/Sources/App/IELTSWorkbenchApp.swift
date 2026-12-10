@@ -4,8 +4,6 @@ import IELTSViews
 import MetricKit
 import SwiftUI
 
-// MARK: - Passive Background MetricKit Subscriber (macOS 14+, Zero MainActor Touch)
-
 final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
     private static let maxPendingDrafts = 64
     private let lock = NSLock()
@@ -216,8 +214,6 @@ struct IELTSWorkbenchApp: App {
         }
     }
 }
-
-// MARK: - Deterministic In-App Visual Acceptance Capture Runner
 
 @MainActor
 final class WorkbenchCaptureCoordinator {

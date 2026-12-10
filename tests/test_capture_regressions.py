@@ -1,14 +1,3 @@
-"""End-to-end capture regression tests (JS bridge -> Swift parser -> SQLite).
-
-Runs the real `KoolearnCaptureBridge.js` under a deterministic virtual-clock Node.js
-harness and feeds captured/static payloads through the real compiled Swift
-`KoolearnCaptureParser`, `CaptureQualityAuditor`, and isolated temporary SQLite
-`DatabaseManager` instances initialized from `scripts/init_db.py`.
-
-Strictly offline: zero network calls, zero background AI/CLI calls, and zero
-mutation of production `data/ielts.db`.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -31,16 +20,13 @@ CASES_DIR = FIXTURE_DIR / "cases"
 SWIFT_LAYER2_SRC = FIXTURE_DIR / "swift_layer2_runner.swift"
 PROD_DB = REPO_ROOT / "data" / "ielts.db"
 
-
 def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
 
 def _resolve_placeholders(text: str, start_ms: int) -> str:
     if "{local_ymd}" in text:
         return text.replace("{local_ymd}", datetime.fromtimestamp(start_ms / 1000.0).strftime("%Y-%m-%d"))
     return text
-
 
 def _load_cases(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
     id_filter = set(case_ids) if case_ids else None
@@ -52,7 +38,6 @@ def _load_cases(case_ids: list[str] | None = None) -> list[dict[str, Any]]:
     ]
     cases.sort(key=lambda c: (str(c.get("category", "")), str(c.get("id", ""))))
     return cases
-
 
 def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
     artifacts = [build_dir / f for f in ("IELTSWeb.swiftmodule", "IELTSData.swiftmodule", "libIELTSWeb.a", "libIELTSData.a")]
@@ -86,7 +71,6 @@ def _ensure_swift_layer2_binary(build_dir: Path = BUILD_DIR) -> Path:
     os.replace(tmp_exe, exe_path)
     return exe_path
 
-
 def _run_layer2_batch(swift_bin: Path, db_dir: Path, tasks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     if not tasks:
         return {}
@@ -102,7 +86,6 @@ def _run_layer2_batch(swift_bin: Path, db_dir: Path, tasks: list[dict[str, Any]]
         raise RuntimeError(f"Layer 2 Swift runner failed (rc={res.returncode}):\n{res.stdout}\n{res.stderr}")
     return {item["task_id"]: item for item in json.loads(res.stdout).get("results", [])}
 
-
 def _js_telemetry(record: dict[str, Any]) -> dict[str, Any]:
     msg = record.get("message")
     if isinstance(msg, dict):
@@ -111,7 +94,6 @@ def _js_telemetry(record: dict[str, Any]) -> dict[str, Any]:
                 return container["bridge_telemetry"]
     return {}
 
-
 def _js_fp(record: dict[str, Any]) -> str:
     msg = record.get("message")
     if isinstance(msg, dict):
@@ -119,7 +101,6 @@ def _js_fp(record: dict[str, Any]) -> str:
             if isinstance(container, dict) and isinstance(container.get("source_fingerprint"), str) and container["source_fingerprint"]:
                 return container["source_fingerprint"]
     return ""
-
 
 def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: list[dict[str, Any]]) -> list[str]:
     expectations = case.get("expectations") or {}
@@ -393,7 +374,6 @@ def _evaluate_case(case: dict[str, Any], l1_out: dict[str, Any], l2_results: lis
 
     return failures
 
-
 def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_JS) -> dict[str, list[str]]:
     cases = _load_cases(case_ids=case_ids)
     assert cases, "No capture regression cases found"
@@ -461,9 +441,7 @@ def _execute_cases(case_ids: list[str] | None = None, bridge_js: Path = BRIDGE_J
         for case in cases
     }
 
-
 ALL_CASE_IDS = [str(case["id"]) for case in _load_cases()]
-
 
 @pytest.fixture(scope="module")
 def capture_regression_results() -> dict[str, list[str]]:
@@ -473,17 +451,14 @@ def capture_regression_results() -> dict[str, list[str]]:
         assert _sha256(PROD_DB) == db_hash_before, "Capture regression tests must never mutate data/ielts.db"
     return results
 
-
 class TestCaptureRegressions:
     @pytest.mark.parametrize("case_id", ALL_CASE_IDS)
     def test_capture_regression_case(self, case_id: str, capture_regression_results: dict[str, list[str]]) -> None:
         failures = capture_regression_results[case_id]
         assert not failures, f"Capture regression '{case_id}' failed:\n  - " + "\n  - ".join(failures)
 
-
 class TestCaptureRegressionGuards:
     def test_p3_host_kvo_fallback_regression_is_detected(self, tmp_path: Path) -> None:
-        """Removing syncRouteFromHost must cause the C16 T2 Reading P3 incident regression test to fail."""
         original_js = BRIDGE_JS.read_text(encoding="utf-8")
         assert "syncRouteFromHost," in original_js or "syncRouteFromHost:" in original_js
         sabotaged_path = tmp_path / "sabotaged_bridge_no_kvo.js"
@@ -492,7 +467,6 @@ class TestCaptureRegressionGuards:
         assert failures, "Expected c16_t2_r_p3_host_kvo_fallback to fail when syncRouteFromHost is removed"
 
     def test_p2_end_cached_reuse_regression_is_detected(self, tmp_path: Path) -> None:
-        """Breaking isExactResultIdMatchedEntry must cause the C16 T2 Reading P2 incident test to fail."""
         original_js = BRIDGE_JS.read_text(encoding="utf-8")
         marker = "function isExactResultIdMatchedEntry("
         assert marker in original_js

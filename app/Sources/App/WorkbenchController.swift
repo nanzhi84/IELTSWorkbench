@@ -7,7 +7,6 @@ import IELTSViews
 import IELTSWeb
 import SwiftUI
 
-/// Process-lifetime monotonic launch clock populated at `IELTSWorkbenchApp.init()` and `applicationDidFinishLaunching`.
 @MainActor
 enum WorkbenchLaunchClock {
     private(set) static var mainEntryUptime: TimeInterval?
@@ -49,8 +48,6 @@ struct WorkbenchToast: Identifiable, Equatable, Sendable {
     let message: String
     var kind: DSStatusPill.Kind = .info
 }
-
-// MARK: - Fine-Grained Leaf Observable Stores (Zero Monolithic Broadcast Storms)
 
 @MainActor
 final class WorkbenchValueStore<Value: Equatable>: ObservableObject {
@@ -197,8 +194,6 @@ final class WorkbenchClipsStore: ObservableObject {
     func flushIfNeeded() { refresh.flushIfNeeded { objectWillChange.send() } }
 }
 
-// MARK: - Root Shell Coordinator (Only Publishes Shell Routing & Database Lifecycle)
-
 @MainActor
 public final class WorkbenchController: ObservableObject {
     private enum TaskSlot: Hashable { case dbInit, refresh, foreground, dashboard, tokenSync, planNav, rawPrune }
@@ -253,7 +248,6 @@ public final class WorkbenchController: ObservableObject {
         }
     }
 
-    /// Plain non-`@Published` observability recorder (strictly `nil` in capture batch mode).
     public private(set) var observabilityRecorder: ObservabilityRecorder?
     var onObservabilityRecorderReady: ((ObservabilityRecorder) -> Void)?
 
@@ -448,8 +442,6 @@ public final class WorkbenchController: ObservableObject {
         _ = await recorder.flushNow()
     }
 
-    // MARK: - Observability Wiring, Launch Timing & Event-Driven Perf Sampling (Zero Idle Timers)
-
     private func recordUI(
         _ type: ObsUIEventType, entityType: String, entityId: String, durationMs: Int? = nil, meta: [String: String]
     ) {
@@ -574,8 +566,6 @@ public final class WorkbenchController: ObservableObject {
         }
         return drafts
     }
-
-    // MARK: - Atomic Shell Helpers & Unified Database Init / Sync
 
     private func setDatabaseLifecycle(manager: DatabaseManager?, error: String?, isLoading: Bool) {
         guard databaseManager !== manager || dbInitError != error || isDatabaseLoading != isLoading else { return }
@@ -777,8 +767,6 @@ public final class WorkbenchController: ObservableObject {
         else { refreshFromDatabase(force: true) }
     }
 
-    // MARK: - Scoped Domain Mutation Notifiers
-
     func notifyDomainMutated(affectsDashboard: Bool) {
         guard let db = databaseManager else { return }
         if affectsDashboard && _selectedTab == .dashboard {
@@ -843,8 +831,6 @@ public final class WorkbenchController: ObservableObject {
         guard let oldDV = prefix(oldToken), let newDV = prefix(newToken) else { return true }
         return oldDV != newDV
     }
-
-    // MARK: - Dashboard Wiring
 
     private static func performResult<T: Sendable>(
         _ db: DatabaseManager, qos: DispatchQoS.QoSClass, _ body: @escaping @Sendable (DatabaseManager) throws -> T
@@ -1006,8 +992,6 @@ public final class WorkbenchController: ObservableObject {
             })
         }
     }
-
-    // MARK: - Snapshot Construction Helpers
 
     nonisolated private static func applyingDashboardSkillOverride(
         _ forcedSkill: Skill?, to snapshot: DashboardSnapshot

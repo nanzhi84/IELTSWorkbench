@@ -2,8 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-// MARK: - Abbreviation-Safe Context Sentence Extractor
-
 enum ReviewSentenceExtractor {
     private static let abbreviations: Set<String> = [
         "dr", "mr", "mrs", "ms", "prof", "sr", "jr", "st", "vs", "etc",
@@ -93,8 +91,6 @@ enum ReviewSentenceExtractor {
         return !abbreviations.contains(token) && !(token.count == 1 && token.first?.isLetter == true)
     }
 }
-
-// MARK: - Overlay Anchor, Selection Coordinator & Clipping Contracts
 
 public struct ReviewClipTargetContext: Equatable, Sendable {
     public var skill: Skill
@@ -235,8 +231,6 @@ internal enum ReviewParagraphStyleCache {
         }
     }
 }
-
-// MARK: - Pre-Normalized Clipped Text Matcher
 
 public final class ClippedTextMatcher: @unchecked Sendable {
     public struct CompiledNeedle: Sendable {
@@ -468,8 +462,6 @@ internal extension NSAttributedString.Key {
     static let reviewClippableIndex = NSAttributedString.Key("ielts.review.clippableIndex")
     static let reviewNeutralHighlight = NSAttributedString.Key("ielts.review.neutralHighlight")
 }
-
-// MARK: - Unified Non-Scrolling Auto-Sizing Selectable & Clippable NSTextView
 
 public struct ReviewSelectableTextView: NSViewRepresentable {
     internal struct PlainTextSpec: Hashable {
@@ -752,8 +744,6 @@ extension ReviewSelectableTextView {
     }
 }
 
-// MARK: - AppKit NSTextView Subclass
-
 public final class ReviewSelectableNSTextView: NSTextView {
     private typealias RectGroup = (range: NSRange, targetIndex: Int, rects: [NSRect])
     private typealias TargetHit = (range: NSRange, targetIndex: Int, target: ReviewClippableTarget, rects: [NSRect], hitRect: NSRect)
@@ -877,8 +867,6 @@ public final class ReviewSelectableNSTextView: NSTextView {
         needsDisplay = true
     }
 
-    // MARK: - Measurement & Layout
-
     @discardableResult
     private func syncContainerWidth(_ targetWidth: CGFloat) -> Bool {
         guard let tc = textContainer, abs(tc.containerSize.width - targetWidth) > 0.5 else { return false }
@@ -966,8 +954,6 @@ public final class ReviewSelectableNSTextView: NSTextView {
         addTrackingArea(area)
         clippableTrackingArea = area
     }
-
-    // MARK: - Pointer Hover, Mouse, Keyboard & Dictionary
 
     public override func mouseEntered(with event: NSEvent) {
         super.mouseEntered(with: event)
@@ -1095,8 +1081,6 @@ public final class ReviewSelectableNSTextView: NSTextView {
         return true
     }
 
-    // MARK: - Geist-Styled Context Menu
-
     @objc private func handleMenuAction(_ sender: NSMenuItem) { (sender.representedObject as? MenuActionBox)?.run() }
 
     private func makeMenuItem(_ title: String, key: String = "", action: @escaping () -> Void) -> NSMenuItem {
@@ -1204,8 +1188,6 @@ public final class ReviewSelectableNSTextView: NSTextView {
         })
         return menu
     }
-
-    // MARK: - Selection Extraction & Geometry
 
     private func wordRange(at localPoint: NSPoint) -> NSRange? {
         guard let storage = textStorage, storage.length > 0 else { return nil }

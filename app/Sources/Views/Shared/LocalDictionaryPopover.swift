@@ -4,7 +4,6 @@ import Foundation
 import IELTSData
 import SwiftUI
 
-/// Native offline `NSPopover` presenter backed exclusively by `DCSCopyTextDefinition` and `dict://`.
 @MainActor
 public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate {
     public static let shared = LocalDictionaryPopoverPresenter()

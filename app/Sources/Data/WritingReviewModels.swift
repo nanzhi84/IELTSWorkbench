@@ -287,8 +287,6 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
         return errors
     }
 
-    // MARK: - Section-Aware Legacy Markdown Fallback Parser
-
     public static func fallback(from submission: WritingSubmission) -> WritingReviewPayload? {
         guard let rawMd = DataDomainUtil.nonEmpty(submission.feedbackMd) else { return nil }
         let sections = splitMarkdownSections(rawMd)
@@ -548,8 +546,6 @@ extension WritingReviewPayload {
     }
 }
 
-// MARK: - Cached Pure Inline Diff Engine (O(1) Thread-Safe Bounded Cache)
-
 public enum WritingInlineDiffSegmentKind: String, Codable, Hashable, Sendable { case unchanged, removed, added }
 
 public struct WritingInlineDiffSegment: Codable, Hashable, Sendable {
@@ -628,8 +624,6 @@ public enum WritingInlineDiffEngine {
         }
     }
 
-    // MARK: - Attributed Rendering
-
     @inline(__always)
     private static func applySpans(
         to result: inout AttributedString, spans: [(lo: Int, hi: Int, isRemoved: Bool)], useUTF8: Bool = false
@@ -693,8 +687,6 @@ public enum WritingInlineDiffEngine {
         }
         return result
     }
-
-    // MARK: - Inline Fixes Diff
 
     private static func computeFixAttributedASCII(original: String, fixes: [WritingInlineFix]) -> AttributedString? {
         guard DataDomainUtil.isPureASCII(original) else { return nil }
@@ -826,8 +818,6 @@ public enum WritingInlineDiffEngine {
         }
         return nil
     }
-
-    // MARK: - Word-Level LCS Diff (Unified Core + Zero-Alloc ASCII Fast Path)
 
     @inline(__always)
     private static func runTokenLCS(

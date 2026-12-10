@@ -95,8 +95,6 @@ public struct CaptureQualityAuditResult: Codable, Equatable, Hashable, Sendable 
     }
 }
 
-/// Evaluates structural completeness, field coverage, media integrity, and overwrite richness
-/// regressions on parsed captures. Usable from both `IELTSData` and `IELTSWeb`.
 public enum CaptureQualityAuditor {
     private struct AuditCollector {
         let richnessBefore: Int?

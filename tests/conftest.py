@@ -1,5 +1,3 @@
-"""Shared test helpers, path constants, and subprocess runners for IELTS Workbench tests."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -26,7 +24,6 @@ WEBVIEW_SWIFT = APP_SOURCES / "Web" / "KoolearnWebView.swift"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
 
-# Legacy v6.0 study_clips DDL (before priority column was added in v6.1+)
 LEGACY_V6_STUDY_CLIPS_DDL = """
 DROP TABLE study_clips;
 CREATE TABLE study_clips (
@@ -50,7 +47,6 @@ CREATE TABLE study_clips (
 );
 """
 
-
 def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["IELTS_DB_PATH"] = str(db_path)
@@ -66,7 +62,6 @@ def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subp
         assert res.returncode == 0, f"init_db.py failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return res
 
-
 def open_conn(db_path: Path, *, row_factory: Any = None) -> sqlite3.Connection:
     conn = sqlite3.connect(str(db_path), timeout=5.0)
     conn.execute("PRAGMA busy_timeout = 5000;")
@@ -74,7 +69,6 @@ def open_conn(db_path: Path, *, row_factory: Any = None) -> sqlite3.Connection:
     if row_factory is not None:
         conn.row_factory = row_factory
     return conn
-
 
 def db_tables(conn: sqlite3.Connection) -> set[str]:
     return {
@@ -84,7 +78,6 @@ def db_tables(conn: sqlite3.Connection) -> set[str]:
         ).fetchall()
     }
 
-
 def db_indexes(conn: sqlite3.Connection) -> set[str]:
     return {
         row[0]
@@ -93,10 +86,8 @@ def db_indexes(conn: sqlite3.Connection) -> set[str]:
         ).fetchall()
     }
 
-
 def table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {row[1] for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
-
 
 def resolve_cli_bin() -> Path:
     env_bin = os.environ.get("IELTS_CLI_BIN")
@@ -106,7 +97,6 @@ def resolve_cli_bin() -> Path:
         return p
     assert CLI_BIN.is_file(), f"ielts-cli binary missing at {CLI_BIN} (run `swift build --package-path app`)"
     return CLI_BIN
-
 
 def run_cli_raw(
     args: list[str] | str,
@@ -135,7 +125,6 @@ def run_cli_raw(
         timeout=timeout,
     )
 
-
 def run_cli_json(
     args: list[str] | str,
     *,
@@ -148,7 +137,6 @@ def run_cli_json(
     res = run_cli_raw(args, payload=payload, raw_input=raw_input, db_path=db_path, extra_env=extra_env, timeout=timeout)
     assert res.returncode == 0, f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return json.loads(res.stdout)
-
 
 def compile_and_run_swift(
     tmp_path: Path,
@@ -210,7 +198,6 @@ def compile_and_run_swift(
     assert run.returncode == 0, f"Swift harness {name} failed (rc={run.returncode}):\nstdout={run.stdout}\nstderr={run.stderr}"
     return run.stdout
 
-
 def run_bridge_harness(payload: dict[str, Any], *, bridge_js: Path = BRIDGE_JS, timeout: float = 25.0) -> dict[str, Any]:
     assert bridge_js.exists(), f"Capture bridge script missing: {bridge_js}"
     node_bin = shutil.which("node")
@@ -228,17 +215,14 @@ def run_bridge_harness(payload: dict[str, Any], *, bridge_js: Path = BRIDGE_JS, 
     assert res.returncode == 0, f"bridge_harness.js failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return json.loads(res.stdout)
 
-
 def create_attachment(db_path: Path, rel_path: str, payload: bytes) -> Path:
     full_path = db_path.parent / "attachments" / rel_path
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_bytes(payload)
     return full_path
 
-
 def line_number_at(text: str, index: int) -> int:
     return text.count("\n", 0, index) + 1
-
 
 def extract_brace_block(code: str, open_brace_idx: int) -> str:
     depth = 0
@@ -252,7 +236,6 @@ def extract_brace_block(code: str, open_brace_idx: int) -> str:
                 return code[open_brace_idx : idx + 1]
     return code[open_brace_idx:]
 
-
 def extract_method_body(code: str, func_pattern: str) -> str:
     match = re.search(func_pattern, code, re.DOTALL)
     assert match is not None, f"Could not find method matching {func_pattern!r}"
@@ -260,16 +243,13 @@ def extract_method_body(code: str, func_pattern: str) -> str:
     assert brace_idx != -1, f"Could not find opening brace for {func_pattern!r}"
     return extract_brace_block(code, brace_idx)
 
-
 def extract_class_body(code: str, class_name: str) -> str:
     match = re.search(rf"\bclass\s+{re.escape(class_name)}\b[^{{]*\{{", code)
     assert match is not None, f"Could not find class {class_name}"
     return extract_brace_block(code, match.end() - 1)
 
-
 def strip_css_comments(css: str) -> str:
     return re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
-
 
 def load_script_module(name: str, path: Path) -> Any:
     spec = importlib.util.spec_from_file_location(name, str(path))
@@ -278,4 +258,3 @@ def load_script_module(name: str, path: Path) -> Any:
     sys.modules[name] = mod
     spec.loader.exec_module(mod)
     return mod
-

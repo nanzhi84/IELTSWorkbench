@@ -1,5 +1,3 @@
-"""Stage 3 UI/Views Rendering, Memory & Fluidity Performance verification suite."""
-
 from __future__ import annotations
 
 import json
@@ -24,11 +22,9 @@ OWNED_SUBDIRS: tuple[Path, ...] = (
     VIEWS_DIR / "Shared",
 )
 
-
 def _read(path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8")
     return raw, strip_swift_comments_and_strings(raw)
-
 
 def _compile_and_run_views_swift(tmp_path: Path, name: str, source: str) -> str:
     return compile_and_run_swift(
@@ -42,7 +38,6 @@ def _compile_and_run_views_swift(tmp_path: Path, name: str, source: str) -> str:
         compile_timeout=60.0,
         run_timeout=60.0,
     )
-
 
 class TestStage3ViewsStaticContracts:
     def test_review_selectable_text_view_defers_allocation_and_uses_matcher(self) -> None:
@@ -263,7 +258,6 @@ class TestStage3ViewsStaticContracts:
         assert z_idx != -1
         z_block = extract_brace_block(clips_body, z_idx + len("ZStack "))
         assert "value: isConsolidating" not in clips_body[z_idx + len("ZStack ") + len(z_block) :]
-
 
 class TestStage3ViewsRuntimeParityAndBenchmarks:
     def test_clipped_text_matcher_exact_parity_and_speedup_and_deferred_init(self, tmp_path: Path) -> None:

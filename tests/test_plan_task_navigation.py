@@ -1,9 +1,3 @@
-"""Black-box verification of atomic plan-task target parsing & SQLite deep-link resolution.
-
-Exercises ``ielts-cli resolve-plan-target --db <path> --target <target_path>``
-against isolated temporary SQLite databases initialized via ``scripts/init_db.py``.
-"""
-
 from __future__ import annotations
 
 import re
@@ -17,13 +11,10 @@ from test_design_system_lint import strip_swift_comments_and_strings
 
 DASHBOARD_VIEW_SWIFT = VIEWS_DIR / "Dashboard" / "DashboardView.swift"
 
-
 def _resolve_plan_target(db_path: Path, target: str) -> dict[str, Any]:
     return run_cli_json(["resolve-plan-target", "--db", str(db_path), "--target", target], db_path=db_path)
 
-
 def _seed_navigation_db(db_path: Path) -> dict[str, int]:
-    """Creates an isolated SQLite DB mirroring real per-part, full-test, writing & speaking records."""
     init_db(db_path)
     ids: dict[str, int] = {}
 
@@ -64,7 +55,6 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             [(5, 1, "missed_blank"), (23, 3, "vocab_blocker"), (36, 4, "spelling_form")],
         )
 
-        # Writing: Cam 16 Test 1 Task 1 (graded) + Task 2 (submitted)
         ids["w_t1"] = int(conn.execute(
             "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, "
             "duration_sec, status, band_overall) "
@@ -81,7 +71,6 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             "VALUES ('task2', '剑16 Test 1 Task 2', 'History of houses prompt', 'Task 2 essay body', 272, 2340, 'submitted', NULL);"
         ).lastrowid)
 
-        # Speaking: 2 sessions
         ids["s1"] = int(conn.execute(
             "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
             "lr_score, gra_score, p_score) "
@@ -99,7 +88,6 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
         ).lastrowid)
         conn.commit()
     return ids
-
 
 class TestNonJumpableAndClipsTargets:
     @pytest.mark.parametrize(
@@ -125,7 +113,6 @@ class TestNonJumpableAndClipsTargets:
         result = _resolve_plan_target(db_path, raw_target)
         assert result["kind"] == "clips" and result["is_jumpable"] is True
         assert result.get("review") is None and result.get("practice") is None
-
 
 class TestPracticeTargetResolution:
     def test_canonical_cambridge_writing_maps_to_cambridge_write_catalog(self, tmp_path: Path) -> None:
@@ -187,7 +174,6 @@ class TestPracticeTargetResolution:
             res = _resolve_plan_target(db_path, raw)
             assert res["kind"] == "practice" and res["is_jumpable"] is True
             assert res["practice"]["entry"] == expected_entry and res["practice"]["path"] in allowed_paths
-
 
 class TestReviewTargetResolution:
     def test_explicit_log_id_resolves_exact_record_and_clears_error_filter(self, tmp_path: Path) -> None:
@@ -328,9 +314,7 @@ class TestReviewTargetResolution:
             res = _resolve_plan_target(db_path, target)
             assert res["kind"] == "practice" and res["practice"]["path"] == path
 
-
 class TestDashboardMinimalStudyPlanContract:
-    """Regression contracts ensuring DashboardView keeps the study plan minimal and directly jumpable."""
 
     def test_dashboard_omits_plan_diagnosis_summary_and_task_detail_clutter(self) -> None:
         raw = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")

@@ -1,5 +1,3 @@
-"""Phase 2 frontend performance, concurrency, and stability verification suite."""
-
 from __future__ import annotations
 
 import hashlib
@@ -43,7 +41,6 @@ _OFF_MAIN_ACTOR_HEADER_RE = re.compile(
 )
 _MAIN_QUEUE_ASYNC_RE = re.compile(r"(?:\bDispatchQueue\s*\.\s*main\s*\.\s*async\b|\bonComplete\s*:\s*$)")
 
-
 def _enclosing_brace_headers(code: str, target_offset: int) -> list[str]:
     stack: list[int] = []
     for idx in range(target_offset):
@@ -61,7 +58,6 @@ def _enclosing_brace_headers(code: str, target_offset: int) -> list[str]:
                 snippet = snippet[pos + 1 :]
         headers.append(snippet.strip())
     return headers
-
 
 def find_sync_main_thread_db_mutations(source: str, rel_path: str) -> list[str]:
     code = strip_swift_comments_and_strings(source)
@@ -81,7 +77,6 @@ def find_sync_main_thread_db_mutations(source: str, rel_path: str) -> list[str]:
             snippet = raw_lines[line_no - 1].strip() if 1 <= line_no <= len(raw_lines) else ""
             violations.append(f"{rel_path}:{line_no} synchronous MainActor DB mutation `.{match.group(1)}(...)` -> {snippet}")
     return violations
-
 
 def strip_js_comments_and_strings(source: str) -> str:
     n, out, i = len(source), [], 0
@@ -117,9 +112,7 @@ def strip_js_comments_and_strings(source: str) -> str:
             i = emit(ch, 1)
     return "".join(out)
 
-
 def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
-    """Create an isolated stress DB with 60 logs, 2,000 question items, and 500 study clips."""
     init_db(db_path, timeout=15.0)
     with open_conn(db_path) as conn:
         error_types = ("lost_track", "distractor", "spelling_form", "single_miss", "locator_miss", "paraphrase_miss")
@@ -294,7 +287,6 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             )
         }
 
-
 class TestPerformanceStressFixtureBuilder:
     def test_sync_main_thread_mutation_analyzer_catches_sync_and_allows_offload(self) -> None:
         sample = """
@@ -341,7 +333,6 @@ class TestPerformanceStressFixtureBuilder:
         }
         if prod_sha_before is not None:
             assert hashlib.sha256(prod_db.read_bytes()).hexdigest() == prod_sha_before
-
 
 class TestPhase2StaticPerformanceContracts:
     def test_views_have_zero_synchronous_main_thread_db_mutations(self) -> None:
@@ -456,7 +447,6 @@ class TestPhase2StaticPerformanceContracts:
         assert bar is not None
         assert re.search(r"position\s*:\s*fixed\s*!important", bar.group(1))
         assert re.search(r"bottom\s*:\s*0\s*!important", bar.group(1))
-
 
 class TestPhase2QuantitativeBenchmarks:
     def test_cli_bench_achieves_target_speedups_and_zero_concurrency_errors(self, tmp_path: Path) -> None:

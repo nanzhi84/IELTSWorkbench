@@ -19,14 +19,11 @@ from conftest import (
 LISTENING_REPORT_URL = "https://ielts.koolearn.com/practice/report/listening/cambridge-18-test-1"
 DIAG_FRAMEWORKS = ("WebKit", "AppKit", "AVFoundation", "SwiftUI")
 
-
 def _load_text(name: str) -> str:
     return (FIXTURES_DIR / name).read_text(encoding="utf-8")
 
-
 def _load_json(name: str) -> dict[str, Any]:
     return json.loads(_load_text(name))
-
 
 def _run_bridge_scenario(
     *,
@@ -55,14 +52,11 @@ def _run_bridge_scenario(
         cfg["performanceResources"] = performance_resources
     return run_bridge_harness(cfg, timeout=15.0)
 
-
 def _cli(subcommand: str, payload: dict[str, Any], *, env: dict[str, str] | None = None) -> dict[str, Any]:
     return run_cli_json(subcommand, payload=payload, extra_env=env, timeout=15.0)
 
-
 def _parse_capture(payload: dict[str, Any]) -> dict[str, Any]:
     return _cli("parse-capture", payload)
-
 
 def _q_child(
     serial: str,
@@ -91,10 +85,8 @@ def _q_child(
         wrapper.update(extra_wrapper)
     return wrapper
 
-
 def _next_data(page: str, query: dict[str, Any], question: dict[str, Any]) -> dict[str, Any]:
     return {"page": page, "query": query, "props": {"pageProps": {"question": question}}}
-
 
 def _result_req(
     test_id: str | int,
@@ -111,7 +103,6 @@ def _result_req(
         "url": f"/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId={test_id}",
         "body": {"code": 0, "data": data},
     }
-
 
 def _envelope(
     source_url: str,
@@ -146,7 +137,6 @@ def _envelope(
         out["source_fingerprint"] = fingerprint
     return out
 
-
 def _run_diag_probe(tmp_path: Path, name: str, payload: dict[str, Any], body_swift: str) -> None:
     payload_file = tmp_path / f"{name}.json"
     payload_file.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
@@ -175,7 +165,6 @@ struct Probe {{
         run_timeout=20.0,
     )
     assert stdout.strip() == "OK", f"Probe {name} unexpected output: {stdout!r}"
-
 
 class TestCaptureBridgeNetworkBuffer:
     def test_bridge_loads_and_captures_without_initiating_extra_requests(self) -> None:
@@ -278,7 +267,6 @@ class TestCaptureBridgeNetworkBuffer:
         assert {"source_url", "page_title", "skill_hint", "dom", "network_cache"}.issubset(captured.keys())
         assert captured["source_url"] == "https://ielts.koolearn.com/unrecognized/empty-shell"
         assert captured["network_cache"] == []
-
 
 class TestCapturePayloadParser:
     def test_listening_capture_parses_structured_forty_questions_and_band(self) -> None:
@@ -480,7 +468,6 @@ class TestCapturePayloadParser:
         assert parsed["total_questions"] == 13
         assert parsed["part_breakdown"] == {"p2": 10}
         assert all(item["part"] == 2 for item in parsed["items"])
-
 
 class TestV5MaterialsGroupsListeningAndMerge:
     def _build_reading_p2_payload(self) -> dict[str, Any]:
@@ -1790,7 +1777,6 @@ FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results
             "https://daxue-oss.koocdn.com/upload/ti/dom_map.png"
         ]
 
-        # 4. JS bridge proactive discovery: uppercase <IMG, data-src over placeholder src, unquoted src=
         bridge_res = _run_bridge_scenario(
             page_url="https://liuxue.koolearn.com/ielts/listen/answer/?id=4201",
             html="<html><head><title>剑16 Test 1 Part 2</title></head><body></body></html>",

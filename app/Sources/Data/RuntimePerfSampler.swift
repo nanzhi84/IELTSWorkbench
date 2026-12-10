@@ -51,7 +51,6 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Lightweight `OSSignposter` wrapper for Instruments & runtime interval timing.
 public final class ObsSignposter: @unchecked Sendable {
     private let signposter: OSSignposter
 
@@ -69,7 +68,6 @@ public final class ObsSignposter: @unchecked Sendable {
     }
 }
 
-/// Native macOS runtime telemetry sampler built on Darwin Mach/BSD APIs (zero background polling).
 public final class RuntimePerfSampler: @unchecked Sendable {
     public static let shared = RuntimePerfSampler()
 

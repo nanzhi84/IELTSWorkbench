@@ -1,6 +1,5 @@
 import AppKit
 
-/// Display-only formatting helpers for `ExplanationProse` (raw DB answers/diagnoses are never mutated).
 enum DiagnosisFormatter {
     private static let maxHeadlineLength = 40
     private static let answerEchoRegex = try? NSRegularExpression(pattern: #"[ \t]*[（(]答案([^）)]*)[）)]"#)

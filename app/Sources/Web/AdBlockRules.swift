@@ -1,8 +1,6 @@
 import Foundation
 import WebKit
 
-/// Validated WebKit Content Blocker rule set for Koolearn Practice Studio.
-/// Avoids regex disjunctions (`|`), which WebKit `WKContentRuleListStore` rejects.
 internal enum AdBlockRules {
     private static let identifier = "com.ieltsworkbench.koolearn.adblock.v3"
 

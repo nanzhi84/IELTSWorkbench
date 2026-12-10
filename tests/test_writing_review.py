@@ -440,7 +440,7 @@ class TestWritingExecutiveDiagnosisVisibility:
         header_src = (wdir / "WritingHeaderStripView.swift").read_text(encoding="utf-8")
 
         section_start = bench_src.index("private func diagnosisSection(")
-        section_body = bench_src[section_start : bench_src.index("// MARK: - Model Essay Paragraph Row", section_start)]
+        section_body = bench_src[section_start : bench_src.index("private func modelParagraphRow(", section_start)]
         for tok in (
             "if !executiveDiagnosis.isEmpty", "ClippableText(", "tone: .ink", "if !criteria.isEmpty",
             "ReviewCriteriaDiagnosisList("

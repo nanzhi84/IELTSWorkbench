@@ -1,8 +1,6 @@
 import Darwin
 import Foundation
 
-// MARK: - Timestamp & Compact JSON Utilities
-
 public enum ObsTimestamp {
     internal static func nowISO8601() -> String {
         var tv = timeval()
@@ -54,8 +52,6 @@ public enum ObsCompactJSON {
         return encode(dict)
     }
 }
-
-// MARK: - Canonical Event / Outcome / Metric Enums
 
 public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case tabSwitch = "tab_switch"
@@ -112,8 +108,6 @@ public enum ObsPerfMetricName {
     public static let hangCount = "hang_count"
     public static let abnormalExitCount = "abnormal_exit_count"
 }
-
-// MARK: - Write Drafts
 
 internal protocol ObsTimestampedDraft {
     var sessionId: String { get set }
@@ -269,8 +263,6 @@ public struct ObsBatch: Sendable {
     public var totalCount: Int { uiEvents.count + audioSpans.count + captureRuns.count + perfSamples.count }
     public var isEmpty: Bool { totalCount == 0 }
 }
-
-// MARK: - Persisted Records & Query Models (Wire Schema)
 
 public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64

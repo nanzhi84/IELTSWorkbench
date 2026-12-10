@@ -2,8 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-// MARK: - Shared Review Utilities
-
 extension String {
     var collapsedReviewWhitespace: String {
         replacingOccurrences(of: "\u{00A0}", with: " ")
@@ -24,7 +22,6 @@ func reviewWithoutAnimation(_ updates: () -> Void) {
 }
 
 extension Array {
-    /// First index where `belongsInSecondPartition` is `true` in a partitioned array (binary search).
     func partitionPoint(where belongsInSecondPartition: (Element) -> Bool) -> Int {
         var lo = 0
         var hi = count
@@ -526,8 +523,6 @@ struct ReviewSentenceScrollPane<ScrollID: Hashable, Content: View>: View {
     }
 }
 
-// MARK: - Question Mutation & Image Path Resolution
-
 enum ReviewQuestionMutationHelper {
     private static func replacing(
         _ item: QuestionItem, isGuessed: Bool? = nil, autoErrorType: String? = nil, agyErrorType: String? = nil
@@ -578,8 +573,6 @@ enum ReviewQuestionMutationHelper {
         return result
     }
 }
-
-// MARK: - Formatting Helpers
 
 enum ReviewFormatting {
     static func band(_ value: Double?) -> String {
@@ -810,8 +803,6 @@ enum QuestionPromptClue {
     }
 }
 
-// MARK: - Wrapping Flow Layout
-
 struct ReviewFlowLayout: Layout {
     var horizontalSpacing: CGFloat = DS.Space.s2
     var verticalSpacing: CGFloat = DS.Space.s2
@@ -883,8 +874,6 @@ struct ReviewFlowLayout: Layout {
         return (maxW, rowH > 0 ? y + rowH : 0)
     }
 }
-
-// MARK: - Scroll-Proximity Reading Focus Helpers
 
 private struct ScrollOffsetPreferenceKey: PreferenceKey {
     static let defaultValue: CGFloat = 0

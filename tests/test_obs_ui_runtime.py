@@ -1,5 +1,3 @@
-"""Stage 1 UI Events, Listening Audio Play Spans & Runtime Perf Observability test suite."""
-
 from __future__ import annotations
 
 import re
@@ -32,11 +30,9 @@ OWNED_SWIFT_FILES: tuple[Path, ...] = (
     VIEWS_DIR / "Shared" / "LocalDictionaryPopover.swift",
 )
 
-
 def _read(path: Path) -> tuple[str, str]:
     raw = path.read_text(encoding="utf-8")
     return raw, strip_swift_comments_and_strings(raw)
-
 
 class TestObservabilityArchitectureInvariants:
     def test_recorder_never_published_or_observed_object(self) -> None:
@@ -134,7 +130,6 @@ class TestObservabilityArchitectureInvariants:
             raw, _ = _read(path)
             assert not forbidden.search(raw), f"Domain redline violation in {path.name}"
 
-
 class TestUIEventHooks:
     def test_tab_switch_and_window_focus_and_plan_task_hooks_in_controller(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
@@ -218,7 +213,6 @@ class TestUIEventHooks:
         for key in ('"term"', '"found"', '"cache_hit"', '"lookup_ms"', '"opened_dict_app"'):
             assert key in dict_raw, f"dict_lookup missing meta key {key}"
 
-
 class TestListeningAudioPlaySpans:
     def test_zero_recorder_or_db_writes_inside_5hz_periodic_time_observer(self) -> None:
         _, audio_code = _read(VIEWS_DIR / "Review" / "Components" / "ListeningAudioPlayerView.swift")
@@ -277,7 +271,6 @@ class TestListeningAudioPlaySpans:
         assert cfg_idx != -1
         assert w_idx < cfg_idx
         assert "logId: built.logId" in load_body
-
 
 class TestLaunchLifecycleMetricKitAndPerf:
     def test_all_seven_launch_and_resume_markers_instrumented(self) -> None:

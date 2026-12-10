@@ -1,4 +1,3 @@
-// GENERATED FROM reicon@1.2.6 (MIT License, https://github.com/dqev/reicon)
 import Foundation
 
 public enum ReiconName: String, CaseIterable, Hashable, Sendable {

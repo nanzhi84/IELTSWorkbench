@@ -1,15 +1,10 @@
 import Foundation
 import WebKit
 
-/// Reversible CSS + throttled MutationObserver purification engine for Koolearn Practice Studio.
-/// All visual rules are gated behind `html.ielts-wb-pure` and never `.remove()` React-managed nodes.
 public enum KoolearnPurifier {
     private static let styleElementId = "ielts-wb-pure-style"
 
     public static let focusCSS: String = #"""
-/* IELTS Workbench — Koolearn Practice Studio Focus Mode (Reversible, ielts/liuxue.koolearn.com) */
-
-/* 1. Clutter hiding: customer service, ads, promos, VIP upsells, dictionary & cloud-collect UI */
 html.ielts-wb-pure #meiqia-sdk, html.ielts-wb-pure #jg-plus-helping-2,
 html.ielts-wb-pure :is(
   [id^="MEIQIA"], [class*="meiqia"], [class*="easemob"], .jp-kefu-btn,
@@ -76,7 +71,6 @@ html.ielts-wb-pure body > div:not(#__next):not(.dxlogin-root):not([class*="geete
   pointer-events: none !important;
 }
 
-/* 2. Apple-minimal monochrome + single accent tokens, Geist typography & #FFFFFF canvas */
 html.ielts-wb-pure {
   color-scheme: light;
   --ink: #181818;
@@ -147,7 +141,6 @@ html.ielts-wb-pure :is([class*="style_modal-button__"]:hover, [class*="style_spe
   color: var(--ink) !important;
 }
 
-/* 3. Practice catalog (/ielts/practice/*) & Zhenjing single-column layout */
 html.ielts-wb-pure [class*="style_home-wrapper__"],
 html.ielts-wb-pure [class*="List_wrapper__"] {
   width: var(--page-w-narrow) !important;
@@ -436,7 +429,6 @@ html.ielts-wb-pure [class*="style_table-jump__"]:hover [class*="style_table-jump
   text-decoration: none !important;
 }
 
-/* 4. IELTS Mock / NewMock (/ielts/newmock/, /ielts/mock/) */
 html.ielts-wb-pure [class*="List_content__"],
 html.ielts-wb-pure [class*="style_speak-answer__"] [class*="style_audio-disabled__"] { width: 100% !important; }
 html.ielts-wb-pure :is([class*="List_main__"], [class*="List_box__"], [class*="Question_question__"]) {
@@ -520,7 +512,6 @@ html.ielts-wb-pure [class*="Question_score__"] {
   margin-right: 0 !important;
 }
 
-/* 5. Shared Header Bar, Buttons, Audio Controls & Tab Bars */
 html.ielts-wb-pure [class*="style_question-header-bar__"] { padding: 16px 0 !important; }
 html.ielts-wb-pure [class*="style_liuxue-button__"],
 html.ielts-wb-pure [class*="List_again-btn__"],
@@ -574,7 +565,6 @@ html.ielts-wb-pure [class*="style_answer-frame__"] [class*="style_answer-frame-n
 }
 html.ielts-wb-pure [class*="style_nologin__"] { color: var(--ink-2) !important; }
 
-/* 6. Writing detail, result & mock writing analysis */
 html.ielts-wb-pure [class*="style_write__"],
 html.ielts-wb-pure [class*="style_content-area__"],
 html.ielts-wb-pure [class*="style_title-num__"] > [class*="style_title-num-list__"],
@@ -718,7 +708,6 @@ html.ielts-wb-pure [class*="style_write-sheet__"][class*="style_title-num-list__
   box-shadow: none !important;
 }
 
-/* 7. Speaking detail (/ielts/speak/*.html) & bottom sub-question switcher dock */
 html.ielts-wb-pure [class*="style_speak__"] {
   width: var(--page-w-narrow) !important;
   max-width: 960px !important;
@@ -927,7 +916,6 @@ html.ielts-wb-pure [class*="style_speak__"] [class*="style_footer__"] [class*="s
   font-weight: 600 !important;
 }
 
-/* 8. Speaking Answer (/ielts/speak/answer) */
 html.ielts-wb-pure [class*="style_speak-answer__"] [class*="style_content-wrap__"] {
   background: var(--canvas) !important;
   box-shadow: none !important;
@@ -1004,7 +992,6 @@ html.ielts-wb-pure [class*="style_write-answer__"] [class*="style_content__"] {
 html.ielts-wb-pure [class*="style_speak-answer__"] [class*="style_footer__"] [class*="style_number-card__"],
 html.ielts-wb-pure [class*="style_footer-page__"] > div { border-color: var(--hairline) !important; }
 
-/* 9. Listening & Reading detail, result, mock analysis & bottom question-number bar */
 html.ielts-wb-pure :is(
   [class*="style_content-area__"],
   [class*="style_title-num__"] > [class*="style_title-num-list__"],
@@ -1109,7 +1096,6 @@ html.ielts-wb-pure :is([class*="style_answer-con__"], [class*="style_answer-con_
   box-sizing: border-box !important;
 }
 
-/* 10. Answering pages, Listening Lyric & Mock Result */
 html.ielts-wb-pure :is([class*="style_write-answer__"], [class*="Test_wrap__"]) { min-width: 0 !important; }
 html.ielts-wb-pure [class*="style_write-answer__"] [class*="style_content-wrap__"],
 html.ielts-wb-pure #__next > [class*="style_answer-warp__"],
@@ -1171,7 +1157,6 @@ html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_report-table__"] :is
 }
 html.ielts-wb-pure [class*="Result_wrap__"] [class*="Result_writing-list__"] { gap: 24px !important; }
 
-/* 11. Consolidated monochrome/accent utility overrides across all Koolearn subpages */
 html.ielts-wb-pure :is(
   [class*="style_practice-list__"] [class*="style_nav__"] [class*="style_nav-item__"],
   [class*="style_ui-label-search__"] [class*="style_label__"], [class*="style_ui-label-search__"] [class*="style_expand-operation__"],
@@ -1319,7 +1304,6 @@ html.ielts-wb-pure [class*="style_speak-main__"] [class*="style_record-list__"] 
   filter: brightness(0) saturate(100%) opacity(0.88) !important;
 }
 
-/* 12. Preserve text selection & macOS Look Up across passages, transcripts & prompts */
 html.ielts-wb-pure #highlightNote-wrap,
 html.ielts-wb-pure :is(
   [class*="lyric"], [class*="stem"], [class*="answer-con"], [class*="question"],
@@ -1329,7 +1313,6 @@ html.ielts-wb-pure :is(
   user-select: text !important;
 }
 
-/* 13. Absolute safety floor: login, captcha, exam-critical modals & speaking switcher are never hidden */
 html.ielts-wb-pure :is(
   .dxlogin-root, [class*="dxlogin"], .geetest_wind, .geetest_panel, .geetest_panel_box, [class*="xdf-slide"],
   [class*="AutoPlayErrorModal_"], [class*="Finish_modal"], [class*="TestEnd_modal"], [class*="Setting_modal"],
@@ -1446,7 +1429,6 @@ html.ielts-wb-pure :is(
             /(?:^|[\s_-])(?:time|timer|clock|countdown|count|progress|duration|sec|minute)(?:$|[\s_-]|__)/i;
           const IGNORED_MUTATION_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "BR", "HR"]);
 
-          // Preserve native macOS right-click menu inside Koolearn's HighlightNote wrapper while Pure Mode is ON
           window.addEventListener("contextmenu", (event) => {
             if (!window.__ieltsWbPureDesired) return;
             const el = event.target?.nodeType === 1 ? event.target : event.target?.parentElement;

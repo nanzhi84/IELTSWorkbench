@@ -1,6 +1,5 @@
 import Foundation
 
-/// Zero-heap-allocation value-type representation of IELTS part performance counts (parts 1...4) for a single log.
 internal struct CompactPartCounts: Sendable {
     var p1Correct: Int32 = 0
     var p1Total: Int32 = 0
@@ -46,7 +45,6 @@ internal struct CompactPartCounts: Sendable {
     }
 }
 
-/// O(1) flat-array lookup for `log_id -> CompactPartCounts` with sparse Dictionary fallback for high IDs.
 internal struct CompactItemPartsTable: Sendable {
     var dense: [CompactPartCounts]
     var sparse: [Int64: CompactPartCounts] = [:]
@@ -94,7 +92,6 @@ public struct OfficialBandRecord: Equatable, Hashable, Sendable {
     public let isAssembled: Bool
 }
 
-/// Pure, deterministic parser and auto-assembler for single-section objective practice logs.
 public enum ObjectiveSetAssembler {
     private struct GroupKey: Hashable {
         let skill: Skill
@@ -265,7 +262,6 @@ public enum ObjectiveSetAssembler {
         return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: parsedPart)
     }
 
-    /// Zero-regex UTF-8 fast path for canonical Cambridge IELTS test names.
     private static func fastParseCambridgeTestName(_ raw: String, skill: Skill) -> ParsedObjectiveTestName? {
         let validRange = validPartRange(for: skill)
         var rawCopy = raw
@@ -342,7 +338,6 @@ public enum ObjectiveSetAssembler {
         }
     }
 
-    /// Zero-Dictionary internal overload used by `DatabaseManager` hot paths.
     internal static func resolveOfficialRecords(
         logs: [PracticeLog], compactItemParts: CompactItemPartsTable
     ) throws -> [OfficialBandRecord] {

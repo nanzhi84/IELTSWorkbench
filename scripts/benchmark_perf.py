@@ -1,17 +1,4 @@
 #!/usr/bin/env python3
-"""Reproducible 7-dimension macOS performance benchmark & audit harness for IELTS Workbench.
-
-Measures real performance across all 7 macOS app dimensions using isolated temporary SQLite
-databases (never mutating production `data/ielts.db`), real `IELTSWorkbench` and `ielts-cli`
-binaries, and Darwin kernel/profiling APIs (`proc_pid_rusage`, `proc_pidinfo`, `CGWindowList`,
-`sample`, `leaks`, `size`, `pmset`, `DYLD_PRINT_STATISTICS`).
-
-Examples:
-  python3 scripts/benchmark_perf.py --config release --output /tmp/base.json --markdown /tmp/base.md
-  python3 scripts/benchmark_perf.py --mode quick --output /tmp/cand.json --compare /tmp/base.json
-  python3 scripts/benchmark_perf.py --compare /tmp/base.json --against /tmp/cand.json --markdown /tmp/diff.md
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -56,18 +43,14 @@ _STALE_APP_ENV_KEYS: tuple[str, ...] = (
     "IELTS_PREVIEW_CAPTURE_FIXTURE", "IELTS_MENU_DEBUG",
 )
 
-
 def _mb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / (1024**2), ndigits)
-
 
 def _kb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / 1024.0, ndigits)
 
-
 def _ms(ns: float, ndigits: int = 2) -> float:
     return round(ns / 1e6, ndigits)
-
 
 def _run(
     cmd: list[str], *, timeout: float = 10.0, cwd: Path | None = None,
@@ -78,25 +61,16 @@ def _run(
         env=env, capture_output=True, text=True, timeout=timeout,
     )
 
-
 def _write_text(path: Path, content: str) -> Path:
     resolved = path.expanduser().resolve()
     resolved.parent.mkdir(parents=True, exist_ok=True)
     resolved.write_text(content, encoding="utf-8")
     return resolved
 
-
-# ---------------------------------------------------------------------------
-# Darwin Kernel Telemetry via libSystem.B.dylib (`proc_pid_rusage`, `proc_pidinfo`)
-# ---------------------------------------------------------------------------
-
-
 class MachTimebaseInfo(ctypes.Structure):
     _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
 
-
 class RusageInfoV4(ctypes.Structure):
-    """Exact 296-byte macOS `<sys/resource.h>` `struct rusage_info_v4` layout."""
 
     _fields_ = [("ri_uuid", ctypes.c_uint8 * 16)] + [
         (name, ctypes.c_uint64)
@@ -116,9 +90,7 @@ class RusageInfoV4(ctypes.Structure):
         )
     ]
 
-
 class ProcTaskInfo(ctypes.Structure):
-    """Exact macOS `<sys/proc_info.h>` `struct proc_taskinfo` layout."""
 
     _U64_FIELDS = ("pti_virtual_size", "pti_resident_size", "pti_total_user", "pti_total_system", "pti_threads_user", "pti_threads_system")
     _I32_FIELDS = (
@@ -126,7 +98,6 @@ class ProcTaskInfo(ctypes.Structure):
         "pti_syscalls_mach", "pti_syscalls_unix", "pti_csw", "pti_threadnum", "pti_numrunning", "pti_priority",
     )
     _fields_ = [*((n, ctypes.c_uint64) for n in _U64_FIELDS), *((n, ctypes.c_int32) for n in _I32_FIELDS)]
-
 
 @dataclass
 class ProcessSample:
@@ -162,9 +133,7 @@ class ProcessSample:
     def total_energy_nj(self) -> int:
         return self.billed_energy_nj + self.serviced_energy_nj
 
-
 class DarwinTelemetry:
-    """Zero-dependency Darwin kernel telemetry reader using `libSystem.B.dylib`."""
 
     def __init__(self) -> None:
         self._available = sys.platform == "darwin"
@@ -238,7 +207,6 @@ class DarwinTelemetry:
         return rows
 
     def discover_process_group(self, root_pid: int) -> list[tuple[int, str]]:
-        """Discover `root_pid` plus all descendant processes (including WebKit helpers)."""
         rows = self._ps_table()
         if rows is None:
             return [(root_pid, "IELTSWorkbench")]
@@ -259,7 +227,6 @@ class DarwinTelemetry:
         return ordered
 
     def discover_webkit_pids(self) -> dict[int, str]:
-        """Return currently running `com.apple.WebKit.*` helper PIDs -> comm."""
         return {pid: comm for pid, _, comm in (self._ps_table() or []) if "webkit" in comm.lower()}
 
     def sample_process_group(
@@ -273,11 +240,6 @@ class DarwinTelemetry:
                 if p not in preexisting_webkit_pids and p not in seen
             )
         return {pid: (comm, s) for pid, comm in members if (s := self.sample_pid(pid)) is not None}
-
-
-# ---------------------------------------------------------------------------
-# Compiled Native Probes (10ms Window/Hide/Unhide/Thermal & Pre-Main Constructor)
-# ---------------------------------------------------------------------------
 
 _NATIVE_WINDOW_PROBE_SWIFT = r"""
 import AppKit
@@ -368,12 +330,10 @@ static void ielts_bench_premain_probe(void) {
 }
 """
 
-
 def _compile_probe(src: Path, code: str, cmd: list[str], out: Path, timeout: float = 30.0) -> Path | None:
     src.write_text(code, encoding="utf-8")
     res = _run(cmd, timeout=timeout)
     return out if (res.returncode == 0 and out.is_file()) else None
-
 
 def compile_premain_probe_dylib(work_dir: Path) -> Path | None:
     if sys.platform != "darwin" or not Path("/usr/bin/clang").is_file():
@@ -381,16 +341,9 @@ def compile_premain_probe_dylib(work_dir: Path) -> Path | None:
     src, out = work_dir / "premain_probe.c", work_dir / "premain_probe.dylib"
     return _compile_probe(src, _PREMAIN_PROBE_C, ["/usr/bin/clang", "-shared", "-fPIC", "-O2", str(src), "-o", str(out)], out, timeout=20.0)
 
-
 def compile_native_window_probe(work_dir: Path) -> Path | None:
     src, out = work_dir / "window_probe.swift", work_dir / "window_probe"
     return _compile_probe(src, _NATIVE_WINDOW_PROBE_SWIFT, ["/usr/bin/swiftc", "-O", str(src), "-o", str(out)], out, timeout=30.0)
-
-
-# ---------------------------------------------------------------------------
-# Realistic Scaled Isolated SQLite Fixture Builder (Zero Production Writes)
-# ---------------------------------------------------------------------------
-
 
 def sha256_file(path: Path) -> str | None:
     if not path.is_file():
@@ -401,14 +354,7 @@ def sha256_file(path: Path) -> str | None:
             h.update(chunk)
     return h.hexdigest()
 
-
 def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int]:
-    """Create an isolated, realistic scaled SQLite DB (never touching production data/ielts.db).
-
-    Scale 1 matches `tests/test_performance_stability.py` (60 logs, 2,000 items, 500 clips,
-    10 writing submissions, 10 speaking sessions, 20 materials) with priorities 0..3 and
-    mixed Cambridge/legacy `source_test` formats.
-    """
     scale = max(1, int(scale))
     for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
         p.unlink(missing_ok=True)
@@ -461,7 +407,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         for pragma in ("PRAGMA foreign_keys = ON;", "PRAGMA busy_timeout = 5000;", "PRAGMA synchronous = OFF;", "PRAGMA journal_mode = WAL;"):
             conn.execute(pragma)
 
-        # 1. Writing submissions + linked practice_logs
         w_criteria = json.dumps({"tr": 6.0, "cc": 6.5, "lr": 6.0, "gra": 6.0})
         w_sub_sql = (
             "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, "
@@ -481,7 +426,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             sub_id = int(conn.execute(w_sub_sql, (f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp)).lastrowid)
             conn.execute(w_log_sql, (_date(idx), canon_name, band, w_criteria, sub_id, fp))
 
-        # 2. Speaking sessions + 3 turns each + linked logs
         turn_rows: list[tuple[Any, ...]] = []
         s_sess_sql = (
             "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
@@ -508,7 +452,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             turn_rows,
         )
 
-        # 3. Objective logs (Listening + Reading) x 50 questions each + materials
         objective_count, question_rows, material_rows = 40 * scale, [], []
         half = objective_count // 2
         obj_log_sql = (
@@ -545,7 +488,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             material_rows,
         )
 
-        # 4. Study clips (500 * scale) with priority tiers 0..3 & mixed writing source_test formats
         skills, clip_rows = ("listening", "reading", "writing", "speaking"), []
         for idx in range(1, 500 * scale + 1):
             skill, book, test_no = skills[idx % 4], 15 + (idx % 5), (idx % 4) + 1
@@ -573,7 +515,6 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             clip_rows,
         )
 
-        # 5. Active study plan + 8 tasks
         plan_id = int(conn.execute("INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{\"part\":3}');").lastrowid)
         conn.executemany(
             "INSERT INTO plan_tasks (plan_id, sort_order, skill, title, target_path, is_done) VALUES (?, ?, ?, ?, ?, ?);",
@@ -598,16 +539,9 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         )
         return {t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0]) for t in tables}
 
-
-# ---------------------------------------------------------------------------
-# Binary Resolution & Optional Build
-# ---------------------------------------------------------------------------
-
-
 def resolve_binaries(
     *, config: str = "auto", explicit_app: Path | None = None, explicit_cli: Path | None = None,
 ) -> dict[str, Any]:
-    """Locate `IELTSWorkbench` and `ielts-cli` binaries and infer build configuration."""
 
     def _check_exec(p: Path) -> Path | None:
         if p.suffix == ".app":
@@ -651,9 +585,7 @@ def resolve_binaries(
         "cli_binary": cli_bin, "cli_kind": cli_kind,
     }
 
-
 def build_products(config: str) -> dict[str, Any]:
-    """Build `IELTSWorkbench` and `ielts-cli` cleanly for the requested configuration."""
     effective = "release" if config in ("auto", "release") else "debug"
     t0 = time.monotonic()
     steps = (
@@ -670,14 +602,7 @@ def build_products(config: str) -> dict[str, Any]:
             raise RuntimeError(f"{label} failed:\n{res.stdout}\n{res.stderr}")
     return {"built_config": effective, "build_elapsed_s": round(time.monotonic() - t0, 2)}
 
-
-# ---------------------------------------------------------------------------
-# Parsing & Host Helpers: `DYLD_PRINT_STATISTICS`, `sample`, `size -m`, `pmset`
-# ---------------------------------------------------------------------------
-
-
 def parse_dyld_statistics(stderr_text: str) -> dict[str, float] | None:
-    """Parse pre-main dyld statistics from stderr (supports classic and dyld4 formats)."""
     if not stderr_text:
         return None
     out: dict[str, float] = {}
@@ -701,9 +626,7 @@ def parse_dyld_statistics(stderr_text: str) -> dict[str, float] | None:
             out["source_constructor_probe"] = 1.0
     return out or None
 
-
 def parse_sample_output(sample_text: str) -> dict[str, Any]:
-    """Extract main-thread active %, idle samples, and top non-idle frames from `/usr/bin/sample`."""
     empty = {
         "parsed": False, "total_main_samples": 0, "idle_samples": 0,
         "active_samples": 0, "main_thread_active_pct": None, "top_active_symbols": [],
@@ -763,9 +686,7 @@ def parse_sample_output(sample_text: str) -> dict[str, Any]:
         "top_active_symbols": top_symbols,
     }
 
-
 def parse_macho_segments(binary_path: Path) -> dict[str, int]:
-    """Read Mach-O segment byte sizes (`__TEXT`, `__DATA`, `__DATA_CONST`, `__LINKEDIT`) via `size -m`."""
     res = _run(["/usr/bin/size", "-m", str(binary_path)], timeout=10)
     if res.returncode != 0:
         return {}
@@ -774,7 +695,6 @@ def parse_macho_segments(binary_path: Path) -> dict[str, int]:
         for line in res.stdout.splitlines()
         if (m := re.match(r"^Segment\s+(__[A-Z0-9_]+):\s*(\d+)", line.strip()))
     }
-
 
 def directory_size_bytes(path: Path) -> int:
     if not path.exists():
@@ -792,7 +712,6 @@ def directory_size_bytes(path: Path) -> int:
                 pass
     return total
 
-
 def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
     state = "unknown"
     if window_probe_bin and window_probe_bin.is_file():
@@ -806,7 +725,6 @@ def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
         "cpu_speed_limit_pct": int(m.group(1)) if m else 100,
         "pmset_raw": pm_text[:300],
     }
-
 
 def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> dict[str, Any]:
     def _cmd_out(cmd: list[str]) -> str:
@@ -838,7 +756,6 @@ def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> 
         "thermal_state": thermal["process_info_thermal_state"],
     }
 
-
 def percentile(values: list[float], p: float) -> float:
     if not values:
         return 0.0
@@ -846,7 +763,6 @@ def percentile(values: list[float], p: float) -> float:
     k = (len(ordered) - 1) * (p / 100.0)
     f, c = math.floor(k), math.ceil(k)
     return ordered[int(k)] if f == c else ordered[f] * (c - k) + ordered[c] * (k - f)
-
 
 def summarize_samples(values: list[float]) -> dict[str, float]:
     if not values:
@@ -859,7 +775,6 @@ def summarize_samples(values: list[float]) -> dict[str, float]:
         "p95": round(percentile(values, 95), 3),
         "max": round(max(values), 3),
     }
-
 
 def terminate_process(proc: subprocess.Popen[Any], timeout: float = 3.0) -> None:
     if proc.poll() is not None:
@@ -876,21 +791,14 @@ def terminate_process(proc: subprocess.Popen[Any], timeout: float = 3.0) -> None
     except Exception:
         pass
 
-
-# ---------------------------------------------------------------------------
-# Static Codebase Audits (App Nap / Timer Sources / Main-Thread Sync I/O)
-# ---------------------------------------------------------------------------
-
-
 def _load_perf_stability_helpers() -> tuple[Any, Any, Any]:
-    """Reuse static analyzers from `tests/test_performance_stability.py` without duplicating logic."""
     tests_dir = str(REPO_ROOT / "tests")
     added = tests_dir not in sys.path
     if added:
         sys.path.insert(0, tests_dir)
     try:
-        from test_design_system_lint import strip_swift_comments_and_strings  # type: ignore
-        from test_performance_stability import find_sync_main_thread_db_mutations, strip_js_comments_and_strings  # type: ignore
+        from test_design_system_lint import strip_swift_comments_and_strings
+        from test_performance_stability import find_sync_main_thread_db_mutations, strip_js_comments_and_strings
 
         return find_sync_main_thread_db_mutations, strip_swift_comments_and_strings, strip_js_comments_and_strings
     except Exception:
@@ -899,9 +807,7 @@ def _load_perf_stability_helpers() -> tuple[Any, Any, Any]:
         if added and tests_dir in sys.path:
             sys.path.remove(tests_dir)
 
-
 def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any]:
-    """Audit timer wakeup sources, App Nap readiness, and synchronous MainActor I/O."""
     find_sync_db, strip_swift, strip_js = _load_perf_stability_helpers()
     timer_hits: list[str] = []
     observer_hits: list[str] = []
@@ -957,12 +863,6 @@ def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any
         "main_thread_sync_io_total_hits": len(sync_db_hits) + len(sync_file_hits),
     }
 
-
-# ---------------------------------------------------------------------------
-# Dimension Benchmarks
-# ---------------------------------------------------------------------------
-
-
 def _run_cli(
     cli_bin: Path, args: list[str], *, db_path: Path,
     stdin_text: str | None = None, extra_env: dict[str, str] | None = None, timeout: float = 90.0,
@@ -972,11 +872,9 @@ def _run_cli(
     proc = _run([str(cli_bin), *args], input_text=stdin_text, env=env, cwd=REPO_ROOT, timeout=timeout)
     return proc, (time.perf_counter() - t0) * 1000.0
 
-
 def benchmark_cli_and_data(
     *, cli_bin: Path, db_path: Path, iterations: int, cli_launch_trials: int, premain_dylib: Path | None = None,
 ) -> dict[str, Any]:
-    """Run real `ielts-cli` cold launch, `bench`, feature workloads, and pre-main probe."""
 
     def _measure_cli(args: list[str], trials: int, *, stdin_text: str | None = None, strict: bool = False) -> list[float]:
         samples: list[float] = []
@@ -994,7 +892,7 @@ def benchmark_cli_and_data(
     probe_env: dict[str, str] = {"DYLD_PRINT_STATISTICS": "1"}
     if premain_dylib and premain_dylib.is_file():
         probe_env["DYLD_INSERT_LIBRARIES"] = str(premain_dylib)
-        _run_cli(cli_bin, db_stats_args, db_path=db_path, extra_env=probe_env)  # Warm AMFI scan
+        _run_cli(cli_bin, db_stats_args, db_path=db_path, extra_env=probe_env)
     probe_proc, _ = _run_cli(cli_bin, db_stats_args, db_path=db_path, extra_env=probe_env)
     cli_dyld_stats = parse_dyld_statistics(probe_proc.stderr) if probe_proc.returncode == 0 else None
 
@@ -1045,9 +943,7 @@ def benchmark_cli_and_data(
         },
     }
 
-
 def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dict[str, Any]:
-    """Measure SQLite warm write latency (single clip insert & 40-question batch tx) and WAL churn."""
     write_db = work_dir / "wal_write_bench.db"
     shutil.copy2(source_scaled_db, write_db)
     for suffix in ("-wal", "-shm"):
@@ -1114,11 +1010,9 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
             "foreign_key_ok": len(conn.execute("PRAGMA foreign_key_check;").fetchall()) == 0,
         }
 
-
 def _group_deltas(
     group_t0: dict[int, tuple[str, ProcessSample]], group_t1: dict[int, tuple[str, ProcessSample]],
 ) -> tuple[float, int, int, int, int]:
-    """Sum (cpu_ns, pkg_wakeups, energy_nj, logical_writes, physical_writes) deltas across a process group."""
     cpu_ns, wkups, energy_nj, log_w, phys_w = 0.0, 0, 0, 0, 0
     for pid, (_, s1) in group_t1.items():
         s0 = group_t0[pid][1] if pid in group_t0 else None
@@ -1129,10 +1023,8 @@ def _group_deltas(
         phys_w += max(0, s1.diskio_bytes_written - s0.diskio_bytes_written) if s0 else s1.diskio_bytes_written
     return cpu_ns, wkups, energy_nj, log_w, phys_w
 
-
 def _parse_sample_file(path: Path, default: Any) -> Any:
     return parse_sample_output(path.read_text(encoding="utf-8", errors="replace")) if path.is_file() else default
-
 
 def _wait_bg_sampler(proc: subprocess.Popen[Any] | None) -> None:
     if proc is None:
@@ -1142,7 +1034,6 @@ def _wait_bg_sampler(proc: subprocess.Popen[Any] | None) -> None:
     except subprocess.TimeoutExpired:
         terminate_process(proc, timeout=2.0)
 
-
 def _spawn_sample_bg(pid: int, duration_s: int, out_path: Path) -> subprocess.Popen[Any] | None:
     if not Path("/usr/bin/sample").is_file():
         return None
@@ -1151,12 +1042,10 @@ def _spawn_sample_bg(pid: int, duration_s: int, out_path: Path) -> subprocess.Po
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
 
-
 def _sample_idle_window(
     proc: subprocess.Popen[Any], telemetry: DarwinTelemetry, *,
     preexisting_webkit_pids: set[int], idle_window_s: float, sample_out_path: Path, capture_sample: bool,
 ) -> dict[str, Any]:
-    """Observe a settled idle GUI process over `idle_window_s` and compute canonical idle metrics."""
     time.sleep(1.5)
     group_t0 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=preexisting_webkit_pids)
     main_t0 = telemetry.sample_pid(proc.pid)
@@ -1196,19 +1085,16 @@ def _sample_idle_window(
         "projected_24h_idle_logical_writes_mb": round((agg_log_w / dt) * 86400.0 / (1024.0**2), 3),
     }
 
-
 _QOS_FIELDS: tuple[tuple[str, str], ...] = (
     ("user_interactive_ms", "qos_user_interactive_ns"), ("user_initiated_ms", "qos_user_initiated_ns"),
     ("default_ms", "qos_default_ns"), ("utility_ms", "qos_utility_ns"),
     ("background_ms", "qos_background_ns"), ("maintenance_ms", "qos_maintenance_ns"),
 )
 
-
 def benchmark_gui_launch_idle_and_sweep(
     *, app_bin: Path, db_path: Path, work_dir: Path, telemetry: DarwinTelemetry,
     window_probe_bin: Path | None, premain_dylib: Path | None, mode: str, skip_practice: bool, skip_leaks: bool,
 ) -> dict[str, Any]:
-    """Run real `IELTSWorkbench` GUI benchmarks across Launch, Idle, Sweep, Practice, Memory, Energy, Disk."""
     launch_trials = 3 if mode == "full" else 2
     idle_window_s = 5.0 if mode == "full" else 2.5
     sweep_scenes = (
@@ -1231,7 +1117,6 @@ def benchmark_gui_launch_idle_and_sweep(
             return True
         return _run([str(window_probe_bin), "wait", str(pid), str(timeout_ms)], timeout=timeout_ms / 1000.0 + 3.0).returncode == 0
 
-    # --- 1. Cold & Warm First-Window Launch + Idle Observation + Warm Hide/Unhide + Leaks ---
     first_window_ms, launch_cpu_ms, warm_resume_ms, warm_resume_cpu_ms = [], [], [], []
     idle_metrics: dict[str, Any] = {}
     leaks_info: dict[str, Any] = {"checked": False, "leaks_count": None}
@@ -1287,7 +1172,6 @@ def benchmark_gui_launch_idle_and_sweep(
         finally:
             terminate_process(proc)
 
-    # Dedicated 1-shot pre-main probe on `IELTSWorkbench`
     dyld_stats: dict[str, float] | None = None
     premain_env = _base_app_env({"IELTS_INITIAL_TAB": "dashboard", "DYLD_PRINT_STATISTICS": "1"})
     if premain_dylib and premain_dylib.is_file():
@@ -1306,7 +1190,6 @@ def benchmark_gui_launch_idle_and_sweep(
         except Exception:
             pass
 
-    # --- 2. Dashboard TTI (Single-Scene Batch Render to First Frame PNG) ---
     tti_gross_ms: list[float] = []
     for t_idx in range(2):
         tti_dir = work_dir / f"tti_run_{t_idx}"
@@ -1315,10 +1198,8 @@ def benchmark_gui_launch_idle_and_sweep(
         tti_env = _base_app_env({"IELTS_CAPTURE_DIR": str(tti_dir), "IELTS_CAPTURE_SCENES": "dashboard"})
         if _run([str(app_bin)], env=tti_env, cwd=REPO_ROOT, timeout=30).returncode == 0 and (tti_dir / "dashboard.png").is_file():
             tti_gross_ms.append((time.perf_counter() - t0) * 1000.0)
-    # WorkbenchCaptureCoordinator sleeps 350ms + 400ms + 80ms = 830ms fixed settle in dashboard batch
     tti_net_ms = [max(1.0, v - 830.0) for v in tti_gross_ms]
 
-    # --- 3. Active Multi-View Sweep ---
     sweep_cycles, sweep_dir = 2, work_dir / "view_sweep"
     sweep_dir.mkdir(parents=True, exist_ok=True)
     t_sweep_start = time.perf_counter()
@@ -1352,7 +1233,6 @@ def benchmark_gui_launch_idle_and_sweep(
         else []
     )
 
-    # --- 4. Optional Practice Studio Multi-Process WebKit Memory Snapshot ---
     practice_metrics: dict[str, Any] = {"measured": False}
     if not skip_practice:
         pre_wk_practice = set(telemetry.discover_webkit_pids().keys())
@@ -1411,9 +1291,7 @@ def benchmark_gui_launch_idle_and_sweep(
         "leaks": leaks_info,
     }
 
-
 def benchmark_stability_stress(*, cli_bin: Path, db_path: Path, iterations: int) -> dict[str, Any]:
-    """Run a crash-free, hang-free rapid stress loop across CLI reads, writes, and parses."""
     cmds = (
         ["dashboard-snapshot"],
         ["clip-list", "--db", str(db_path), "--mastered", "all", "--sort", "priority_first"],
@@ -1434,14 +1312,7 @@ def benchmark_stability_stress(*, cli_bin: Path, db_path: Path, iterations: int)
         "crash_hang_free": not failures,
     }
 
-
-# ---------------------------------------------------------------------------
-# Flat Comparable Metric Extraction & `--compare` Engine
-# ---------------------------------------------------------------------------
-
-
 def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Build the canonical flat metric map used by `--compare` and Markdown summary tables."""
     m: dict[str, dict[str, Any]] = {}
     dims = report["dimensions"]
     launch, ui = dims.get("launch", {}), dims.get("ui_responsiveness", {})
@@ -1545,9 +1416,7 @@ def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 m[key] = {"value": round(float(val), 4), "unit": unit, "direction": direction, "dimension": dim, "label": label}
     return m
 
-
 def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str, Any]) -> list[dict[str, Any]]:
-    """Compute exact speedup ratios (e.g. `12.4x`, `145.0x`) and % deltas between two reports."""
     base_metrics = baseline_report.get("metrics") or extract_flat_metrics(baseline_report)
     curr_metrics = current_report.get("metrics") or extract_flat_metrics(current_report)
     rows: list[dict[str, Any]] = []
@@ -1590,14 +1459,12 @@ def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str
         })
     return rows
 
-
 def _fmt_val(val: float, unit: str) -> str:
     if unit in ("errs", "fails", "leaks", "hits", "count", "threads"):
         return f"{int(round(val))} {unit}"
     if abs(val) >= 1000:
         return f"{val:,.1f} {unit}"
     return f"{val:.2f} {unit}" if abs(val) >= 10 else f"{val:.3f} {unit}"
-
 
 def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | None = None) -> str:
     meta, cfg = report["metadata"], report["config"]
@@ -1643,7 +1510,6 @@ def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | N
         lines += ["### Top Active Main-Thread Symbols (`sample`)", "", *(f"- `{it['samples']}` samples — `{it['symbol']}`" for it in top_syms[:8]), ""]
     return "\n".join(lines)
 
-
 def print_terminal_summary(report: dict[str, Any], comparison: list[dict[str, Any]] | None = None) -> None:
     meta = report["metadata"]
     print(f"\n=== IELTS Workbench 7-Dim Perf Benchmark [{meta['build_config']} | {meta['git_branch']}@{meta['git_commit_short']} | scale={report['config']['scale']}x] ===")
@@ -1657,12 +1523,6 @@ def print_terminal_summary(report: dict[str, Any], comparison: list[dict[str, An
         print("-" * 72)
         for m in report["metrics"].values():
             print(f"{m['dimension']:14s} {m['label']:36s} {_fmt_val(m['value'], m['unit']):>18s}")
-
-
-# ---------------------------------------------------------------------------
-# Main Orchestrator
-# ---------------------------------------------------------------------------
-
 
 def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     prod_sha_before = sha256_file(PROD_DB_PATH)
@@ -1817,7 +1677,6 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         else:
             shutil.rmtree(temp_root, ignore_errors=True)
 
-
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Reproducible 7-dimension macOS performance benchmark harness for IELTS Workbench.")
     parser.add_argument("--mode", choices=("full", "quick", "cli-only"), default="full", help="Benchmark depth: full, quick, or cli-only.")
@@ -1836,7 +1695,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-leaks", action="store_true", help="Skip `/usr/bin/leaks` inspection on live app process.")
     parser.add_argument("--keep-temp", action="store_true", help="Keep temporary benchmark directory on exit for debugging.")
     return parser
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
@@ -1879,7 +1737,6 @@ def main(argv: list[str] | None = None) -> int:
         stab[k] for k in ("sqlite_integrity_ok", "sqlite_fk_ok", "external_cache_invalidation_ok", "prod_db_sha256_untouched")
     )
     return 0 if ok else 1
-
 
 if __name__ == "__main__":
     sys.exit(main())

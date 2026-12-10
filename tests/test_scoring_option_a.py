@@ -53,16 +53,13 @@ CREATE TABLE raw_captures (
 );
 """
 
-
 def _open(db_path: Path) -> sqlite3.Connection:
     conn = open_conn(db_path)
     conn.execute("PRAGMA busy_timeout = 5000;")
     return conn
 
-
 def _cli(subcommand: str, payload: Any, db_path: Path | None = None) -> dict[str, Any]:
     return run_cli_json(subcommand, payload=payload, db_path=db_path, timeout=15.0)
-
 
 def _insert_obj(
     conn: sqlite3.Connection,
@@ -108,7 +105,6 @@ def _insert_obj(
         )
     return log_id
 
-
 class TestSchemaMigrationOptionA:
     def test_legacy_not_null_band_score_migrates_preserving_fks_and_backfilling_total_questions(self, tmp_path: Path) -> None:
         db_path = tmp_path / "legacy_v41.db"
@@ -128,7 +124,6 @@ class TestSchemaMigrationOptionA:
             ).lastrowid
             conn.commit()
 
-        # Python init_db.py first
         py_db = tmp_path / "legacy_v41_python_first.db"
         py_db.write_bytes(db_path.read_bytes())
         init_db(py_db)
@@ -144,7 +139,6 @@ class TestSchemaMigrationOptionA:
             assert conn.execute("SELECT linked_log_id FROM raw_captures WHERE id = ?;", (cap_id,)).fetchone() == (log_id,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
-        # Swift DatabaseManager first, then Python init_db idempotency
         snap = _cli("dashboard-snapshot", {}, db_path)
         assert snap["skills"]["reading"] is None and snap["trend_points"] == []
         init_db(db_path)
@@ -205,7 +199,6 @@ class TestSchemaMigrationOptionA:
                     indexes = {r[0] for r in idx_rows}
                     assert {"idx_logs_skill_date", "idx_logs_capture_fingerprint"}.issubset(indexes)
 
-
 class TestPartialCaptureAndPersistence:
     def test_partial_capture_persists_null_band_total_questions_and_no_zero_fill(self, tmp_path: Path) -> None:
         db_path = tmp_path / "partial_capture.db"
@@ -248,7 +241,6 @@ class TestPartialCaptureAndPersistence:
         assert entry["band_score"] is None
         assert entry["official_band_score"] is None
         assert entry["raw_score_summary"] == "6/13 (46%)"
-
 
 class TestAutoAssemblyAndDashboardKPI:
     def test_incomplete_reading_p1_and_p2_excludes_fake_band_while_keeping_diagnostics_and_review_summary(self, tmp_path: Path) -> None:
@@ -592,7 +584,6 @@ class TestAutoAssemblyAndDashboardKPI:
             (full_id, "2026-12-01", 6.0, "剑16 Test 1"), (p3_id, "2026-12-05", 7.0, "剑16 Test 1"),
         ]
         assert snap["skills"]["reading"] == pytest.approx(6.5, abs=1e-6)
-
 
 class TestDynamicTrendYAxisScale:
     @pytest.mark.parametrize("scores", [[], [6.0, 6.5, 7.0]])

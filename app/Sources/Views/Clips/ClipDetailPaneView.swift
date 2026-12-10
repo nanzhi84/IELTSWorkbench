@@ -1,7 +1,6 @@
 import IELTSData
 import SwiftUI
 
-/// Value-only note flush coordinator (zero SwiftUI struct captures) for off-MainActor `study_clips` note saves.
 @MainActor
 final class ClipNoteFlushCoordinator {
     private(set) var activeClipId: Int64?
@@ -87,7 +86,6 @@ final class ClipNoteFlushCoordinator {
     }
 }
 
-/// Bounded cache of `PreparedClipConsolidationMetadata` registered with `ViewsMemoryCacheRegistry`.
 final class ClipPreparedMetadataCache: @unchecked Sendable {
     static let shared = ClipPreparedMetadataCache()
     private let cache = BoundedValueCache<ClipTextKey, PreparedClipConsolidationMetadata>(countLimit: 64, registerMemoryPurge: false)
@@ -98,7 +96,6 @@ final class ClipPreparedMetadataCache: @unchecked Sendable {
     }
 }
 
-/// Right focused single-clip reading surface (§4.5).
 struct ClipDetailPaneView: View, Equatable {
     let clip: StudyClip
     let speechAccent: ClipSpeechAccent
@@ -209,8 +206,6 @@ struct ClipDetailPaneView: View, Equatable {
             }
         }
     }
-
-    // MARK: - Header & Body Sections
 
     private var progressLabel: some View {
         Text(displayedProgressLabel).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
@@ -342,8 +337,6 @@ struct ClipDetailPaneView: View, Equatable {
             }
         }
     }
-
-    // MARK: - Lifecycle & Debounced Async Note Persistence Helpers
 
     private func handleDisappear() {
         cancelNoteDebounce()

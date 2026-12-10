@@ -1,5 +1,3 @@
-"""Static Swift UI design-system lint & foundation contract suite for IELTS Workbench."""
-
 from __future__ import annotations
 
 import argparse
@@ -14,8 +12,8 @@ from typing import Iterable
 
 try:
     import pytest
-except ImportError:  # pragma: no cover - allows standalone CLI invocation
-    pytest = None  # type: ignore[assignment]
+except ImportError:
+    pytest = None
 
 from conftest import APP_SOURCES, PURIFIER_SWIFT, REPO_ROOT, VIEWS_DIR, line_number_at
 
@@ -23,7 +21,6 @@ APP_DIR = APP_SOURCES / "App"
 DESIGN_SYSTEM_DIR = VIEWS_DIR / "DesignSystem"
 FONTS_DIR = VIEWS_DIR / "Resources" / "Fonts"
 PACKAGE_SWIFT = REPO_ROOT / "app" / "Package.swift"
-
 
 @dataclass(frozen=True)
 class LintViolation:
@@ -36,9 +33,7 @@ class LintViolation:
     def format(self) -> str:
         return f"{self.path}:{self.line} [{self.rule}] {self.message} -> {self.snippet}"
 
-
 def strip_swift_comments_and_strings(source: str) -> str:
-    """Replace Swift comments and string literal interiors with spaces, preserving newlines."""
     n, out, i = len(source), [], 0
 
     def emit(text: str, step: int) -> int:
@@ -106,9 +101,7 @@ def strip_swift_comments_and_strings(source: str) -> str:
             i = emit(ch, 1)
     return "".join(out)
 
-
 def strip_css_and_swift_comments(source: str) -> str:
-    """Strip `//` and `/* ... */` comments while keeping string contents intact."""
     n, out, i = len(source), [], 0
     while i < n:
         ch = source[i]
@@ -131,7 +124,6 @@ def strip_css_and_swift_comments(source: str) -> str:
             i += 1
     return "".join(out)
 
-
 _NUMERIC_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_.])(-?\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
 _COMPARISON_RHS_RE = re.compile(r"(?:==|!=|<=|>=|<|>)\s*-?\d+(?:\.\d+)?")
 _SUBSCRIPT_NUM_RE = re.compile(r"\[\s*-?\d+(?:\.\d+)?\s*\]")
@@ -141,7 +133,6 @@ _LINE_PRIMITIVE_COMMENT_RE = re.compile(
 )
 _OPEN_DELIMS = {"(": 0, "[": 1, "{": 2}
 _CLOSE_DELIMS = {")": 0, "]": 1, "}": 2}
-
 
 def _extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int]:
     depth = 0
@@ -153,7 +144,6 @@ def _extract_balanced_parens(text: str, open_idx: int) -> tuple[str, int]:
             if depth == 0:
                 return text[open_idx + 1 : i], i
     return text[open_idx + 1 :], len(text) - 1
-
 
 def _extract_arg_expr(text: str, start_idx: int) -> str:
     depths = [0, 0, 0]
@@ -170,7 +160,6 @@ def _extract_arg_expr(text: str, start_idx: int) -> str:
             return text[start_idx:i]
     return text[start_idx:]
 
-
 def _split_top_level(expr: str, sep: str) -> list[str]:
     parts, depths, start = [], [0, 0, 0], 0
     for i, ch in enumerate(expr):
@@ -184,12 +173,10 @@ def _split_top_level(expr: str, sep: str) -> list[str]:
     parts.append(expr[start:])
     return parts
 
-
 def _is_ternary_q(expr: str, i: int) -> bool:
     nxt = expr[i + 1] if i + 1 < len(expr) else ""
     prv = expr[i - 1] if i > 0 else ""
     return nxt not in {".", "?"} and prv != "?"
-
 
 def _strip_ternary_conditions(expr: str) -> str:
     expr = expr.strip()
@@ -233,7 +220,6 @@ def _strip_ternary_conditions(expr: str) -> str:
         return expr[q_idx + 1 :]
     return f"{_strip_ternary_conditions(expr[q_idx + 1 : colon_idx])} , {_strip_ternary_conditions(expr[colon_idx + 1 :])}"
 
-
 def _extract_value_numbers(expr: str) -> list[float]:
     cleaned = _SUBSCRIPT_NUM_RE.sub(" ", _COMPARISON_RHS_RE.sub(" ", _strip_ternary_conditions(expr)))
     out: list[float] = []
@@ -244,14 +230,11 @@ def _extract_value_numbers(expr: str) -> list[float]:
             continue
     return out
 
-
 def _is_divisible_by_4(value: float) -> bool:
     return abs(value - round(value / 4.0) * 4.0) <= 1e-6
 
-
 def _format_num(value: float) -> str:
     return str(int(round(value))) if abs(value - round(value)) <= 1e-6 else f"{value:g}"
-
 
 _FORBIDDEN_FONT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\.font\s*\(\s*\.system\s*\("), "System font `.font(.system(...))` is forbidden; use `DS.Font.*` (Geist)"),
@@ -338,11 +321,9 @@ _NEXT_SHAPE_OR_BLOCK_RE = re.compile(r"\b(?:RoundedRectangle|Rectangle|Capsule|C
 _FRAME_CALL_RE = re.compile(r"\.frame\s*\(")
 _FRAME_WIDTH_OR_HEIGHT_RE = re.compile(r"\b(?:width|height|maxWidth|maxHeight)\s*:\s*(\d+(?:\.\d+)?)\b")
 
-
 def _is_text_mark_exempt(rel_path: str) -> bool:
     norm = rel_path.replace("\\", "/")
     return any(norm.startswith(p) for p in _TEXT_MARK_EXEMPT_PREFIXES)
-
 
 def _is_d3_line_or_dot_primitive(radius: float, match_end: int, line_num: int, raw_lines: list[str], code: str) -> bool:
     if radius > 2.0 + 1e-6:
@@ -365,9 +346,7 @@ def _is_d3_line_or_dot_primitive(radius: float, match_end: int, line_num: int, r
             continue
     return False
 
-
 def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
-    """Run all design-system static lint rules against a single Swift view/app file."""
     code = strip_swift_comments_and_strings(source)
     raw_lines = source.splitlines()
     violations: list[LintViolation] = []
@@ -440,7 +419,6 @@ def lint_swift_source(source: str, rel_path: str) -> list[LintViolation]:
     violations.sort(key=lambda v: (v.line, v.rule, v.message))
     return violations
 
-
 def lint_koolearn_purifier(source: str, rel_path: str) -> list[LintViolation]:
     uncommented = strip_css_and_swift_comments(source)
     raw_lines = source.splitlines()
@@ -467,7 +445,6 @@ def lint_koolearn_purifier(source: str, rel_path: str) -> list[LintViolation]:
     violations.sort(key=lambda v: (v.line, v.rule, v.message))
     return violations
 
-
 def classify_slice(path: Path) -> str:
     parts = path.relative_to(APP_SOURCES).parts
     if parts[0] == "App":
@@ -484,7 +461,6 @@ def classify_slice(path: Path) -> str:
             return "review_objective"
     return "other"
 
-
 def collect_lint_targets() -> list[tuple[str, Path]]:
     targets: list[Path] = []
     if APP_DIR.is_dir():
@@ -497,21 +473,17 @@ def collect_lint_targets() -> list[tuple[str, Path]]:
         targets.append(PURIFIER_SWIFT)
     return [(classify_slice(p), p) for p in targets]
 
-
 @functools.lru_cache(maxsize=None)
 def _lint_target_file_cached(path: Path, mtime_ns: int) -> tuple[LintViolation, ...]:
     rel_path = str(path.relative_to(REPO_ROOT))
     source = path.read_text(encoding="utf-8")
     return tuple(lint_koolearn_purifier(source, rel_path) if path == PURIFIER_SWIFT else lint_swift_source(source, rel_path))
 
-
 def lint_target_file(path: Path) -> list[LintViolation]:
     return list(_lint_target_file_cached(path, path.stat().st_mtime_ns))
 
-
 def is_strict_mode() -> bool:
     return os.environ.get("IELTS_DESIGN_LINT_STRICT", "").strip().lower() not in {"0", "false", "no", "off"}
-
 
 EXPECTED_GEIST_FONTS: tuple[str, ...] = (
     "Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "Geist[wght].ttf",
@@ -825,7 +797,6 @@ if pytest is not None:
             if is_strict_mode() and total > 0:
                 pytest.fail(f"Design system lint found {total} total violation(s) across the codebase.")
 
-
 def _main(argv: Iterable[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="IELTS Workbench Swift UI design-system linter")
     parser.add_argument("--strict", dest="strict", action="store_true", default=True)
@@ -853,7 +824,6 @@ def _main(argv: Iterable[str] | None = None) -> int:
                 print(f"    {v.format()}")
     print(f"Total violations: {total}")
     return 1 if (args.strict and total > 0) else 0
-
 
 if __name__ == "__main__":
     sys.exit(_main())

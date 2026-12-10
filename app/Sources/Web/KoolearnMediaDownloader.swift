@@ -4,8 +4,6 @@ import IELTSData
 import OSLog
 import WebKit
 
-/// Downloads remote Koolearn media into local `AttachmentStore` with single-flight dedup,
-/// HTTPS allowlist, streaming byte caps, magic-byte checks, and anti-ban download gating.
 public enum KoolearnMediaDownloader {
     private static let requestTimeoutSeconds: TimeInterval = 30
     private static let resourceTimeoutSeconds: TimeInterval = 180
@@ -42,8 +40,6 @@ public enum KoolearnMediaDownloader {
     }
 
     private typealias DownloadContext = (referer: String, cookies: [HTTPCookie], store: AttachmentStore)
-
-    // MARK: - Strict Host Allowlist & Magic-Byte Validation
 
     public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host) }
 
@@ -87,8 +83,6 @@ public enum KoolearnMediaDownloader {
             return nil
         }
     }
-
-    // MARK: - Proactive Active-Page Background Cloning
 
     static func prefetchMedia(
         urls: [(url: String, kind: AttachmentKind)], sourceUrl: String = "", attachmentStore: AttachmentStore
@@ -144,8 +138,6 @@ public enum KoolearnMediaDownloader {
         }
         await prefetchMedia(urls: items, sourceUrl: sourceUrl, attachmentStore: attachmentStore)
     }
-
-    // MARK: - Save-Time Caching Entry Point
 
     private typealias SpeakingDraftQ = CapturedSpeakingQuestionDraft
 
@@ -375,8 +367,6 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    // MARK: - Reference-Counted Single-Flight & Anti-Ban Global Download Gate
-
     private static func probeLocalAudioDurationSeconds(relativePath: String, attachmentStore: AttachmentStore) async -> Double? {
         let trimmed = relativePath.webTrimmed
         guard !trimmed.isEmpty, let fileURL = attachmentStore.existingFileURL(forRelativePath: trimmed),
@@ -604,8 +594,6 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    // MARK: - Unified Batch Runner, Retry & Single-Flight Upgrade
-
     private typealias BatchJob<Tag: Sendable> = (tag: Tag, url: URL, kind: AttachmentKind)
 
     private enum DownloadError: Error, LocalizedError, Sendable {
@@ -807,8 +795,6 @@ public enum KoolearnMediaDownloader {
 
     private typealias StreamedDownloadResult = (tempFileURL: URL, headerBytes: Data, contentType: String?, finalURL: URL)
 
-    // MARK: - Cookie, Referer, URL & Bounded Cache Helpers
-
     @MainActor
     private static func fetchWebKitCookies() async -> [HTTPCookie] {
         await WKWebsiteDataStore.default().httpCookieStore.allCookies()
@@ -867,8 +853,6 @@ public enum KoolearnMediaDownloader {
             }
         }
     }
-
-    // MARK: - Shared Ephemeral URLSession & Streaming Router
 
     private final class SharedMediaSessionManager: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         private final class TaskState: @unchecked Sendable {

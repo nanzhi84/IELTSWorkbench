@@ -288,8 +288,6 @@ public final class KoolearnWebController: ObservableObject {
 
     deinit { teardownBox.cleanUpOnDealloc() }
 
-    // MARK: - Managed Task Slots & Shared Navigation Helpers
-
     private func scheduleManagedTask(_ slot: ManagedTaskSlot, body: @escaping @MainActor () async -> Void) {
         cancelManagedTask(slot)
         let id = UUID()
@@ -369,8 +367,6 @@ public final class KoolearnWebController: ObservableObject {
         (loginAuthConfirmedGeneration == navigationGeneration && loginAuthConfirmedValue != nil)
             || (lastBridgeLoginMessageGeneration == navigationGeneration && hasResolvedLoginState)
     }
-
-    // MARK: - Public Navigation & Studio Controls
 
     public func selectTab(_ tab: KoolearnPracticeTab) {
         cancelCatalogFocus()
@@ -665,8 +661,6 @@ public final class KoolearnWebController: ObservableObject {
         teardownBox.clearAndCancelTasks()
     }
 
-    // MARK: - Local Dictionary Lookup, Highlights & Login Trigger
-
     public func lookUpInSystemDictionary(_ draft: SelectionClipDraft) {
         guard let webView else { return }
         let text = LocalDictionaryFormatter.normalizeQuery(draft.selectedText)
@@ -857,8 +851,6 @@ public final class KoolearnWebController: ObservableObject {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
-    // MARK: - Manual Capture & Media Cache Entry Points
-
     public func captureCurrentPageWithContext() async throws -> (draft: CaptureDraft, context: CaptureRunContext) {
         let runId = UUID().uuidString.lowercased()
         let activeUrlString = webView?.url?.absoluteString ?? currentURL?.absoluteString ?? ""
@@ -915,8 +907,6 @@ public final class KoolearnWebController: ObservableObject {
     ) async -> KoolearnMediaDownloader.MediaCacheOutcome {
         await KoolearnMediaDownloader.cacheMediaIfNeeded(for: draft, attachmentStore: attachmentStore)
     }
-
-    // MARK: - WKWebView Lifecycle, Navigation & Crash Recovery
 
     internal func getOrCreateWebView() -> WKWebView {
         if let existing = webView {
@@ -1170,8 +1160,6 @@ public final class KoolearnWebController: ObservableObject {
             this.emitQuickSaveSelection(resolved)
         }
     }
-
-    // MARK: - Auto-Capture Pipeline, Telemetry & Proactive Media Discovery
 
     public func receiveAutoCaptureMessage(_ body: Any) { handleAutoCaptureMessage(body) }
 
@@ -1581,8 +1569,6 @@ public final class KoolearnWebController: ObservableObject {
         return comps.string ?? url.absoluteString
     }
 
-    // MARK: - Selection, Catalog Focus & Login State
-
     private func parseSelectionClipDraft(from dict: [String: Any]) -> SelectionClipDraft? {
         guard let rawSelected = (dict["selected_text"] as? String)?.webTrimmed, !rawSelected.isEmpty else { return nil }
         let rawContext = (dict["context_sentence"] as? String)?.webTrimmed ?? ""
@@ -1941,8 +1927,6 @@ public final class KoolearnWebController: ObservableObject {
 
     private static func clampZoom(_ z: Double) -> Double { z.isFinite ? ((min(max(z, minZoom), maxZoom) * 10.0).rounded() / 10.0) : 1.0 }
 
-    // MARK: - Static URL, Allowlist, Tab & Resource Helpers
-
     nonisolated private static func normalizedLowerPath(of url: URL) -> String {
         url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
@@ -2078,8 +2062,6 @@ public final class KoolearnWebController: ObservableObject {
         return loadResourceData(bundles: bundles, name: "KoolearnCaptureBridge", ext: "js").flatMap { String(data: $0, encoding: .utf8) }
     }
 }
-
-// MARK: - Leak-Safe Teardown, Weak Proxies, Focus WebView & Delegates
 
 private final class WebViewTeardownBox: @unchecked Sendable {
     private let lock = NSLock()

@@ -47,7 +47,6 @@ if [[ "$CONFIG" == "release" ]]; then
     strip -x "$MACOS_DIR/$APP_NAME"
 fi
 
-# Copy SwiftPM resource bundles into Contents/Resources/ (first candidate checked by Bundle.module)
 shopt -s nullglob
 BUNDLES=("$BIN_DIR"/*.bundle)
 shopt -u nullglob
@@ -67,7 +66,6 @@ BRIDGE_FOUND="$(require_resource "KoolearnCaptureBridge.js" "KoolearnCaptureBrid
 require_resource "Geist-Regular.ttf" "Geist font resources" >/dev/null
 require_resource 'Geist\[wght\].ttf' "Geist font resources" >/dev/null
 
-# Generate minimalist macOS AppIcon.icns deterministically
 generate_app_icon() {
     local output_icns="$1"
     local tmp_dir iconset_dir base_png
@@ -97,7 +95,6 @@ cg.clear(CGRect(x: 0, y: 0, width: size, height: size))
 let cardRect = CGRect(x: 96, y: 96, width: size - 192, height: size - 192)
 let squircle = CGPath(roundedRect: cardRect, cornerWidth: 188, cornerHeight: 188, transform: nil)
 
-// Drop shadow + deep graphite-to-obsidian vertical gradient
 cg.saveGState()
 cg.setShadow(offset: CGSize(width: 0, height: -14), blur: 36, color: NSColor.black.withAlphaComponent(0.28).cgColor)
 cg.addPath(squircle)
@@ -116,7 +113,6 @@ if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors:
     cg.drawLinearGradient(gradient, start: CGPoint(x: size / 2, y: cardRect.maxY), end: CGPoint(x: size / 2, y: cardRect.minY), options: [])
 }
 
-// Ascending 4-skill band bars (Apple System Blue accent on final bar)
 let bars: [(CGFloat, NSColor)] = [
     (210, NSColor.white.withAlphaComponent(0.45)),
     (300, NSColor.white.withAlphaComponent(0.92)),
@@ -131,7 +127,6 @@ for (idx, (h, color)) in bars.enumerated() {
     cg.fillPath()
 }
 
-// Inner hairline highlight
 cg.addPath(squircle)
 cg.setStrokeColor(NSColor.white.withAlphaComponent(0.12).cgColor)
 cg.setLineWidth(4)

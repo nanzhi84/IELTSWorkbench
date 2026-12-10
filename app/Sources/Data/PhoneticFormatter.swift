@@ -1,6 +1,5 @@
 import Foundation
 
-/// Preferred English accent for IELTS pronunciation playback and bilingual dictionary IPA selection.
 public enum ClipSpeechAccent: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case british = "en-GB"
     case american = "en-US"
@@ -18,7 +17,6 @@ public enum ClipSpeechAccent: String, Codable, CaseIterable, Identifiable, Hasha
     public var menuTitle: String { labels.menu }
 }
 
-/// Pure offline parser and normalizer for pronunciation strings from macOS `DCSCopyTextDefinition`.
 public enum PhoneticFormatter {
     public struct ParsedPronunciation: Codable, Equatable, Hashable, Sendable {
         public let ipa: String
@@ -90,8 +88,6 @@ public enum PhoneticFormatter {
         let inner = isAlreadyStandardIPA(primary) ? primary : convertNOADToIPA(primary)
         return inner.isEmpty ? nil : formatAsSlashIPA(inner)
     }
-
-    // MARK: - Definition Header Extractors
 
     private static func extractHeadword(from header: String) -> String {
         var cut = header.firstIndex(where: \.isNewline).map { header[..<$0] } ?? header[...]
@@ -172,8 +168,6 @@ public enum PhoneticFormatter {
         for p in regionPrefixes where cleaned.hasPrefix(p) { cleaned = String(cleaned.dropFirst(p.count)) }
         return DataDomainUtil.trimWS(cleaned)
     }
-
-    // MARK: - IPA Normalization & NOAD Conversion
 
     private static func normalizeRawPronunciation(_ raw: String) -> (ipa: String, notation: String)? {
         let primary = extractPrimaryVariant(from: raw)

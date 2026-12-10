@@ -74,7 +74,6 @@ public enum ErrorClassifier {
     private static let optionalParentheticalRegex = DataDomainUtil.rx(#"\(([^()]{1,24})\)"#)
     private static let maxEditDistanceLength = 256
 
-    // Exact bitmasks for ASCII bytes (< 128) in `CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)`.
     private static let asciiTrimLowMask: UInt64 =
         (1 << 9) | (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13)
         | (1 << 32) | (1 << 33) | (1 << 34) | (1 << 35) | (1 << 37) | (1 << 38) | (1 << 39)
@@ -94,7 +93,6 @@ public enum ErrorClassifier {
         !raw.utf8.contains { $0 == 59 || $0 == 124 || $0 == 47 || $0 == 40 || $0 >= 128 }
     }
 
-    /// Classifies listening question items according to SPEC Section 5.2 local auto-screening rules.
     public static func classifyListening(_ items: [ListeningClassificationInput]) -> [ListeningClassificationOutput] {
         let count = items.count
         guard count > 0 else { return [] }
@@ -326,7 +324,6 @@ public enum ErrorClassifier {
         return matchesOSA(Array(user), Array(correct))
     }
 
-    /// Zero-heap O(m) Ukkonen-banded OSA / Damerau-Levenshtein distance capped at 2.
     @inline(__always)
     private static func osaDistanceAtMost2<C: RandomAccessCollection>(
         _ a: C, _ b: C

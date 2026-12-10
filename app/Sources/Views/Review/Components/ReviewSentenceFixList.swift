@@ -11,7 +11,6 @@ public struct ReviewSentenceFixItem: Identifiable, Hashable, Sendable {
     public var canClip = false
 }
 
-/// Swiss hanging-rail breakdown of per-sentence fixes (Writing) and annotations (Speaking).
 public struct ReviewSentenceFixList: View {
     public let items: [ReviewSentenceFixItem]
     public let clipContext: ClippableTextContext

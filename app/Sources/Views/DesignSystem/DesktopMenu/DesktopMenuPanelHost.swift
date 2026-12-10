@@ -1,8 +1,6 @@
 import AppKit
 import SwiftUI
 
-// MARK: - Debug Bridge & Singleton Menu Manager (`IELTS_MENU_DEBUG=1`)
-
 @MainActor
 public final class DesktopMenuDebugBridge {
     public static let shared = DesktopMenuDebugBridge()
@@ -72,8 +70,6 @@ public final class DesktopMenuManager {
         current.closeAll(animated: animated)
     }
 }
-
-// MARK: - Multi-Level DesktopMenu Session Engine
 
 @MainActor
 internal final class DesktopMenuSession {

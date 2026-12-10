@@ -334,7 +334,7 @@ private struct AudioPlayerScrubberTrack: View {
                 if dur > 0 {
                     ForEach(markers) { marker in
                         Button { onSelectMarker?(marker) } label: {
-                            RoundedRectangle(cornerRadius: 1) // tick
+                            RoundedRectangle(cornerRadius: 1)
                                 .fill(DS.Color.ink).frame(width: 2, height: 8).padding(DS.Space.s1).contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).offset(x: max(0, min(w - 10, resolvedTime(marker.seconds, w, dur) - 5)))

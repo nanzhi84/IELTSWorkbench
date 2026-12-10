@@ -7,7 +7,6 @@ from typing import Any
 
 from conftest import compile_and_run_swift, create_attachment, init_db, open_conn, run_cli_json
 
-
 def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = None) -> dict[str, Any]:
     return run_cli_json(
         [cmd, *(extra_args or [])],
@@ -15,22 +14,18 @@ def _cli(cmd: str, payload: Any, db_path: Path, extra_args: list[str] | None = N
         db_path=db_path,
     )
 
-
 def _richness(db_path: Path, fp: str) -> dict[str, Any] | None:
     return _cli("capture-richness", {"fingerprint": fp}, db_path)["richness"]
-
 
 def _att(db_path: Path, rel_under_attachments: str, content: bytes) -> str:
     create_attachment(db_path, rel_under_attachments, content)
     return f"attachments/{rel_under_attachments}"
-
 
 def _sample_blocks(count: int) -> str:
     return json.dumps(
         [{"id": f"p{i}", "label": chr(64 + i), "text": f"Paragraph {i} authentic source text."} for i in range(1, count + 1)],
         ensure_ascii=False,
     )
-
 
 def _sample_group(
     group_index: int = 0,
@@ -58,7 +53,6 @@ def _sample_group(
         group["image_local_paths"] = image_local_paths
     return group
 
-
 def _add_log(conn: sqlite3.Connection, skill: str, test_name: str, fp: str, *, date: str = "2026-12-06") -> int:
     return int(
         conn.execute(
@@ -66,7 +60,6 @@ def _add_log(conn: sqlite3.Connection, skill: str, test_name: str, fp: str, *, d
             (date, skill, test_name, fp),
         ).lastrowid
     )
-
 
 def _add_mat(
     conn: sqlite3.Connection,
@@ -88,7 +81,6 @@ def _add_mat(
         """,
         (log_id, part, title, blocks, groups_json, audio_url, audio_local),
     )
-
 
 def _add_writing(
     conn: sqlite3.Connection,
@@ -114,7 +106,6 @@ def _add_writing(
         ).lastrowid
     )
 
-
 class TestPersistedCaptureRichness:
     def test_missing_or_empty_fingerprint_returns_none(self, tmp_path: Path) -> None:
         db_path = tmp_path / "richness_empty.db"
@@ -133,11 +124,9 @@ class TestPersistedCaptureRichness:
         with open_conn(db_path) as conn:
             q_sql = "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) VALUES (?, ?, ?, ?, ?, 1);"
 
-            # Tier 1: 13 items, 0 materials -> detailScore = 13
             log_t1 = _add_log(conn, "reading", "剑18 Test 1 Passage 1", "fp:obj:tier1")
             conn.executemany(q_sql, [(log_t1, q, 1, "TRUE", "TRUE") for q in range(1, 14)])
 
-            # Tier 2 (materials only): 10 items, 5 blocks, 2 groups -> detailScore = 46
             log_t2_mat = _add_log(conn, "reading", "剑18 Test 1 Passage 2", "fp:obj:tier2_mat")
             conn.executemany(q_sql, [(log_t2_mat, q, 2, "A", "A") for q in range(14, 24)])
             _add_mat(
@@ -145,12 +134,10 @@ class TestPersistedCaptureRichness:
                 groups=[_sample_group(0, 14, 18), _sample_group(1, 19, 23)]
             )
 
-            # Tier 2 (media only): 10 items, 1 remote audio (uncached) -> detailScore = 30
             log_t2_media = _add_log(conn, "listening", "剑18 Test 1 Part 1", "fp:obj:tier2_media")
             conn.executemany(q_sql, [(log_t2_media, q, 1, "ans", "ans") for q in range(1, 11)])
             _add_mat(conn, log_t2_media, 1, "Part 1", audio_url="https://chuguo-cos.koocdn.com/p1.mp3")
 
-            # Tier 3 (multi-part complete): 20 items, 5 blocks, 2 groups, 2 audio, 1 image -> detailScore = 116
             log_t3 = _add_log(conn, "listening", "剑18 Test 1 Full", "fp:obj:tier3_full")
             conn.executemany(q_sql, [(log_t3, q, 1 if q <= 10 else 2, "ans", "ans") for q in range(1, 21)])
             _add_mat(conn, log_t3, 1, "Part 1", blocks=_sample_blocks(3), groups=[_sample_group(0, 1, 10)],
@@ -340,7 +327,6 @@ class TestPersistedCaptureRichness:
         assert richness["tier"] == 3
         assert richness["has_uncached_media"] is True
         assert richness["essay_normalized_text"] == "Water consumption shifted dramatically between 1990 and 2020."
-
 
 class TestPerPartAndDiagramMaterialBackfill:
     def test_multipart_listening_partial_materials_are_caught_by_backfill(self, tmp_path: Path) -> None:

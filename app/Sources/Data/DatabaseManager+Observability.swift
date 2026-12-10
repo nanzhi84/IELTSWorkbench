@@ -1,8 +1,6 @@
 import Foundation
 import SQLite3
 
-// MARK: - Read-Only Observability Report DTOs (Wire Schema)
-
 public struct ObsCaptureAuditReport: Codable, Hashable, Sendable {
     public let total_runs_scanned: Int
     public let issue_count: Int
@@ -114,13 +112,9 @@ public struct ObsPerfReport: Codable, Hashable, Sendable {
     }
 }
 
-// MARK: - DatabaseManager Observability Extensions
-
 extension DatabaseManager {
     private static let prunedRawPayloadTombstone = #"{"pruned":true}"#
 
-    /// Persists an observability batch in one transaction without invalidating business caches
-    /// or bumping `mutationEpoch`. Defensively enforces `end_sec - start_sec >= 0.5` on audio spans.
     @discardableResult
     public func insertObservabilityBatch(_ batch: ObsBatch) throws -> Int {
         guard !batch.isEmpty else { return 0 }

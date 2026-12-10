@@ -152,8 +152,6 @@ public enum ReviewRecordHierarchy {
         return map
     }()
 
-    // MARK: - Unified Hierarchy Menu Builder
-
     private static func buildHierarchyMenu(
         entries: [HierarchyEntry], selectedId: Int64?, submenuIdPrefix: String, leafIdPrefix: String
     ) -> [ReviewRecordMenuNode] {
@@ -242,8 +240,6 @@ public enum ReviewRecordHierarchy {
         }
         return nil
     }
-
-    // MARK: - Objective, Writing & Speaking Switcher Menus
 
     public static func buildObjectiveMenu(logs: [PracticeLog], skill: Skill, selectedId: Int64?) -> [ReviewRecordMenuNode] {
         let compactLabel = (skill == .reading) ? "Passage" : "Part"
@@ -457,8 +453,6 @@ public enum ReviewRecordHierarchy {
         return nil
     }
 
-    // MARK: - Formatting & Shared Parsing Helpers
-
     private static func objectiveMenuScoreText(for log: PracticeLog) -> String {
         let ratio = log.rawScore.flatMap { log.totalQuestions > 0 ? "\($0)/\(max(log.totalQuestions, $0))" : nil }
         if log.isSingleSectionDrill { return ratio ?? log.rawScoreSummary ?? log.rawScore.map { "\($0) 题" } ?? "—" }
@@ -581,8 +575,6 @@ public enum ReviewRecordHierarchy {
             customTestPrefix: customTestPrefix, mockNumber: mockNum, inlineTaskType: inlineTask
         )
     }
-
-    // MARK: - Zero-Allocation UTF-8/ASCII Fast Paths
 
     private static func fastNormalizeCompactCambridgeCode(_ cleaned: String, compactPartLabel: String = "Part") -> String? {
         var copy = cleaned

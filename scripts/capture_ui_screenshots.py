@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Deterministic visual acceptance screenshot harness for IELTS Workbench.
-
-Clones `data/ielts.db` + `data/attachments/` into an isolated temp directory (never touching
-production files), seeds a Speaking session fixture if needed, and captures all acceptance scenes
-across sizes (`1280x820`, `1024x680`) and appearances (`light`, `dark`) via fast in-app batch
-snapshots (`IELTS_CAPTURE_DIR`) and live `screencapture`.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -124,7 +116,6 @@ if let data = try? JSONSerialization.data(withJSONObject: payload), let text = S
 }
 """
 
-
 @dataclass
 class CaptureRecord:
     scene: str
@@ -139,7 +130,6 @@ class CaptureRecord:
     elapsed_ms: int = 0
     error: str = ""
 
-
 def parse_size(raw: str) -> tuple[int, int]:
     cleaned = raw.strip().lower()
     if "x" not in cleaned:
@@ -149,15 +139,12 @@ def parse_size(raw: str) -> tuple[int, int]:
         raise ValueError(f"Window size too small: {width}x{height} (minimum 640x480)")
     return width, height
 
-
 def parse_png_dimensions(path: Path) -> tuple[int, int]:
-    """Read `(width, height)` from a PNG file's IHDR chunk without external dependencies."""
     header = path.read_bytes()[:24]
     if len(header) < 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
         raise ValueError(f"Not a valid PNG file: {path}")
     width, height = struct.unpack(">II", header[16:24])
     return int(width), int(height)
-
 
 def resolve_app_binary(explicit: Path | None = None) -> Path:
     if explicit is not None:
@@ -178,14 +165,7 @@ def resolve_app_binary(explicit: Path | None = None) -> Path:
             return cand
     raise FileNotFoundError("No built IELTSWorkbench binary found. Checked:\n  " + "\n  ".join(map(str, candidates)))
 
-
-# ---------------------------------------------------------------------------
-# Isolated Visual-Test Database Preparation (Zero Production Writes)
-# ---------------------------------------------------------------------------
-
-
 def _clone_directory_isolated(src: Path, dst: Path) -> None:
-    """Copy `src` to `dst` using macOS APFS clonefile `cp -cR` when available."""
     if not src.is_dir():
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -194,11 +174,9 @@ def _clone_directory_isolated(src: Path, dst: Path) -> None:
             return
     shutil.copytree(src, dst, dirs_exist_ok=True)
 
-
 def _enrich_part2_cue_card(question_text: str) -> str:
     trimmed = question_text.strip()
     return trimmed if (not trimmed or "\n" in trimmed) else "\n".join([trimmed, *_PART2_CUE_BULLETS])
-
 
 def seed_speaking_session(
     db_path: Path,
@@ -206,7 +184,6 @@ def seed_speaking_session(
     *,
     force: bool = False,
 ) -> dict[str, Any]:
-    """Seed 1 rich Speaking session + turns + linked practice_log into an isolated SQLite DB."""
     sample = json.loads(fixture_path.read_text(encoding="utf-8"))
     with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
         conn.execute("PRAGMA foreign_keys = ON;")
@@ -268,7 +245,6 @@ def seed_speaking_session(
         conn.commit()
         return {"seeded": True, "speaking_session_id": session_id, "practice_log_id": log_id, "turns_inserted": len(turns)}
 
-
 def prepare_isolated_visual_db(
     work_dir: Path,
     *,
@@ -277,7 +253,6 @@ def prepare_isolated_visual_db(
     speaking_fixture: Path = DEFAULT_SPEAKING_FIXTURE,
     force_seed_speaking: bool = False,
 ) -> tuple[Path, dict[str, Any]]:
-    """Create a fully isolated copy of `data/ielts.db` + `attachments/` inside `work_dir`."""
     work_dir.mkdir(parents=True, exist_ok=True)
     temp_db = work_dir / "ielts.db"
     used_source = source_db.is_file()
@@ -317,19 +292,12 @@ def prepare_isolated_visual_db(
         "table_counts": counts,
     }
 
-
-# ---------------------------------------------------------------------------
-# Env-Var Builders (Role B Contract)
-# ---------------------------------------------------------------------------
-
-
 def _base_capture_env(db_path: Path, appearance: str, size: str) -> dict[str, str]:
     env = os.environ.copy()
     for key in _STALE_ENV_KEYS:
         env.pop(key, None)
     env.update({"IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": appearance, "IELTS_CAPTURE_SIZE": size})
     return env
-
 
 def build_batch_env(
     *,
@@ -340,7 +308,6 @@ def build_batch_env(
     scenes: list[str],
     capture_fixture: Path = DEFAULT_CAPTURE_FIXTURE,
 ) -> dict[str, str]:
-    """Construct the deterministic env-var payload for Role B's in-app batch snapshot runner."""
     env = _base_capture_env(db_path, appearance, size)
     env["IELTS_CAPTURE_DIR"] = str(capture_dir)
     env["IELTS_CAPTURE_SCENES"] = ",".join(scenes)
@@ -350,7 +317,6 @@ def build_batch_env(
         env["IELTS_PREVIEW_CAPTURE_FIXTURE"] = str(capture_fixture)
     return env
 
-
 def build_live_env(
     *,
     db_path: Path,
@@ -359,7 +325,6 @@ def build_live_env(
     scene: str,
     capture_fixture: Path = DEFAULT_CAPTURE_FIXTURE,
 ) -> dict[str, str]:
-    """Construct the deterministic env-var payload for launching a single live `.app` scene."""
     scene_vars = _LIVE_SCENE_ENV.get(scene)
     if scene_vars is None:
         raise ValueError(f"Unsupported scene: {scene}")
@@ -368,12 +333,6 @@ def build_live_env(
     if scene == "capture-sheet":
         env["IELTS_PREVIEW_CAPTURE_FIXTURE"] = str(capture_fixture)
     return env
-
-
-# ---------------------------------------------------------------------------
-# Execution Engines: Fast In-App Batch & Live `.app` Window Screencapture
-# ---------------------------------------------------------------------------
-
 
 def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> dict[str, Any]:
     cmd = ["/usr/bin/swift", str(probe_script), str(pid), *(["--activate"] if activate else [])]
@@ -384,7 +343,6 @@ def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> d
         return json.loads(res.stdout.strip() or "{}")
     except json.JSONDecodeError:
         return {"screen_capture_access": False, "windows": [], "raw": res.stdout.strip()}
-
 
 def _wait_for_app_windows(
     probe_script: Path,
@@ -405,7 +363,6 @@ def _wait_for_app_windows(
         time.sleep(0.25)
     return last_access, []
 
-
 def run_batch_capture(
     *,
     binary_path: Path,
@@ -417,7 +374,6 @@ def run_batch_capture(
     capture_fixture: Path,
     timeout_sec: float,
 ) -> list[CaptureRecord]:
-    """Run one fast in-app batch snapshot invocation for `(appearance, size)`."""
     subdir.mkdir(parents=True, exist_ok=True)
     env = build_batch_env(
         db_path=db_path, capture_dir=subdir, appearance=appearance, size=size,
@@ -457,7 +413,6 @@ def run_batch_capture(
             records.append(_rec(scene, "missing", elapsed_ms, error=msg.strip()))
     return records
 
-
 def run_live_scene_capture(
     *,
     binary_path: Path,
@@ -470,7 +425,6 @@ def run_live_scene_capture(
     probe_script: Path,
     settle_sec: float,
 ) -> CaptureRecord:
-    """Launch `dist/IELTSWorkbench.app` live and capture via macOS `screencapture`."""
     subdir.mkdir(parents=True, exist_ok=True)
     out_png = subdir / f"{scene}.png"
     out_png.unlink(missing_ok=True)
@@ -527,12 +481,6 @@ def run_live_scene_capture(
                 proc.kill()
                 proc.wait(timeout=2.0)
 
-
-# ---------------------------------------------------------------------------
-# CLI Orchestrator
-# ---------------------------------------------------------------------------
-
-
 def _parse_csv_choice(raw: str, allowed: tuple[str, ...], *, allow_all: bool = False) -> list[str]:
     tokens = [tok.strip().lower() for tok in raw.split(",") if tok.strip()]
     if allow_all and (not tokens or tokens == ["all"]):
@@ -541,7 +489,6 @@ def _parse_csv_choice(raw: str, allowed: tuple[str, ...], *, allow_all: bool = F
     if invalid:
         raise ValueError(f"Unsupported value(s) {invalid}; expected subset of {list(allowed)}")
     return list(dict.fromkeys(tokens))
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Capture deterministic light/dark visual acceptance screenshots for IELTS Workbench.")
@@ -660,7 +607,6 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Kept isolated temp directory: {temp_root}")
         else:
             shutil.rmtree(temp_root, ignore_errors=True)
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -115,7 +115,7 @@ public struct ReviewPaneTitleTabs: View {
                 .fixedSize()
                 .overlay(alignment: .bottom) {
                     if isSelected {
-                        Capsule() // line primitive
+                        Capsule()
                             .fill(DS.Color.ink).frame(height: 2).offset(y: DS.Space.s1)
                             .matchedGeometryEffect(id: "review-pane-tab-indicator", in: indicatorNamespace)
                             .transition(.identity)

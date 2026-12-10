@@ -1,7 +1,5 @@
 import Foundation
 
-// MARK: - Plan Task Navigation Models & Pure Parser (Site-Agnostic Domain Layer)
-
 public enum PlanTaskPracticeEntry: String, Codable, CaseIterable, Hashable, Sendable {
     case cambridge, mock, zhenjing
 }
