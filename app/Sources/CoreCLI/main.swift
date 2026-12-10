@@ -3,10 +3,12 @@ import CoreMedia
 import Foundation
 import IELTSData
 import IELTSWeb
+import os
 import SQLite3
 
 private enum CLIError: Error, LocalizedError {
     case missingSubcommand, unknownSubcommand(String), emptyInput, invalidArgument(String)
+    case strictAlignmentFailed(message: String, alignmentErrors: [String], targetType: String?, recordId: Int64?)
 
     var errorDescription: String? {
         switch self {
@@ -15,6 +17,7 @@ private enum CLIError: Error, LocalizedError {
         case .unknownSubcommand(let cmd): return "Unknown subcommand: \(cmd)"
         case .emptyInput: return "Expected JSON payload on stdin."
         case .invalidArgument(let message): return message
+        case .strictAlignmentFailed(let message, _, _, _): return message
         }
     }
 }
@@ -804,23 +807,440 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     ]
 }
 
+private func targetTableName(for targetType: String) -> String {
+    switch targetType {
+    case "practice_log": return "practice_logs"
+    case "writing_submission": return "writing_submissions"
+    case "speaking_session": return "speaking_sessions"
+    default: return targetType
+    }
+}
+
+private func decodeReviewDrillDrafts(from rawValue: Any?, fieldName: String) throws -> [ReviewDrillDraft] {
+    guard let list = rawValue as? [Any] else {
+        throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.")
+    }
+    for (idx, elem) in list.enumerated() {
+        guard let dict = elem as? [String: Any] else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)] must be a JSON object.")
+        }
+        if let rawSkill = dict["skill"], !(rawSkill is NSNull) {
+            guard let s = rawSkill as? String else {
+                throw CLIError.invalidArgument("\(fieldName)[\(idx)].skill must be a string.")
+            }
+            let normalized = trim(s).lowercased()
+            if !normalized.isEmpty && ReviewDrillSkill(rawValue: normalized) == nil {
+                throw CLIError.invalidArgument(
+                    "\(fieldName)[\(idx)].skill '\(s)' is invalid (expected listening|reading|writing|speaking)."
+                )
+            }
+        }
+        if let rawKind = dict["drill_kind"], !(rawKind is NSNull) {
+            guard let s = rawKind as? String else {
+                throw CLIError.invalidArgument("\(fieldName)[\(idx)].drill_kind must be a string.")
+            }
+            let normalized = trim(s).lowercased()
+            if !normalized.isEmpty && ReviewDrillKind(rawValue: normalized) == nil {
+                throw CLIError.invalidArgument(
+                    "\(fieldName)[\(idx)].drill_kind '\(s)' is invalid (expected cloze|spoken_short_answer)."
+                )
+            }
+        }
+    }
+    let arrData = try JSONSerialization.data(withJSONObject: list)
+    return try cliJSONDecoder.decode([ReviewDrillDraft].self, from: arrData)
+}
+
+private func parseOptionalJSONInt64(_ inp: JSONInput, key: String) throws -> Int64? {
+    guard let raw = inp.raw[key], !(raw is NSNull) else { return nil }
+    if let v = inp.int64(key) { return v }
+    if let s = raw as? String {
+        let trimmed = trim(s)
+        if !trimmed.isEmpty, let v = Int64(trimmed) { return v }
+    }
+    throw CLIError.invalidArgument("Invalid integer value for '\(key)'.")
+}
+
+private func parseReviewDrillTargetFromObject(_ inp: JSONInput) throws -> ReviewDrillTarget? {
+    var candidates: [ReviewDrillTarget] = []
+    if let logId = try parseOptionalJSONInt64(inp, key: "log_id") {
+        candidates.append(.practiceLog(logId))
+    }
+    if let writingId = try parseOptionalJSONInt64(inp, key: "writing_submission_id") {
+        candidates.append(.writingSubmission(writingId))
+    }
+    if let speakingId = try parseOptionalJSONInt64(inp, key: "speaking_session_id") {
+        candidates.append(.speakingSession(speakingId))
+    }
+    let hasTargetType = inp.raw["target_type"].map { !($0 is NSNull) } ?? false
+    let hasRecordId = inp.raw["record_id"].map { !($0 is NSNull) } ?? false
+    if hasTargetType || hasRecordId {
+        guard let rawType = inp.str("target_type").map(trim), !rawType.isEmpty else {
+            throw CLIError.invalidArgument("Field 'target_type' must be a non-empty string when 'record_id' is provided.")
+        }
+        guard let rid = try parseOptionalJSONInt64(inp, key: "record_id") else {
+            throw CLIError.invalidArgument("Field 'record_id' is required when 'target_type' is provided.")
+        }
+        switch rawType.lowercased() {
+        case "practice_log", "log":
+            candidates.append(.practiceLog(rid))
+        case "writing_submission", "writing":
+            candidates.append(.writingSubmission(rid))
+        case "speaking_session", "speaking":
+            candidates.append(.speakingSession(rid))
+        default:
+            throw CLIError.invalidArgument(
+                "Invalid target_type '\(rawType)' (expected practice_log|writing_submission|speaking_session)."
+            )
+        }
+    }
+    if let nested = inp.dict("target") {
+        if let nestedTarget = try parseReviewDrillTargetFromObject(nested) {
+            candidates.append(nestedTarget)
+        } else {
+            throw CLIError.invalidArgument("Field 'target' does not contain a valid drill target.")
+        }
+    }
+    guard candidates.count <= 1 else {
+        throw CLIError.invalidArgument(
+            "Ambiguous drill target: specify only one of log_id, writing_submission_id, speaking_session_id, or target_type+record_id."
+        )
+    }
+    return candidates.first
+}
+
+private func parseReviewDrillSyncTarget(input: JSONInput, flags: CLIFlags) throws -> ReviewDrillTarget {
+    let flagTargets: [ReviewDrillTarget] = [
+        try flags.int64("log-id").map(ReviewDrillTarget.practiceLog),
+        try flags.int64("writing-id").map(ReviewDrillTarget.writingSubmission),
+        try flags.int64("speaking-id").map(ReviewDrillTarget.speakingSession),
+    ].compactMap { $0 }
+    guard flagTargets.count <= 1 else {
+        throw CLIError.invalidArgument("Specify at most one of --log-id, --writing-id, or --speaking-id.")
+    }
+    let jsonTarget = try parseReviewDrillTargetFromObject(input)
+    if let cliTarget = flagTargets.first, let bodyTarget = jsonTarget {
+        guard cliTarget == bodyTarget else {
+            throw CLIError.invalidArgument(
+                "Conflicting targets between CLI flag (\(cliTarget.targetType)#\(cliTarget.recordId)) and JSON input (\(bodyTarget.targetType)#\(bodyTarget.recordId))."
+            )
+        }
+        return cliTarget
+    }
+    if let resolved = flagTargets.first ?? jsonTarget {
+        return resolved
+    }
+    throw CLIError.invalidArgument(
+        "review-drills-sync requires a target (log_id, writing_submission_id, speaking_session_id, or target_type + record_id)."
+    )
+}
+
+private func recordDrillSyncTelemetry(
+    db: DatabaseManager,
+    result: ReviewDrillSyncResult,
+    strict: Bool,
+    sourceCommand: String,
+    durationMs: Int
+) {
+    let targetTable = targetTableName(for: result.targetType)
+    ObsLog.drills.info(
+        "CLI \(sourceCommand, privacy: .public) synced skill=\(result.skill.rawValue, privacy: .public) target=\(targetTable, privacy: .public)#\(result.recordId) total=\(result.totalCount) inserted=\(result.insertedCount) updated=\(result.updatedCount) preserved_passed=\(result.preservedPassedCount) deleted=\(result.deletedCount) strict=\(strict) reset_progress=\(result.resetProgress)"
+    )
+    let meta: [String: JSONVal] = [
+        "skill": j(result.skill.rawValue),
+        "target_table": j(targetTable),
+        "target_id": j(result.recordId),
+        "total": j(result.totalCount),
+        "inserted": j(result.insertedCount),
+        "updated": j(result.updatedCount),
+        "preserved_passed": j(result.preservedPassedCount),
+        "deleted": j(result.deletedCount),
+        "strict": j(strict),
+        "reset_progress": j(result.resetProgress),
+        "source": j(sourceCommand),
+    ]
+    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
+    let event = ObsUIEventDraft(
+        sessionId: "cli-\(UUID().uuidString.lowercased())",
+        ts: ObsTimestamp.nowISO8601(),
+        rawEventType: ObsUIEventType.drillSync.rawValue,
+        entityType: targetTable,
+        entityId: String(result.recordId),
+        durationMs: max(0, durationMs),
+        metaJSON: metaJSON
+    )
+    do {
+        _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event]))
+    } catch {
+        ObsLog.drills.warning("Failed to persist drill_sync telemetry event: \(error.localizedDescription, privacy: .public)")
+    }
+}
+
+private func handleReviewDrillsSync(args: [String]) throws {
+    let flags = try CLIFlags.parse(
+        args: args,
+        subcommand: "review-drills-sync",
+        valueFlags: ["db", "input-file", "log-id", "writing-id", "speaking-id"],
+        boolFlags: ["strict", "reset-progress"]
+    )
+    let data = try readInputData(file: flags.str("input-file"))
+    let inp = try JSONInput.parse(data)
+    let target = try parseReviewDrillSyncTarget(input: inp, flags: flags)
+
+    let hasDrillsKey = inp.raw["drills"].map { !($0 is NSNull) } ?? false
+    let hasReviewDrillsKey = inp.raw["review_drills"].map { !($0 is NSNull) } ?? false
+    if hasDrillsKey && hasReviewDrillsKey {
+        throw CLIError.invalidArgument("Specify either 'drills' or 'review_drills', not both.")
+    }
+    let drills: [ReviewDrillDraft]
+    if hasDrillsKey {
+        drills = try decodeReviewDrillDrafts(from: inp.raw["drills"], fieldName: "drills")
+    } else if hasReviewDrillsKey {
+        drills = try decodeReviewDrillDrafts(from: inp.raw["review_drills"], fieldName: "review_drills")
+    } else {
+        throw CLIError.invalidArgument("review-drills-sync requires a 'drills' or 'review_drills' JSON array.")
+    }
+
+    let strict = flags.flag("strict")
+    let resetProgress = flags.flag("reset-progress")
+    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
+    let startNs = DispatchTime.now().uptimeNanoseconds
+
+    let result: ReviewDrillSyncResult
+    do {
+        result = try db.syncReviewDrills(
+            target: target, drills: drills, strict: strict, resetProgress: resetProgress
+        )
+    } catch {
+        if strict {
+            let preflightErrors = (try? db.preflightReviewDrills(target: target, drills: drills)) ?? []
+            if !preflightErrors.isEmpty {
+                let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                throw CLIError.strictAlignmentFailed(
+                    message: msg, alignmentErrors: preflightErrors,
+                    targetType: target.targetType, recordId: target.recordId
+                )
+            }
+        }
+        throw error
+    }
+
+    let endNs = DispatchTime.now().uptimeNanoseconds
+    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+    recordDrillSyncTelemetry(
+        db: db, result: result, strict: strict, sourceCommand: "review-drills-sync", durationMs: durationMs
+    )
+    try writeJSON(result)
+}
+
+private func handleReviewDrillsInspect(args: [String]) throws {
+    let flags = try CLIFlags.parse(
+        args: args,
+        subcommand: "review-drills-inspect",
+        valueFlags: ["db", "skill", "log-id", "writing-id", "speaking-id"],
+        boolFlags: ["pending"]
+    )
+    let skill: ReviewDrillSkill? = try flags.str("skill").map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
+        try parseEnum($0.lowercased(), ReviewDrillSkill.init(rawValue:), label: "skill")
+    }
+    let targetCandidates: [ReviewDrillTarget] = [
+        try flags.int64("log-id").map(ReviewDrillTarget.practiceLog),
+        try flags.int64("writing-id").map(ReviewDrillTarget.writingSubmission),
+        try flags.int64("speaking-id").map(ReviewDrillTarget.speakingSession),
+    ].compactMap { $0 }
+    guard targetCandidates.count <= 1 else {
+        throw CLIError.invalidArgument(
+            "review-drills-inspect accepts at most one of --log-id, --writing-id, or --speaking-id."
+        )
+    }
+
+    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")), readOnly: true)
+    let report = try db.inspectReviewDrills(
+        skill: skill, target: targetCandidates.first, pendingOnly: flags.flag("pending")
+    )
+    let isRecordPassed = report.targetType != nil
+        ? (report.totalDrillCount > 0 && report.totalPassedDrillCount == report.totalDrillCount)
+        : report.isRecordPassed
+    try writeObj([
+        "skill_filter": jo(report.skillFilter?.rawValue),
+        "target_type": jo(report.targetType),
+        "record_id": jo(report.recordId),
+        "pending_only": j(report.pendingOnly),
+        "scanned_record_count": j(report.scannedRecordCount),
+        "total_records_with_drills": j(report.totalRecordsWithDrills),
+        "passed_record_count": j(report.passedRecordCount),
+        "pending_record_count": j(report.pendingRecordCount),
+        "missing_drills_record_count": j(report.missingDrillsRecordCount),
+        "total_count": j(report.totalDrillCount),
+        "passed_count": j(report.totalPassedDrillCount),
+        "pending_count": j(max(0, report.totalDrillCount - report.totalPassedDrillCount)),
+        "total_drill_count": j(report.totalDrillCount),
+        "total_passed_drill_count": j(report.totalPassedDrillCount),
+        "is_record_passed": j(isRecordPassed),
+        "alignment_error_count": j(report.alignmentErrorCount),
+        "alignment_errors": j(report.alignmentErrors),
+        "missing_drills_records": j(report.missingDrillsRecords),
+        "items": j(report.items),
+    ])
+}
+
+private func handleWritingReviewUpdate(args: [String]) throws {
+    let flags = try CLIFlags.parse(
+        args: args,
+        subcommand: "writing-review-update",
+        valueFlags: ["db", "id", "review-json-file", "input-file"],
+        boolFlags: ["strict-drills", "reset-drill-progress"]
+    )
+    guard let id = try flags.int64("id") else {
+        throw CLIError.invalidArgument("writing-review-update requires --id <id>")
+    }
+    if flags.str("review-json-file") != nil && flags.str("input-file") != nil {
+        throw CLIError.invalidArgument("Specify either --review-json-file or --input-file, not both.")
+    }
+    let data = try readInputData(file: flags.str("review-json-file") ?? flags.str("input-file"))
+    guard let rawJSON = String(data: data, encoding: .utf8) else {
+        throw CLIError.invalidArgument("review_json input must be valid UTF-8")
+    }
+    guard let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        throw CLIError.invalidArgument("review_json must be a valid JSON object.")
+    }
+
+    let drills: [ReviewDrillDraft]?
+    let effectiveReviewJSON: String
+    if parsedObj.keys.contains("review_drills") {
+        if parsedObj["review_drills"] is NSNull {
+            drills = nil
+        } else {
+            drills = try decodeReviewDrillDrafts(from: parsedObj["review_drills"], fieldName: "review_drills")
+        }
+        var stripped = parsedObj
+        stripped.removeValue(forKey: "review_drills")
+        if stripped.count == 1, let innerObj = stripped["review"] as? [String: Any] {
+            let innerData = try JSONSerialization.data(
+                withJSONObject: innerObj, options: [.sortedKeys, .withoutEscapingSlashes]
+            )
+            effectiveReviewJSON = String(data: innerData, encoding: .utf8) ?? "{}"
+        } else if stripped.count == 1, let innerStr = stripped["review_json"] as? String {
+            effectiveReviewJSON = innerStr
+        } else {
+            let cleanData = try JSONSerialization.data(
+                withJSONObject: stripped, options: [.sortedKeys, .withoutEscapingSlashes]
+            )
+            effectiveReviewJSON = String(data: cleanData, encoding: .utf8) ?? "{}"
+        }
+    } else {
+        drills = nil
+        effectiveReviewJSON = rawJSON
+    }
+
+    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
+    let strictDrills = true
+    let resetDrillProgress = flags.flag("reset-drill-progress")
+    let drillSync: ReviewDrillSyncResult?
+
+    if let drills {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        do {
+            drillSync = try db.updateWritingReviewWithDrills(
+                id: id,
+                reviewJSON: effectiveReviewJSON,
+                drills: drills,
+                strictDrills: strictDrills,
+                resetDrillProgress: resetDrillProgress
+            )
+        } catch {
+            if strictDrills {
+                let preflightErrors = (try? db.preflightReviewDrills(
+                    target: .writingSubmission(id), drills: drills
+                )) ?? []
+                if !preflightErrors.isEmpty {
+                    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                    throw CLIError.strictAlignmentFailed(
+                        message: msg, alignmentErrors: preflightErrors,
+                        targetType: "writing_submission", recordId: id
+                    )
+                }
+            }
+            throw error
+        }
+        if let syncRes = drillSync {
+            let endNs = DispatchTime.now().uptimeNanoseconds
+            let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+            recordDrillSyncTelemetry(
+                db: db, result: syncRes, strict: strictDrills,
+                sourceCommand: "writing-review-update", durationMs: durationMs
+            )
+        }
+    } else {
+        try db.updateWritingReviewJSON(id: id, reviewJSON: effectiveReviewJSON)
+        drillSync = nil
+    }
+
+    guard let updated = try db.fetchWritingSubmission(id: id) else {
+        throw CLIError.invalidArgument("Writing submission \(id) not found after update")
+    }
+    let info = writingInspectInfo(updated)
+    try writeObj([
+        "id": j(id),
+        "updated": j(true),
+        "has_review_json": j(info.hasReview),
+        "review_source": j(info.source),
+        "alignment_errors": j(info.errors),
+        "review_drills_sync": jo(drillSync),
+    ])
+}
+
 private func handleSpeakingReviewUpdate(args: [String]) throws {
     let flags = try CLIFlags.parse(
-        args: args, subcommand: "speaking-review-update", valueFlags: ["db", "id", "input-file"], boolFlags: ["strict"]
+        args: args,
+        subcommand: "speaking-review-update",
+        valueFlags: ["db", "id", "input-file"],
+        boolFlags: ["strict", "strict-drills", "reset-drill-progress"]
     )
     guard let targetId = try flags.int64("id") else {
         throw CLIError.invalidArgument("speaking-review-update requires --id <id>")
     }
     let data = try readInputData(file: flags.str("input-file"))
     var domain = try cliJSONDecoder.decode(SpeakingSessionReviewUpdate.self, from: data)
-    let rawTurns = try JSONInput.parse(data).dicts("turns")
-    let db = try DatabaseManager(path: flags.str("db"))
+    let rawInput = try JSONInput.parse(data)
+    let rawTurns = rawInput.dicts("turns")
+    let drills: [ReviewDrillDraft]?
+    if rawInput.raw.keys.contains("review_drills"), !(rawInput.raw["review_drills"] is NSNull) {
+        drills = try decodeReviewDrillDrafts(from: rawInput.raw["review_drills"], fieldName: "review_drills")
+    } else {
+        drills = nil
+    }
+
+    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
     let preflight = try db.preflightSpeakingReviewUpdate(sessionId: targetId, update: domain)
+    let audioPrefixes = ["question_audio", "user_audio", "model_answer_audio"]
+    var hasAudioToIngest = false
     for rt in rawTurns.prefix(domain.turns.count) {
-        try AudioIngestor.validate(rt, prefixes: ["question_audio", "user_audio", "model_answer_audio"])
+        try AudioIngestor.validate(rt, prefixes: audioPrefixes)
+        if audioPrefixes.contains(where: { rt.str("\($0)_source_file").map(trim)?.isEmpty == false }) {
+            hasAudioToIngest = true
+        }
     }
     if flags.flag("strict") && !preflight.isEmpty {
-        throw CLIError.invalidArgument("Strict alignment validation failed: \(preflight.joined(separator: "; "))")
+        throw CLIError.strictAlignmentFailed(
+            message: "Strict alignment validation failed: \(preflight.joined(separator: "; "))",
+            alignmentErrors: preflight,
+            targetType: "speaking_session", recordId: targetId
+        )
+    }
+
+    let strictDrills = true
+    let resetDrillProgress = flags.flag("reset-drill-progress")
+    if let drills, strictDrills, hasAudioToIngest {
+        let drillPreflight = try db.preflightReviewDrills(target: .speakingSession(targetId), drills: drills)
+        if !drillPreflight.isEmpty {
+            throw CLIError.strictAlignmentFailed(
+                message: "Review drill alignment validation failed (\(drillPreflight.count) error(s)): "
+                    + drillPreflight.joined(separator: "; "),
+                alignmentErrors: drillPreflight,
+                targetType: "speaking_session", recordId: targetId
+            )
+        }
     }
 
     var audio = AudioIngestor(store: db.attachmentStore)
@@ -832,12 +1252,55 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
         try audio.ingest(rt, "model_answer_audio", &u.modelAnswerAudioLocalPath, &u.modelAnswerAudioDurationSec)
         domain.turns[i] = u
     }
-    let res = try db.updateSpeakingReview(sessionId: targetId, update: domain)
+
+    let res: SpeakingReviewUpdateResult
+    let drillSync: ReviewDrillSyncResult?
+    if let drills {
+        let startNs = DispatchTime.now().uptimeNanoseconds
+        do {
+            let combined = try db.updateSpeakingReviewWithDrills(
+                sessionId: targetId,
+                update: domain,
+                drills: drills,
+                strictDrills: strictDrills,
+                resetDrillProgress: resetDrillProgress
+            )
+            res = combined.review
+            drillSync = combined.drillSync
+        } catch {
+            if strictDrills {
+                let preflightErrors = (try? db.preflightReviewDrills(
+                    target: .speakingSession(targetId), drills: drills
+                )) ?? []
+                if !preflightErrors.isEmpty {
+                    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                    throw CLIError.strictAlignmentFailed(
+                        message: msg, alignmentErrors: preflightErrors,
+                        targetType: "speaking_session", recordId: targetId
+                    )
+                }
+            }
+            throw error
+        }
+        if let syncRes = drillSync {
+            let endNs = DispatchTime.now().uptimeNanoseconds
+            let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+            recordDrillSyncTelemetry(
+                db: db, result: syncRes, strict: strictDrills,
+                sourceCommand: "speaking-review-update", durationMs: durationMs
+            )
+        }
+    } else {
+        res = try db.updateSpeakingReview(sessionId: targetId, update: domain)
+        drillSync = nil
+    }
+
     let inspected = speakingInspectInfo(session: res.session, turns: res.turns, store: db.attachmentStore)
     try writeObj([
         "id": j(targetId), "updated": j(true), "status": j(res.session.status.rawValue), "linked_log_id": jo(res.linkedLogId),
         "turns_updated": j(res.turnsUpdated), "has_review_json": j(inspected.hasReview),
         "alignment_errors": j(inspected.errors), "ingested_audio_paths": j(audio.ingested),
+        "review_drills_sync": jo(drillSync),
     ])
 }
 
@@ -968,13 +1431,13 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Read-only capture quality audit across obs_capture_runs with SQL-pushed issue filtering."),
     .init("obs-summary", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--top <n>"],
-          description: "Read-only summary of UI events, listening audio replay heat, and capture run metrics."),
+          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics, and optional review_drills_summary telemetry."),
     .init("obs-perf", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability>", "--metric <name>", "--live-sample"],
-          description: "Read-only aggregated obs_perf_samples report with optional live ielts-cli process sample."),
+          description: "Read-only aggregated obs_perf_samples report (including drill_eval_ms, speech_start_ms, speech_first_partial_ms, speech_finalize_ms) with optional live ielts-cli process sample."),
     .init("obs-events", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--limit <n>"],
-          description: "Read-only drill-down query for obs_ui_events."),
+          description: "Read-only drill-down query for obs_ui_events (including drill_session, drill_attempt, speech_recognition, drill_sync)."),
     .init("obs-runs", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
           description: "Read-only drill-down query for obs_capture_runs."),
@@ -1081,14 +1544,20 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>"],
           description: "Inspect writing submission(s) and structured review alignment."),
     .init("writing-review-update", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--review-json-file <path>"], stdin: "optional",
-          description: "Update structured review JSON for a writing submission."),
+          flags: ["--db <path>", "--id <id>", "--review-json-file <path>", "--input-file <path>", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
+          description: "Update structured review JSON for a writing submission; optionally accepts top-level review_drills to sync atomically in the same transaction (strict drill validation enabled by default)."),
     .init("speaking-review-inspect", category: "review", mode: "read_write",
           flags: ["--db <path>", "--id <id>", "--pending"],
           description: "Inspect speaking session(s), turns, audio cache presence, and alignment."),
     .init("speaking-review-update", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict"], stdin: "optional",
-          description: "Update structured speaking session review and ingest optional audio files."),
+          flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
+          description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
+    .init("review-drills-sync", category: "review", mode: "read_write",
+          flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
+          description: "Atomically validate and sync review_drills for a practice_log, writing_submission, or speaking_session, preserving passed progress unless --reset-progress is set."),
+    .init("review-drills-inspect", category: "review", mode: "read_only",
+          flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending"],
+          description: "Read-only inspection of review_drills progress, alignment errors, and graded records missing drills."),
     .init("speaking-import", category: "review", mode: "read_write",
           flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
           description: "Import a captured speaking draft and ingest associated audio files."),
@@ -1985,21 +2454,13 @@ private func runCLI() throws {
         }
 
     case "writing-review-update":
-        let f = try parseFlags(["db", "id", "review-json-file"])
-        guard let id = try f.int64("id") else { throw CLIError.invalidArgument("writing-review-update requires --id <id>") }
-        guard let rawJSON = String(data: try readInputData(file: f.str("review-json-file")), encoding: .utf8) else {
-            throw CLIError.invalidArgument("review_json input must be valid UTF-8")
-        }
-        let db = try DatabaseManager(path: f.str("db"))
-        try db.updateWritingReviewJSON(id: id, reviewJSON: rawJSON)
-        guard let updated = try db.fetchWritingSubmission(id: id) else {
-            throw CLIError.invalidArgument("Writing submission \(id) not found after update")
-        }
-        let info = writingInspectInfo(updated)
-        try writeObj([
-            "id": j(id), "updated": j(true), "has_review_json": j(info.hasReview),
-            "review_source": j(info.source), "alignment_errors": j(info.errors),
-        ])
+        try handleWritingReviewUpdate(args: args)
+
+    case "review-drills-sync":
+        try handleReviewDrillsSync(args: args)
+
+    case "review-drills-inspect":
+        try handleReviewDrillsInspect(args: args)
 
     case "speaking-review-inspect":
         let f = try parseFlags(["db", "id"], bools: ["pending"]), db = try DatabaseManager(path: f.str("db"))
@@ -2241,6 +2702,31 @@ private func runCLI() throws {
 
 do {
     try runCLI()
+} catch let cliErr as CLIError {
+    switch cliErr {
+    case .strictAlignmentFailed(let message, let alignmentErrors, let targetType, let recordId):
+        var payload: [String: JSONVal] = [
+            "error": j(message),
+            "alignment_errors": j(alignmentErrors),
+        ]
+        if let targetType { payload["target_type"] = j(targetType) }
+        if let recordId { payload["record_id"] = j(recordId) }
+        if var data = try? cliJSONEncoder.encode(JSONVal.object(payload)) {
+            data.append(0x0A)
+            try? FileHandle.standardError.write(contentsOf: data)
+        } else if let fb = "error: \(message)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: fb)
+        }
+    default:
+        let msg = cliErr.errorDescription ?? String(describing: cliErr)
+        if var data = try? cliJSONEncoder.encode(["error": msg]) {
+            data.append(0x0A)
+            try? FileHandle.standardError.write(contentsOf: data)
+        } else if let fb = "error: \(msg)\n".data(using: .utf8) {
+            try? FileHandle.standardError.write(contentsOf: fb)
+        }
+    }
+    exit(1)
 } catch {
     let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
     if var data = try? cliJSONEncoder.encode(["error": msg]) {
