@@ -6,6 +6,11 @@ private extension String {
     @inline(__always) var trimmed: String { DataDomainUtil.trimWS(self) }
 }
 
+private func isRemoteURL(_ path: String) -> Bool {
+    let lower = path.trimmed.lowercased()
+    return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+}
+
 public enum DatabaseError: Error, LocalizedError, Sendable {
     case openFailed(path: String, message: String)
     case prepareFailed(sql: String, message: String)
@@ -45,14 +50,6 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     public let itemCount: Int
     public let cachedMediaCount: Int
     public let detailScore: Int
-
-    public init(partCount: Int, tier: Int, itemCount: Int, cachedMediaCount: Int, detailScore: Int) {
-        self.partCount = partCount
-        self.tier = tier
-        self.itemCount = itemCount
-        self.cachedMediaCount = cachedMediaCount
-        self.detailScore = detailScore
-    }
 
     public static func < (lhs: CaptureRichnessScore, rhs: CaptureRichnessScore) -> Bool {
         (lhs.partCount, lhs.tier, lhs.itemCount, lhs.cachedMediaCount, lhs.detailScore)
@@ -111,10 +108,15 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
                 guard let s = partState[part], s.hasBlocks else { return true }
                 return skill == .listening && !s.hasAudio
             }
-            let score = CaptureRichnessScore.objectiveScore(
-                itemCount: itemCount, blockCount: blockCount, groupCount: groupCount,
-                audioCount: audioCount, imageCount: imageCount, cachedMediaCount: cachedMediaCount,
-                coveredParts: expectedParts.union(materialParts), hasAnyRow: hasAnyRow, hasIncompletePartMaterials: incomplete
+            let covered = expectedParts.union(materialParts)
+            let partCount = !covered.isEmpty ? covered.count : ((itemCount > 0 || hasAnyRow) ? 1 : 0)
+            let hasMaterials = blockCount > 0 || groupCount > 0
+            let hasMedia = audioCount > 0 || imageCount > 0
+            let rawTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : 1)
+            let score = CaptureRichnessScore(
+                partCount: partCount, tier: incomplete ? min(rawTier, 2) : rawTier,
+                itemCount: itemCount, cachedMediaCount: cachedMediaCount,
+                detailScore: itemCount + blockCount * 4 + groupCount * 8 + (audioCount + imageCount) * 20
             )
             return (score, hasUncachedMedia || incomplete, incomplete)
         }
@@ -183,26 +185,14 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             trackAudio(f.qUrl, f.qLocal, count: &qAudio)
             trackAudio(f.uUrl, f.uLocal, count: &recorded)
         }
-        let score = Self.speakingScore(
-            turnCount: turnCount, distinctParts: distinctParts,
-            recordedCount: recorded, questionAudioCount: qAudio, promptCount: prompts, cachedMediaCount: cached
+        let partCount = !distinctParts.isEmpty ? distinctParts.count : (turnCount == 0 ? 0 : 1)
+        let tier = (recorded > 0 && qAudio > 0 && prompts > 0) ? 3
+            : (recorded > 0 && prompts > 0) ? 2 : (turnCount > 0 ? 1 : 0)
+        let score = CaptureRichnessScore(
+            partCount: partCount, tier: tier, itemCount: turnCount, cachedMediaCount: cached,
+            detailScore: turnCount * 10 + recorded * 40 + qAudio * 20 + prompts * 5
         )
         return (score, hasUncached)
-    }
-
-    internal static func objectiveScore(
-        itemCount: Int, blockCount: Int, groupCount: Int, audioCount: Int, imageCount: Int,
-        cachedMediaCount: Int, coveredParts: Set<Int>, hasAnyRow: Bool, hasIncompletePartMaterials: Bool
-    ) -> CaptureRichnessScore {
-        let partCount = !coveredParts.isEmpty ? coveredParts.count : ((itemCount > 0 || hasAnyRow) ? 1 : 0)
-        let hasMaterials = blockCount > 0 || groupCount > 0
-        let hasMedia = audioCount > 0 || imageCount > 0
-        let rawTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : 1)
-        return CaptureRichnessScore(
-            partCount: partCount, tier: hasIncompletePartMaterials ? min(rawTier, 2) : rawTier,
-            itemCount: itemCount, cachedMediaCount: cachedMediaCount,
-            detailScore: itemCount + blockCount * 4 + groupCount * 8 + (audioCount + imageCount) * 20
-        )
     }
 
     internal static func writingScore(
@@ -215,26 +205,8 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
         )
     }
 
-    internal static func speakingScore(
-        turnCount: Int, distinctParts: Set<Int>, recordedCount: Int,
-        questionAudioCount: Int, promptCount: Int, cachedMediaCount: Int
-    ) -> CaptureRichnessScore {
-        let partCount = !distinctParts.isEmpty ? distinctParts.count : (turnCount == 0 ? 0 : 1)
-        let tier = (recordedCount > 0 && questionAudioCount > 0 && promptCount > 0) ? 3
-            : (recordedCount > 0 && promptCount > 0) ? 2 : (turnCount > 0 ? 1 : 0)
-        return CaptureRichnessScore(
-            partCount: partCount, tier: tier, itemCount: turnCount, cachedMediaCount: cachedMediaCount,
-            detailScore: turnCount * 10 + recordedCount * 40 + questionAudioCount * 20 + promptCount * 5
-        )
-    }
-
     private static func isCachedLocal(_ path: String, in store: AttachmentStore?) -> Bool {
-        !path.isEmpty && !isRemotePath(path) && (store.map { $0.existingFileURL(forRelativePath: path) != nil } ?? true)
-    }
-
-    internal static func isRemotePath(_ path: String) -> Bool {
-        let lower = path.lowercased()
-        return lower.hasPrefix("http://") || lower.hasPrefix("https://")
+        !path.isEmpty && !isRemoteURL(path) && (store.map { $0.existingFileURL(forRelativePath: path) != nil } ?? true)
     }
 }
 
@@ -376,7 +348,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 controlStmts[slot] = stmt
             }
             defer { sqlite3_reset(stmt) }
-            let rc = DatabaseManager.stepWithRetryStatic(stmt, resetOnRetry: true)
+            let rc = DatabaseManager.stepWithRetry(stmt, resetOnRetry: true)
             if rc == SQLITE_ROW { return sqlite3_column_int64(stmt, 0) }
             if rc == SQLITE_DONE { return nil }
             throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
@@ -424,15 +396,15 @@ public final class DatabaseManager: @unchecked Sendable {
 
         @inline(__always)
         func stepDone(_ stmt: OpaquePointer, sql: String) throws {
-            guard DatabaseManager.stepWithRetryStatic(stmt) == SQLITE_DONE else {
+            guard DatabaseManager.stepWithRetry(stmt) == SQLITE_DONE else {
                 throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
             }
         }
 
         @inline(__always)
-        func exec(_ sql: String, cacheable: Bool = true, bind: ((OpaquePointer) -> Void)? = nil) throws {
+        func exec<each P: SQLiteBindable>(_ sql: String, _ params: repeat each P, cacheable: Bool = true) throws {
             try withStatement(sql, cacheable: cacheable) { stmt in
-                bind?(stmt)
+                bindParams(stmt, repeat each params)
                 try stepDone(stmt, sql: sql)
             }
         }
@@ -453,26 +425,46 @@ public final class DatabaseManager: @unchecked Sendable {
 
         @inline(__always)
         func queryOne<T>(
-            _ sql: String, cacheable: Bool = true, bind: ((OpaquePointer) -> Void)? = nil, map: (OpaquePointer) throws -> T
+            _ sql: String, cacheable: Bool = true, bind: ((OpaquePointer) -> Void)?, map: (SQLiteRow) throws -> T
         ) throws -> T? {
             try withStatement(sql, cacheable: cacheable) { stmt in
                 bind?(stmt)
-                let rc = DatabaseManager.stepWithRetryStatic(stmt)
-                if rc == SQLITE_ROW { return try map(stmt) }
+                let rc = DatabaseManager.stepWithRetry(stmt)
+                if rc == SQLITE_ROW { return try map(SQLiteRow(stmt: stmt)) }
                 if rc == SQLITE_DONE { return nil }
                 throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage())
             }
         }
 
         @inline(__always)
+        func queryOne<T, each P: SQLiteBindable>(
+            _ sql: String, _ params: repeat each P, cacheable: Bool = true, map: (SQLiteRow) throws -> T
+        ) throws -> T? {
+            try queryOne(sql, cacheable: cacheable, bind: { bindParams($0, repeat each params) }, map: map)
+        }
+
+        @inline(__always)
+        func queryInt64<each P: SQLiteBindable>(
+            _ sql: String, _ params: repeat each P, cacheable: Bool = true
+        ) throws -> Int64? {
+            try queryOne(sql, repeat each params, cacheable: cacheable) { $0.i64(0) }
+        }
+
+        @inline(__always)
+        func exists(_ sql: String, cacheable: Bool = true) throws -> Bool {
+            try queryOne(sql, cacheable: cacheable) { _ in true } == true
+        }
+
+        @inline(__always)
         func forEachRow(
-            _ sql: String, cacheable: Bool = true, bind: ((OpaquePointer) -> Void)? = nil, _ row: (OpaquePointer) throws -> Void
+            _ sql: String, cacheable: Bool = true, bind: ((OpaquePointer) -> Void)?, _ row: (SQLiteRow) throws -> Void
         ) throws {
             try withStatement(sql, cacheable: cacheable) { stmt in
                 bind?(stmt)
+                let r = SQLiteRow(stmt: stmt)
                 while true {
-                    let rc = DatabaseManager.stepWithRetryStatic(stmt)
-                    if rc == SQLITE_ROW { try row(stmt) }
+                    let rc = DatabaseManager.stepWithRetry(stmt)
+                    if rc == SQLITE_ROW { try row(r) }
                     else if rc == SQLITE_DONE { break }
                     else { throw DatabaseError.executionFailed(sql: sql, message: lastErrorMessage()) }
                 }
@@ -480,9 +472,16 @@ public final class DatabaseManager: @unchecked Sendable {
         }
 
         @inline(__always)
+        func forEachRow<each P: SQLiteBindable>(
+            _ sql: String, _ params: repeat each P, cacheable: Bool = true, _ row: (SQLiteRow) throws -> Void
+        ) throws {
+            try forEachRow(sql, cacheable: cacheable, bind: { bindParams($0, repeat each params) }, row)
+        }
+
+        @inline(__always)
         func queryRows<T>(
             _ sql: String, cacheable: Bool = true, reserveCapacity capacity: Int = 0,
-            bind: ((OpaquePointer) -> Void)? = nil, map: (OpaquePointer) throws -> T?
+            bind: ((OpaquePointer) -> Void)?, map: (SQLiteRow) throws -> T?
         ) throws -> [T] {
             var rows: [T] = []
             if capacity > 0 { rows.reserveCapacity(capacity) }
@@ -490,6 +489,14 @@ public final class DatabaseManager: @unchecked Sendable {
                 if let mapped = try map($0) { rows.append(mapped) }
             }
             return rows
+        }
+
+        @inline(__always)
+        func queryRows<T, each P: SQLiteBindable>(
+            _ sql: String, _ params: repeat each P, cacheable: Bool = true, reserveCapacity capacity: Int = 0,
+            map: (SQLiteRow) throws -> T?
+        ) throws -> [T] {
+            try queryRows(sql, cacheable: cacheable, reserveCapacity: capacity, bind: { bindParams($0, repeat each params) }, map: map)
         }
 
         private func prepareRaw(_ sql: String) throws -> OpaquePointer {
@@ -849,13 +856,7 @@ public final class DatabaseManager: @unchecked Sendable {
     public func invalidateReadCache() { cacheLock.withLock { invalidateAllCacheLocked() } }
 
     public nonisolated func performAsync<T: Sendable>(
-        _ work: @escaping @Sendable (DatabaseManager) throws -> T
-    ) async throws -> T {
-        try await performAsync(qos: .userInitiated, work)
-    }
-
-    public nonisolated func performAsync<T: Sendable>(
-        qos: DispatchQoS.QoSClass,
+        qos: DispatchQoS.QoSClass = .userInitiated,
         _ work: @escaping @Sendable (DatabaseManager) throws -> T
     ) async throws -> T {
         let queue: DispatchQueue = switch qos {
@@ -879,67 +880,39 @@ public final class DatabaseManager: @unchecked Sendable {
         return url
     }
 
-    private static func repoLocalDataDirectory(
-        currentDirectoryPath: String,
-        bundleURL: URL
-    ) -> URL? {
-        let fm = FileManager.default
-
+    private static func repoLocalDataDirectory(currentDirectoryPath: String, bundleURL: URL) -> URL? {
+        func dataDir(in parent: URL) -> URL? { existingDirectoryURL(at: parent.appendingPathComponent("data", isDirectory: true)) }
         if !currentDirectoryPath.isEmpty {
-            let cwdURL = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true).standardizedFileURL
-            if let directData = existingDirectoryURL(at: cwdURL.appendingPathComponent("data", isDirectory: true)) {
-                return directData
-            }
-            let packageManifest = cwdURL.appendingPathComponent("Package.swift", isDirectory: false)
-            if fm.fileExists(atPath: packageManifest.path) {
-                let parentData = cwdURL.deletingLastPathComponent().appendingPathComponent("data", isDirectory: true)
-                if let resolved = existingDirectoryURL(at: parentData) {
-                    return resolved
-                }
-            }
+            let cwd = URL(fileURLWithPath: currentDirectoryPath, isDirectory: true).standardizedFileURL
+            if let hit = dataDir(in: cwd) { return hit }
+            if FileManager.default.fileExists(atPath: cwd.appendingPathComponent("Package.swift").path),
+               let hit = dataDir(in: cwd.deletingLastPathComponent()) { return hit }
         }
-
         if bundleURL.pathExtension.lowercased() == "app" {
-            let standardized = bundleURL.standardizedFileURL
-            let symlinkResolved = bundleURL.resolvingSymlinksInPath().standardizedFileURL
-            let bundleBases = symlinkResolved.path == standardized.path ? [standardized] : [standardized, symlinkResolved]
-            for base in bundleBases {
-                let bundleParent = base.deletingLastPathComponent()
-                let candidates = [
-                    bundleParent.appendingPathComponent("data", isDirectory: true),
-                    bundleParent.deletingLastPathComponent().appendingPathComponent("data", isDirectory: true),
-                ]
-                for candidate in candidates {
-                    if let resolved = existingDirectoryURL(at: candidate) {
-                        return resolved
-                    }
-                }
+            let std = bundleURL.standardizedFileURL
+            let sym = bundleURL.resolvingSymlinksInPath().standardizedFileURL
+            for base in (sym.path == std.path ? [std] : [std, sym]) {
+                let parent = base.deletingLastPathComponent()
+                if let hit = dataDir(in: parent) ?? dataDir(in: parent.deletingLastPathComponent()) { return hit }
             }
         }
-
         return nil
     }
 
     private static func defaultApplicationSupportDirectory(
-        environment: [String: String],
-        applicationSupportDirectory: URL?
+        environment: [String: String], applicationSupportDirectory: URL?
     ) -> URL {
-        if let applicationSupportDirectory {
-            return applicationSupportDirectory.standardizedFileURL
-        }
-        if let envHome = DataDomainUtil.nonEmpty(environment["HOME"]) {
-            return URL(fileURLWithPath: envHome, isDirectory: true)
-                .standardizedFileURL
+        func appSupport(home: String) -> URL {
+            URL(fileURLWithPath: home, isDirectory: true).standardizedFileURL
                 .appendingPathComponent("Library", isDirectory: true)
                 .appendingPathComponent("Application Support", isDirectory: true)
         }
-        if let systemAppSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
-            return systemAppSupport.standardizedFileURL
+        if let applicationSupportDirectory { return applicationSupportDirectory.standardizedFileURL }
+        if let envHome = DataDomainUtil.nonEmpty(environment["HOME"]) { return appSupport(home: envHome) }
+        if let sys = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            return sys.standardizedFileURL
         }
-        return URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .standardizedFileURL
-            .appendingPathComponent("Library", isDirectory: true)
-            .appendingPathComponent("Application Support", isDirectory: true)
+        return appSupport(home: NSHomeDirectory())
     }
 
     public static func resolveDatabasePath(
@@ -1094,10 +1067,22 @@ public final class DatabaseManager: @unchecked Sendable {
         return try runOnReadSlot(ReadPoolSlot(readPoolLock.withLock { idleReadConnections.popLast() }), body)
     }
 
+    private func performReadTx<T>(_ body: (SQLiteConnection) throws -> T) throws -> T {
+        try performRead { conn in try inReadTransaction(on: conn) { try body(conn) } }
+    }
+
     private func performWrite<T>(
         invalidating domains: CacheDomain = .all, invalidateAttachments: Bool = false, _ body: (SQLiteConnection) throws -> T
     ) throws -> T {
         try executeSerializedWrite(invalidating: domains, invalidateAttachments: invalidateAttachments) { (try body($0), true) }
+    }
+
+    private func performWriteTx<T>(
+        invalidating domains: CacheDomain = .all, invalidateAttachments: Bool = false, _ body: (SQLiteConnection) throws -> T
+    ) throws -> T {
+        try performWrite(invalidating: domains, invalidateAttachments: invalidateAttachments) { conn in
+            try inTransaction(on: conn) { try body(conn) }
+        }
     }
 
     private func performConditionalWrite<T>(
@@ -1398,9 +1383,8 @@ public final class DatabaseManager: @unchecked Sendable {
     """
 
     private func queryColdOpenProbeUnlocked(on conn: SQLiteConnection) throws -> ColdOpenProbe? {
-        try conn.queryOne(Self.coldOpenProbeSQL, cacheable: false) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return (r.str(0).lowercased() == "wal", r.i64(3) == 1, r.i64(1), r.i64(2))
+        try conn.queryOne(Self.coldOpenProbeSQL, cacheable: false) { r in
+            (r.str(0).lowercased() == "wal", r.i64(3) == 1, r.i64(1), r.i64(2))
         }
     }
 
@@ -1435,18 +1419,22 @@ public final class DatabaseManager: @unchecked Sendable {
     private func ensureSchemaUnlocked(
         on conn: SQLiteConnection, knownUserVersion: Int64? = nil, knownSchemaReady: Bool? = nil
     ) throws {
-        let uv = knownUserVersion ?? (try? querySingleInt64("PRAGMA user_version;", on: conn, cacheable: false))
+        let uv = knownUserVersion ?? (try? conn.queryInt64("PRAGMA user_version;", cacheable: false))
         if let uv, uv >= Self.currentUserVersion {
-            let ready = knownSchemaReady ?? (((try? querySingleInt64(Self.fastSchemaReadySQL, on: conn, cacheable: false)) ?? 0) == 1)
+            let ready = knownSchemaReady ?? (((try? conn.queryInt64(Self.fastSchemaReadySQL, cacheable: false)) ?? 0) == 1)
             if ready { return }
         }
 
         try inTransaction(on: conn) {
             try executeRaw(Self.schemaSQL, on: conn)
+            var colsByTable: [String: [String: Bool]] = [:]
             for group in Self.requiredColumns {
-                for col in group.cols where !(try tableInfoMatchesUnlocked(table: group.table, on: conn) { name, _ in name == col }) {
+                var existing = try colsByTable[group.table] ?? fetchTableColumnsUnlocked(table: group.table, on: conn)
+                for col in group.cols where existing[col] == nil {
                     try executeRaw("ALTER TABLE \(group.table) ADD COLUMN \(col) \(group.def);", on: conn)
+                    existing[col] = false
                 }
+                colsByTable[group.table] = existing
             }
         }
         try rebuildLegacyTablesIfNeededUnlocked(on: conn)
@@ -1477,7 +1465,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private func upgradeLegacyIndexesUnlocked(on conn: SQLiteConnection) throws {
         var existingByName: [String: String] = [:]
         try conn.forEachRow("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL;", cacheable: false) {
-            existingByName[columnString($0, index: 0)] = columnString($0, index: 1)
+            existingByName[$0.str(0)] = $0.str(1)
         }
         for spec in Self.upgradedIndexDefinitions {
             if let sql = existingByName[spec.name] {
@@ -1489,8 +1477,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func deduplicateQuestionItemsUnlocked(on conn: SQLiteConnection) throws {
-        let dupSQL = "SELECT 1 FROM question_items GROUP BY log_id, q_num HAVING COUNT(*) > 1 LIMIT 1;"
-        guard (try conn.queryOne(dupSQL, cacheable: false) { _ in true }) == true else { return }
+        guard try conn.exists("SELECT 1 FROM question_items GROUP BY log_id, q_num HAVING COUNT(*) > 1 LIMIT 1;", cacheable: false) else {
+            return
+        }
         try executeRaw(
             """
             DELETE FROM question_items WHERE id NOT IN (
@@ -1510,33 +1499,27 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    private func tableInfoMatchesUnlocked(
-        table: String, on conn: SQLiteConnection, predicate: (_ name: String, _ notNull: Bool) -> Bool
-    ) throws -> Bool {
-        var matched = false
-        try conn.forEachRow("PRAGMA table_info(\(table));", cacheable: false) { stmt in
-            if !matched && predicate(columnString(stmt, index: 1), sqlite3_column_int64(stmt, 3) != 0) { matched = true }
-        }
-        return matched
+    private func fetchTableColumnsUnlocked(table: String, on conn: SQLiteConnection) throws -> [String: Bool] {
+        var cols: [String: Bool] = [:]
+        try conn.forEachRow("PRAGMA table_info(\(table));", cacheable: false) { cols[$0.str(1)] = $0.bool(3) }
+        return cols
     }
 
     private func fetchSqliteSequenceUnlocked(table: String, on conn: SQLiteConnection) throws -> Int64? {
-        let seqTableSQL = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence' LIMIT 1;"
-        guard (try conn.queryOne(seqTableSQL, cacheable: false) { _ in true }) == true else { return nil }
-        return try conn.queryOne("SELECT seq FROM sqlite_sequence WHERE name = ?;", cacheable: false, bind: {
-            bindText($0, index: 1, value: table)
-        }) { sqlite3_column_int64($0, 0) }
+        let checkSQL = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence' LIMIT 1;"
+        guard try conn.exists(checkSQL, cacheable: false) else { return nil }
+        return try conn.queryInt64("SELECT seq FROM sqlite_sequence WHERE name = ?;", table, cacheable: false)
     }
 
     private func rebuildTableUnlocked(
-        table: String, bodySQL: String, needsRebuild: () throws -> Bool, copySQL: String, on conn: SQLiteConnection
+        table: String, bodySQL: String, needsRebuild: ([String: Bool]) -> Bool, copySQL: String, on conn: SQLiteConnection
     ) throws {
-        guard try needsRebuild() else { return }
+        guard needsRebuild(try fetchTableColumnsUnlocked(table: table, on: conn)) else { return }
         conn.clearStatementCache()
         try executeRaw("PRAGMA foreign_keys = OFF;", on: conn)
         defer { if sqlite3_get_autocommit(conn.handle) != 0 { try? executeRaw("PRAGMA foreign_keys = ON;", on: conn) } }
         try inTransaction(on: conn) {
-            guard try needsRebuild() else { return }
+            guard needsRebuild(try fetchTableColumnsUnlocked(table: table, on: conn)) else { return }
             let prevSeq = try fetchSqliteSequenceUnlocked(table: table, on: conn)
             try executeRaw(
                 """
@@ -1552,16 +1535,12 @@ public final class DatabaseManager: @unchecked Sendable {
                 let curSeq = try fetchSqliteSequenceUnlocked(table: table, on: conn)
                 let targetSeq = max(prevSeq, curSeq ?? 0)
                 if curSeq == nil {
-                    try conn.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?);", cacheable: false) {
-                        bindParams($0, table, targetSeq)
-                    }
+                    try conn.exec("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?);", table, targetSeq, cacheable: false)
                 } else if let curSeq, targetSeq > curSeq {
-                    try conn.exec("UPDATE sqlite_sequence SET seq = ? WHERE name = ?;", cacheable: false) {
-                        bindParams($0, targetSeq, table)
-                    }
+                    try conn.exec("UPDATE sqlite_sequence SET seq = ? WHERE name = ?;", targetSeq, table, cacheable: false)
                 }
             }
-            if (try conn.queryOne("PRAGMA foreign_key_check;", cacheable: false) { _ in true }) != nil {
+            if try conn.exists("PRAGMA foreign_key_check;", cacheable: false) {
                 throw DatabaseError.invalidData("Foreign key violation detected during \(table) migration.")
             }
         }
@@ -1574,17 +1553,14 @@ public final class DatabaseManager: @unchecked Sendable {
             + "part_breakdown_json, criteria_json, notes, writing_submission_id, speaking_session_id, created_at, "
             + "capture_fingerprint, source_url"
         try rebuildTableUnlocked(
-            table: "practice_logs", bodySQL: Self.practiceLogsBodySQL,
-            needsRebuild: { try tableInfoMatchesUnlocked(table: "practice_logs", on: conn) { $0 == "band_score" && $1 } },
+            table: "practice_logs", bodySQL: Self.practiceLogsBodySQL, needsRebuild: { $0["band_score"] == true },
             copySQL: "INSERT INTO practice_logs_migrated (\(logCols)) SELECT \(logCols) FROM practice_logs;", on: conn
         )
         let speakCols = "id, practiced_date, topic_title, part_scope, duration_min, status, band_overall, fc_score, lr_score, "
             + "gra_score, p_score, summary_md, review_json, source_site, capture_fingerprint, source_url, graded_at, created_at, updated_at"
         try rebuildTableUnlocked(
             table: "speaking_sessions", bodySQL: Self.speakingSessionsBodySQL,
-            needsRebuild: {
-                try tableInfoMatchesUnlocked(table: "speaking_sessions", on: conn) { Self.speakingScoreCols.contains($0) && $1 }
-            },
+            needsRebuild: { cols in Self.speakingScoreCols.contains { cols[$0] == true } },
             copySQL: """
             INSERT INTO speaking_sessions_migrated (\(speakCols))
             SELECT id, practiced_date, topic_title, part_scope, duration_min,
@@ -1597,16 +1573,13 @@ public final class DatabaseManager: @unchecked Sendable {
         )
         try rebuildTableUnlocked(
             table: "plans", bodySQL: Self.plansBodySQL,
-            needsRebuild: {
-                try tableInfoMatchesUnlocked(table: "plans", on: conn) { n, _ in n == "diagnosis_summary" || n == "top_weaknesses_json" }
-            },
+            needsRebuild: { $0["diagnosis_summary"] != nil || $0["top_weaknesses_json"] != nil },
             copySQL: "INSERT INTO plans_migrated (id, is_active, speaking_focus_json, created_at) "
                 + "SELECT id, is_active, COALESCE(speaking_focus_json, '{}'), created_at FROM plans;",
             on: conn
         )
         try rebuildTableUnlocked(
-            table: "plan_tasks", bodySQL: Self.planTasksBodySQL,
-            needsRebuild: { try tableInfoMatchesUnlocked(table: "plan_tasks", on: conn) { name, _ in name == "detail" } },
+            table: "plan_tasks", bodySQL: Self.planTasksBodySQL, needsRebuild: { $0["detail"] != nil },
             copySQL: "INSERT INTO plan_tasks_migrated (id, plan_id, sort_order, skill, title, target_path, is_done, done_at) "
                 + "SELECT id, plan_id, sort_order, skill, title, COALESCE(target_path, ''), is_done, done_at FROM plan_tasks;",
             on: conn
@@ -1675,14 +1648,14 @@ public final class DatabaseManager: @unchecked Sendable {
         WHERE settings.value != excluded.value;
         """
         try performConditionalWrite(invalidating: domains, invalidateAttachments: false) { conn in
-            try conn.exec(sql) { bindParams($0, key, value) }
+            try conn.exec(sql, key, value)
             return ((), sqlite3_changes(conn.handle) > 0)
         }
     }
 
     private func fetchSettingsUnlocked(on conn: SQLiteConnection) throws -> [String: String] {
         var map: [String: String] = [:]
-        try conn.forEachRow("SELECT key, value FROM settings;") { map[columnString($0, index: 0)] = columnString($0, index: 1) }
+        try conn.forEachRow("SELECT key, value FROM settings;") { map[$0.str(0)] = $0.str(1) }
         return map
     }
 
@@ -1703,7 +1676,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     /// Resolves and caches official Band records (direct full tests + auto-assembled objective sets).
-    public func fetchOfficialBandRecords() throws -> [OfficialBandRecord] {
+    public func fetchObjectiveSet() throws -> [OfficialBandRecord] {
         let domains = CacheDomain.objectiveLogReadDomains
         switch checkCache(domains: domains, { $0.officialBandRecords }) {
         case .hit(let cached): return cached
@@ -1751,8 +1724,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    public func fetchObjectiveSet() throws -> [OfficialBandRecord] { try fetchOfficialBandRecords() }
-
     public func fetchWorkbenchRefreshBundle(now: Date = Date()) throws -> WorkbenchRefreshBundle {
         WorkbenchRefreshBundle(
             snapshot: try fetchDashboardSnapshot(now: now),
@@ -1769,11 +1740,9 @@ public final class DatabaseManager: @unchecked Sendable {
             items = cItems
             materials = cMats
         } else {
-            let loaded = try performRead { conn in
-                try inReadTransaction(on: conn) {
-                    (try state.value?.0 ?? fetchQuestionItemsUnlocked(logId: logId, on: conn),
-                     try state.value?.1 ?? fetchPracticeMaterialsUnlocked(logId: logId, on: conn))
-                }
+            let loaded = try performReadTx { conn in
+                (try state.value?.0 ?? fetchQuestionItemsUnlocked(logId: logId, on: conn),
+                 try state.value?.1 ?? fetchPracticeMaterialsUnlocked(logId: logId, on: conn))
             }
             items = loaded.0
             materials = loaded.1
@@ -1866,7 +1835,7 @@ public final class DatabaseManager: @unchecked Sendable {
         now: Date, includePlanAndPending: Bool, on conn: SQLiteConnection
     ) throws -> (snapshot: DashboardSnapshot, settings: [String: String], records: [OfficialBandRecord]) {
         let settingsMap = try fetchSettingsUnlocked(on: conn)
-        let maxLogId = (try? querySingleInt64(Self.maxPracticeLogIdSQL, on: conn, cacheable: true)) ?? 0
+        let maxLogId = (try? conn.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
         let compactParts = try fetchCompactItemPartsTableUnlocked(maxLogId: maxLogId, on: conn)
         let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: maxLogId, compactParts: compactParts, dashboardMode: true, on: conn)
         let errorAcc = try accumulateObjectiveErrorCountsUnlocked(
@@ -1896,9 +1865,7 @@ public final class DatabaseManager: @unchecked Sendable {
             {
                 return parallel
             }
-            let payload = try performRead { conn in
-                try inReadTransaction(on: conn) { try loadDashboardSerialUnlocked(now: now, includePlanAndPending: true, on: conn) }
-            }
+            let payload = try performReadTx { try loadDashboardSerialUnlocked(now: now, includePlanAndPending: true, on: $0) }
             if canCache {
                 commitDashboardCache(
                     snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
@@ -1912,7 +1879,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private func fetchCompactLogSkillTableUnlocked(maxLogId: Int64, on conn: SQLiteConnection) throws -> CompactLogSkillTable {
         var table = CompactLogSkillTable(maxLogId: maxLogId)
         try conn.forEachRow("SELECT id, skill FROM practice_logs;") {
-            if let skill = columnSkill($0, index: 1) { table.set(skill, forLogId: sqlite3_column_int64($0, 0)) }
+            if let skill = $0.skill(1) { table.set(skill, forLogId: $0.i64(0)) }
         }
         return table
     }
@@ -1921,7 +1888,7 @@ public final class DatabaseManager: @unchecked Sendable {
         now: Date, dayKey: Int, domains: CacheDomain, readEpochs: DomainEpochs
     ) throws -> DashboardSnapshot? {
         try performRead { conn0 -> DashboardSnapshot? in
-            let maxLogId = (try? querySingleInt64(Self.maxPracticeLogIdSQL, on: conn0, cacheable: true)) ?? 0
+            let maxLogId = (try? conn0.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
             guard maxLogId >= 30 else { return nil }
             let slots = acquireExtraReadSlots(maxExtra: maxLogId >= 100 ? 3 : 2)
             guard !slots.isEmpty else { return nil }
@@ -2072,19 +2039,15 @@ public final class DatabaseManager: @unchecked Sendable {
         var hasCurrentLog = false
         var currentCounts = CompactPartCounts()
 
-        try conn.forEachRow(sql, bind: { Self.bindRangeBounds($0, lo: minExclusive, hi: maxInclusive) }) { stmt in
-            let logId = sqlite3_column_int64(stmt, 0)
+        try conn.forEachRow(sql, bind: { Self.bindRangeBounds($0, lo: minExclusive, hi: maxInclusive) }) { r in
+            let logId = r.i64(0)
             if !hasCurrentLog || logId != currentLogId {
                 if hasCurrentLog { out.append((currentLogId, currentCounts)) }
                 currentLogId = logId
                 hasCurrentLog = true
                 currentCounts = CompactPartCounts()
             }
-            currentCounts.add(
-                part: Int(sqlite3_column_int64(stmt, 1)),
-                correct: Int(sqlite3_column_int64(stmt, 3)),
-                total: Int(sqlite3_column_int64(stmt, 2))
-            )
+            currentCounts.add(part: r.i(1), correct: r.i(3), total: r.i(2))
         }
         if hasCurrentLog { out.append((currentLogId, currentCounts)) }
         return out
@@ -2206,16 +2169,16 @@ public final class DatabaseManager: @unchecked Sendable {
         var lastLogId: Int64 = -1
         var lastSkillCode: UInt8 = 0
 
-        try conn.forEachRow(sql, bind: { Self.bindRangeBounds($0, lo: minExclusive, hi: maxInclusive) }) { stmt in
-            let logId = sqlite3_column_int64(stmt, 0)
+        try conn.forEachRow(sql, bind: { Self.bindRangeBounds($0, lo: minExclusive, hi: maxInclusive) }) { r in
+            let logId = r.i64(0)
             if logId != lastLogId {
                 lastLogId = logId
                 lastSkillCode = logSkillTable.skillCode(forLogId: logId)
             }
             guard lastSkillCode == 1 || lastSkillCode == 2 else { return }
-            let resolved = Self.trimmedSQLiteErrorCodeSlot(stmt, index: 2)
-                ?? Self.trimmedSQLiteErrorCodeSlot(stmt, index: 3)
-                ?? (sqlite3_column_int64(stmt, 1) == 1 ? 9 : 4, nil)
+            let resolved = Self.trimmedSQLiteErrorCodeSlot(r.stmt, index: 2)
+                ?? Self.trimmedSQLiteErrorCodeSlot(r.stmt, index: 3)
+                ?? (r.bool(1) ? 9 : 4, nil)
             if lastSkillCode == 1 { acc.listening.record(resolved) } else { acc.reading.record(resolved) }
         }
         return acc
@@ -2276,8 +2239,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var sums = [0.0, 0.0, 0.0, 0.0]
         var counts = [0, 0, 0, 0]
         var byTask: [WritingTaskType: (count: Int, avg: Double)] = [:]
-        try conn.forEachRow(sql) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(sql) { r in
             totalGraded += r.i(1)
             for k in 0..<4 {
                 sums[k] += r.dbl(Int32(2 + k * 2))
@@ -2325,8 +2287,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var counts = [0, 0, 0, 0]
         var recent: [SpeakingScorePoint] = []
         recent.reserveCapacity(capped)
-        try conn.forEachRow(sql) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(sql) { r in
             guard let band = r.optDbl(2), band.isFinite else { return }
             sessionCount += 1
             for k in 0..<4 {
@@ -2375,11 +2336,10 @@ public final class DatabaseManager: @unchecked Sendable {
         var lastCreated = LastUTF8StringCache()
         var testNamePool = FastSourceTestPool()
 
-        try conn.forEachRow(Self.practiceLogsAssemblyAscSQL) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(Self.practiceLogsAssemblyAscSQL) { r in
             let logId = r.i64(0)
             if logId > maxLogId { maxLogId = logId }
-            guard let parsedSkill = columnSkill(stmt, index: 2) else {
+            guard let parsedSkill = r.skill(2) else {
                 Self.logWarning("Skipping practice_logs row id=\(logId) with unknown skill '\(r.str(2))'.")
                 return
             }
@@ -2392,14 +2352,14 @@ public final class DatabaseManager: @unchecked Sendable {
             if needsPartMeta { needsItemParts = true }
             let effectiveTotal = (dashboardMode && rawTotal == 0)
                 ? (compactParts?.counts(forLogId: logId)?.totalQuestionsSum ?? 0) : rawTotal
-            let (testName, _, _) = testNamePool.intern(stmt, index: 3)
+            let (testName, _, _) = testNamePool.intern(r.stmt, index: 3)
             logs.append(PracticeLog(
-                id: logId, practicedDate: lastDate.columnString(stmt, index: 1), skill: parsedSkill,
+                id: logId, practicedDate: lastDate.columnString(r.stmt, index: 1), skill: parsedSkill,
                 sourceSite: "", testName: testName, durationMin: nil,
                 rawScore: r.optInt(4), bandScore: bandScore, totalQuestions: effectiveTotal,
                 partBreakdownJSON: ((dashboardMode && isObjective) || needsPartMeta) ? r.jsonObj(7) : "{}",
                 criteriaJSON: "{}", notes: "", writingSubmissionId: nil, speakingSessionId: nil,
-                createdAt: lastCreated.columnString(stmt, index: 8), captureFingerprint: "", sourceUrl: ""
+                createdAt: lastCreated.columnString(r.stmt, index: 8), captureFingerprint: "", sourceUrl: ""
             ))
         }
         return (logs, needsItemParts, maxLogId, skillTable)
@@ -2425,9 +2385,8 @@ public final class DatabaseManager: @unchecked Sendable {
     FROM practice_logs pl
     """
 
-    private func readPracticeLogRow(_ stmt: OpaquePointer, createdCache: inout LastUTF8StringCache) -> PracticeLog? {
-        let r = SQLiteRow(stmt: stmt)
-        guard let parsedSkill = columnSkill(stmt, index: 2) else {
+    private func readPracticeLogRow(_ r: SQLiteRow, createdCache: inout LastUTF8StringCache) -> PracticeLog? {
+        guard let parsedSkill = r.skill(2) else {
             Self.logWarning("Skipping practice_logs row id=\(r.i64(0)) with unknown skill '\(r.str(2))'.")
             return nil
         }
@@ -2436,7 +2395,7 @@ public final class DatabaseManager: @unchecked Sendable {
             durationMin: r.optInt(5), rawScore: r.optInt(6), bandScore: r.optDbl(7), totalQuestions: r.i(8),
             partBreakdownJSON: r.str(9), criteriaJSON: r.str(10), notes: r.str(11),
             writingSubmissionId: r.optI64(12), speakingSessionId: r.optI64(13),
-            createdAt: createdCache.columnString(stmt, index: 14), captureFingerprint: r.str(15), sourceUrl: r.str(16)
+            createdAt: createdCache.columnString(r.stmt, index: 14), captureFingerprint: r.str(15), sourceUrl: r.str(16)
         )
     }
 
@@ -2445,10 +2404,8 @@ public final class DatabaseManager: @unchecked Sendable {
         let sql = "\(Self.practiceLogFullSelectSQL) \(whereClause) ORDER BY pl.practiced_date DESC, pl.id DESC;"
         var lastCreated = LastUTF8StringCache()
         return try conn.queryRows(sql, reserveCapacity: 64, bind: { stmt in
-            if let skill { bindText(stmt, index: 1, value: skill.rawValue) }
-        }) { stmt in
-            readPracticeLogRow(stmt, createdCache: &lastCreated)
-        }
+            if let skill { bindParams(stmt, skill.rawValue) }
+        }) { readPracticeLogRow($0, createdCache: &lastCreated) }
     }
 
     private static let effectiveErrorTypeExprSQL = """
@@ -2474,7 +2431,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 """
                 let ok = try conn.queryOne(checkSQL, bind: { stmt in
                     bindParams(stmt, preferredLogId, skill.rawValue)
-                    if !trimmedCode.isEmpty { bindText(stmt, index: 3, value: trimmedCode) }
+                    if !trimmedCode.isEmpty { bindParams(stmt, startingAt: 3, trimmedCode) }
                 }) { _ in true } ?? false
                 if ok { return preferredLogId }
             }
@@ -2485,9 +2442,9 @@ public final class DatabaseManager: @unchecked Sendable {
             ORDER BY pl.practiced_date DESC, pl.id DESC LIMIT 1;
             """
             return try conn.queryOne(sql, bind: { stmt in
-                bindText(stmt, index: 1, value: skill.rawValue)
-                if !trimmedCode.isEmpty { bindText(stmt, index: 2, value: trimmedCode) }
-            }) { sqlite3_column_int64($0, 0) }
+                bindParams(stmt, skill.rawValue)
+                if !trimmedCode.isEmpty { bindParams(stmt, startingAt: 2, trimmedCode) }
+            }) { $0.i64(0) }
         }
     }
 
@@ -2508,14 +2465,13 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func fetchQuestionItemsUnlocked(logId: Int64, on conn: SQLiteConnection) throws -> [QuestionItem] {
         var lastCreated = LastUTF8StringCache()
-        return try conn.queryRows(Self.questionItemsByLogSQL, reserveCapacity: 40, bind: { bindParams($0, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return QuestionItem(
+        return try conn.queryRows(Self.questionItemsByLogSQL, logId, reserveCapacity: 40) { r in
+            QuestionItem(
                 id: r.i64(0), logId: r.i64(1), qNum: r.i(2), part: r.i(3),
                 questionType: r.str(4), questionText: r.str(5), userAnswer: r.str(6), correctAnswer: r.str(7),
                 isCorrect: r.bool(8), isGuessed: r.bool(9), transcriptExcerpt: r.str(10),
                 autoErrorType: r.str(11), agyErrorType: r.str(12), agyDiagnosis: r.str(13),
-                createdAt: lastCreated.columnString(stmt, index: 14), groupIndex: r.optInt(15),
+                createdAt: lastCreated.columnString(r.stmt, index: 14), groupIndex: r.optInt(15),
                 optionsJson: r.str(16), officialExplanation: r.str(17), evidenceAnchorJson: r.str(18)
             )
         }
@@ -2536,7 +2492,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 WHERE id = ?
                   AND (is_guessed != 0 OR (is_correct = 1 AND (auto_error_type = 'guessed_lucky' OR agy_error_type = 'guessed_lucky')));
                 """
-            try conn.exec(sql) { bindParams($0, itemId) }
+            try conn.exec(sql, itemId)
             return ((), sqlite3_changes(conn.handle) > 0)
         }
     }
@@ -2544,9 +2500,7 @@ public final class DatabaseManager: @unchecked Sendable {
     public func updateQuestionErrorType(questionId: Int64, errorType: String?) throws {
         let normalized = errorType?.trimmed ?? ""
         try performConditionalWrite(invalidating: [.questionItems, .dashboard], invalidateAttachments: true) { conn in
-            try conn.exec("UPDATE question_items SET agy_error_type = ?1 WHERE id = ?2 AND agy_error_type != ?1;") {
-                bindParams($0, normalized, questionId)
-            }
+            try conn.exec("UPDATE question_items SET agy_error_type = ?1 WHERE id = ?2 AND agy_error_type != ?1;", normalized, questionId)
             return ((), sqlite3_changes(conn.handle) > 0)
         }
     }
@@ -2568,9 +2522,8 @@ public final class DatabaseManager: @unchecked Sendable {
     """
 
     private func fetchPracticeMaterialsUnlocked(logId: Int64, on conn: SQLiteConnection) throws -> [PracticeMaterial] {
-        try conn.queryRows(Self.practiceMaterialsByLogSQL, reserveCapacity: 4, bind: { bindParams($0, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return PracticeMaterial(
+        try conn.queryRows(Self.practiceMaterialsByLogSQL, logId, reserveCapacity: 4) { r in
+            PracticeMaterial(
                 id: r.i64(0), logId: r.i64(1), part: r.i(2), title: r.str(3), subtitle: r.str(4),
                 contentBlocks: PracticeMaterial.decodeContentBlocks(from: r.str(5)),
                 questionGroups: PracticeMaterial.decodeQuestionGroups(from: r.str(6)),
@@ -2582,8 +2535,8 @@ public final class DatabaseManager: @unchecked Sendable {
 
     public func upsertPracticeMaterials(logId: Int64, materials: [PracticeMaterialDraft]) throws {
         guard !materials.isEmpty else { return }
-        try performWrite(invalidating: .materials, invalidateAttachments: true) { conn in
-            try inTransaction(on: conn) { try upsertPracticeMaterialsUnlocked(logId: logId, materials: materials, on: conn) }
+        try performWriteTx(invalidating: .materials, invalidateAttachments: true) {
+            try upsertPracticeMaterialsUnlocked(logId: logId, materials: materials, on: $0)
         }
     }
 
@@ -2603,8 +2556,7 @@ public final class DatabaseManager: @unchecked Sendable {
         SELECT part, title, subtitle, content_blocks_json, question_groups_json,
                audio_url, audio_local_path, audio_duration_sec FROM practice_materials WHERE log_id = ?;
         """
-        try conn.forEachRow(exSQL, bind: { bindParams($0, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(exSQL, logId) { r in
             existingByPart[r.i(0)] = (
                 r.str(1).trimmed, r.str(2).trimmed, r.str(3), r.str(4), r.str(5).trimmed, r.str(6).trimmed, r.optDbl(7)
             )
@@ -2637,7 +2589,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     || Self.contentBlocksRichness(m.contentBlocks) < Self.contentBlocksRichness(exBlocks)) { blocksJSON = ex.2 }
                 let exGroups = PracticeMaterial.decodeQuestionGroups(from: ex.3)
                 let merged = Self.mergeQuestionGroupsPreservingRichness(existing: exGroups, incoming: m.questionGroups)
-                groupsJSON = merged.isEmpty ? (exGroups.isEmpty ? groupsJSON : ex.3) : PracticeMaterial.encodeQuestionGroups(merged)
+                groupsJSON = merged.isEmpty ? (exGroups.isEmpty ? groupsJSON : ex.3) : LenientJSON.encodeArray(merged)
                 if audioUrl.isEmpty { audioUrl = ex.4 }
                 audioLocal = Self.preferLocalPath(existing: ex.5, incoming: audioLocal)
                 duration = duration ?? ex.6
@@ -2683,8 +2635,6 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    private static func isRemoteURL(_ value: String) -> Bool { CaptureRichnessScore.isRemotePath(value.trimmed) }
-
     private static let genericTestNames: Set<String> = [
         "ielts reading practice", "ielts listening practice", "ielts writing practice",
         "ielts reading", "ielts listening", "ielts writing", "阅读套题", "听力套题", "写作练习",
@@ -2716,7 +2666,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static func writingParagraphCount(_ raw: String) -> Int {
-        raw.components(separatedBy: .newlines).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        raw.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }.count
     }
 
     private static func extractKoolearnWritingQuestionId(from sourceUrl: String) -> String? {
@@ -2773,32 +2723,39 @@ public final class DatabaseManager: @unchecked Sendable {
         ORDER BY MAX(updated_at) DESC, MAX(id) DESC, clean_test ASC, clean_url ASC;
         """
         return try performRead { conn in
-            try conn.queryRows(sql, bind: { bindText($0, index: 1, value: cleanSkill) }) { stmt in
-                let test = columnString(stmt, index: 0).trimmed
-                let url = columnString(stmt, index: 1).trimmed
+            try conn.queryRows(sql, cleanSkill) { r in
+                let test = r.str(0).trimmed
+                let url = r.str(1).trimmed
                 return (!test.isEmpty && !url.isEmpty) ? (sourceTest: test, sourceUrl: url) : nil
             }
         }
     }
 
-    public func countLogsNeedingMaterialBackfill(skill: Skill? = nil) throws -> Int {
-        if let skill, skill != .reading && skill != .listening { return 0 }
+    private func loadBackfillCandidatesAndSummary<T>(
+        skill: Skill?, fetchCandidates: (SQLiteConnection) throws -> [T]
+    ) throws -> (candidates: [T], summary: [Int64: LogMaterialBackfillSummary]) {
+        if let skill, skill != .reading && skill != .listening { return ([], [:]) }
         let check = checkCache(domains: .materialBackfillReadDomains) { $0.materialBackfillSummary }
         let cached: [Int64: LogMaterialBackfillSummary]? = if case .hit(let v) = check { v } else { nil }
-        let (candidates, byLogId) = try performRead { conn -> ([(id: Int64, skill: Skill)], [Int64: LogMaterialBackfillSummary]) in
-            try inReadTransaction(on: conn) {
-                let logSQL = skill != nil
-                    ? "SELECT id, skill FROM practice_logs WHERE skill = ?;"
-                    : "SELECT id, skill FROM practice_logs WHERE skill IN ('reading', 'listening');"
-                let rows: [(id: Int64, skill: Skill)] = try conn.queryRows(logSQL, bind: {
-                    if let skill { bindParams($0, skill.rawValue) }
-                }) { stmt in columnSkill(stmt, index: 1).map { (sqlite3_column_int64(stmt, 0), $0) } }
-                guard !rows.isEmpty else { return ([], [:]) }
-                return (rows, try cached ?? fetchMaterialBackfillSummaryUnlocked(on: conn))
-            }
+        let result = try performReadTx { conn -> ([T], [Int64: LogMaterialBackfillSummary]) in
+            let rows = try fetchCandidates(conn)
+            guard !rows.isEmpty else { return ([], [:]) }
+            return (rows, try cached ?? fetchMaterialBackfillSummaryUnlocked(on: conn))
         }
-        if case .miss(let epochs, true) = check, !candidates.isEmpty {
-            commitCache(domains: .materialBackfillReadDomains, readEpochs: epochs) { $0.materialBackfillSummary = byLogId }
+        if case .miss(let epochs, true) = check, !result.0.isEmpty {
+            commitCache(domains: .materialBackfillReadDomains, readEpochs: epochs) { $0.materialBackfillSummary = result.1 }
+        }
+        return result
+    }
+
+    public func countLogsNeedingMaterialBackfill(skill: Skill? = nil) throws -> Int {
+        let (candidates, byLogId) = try loadBackfillCandidatesAndSummary(skill: skill) { conn in
+            let sql = skill != nil
+                ? "SELECT id, skill FROM practice_logs WHERE skill = ?;"
+                : "SELECT id, skill FROM practice_logs WHERE skill IN ('reading', 'listening');"
+            return try conn.queryRows(sql, bind: { if let skill { bindParams($0, skill.rawValue) } }) { r in
+                r.skill(1).map { (id: r.i64(0), skill: $0) }
+            }
         }
         let store = attachmentStore
         return candidates.reduce(0) {
@@ -2825,20 +2782,19 @@ public final class DatabaseManager: @unchecked Sendable {
         FROM practice_materials;
         """
         var summaryByLogId: [Int64: LogMaterialBackfillSummary] = [:]
-        try conn.forEachRow(matSQL) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(matSQL) { r in
             let mediaJSON = r.str(4).trimmed
             let groupImages: [QuestionGroupImageBackfillState] = mediaJSON.isEmpty ? []
-                : PracticeMaterial.decodeQuestionGroups(from: mediaJSON).compactMap { g in
-                    let remoteCount = (g.imageUrls ?? []).filter { !$0.trimmed.isEmpty }.count
+                : LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: mediaJSON).compactMap { g in
+                    let remoteCount = g.imageUrls.filter { !$0.trimmed.isEmpty }.count
                     let reqDiagram = Self.isVisualDiagramQuestionType(g.questionType)
                     guard remoteCount > 0 || reqDiagram else { return nil }
-                    return (remoteCount, (g.imageLocalPaths ?? []).map(\.trimmed).filter { !$0.isEmpty }, reqDiagram)
+                    return (remoteCount, g.imageLocalPaths.map(\.trimmed).filter { !$0.isEmpty }, reqDiagram)
                 }
             summaryByLogId[r.i64(0), default: ([], [:])].partsByNumber[r.i(1)] = (r.bool(2), r.str(3).trimmed, groupImages)
         }
-        try conn.forEachRow("SELECT DISTINCT log_id, part FROM question_items WHERE part BETWEEN 1 AND 4;") { stmt in
-            summaryByLogId[sqlite3_column_int64(stmt, 0), default: ([], [:])].expectedParts.insert(Int(sqlite3_column_int64(stmt, 1)))
+        try conn.forEachRow("SELECT DISTINCT log_id, part FROM question_items WHERE part BETWEEN 1 AND 4;") { r in
+            summaryByLogId[r.i64(0), default: ([], [:])].expectedParts.insert(r.i(1))
         }
         return summaryByLogId
     }
@@ -2863,22 +2819,17 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func fetchLogsNeedingMaterialBackfill(skill: Skill? = nil) throws -> [PracticeLog] {
-        if let skill, skill != .reading && skill != .listening { return [] }
-        let (candidateLogs, summaryByLogId) = try performRead { conn -> ([PracticeLog], [Int64: LogMaterialBackfillSummary]) in
-            try inReadTransaction(on: conn) {
-                let suffix = skill != nil
-                    ? "WHERE pl.skill = ? ORDER BY pl.id ASC;"
-                    : """
-                    WHERE pl.skill IN ('reading', 'listening')
-                    ORDER BY CASE pl.skill WHEN 'reading' THEN 0 WHEN 'listening' THEN 1 ELSE 2 END ASC, pl.id ASC;
-                    """
-                var lastCreated = LastUTF8StringCache()
-                let logs: [PracticeLog] = try conn.queryRows("\(Self.practiceLogFullSelectSQL) \(suffix)", bind: {
-                    if let skill { bindText($0, index: 1, value: skill.rawValue) }
-                }) { readPracticeLogRow($0, createdCache: &lastCreated) }
-                guard !logs.isEmpty else { return ([], [:]) }
-                return (logs, try fetchMaterialBackfillSummaryUnlocked(on: conn))
-            }
+        let (candidateLogs, summaryByLogId) = try loadBackfillCandidatesAndSummary(skill: skill) { conn in
+            let suffix = skill != nil
+                ? "WHERE pl.skill = ? ORDER BY pl.id ASC;"
+                : """
+                WHERE pl.skill IN ('reading', 'listening')
+                ORDER BY CASE pl.skill WHEN 'reading' THEN 0 WHEN 'listening' THEN 1 ELSE 2 END ASC, pl.id ASC;
+                """
+            var lastCreated = LastUTF8StringCache()
+            return try conn.queryRows("\(Self.practiceLogFullSelectSQL) \(suffix)", bind: {
+                if let skill { bindParams($0, skill.rawValue) }
+            }) { readPracticeLogRow($0, createdCache: &lastCreated) }
         }
         let store = attachmentStore
         return candidateLogs.filter { Self.needsMaterialBackfill(skill: $0.skill, summary: summaryByLogId[$0.id], attachmentStore: store) }
@@ -2891,9 +2842,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let (epochBefore, dvBefore) = cacheLock.withLock {
                 (attachmentWriteEpoch, ensureVersionProbeLocked().flatMap { try? $0.queryDataVersion() })
             }
-            let referenced = try performRead { conn in
-                try inReadTransaction(on: conn) { try collectReferencedAttachmentPathsUnlocked(on: conn) }
-            }
+            let referenced = try performReadTx { try collectReferencedAttachmentPathsUnlocked(on: $0) }
             let outcome = pruneOrphanAttachmentsGuarded(
                 referenced: referenced, writeEpoch: epochBefore, dataVersion: dvBefore, minimumAgeSeconds: minimumAgeSeconds
             )
@@ -2942,16 +2891,14 @@ public final class DatabaseManager: @unchecked Sendable {
         UNION SELECT DISTINCT model_answer_audio_local_path FROM speaking_turns WHERE TRIM(model_answer_audio_local_path) != '';
         """
         try conn.forEachRow(directSQL) {
-            if let p = DataDomainUtil.nonEmpty(columnString($0, index: 0)) { referenced.insert(p) }
+            if let p = DataDomainUtil.nonEmpty($0.str(0)) { referenced.insert(p) }
         }
         let extraImgSQL = "SELECT extra_image_paths_json FROM writing_submissions WHERE TRIM(extra_image_paths_json) NOT IN ('', '[]');"
-        try conn.forEachRow(extraImgSQL) {
-            referenced.formUnion(WritingSubmission.decodeExtraImagePaths(from: columnString($0, index: 0)))
-        }
+        try conn.forEachRow(extraImgSQL) { referenced.formUnion(WritingSubmission.decodeExtraImagePaths(from: $0.str(0))) }
         let groupImgSQL = "SELECT question_groups_json FROM practice_materials WHERE INSTR(question_groups_json, 'image_local_paths') > 0;"
-        try conn.forEachRow(groupImgSQL) { stmt in
-            for g in PracticeMaterial.decodeQuestionGroups(from: columnString(stmt, index: 0)) {
-                for p in g.imageLocalPaths ?? [] { if let t = DataDomainUtil.nonEmpty(p) { referenced.insert(t) } }
+        try conn.forEachRow(groupImgSQL) { r in
+            for g in LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: r.str(0)) {
+                for p in g.imageLocalPaths { if let t = DataDomainUtil.nonEmpty(p) { referenced.insert(t) } }
             }
         }
         return referenced
@@ -2962,18 +2909,14 @@ public final class DatabaseManager: @unchecked Sendable {
     private func fetchActivePlanUnlocked(on conn: SQLiteConnection) throws -> StudyPlan? {
         let header: (id: Int64, isActive: Bool, speakingFocus: String, createdAt: String)? = try conn.queryOne(
             "SELECT id, is_active, speaking_focus_json, created_at FROM plans WHERE is_active = 1 ORDER BY id DESC LIMIT 1;"
-        ) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return (r.i64(0), r.bool(1), r.str(2), r.str(3))
-        }
+        ) { ($0.i64(0), $0.bool(1), $0.str(2), $0.str(3)) }
         guard let header else { return nil }
         let tasksSQL = """
             SELECT id, plan_id, sort_order, skill, title, target_path, is_done, done_at
             FROM plan_tasks WHERE plan_id = ? ORDER BY sort_order ASC, id ASC;
             """
-        let tasks: [PlanTask] = try conn.queryRows(tasksSQL, bind: { bindParams($0, header.id) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return PlanTask(
+        let tasks: [PlanTask] = try conn.queryRows(tasksSQL, header.id) { r in
+            PlanTask(
                 id: r.i64(0), planId: r.i64(1), sortOrder: r.i(2), skill: r.str(3),
                 title: r.str(4), targetPath: r.str(5), isDone: r.bool(6), doneAt: r.optStr(7)
             )
@@ -2988,7 +2931,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let sql = isDone
                 ? "UPDATE plan_tasks SET is_done = 1, done_at = datetime('now', 'localtime') WHERE id = ? AND is_done != 1;"
                 : "UPDATE plan_tasks SET is_done = 0, done_at = NULL WHERE id = ? AND is_done != 0;"
-            try conn.exec(sql) { bindParams($0, taskId) }
+            try conn.exec(sql, taskId)
             return ((), sqlite3_changes(conn.handle) > 0)
         }
     }
@@ -3017,6 +2960,13 @@ public final class DatabaseManager: @unchecked Sendable {
         return try find(wrongFirst) ?? (wrongFirst ? try find(false) : nil)
     }
 
+    private static func matchPlainText<T>(_ items: [T], query: String, text: (T) -> String) -> [T] {
+        let qPlain = PlanTaskTestNameMatcher.normalizedPlainText(query)
+        let tagged = items.map { (item: $0, norm: PlanTaskTestNameMatcher.normalizedPlainText(text($0))) }
+        let exact = tagged.filter { $0.norm == qPlain }.map(\.item)
+        return !exact.isEmpty ? exact : tagged.filter { $0.norm.contains(qPlain) }.map(\.item)
+    }
+
     private func resolveObjectivePlanReviewTarget(_ target: PlanTaskReviewTarget) throws -> ResolvedPlanReviewTarget {
         let logs = try fetchPracticeLogs(skill: target.skill)
         func res(
@@ -3033,21 +2983,13 @@ public final class DatabaseManager: @unchecked Sendable {
 
         if let rawTest = DataDomainUtil.nonEmpty(target.testName) {
             let qId = PlanTaskTestNameMatcher.canonicalObjectiveIdentity(rawTest, skill: target.skill)
-            let qPlain = PlanTaskTestNameMatcher.normalizedPlainText(rawTest)
             let effPart = target.part ?? qId.sectionPart
             let annotated: [AnnotatedObjectiveLog] = logs.map {
                 let id = PlanTaskTestNameMatcher.canonicalObjectiveIdentity($0.testName, skill: target.skill)
                 return ($0, id.parentKey, id.sectionPart)
             }
-            let matches: [AnnotatedObjectiveLog]
-            if let qParent = qId.parentKey {
-                matches = annotated.filter { $0.parentKey == qParent }
-            } else {
-                let exact = annotated.filter { PlanTaskTestNameMatcher.normalizedPlainText($0.log.testName) == qPlain }
-                matches = !exact.isEmpty
-                    ? exact
-                    : annotated.filter { PlanTaskTestNameMatcher.normalizedPlainText($0.log.testName).contains(qPlain) }
-            }
+            let matches: [AnnotatedObjectiveLog] = qId.parentKey.map { qParent in annotated.filter { $0.parentKey == qParent } }
+                ?? Self.matchPlainText(annotated, query: rawTest, text: \.log.testName)
             if !matches.isEmpty {
                 let ordered = matches.sorted { l, r in
                     if (l.sectionPart == nil) != (r.sectionPart == nil) { return l.sectionPart == nil }
@@ -3099,7 +3041,7 @@ public final class DatabaseManager: @unchecked Sendable {
             try conn.forEachRow(sql, cacheable: candidates.count <= 8, bind: { stmt in
                 for (offset, c) in candidates.enumerated() { sqlite3_bind_int64(stmt, Int32(offset + 1), c.log.id) }
                 bindParams(stmt, startingAt: Int32(candidates.count + 1), skill.rawValue, trimmedCode)
-            }) { ids.insert(sqlite3_column_int64($0, 0)) }
+            }) { ids.insert($0.i64(0)) }
             return ids
         }
         return matchingIds.isEmpty ? nil : candidates.first { matchingIds.contains($0.log.id) }
@@ -3148,9 +3090,7 @@ public final class DatabaseManager: @unchecked Sendable {
            let sessId = try fetchPracticeLogs(skill: .speaking).first(where: { $0.id == reqLog })?.speakingSessionId,
            sessions.contains(where: { $0.id == sessId }) { return res(sessId, by: "log_id") }
         if let rawTopic = DataDomainUtil.nonEmpty(target.topic ?? target.testName) {
-            let qNorm = PlanTaskTestNameMatcher.normalizedPlainText(rawTopic)
-            let m = sessions.first { PlanTaskTestNameMatcher.normalizedPlainText($0.topicTitle) == qNorm }
-                ?? sessions.first { PlanTaskTestNameMatcher.normalizedPlainText($0.topicTitle).contains(qNorm) }
+            let m = Self.matchPlainText(sessions, query: rawTopic, text: \.topicTitle).first
             return res(m?.id, by: m != nil ? "topic" : "none")
         }
         return !target.hasExplicitSelector ? res(sessions.first?.id, by: sessions.first != nil ? "latest" : "none") : res(nil, by: "none")
@@ -3176,17 +3116,16 @@ public final class DatabaseManager: @unchecked Sendable {
                     SELECT writing_submission_id, capture_fingerprint, test_name
                     FROM practice_logs WHERE skill = 'writing' AND TRIM(test_name) != '' ORDER BY id DESC;
                     """
-                    try conn.forEachRow(hintSQL) { stmt in
-                        let r = SQLiteRow(stmt: stmt)
+                    try conn.forEachRow(hintSQL) { r in
                         guard let name = DataDomainUtil.nonEmpty(r.str(2)) else { return }
                         if let subId = r.optI64(0), bySubId[subId] == nil { bySubId[subId] = name }
                         if let fp = DataDomainUtil.nonEmpty(r.str(1)), byFP[fp] == nil { byFP[fp] = name }
                     }
                     let sql = "SELECT \(Self.writingSubmissionSelectColumnsSQL) FROM writing_submissions ORDER BY created_at DESC, id DESC;"
-                    return try conn.queryRows(sql) { stmt in
-                        let fp = columnString(stmt, index: 17).trimmed
-                        let title = bySubId[sqlite3_column_int64(stmt, 0)] ?? (!fp.isEmpty ? byFP[fp] : nil)
-                        return readWritingSubmissionRow(stmt, linkedLogTestName: title)
+                    return try conn.queryRows(sql) { r in
+                        let fp = r.str(17).trimmed
+                        let title = bySubId[r.i64(0)] ?? (!fp.isEmpty ? byFP[fp] : nil)
+                        return readWritingSubmissionRow(r, linkedLogTestName: title)
                     }
                 }
             }
@@ -3210,8 +3149,8 @@ public final class DatabaseManager: @unchecked Sendable {
                                  pl.id DESC LIMIT 1)
                 FROM writing_submissions WHERE id = ? LIMIT 1;
                 """
-                return try conn.queryOne(sql, bind: { bindParams($0, id) }) { stmt in
-                    readWritingSubmissionRow(stmt, linkedLogTestName: DataDomainUtil.nonEmpty(SQLiteRow(stmt: stmt).optStr(21)))
+                return try conn.queryOne(sql, id) {
+                    readWritingSubmissionRow($0, linkedLogTestName: DataDomainUtil.nonEmpty($0.optStr(21)))
                 }
             }
         )
@@ -3226,8 +3165,8 @@ public final class DatabaseManager: @unchecked Sendable {
         var bucketIdxBySourceId: [Int] = [-1]
         var lastCreated = LastUTF8StringCache()
 
-        try conn.forEachRow(Self.writingClipsBySourceSQL) { stmt in
-            let (rawSource, sourceId, isNew) = sourcePool.intern(stmt, index: 0)
+        try conn.forEachRow(Self.writingClipsBySourceSQL) { r in
+            let (rawSource, sourceId, isNew) = sourcePool.intern(r.stmt, index: 0)
             if isNew {
                 if sourcePool.trimmedValue(forId: sourceId).isEmpty {
                     bucketIdxBySourceId.append(-1)
@@ -3238,9 +3177,7 @@ public final class DatabaseManager: @unchecked Sendable {
             }
             let idx = bucketIdxBySourceId[sourceId]
             guard idx >= 0 else { return }
-            buckets[idx].entries.append((
-                columnString(stmt, index: 1), lastCreated.columnString(stmt, index: 2), sqlite3_column_int64(stmt, 3)
-            ))
+            buckets[idx].entries.append((r.str(1), lastCreated.columnString(r.stmt, index: 2), r.i64(3)))
         }
         return buckets
     }
@@ -3282,19 +3219,17 @@ public final class DatabaseManager: @unchecked Sendable {
         try performConditionalWrite(invalidating: .writing) { conn in
             let didUpdate = try inTransaction(on: conn) { () -> Bool in
                 guard let existing = try conn.queryOne(
-                    "SELECT review_json FROM writing_submissions WHERE id = ? LIMIT 1;",
-                    bind: { bindParams($0, id) }, map: { columnString($0, index: 0) }
+                    "SELECT review_json FROM writing_submissions WHERE id = ? LIMIT 1;", id, map: { $0.str(0) }
                 ) else { throw DatabaseError.invalidData("Writing submission \(id) not found.") }
                 guard existing != normalized else { return false }
-                try conn.exec("UPDATE writing_submissions SET review_json = ? WHERE id = ?;") { bindParams($0, normalized, id) }
+                try conn.exec("UPDATE writing_submissions SET review_json = ? WHERE id = ?;", normalized, id)
                 return true
             }
             return ((), didUpdate)
         }
     }
 
-    private func readWritingSubmissionRow(_ stmt: OpaquePointer, linkedLogTestName: String? = nil) -> WritingSubmission {
-        let r = SQLiteRow(stmt: stmt)
+    private func readWritingSubmissionRow(_ r: SQLiteRow, linkedLogTestName: String? = nil) -> WritingSubmission {
         let taskType = WritingTaskType(rawValue: r.str(1)) ?? .task2
         let rawTestName = r.str(2)
         let resolvedName = (linkedLogTestName != nil && linkedLogTestName != rawTestName)
@@ -3352,8 +3287,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func fetchSpeakingSessionUnlocked(id: Int64, on conn: SQLiteConnection) throws -> SpeakingSession? {
         try conn.queryOne(
-            "SELECT \(Self.speakingSessionSelectColumnsSQL) FROM speaking_sessions WHERE id = ? LIMIT 1;",
-            bind: { bindParams($0, id) }, map: readSpeakingSessionRow
+            "SELECT \(Self.speakingSessionSelectColumnsSQL) FROM speaking_sessions WHERE id = ? LIMIT 1;", id, map: readSpeakingSessionRow
         )
     }
 
@@ -3370,15 +3304,13 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT \(Self.speakingTurnSelectColumnsSQL) FROM speaking_turns
             WHERE session_id = ? ORDER BY part ASC, turn_order ASC, id ASC;
             """
-        return try conn.queryRows(sql, bind: { bindParams($0, sessionId) }, map: readSpeakingTurnRow)
+        return try conn.queryRows(sql, sessionId, map: readSpeakingTurnRow)
     }
 
     public func fetchSpeakingSessionBundle(id: Int64) throws -> (session: SpeakingSession, turns: [SpeakingTurn])? {
-        try performRead { conn in
-            try inReadTransaction(on: conn) {
-                guard let session = try fetchSpeakingSessionUnlocked(id: id, on: conn) else { return nil }
-                return (session, try fetchSpeakingTurnsUnlocked(sessionId: id, on: conn))
-            }
+        try performReadTx { conn in
+            guard let session = try fetchSpeakingSessionUnlocked(id: id, on: conn) else { return nil }
+            return (session, try fetchSpeakingTurnsUnlocked(sessionId: id, on: conn))
         }
     }
 
@@ -3430,6 +3362,19 @@ public final class DatabaseManager: @unchecked Sendable {
         recorded_at = excluded.recorded_at, updated_at = excluded.updated_at;
     """
 
+    private static func bindSpeakingTurnUpsert(
+        _ stmt: OpaquePointer, id: Int64?, sessionId: Int64, part: Int, turnOrder: Int, sourceKey: String, question: String,
+        qUrl: String, qLocal: String, qDur: Double?, uUrl: String, uLocal: String, uDur: Double?,
+        transcript: String, feedback: String, analysisJSON: String,
+        modelText: String, modelAudioLocal: String, modelAudioDur: Double?, recordedAt: String?
+    ) {
+        bindParams(stmt, id, sessionId, part, turnOrder, sourceKey, question, qUrl, qLocal, qDur)
+        bindParams(
+            stmt, startingAt: 10, uUrl, uLocal, uDur, transcript, feedback,
+            analysisJSON, modelText, modelAudioLocal, modelAudioDur, recordedAt
+        )
+    }
+
     @discardableResult
     public func updateSpeakingReview(sessionId: Int64, update: SpeakingSessionReviewUpdate) throws -> SpeakingReviewUpdateResult {
         let resolvedReviewJSON = try update.resolvedReviewJSON()
@@ -3442,124 +3387,115 @@ public final class DatabaseManager: @unchecked Sendable {
             return v
         }
 
-        return try performWrite(invalidating: [.speaking, .objectiveLogs, .dashboard], invalidateAttachments: true) { conn in
-            try inTransaction(on: conn) {
-                guard let exSess = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
-                    throw DatabaseError.invalidData("Speaking session \(sessionId) not found.")
-                }
-                let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn)
-                let finalTopic = Self.preferNonEmpty(update.topicTitle, fallback: exSess.topicTitle)
-                let finalScope = Self.preferNonEmpty(update.partScope, fallback: exSess.partScope)
-                let finalDate = Self.preferNonEmpty(update.practicedDate, fallback: exSess.practicedDate)
-                let finalDur = max(0, update.durationMin ?? exSess.durationMin)
-                let exBands = [exSess.bandOverall, exSess.fcScore, exSess.lrScore, exSess.graScore, exSess.pScore]
-                let fb = zip(bands, exBands).map { $0 ?? $1 }
-                let finalStatus = update.status ?? ((bands[0] != nil && bands[1...4].contains { $0 != nil }) ? .graded : exSess.status)
-                let gradedClause = (finalStatus == .graded && DataDomainUtil.nonEmpty(exSess.gradedAt) == nil)
-                    ? "graded_at = datetime('now', 'localtime'), " : ""
+        return try performWriteTx(invalidating: [.speaking, .objectiveLogs, .dashboard], invalidateAttachments: true) { conn in
+            guard let exSess = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
+                throw DatabaseError.invalidData("Speaking session \(sessionId) not found.")
+            }
+            let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn)
+            let finalTopic = Self.preferNonEmpty(update.topicTitle, fallback: exSess.topicTitle)
+            let finalScope = Self.preferNonEmpty(update.partScope, fallback: exSess.partScope)
+            let finalDate = Self.preferNonEmpty(update.practicedDate, fallback: exSess.practicedDate)
+            let finalDur = max(0, update.durationMin ?? exSess.durationMin)
+            let exBands = [exSess.bandOverall, exSess.fcScore, exSess.lrScore, exSess.graScore, exSess.pScore]
+            let fb = zip(bands, exBands).map { $0 ?? $1 }
+            let finalStatus = update.status ?? ((bands[0] != nil && bands[1...4].contains { $0 != nil }) ? .graded : exSess.status)
+            let gradedClause = (finalStatus == .graded && DataDomainUtil.nonEmpty(exSess.gradedAt) == nil)
+                ? "graded_at = datetime('now', 'localtime'), " : ""
 
-                let updateSessSQL = """
-                UPDATE speaking_sessions SET practiced_date = ?, topic_title = ?, part_scope = ?, duration_min = ?, status = ?,
-                    band_overall = ?, fc_score = ?, lr_score = ?, gra_score = ?, p_score = ?, summary_md = ?, review_json = ?,
-                    \(gradedClause)updated_at = datetime('now', 'localtime') WHERE id = ?;
-                """
-                try conn.exec(updateSessSQL) {
-                    bindParams(
-                        $0, finalDate, finalTopic, finalScope, finalDur, finalStatus.rawValue,
-                        fb[0], fb[1], fb[2], fb[3], fb[4], update.summaryMd ?? exSess.summaryMd,
-                        resolvedReviewJSON ?? exSess.reviewJSON, sessionId
-                    )
-                }
+            let updateSessSQL = """
+            UPDATE speaking_sessions SET practiced_date = ?, topic_title = ?, part_scope = ?, duration_min = ?, status = ?,
+                band_overall = ?, fc_score = ?, lr_score = ?, gra_score = ?, p_score = ?, summary_md = ?, review_json = ?,
+                \(gradedClause)updated_at = datetime('now', 'localtime') WHERE id = ?;
+            """
+            try conn.exec(
+                updateSessSQL, finalDate, finalTopic, finalScope, finalDur, finalStatus.rawValue,
+                fb[0], fb[1], fb[2], fb[3], fb[4], update.summaryMd ?? exSess.summaryMd,
+                resolvedReviewJSON ?? exSess.reviewJSON, sessionId
+            )
 
-                let turnsById = Dictionary(uniqueKeysWithValues: exTurns.map { ($0.id, $0) })
-                let turnsByKey = Self.indexSpeakingTurnsByKey(exTurns)
-                try conn.execBatch(Self.upsertSpeakingTurnSQL, items: update.turns.enumerated()) { stmt, pair in
-                    let idx = pair.offset
-                    let tu = pair.element
-                    let keyTrim = (tu.sourceQuestionKey ?? "").trimmed
-                    let ex: SpeakingTurn?
-                    if let tid = tu.turnId {
-                        guard let found = turnsById[tid] else {
-                            throw DatabaseError.invalidData("Speaking turn_id \(tid) does not exist in session \(sessionId).")
-                        }
-                        ex = found
-                    } else {
-                        ex = Self.matchExistingSpeakingTurn(
-                            in: exTurns, byKey: turnsByKey, key: keyTrim, part: tu.part, order: tu.turnOrder
-                        )
+            let turnsById = Dictionary(uniqueKeysWithValues: exTurns.map { ($0.id, $0) })
+            let turnsByKey = Self.indexSpeakingTurnsByKey(exTurns)
+            try conn.execBatch(Self.upsertSpeakingTurnSQL, items: update.turns.enumerated()) { stmt, pair in
+                let idx = pair.offset
+                let tu = pair.element
+                let keyTrim = (tu.sourceQuestionKey ?? "").trimmed
+                let ex: SpeakingTurn?
+                if let tid = tu.turnId {
+                    guard let found = turnsById[tid] else {
+                        throw DatabaseError.invalidData("Speaking turn_id \(tid) does not exist in session \(sessionId).")
                     }
-                    guard let question = ex.map({ Self.preferNonEmpty(tu.examinerQuestion, fallback: $0.examinerQuestion) })
-                        ?? DataDomainUtil.nonEmpty(tu.examinerQuestion) else {
-                        throw DatabaseError.invalidData(
-                            "Speaking turn update #\(idx) did not match an existing turn and lacks examiner_question."
-                        )
-                    }
-                    bindParams(
-                        stmt, ex?.id, sessionId, ex?.part ?? min(3, max(1, tu.part ?? 1)),
-                        ex?.turnOrder ?? max(1, tu.turnOrder ?? (exTurns.count + idx + 1)),
-                        !keyTrim.isEmpty ? keyTrim : (ex?.sourceQuestionKey ?? ""), question,
-                        Self.preferNonEmpty(tu.questionAudioUrl, fallback: ex?.questionAudioUrl ?? ""),
-                        Self.preferNonEmpty(tu.questionAudioLocalPath, fallback: ex?.questionAudioLocalPath ?? ""),
-                        tu.questionAudioDurationSec ?? ex?.questionAudioDurationSec
-                    )
-                    bindParams(
-                        stmt, startingAt: 10,
-                        Self.preferNonEmpty(tu.userAudioUrl, fallback: ex?.userAudioUrl ?? ""),
-                        Self.preferNonEmpty(tu.userAudioLocalPath, fallback: ex?.userAudioLocalPath ?? ""),
-                        tu.userAudioDurationSec ?? ex?.userAudioDurationSec,
-                        tu.userTranscript ?? ex?.userTranscript ?? "", tu.turnFeedback ?? ex?.turnFeedback ?? "",
-                        resolvedTurnAnalyses[idx] ?? ex?.analysisJSON ?? "{}", tu.modelAnswerText ?? ex?.modelAnswerText ?? "",
-                        Self.preferNonEmpty(tu.modelAnswerAudioLocalPath, fallback: ex?.modelAnswerAudioLocalPath ?? ""),
-                        tu.modelAnswerAudioDurationSec ?? ex?.modelAnswerAudioDurationSec, ex?.recordedAt
+                    ex = found
+                } else {
+                    ex = Self.matchExistingSpeakingTurn(
+                        in: exTurns, byKey: turnsByKey, key: keyTrim, part: tu.part, order: tu.turnOrder
                     )
                 }
-
-                var linkedLogId: Int64?
-                if update.syncPracticeLog, finalStatus == .graded, let band = fb[0] {
-                    let criteria = [("FC", fb[1]), ("LR", fb[2]), ("GRA", fb[3]), ("P", fb[4])]
-                        .reduce(into: [String: Double]()) { if let v = $1.1 { $0[$1.0] = v } }
-                    let criteriaJSON = criteria.isEmpty ? "{}" : LenientJSON.encodeJSON(criteria, fallback: "{}")
-                    let exLogId = try conn.queryOne(
-                        "SELECT id FROM practice_logs WHERE speaking_session_id = ? ORDER BY id ASC LIMIT 1;",
-                        bind: { bindParams($0, sessionId) }, map: { sqlite3_column_int64($0, 0) }
+                guard let question = ex.map({ Self.preferNonEmpty(tu.examinerQuestion, fallback: $0.examinerQuestion) })
+                    ?? DataDomainUtil.nonEmpty(tu.examinerQuestion) else {
+                    throw DatabaseError.invalidData(
+                        "Speaking turn update #\(idx) did not match an existing turn and lacks examiner_question."
                     )
-                    let upsertLogSQL = """
-                    INSERT INTO practice_logs (id, practiced_date, skill, source_site, test_name, duration_min, band_score,
-                        criteria_json, speaking_session_id, capture_fingerprint, source_url)
-                    VALUES (?, ?, 'speaking', ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET practiced_date = excluded.practiced_date, test_name = excluded.test_name,
-                        duration_min = excluded.duration_min, band_score = excluded.band_score, criteria_json = excluded.criteria_json;
-                    """
-                    try conn.exec(upsertLogSQL) {
-                        bindParams(
-                            $0, exLogId, finalDate, exSess.sourceSite.isEmpty ? "agy_voice" : exSess.sourceSite, finalTopic,
-                            finalDur > 0 ? finalDur : nil, band, criteriaJSON, sessionId, exSess.captureFingerprint, exSess.sourceUrl
-                        )
-                    }
-                    linkedLogId = exLogId ?? sqlite3_last_insert_rowid(conn.handle)
                 }
-
-                guard let refreshed = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
-                    throw DatabaseError.invalidData("Speaking session \(sessionId) vanished after update.")
-                }
-                return SpeakingReviewUpdateResult(
-                    session: refreshed, turns: try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn),
-                    linkedLogId: linkedLogId, turnsUpdated: update.turns.count
+                Self.bindSpeakingTurnUpsert(
+                    stmt, id: ex?.id, sessionId: sessionId,
+                    part: ex?.part ?? min(3, max(1, tu.part ?? 1)),
+                    turnOrder: ex?.turnOrder ?? max(1, tu.turnOrder ?? (exTurns.count + idx + 1)),
+                    sourceKey: !keyTrim.isEmpty ? keyTrim : (ex?.sourceQuestionKey ?? ""), question: question,
+                    qUrl: Self.preferNonEmpty(tu.questionAudioUrl, fallback: ex?.questionAudioUrl ?? ""),
+                    qLocal: Self.preferNonEmpty(tu.questionAudioLocalPath, fallback: ex?.questionAudioLocalPath ?? ""),
+                    qDur: tu.questionAudioDurationSec ?? ex?.questionAudioDurationSec,
+                    uUrl: Self.preferNonEmpty(tu.userAudioUrl, fallback: ex?.userAudioUrl ?? ""),
+                    uLocal: Self.preferNonEmpty(tu.userAudioLocalPath, fallback: ex?.userAudioLocalPath ?? ""),
+                    uDur: tu.userAudioDurationSec ?? ex?.userAudioDurationSec,
+                    transcript: tu.userTranscript ?? ex?.userTranscript ?? "",
+                    feedback: tu.turnFeedback ?? ex?.turnFeedback ?? "",
+                    analysisJSON: resolvedTurnAnalyses[idx] ?? ex?.analysisJSON ?? "{}",
+                    modelText: tu.modelAnswerText ?? ex?.modelAnswerText ?? "",
+                    modelAudioLocal: Self.preferNonEmpty(tu.modelAnswerAudioLocalPath, fallback: ex?.modelAnswerAudioLocalPath ?? ""),
+                    modelAudioDur: tu.modelAnswerAudioDurationSec ?? ex?.modelAnswerAudioDurationSec,
+                    recordedAt: ex?.recordedAt
                 )
             }
+
+            var linkedLogId: Int64?
+            if update.syncPracticeLog, finalStatus == .graded, let band = fb[0] {
+                let criteria = [("FC", fb[1]), ("LR", fb[2]), ("GRA", fb[3]), ("P", fb[4])]
+                    .reduce(into: [String: Double]()) { if let v = $1.1 { $0[$1.0] = v } }
+                let criteriaJSON = criteria.isEmpty ? "{}" : LenientJSON.encodeJSON(criteria, fallback: "{}")
+                let exLogId = try conn.queryInt64(
+                    "SELECT id FROM practice_logs WHERE speaking_session_id = ? ORDER BY id ASC LIMIT 1;", sessionId
+                )
+                let upsertLogSQL = """
+                INSERT INTO practice_logs (id, practiced_date, skill, source_site, test_name, duration_min, band_score,
+                    criteria_json, speaking_session_id, capture_fingerprint, source_url)
+                VALUES (?, ?, 'speaking', ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET practiced_date = excluded.practiced_date, test_name = excluded.test_name,
+                    duration_min = excluded.duration_min, band_score = excluded.band_score, criteria_json = excluded.criteria_json;
+                """
+                try conn.exec(
+                    upsertLogSQL, exLogId, finalDate, exSess.sourceSite.isEmpty ? "agy_voice" : exSess.sourceSite, finalTopic,
+                    finalDur > 0 ? finalDur : nil, band, criteriaJSON, sessionId, exSess.captureFingerprint, exSess.sourceUrl
+                )
+                linkedLogId = exLogId ?? sqlite3_last_insert_rowid(conn.handle)
+            }
+
+            guard let refreshed = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
+                throw DatabaseError.invalidData("Speaking session \(sessionId) vanished after update.")
+            }
+            return SpeakingReviewUpdateResult(
+                session: refreshed, turns: try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn),
+                linkedLogId: linkedLogId, turnsUpdated: update.turns.count
+            )
         }
     }
 
-    private func readSpeakingSessionRow(_ stmt: OpaquePointer) -> SpeakingSession {
-        let r = SQLiteRow(stmt: stmt)
-        let statusRaw = r.str(5).trimmed.lowercased()
-        let status: SpeakingStatus = (statusRaw == "recorded" || statusRaw == "pending" || statusRaw == "submitted") ? .recorded : .graded
+    private func readSpeakingSessionRow(_ r: SQLiteRow) -> SpeakingSession {
         let rawReview = r.str(12)
         let created = r.str(17)
         let updRaw = r.str(18)
         return SpeakingSession(
             id: r.i64(0), practicedDate: r.str(1), topicTitle: r.str(2), partScope: r.str(3),
-            durationMin: r.i(4), status: status,
+            durationMin: r.i(4), status: SpeakingStatus.parse(r.str(5)),
             bandOverall: r.optDbl(6), fcScore: r.optDbl(7), lrScore: r.optDbl(8), graScore: r.optDbl(9), pScore: r.optDbl(10),
             summaryMd: r.str(11), reviewJSON: rawReview.trimmed.isEmpty ? "{}" : rawReview,
             sourceSite: r.str(13), captureFingerprint: r.str(14), sourceUrl: r.str(15),
@@ -3567,8 +3503,7 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    private func readSpeakingTurnRow(_ stmt: OpaquePointer) -> SpeakingTurn {
-        let r = SQLiteRow(stmt: stmt)
+    private func readSpeakingTurnRow(_ r: SQLiteRow) -> SpeakingTurn {
         let rawAnalysis = r.str(14)
         let created = r.str(19)
         let updRaw = r.str(20)
@@ -3591,9 +3526,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 SELECT id, source_url, page_title, skill_hint, payload_json, status, linked_log_id, created_at
                 FROM raw_captures ORDER BY created_at DESC, id DESC;
                 """
-            return try conn.queryRows(sql) { stmt in
-                let r = SQLiteRow(stmt: stmt)
-                return RawCapture(
+            return try conn.queryRows(sql) { r in
+                RawCapture(
                     id: r.i64(0), sourceUrl: r.str(1), pageTitle: r.str(2), skillHint: r.str(3),
                     payloadJson: r.str(4), status: RawCaptureStatus(rawValue: r.str(5)) ?? .pending,
                     linkedLogId: r.optI64(6), createdAt: r.str(7)
@@ -3610,7 +3544,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func countPendingRawCapturesUnlocked(on conn: SQLiteConnection) throws -> Int {
-        Int(try querySingleInt64("SELECT COUNT(*) FROM raw_captures WHERE status = 'pending';", on: conn) ?? 0)
+        Int(try conn.queryInt64("SELECT COUNT(*) FROM raw_captures WHERE status = 'pending';") ?? 0)
     }
 
     // MARK: - Study Clips CRUD (Unified Context Clips)
@@ -3685,13 +3619,10 @@ public final class DatabaseManager: @unchecked Sendable {
         var count = 0
         enum DedupCapHit: Error { case exceeded }
         do {
-            try conn.forEachRow(Self.studyClipDedupBuildSQL) { stmt in
+            try conn.forEachRow(Self.studyClipDedupBuildSQL) { r in
                 count += 1
                 if count > Self.maxStudyClipDedupEntries { throw DedupCapHit.exceeded }
-                recordStudyClipDedupEntryUnlocked(
-                    id: sqlite3_column_int64(stmt, 0),
-                    selected: columnString(stmt, index: 1), context: columnString(stmt, index: 2)
-                )
+                recordStudyClipDedupEntryUnlocked(id: r.i64(0), selected: r.str(1), context: r.str(2))
             }
         } catch DedupCapHit.exceeded {
             invalidateStudyClipDedupCacheUnlocked()
@@ -3740,7 +3671,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?
                     ORDER BY id ASC LIMIT 1;
                     """
-                    existingId = try conn.queryOne(sql, bind: { bindParams($0, normSelected, normContext) }) { sqlite3_column_int64($0, 0) }
+                    existingId = try conn.queryInt64(sql, normSelected, normContext)
                 }
                 if let existingId {
                     let clip = try updateStudyClipFieldsUnlocked(
@@ -3755,12 +3686,11 @@ public final class DatabaseManager: @unchecked Sendable {
                     note, meaning, priority, skill, source_test, source_url
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \(Self.studyClipReturningClause);
                 """
-                let clip = try execReturningStudyClip(insertSQL, notFoundId: nil, on: conn) {
-                    bindParams(
-                        $0, cleanSelected, cleanContext, resolved.highlightStart, resolved.highlightEnd,
-                        cleanNote, cleanMeaning, (priority ?? .unrated).rawValue, skill.rawValue, sourceTest.trimmed, sourceURL.trimmed
-                    )
-                }
+                let clip = try execReturningStudyClip(
+                    insertSQL, notFoundId: nil, on: conn,
+                    cleanSelected, cleanContext, resolved.highlightStart, resolved.highlightEnd,
+                    cleanNote, cleanMeaning, (priority ?? .unrated).rawValue, skill.rawValue, sourceTest.trimmed, sourceURL.trimmed
+                )
                 return ClipUpsertResult(id: clip.id, inserted: true, clip: clip)
             }
             if result.inserted, let count = studyClipDedupCache?.count {
@@ -3834,17 +3764,13 @@ public final class DatabaseManager: @unchecked Sendable {
             {
                 return parallel
             }
-            let loaded = try performRead { conn -> ClipListResult in
-                try inReadTransaction(on: conn) {
-                    var clipClauses: [String] = []
-                    var clipParams: [String] = []
-                    Self.appendClipFilterClauses(filter: filter, clauses: &clipClauses, params: &clipParams)
-                    return try fetchStudyClipsCoreUnlocked(
-                        baseClauses: Self.masteredClauses(for: mastered), baseParams: [],
-                        extraClauses: clipClauses, extraParams: clipParams, includeLegacyGroups: false,
-                        priorityFilter: priorityFilter, sortOrder: sortOrder, on: conn
-                    )
-                }
+            let loaded = try performReadTx { conn -> ClipListResult in
+                let (clipClauses, clipParams) = Self.clipFilterClauses(for: filter)
+                return try fetchStudyClipsCoreUnlocked(
+                    baseClauses: Self.masteredClauses(for: mastered), baseParams: [],
+                    extraClauses: clipClauses, extraParams: clipParams, includeLegacyGroups: false,
+                    priorityFilter: priorityFilter, sortOrder: sortOrder, on: conn
+                )
             }
             if canCache { commitCache(domains: .studyClips, readEpochs: readEpochs) { storeResult(&$0, loaded) } }
             return loaded
@@ -3856,38 +3782,25 @@ public final class DatabaseManager: @unchecked Sendable {
             domains: .studyClips, lookup: { $0.clipCounts[filter] },
             store: { ReadCache.insertBounded($1, forKey: filter, into: &$0.clipCounts) },
             load: { conn in
-                var clauses: [String] = []
-                var params: [String] = []
-                Self.appendClipFilterClauses(filter: filter, clauses: &clauses, params: &params)
+                let (clauses, params) = Self.clipFilterClauses(for: filter)
                 let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
                 return try conn.queryOne("SELECT COUNT(*) FROM study_clips \(whereSQL);", bind: { bindStrings($0, params) }) {
-                    Int(sqlite3_column_int64($0, 0))
+                    $0.i(0)
                 } ?? 0
             }
         )
     }
 
-    private static func appendClipFilterClauses(
-        filter: ClipNavigationFilter, clauses: inout [String], params: inout [String]
-    ) {
+    private static func clipFilterClauses(for filter: ClipNavigationFilter) -> (clauses: [String], params: [String]) {
         switch filter {
-        case .all: break
-        case .skill(let skill):
-            clauses.append("skill = ?")
-            params.append(skill.rawValue)
+        case .all: return ([], [])
+        case .skill(let skill): return (["skill = ?"], [skill.rawValue])
         case .source(let skill, let sourceTest):
             let trimmed = sourceTest.trimmed
-            clauses.append("skill = ?")
-            params.append(skill.rawValue)
-            if trimmed.isEmpty {
-                clauses.append("TRIM(source_test) = ''")
-            } else {
-                clauses.append("TRIM(source_test) = ?")
-                params.append(trimmed)
-            }
-        case .unclassified(let skill):
-            clauses.append(contentsOf: ["skill = ?", "TRIM(source_test) = ''"])
-            params.append(skill.rawValue)
+            return trimmed.isEmpty
+                ? (["skill = ?", "TRIM(source_test) = ''"], [skill.rawValue])
+                : (["skill = ?", "TRIM(source_test) = ?"], [skill.rawValue, trimmed])
+        case .unclassified(let skill): return (["skill = ?", "TRIM(source_test) = ''"], [skill.rawValue])
         }
     }
 
@@ -3899,9 +3812,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 ReadCache.insertBounded($1.count, forKey: filter, into: &$0.clipCounts)
             },
             load: { conn in
-                var clauses: [String] = []
-                var params: [String] = []
-                Self.appendClipFilterClauses(filter: filter, clauses: &clauses, params: &params)
+                let (clauses, params) = Self.clipFilterClauses(for: filter)
                 return try fetchStudyClipsFusedUnlocked(
                     clauses: clauses, params: params, computeSkillSourceGroups: false, on: conn
                 ).clips
@@ -3939,16 +3850,6 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    private static func trimASCIISpaces(_ value: String) -> String {
-        let utf8 = value.utf8
-        guard utf8.first == 0x20 || utf8.last == 0x20 else { return value }
-        var s = utf8.startIndex
-        var e = utf8.endIndex
-        while s < e && utf8[s] == 0x20 { s = utf8.index(after: s) }
-        while e > s, utf8[utf8.index(before: e)] == 0x20 { e = utf8.index(before: e) }
-        return s < e ? String(value[s..<e]) : ""
-    }
-
     private func fetchLegacyTestGroupsUnlocked(
         baseClauses: [String], baseParams: [String], on conn: SQLiteConnection
     ) throws -> [ClipGroupCount] {
@@ -3958,7 +3859,7 @@ public final class DatabaseManager: @unchecked Sendable {
         GROUP BY TRIM(source_test) ORDER BY lc DESC, lid DESC, clean_source_test ASC;
         """
         return try conn.queryRows(sql, bind: { bindStrings($0, baseParams) }) {
-            ClipGroupCount(sourceTest: columnString($0, index: 0), count: Int(sqlite3_column_int64($0, 1)))
+            ClipGroupCount(sourceTest: $0.str(0), count: $0.i(1))
         }
     }
 
@@ -3972,14 +3873,14 @@ public final class DatabaseManager: @unchecked Sendable {
             """
         var rawBuckets: [ClipSourceBucket] = []
         var totalCount = 0
-        try conn.forEachRow(sql, bind: { bindStrings($0, baseParams) }) { stmt in
-            let count = Int(sqlite3_column_int64(stmt, 2))
+        try conn.forEachRow(sql, bind: { bindStrings($0, baseParams) }) { r in
+            let count = r.i(2)
             totalCount += count
-            guard let skill = columnSkill(stmt, index: 0) else { return }
-            let source = columnString(stmt, index: 1)
+            guard let skill = r.skill(0) else { return }
+            let source = r.str(1)
             rawBuckets.append(ClipSourceBucket(
                 skill: skill, sourceTest: source, displayName: StudyClipSourceOrganizer.formatDisplayName(for: source),
-                count: count, isUnclassified: source.isEmpty, latestCreatedAt: columnString(stmt, index: 3)
+                count: count, isUnclassified: source.isEmpty, latestCreatedAt: r.str(3)
             ))
         }
         return (StudyClipSourceOrganizer.buildSkillSourceGroups(from: rawBuckets), totalCount)
@@ -4039,10 +3940,10 @@ public final class DatabaseManager: @unchecked Sendable {
 
         let r = SQLiteRow(stmt: listStmt)
         while true {
-            let rc = stepWithRetry(listStmt)
+            let rc = Self.stepWithRetry(listStmt)
             if rc == SQLITE_ROW {
                 rawRowCount += 1
-                guard let skill = columnSkill(listStmt, index: 7) else {
+                guard let skill = r.skill(7) else {
                     Self.logWarning("Skipping corrupt study_clips row id=\(r.i64(0)): Unknown skill '\(r.str(7))'")
                     continue
                 }
@@ -4166,9 +4067,9 @@ public final class DatabaseManager: @unchecked Sendable {
         let targetPriorityRaw = priorityFilter.priorityValue?.rawValue
         let sortByPriority = (sortOrder == .priorityFirst && targetPriorityRaw == nil)
         return try performRead { conn0 -> ClipListResult? in
-            let bounds: (minId: Int64, maxId: Int64)? = try conn0.queryOne(Self.studyClipsMinMaxIdSQL) { stmt in
-                guard sqlite3_column_type(stmt, 0) != SQLITE_NULL, sqlite3_column_type(stmt, 1) != SQLITE_NULL else { return nil }
-                return (sqlite3_column_int64(stmt, 0), sqlite3_column_int64(stmt, 1))
+            let bounds: (minId: Int64, maxId: Int64)? = try conn0.queryOne(Self.studyClipsMinMaxIdSQL) { r in
+                guard let lo = r.optI64(0), let hi = r.optI64(1) else { return nil }
+                return (lo, hi)
             } ?? nil
             guard let bounds, bounds.maxId >= bounds.minId else { return nil }
             let span = UInt64(bitPattern: bounds.maxId &- bounds.minId)
@@ -4257,24 +4158,11 @@ public final class DatabaseManager: @unchecked Sendable {
                 : "is_mastered = 0, mastered_at = NULL, recall_streak = 0, last_recalled_at = NULL"
             let sql = "UPDATE study_clips SET \(setClause), updated_at = datetime('now', 'localtime') "
                 + "WHERE id = ? \(Self.studyClipReturningClause);"
-            return try execReturningStudyClip(sql, notFoundId: id, on: conn) { sqlite3_bind_int64($0, 1, id) }
+            return try execReturningStudyClip(sql, notFoundId: id, on: conn, id)
         }
     }
 
     public func resetStudyClipProgress(id: Int64) throws -> StudyClip { try toggleStudyClipMastered(id: id, isMastered: false) }
-
-    private func updateStudyClipRecallStateUnlocked(
-        id: Int64, recallStreak: Int, lastRecalledAt: String?, isMastered: Bool, masteredAt: String?, on conn: SQLiteConnection
-    ) throws -> StudyClip {
-        let clamped = min(StudyClipConsolidationEngine.masteryTargetStreak, max(0, recallStreak))
-        let sql = """
-        UPDATE study_clips SET recall_streak = ?, last_recalled_at = ?, is_mastered = ?, mastered_at = ?,
-            updated_at = datetime('now', 'localtime') WHERE id = ? \(Self.studyClipReturningClause);
-        """
-        return try execReturningStudyClip(sql, notFoundId: id, on: conn) {
-            bindParams($0, clamped, lastRecalledAt, isMastered, masteredAt, id)
-        }
-    }
 
     public func recordStudyClipRecall(
         id: Int64, passed: Bool, hadMissedEarlierInSprint: Bool = false,
@@ -4302,9 +4190,13 @@ public final class DatabaseManager: @unchecked Sendable {
                 }
                 let t = transition(for: current)
                 if t.keptCooldownUnchanged { return ((current, t), false) }
-                let updated = try updateStudyClipRecallStateUnlocked(
-                    id: id, recallStreak: t.recallStreak, lastRecalledAt: t.lastRecalledAt,
-                    isMastered: t.isMastered, masteredAt: t.masteredAt, on: conn
+                let clamped = min(StudyClipConsolidationEngine.masteryTargetStreak, max(0, t.recallStreak))
+                let sql = """
+                UPDATE study_clips SET recall_streak = ?, last_recalled_at = ?, is_mastered = ?, mastered_at = ?,
+                    updated_at = datetime('now', 'localtime') WHERE id = ? \(Self.studyClipReturningClause);
+                """
+                let updated = try execReturningStudyClip(
+                    sql, notFoundId: id, on: conn, clamped, t.lastRecalledAt, t.isMastered, t.masteredAt, id
                 )
                 return ((updated, t), true)
             }
@@ -4338,15 +4230,13 @@ public final class DatabaseManager: @unchecked Sendable {
     private func updateStudyClipFieldsUnlocked(
         id: Int64, note: String?, meaning: String?, priority: StudyClipPriority?, on conn: SQLiteConnection
     ) throws -> StudyClip {
-        try execReturningStudyClip(Self.updateStudyClipFieldsSQL, notFoundId: id, on: conn) {
-            bindParams($0, note, meaning, priority?.rawValue, id)
-        }
+        try execReturningStudyClip(Self.updateStudyClipFieldsSQL, notFoundId: id, on: conn, note, meaning, priority?.rawValue, id)
     }
 
     @discardableResult
     public func deleteStudyClip(id: Int64) throws -> Bool {
         try performConditionalWrite(invalidating: .studyClips) { conn in
-            try conn.exec("DELETE FROM study_clips WHERE id = ?;") { sqlite3_bind_int64($0, 1, id) }
+            try conn.exec("DELETE FROM study_clips WHERE id = ?;", id)
             let deleted = sqlite3_changes(conn.handle) > 0
             if deleted && studyClipDedupCache != nil {
                 if !studyClipDedupHasDuplicates, let removedKey = studyClipDedupById.removeValue(forKey: id) {
@@ -4359,34 +4249,30 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    private func execReturningStudyClip(
-        _ sql: String, notFoundId: Int64?, on conn: SQLiteConnection, bind: (OpaquePointer) -> Void
+    private func execReturningStudyClip<each P: SQLiteBindable>(
+        _ sql: String, notFoundId: Int64?, on conn: SQLiteConnection, _ params: repeat each P
     ) throws -> StudyClip {
         try conn.withStatement(sql) { stmt in
-            bind(stmt)
-            let rc = stepWithRetry(stmt)
+            bindParams(stmt, repeat each params)
+            let rc = Self.stepWithRetry(stmt)
             guard rc == SQLITE_ROW else {
                 if rc == SQLITE_DONE, let notFoundId { throw DatabaseError.invalidData("Study clip \(notFoundId) not found.") }
                 throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage())
             }
-            let clip = try readStudyClipRow(stmt)
-            var drainRC = stepWithRetry(stmt)
-            while drainRC == SQLITE_ROW { drainRC = stepWithRetry(stmt) }
+            let clip = try readStudyClipRow(SQLiteRow(stmt: stmt))
+            var drainRC = Self.stepWithRetry(stmt)
+            while drainRC == SQLITE_ROW { drainRC = Self.stepWithRetry(stmt) }
             guard drainRC == SQLITE_DONE else { throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage()) }
             return clip
         }
     }
 
     private func fetchOptionalStudyClipByIdUnlocked(_ id: Int64, on conn: SQLiteConnection) throws -> StudyClip? {
-        try conn.queryOne(
-            "SELECT \(Self.studyClipColumnsSQL) FROM study_clips WHERE id = ?;",
-            bind: { sqlite3_bind_int64($0, 1, id) }, map: readStudyClipRow
-        )
+        try conn.queryOne("SELECT \(Self.studyClipColumnsSQL) FROM study_clips WHERE id = ?;", id, map: readStudyClipRow)
     }
 
-    private func readStudyClipRow(_ stmt: OpaquePointer) throws -> StudyClip {
-        let r = SQLiteRow(stmt: stmt)
-        guard let skill = columnSkill(stmt, index: 7) else {
+    private func readStudyClipRow(_ r: SQLiteRow) throws -> StudyClip {
+        guard let skill = r.skill(7) else {
             throw DatabaseError.invalidData("Unknown skill '\(r.str(7))' in study_clips")
         }
         let createdAt = r.str(14)
@@ -4396,7 +4282,7 @@ public final class DatabaseManager: @unchecked Sendable {
             priority: StudyClipPriority(rawValue: r.i(16)) ?? .unrated, skill: skill,
             sourceTest: r.str(8), sourceURL: r.str(9), isMastered: r.bool(10), masteredAt: r.optStr(11),
             recallStreak: r.i(12), lastRecalledAt: r.optStr(13), createdAt: createdAt,
-            updatedAt: Self.columnsHaveEqualBytes(stmt, lhs: 14, rhs: 15) ? createdAt : r.str(15)
+            updatedAt: Self.columnsHaveEqualBytes(r.stmt, lhs: 14, rhs: 15) ? createdAt : r.str(15)
         )
     }
 
@@ -4411,85 +4297,89 @@ public final class DatabaseManager: @unchecked Sendable {
             UNION ALL SELECT 1 FROM speaking_sessions WHERE capture_fingerprint = ?1
         );
         """
-        return try performRead { conn in
-            try conn.queryOne(sql, bind: { bindText($0, index: 1, value: trimmed) }) { sqlite3_column_int64($0, 0) != 0 } ?? false
-        }
+        return try performRead { conn in try conn.queryOne(sql, trimmed) { $0.bool(0) } ?? false }
     }
 
     private struct RichnessGroupMediaLite: Decodable {
-        let question_type: String?
-        let image_urls: [String]?
-        let image_local_paths: [String]?
+        let questionType: String
+        let imageUrls: [String]
+        let imageLocalPaths: [String]
+
+        private enum CodingKeys: String, CodingKey {
+            case questionType = "question_type"
+            case imageUrls = "image_urls"
+            case imageLocalPaths = "image_local_paths"
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            questionType = c.lossyStr(.questionType)
+            imageUrls = c.decodeLossyArrayIfPresent(String.self, forKey: .imageUrls)
+            imageLocalPaths = c.decodeLossyArrayIfPresent(String.self, forKey: .imageLocalPaths)
+        }
     }
 
     private func isLocalAttachmentPresent(_ path: String) -> Bool {
-        !path.isEmpty && !Self.isRemoteURL(path) && attachmentStore.existingFileURL(forRelativePath: path) != nil
-    }
-
-    public func fetchPersistedCaptureRichness(forFingerprint fingerprint: String) throws -> PersistedCaptureRichness? {
-        guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return nil }
-        let domains = CacheDomain.captureRichnessReadDomains
-        let storeEpoch = AttachmentStore.currentMutationEpoch
-        let state = inspectCache(domains: domains) { cache, dbEpoch -> CachedCaptureRichnessEntry? in
-            guard let c = cache.persistedCaptureRichness[trimmed], c.dbAttachmentEpoch == dbEpoch, c.storeMutationEpoch == storeEpoch
-            else { return nil }
-            return c
-        }
-        if let cached = state.value ?? nil { return cached.value }
-
-        let loaded: PersistedCaptureRichness? = try performRead { conn in
-            try inReadTransaction(on: conn) {
-                if let wId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: trimmed, on: conn) {
-                    return try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn)
-                }
-                if let sId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: trimmed, on: conn) {
-                    return try fetchSpeakingPersistedRichnessUnlocked(sessionId: sId, on: conn)
-                }
-                let logSQL = """
-                    SELECT id, skill, writing_submission_id FROM practice_logs
-                    WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;
-                    """
-                let matchedLog: (Int64, Skill?, Int64?)? = try conn.queryOne(logSQL, bind: { bindText($0, index: 1, value: trimmed) }) {
-                    let r = SQLiteRow(stmt: $0)
-                    return (r.i64(0), columnSkill($0, index: 1), r.optI64(2))
-                }
-                if let log = matchedLog {
-                    if log.1 == .writing, let wId = log.2, let wr = try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn) {
-                        return wr
-                    }
-                    return try fetchObjectivePersistedRichnessUnlocked(logId: log.0, skill: log.1, on: conn)
-                }
-                return nil
-            }
-        }
-
-        if state.canCache, AttachmentStore.currentMutationEpoch == storeEpoch {
-            commitCache(domains: domains, readEpochs: state.epochs, extraGuard: { attachmentWriteEpoch == state.dbAttachEpoch }) {
-                ReadCache.insertBounded((loaded, state.dbAttachEpoch, storeEpoch), forKey: trimmed, into: &$0.persistedCaptureRichness)
-            }
-        }
-        return loaded
+        !path.isEmpty && !isRemoteURL(path) && attachmentStore.existingFileURL(forRelativePath: path) != nil
     }
 
     public func fetchPersistedCaptureRichness(
-        forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft?
+        forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft? = nil
     ) throws -> PersistedCaptureRichness? {
-        if let direct = try fetchPersistedCaptureRichness(forFingerprint: fingerprint) { return direct }
-        guard case .writing(let writing)? = draft else { return nil }
-        return try performRead { conn in
-            try inReadTransaction(on: conn) {
-                guard let id = try findDuplicateWritingSubmissionIdUnlocked(for: writing, on: conn) else { return nil }
-                return try fetchWritingPersistedRichnessUnlocked(submissionId: id, on: conn)
+        if let trimmed = DataDomainUtil.nonEmpty(fingerprint) {
+            let domains = CacheDomain.captureRichnessReadDomains
+            let storeEpoch = AttachmentStore.currentMutationEpoch
+            let state = inspectCache(domains: domains) { cache, dbEpoch -> CachedCaptureRichnessEntry? in
+                guard let c = cache.persistedCaptureRichness[trimmed], c.dbAttachmentEpoch == dbEpoch, c.storeMutationEpoch == storeEpoch
+                else { return nil }
+                return c
             }
+            if let cached = state.value ?? nil {
+                if let val = cached.value { return val }
+            } else {
+                let loaded: PersistedCaptureRichness? = try performReadTx { conn in
+                    if let wId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: trimmed, on: conn) {
+                        return try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn)
+                    }
+                    if let sId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: trimmed, on: conn) {
+                        return try fetchSpeakingPersistedRichnessUnlocked(sessionId: sId, on: conn)
+                    }
+                    let logSQL = """
+                        SELECT id, skill, writing_submission_id FROM practice_logs
+                        WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;
+                        """
+                    if let log: (Int64, Skill?, Int64?) = try conn.queryOne(
+                        logSQL, trimmed, map: { ($0.i64(0), $0.skill(1), $0.optI64(2)) }
+                    ) {
+                        if log.1 == .writing, let wId = log.2,
+                           let wr = try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn)
+                        {
+                            return wr
+                        }
+                        return try fetchObjectivePersistedRichnessUnlocked(logId: log.0, skill: log.1, on: conn)
+                    }
+                    return nil
+                }
+                if state.canCache, AttachmentStore.currentMutationEpoch == storeEpoch {
+                    commitCache(domains: domains, readEpochs: state.epochs, extraGuard: { attachmentWriteEpoch == state.dbAttachEpoch }) {
+                        ReadCache.insertBounded(
+                            (loaded, state.dbAttachEpoch, storeEpoch), forKey: trimmed, into: &$0.persistedCaptureRichness
+                        )
+                    }
+                }
+                if let loaded { return loaded }
+            }
+        }
+        guard case .writing(let writing)? = draft else { return nil }
+        return try performReadTx { conn in
+            guard let id = try findDuplicateWritingSubmissionIdUnlocked(for: writing, on: conn) else { return nil }
+            return try fetchWritingPersistedRichnessUnlocked(submissionId: id, on: conn)
         }
     }
 
     private func findIdByFingerprintUnlocked(table: String, fingerprint: String, on conn: SQLiteConnection) throws -> Int64? {
         guard !fingerprint.isEmpty else { return nil }
-        return try conn.queryOne(
-            "SELECT id FROM \(table) WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;",
-            bind: { bindText($0, index: 1, value: fingerprint) }, map: { sqlite3_column_int64($0, 0) }
-        )
+        return try conn.queryInt64("SELECT id FROM \(table) WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;", fingerprint)
     }
 
     private static let objectiveRichnessItemsByPartSQL = "SELECT part, COUNT(*) FROM question_items WHERE log_id = ? GROUP BY part;"
@@ -4512,15 +4402,13 @@ public final class DatabaseManager: @unchecked Sendable {
         var acc = CaptureRichnessScore.ObjectiveAccumulator(skill: skill)
         var itemCount = 0
         var expectedParts = Set<Int>()
-        try conn.forEachRow(Self.objectiveRichnessItemsByPartSQL, bind: { sqlite3_bind_int64($0, 1, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(Self.objectiveRichnessItemsByPartSQL, logId) { r in
             let part = r.i(0)
             let cnt = r.i(1)
             itemCount += cnt
             if cnt > 0 && acc.validRange.contains(part) { expectedParts.insert(part) }
         }
-        try conn.forEachRow(Self.objectiveRichnessMaterialsSQL, bind: { sqlite3_bind_int64($0, 1, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        try conn.forEachRow(Self.objectiveRichnessMaterialsSQL, logId) { r in
             acc.addMaterial(
                 part: r.i(0), blocks: max(0, r.i(1)), groups: max(0, r.i(2)),
                 audioUrl: r.str(3).trimmed, audioLocal: r.str(4).trimmed, isCached: isLocalAttachmentPresent
@@ -4529,8 +4417,8 @@ public final class DatabaseManager: @unchecked Sendable {
             if !mediaJSON.isEmpty {
                 for g in LenientJSON.decodeLossyArray(RichnessGroupMediaLite.self, from: mediaJSON) {
                     acc.addGroupImages(
-                        urls: g.image_urls, locals: g.image_local_paths,
-                        requiresDiagram: Self.isVisualDiagramQuestionType(g.question_type ?? ""), isCached: isLocalAttachmentPresent
+                        urls: g.imageUrls, locals: g.imageLocalPaths,
+                        requiresDiagram: Self.isVisualDiagramQuestionType(g.questionType), isCached: isLocalAttachmentPresent
                     )
                 }
             }
@@ -4544,8 +4432,7 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT prompt_text, essay_text, word_count, image_path, extra_image_paths_json
             FROM writing_submissions WHERE id = ? LIMIT 1;
             """
-        return try conn.queryOne(sql, bind: { bindParams($0, submissionId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
+        return try conn.queryOne(sql, submissionId) { r in
             let prompt = r.str(0).trimmed
             let essay = r.str(1).trimmed
             let imgPath = r.str(3).trimmed
@@ -4567,10 +4454,7 @@ public final class DatabaseManager: @unchecked Sendable {
         return try performRead { conn in
             guard let logId = try findIdByFingerprintUnlocked(table: "practice_logs", fingerprint: trimmed, on: conn) else { return nil }
             var map: [Int: Bool] = [:]
-            let sql = "SELECT q_num, is_guessed FROM question_items WHERE log_id = ?;"
-            try conn.forEachRow(sql, bind: { sqlite3_bind_int64($0, 1, logId) }) {
-                map[Int(sqlite3_column_int64($0, 0))] = sqlite3_column_int64($0, 1) != 0
-            }
+            try conn.forEachRow("SELECT q_num, is_guessed FROM question_items WHERE log_id = ?;", logId) { map[$0.i(0)] = $0.bool(1) }
             return map
         }
     }
@@ -4586,10 +4470,8 @@ public final class DatabaseManager: @unchecked Sendable {
         WHERE task_type = ? ORDER BY CASE WHEN status = 'graded' THEN 1 ELSE 0 END ASC, id DESC;
         """
         var foundId: Int64?
-        try conn.forEachRow(sql, bind: { bindText($0, index: 1, value: draft.taskType.rawValue) }) { stmt in
-            guard foundId == nil else { return }
-            let r = SQLiteRow(stmt: stmt)
-            guard Self.canonicalWritingComparisonText(r.str(3)) == inEssay else { return }
+        try conn.forEachRow(sql, draft.taskType.rawValue) { r in
+            guard foundId == nil, Self.canonicalWritingComparisonText(r.str(3)) == inEssay else { return }
             let rowQId = Self.extractKoolearnWritingQuestionId(from: r.str(4))
             if let iq = inQId, let eq = rowQId, iq != eq { return }
             let hasQMatch = (inQId != nil && rowQId != nil)
@@ -4682,31 +4564,27 @@ public final class DatabaseManager: @unchecked Sendable {
         let fp = draft.captureFingerprint.trimmed
 
         let writeDomains: CacheDomain = [.objectiveLogs, .questionItems, .materials, .dashboard]
-        return try performWrite(invalidating: writeDomains, invalidateAttachments: true) { conn in
-            try inTransaction(on: conn) {
-                if let existingLogId = try findIdByFingerprintUnlocked(table: "practice_logs", fingerprint: fp, on: conn) {
-                    try mergeObjectiveTestIntoExistingLogUnlocked(
-                        logId: existingLogId, draft: draft, preparedItems: preparedItems, totalQuestions: totalQuestions,
-                        persistedBandScore: persistedBand, breakdownJSON: breakdownJSON, allowClearGuessed: allowClearGuessed, on: conn
-                    )
-                    return existingLogId
-                }
-                let logSQL = """
-                INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score,
-                    total_questions, part_breakdown_json, criteria_json, notes, capture_fingerprint, source_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?);
-                """
-                try conn.exec(logSQL) {
-                    bindParams(
-                        $0, practicedDate, draft.skill.rawValue, draft.sourceSite, draft.testName, draft.durationMin,
-                        draft.rawScore, persistedBand, totalQuestions, breakdownJSON, draft.notes, fp, draft.sourceUrl.trimmed
-                    )
-                }
-                let logId = sqlite3_last_insert_rowid(conn.handle)
-                try conn.execBatch(Self.insertQuestionItemSQL, items: preparedItems) { bindQuestionItemInsert($0, logId: logId, item: $1) }
-                try upsertPracticeMaterialsUnlocked(logId: logId, materials: draft.materials, on: conn)
-                return logId
+        return try performWriteTx(invalidating: writeDomains, invalidateAttachments: true) { conn in
+            if let existingLogId = try findIdByFingerprintUnlocked(table: "practice_logs", fingerprint: fp, on: conn) {
+                try mergeObjectiveTestIntoExistingLogUnlocked(
+                    logId: existingLogId, draft: draft, preparedItems: preparedItems, totalQuestions: totalQuestions,
+                    persistedBandScore: persistedBand, breakdownJSON: breakdownJSON, allowClearGuessed: allowClearGuessed, on: conn
+                )
+                return existingLogId
             }
+            let logSQL = """
+            INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, band_score,
+                total_questions, part_breakdown_json, criteria_json, notes, capture_fingerprint, source_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?);
+            """
+            try conn.exec(
+                logSQL, practicedDate, draft.skill.rawValue, draft.sourceSite, draft.testName, draft.durationMin,
+                draft.rawScore, persistedBand, totalQuestions, breakdownJSON, draft.notes, fp, draft.sourceUrl.trimmed
+            )
+            let logId = sqlite3_last_insert_rowid(conn.handle)
+            try conn.execBatch(Self.insertQuestionItemSQL, items: preparedItems) { bindQuestionItemInsert($0, logId: logId, item: $1) }
+            try upsertPracticeMaterialsUnlocked(logId: logId, materials: draft.materials, on: conn)
+            return logId
         }
     }
 
@@ -4719,10 +4597,9 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT test_name, duration_min, raw_score, band_score, total_questions,
                    part_breakdown_json, notes, source_url FROM practice_logs WHERE id = ?;
             """
-        let h = try conn.queryOne(headerSQL, bind: { sqlite3_bind_int64($0, 1, logId) }) { stmt in
-            let r = SQLiteRow(stmt: stmt)
-            return (testName: r.str(0), duration: r.optInt(1), rawScore: r.optInt(2), bandScore: r.optDbl(3),
-                    totalQuestions: r.i(4), breakdownJSON: r.str(5), notes: r.str(6), sourceUrl: r.str(7))
+        let h = try conn.queryOne(headerSQL, logId) { r in
+            (testName: r.str(0), duration: r.optInt(1), rawScore: r.optInt(2), bandScore: r.optDbl(3),
+             totalQuestions: r.i(4), breakdownJSON: r.str(5), notes: r.str(6), sourceUrl: r.str(7))
         } ?? (
             testName: "", duration: nil, rawScore: nil, bandScore: nil, totalQuestions: 0, breakdownJSON: "{}", notes: "", sourceUrl: ""
         )
@@ -4741,13 +4618,11 @@ public final class DatabaseManager: @unchecked Sendable {
         UPDATE practice_logs SET test_name = ?, duration_min = ?, raw_score = ?, band_score = ?,
             total_questions = ?, part_breakdown_json = ?, notes = ?, source_url = ? WHERE id = ?;
         """
-        try conn.exec(updateLogSQL) {
-            bindParams(
-                $0, Self.pickRicherTitle(existing: h.testName, incoming: draft.testName), draft.durationMin ?? h.duration,
-                incomingCovers ? draft.rawScore : h.rawScore, resolvedBand, incomingCovers ? totalQuestions : h.totalQuestions,
-                resolvedBreakdown, resolvedNotes, resolvedUrl, logId
-            )
-        }
+        try conn.exec(
+            updateLogSQL, Self.pickRicherTitle(existing: h.testName, incoming: draft.testName), draft.durationMin ?? h.duration,
+            incomingCovers ? draft.rawScore : h.rawScore, resolvedBand, incomingCovers ? totalQuestions : h.totalQuestions,
+            resolvedBreakdown, resolvedNotes, resolvedUrl, logId
+        )
 
         let guessedClause = allowClearGuessed
             ? """
@@ -4801,86 +4676,80 @@ public final class DatabaseManager: @unchecked Sendable {
             localPaths: draft.extraImagePaths, remoteUrls: draft.extraImageUrls, excludingPrimary: storedImage
         )
 
-        return try performWrite(invalidating: [.writing, .dashboard], invalidateAttachments: true) { conn in
-            try inTransaction(on: conn) {
-                let matchedId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: fp, on: conn)
-                    ?? findDuplicateWritingSubmissionIdUnlocked(for: draft, on: conn)
-                if let existingId = matchedId,
-                   let ex = try conn.queryOne(
-                       "SELECT \(Self.writingSubmissionSelectColumnsSQL) FROM writing_submissions WHERE id = ?;",
-                       bind: { bindParams($0, existingId) }, map: { readWritingSubmissionRow($0) }
-                   )
-                {
-                    let hasAgyReview = ex.status == .graded || ex.bandOverall != nil || DataDomainUtil.nonEmpty(ex.gradedAt) != nil
-                        || !ex.feedbackMd.trimmed.isEmpty || ex.reviewJSON != "{}"
-                    var testName = ex.rawStoredTestName
-                    var prompt = ex.promptText
-                    var essay = ex.essayText
-                    var wordCount = ex.wordCount
-                    var durationSec = ex.durationSec
-                    if !hasAgyReview {
-                        testName = Self.pickRicherTitle(existing: ex.rawStoredTestName, incoming: draft.testName)
-                        let inPT = draft.promptText.trimmed
-                        let exPT = ex.promptText.trimmed
-                        let inPK = Self.canonicalWritingPromptKey(inPT)
-                        if !inPK.isEmpty && inPK == Self.canonicalWritingPromptKey(exPT) {
-                            let inP = Self.writingParagraphCount(inPT)
-                            let exP = Self.writingParagraphCount(exPT)
-                            if (inP != exP && inP > exP) || (inP == exP && inPT.count >= exPT.count) { prompt = draft.promptText }
-                        } else if !inPT.isEmpty && inPT.count >= exPT.count {
-                            prompt = draft.promptText
-                        }
-                        let inET = draft.essayText.trimmed
-                        let exET = ex.essayText.trimmed
-                        let inCanon = Self.canonicalWritingComparisonText(inET)
-                        let inWords = draft.wordCount > 0
-                            ? draft.wordCount : inET.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
-                        if !inCanon.isEmpty && inCanon == Self.canonicalWritingComparisonText(exET) {
-                            if Self.writingParagraphCount(inET) > Self.writingParagraphCount(exET) {
-                                essay = draft.essayText
-                                wordCount = inWords
-                            } else if ex.wordCount <= 0 { wordCount = draft.wordCount }
-                        } else if !inET.isEmpty && (exET.isEmpty || inET.count >= exET.count || inET.count >= 20
-                            || (exET.count < 40 && inET.count * 2 >= exET.count))
-                        {
+        return try performWriteTx(invalidating: [.writing, .dashboard], invalidateAttachments: true) { conn in
+            let matchedId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: fp, on: conn)
+                ?? findDuplicateWritingSubmissionIdUnlocked(for: draft, on: conn)
+            if let existingId = matchedId,
+               let ex = try conn.queryOne(
+                   "SELECT \(Self.writingSubmissionSelectColumnsSQL) FROM writing_submissions WHERE id = ?;", existingId,
+                   map: { readWritingSubmissionRow($0) }
+               )
+            {
+                let hasAgyReview = ex.status == .graded || ex.bandOverall != nil || DataDomainUtil.nonEmpty(ex.gradedAt) != nil
+                    || !ex.feedbackMd.trimmed.isEmpty || ex.reviewJSON != "{}"
+                var testName = ex.rawStoredTestName
+                var prompt = ex.promptText
+                var essay = ex.essayText
+                var wordCount = ex.wordCount
+                var durationSec = ex.durationSec
+                if !hasAgyReview {
+                    testName = Self.pickRicherTitle(existing: ex.rawStoredTestName, incoming: draft.testName)
+                    let inPT = draft.promptText.trimmed
+                    let exPT = ex.promptText.trimmed
+                    let inPK = Self.canonicalWritingPromptKey(inPT)
+                    if !inPK.isEmpty && inPK == Self.canonicalWritingPromptKey(exPT) {
+                        let inP = Self.writingParagraphCount(inPT)
+                        let exP = Self.writingParagraphCount(exPT)
+                        if (inP != exP && inP > exP) || (inP == exP && inPT.count >= exPT.count) { prompt = draft.promptText }
+                    } else if !inPT.isEmpty && inPT.count >= exPT.count {
+                        prompt = draft.promptText
+                    }
+                    let inET = draft.essayText.trimmed
+                    let exET = ex.essayText.trimmed
+                    let inCanon = Self.canonicalWritingComparisonText(inET)
+                    let inWords = draft.wordCount > 0
+                        ? draft.wordCount : inET.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                    if !inCanon.isEmpty && inCanon == Self.canonicalWritingComparisonText(exET) {
+                        if Self.writingParagraphCount(inET) > Self.writingParagraphCount(exET) {
                             essay = draft.essayText
                             wordCount = inWords
-                        }
-                        durationSec = max(draft.durationSec, ex.durationSec)
+                        } else if ex.wordCount <= 0 { wordCount = draft.wordCount }
+                    } else if !inET.isEmpty && (exET.isEmpty || inET.count >= exET.count || inET.count >= 20
+                        || (exET.count < 40 && inET.count * 2 >= exET.count))
+                    {
+                        essay = draft.essayText
+                        wordCount = inWords
                     }
-                    let exImg = ex.imagePath.trimmed
-                    let imagePath = (!storedImage.isEmpty && (!Self.isRemoteURL(storedImage) || exImg.isEmpty || Self.isRemoteURL(exImg)))
-                        ? storedImage : ex.imagePath
-                    let mergedExtras = Self.mergeExtraWritingImages(
-                        existing: ex.extraImagePaths, incoming: incomingExtras, excludingPrimary: imagePath
-                    )
-                    let sourceUrl = (ex.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : ex.sourceUrl
-                    let updateSQL = """
-                    UPDATE writing_submissions SET test_name = ?, prompt_text = ?, image_path = ?, extra_image_paths_json = ?,
-                        essay_text = ?, word_count = ?, duration_sec = ?, source_url = ? WHERE id = ?;
-                    """
-                    try conn.exec(updateSQL) {
-                        bindParams(
-                            $0, testName, prompt, imagePath, WritingSubmission.encodeExtraImagePaths(mergedExtras),
-                            essay, wordCount, durationSec, sourceUrl, existingId
-                        )
-                    }
-                    return existingId
+                    durationSec = max(draft.durationSec, ex.durationSec)
                 }
-                let insertSQL = """
-                INSERT INTO writing_submissions (task_type, test_name, prompt_text, image_path, extra_image_paths_json,
-                    essay_text, word_count, duration_sec, status, capture_fingerprint, source_url)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?);
+                let exImg = ex.imagePath.trimmed
+                let imagePath = (!storedImage.isEmpty && (!isRemoteURL(storedImage) || exImg.isEmpty || isRemoteURL(exImg)))
+                    ? storedImage : ex.imagePath
+                let mergedExtras = Self.mergeExtraWritingImages(
+                    existing: ex.extraImagePaths, incoming: incomingExtras, excludingPrimary: imagePath
+                )
+                let sourceUrl = (ex.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : ex.sourceUrl
+                let updateSQL = """
+                UPDATE writing_submissions SET test_name = ?, prompt_text = ?, image_path = ?, extra_image_paths_json = ?,
+                    essay_text = ?, word_count = ?, duration_sec = ?, source_url = ? WHERE id = ?;
                 """
-                try conn.exec(insertSQL) {
-                    bindParams(
-                        $0, draft.taskType.rawValue, draft.testName, draft.promptText, storedImage,
-                        WritingSubmission.encodeExtraImagePaths(incomingExtras), draft.essayText,
-                        draft.wordCount, draft.durationSec, fp, trimmedUrl
-                    )
-                }
-                return sqlite3_last_insert_rowid(conn.handle)
+                try conn.exec(
+                    updateSQL, testName, prompt, imagePath, WritingSubmission.encodeExtraImagePaths(mergedExtras),
+                    essay, wordCount, durationSec, sourceUrl, existingId
+                )
+                return existingId
             }
+            let insertSQL = """
+            INSERT INTO writing_submissions (task_type, test_name, prompt_text, image_path, extra_image_paths_json,
+                essay_text, word_count, duration_sec, status, capture_fingerprint, source_url)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?);
+            """
+            try conn.exec(
+                insertSQL, draft.taskType.rawValue, draft.testName, draft.promptText, storedImage,
+                WritingSubmission.encodeExtraImagePaths(incomingExtras), draft.essayText,
+                draft.wordCount, draft.durationSec, fp, trimmedUrl
+            )
+            return sqlite3_last_insert_rowid(conn.handle)
         }
     }
 
@@ -4947,7 +4816,7 @@ public final class DatabaseManager: @unchecked Sendable {
         func keepOrLocal(_ existing: String?, _ incoming: String) -> String {
             guard let existing else { return incoming }
             let ex = existing.trimmed
-            return (!incoming.isEmpty && (ex.isEmpty || Self.isRemoteURL(ex))) ? incoming : existing
+            return (!incoming.isEmpty && (ex.isEmpty || isRemoteURL(ex))) ? incoming : existing
         }
         try conn.execBatch(Self.upsertSpeakingTurnSQL, items: questions) { stmt, q in
             let part = min(3, max(1, q.part))
@@ -4981,20 +4850,18 @@ public final class DatabaseManager: @unchecked Sendable {
             } ?? inQ
             let uDur = changed ? q.userAudioDurationSec : (ex?.userAudioDurationSec ?? q.userAudioDurationSec)
             totalSec += (uDur ?? 0.0)
-            bindParams(
-                stmt, ex?.id, sessionId, ex?.part ?? part, ex?.turnOrder ?? order,
-                keepOrFill(ex?.sourceQuestionKey, inKey), mergedQ,
-                keepOrFill(ex?.questionAudioUrl, inQU), keepOrLocal(ex?.questionAudioLocalPath, inQL),
-                ex?.questionAudioDurationSec ?? q.questionAudioDurationSec
-            )
-            bindParams(
-                stmt, startingAt: 10,
-                changed ? (!inUU.isEmpty ? inUU : (ex?.userAudioUrl ?? "")) : keepOrFill(ex?.userAudioUrl, inUU),
-                changed ? inUL : keepOrLocal(ex?.userAudioLocalPath, inUL), uDur,
-                changed ? inTr : keepOrFill(ex?.userTranscript, inTr),
-                changed ? "" : (ex?.turnFeedback ?? ""), changed ? "{}" : (ex?.analysisJSON ?? "{}"),
-                ex?.modelAnswerText ?? "", ex?.modelAnswerAudioLocalPath ?? "", ex?.modelAnswerAudioDurationSec,
-                changed ? (inRec ?? ex?.recordedAt) : (ex?.recordedAt ?? inRec)
+            Self.bindSpeakingTurnUpsert(
+                stmt, id: ex?.id, sessionId: sessionId, part: ex?.part ?? part, turnOrder: ex?.turnOrder ?? order,
+                sourceKey: keepOrFill(ex?.sourceQuestionKey, inKey), question: mergedQ,
+                qUrl: keepOrFill(ex?.questionAudioUrl, inQU), qLocal: keepOrLocal(ex?.questionAudioLocalPath, inQL),
+                qDur: ex?.questionAudioDurationSec ?? q.questionAudioDurationSec,
+                uUrl: changed ? (!inUU.isEmpty ? inUU : (ex?.userAudioUrl ?? "")) : keepOrFill(ex?.userAudioUrl, inUU),
+                uLocal: changed ? inUL : keepOrLocal(ex?.userAudioLocalPath, inUL), uDur: uDur,
+                transcript: changed ? inTr : keepOrFill(ex?.userTranscript, inTr),
+                feedback: changed ? "" : (ex?.turnFeedback ?? ""), analysisJSON: changed ? "{}" : (ex?.analysisJSON ?? "{}"),
+                modelText: ex?.modelAnswerText ?? "", modelAudioLocal: ex?.modelAnswerAudioLocalPath ?? "",
+                modelAudioDur: ex?.modelAnswerAudioDurationSec,
+                recordedAt: changed ? (inRec ?? ex?.recordedAt) : (ex?.recordedAt ?? inRec)
             )
         }
         for t in existingTurns where !touchedIds.contains(t.id) { totalSec += (t.userAudioDurationSec ?? 0.0) }
@@ -5014,48 +4881,42 @@ public final class DatabaseManager: @unchecked Sendable {
         let estDurationMin = (draft.durationMin.flatMap { $0 > 0 ? $0 : nil })
             ?? ceilMinutes(draft.questions.reduce(0.0) { $0 + ($1.userAudioDurationSec ?? 0.0) })
 
-        return try performWrite(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
-            try inTransaction(on: conn) {
-                if let exSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn),
-                   let exSess = try fetchSpeakingSessionUnlocked(id: exSessId, on: conn)
-                {
-                    let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: exSessId, on: conn)
-                    let merged = try upsertSpeakingCaptureTurnsUnlocked(
-                        sessionId: exSessId, existingTurns: exTurns, questions: draft.questions, on: conn
-                    )
-                    let resolvedTitle = (exSess.status == .graded && !exSess.topicTitle.trimmed.isEmpty)
-                        ? exSess.topicTitle : Self.pickRicherTitle(existing: exSess.topicTitle, incoming: topicTitle)
-                    let resolvedScope = Self.deriveSpeakingPartScope(
-                        parts: merged.parts, fallback: exSess.partScope.isEmpty ? partScope : exSess.partScope
-                    )
-                    let resolvedUrl = (exSess.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : exSess.sourceUrl
-                    let updateSessSQL = """
-                    UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, duration_min = ?, source_url = ?,
-                        updated_at = datetime('now', 'localtime') WHERE id = ?;
-                    """
-                    try conn.exec(updateSessSQL) {
-                        bindParams(
-                            $0, resolvedTitle, resolvedScope,
-                            max(exSess.durationMin, max(estDurationMin, ceilMinutes(merged.totalAudioSec))),
-                            resolvedUrl, exSessId
-                        )
-                    }
-                    return exSessId
-                }
-
-                let insertSessSQL = """
-                INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, duration_min, status, band_overall,
-                    fc_score, lr_score, gra_score, p_score, summary_md, review_json, source_site, capture_fingerprint,
-                    source_url, graded_at, updated_at)
-                VALUES (?, ?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '', '{}', ?, ?, ?, NULL, datetime('now', 'localtime'));
+        return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
+            if let exSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn),
+               let exSess = try fetchSpeakingSessionUnlocked(id: exSessId, on: conn)
+            {
+                let exTurns = try fetchSpeakingTurnsUnlocked(sessionId: exSessId, on: conn)
+                let merged = try upsertSpeakingCaptureTurnsUnlocked(
+                    sessionId: exSessId, existingTurns: exTurns, questions: draft.questions, on: conn
+                )
+                let resolvedTitle = (exSess.status == .graded && !exSess.topicTitle.trimmed.isEmpty)
+                    ? exSess.topicTitle : Self.pickRicherTitle(existing: exSess.topicTitle, incoming: topicTitle)
+                let resolvedScope = Self.deriveSpeakingPartScope(
+                    parts: merged.parts, fallback: exSess.partScope.isEmpty ? partScope : exSess.partScope
+                )
+                let resolvedUrl = (exSess.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : exSess.sourceUrl
+                let updateSessSQL = """
+                UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, duration_min = ?, source_url = ?,
+                    updated_at = datetime('now', 'localtime') WHERE id = ?;
                 """
-                try conn.exec(insertSessSQL) {
-                    bindParams($0, practicedDate, topicTitle, partScope, estDurationMin, sourceSite, fp, trimmedUrl)
-                }
-                let sessionId = sqlite3_last_insert_rowid(conn.handle)
-                _ = try upsertSpeakingCaptureTurnsUnlocked(sessionId: sessionId, existingTurns: [], questions: draft.questions, on: conn)
-                return sessionId
+                try conn.exec(
+                    updateSessSQL, resolvedTitle, resolvedScope,
+                    max(exSess.durationMin, max(estDurationMin, ceilMinutes(merged.totalAudioSec))),
+                    resolvedUrl, exSessId
+                )
+                return exSessId
             }
+
+            let insertSessSQL = """
+            INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, duration_min, status, band_overall,
+                fc_score, lr_score, gra_score, p_score, summary_md, review_json, source_site, capture_fingerprint,
+                source_url, graded_at, updated_at)
+            VALUES (?, ?, ?, ?, 'recorded', NULL, NULL, NULL, NULL, NULL, '', '{}', ?, ?, ?, NULL, datetime('now', 'localtime'));
+            """
+            try conn.exec(insertSessSQL, practicedDate, topicTitle, partScope, estDurationMin, sourceSite, fp, trimmedUrl)
+            let sessionId = sqlite3_last_insert_rowid(conn.handle)
+            _ = try upsertSpeakingCaptureTurnsUnlocked(sessionId: sessionId, existingTurns: [], questions: draft.questions, on: conn)
+            return sessionId
         }
     }
 
@@ -5067,12 +4928,10 @@ public final class DatabaseManager: @unchecked Sendable {
                     INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, linked_log_id)
                     VALUES (?, ?, ?, ?, ?, ?);
                     """
-                try conn.exec(sql) {
-                    bindParams(
-                        $0, draft.sourceUrl, draft.pageTitle, draft.skillHint,
-                        draft.payloadJson, draft.status.rawValue, draft.linkedLogId
-                    )
-                }
+                try conn.exec(
+                    sql, draft.sourceUrl, draft.pageTitle, draft.skillHint,
+                    draft.payloadJson, draft.status.rawValue, draft.linkedLogId
+                )
                 return sqlite3_last_insert_rowid(conn.handle)
             }
         }
@@ -5093,7 +4952,7 @@ public final class DatabaseManager: @unchecked Sendable {
         usleep(base + UInt32.random(in: 0...(base / 2)))
     }
 
-    internal static func stepWithRetryStatic(_ stmt: OpaquePointer, resetOnRetry: Bool = false) -> Int32 {
+    internal static func stepWithRetry(_ stmt: OpaquePointer, resetOnRetry: Bool = false) -> Int32 {
         var attempt = 0
         while true {
             let rc = sqlite3_step(stmt)
@@ -5106,9 +4965,6 @@ public final class DatabaseManager: @unchecked Sendable {
             return rc
         }
     }
-
-    @inline(__always)
-    internal func stepWithRetry(_ stmt: OpaquePointer) -> Int32 { Self.stepWithRetryStatic(stmt) }
 
     internal func inTransaction<T>(on conn: SQLiteConnection, _ body: () throws -> T) throws -> T {
         let depth = conn.transactionDepth
@@ -5157,10 +5013,6 @@ public final class DatabaseManager: @unchecked Sendable {
             }
             throw DatabaseError.executionFailed(sql: sql, message: message)
         }
-    }
-
-    private func querySingleInt64(_ sql: String, on conn: SQLiteConnection, cacheable: Bool = true) throws -> Int64? {
-        try conn.queryOne(sql, cacheable: cacheable) { sqlite3_column_int64($0, 0) }
     }
 
     private static func columnsHaveEqualBytes(_ stmt: OpaquePointer, lhs: Int32, rhs: Int32) -> Bool {
@@ -5323,10 +5175,17 @@ public final class DatabaseManager: @unchecked Sendable {
             }
             let rawBuf = UnsafeBufferPointer(start: ptr, count: n)
             let rawStr = String(decoding: rawBuf, as: UTF8.self)
-            let untrimmed = ptr[0] == 0x20 || ptr[n - 1] == 0x20
-            if untrimmed { hasUntrimmedEntry = true }
+            var trimmedStr = rawStr
+            if ptr[0] == 0x20 || ptr[n - 1] == 0x20 {
+                hasUntrimmedEntry = true
+                var s = 0
+                var e = n
+                while s < e && ptr[s] == 0x20 { s += 1 }
+                while e > s && ptr[e - 1] == 0x20 { e -= 1 }
+                trimmedStr = s < e ? String(decoding: UnsafeBufferPointer(start: ptr.advanced(by: s), count: e - s), as: UTF8.self) : ""
+            }
             let newId = entries.count
-            entries.append((rawStr, untrimmed ? DatabaseManager.trimASCIISpaces(rawStr) : rawStr, byteArena.count, n))
+            entries.append((rawStr, trimmedStr, byteArena.count, n))
             byteArena.append(contentsOf: rawBuf)
             table[slot] = newId
             return (rawStr, newId, true)
@@ -5440,7 +5299,6 @@ public final class DatabaseManager: @unchecked Sendable {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
     );
-    CREATE INDEX IF NOT EXISTS idx_clips_mastered_date ON study_clips(is_mastered, created_at DESC, id DESC);
     CREATE TABLE IF NOT EXISTS practice_materials (
         id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
         part INTEGER NOT NULL CHECK (part BETWEEN 1 AND 4), title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '',
@@ -5449,25 +5307,6 @@ public final class DatabaseManager: @unchecked Sendable {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), UNIQUE(log_id, part)
     );
-    CREATE INDEX IF NOT EXISTS idx_materials_log ON practice_materials(log_id, part);
-    """ + "\n" + observabilitySchemaSQL
-
-    private static let observabilityIndexSQL = """
-    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_session_ts ON obs_ui_events(session_id, ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_type_ts ON obs_ui_events(event_type, ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
-    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
-    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_ts ON obs_capture_runs(ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_outcome_ts ON obs_capture_runs(outcome, ts);
-    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_fingerprint ON obs_capture_runs(capture_fingerprint);
-    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_raw_capture ON obs_capture_runs(raw_capture_id)
-        WHERE raw_capture_id IS NOT NULL;
-    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
-    """
-
-    private static let observabilitySchemaSQL = """
     CREATE TABLE IF NOT EXISTS obs_ui_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
         event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT, duration_ms INTEGER, meta_json TEXT
@@ -5489,7 +5328,22 @@ public final class DatabaseManager: @unchecked Sendable {
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
         sample_kind TEXT NOT NULL, metric_name TEXT NOT NULL, value REAL NOT NULL, unit TEXT NOT NULL, meta_json TEXT
     );
-    """ + "\n" + observabilityIndexSQL
+    """
+
+    private static let observabilityIndexSQL = """
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_session_ts ON obs_ui_events(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_type_ts ON obs_ui_events(event_type, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_ts ON obs_capture_runs(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_outcome_ts ON obs_capture_runs(outcome, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_fingerprint ON obs_capture_runs(capture_fingerprint);
+    CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_raw_capture ON obs_capture_runs(raw_capture_id)
+        WHERE raw_capture_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_perf_samples_kind_metric_ts ON obs_perf_samples(sample_kind, metric_name, ts);
+    """
 
     private static let postMigrationIndexSQL = """
     CREATE INDEX IF NOT EXISTS idx_logs_capture_fingerprint ON practice_logs(capture_fingerprint);
@@ -5522,7 +5376,22 @@ public final class DatabaseManager: @unchecked Sendable {
 
 internal protocol SQLiteBindable { func bindSQLite(to stmt: OpaquePointer, index: Int32) }
 extension String: SQLiteBindable {
-    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: Int32) { bindText(stmt, index: index, value: self) }
+    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: Int32) {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        let rc: Int32
+        if isEmpty {
+            rc = sqlite3_bind_text(stmt, index, "", 0, transient)
+        } else {
+            var mutable = self
+            rc = mutable.withUTF8 { buf in
+                guard let base = buf.baseAddress else { return sqlite3_bind_text(stmt, index, "", 0, transient) }
+                return base.withMemoryRebound(to: CChar.self, capacity: buf.count) {
+                    sqlite3_bind_text(stmt, index, $0, Int32(buf.count), transient)
+                }
+            }
+        }
+        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_text failed (rc=\(rc)) at parameter index \(index).") }
+    }
 }
 extension Int64: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: Int32) { sqlite3_bind_int64(stmt, index, self) }
@@ -5559,6 +5428,11 @@ internal func bindParams<each T: SQLiteBindable>(_ stmt: OpaquePointer, starting
     repeat bindOneSQLiteParam(each values, to: stmt, idx: &idx)
 }
 
+@inline(__always)
+internal func bindStrings(_ stmt: OpaquePointer, _ values: [String], startingAt start: Int32 = 1) {
+    for (offset, val) in values.enumerated() { val.bindSQLite(to: stmt, index: start + Int32(offset)) }
+}
+
 internal struct SQLiteRow {
     let stmt: OpaquePointer
     @inline(__always) private func isNull(_ i: Int32) -> Bool { sqlite3_column_type(stmt, i) == SQLITE_NULL }
@@ -5566,63 +5440,32 @@ internal struct SQLiteRow {
     @inline(__always) func i(_ i: Int32) -> Int { Int(sqlite3_column_int64(stmt, i)) }
     @inline(__always) func bool(_ i: Int32) -> Bool { sqlite3_column_int64(stmt, i) != 0 }
     @inline(__always) func dbl(_ i: Int32) -> Double { sqlite3_column_double(stmt, i) }
-    @inline(__always) func str(_ i: Int32) -> String { columnString(stmt, index: i) }
-    @inline(__always) func jsonObj(_ i: Int32) -> String { columnJSONObjectString(stmt, index: i) }
     @inline(__always) func optInt(_ col: Int32) -> Int? { isNull(col) ? nil : i(col) }
     @inline(__always) func optI64(_ i: Int32) -> Int64? { isNull(i) ? nil : i64(i) }
     @inline(__always) func optDbl(_ i: Int32) -> Double? { isNull(i) ? nil : dbl(i) }
+    @inline(__always) func str(_ i: Int32) -> String {
+        guard let ptr = sqlite3_column_text(stmt, i), case let n = Int(sqlite3_column_bytes(stmt, i)), n > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
+    }
     @inline(__always) func optStr(_ i: Int32) -> String? {
-        guard !isNull(i), let ptr = sqlite3_column_text(stmt, i) else { return nil }
+        guard let ptr = sqlite3_column_text(stmt, i) else { return nil }
         let n = Int(sqlite3_column_bytes(stmt, i))
         return n > 0 ? String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self) : ""
     }
-}
-
-@inline(__always)
-internal func bindText(_ stmt: OpaquePointer, index: Int32, value: String) {
-    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-    let rc: Int32
-    if value.isEmpty {
-        rc = sqlite3_bind_text(stmt, index, "", 0, transient)
-    } else {
-        var mutable = value
-        rc = mutable.withUTF8 { buf in
-            guard let base = buf.baseAddress else { return sqlite3_bind_text(stmt, index, "", 0, transient) }
-            return base.withMemoryRebound(to: CChar.self, capacity: buf.count) {
-                sqlite3_bind_text(stmt, index, $0, Int32(buf.count), transient)
-            }
-        }
+    @inline(__always) func jsonObj(_ i: Int32) -> String {
+        guard let ptr = sqlite3_column_text(stmt, i) else { return "{}" }
+        let n = Int(sqlite3_column_bytes(stmt, i))
+        if n == 0 || (n == 2 && ptr[0] == 0x7B && ptr[1] == 0x7D) { return "{}" }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
     }
-    if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_text failed (rc=\(rc)) at parameter index \(index).") }
-}
-
-@inline(__always)
-internal func bindStrings(_ stmt: OpaquePointer, _ values: [String], startingAt start: Int32 = 1) {
-    for (offset, val) in values.enumerated() { bindText(stmt, index: start + Int32(offset), value: val) }
-}
-
-@inline(__always)
-internal func columnString(_ stmt: OpaquePointer, index: Int32) -> String {
-    guard let ptr = sqlite3_column_text(stmt, index), case let n = Int(sqlite3_column_bytes(stmt, index)), n > 0 else { return "" }
-    return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
-}
-
-@inline(__always)
-fileprivate func columnJSONObjectString(_ stmt: OpaquePointer, index: Int32) -> String {
-    guard let ptr = sqlite3_column_text(stmt, index) else { return "{}" }
-    let n = Int(sqlite3_column_bytes(stmt, index))
-    if n == 0 || (n == 2 && ptr[0] == 0x7B && ptr[1] == 0x7D) { return "{}" }
-    return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
-}
-
-@inline(__always)
-fileprivate func columnSkill(_ stmt: OpaquePointer, index: Int32) -> Skill? {
-    guard let ptr = sqlite3_column_text(stmt, index) else { return nil }
-    switch (Int(sqlite3_column_bytes(stmt, index)), ptr[0]) {
-    case (7, 0x72): return memcmp(ptr, "reading", 7) == 0 ? .reading : nil
-    case (7, 0x77): return memcmp(ptr, "writing", 7) == 0 ? .writing : nil
-    case (8, 0x73): return memcmp(ptr, "speaking", 8) == 0 ? .speaking : nil
-    case (9, 0x6C): return memcmp(ptr, "listening", 9) == 0 ? .listening : nil
-    default: return nil
+    @inline(__always) func skill(_ i: Int32) -> Skill? {
+        guard let ptr = sqlite3_column_text(stmt, i) else { return nil }
+        switch (Int(sqlite3_column_bytes(stmt, i)), ptr[0]) {
+        case (7, 0x72): return memcmp(ptr, "reading", 7) == 0 ? .reading : nil
+        case (7, 0x77): return memcmp(ptr, "writing", 7) == 0 ? .writing : nil
+        case (8, 0x73): return memcmp(ptr, "speaking", 8) == 0 ? .speaking : nil
+        case (9, 0x6C): return memcmp(ptr, "listening", 9) == 0 ? .listening : nil
+        default: return nil
+        }
     }
 }

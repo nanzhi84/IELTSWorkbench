@@ -21,9 +21,6 @@ internal final class UnfairLock: @unchecked Sendable {
         storage.deallocate()
     }
 
-    @inline(__always) func lock() { os_unfair_lock_lock(storage) }
-    @inline(__always) func unlock() { os_unfair_lock_unlock(storage) }
-
     @inline(__always)
     func withLock<T>(_ body: () throws -> T) rethrows -> T {
         os_unfair_lock_lock(storage)
@@ -123,18 +120,10 @@ public enum TargetStage: Int, Codable, CaseIterable, Identifiable, Hashable, Sen
     case stage1 = 1
     case stage2 = 2
     public var id: Int { rawValue }
-    public var label: String { self == .stage1 ? "阶段一" : "阶段二" }
 }
 
 public enum RawCaptureStatus: String, Codable, CaseIterable, Hashable, Sendable {
     case pending, parsed, failed
-    public var displayName: String {
-        switch self {
-        case .pending: return "待解析"
-        case .parsed: return "已入库"
-        case .failed: return "解析失败"
-        }
-    }
 }
 
 public enum WritingTaskType: String, Codable, CaseIterable, Hashable, Sendable {
@@ -145,16 +134,20 @@ public enum WritingTaskType: String, Codable, CaseIterable, Hashable, Sendable {
 
 public enum WritingStatus: String, Codable, CaseIterable, Hashable, Sendable {
     case submitted, graded
-    public var displayName: String { self == .submitted ? "待批" : "已批改" }
 }
 
 public enum SpeakingStatus: String, Codable, CaseIterable, Hashable, Sendable {
     case recorded, graded
-    public var displayName: String { self == .recorded ? "待批改" : "已批改" }
+
+    internal static func parse(_ raw: String) -> SpeakingStatus {
+        switch raw.trimmed.lowercased() {
+        case "recorded", "pending", "submitted": return .recorded
+        default: return .graded
+        }
+    }
 
     public init(from decoder: Decoder) throws {
-        let raw = ((try? decoder.singleValueContainer().decode(String.self)) ?? "").trimmed.lowercased()
-        self = (raw == "recorded" || raw == "pending" || raw == "submitted") ? .recorded : .graded
+        self = Self.parse((try? decoder.singleValueContainer().decode(String.self)) ?? "")
     }
 }
 
@@ -251,6 +244,10 @@ internal enum LenientJSON {
         (try? sortedEncoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? fallback
     }
 
+    static func encodeArray<T: Encodable>(_ items: [T]) -> String {
+        items.isEmpty ? "[]" : encodeJSON(items, fallback: "[]")
+    }
+
     static func dedupTrimmedStrings(_ items: [String]) -> [String] {
         var seen = Set<String>()
         return items.compactMap { raw -> String? in
@@ -305,30 +302,14 @@ internal enum LenientJSON {
         }
     }
 
-    internal protocol LenientScalar {
-        static func decodeLenient(from container: KeyedDecodingContainer<DynamicKey>, key: DynamicKey) -> Self?
-    }
-
-    struct LossyStringDict<Value: LenientScalar>: Decodable {
-        let values: [String: Value]
+    struct LossyIntDict: Decodable {
+        let values: [String: Int]
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: DynamicKey.self)
-            var out: [String: Value] = [:]
-            for k in c.allKeys { if let v = Value.decodeLenient(from: c, key: k) { out[k.stringValue] = v } }
+            var out: [String: Int] = [:]
+            for k in c.allKeys { if let v = c.decodeLenientIntIfPresent(forKey: k) { out[k.stringValue] = v } }
             self.values = out
         }
-    }
-}
-
-extension Int: LenientJSON.LenientScalar {
-    static func decodeLenient(from c: KeyedDecodingContainer<LenientJSON.DynamicKey>, key: LenientJSON.DynamicKey) -> Int? {
-        c.decodeLenientIntIfPresent(forKey: key)
-    }
-}
-
-extension Double: LenientJSON.LenientScalar {
-    static func decodeLenient(from c: KeyedDecodingContainer<LenientJSON.DynamicKey>, key: LenientJSON.DynamicKey) -> Double? {
-        c.decodeLenientDoubleIfPresent(forKey: key)
     }
 }
 
@@ -369,6 +350,10 @@ internal extension KeyedDecodingContainer {
     func decodeLossyArrayIfPresent<T: Decodable>(_ type: T.Type, forKey key: K) -> [T] {
         (try? decodeIfPresent(LenientJSON.LossyArray<T>.self, forKey: key))?.elements ?? []
     }
+
+    @inline(__always) func lossyStr(_ key: K, _ fallback: String = "") -> String {
+        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
+    }
 }
 
 fileprivate extension KeyedDecodingContainer {
@@ -378,15 +363,12 @@ fileprivate extension KeyedDecodingContainer {
         return values.isEmpty ? nil : values
     }
 
-    @inline(__always) func lossyStr(_ key: K, _ fallback: String = "") -> String {
-        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
-    }
     @inline(__always) func req<T: Decodable>(_ key: K) throws -> T { try decode(T.self, forKey: key) }
     @inline(__always) func opt<T: Decodable>(_ key: K) throws -> T? { try decodeIfPresent(T.self, forKey: key) }
     @inline(__always) func def<T: Decodable>(_ key: K, _ fallback: T) throws -> T { try decodeIfPresent(T.self, forKey: key) ?? fallback }
 }
 
-fileprivate extension KeyedEncodingContainer {
+internal extension KeyedEncodingContainer {
     mutating func encodeNullable<T: Encodable>(_ value: T?, forKey key: K) throws {
         if let value { try encode(value, forKey: key) } else { try encodeNil(forKey: key) }
     }
@@ -417,10 +399,7 @@ public struct ContentBlock: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id
-        case label
-        case text
-        case speaker
+        case id, label, text, speaker
         case startSec = "start_sec"
         case endSec = "end_sec"
     }
@@ -485,13 +464,12 @@ public struct QuestionGroup: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case instruction, options
         case groupIndex = "group_index"
         case qStart = "q_start"
         case qEnd = "q_end"
         case questionType = "question_type"
-        case instruction
         case sharedStem = "shared_stem"
-        case options
         case allowReuse = "allow_reuse"
         case imageUrls = "image_urls"
         case imageLocalPaths = "image_local_paths"
@@ -560,8 +538,6 @@ public struct EvidenceAnchor: Codable, Hashable, Sendable {
     public static func decode(from json: String) -> EvidenceAnchor? {
         DataDomainUtil.decodeNonEmptyPayload(EvidenceAnchor.self, from: json, isValid: { !$0.isEmpty })
     }
-
-    public func encodeToJSON() -> String { LenientJSON.encodeJSON(self, fallback: "{}") }
 }
 
 extension EvidenceAnchor {
@@ -613,19 +589,12 @@ public struct PracticeMaterial: Codable, Identifiable, Hashable, Sendable {
     }
 
     public var hasContentBlocks: Bool { !contentBlocks.isEmpty }
-    public var contentBlocksJSON: String { Self.encodeArray(contentBlocks) }
-    public var questionGroupsJSON: String { Self.encodeQuestionGroups(questionGroups) }
 
-    public static func decodeContentBlocks(from json: String) -> [ContentBlock] {
+    internal static func decodeContentBlocks(from json: String) -> [ContentBlock] {
         LenientJSON.decodeLossyArray(ContentBlock.self, from: json)
     }
-    public static func decodeQuestionGroups(from json: String) -> [QuestionGroup] {
+    internal static func decodeQuestionGroups(from json: String) -> [QuestionGroup] {
         LenientJSON.decodeLossyArray(QuestionGroup.self, from: json)
-    }
-    public static func encodeQuestionGroups(_ groups: [QuestionGroup]) -> String { encodeArray(groups) }
-
-    fileprivate static func encodeArray<T: Encodable>(_ items: [T]) -> String {
-        items.isEmpty ? "[]" : LenientJSON.encodeJSON(items, fallback: "[]")
     }
 }
 
@@ -654,13 +623,11 @@ public struct PracticeMaterialDraft: Codable, Hashable, Sendable {
         self.audioDurationSec = audioDurationSec
     }
 
-    public var contentBlocksJSON: String { PracticeMaterial.encodeArray(contentBlocks) }
-    public var questionGroupsJSON: String { PracticeMaterial.encodeQuestionGroups(questionGroups) }
+    public var contentBlocksJSON: String { LenientJSON.encodeArray(contentBlocks) }
+    public var questionGroupsJSON: String { LenientJSON.encodeArray(questionGroups) }
 
     private enum CodingKeys: String, CodingKey {
-        case part
-        case title
-        case subtitle
+        case part, title, subtitle
         case contentBlocks = "content_blocks"
         case questionGroups = "question_groups"
         case audioUrl = "audio_url"
@@ -718,20 +685,17 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
         return nil
     }
 
-    fileprivate static func rawScoreStats(raw: Int, total: Int) -> (pct: Int, summary: String)? {
-        guard total > 0 else { return nil }
-        let safeRaw = max(0, raw)
-        let denom = max(total, safeRaw)
+    public var rawScoreSummary: String? {
+        guard let rawScore, totalQuestions > 0 else { return nil }
+        let safeRaw = max(0, rawScore)
+        let denom = max(totalQuestions, safeRaw)
         let pct = Int((Double(safeRaw) / Double(denom) * 100.0).rounded())
-        return (pct, "\(safeRaw)/\(denom) (\(pct)%)")
+        return "\(safeRaw)/\(denom) (\(pct)%)"
     }
-
-    public var accuracyPercent: Int? { rawScore.flatMap { Self.rawScoreStats(raw: $0, total: totalQuestions)?.pct } }
-    public var rawScoreSummary: String? { rawScore.flatMap { Self.rawScoreStats(raw: $0, total: totalQuestions)?.summary } }
 
     public var partBreakdown: [String: Int] {
         Self.parseFastFlatIntMap(partBreakdownJSON)
-            ?? DataDomainUtil.decodeNonEmptyPayload(LenientJSON.LossyStringDict<Int>.self, from: partBreakdownJSON) { _ in true }?.values
+            ?? DataDomainUtil.decodeNonEmptyPayload(LenientJSON.LossyIntDict.self, from: partBreakdownJSON) { _ in true }?.values
             ?? [:]
     }
 
@@ -791,10 +755,6 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
             }
             return nil
         }
-    }
-
-    public var criteria: [String: Double] {
-        DataDomainUtil.decodeNonEmptyPayload(LenientJSON.LossyStringDict<Double>.self, from: criteriaJSON) { _ in true }?.values ?? [:]
     }
 }
 
@@ -933,13 +893,13 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
         decodedReview ?? (status == .graded ? WritingReviewPayload.fallback(from: self) : nil)
     }
 
-    public static func decodeExtraImagePaths(from json: String) -> [String] {
+    internal static func decodeExtraImagePaths(from json: String) -> [String] {
         guard !json.isEmpty && json != "[]" else { return [] }
         return LenientJSON.dedupTrimmedStrings(LenientJSON.decodeLossyArray(String.self, from: json))
     }
 
-    public static func encodeExtraImagePaths(_ paths: [String]) -> String {
-        PracticeMaterial.encodeArray(LenientJSON.dedupTrimmedStrings(paths))
+    internal static func encodeExtraImagePaths(_ paths: [String]) -> String {
+        LenientJSON.encodeArray(LenientJSON.dedupTrimmedStrings(paths))
     }
 }
 
@@ -995,8 +955,9 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
     public var effectiveAnalysis: SpeakingTurnAnalysisPayload? { decodedAnalysis ?? SpeakingTurnAnalysisPayload.fallback(from: self) }
     public var hasQuestionAudio: Bool { !questionAudioLocalPath.trimmed.isEmpty || !questionAudioUrl.trimmed.isEmpty }
     public var hasUserAudio: Bool { !userAudioLocalPath.trimmed.isEmpty || !userAudioUrl.trimmed.isEmpty }
-    public var hasTranscript: Bool { !userTranscript.trimmed.isEmpty }
-    public var needsAgyReview: Bool { hasUserAudio && !hasTranscript && decodedAnalysis == nil && turnFeedback.trimmed.isEmpty }
+    public var needsAgyReview: Bool {
+        hasUserAudio && userTranscript.trimmed.isEmpty && decodedAnalysis == nil && turnFeedback.trimmed.isEmpty
+    }
     public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
 }
 
@@ -1074,8 +1035,6 @@ public enum StudyClipPriority: Int, Codable, CaseIterable, Identifiable, Hashabl
         default: return nil
         }
     }
-
-    public static func parse(_ rawInt: Int) -> StudyClipPriority? { StudyClipPriority(rawValue: rawInt) }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
@@ -1434,15 +1393,11 @@ public struct StudyClip: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id
+        case id, note, meaning, priority, skill
         case selectedText = "selected_text"
         case contextSentence = "context_sentence"
         case highlightStart = "highlight_start"
         case highlightEnd = "highlight_end"
-        case note
-        case meaning
-        case priority
-        case skill
         case sourceTest = "source_test"
         case sourceURL = "source_url"
         case isMastered = "is_mastered"
@@ -1487,19 +1442,6 @@ public enum ClipNavigationFilter: Hashable, Sendable {
         case .skill(let s), .source(let s, _), .unclassified(let s): return s
         }
     }
-
-    public var sourceTest: String? {
-        switch self {
-        case .all, .skill: return nil
-        case .source(_, let s): return s
-        case .unclassified: return ""
-        }
-    }
-
-    public var isUnclassified: Bool {
-        if case .unclassified = self { return true }
-        return false
-    }
 }
 
 public struct ClipSourceBucket: Codable, Identifiable, Hashable, Sendable {
@@ -1528,10 +1470,9 @@ public struct ClipSourceBucket: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case skill
+        case skill, count
         case sourceTest = "source_test"
         case displayName = "display_name"
-        case count
         case isUnclassified = "is_unclassified"
         case latestCreatedAt = "latest_created_at"
     }
@@ -1550,9 +1491,8 @@ public struct ClipSkillSourceGroup: Codable, Identifiable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case skill
+        case skill, sources
         case totalCount = "total_count"
-        case sources
     }
 }
 
@@ -1769,10 +1709,7 @@ public struct WritingCriteriaAverage: Codable, Hashable, Sendable {
         [("TR", tr), ("CC", cc), ("LR", lr), ("GRA", gra)].map { CriteriaScoreItem(code: $0.0, label: $0.0, score: $0.1) }
     }
     private enum CodingKeys: String, CodingKey {
-        case tr
-        case cc
-        case lr
-        case gra
+        case tr, cc, lr, gra
         case gradedCount = "graded_count"
     }
 }
@@ -1790,10 +1727,7 @@ public struct SpeakingCriteriaAverage: Codable, Hashable, Sendable {
         [("FC", fc), ("LR", lr), ("GRA", gra), ("P", p)].map { CriteriaScoreItem(code: $0.0, label: $0.0, score: $0.1) }
     }
     private enum CodingKeys: String, CodingKey {
-        case fc
-        case lr
-        case gra
-        case p
+        case fc, lr, gra, p
         case sessionCount = "session_count"
     }
 }
@@ -1867,8 +1801,6 @@ public struct DashboardDiagnostics: Hashable, Sendable {
         self.speakingCriteria = speakingCriteria
         self.recentSpeaking = recentSpeaking
     }
-
-    public static let empty = DashboardDiagnostics()
 }
 
 public struct DashboardSnapshot: Hashable, Sendable {
@@ -1941,11 +1873,11 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
         self.officialExplanation = officialExplanation
     }
 
-    public var optionsJSON: String { PracticeMaterial.encodeArray(options) }
+    public var optionsJSON: String { LenientJSON.encodeArray(options) }
 
     private enum CodingKeys: String, CodingKey {
+        case part, options
         case qNum = "q_num"
-        case part
         case questionType = "question_type"
         case questionText = "question_text"
         case userAnswer = "user_answer"
@@ -1955,7 +1887,6 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
         case transcriptExcerpt = "transcript_excerpt"
         case autoErrorType = "auto_error_type"
         case groupIndex = "group_index"
-        case options
         case officialExplanation = "official_explanation"
     }
 
@@ -2014,10 +1945,6 @@ public struct CapturedObjectiveTestDraft: Codable, Hashable, Sendable {
 
     public var resolvedTotalQuestions: Int { totalQuestions > 0 ? totalQuestions : items.count }
     public var isSingleSection: Bool { resolvedTotalQuestions < BandCalculator.fullTestMinimumQuestions || bandScore == nil }
-    public var accuracyPercent: Int { PracticeLog.rawScoreStats(raw: rawScore, total: resolvedTotalQuestions)?.pct ?? 0 }
-    public var rawScoreSummary: String {
-        PracticeLog.rawScoreStats(raw: rawScore, total: resolvedTotalQuestions)?.summary ?? "\(max(0, rawScore))/0 (0%)"
-    }
 }
 
 public struct CapturedWritingDraft: Codable, Hashable, Sendable {
@@ -2436,29 +2363,23 @@ public enum DateFormatting {
         return ymd
     }
 
-    internal static func parseGregorianISODateFast(
-        _ value: String, calendar: Calendar, timeZone: TimeZone, isCurrentTimeZone: Bool
-    ) -> Date? {
-        guard let ymd = parseGregorianISODateYMD(value) else { return nil }
-        if isCurrentTimeZone && (1970...2099).contains(ymd.year), let local = parseLocalISODateFast(value) { return local }
-        let key = DateCacheKey(packedYMD: packYMD(ymd), timeZone: timeZone)
-        if let cached = isoDateCacheLock.withLock({ isoDateCache[key] }) { return cached }
-        let isUTC = timeZone.secondsFromGMT() == 0 && ["GMT", "UTC", "Etc/GMT", "Etc/UTC"].contains(timeZone.identifier)
-        let resolved: Date? = isUTC
-            ? Date(timeIntervalSince1970: Double(civilDaysFromEpoch(year: ymd.year, month: ymd.month, day: ymd.day)) * 86_400.0)
-            : calendarMidnight(year: ymd.year, month: ymd.month, day: ymd.day, calendar: calendar, timeZone: timeZone)
-        guard let date = resolved else { return nil }
-        isoDateCacheLock.withLock {
-            if isoDateCache.count >= 512 { isoDateCache.removeAll(keepingCapacity: true) }
-            isoDateCache[key] = date
-        }
-        return date
-    }
-
     public static func parseISODate(_ value: String, calendar: Calendar = .current) -> Date? {
         if calendar.identifier == .gregorian {
+            guard let ymd = parseGregorianISODateYMD(value) else { return nil }
             let tz = calendar.timeZone
-            return parseGregorianISODateFast(value, calendar: calendar, timeZone: tz, isCurrentTimeZone: tz == TimeZone.current)
+            if tz == TimeZone.current && (1970...2099).contains(ymd.year), let local = parseLocalISODateFast(value) { return local }
+            let key = DateCacheKey(packedYMD: packYMD(ymd), timeZone: tz)
+            if let cached = isoDateCacheLock.withLock({ isoDateCache[key] }) { return cached }
+            let isUTC = tz.secondsFromGMT() == 0 && ["GMT", "UTC", "Etc/GMT", "Etc/UTC"].contains(tz.identifier)
+            let resolved: Date? = isUTC
+                ? Date(timeIntervalSince1970: Double(civilDaysFromEpoch(year: ymd.year, month: ymd.month, day: ymd.day)) * 86_400.0)
+                : calendarMidnight(year: ymd.year, month: ymd.month, day: ymd.day, calendar: calendar, timeZone: tz)
+            guard let date = resolved else { return nil }
+            isoDateCacheLock.withLock {
+                if isoDateCache.count >= 512 { isoDateCache.removeAll(keepingCapacity: true) }
+                isoDateCache[key] = date
+            }
+            return date
         }
         guard let ymd = parseSplitYMD(value), (1...12).contains(ymd.month), (1...31).contains(ymd.day) else { return nil }
         return calendarMidnight(
