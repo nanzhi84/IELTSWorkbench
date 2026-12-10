@@ -1,0 +1,429 @@
+# IELTS Workbench 本地可观测性规范
+
+本文档定义 `IELTS Workbench` 的本地可观测性架构原则、SQLite Schema v8.1 观测表与索引字典、跨表时区契约、事件与性能指标口径、抓取链路遥测与审计规则、统一日志与脱敏护栏，以及数据留存和健康预算。
+
+全部表结构、枚举常量与采样实现以 [init_db.py](../../scripts/init_db.py)、[ObservabilityModels.swift](../../app/Sources/Data/ObservabilityModels.swift)、[DatabaseManager.swift](../../app/Sources/Data/DatabaseManager.swift)、[DatabaseManager+Observability.swift](../../app/Sources/Data/DatabaseManager+Observability.swift)、[ObservabilityRecorder.swift](../../app/Sources/Data/ObservabilityRecorder.swift)、[RuntimePerfSampler.swift](../../app/Sources/Data/RuntimePerfSampler.swift) 与 [CaptureQualityAuditor.swift](../../app/Sources/Data/CaptureQualityAuditor.swift) 为事实源。
+
+---
+
+## 1. 架构原则与红线
+
+### 1.1 本地单源与领域红线
+
+1. **本地 SQLite 单源**：全部观测数据与业务数据同库存储于本地 SQLite（默认 `data/ielts.db`，启用 `WAL` 模式，`PRAGMA busy_timeout = 5000`），避免引入独立日志库、外部守护进程或额外存储格式。
+2. **零云端上传与零后台 AI**：严格遵守 [AGENTS.md](../../AGENTS.md) 红线。客户端严禁向任何远端服务上报遥测、崩溃或行为数据，严禁调用 `agy -p`、拉起 Agent 子进程或请求外部 LLM API；巡检与分析仅由用户在本地通过 `ielts-cli`、系统 `log` 工具、菜单栏只读诊断面板或手动打开本地 AI Coding Agent 完成。
+3. **视图层零重渲染隔离**：`observabilityRecorder` 严禁标记为 `@Published`、`@ObservedObject` 或 `@StateObject`；临时追踪对象（如 `ReviewDwellTracker`、`ReadingPartTrackingBox`）均为非观察引用类型；所有视图接收默认值为 `nil` 的 `observabilityRecorder: ObservabilityRecorder? = nil`，确保预览与测试零副作用。
+
+### 1.2 零空闲轮询与按需落盘
+
+1. **严禁空闲轮询定时器**：应用层与视图层禁止引入 `Timer.scheduledTimer`、`Timer.publish`、`DispatchSource.makeTimerSource` 或 `CADisplayLink` 作为心跳、看门狗或周期采样器（受 [test_obs_ui_runtime.py](../../tests/test_obs_ui_runtime.py) 静态门禁约束）。
+2. **`CFRunLoopObserver` 主线程卡顿监测**：`MainThreadHangObserver` 在主线程 RunLoop 注册 `.entry`/`.afterWaiting`/`.beforeTimers`（起始）与 `.beforeWaiting`/`.exit`（结束）两枚 `CFRunLoopObserver`，以 `mach_absolute_time()`（活跃时钟，排除休眠时长）测量单轮主线程执行耗时；仅在单轮耗时达到阈值（默认 `250ms`，下限 `16ms`）时触发回调并记录 `fluidity/hang_ms`，进程空闲等待时零唤醒、零 CPU 消耗。
+3. **合并批量异步落盘与退避防风暴**：`ObservabilityRecorder` 默认配置 `flushBatchSize = 20`、`flushIntervalSeconds = 8.0`、`maxBufferedItems = 512`。缓冲为空时不挂任何延时任务；缓冲非空时合并启动单次 `.utility` 延时任务，达到 `flushBatchSize` 时立即触发落盘。`performFlush()` 通过 `database.performAsync(qos: .utility)` 在后台队列执行写库，避免阻塞 actor。写库失败时记录 `ObsLog.observability.error` 并写入内存近期错误环形缓冲（最多保留 30 条，供菜单栏诊断窗口只读查看），将批次放回队头并按 `2s` 起步、上限 `60s` 的指数退避重试，退避期间屏蔽达到 `flushBatchSize` 引发的连续撞库风暴。
+4. **自健康指标聚合**：缓冲溢出（优先依次淘汰 `uiEvents`、`perfSamples`、`audioSpans`、`captureRuns` 最旧条目）与落盘失败计数在每次刷盘前及退出前经 `recordSelfHealthIfNeeded()` 增量汇总写入 `obs_perf_samples`（`obs_dropped_overflow`、`obs_failed_flush`）。
+5. **批量截图门禁与冒烟模式**：当检测到 `IELTS_CAPTURE_DIR` 或 `IELTS_CAPTURE_OUTPUT_DIR` 非空（UI 离线批量截图模式）时，全量关闭 `ObservabilityRecorder`、`MXMetricManager` 订阅与启动后台维护；运行真 GUI 观测冒烟验证时可设置 `IELTS_OBS_SMOKE=1`，保持录制器开启并在 TTI 落盘及异步刷盘完成后自动退出。
+
+### 1.3 `databaseChangeToken` 隔离与真只读契约
+
+1. **`databaseChangeToken` 隔离**：`DatabaseManager.databaseChangeToken()` 返回 `"me:<mutationEpoch>|ext:<externalChangeEpoch>"`（探针异常时返回 `"me:<mutationEpoch>|ext:fallback"`）。该令牌不读取主库或 `-wal` 文件 `stat`，也不直接拼接同进程多连接易受内部写自增影响的原始 `PRAGMA data_version`：
+   - 观测写统一经由 `performObservabilityWrite` 串行提交，不递增业务 `mutationEpoch`，不清空业务读缓存；提交完成后立即刷新独立只读探针连接 `versionCheckConn` 的 `lastObservedDataVersion`。
+   - 仅当外部进程（如用户手动通过 AGY 写库）引发 `PRAGMA data_version` 相对上次观测值变化时，才递增 `externalChangeEpoch` 并失效全量读缓存。
+   - 前台热恢复通过 `DatabaseManager.hasExternalChange(from:to:)` 比较 `ext:` 段，确保切出前台刷盘观测数据不会误判为外部库变更，避免击穿热恢复缓存。
+2. **真只读数据库连接**：`DatabaseManager(path:readOnly: true)` 使用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON` 打开数据库，直接跳过目录创建、建表与迁移 DDL，任何写路径均抛出 `DatabaseError.readOnlyDatabase`。所有只读巡检子命令均经由此路径运行，可在 `chmod 444` 只读文件与 `chmod 555` 只读目录下无损执行，不会在路径拼错时意外创建空库，也不会改写历史备份文件。
+3. **读连接自愈与运行时统计**：读连接池容量为 4，遇 `SQLITE_CORRUPT`、`SQLITE_IOERR`、`SQLITE_SCHEMA`、`SQLITE_NOTADB` 或 `SQLITE_PROTOCOL` 时自动销毁重建连接；所有 `sqlite3_bind_*` 均校验返回码；单次 `SQLITE_BUSY`/`SQLITE_LOCKED` 最多退避重试 6 次并累加 `busy_retry_count`，单条 SQL 耗时达到 `100ms`（`slowQueryThresholdNs = 100_000_000`）时写入 `ObsLog.database.warning` 并累加 `slow_query_count`。
+4. **附件索引防毁损**：`AttachmentStore` 对 `data/attachments/media_url_index.json` 使用 `flock` 互斥（失败抛 `AttachmentStoreError.lockFailed`）；严格区分文件不存在（`ENOENT`）与 JSON 损坏，遇损坏先备份为 `.corrupt.<timestamp>`，读路径绝不覆写清空，孤儿清理遇损坏立即中止；本地缓存命中与存在性校验均通过 `stat` 验证 `st_size > 0`。
+
+---
+
+## 2. Schema v8.1 完整字典与时区契约
+
+当前数据库基线为 **Schema v8.1**（`PRAGMA user_version = 801`，`settings.schema_version = '8.1'`）。从 v8.0（`user_version = 800`）升级至 v8.1 为无损幂等迁移：新增 `obs_sessions` 表，为 `obs_capture_runs` 追加 4 列，并新增 6 个观测/诊断索引。
+
+### 2.1 观测表清单（5 张）
+
+#### 1) `obs_sessions`（v8.1 新增，会话版本与环境元表）
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `session_id` | `TEXT PRIMARY KEY` | 会话 UUID（小写），与其余 4 张 `obs_*` 表的 `session_id` 关联 |
+| `started_at` | `TEXT NOT NULL` | 会话启动时间（UTC ISO-8601） |
+| `ended_at` | `TEXT` | 会话正常退出时间（UTC ISO-8601）；崩溃或强杀时为 `NULL` |
+| `app_version` | `TEXT` | `Info.plist` 中的 `CFBundleShortVersionString` |
+| `build_version` | `TEXT` | `Info.plist` 中的 `CFBundleVersion`（构建号，来自 `git rev-list --count HEAD`） |
+| `git_sha` | `TEXT` | `Info.plist` 中的 `IELTSGitSHA`（12 位短 SHA，脏工作区带 `-dirty`） |
+| `os_version` | `TEXT` | `ProcessInfo.operatingSystemVersionString` |
+| `schema_version` | `TEXT` | 开库时的 Schema 版本（如 `8.1`） |
+| `process_name` | `TEXT` | 进程名（如 `IELTSWorkbench`、`ielts-cli`） |
+
+#### 2) `obs_ui_events`（交互、导航与运行时健康事件流）
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 自增主键 |
+| `session_id` | `TEXT NOT NULL` | 所属会话 ID |
+| `ts` | `TEXT NOT NULL` | 事件发生时间（UTC ISO-8601） |
+| `event_type` | `TEXT NOT NULL` | 事件类型枚举（见第 3.1 节 `ObsUIEventType`） |
+| `entity_type` | `TEXT` | 关联实体类别（如 `test`、`practice_log`、`question`、`clip`、`web`、`ui`） |
+| `entity_id` | `TEXT` | 关联实体标识（如 `log_id`、`q_num`、`clip_id`、页面分段名） |
+| `duration_ms` | `INTEGER` | 停留或操作耗时（毫秒，可空） |
+| `meta_json` | `TEXT` | 紧凑有序 JSON 扩展字段（写入前自动经 `ObsSanitizer` 脱敏） |
+
+#### 3) `obs_audio_play_spans`（听/口语音频有效播放区间）
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 自增主键 |
+| `session_id` | `TEXT NOT NULL` | 所属会话 ID |
+| `ts` | `TEXT NOT NULL` | 播放段结算时间（UTC ISO-8601） |
+| `log_id` | `INTEGER NOT NULL` | 关联业务记录 ID（听力对应 `practice_logs.id`；口语按场次/轮次约定关联） |
+| `part_index` | `INTEGER NOT NULL` | 音频所属 Part 编号（听力 `1..4`，口语 `1..3`） |
+| `start_sec` | `REAL NOT NULL` | 播放起始秒数（`>= 0`） |
+| `end_sec` | `REAL NOT NULL` | 播放结束秒数（满足 `end_sec - start_sec >= 0.5`） |
+| `playback_rate` | `REAL NOT NULL DEFAULT 1.0` | 播放倍速（`> 0`） |
+| `trigger` | `TEXT NOT NULL` | 触发来源（见第 3.2 节） |
+
+#### 4) `obs_capture_runs`（抓取链路单次执行与质量审计记录）
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 自增主键 |
+| `run_id` | `TEXT NOT NULL UNIQUE` | 单次抓取执行唯一 ID（支持 `ON CONFLICT(run_id) DO UPDATE` 幂等补全） |
+| `session_id` | `TEXT NOT NULL` | 所属会话 ID |
+| `ts` | `TEXT NOT NULL` | 本次执行落盘时间（UTC ISO-8601） |
+| `source_url` | `TEXT NOT NULL` | 脱敏后的抓取源 URL |
+| `page_kind` | `TEXT NOT NULL` | 页面类别（`listening`、`reading`、`writing`、`writing_task1`、`writing_task2`、`speaking` 等） |
+| `capture_fingerprint` | `TEXT` | 套题/作答去重指纹 |
+| `outcome` | `TEXT NOT NULL` | 执行终态（见第 3.4 节 `ObsCaptureOutcome`） |
+| `js_retries` | `INTEGER NOT NULL DEFAULT 0` | JS 侧自动退避重试次数 |
+| `parse_ms` | `REAL NOT NULL DEFAULT 0` | Swift 结构化解析耗时（毫秒） |
+| `media_ms` | `REAL NOT NULL DEFAULT 0` | 音频/图表媒体缓存耗时（毫秒） |
+| `db_ms` | `REAL NOT NULL DEFAULT 0` | 业务库落盘耗时（毫秒） |
+| `payload_bytes` | `INTEGER NOT NULL DEFAULT 0` | 原始抓取负载字节数 |
+| `error_code` | `TEXT` | 规范化错误码（如 `invalid_json`、`snapshot_fallback`、`media_download_failed`） |
+| `error_detail` | `TEXT` | 脱敏并截断（≤ 512 字符）的错误详情 |
+| `raw_capture_id` | `INTEGER` | 关联的 `raw_captures.id`（用于 `obs-raw-capture --id` 下钻） |
+| `quality_json` | `TEXT` | `CaptureQualityMetrics` 紧凑 JSON |
+| `anomalies_json` | `TEXT` | `[CaptureQualityAnomaly]` 紧凑 JSON（无异常时为 `[]`） |
+| `richness_before` | `INTEGER` | 覆盖/升级前库内既有富度分（`detailScore`） |
+| `richness_after` | `INTEGER` | 本次解析结果的富度分（`detailScore`） |
+| `meta_json` | `TEXT` | 扩展遥测 JSON（含 `route_to_dispatch_ms`、`js_capture_ms`、`eval_js_ms`、`recent_errors`、媒体缓存命中/下载拆分、兜底拒因等） |
+| `saved_log_id` | `INTEGER` | **v8.1 新增**：本次落盘写入的业务记录主键 ID |
+| `target_table` | `TEXT` | **v8.1 新增**：`saved_log_id` 对应的目标业务表名（`practice_logs`、`writing_submissions`、`speaking_sessions` 等） |
+| `attempt_group_id` | `TEXT` | **v8.1 新增**：同页抓取尝试组 ID（由 JS 侧生成，串联同页防抖、退避重试、手动重抓与失败上报） |
+| `parse_source` | `TEXT` | **v8.1 新增**：解析来源标记（`api_split`、`api_direct`、`ssr_next_data`、`dom_fallback`、`snapshot_fallback`） |
+
+#### 5) `obs_perf_samples`（启动、流畅度、资源与稳定性指标样本）
+
+| 列名 | 类型与约束 | 说明 |
+|---|---|---|
+| `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | 自增主键 |
+| `session_id` | `TEXT NOT NULL` | 所属会话 ID |
+| `ts` | `TEXT NOT NULL` | 采样时间（UTC ISO-8601） |
+| `sample_kind` | `TEXT NOT NULL` | 指标大类（`launch`、`fluidity`、`memory`、`cpu`、`energy`、`disk`、`stability`） |
+| `metric_name` | `TEXT NOT NULL` | 指标名（见第 3.3 节） |
+| `value` | `REAL NOT NULL` | 有限浮点数采样值（非有限值落盘前丢弃） |
+| `unit` | `TEXT NOT NULL` | 计量单位（`ms`、`bytes`、`pct`、`count`、`level`、`wakeups_per_s`、`s`） |
+| `meta_json` | `TEXT` | 采样上下文元数据（如 `checkpoint`、`clock_source`、`db_changed`、`source`、MetricKit 截断堆栈等） |
+
+### 2.2 全部索引清单
+
+以下 16 个 `obs_*` 索引与 1 个关联诊断索引由 `init_db.py` 与 `DatabaseManager.swift` 双端同步维护（标注「v8.1 新增」的 6 个索引覆盖时间窗扫描、会话筛选、`attempt_group_id` 串联与快照队列查询）：
+
+| 索引名 | 所属表与定义 | 主要服务的查询 |
+|---|---|---|
+| `idx_obs_ui_events_ts` | `obs_ui_events(ts)` | 时间窗范围查询与按 TTL 清理 |
+| `idx_obs_ui_events_session_ts` | `obs_ui_events(session_id, ts)` | 按会话筛选事件流与近期会话聚合 |
+| `idx_obs_ui_events_type_ts` | `obs_ui_events(event_type, ts)` | 按事件类型筛选与 `GROUP BY event_type` |
+| `idx_obs_ui_events_entity` | `obs_ui_events(entity_type, entity_id)` | 高频套题/错题/词句实体统计 |
+| `idx_obs_audio_spans_log_part` | `obs_audio_play_spans(log_id, part_index)` | 听力/口语分 Part 播放聚合与热区关联 |
+| `idx_obs_audio_spans_ts` | `obs_audio_play_spans(ts)` | 时间窗过滤与 TTL 清理 |
+| `idx_obs_audio_spans_session` | `obs_audio_play_spans(session_id, ts)` | **v8.1 新增**：按会话过滤音频播放段 |
+| `idx_obs_capture_runs_ts` | `obs_capture_runs(ts)` | 时间窗审计、清理与最新记录倒序 |
+| `idx_obs_capture_runs_outcome_ts` | `obs_capture_runs(outcome, ts)` | 按终态分布统计与失败记录下钻 |
+| `idx_obs_capture_runs_fingerprint` | `obs_capture_runs(capture_fingerprint)` | 按指纹查询历史最新富度分 |
+| `idx_obs_capture_runs_raw_capture` | `obs_capture_runs(raw_capture_id) WHERE raw_capture_id IS NOT NULL` | `raw_captures` 反向关联及清理保护白名单 |
+| `idx_obs_capture_runs_session` | `obs_capture_runs(session_id, ts)` | **v8.1 新增**：按会话筛选抓取记录 |
+| `idx_obs_capture_runs_group` | `obs_capture_runs(attempt_group_id) WHERE attempt_group_id IS NOT NULL` | **v8.1 新增**：按 `attempt_group_id` 串联同页多次抓取 |
+| `idx_obs_perf_samples_kind_metric_ts` | `obs_perf_samples(sample_kind, metric_name, ts)` | 按类别与指标名做分位数聚合 |
+| `idx_obs_perf_samples_ts` | `obs_perf_samples(ts)` | **v8.1 新增**：全表时间窗扫描与 TTL 清理 |
+| `idx_obs_perf_samples_session` | `obs_perf_samples(session_id, ts)` | **v8.1 新增**：按会话筛选性能指标 |
+| `idx_raw_captures_status_created` | `raw_captures(status, created_at DESC, id DESC)` | **v8.1 新增**：待解析/失败快照倒序检索 |
+
+### 2.3 时区契约与跨表 SQL 换算
+
+1. **`obs_*` 表统一采用 UTC ISO-8601**：`obs_sessions.started_at`/`ended_at` 与其余 4 张 `obs_*` 表的 `ts` 列均由 `ObsTimestamp` 使用 `gmtime_r` 格式化为 `YYYY-MM-DDTHH:MM:SS.sssZ`（固定 24 字符）。字符串比较与时间先后顺序完全一致，可直接走索引范围扫描（例如 `WHERE ts >= '2026-12-01T00:00:00.000Z'`）。
+2. **业务表与 `raw_captures` 采用本机本地时间**：`practice_logs.created_at`、`writing_submissions.created_at`/`graded_at`、`speaking_sessions.created_at`/`updated_at`、`study_clips.created_at`/`updated_at`、`raw_captures.created_at` 等均以 SQLite `datetime('now', 'localtime')` 写入 `YYYY-MM-DD HH:MM:SS`（无时区后缀）。
+3. **跨表时间关联规则**：严禁直接比较裸 `obs_*.ts` 与裸 `*.created_at`。跨表关联时必须显式对齐到同一时区：
+
+```sql
+-- 方式 A：将 obs_* 的 UTC 时间转为本机时间再与业务表/raw_captures 对比
+SELECT r.run_id,
+       datetime(r.ts, 'localtime') AS run_local_ts,
+       rc.id AS raw_capture_id,
+       rc.created_at AS raw_local_ts
+FROM obs_capture_runs r
+JOIN raw_captures rc ON rc.id = r.raw_capture_id
+WHERE datetime(r.ts, 'localtime') >= datetime('now', 'localtime', '-7 days');
+
+-- 方式 B：将业务表/raw_captures 的本地时间转为 UTC 再与 obs_* 对比
+SELECT rc.id, rc.status, datetime(rc.created_at, 'utc') AS raw_utc_ts
+FROM raw_captures rc
+WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
+```
+
+---
+
+## 3. 事件与指标字典
+
+### 3.1 `ObsUIEventType` 完整字典（25 项）
+
+| `event_type` | 分组 | 典型 `entity_type` / `entity_id` | `duration_ms` 与核心 `meta_json` 说明 |
+|---|---|---|---|
+| `tab_switch` | 导航 | `tab` / 目标侧栏页名 | 记录上一活跃页停留时长 `duration_ms`；退出前结算最后活跃页 |
+| `window_focus` | 生命周期 | `window` / `become_active` 等 | 须位于 `0.15s` 防抖之后触发，避免高频重复；开库前早期事件暂存缓冲后补录 |
+| `practice_nav` | 刷题 | `practice` / 入口或路由 | 刷题页入口切换（剑雅/模考/真经）与路由跳转 |
+| `test_open` | 复盘 | `test` 或 `practice_log` / 记录 ID | 打开套题复盘页，与 `test_leave` 成对统计 |
+| `test_leave` | 复盘 | `test` 或 `practice_log` / 记录 ID | 离开套题复盘页并结算该次停留 `duration_ms` |
+| `part_switch` | 复盘 | `part` / Part 编号 | 听/读复盘切换 Part 或 Passage |
+| `question_click` | 复盘 | `question` / `<log_id>:Q<n>` 或题号 | 点击右侧错题定位原文或触发回放 |
+| `transcript_block_click` | 复盘 | `transcript_block` / `block_id` | 点击阅读段落或听力脚本分句 |
+| `review_action` | 复盘 | `review` / 动作类型 | 错因与蒙对标记修改、写作/口语右栏切换、口语 Turn 切换等操作 |
+| `dashboard_action` | 总览 | `dashboard` / 动作或科目名 | 总览四科切换、手动刷新等高频动作 |
+| `plan_task_click` | 总览 | `plan_task` / `task_id` | 点击计划任务跳转或勾选完成 |
+| `clip_open` | 词句 | `clip` / `clip_id` | 在词句页选中查看单条词句详情 |
+| `clip_recall` | 词句 | `clip` / `clip_id` | 词句巩固单题提取结果与阶梯推进 |
+| `clip_save` | 词句 | `clip` / `clip_id` 或 `skill` | 划词入库结果（`skill`、`inserted`、`has_note`、`trigger`） |
+| `clip_action` | 词句 | `clip` / 动作名 | 词句搜索、筛选、排序、权重调整、标记掌握与删除 |
+| `sprint_session` | 词句 | `sprint` / 会话标识 | 词句巩固冲刺起止、净耗时 `duration_ms`（接入窗口生命周期暂停/恢复）与通过率 |
+| `dict_lookup` | 词句 | `dict` / 查词来源 | 本地查词气泡触发与耗时 |
+| `capture_sheet_open` | 抓取 | `capture_sheet` / 页面类别 | 手动打开抓取确认 Sheet |
+| `capture_queued` | 抓取 | `capture` / `page_kind` | 抓取任务进入解析/下载队列 |
+| `ui_error` | 故障诊断 | `source_module` / 错误码 | 统一记录所有错误 Toast/告警（含音频加载、图片解码、词句读取失败），同步写 `ObsLog.error` 与近期错误缓冲 |
+| `web_health` | Web 健康 | `web` / 事件子类型 | 记录 `WKWebContent` 进程终止（含 30s 内崩溃次数与是否触发手动恢复）、非取消类导航失败（保留 `domain`/`code`/`provisional`、脱敏 host+path）、脚本注入/加载失败、内容规则编译失败 |
+| `auth_state` | 登录态 | `auth` / 状态值 | 仅在登录态真实跃迁、收到 `api_401`/`api_7206`、`dom_api_conflict` 或 4 次探测未决时记录（附白名单 `reason`，严禁记凭证） |
+| `media_gate` | 媒体下载 | `media_gate` / 触发原因 | `MediaDownloadGate` 触发 429/401/403 冷却或 5 分钟请求预算耗尽时的告警 |
+| `memory_purge` | 内存治理 | `memory` / `warning` 或 `critical` | 响应系统内存压力执行 `ViewsMemoryCacheRegistry.purgeAll()` 的处理器数量、耗时与前后足迹变化 |
+| `hotkey_action` | 快捷操作 | `hotkey` / 快捷键标识 | `WindowKeyDownMonitor` 快捷键命中记录 |
+
+### 3.2 音频播放段口径（`obs_audio_play_spans`）
+
+- **最短持久化阈值**：`ObsAudioPlaySpanDraft.minimumPersistedDurationSec = 0.5` 秒。单次播放跨度小于 `0.5s` 或起止时间/倍速非有限正数时不入库，累加至 `ObservabilityRecorderStats.dropped_short_audio_span_count`。
+- **标准触发源**：核心枚举 `ObsAudioTrigger` 包含 `play_button`、`seek`、`replay`；复盘组件另使用细粒度标签 `question_replay`（点击错题前推 3 秒回放）、`marker_tick`（时间轴定位点点击）以及口语音频回放触发标识。
+- **重听热区算法**：`fetchObservabilitySummary` 批量查询对应 `practice_materials.content_blocks_json`（分块 500 个 `log_id` 一批，消除 N+1），计算播放段 `[start_sec, end_sec]` 与各脚本句段的时间重叠，按命中次数与累计重叠秒数倒序输出 `transcript_block_heat`。
+
+### 3.3 `ObsPerfMetricName` 与性能指标完整字典
+
+`ObsPerfSampleKind` 包含 7 类枚举：`launch`、`fluidity`、`memory`、`cpu`、`energy`、`disk`、`stability`。
+
+#### A. 启动与恢复（`sample_kind = 'launch'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `pre_main_ms` | `ms` | 通过 `sysctl(KERN_PROC_PID)` 读取 `kp_proc.p_starttime` 与 `gettimeofday` 作差（`ObsLaunchClock.processAgeAtMainMs`）。属于 **wall-clock 语义**，在 `meta_json` 中显式标注 `"clock_source":"wall_clock_proc_starttime"`。重编 ad-hoc 包首次启动因 AMFI/Gatekeeper 扫描可能呈双峰分布，禁止与 post-main 单调时钟起点混算。 |
+| `did_finish_launching_ms` | `ms` | 自 `ObsLaunchClock.mainEntryUptimeNs`（`mach_continuous_time()`）起算至 `applicationDidFinishLaunching` 回调的耗时。 |
+| `db_open_ms` | `ms` | 本地 SQLite 打开与冷启动探针（`coldOpenProbeSQL`）或迁移完成的耗时。 |
+| `initial_query_ms` | `ms` | 首屏初始总览数据加载完成耗时。 |
+| `first_frame_ms` | `ms` | 自 `mainEntryUptimeNs` 起算至主窗口首帧 `CATransaction` 提交完成的耗时。 |
+| `tti_ms` | `ms` | 经 `ObsLaunchClock.computeMonotonicTTIMs(firstFrameMs:initialQueryMs:)` 在「首帧渲染」与「首屏查库」两者皆就绪后结算，**强制满足冷启动单调序约束**：`did_finish_launching_ms <= first_frame_ms <= tti_ms`。 |
+| `warm_resume_ms` | `ms` | 窗口从后台切回前台完成状态同步的耗时；`meta_json` 标注 `db_changed`（`"0"` 或 `"1"`，由 `DatabaseManager.hasExternalChange(from:to:)` 判定）。 |
+
+#### B. 流畅度与交互响应（`sample_kind = 'fluidity'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `hang_ms` | `ms` | 主线程卡顿时长。日常本地真来源为 `MainThreadHangObserver`（`CFRunLoopObserver`，默认阈值 `250ms`，`meta_json` 含 `source: "runloop_observer"` 与活跃页/分段）；同时兼容 MetricKit `MXHangDiagnostic`（`source: "metrickit"`）。 |
+| `render_ms` | `ms` | 视图渲染模型构建（`buildRenderModel`）或总览数据模型装配超过 `50ms` 阈值时按需落盘的耗时。 |
+| `audio_load_ms` | `ms` | 本地音频从发起加载至 `readyToPlay` 的耗时（慢路径采样）。 |
+| `image_load_ms` | `ms` | 作文图表与题目大图解码加载耗时（慢路径采样）。 |
+
+#### C. 内存与缓存回收（`sample_kind = 'memory'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `phys_footprint_bytes` | `bytes` | 主进程物理内存足迹（优先 `task_vm_info.phys_footprint`，回退 `rusage_info_v4.ri_phys_footprint`）。 |
+| `peak_footprint_bytes` | `bytes` | 主进程生命周期峰值足迹（`max(ri_lifetime_max_phys_footprint, phys_footprint)`）。 |
+| `compressed_bytes` | `bytes` | 主进程压缩内存字节（`task_vm_info.compressed`）。采用**稀疏落盘**：仅在值 `> 0` 或较上次采样发生变化时写入，消除内存充裕时 100% 恒零行噪音。 |
+| `webkit_phys_footprint_bytes` | `bytes` | 通过 `proc_listchildpids` 遍历当前进程子进程并经 `proc_pid_rusage` 累加 `ri_phys_footprint`（覆盖 `WKWebContent` 等 WebKit 子进程），仅总值 `> 0` 时写入。 |
+| `metrickit_peak_footprint_bytes` | `bytes` | MetricKit `MXMetricPayload.memoryMetrics.peakMemoryUsage` 独立指标名，与 `RuntimePerfSampler` 的 `peak_footprint_bytes` 隔离存储，避免不同统计周期与口径混桶。 |
+| `purge_reclaimed_bytes` | `bytes` | 收到系统内存压力信号执行 `ViewsMemoryCacheRegistry.purgeAll()` 前后的 `phys_footprint_bytes` 回收差值。 |
+
+#### D. CPU 与数据库耗时（`sample_kind = 'cpu'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `active_cpu_pct` | `pct` | 两次采样区间内的进程 CPU 占用率（`(deltaUser + deltaSystem) / elapsedWallNs * 100`），要求间隔 `>= 1ms`。 |
+| `thread_count` | `count` | 当前 Mach 线程数（`task_threads`）。 |
+| `slow_query_ms` | `ms` | SQLite 单条查询达到 `>= 100ms` 阈值时记录的耗时。 |
+| `metrickit_cumulative_cpu_s` | `s` | MetricKit `MXMetricPayload.cpuMetrics.cumulativeCPUTime` 累计 CPU 秒数（扩展指标名）。 |
+
+#### E. 能耗与热状态（`sample_kind = 'energy'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `idle_wakeups_per_s` | `wakeups_per_s` | 两次采样区间内 `(deltaPkgIdleWakeups + deltaInterruptWakeups) / elapsedSec`。 |
+| `thermal_state` | `level` | 系统热状态档位（`0=nominal`、`1=fair`、`2=serious`、`3=critical`）。采用**稀疏落盘**：仅在档位 `> 0` 或状态变化时写入（附 `label` 元数据）。 |
+
+#### F. 磁盘与数据库体积（`sample_kind = 'disk'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `disk_writes_bytes` | `bytes` | 进程累计写盘字节（`max(ri_logical_writes, ri_diskio_byteswritten)`，`meta_json` 同时附两者明细）。 |
+| `disk_writes_delta_bytes` | `bytes` | 相对上次采样的增量写盘字节（非负时写入），用于定位单段操作写放大。 |
+| `metrickit_disk_writes_bytes` | `bytes` | MetricKit `MXMetricPayload.diskIOMetrics.cumulativeLogicalWrites` 独立指标名，避免与 `RuntimePerfSampler` 累计桶混杂。 |
+| `db_file_bytes` | `bytes` | 运行时对主库文件 `data/ielts.db` 执行 `stat` 得到的字节数（`WorkbenchController` 采样）。 |
+| `db_wal_bytes` | `bytes` | 运行时对 `data/ielts.db-wal` 执行 `stat` 得到的字节数，用于监控 WAL 水位。 |
+
+#### G. 稳定性与自健康（`sample_kind = 'stability'`）
+
+| `metric_name` | 单位 | 采集方式与语义约束 |
+|---|---|---|
+| `crash_count` | `count` | 崩溃计数（MetricKit `MXCrashDiagnostic` 或 WebKit 内容进程崩溃统计）。MetricKit 诊断在 `meta_json` 中保留截断至约 8KB 的 `callStackTree` JSON 以及 `exceptionType`/`signal`/`terminationReason`。 |
+| `hang_count` | `count` | MetricKit `MXHangDiagnostic` 次数。 |
+| `abnormal_exit_count` | `count` | MetricKit 前台异常退出、bad access 与 watchdog 退出总次数（`meta_json` 保留分项明细）。 |
+| `db_busy_retries` | `count` | SQLite 发生 `SQLITE_BUSY`/`SQLITE_LOCKED` 退避重试的计数。 |
+| `obs_dropped_overflow` | `count` | `ObservabilityRecorder` 因超出 `maxBufferedItems = 512` 丢弃条目的增量（`meta_json.total_dropped` 记累计值）。 |
+| `obs_failed_flush` | `count` | `ObservabilityRecorder` 异步落盘失败的增量（`meta_json.total_failed` 记累计值）。 |
+| `metrickit_*` 扩展计数 | `count` | 包括 `metrickit_metric_payload_count`、`metrickit_cpu_exception_count`、`metrickit_disk_exception_count`。 |
+
+### 3.4 抓取链路遥测、`parse_source` 与质量审计口径
+
+#### 1) JS 桥接层遥测字段（[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js)）
+
+自动抓取 IPC 信封、手动 `capture()` 与 `autoCaptureFailed` IPC 统一透传以下可观测字段（由 Swift 侧解析并结合 Swift 端 `eval_js_ms` 写入 `obs_capture_runs.attempt_group_id` 与 `meta_json`）：
+
+| 字段 | 类型 | 语义与生命周期 |
+|---|---|---|
+| `attempt_group_id` | `string` | 格式 `ag_<ts36>_<seq>_<rand>`。冷加载或真实路由切换时生成；同页防抖、退避重试、`incomplete_retry`、`retryAutoCapture`、手动 `capture()` 与 `autoCaptureFailed` 共用同一 ID，真实路由切换才重置。 |
+| `route_to_dispatch_ms` | `number` | 从进入当前路由到发出自动抓取 IPC 或手动 `capture()` 完成的耗时（ms，2 位小数，非负）。 |
+| `js_capture_ms` | `number` | 自动抓取为 `capture()` + `JSON.stringify` 总耗时（ms）；手动为 `capture()` 执行耗时（ms）。 |
+| `recent_errors` | `array` | 有界环形缓冲（最多 5 条 `[{stage, name, msg}]`），`msg` 最长 160 字符并前置脱敏 Cookie/Bearer/token/ticket/邮箱/手机号；包含 `tryRun`/`safeRun` 捕获及匹配桥接白名单的 `window.error`/`unhandledrejection`（5s 窗口限频 ≤ 3 条且连续去重）。 |
+| `diagnostics` | `object` | 按路由重置计数（`js_errors`、`trimmed_excerpt`、`evicted_result_api`）及页生命周期累计计数（`total_js_errors`、`total_trimmed_excerpt`、`total_evicted_result_api`）。 |
+| 登录态 `reason` | `string` | `ieltsWorkbenchLoginState` 白名单无凭证诊断原因：`api_401`、`api_7206`、`api_logout`、`api_not_login`、`api_auth_info`、`dom_logged_in`、`dom_logged_out`、`dom_api_conflict`、`cookie_change`、`poll_unresolved` 等。 |
+
+#### 2) 抓取终态与解析来源枚举
+
+- **`ObsCaptureOutcome`（8 项）**：
+  - 成功类：`saved`（新写入）、`upgraded`（以更高富度覆盖升级）
+  - 幂等/取消类：`skipped_duplicate`（指纹已存在且无更优数据）、`cancelled_superseded`（被新路由或新抓取取代）、`user_dismissed`（用户在确认弹窗取消）
+  - 失败类（`isFailure == true`）：`incomplete`（数据不完整且重试耗尽）、`parse_error`（JSON/结构解析失败）、`media_failed`（必要音频或图表媒体缓存失败）
+- **`parse_source` 枚举（5 项）**：
+  - `api_split`：通过同域拆分接口（题干/解析/报告分离接口）组装解析
+  - `api_direct`：通过单一结构化同域 API 响应直接解析
+  - `ssr_next_data`：通过服务端渲染注入数据（如 `__NEXT_DATA__`）解析
+  - `dom_fallback`：由 `parseDOMObjective` 等 DOM 兜底路径提取（`obs-summary` 单独统计 `dom_fallback_count`）
+  - `snapshot_fallback`：结构化解析各分支均未命中，降级落盘 `raw_captures` 诊断快照（`obs-summary` 单独统计 `snapshot_fallback_count`，并在诊断元数据中记录脱敏命中 endpoint 路径及客观/写作/口语分支拒因）
+- **媒体下载明细（`MediaCacheOutcome`）**：区分本地命中 `cacheHitCount` 与新下载 `downloadedCount`（恒有 `cachedCount == cacheHitCount + downloadedCount`），记录逐 URL 失败明细 `failures`（`kind`、`host`、`errorCode`、`httpStatus`、`retries`、脱敏 path）。
+
+#### 3) 质量审计（`CaptureQualityAuditor`）与汇总口径
+
+1. **统一富度评分**：所有抓取草稿的 `richness_tier` 与 `richness_score`（`detailScore`）均由 `CaptureRichnessScore.evaluate(_:attachmentStore:)` 单一口径计算，杜绝审计与升级判定口径不一致。
+2. **异常码清单（`anomalies_json`）**：
+   - 客观题：`empty_items`、`duplicate_question_numbers`、`incomplete_question_count`、`question_number_gap`、`score_mismatch`、`missing_correct_answer`、`all_empty_user_answers`、`missing_question_text`、`missing_reading_passage`、`missing_listening_transcript`、`missing_listening_audio`、`uncached_listening_audio`、`missing_listening_timestamps`、`missing_diagram_image`、`uncached_group_image`
+   - 写作：`missing_writing_prompt`、`missing_writing_essay`、`zero_word_count`、`missing_task1_chart_image`、`uncached_writing_image`
+   - 口语：`empty_speaking_questions`、`missing_speaking_user_audio`、`missing_speaking_question_text`、`uncached_speaking_user_audio`、`uncached_speaking_question_audio`
+   - 通用：`media_download_failed`、`empty_media_file`（本地缓存文件存在但为 0 字节）、`snapshot_fallback`（动态记录实际 `persistedStatus` 或 `draft_status`，不再硬编码 `status=pending`）、`regression`
+3. **回归判定与防误报**：
+   - `obs-audit` 判定 `regression` 必须同时满足 `richness_after < richness_before` 且 `outcome NOT IN ('skipped_duplicate', 'cancelled_superseded')`，消除重复访问结果页跳过入库造成的假阳性回归。
+   - 写作回归检测仅在缺题干/缺正文/零词数/Task 1 缺图，或 `richnessBefore >= 60` 且跌破 `75%` 时触发；口语回归检测在缺题/缺用户录音，或 `richnessBefore > 0` 且跌破 `85%` 时触发。
+4. **成功率与耗时分位数**：
+   - `overall_success_rate = (saved + upgraded + skipped_duplicate) / total_runs`。
+   - `effective_success_rate` 按 `attempt_group_id`（为空时回退 `run_id`）去重统计：同组只要存在 `saved` 或 `upgraded` 记为有效成功组，仅含失败终态记为失败组，计算 `effective_ok_groups / (effective_ok_groups + effective_fail_groups)`。
+   - `parse_ms`、`media_ms`、`db_ms` 的 `avg`/`p50`/`p95` 仅纳入严格大于 `0` 的有限样本，避免跳过或未执行阶段的 `0ms` 拉低延迟分布。
+
+---
+
+## 4. 统一日志（`ObsLog`）与脱敏护栏（`ObsSanitizer`）
+
+### 4.1 统一日志子系统与分类
+
+全仓 Swift 模块（`Data`、`Web`、`Views`、`App`）以及 `ObsSignposter`、`build_app.sh` 默认 `CFBundleIdentifier` 统一使用单一标识：
+
+- **Subsystem**：`io.github.nanzhi84.IELTSWorkbench`
+- **标准 Category**：
+  - `Database`：建库、迁移、只读探针、慢查询（`>= 100ms`）、`SQLITE_BUSY` 重试、读连接重建、SQLite 绑定/执行错误
+  - `Observability`：`ObservabilityRecorder` 刷盘失败、退避状态、终止同步刷盘错误、表清理与 WAL checkpoint 摘要
+  - `Attachments`：附件落盘、`flock` 加锁、`media_url_index.json` 损坏备份、图片缓存清理
+  - `Performance`：`MainThreadHangObserver` 主线程卡顿告警、`ObsSignposter` 区间打点、内存压力回收
+  - `Capture`：解析降级、质量审计告警、媒体下载与防封熔断
+  - `UI`：错误 Toast 留痕、音频加载/图片解码/字体注册/词句读取异常
+  - `Web`：`WKWebContent` 进程终止、导航失败、脚本注入失败、内容规则编译错误、登录态跃迁
+  - `Lifecycle`：会话起止、前台恢复、应用退出清理
+  - `General`：通用默认分类
+
+### 4.2 常用 `log show` / `log stream` 排查命令
+
+```bash
+# 1. 查看最近 1 小时全部警告与错误日志
+log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND messageType >= 16' --last 1h --style compact
+
+# 2. 按分类查看数据库或抓取链路详细日志（含 info / debug）
+log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND category IN {"Database", "Capture", "Web"}' --last 30m --info --debug
+
+# 3. 排查主线程卡顿与内存回收日志
+log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench" AND category == "Performance"' --last 2h --info
+
+# 4. 实时流式观测当前运行实例日志
+log stream --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench"' --level info
+```
+
+说明：`messageType >= 16` 对应 `error`（16）与 `fault`（17）；如需包含 `default`/`info` 级别的 warning/notice，可去掉 `messageType` 条件并附带 `--info`。
+
+### 4.3 `ObsSanitizer` 脱敏规则
+
+所有进入 `obs_*` 表、`raw_captures`、`ObsLog` 与内存近期错误缓冲的外部 URL、错误详情及元数据均强制经过 `ObsSanitizer`：
+
+1. **URL 脱敏（`sanitizeURL`）**：
+   - 使用 `URLComponents` 解析并清洗：`user` 与 `password` 替换为 `REDACTED`；命中敏感参数名的 query item 与 `#fragment` 键值统一替换为 `REDACTED`；URL 非法无法解析时回退正则替换。
+   - 敏感参数识别同时覆盖：
+     - 精确词表：`token`、`ticket`、`cookie`、`auth`、`authorization`、`sign`、`signature`、`key`、`secret`、`password`、`passwd`、`pwd`、`session`、`sid`、`jsessionid`、`phone`、`mobile`、`email`、`mail`、`user`、`username`、`userid`、`account`、`accountid`
+     - 敏感子串：`token`、`ticket`、`cookie`、`auth`、`signature`、`secret`、`password`、`passwd`、`session`、`phone`、`mobile`、`email`、`account`
+     - 标识符切词：对下划线、连字符、点号、中括号及驼峰命名（如 `accessToken`、`xdf_sid`）拆词后匹配精确词表
+2. **自由文本脱敏（`sanitizeText(_:maxLength:)`，默认 `maxLength = 512`）**：
+   - 先扫描文本中内嵌的 `http(s)://` URL 并调用 `sanitizeURL`；
+   - 将 `Bearer <value>` 替换为 `Bearer REDACTED`；
+   - 将敏感键值对（`token=...`、`cookie:...`、`api_key=...`、`phone=...` 等）的值替换为 `REDACTED`；
+   - 将邮箱地址替换为 `[REDACTED_EMAIL]`，中国大陆 11 位手机号替换为 `[REDACTED_PHONE]`；
+   - 超过 `maxLength` 时截断并追加 `…`。
+3. **字典元数据脱敏（`sanitizeMetaDictionary`）**：
+   - 键名为 `url`/`source_url` 或以 `_url` 结尾时走 `sanitizeURL`；
+   - 键名命中敏感参数名时整值替换为 `REDACTED`；
+   - 键名包含 `error`/`detail`/`message` 时走 `sanitizeText(..., maxLength: 512)`。
+4. **诊断快照与 JS 侧前置脱敏**：`KoolearnCaptureParser` 对非 JSON 原始文本同样先脱敏再截断，不原样落盘；`KoolearnCaptureBridge.js` 的 `recent_errors` 在跨 IPC 传给 Swift 前已执行一轮凭证脱敏与 160 字符截断。
+
+---
+
+## 5. 数据留存策略与健康预算
+
+### 5.1 观测表与诊断快照留存配置
+
+`DatabaseManager.pruneObservabilityTables(...)` 与 `pruneOldCleanRawCaptures(...)` 的默认留存上限如下：
+
+| 目标表 | 默认 TTL | 默认行数上限 | 特殊保留与淘汰顺序 |
+|---|---|---|---|
+| `obs_ui_events` | 90 天 | 200,000 行 | 超限时按 `ts ASC, id ASC` 删除最旧行 |
+| `obs_perf_samples` | 90 天 | 200,000 行 | 超限时按 `ts ASC, id ASC` 删除最旧行 |
+| `obs_audio_play_spans` | 180 天 | 100,000 行 | 超限时按 `ts ASC, id ASC` 删除最旧行 |
+| `obs_capture_runs` | 干净记录 180 天；异常/失败/升级记录 `max(captureRetentionDays * 2, 365)` 天（默认 365 天） | 50,000 行 | 干净记录指 `outcome IN ('saved', 'skipped_duplicate')` 且无 `error_code`、无异常、无回归；超限时先删最旧干净记录，再删最旧异常记录 |
+| `raw_captures` | 14 天（且保留最近 20 条干净 `parsed` 快照） | 无硬上限（按清理策略瘦身） | 超期干净 `parsed` 记录将 `payload_json` 替换为 `{"pruned":true}`；永久保留 `status = 'failed'` 及被异常 `obs_capture_runs` 引用的快照 |
+
+### 5.2 启动低优先级维护与 `data/backups/` 滚动清理
+
+1. **启动后台维护流水线**：冷启动就绪后（非批量截图模式），应用在 `.utility` 后台队列串行执行三步维护：
+   1. `pruneOldCleanRawCaptures()`：瘦身超期干净诊断快照；
+   2. `pruneObservabilityTables()`：按 TTL 与行数上限裁剪 4 张观测明细表；
+   3. `checkpointWALPassive()`：执行 `PRAGMA wal_checkpoint(PASSIVE)`，在不阻塞读写连接的前提下将 WAL 帧回写主库，压降 `-wal` 水位。
+   各步结果记入 `ObsLog.observability.info`，异常记入 `ObsLog.observability.error`。也可随时通过 `ielts-cli obs-prune --db data/ielts.db --checkpoint` 手动触发。
+2. **`data/backups/` 滚动清理建议**：`data/backups/` 用于手工备份（已被 `.gitignore` 忽略，不由 App 自动删除）。建议操作大版本 Schema 迁移或批量 AGY 写回前按日期创建备份，日常按滚动策略保留最近 **7 天**或最近 **5 组**备份；删除旧备份时须将配套的 `.db`、`.db-wal`、`.db-shm` 成组移除，避免残留孤立 WAL 文件占用磁盘或引发误恢复。
+
+### 5.3 关键 SLO 预算与健康基线
+
+日常通过 `ielts-cli db-health`、`ielts-cli obs-perf`、`ielts-cli obs-summary` 以及 `scripts/benchmark_perf.py --compare-live-obs data/ielts.db` 对照以下预算巡检：
+
+| 维度 | 监控指标 | 健康目标（SLO） | 警戒阈值与处置 |
+|---|---|---|---|
+| 冷启动时序 | `tti_ms` 与阶段单调序 | p50 ≤ 350ms、p95 ≤ 600ms；恒满足 `did_finish_launching_ms <= first_frame_ms <= tti_ms` | 出现时序倒置或 p95 > 800ms 时排查 `db_open_ms` / `initial_query_ms` 与首帧挂载路径 |
+| 热恢复缓存 | `warm_resume_ms` 与 `db_changed` | 非外部写切回前台 `db_changed="0"` 占比 100%，p50 ≤ 5ms、p95 ≤ 15ms；外部写后刷新 p50 ≤ 40ms | 若无外部写仍出现 `db_changed="1"`，立即核查 `databaseChangeToken()` 与 `performObservabilityWrite` |
+| 空闲态资源 | `active_cpu_pct`、`idle_wakeups_per_s` | 仪表盘静置主进程 CPU ≤ 0.5%（进程组 ≤ 1.0%），唤醒 ≤ 5/s，零轮询定时器与零 App Nap 阻塞 | 运行 `benchmark_perf.py` 检查 `repeating_timer_sources` 与 `app_nap_blockers` |
+| 主线程流畅度 | `fluidity/hang_ms`、`render_ms` | 日常会话 `hang_ms`（≥ 250ms）p99 为 0 次，单次上限 < 500ms；慢渲染阈值 50ms | 按时间窗联查 `obs-events` 与 `log show --category Performance` 定位主线程阻塞点 |
+| SQLite 与 WAL | `db_wal_bytes`、`obs_*` 占比、完整性 | `db_wal_bytes` ≤ 2 MB；`quick_check_ok = true`、`foreign_key_violations = 0`、`db_busy_retries = 0`、单条 SQL < 100ms；稳定库 `obs_*` 占比 ≤ 40% | `db_wal_bytes` 接近或超过 4 MB（默认 1000 页自动检查点上限）或 `obs_*` 膨胀时执行 `ielts-cli obs-prune --db data/ielts.db --checkpoint` |
+| 抓取质量 | `effective_success_rate`、`regression_count` | 按 `attempt_group_id` 去重有效成功率 ≥ 98%，`regression_count = 0`，`empty_media_file = 0` | 通过 `obs-audit`、`obs-runs --attempt-group-id` 与 `obs-raw-capture --id` 按 [SOP 5](../runbooks/agy-workflow.md#sop-5按真实新东方快照校准-js-适配器) 校准 |
+| 崩溃与自健康 | `obs-crash-reports`、`obs_dropped_overflow`、`obs_failed_flush` | 新增未符号化崩溃为 0，缓冲溢出与刷盘失败为 0 | 参照 [build-and-verify.md](../runbooks/build-and-verify.md) 使用 `.dSYM` + `atos` 符号化并对照 `obs-sessions` 定位版本 |

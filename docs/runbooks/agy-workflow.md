@@ -458,21 +458,72 @@ ORDER BY pt.sort_order ASC, pt.id ASC;
 
 ---
 
-## 5. 本地可观测性只读 CLI 巡检
+## 5. 本地可观测性只读 CLI 巡检与崩溃排障
 
-在手动触发周度复盘（[SOP 4](#sop-4基于近期数据更新动态计划)）或排查抓取/性能问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格只读** CLI 命令读取本地 SQLite `obs_*` 表（零写业务表、零云端上传、零外部 API 调用）：
+在手动触发周度复盘（[SOP 4](#sop-4基于近期数据更新动态计划)）或排查抓取、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v8.1）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md)。
+
+- **真只读保证**：下列所有数据库巡检命令均经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层使用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过文件创建与 DDL 迁移），可在 `chmod 444` 只读文件、正式运行库或 `data/backups/` 历史备份上无损运行。
+- **时间参数口径**：`obs_*` 表时间字段与 `--since` / `--until` 参数统一为 **UTC ISO-8601**（如 `2026-12-01T00:00:00.000Z`）；跨表关联本地时间的业务表或 `raw_captures.created_at` 时须显式使用 `datetime(ts, 'localtime')` 或 `datetime(created_at, 'utc')`。
 
 ```bash
-# 1. 抓取质量与失败审计（汇总解析错误、媒体缓存失败、字段退化及关联 raw_capture_id）
-app/.build/debug/ielts-cli obs-audit --db data/ielts.db [--limit 100] [--since 2026-12-01T00:00:00.000Z]
+# 0. 查看完整 JSON 命令目录（含各子命令只读/读写属性与参数说明）
+app/.build/debug/ielts-cli help
 
-# 2. 学习行为与听力重听热区汇总（高频复盘套题/错题/词句、听力脚本分句重听热区、抓取成功率与耗时均值）
-app/.build/debug/ielts-cli obs-summary --db data/ielts.db [--since 2026-12-01T00:00:00.000Z] [--top 10]
+# 1. 数据库完整性与空间健康体检（quick_check、foreign_key_check、DB/WAL/SHM 体积、各表行数与 dbstat 占用、obs_* 占比、busy/慢查询统计）
+app/.build/debug/ielts-cli db-health --db data/ielts.db
 
-# 3. 启动、内存、磁盘与 MetricKit 性能指标聚合（可选 --kind 按类别筛选，--live-sample 附带当前进程实时采样）
-app/.build/debug/ielts-cli obs-perf --db data/ielts.db [--since 2026-12-01T00:00:00.000Z] [--kind launch|fluidity|memory|cpu|energy|disk|stability] [--live-sample]
+# 2. 抓取质量与失败审计（排查 parse_error、media_failed、incomplete、异常与富度退化，返回 raw_capture_id、saved_log_id、target_table、attempt_group_id、parse_source）
+app/.build/debug/ielts-cli obs-audit --db data/ielts.db [--limit 100] [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>]
+
+# 3. 学习行为、听力重听热区与抓取管道汇总（按 attempt_group_id 去重 effective_success_rate，区分 user_dismissed、snapshot_fallback 与 dom_fallback）
+app/.build/debug/ielts-cli obs-summary --db data/ielts.db [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>] [--top 10]
+
+# 4. 启动、流畅度、内存、CPU、能耗、磁盘与稳定性聚合（严格校验 --kind 枚举；--live-sample 附带当前 CLI 进程采样并标注 "process": "ielts-cli"）
+app/.build/debug/ielts-cli obs-perf --db data/ielts.db [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>] \
+  [--kind launch|fluidity|memory|cpu|energy|disk|stability] [--metric <metric_name>] [--live-sample]
+
+# 5. 查询 UI 与运行健康事件明细（定位 ui_error、web_health、auth_state、media_gate、memory_purge 等）
+app/.build/debug/ielts-cli obs-events --db data/ielts.db [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>] [--event-type <type>] [--limit 200]
+
+# 6. 查询抓取执行明细（按 --attempt-group-id 串联同页自动重试、手动补抓与失败上报）
+app/.build/debug/ielts-cli obs-runs --db data/ielts.db [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>] \
+  [--run-id <id>] [--outcome <outcome>] [--attempt-group-id <group_id>] [--limit 200]
+
+# 7. 查询会话版本与环境元表（起止时间、App 版本、构建号、Git SHA、OS 与 Schema 版本）
+app/.build/debug/ielts-cli obs-sessions --db data/ielts.db [--limit 50]
+
+# 8. 按 ID 下钻 raw_captures 原始诊断快照与关联 run_id（衔接 obs-audit 返回的 raw_capture_id）
+app/.build/debug/ielts-cli obs-raw-capture --db data/ielts.db --id <raw_capture_id>
+
+# 9. 只读扫描本机 macOS 崩溃日志（~/Library/Logs/DiagnosticReports/ 中的 IELTSWorkbench*.ips / ielts-cli*.ips）
+app/.build/debug/ielts-cli obs-crash-reports [--limit 10] [--dir ~/Library/Logs/DiagnosticReports] [--dsym dist/IELTSWorkbench.app.dSYM]
 ```
 
-- **`obs-audit`**：排查新东方页面改版导致的 `parse_error`、`media_failed`、`incomplete` 或 `richness_after < richness_before` 退化；`issues[]` 中非空的 `raw_capture_id` 可直接关联 `raw_captures` 诊断快照定位真实结构。
-- **`obs-summary`**：查看近期各会话学习轨迹、`audio_play_spans.transcript_block_heat`（定位反复回听的听力卡壳句段）与 `capture_runs.effective_success_rate`，辅助周度诊断与计划调整。
-- **`obs-perf`**：按类别输出历史 `min` / `avg` / `p50` / `p95` / `max` 与最新采样值，核验冷启动 TTI、热恢复耗时、内存占用与 SQLite/WAL 体积趋势。
+- **`db-health`**：先核验 `quick_check_ok`、`foreign_key_violations`、`wal_file_bytes` 与 `obs_*` 表占比；若 WAL 接近 4 MB 或观测表体积膨胀，按 [build-and-verify.md](build-and-verify.md) 执行维护命令 `obs-prune --checkpoint`（写维护命令不在纯巡检阶段自动执行）。
+- **`obs-audit` + `obs-runs` + `obs-raw-capture`**：先通过 `obs-audit` 筛出失败或退化抓取（已排除 `skipped_duplicate` 与 `cancelled_superseded` 误报），再用 `obs-runs --attempt-group-id <id>` 串联同页完整重试过程，最后对非空 `raw_capture_id` 执行 `obs-raw-capture --id <id>` 直接检视原始负载以推进 [SOP 5](#sop-5按真实新东方快照校准-js-适配器)。
+- **`obs-summary` + `obs-events` + `obs-perf`**：周度复盘时结合 `audio_play_spans.transcript_block_heat` 定位反复回听的听力卡壳句段；性能排查时核对 `launch` 单调序（`did_finish_launching_ms <= first_frame_ms <= tti_ms`）、`warm_resume_ms` 的 `db_changed` 比例与 `fluidity/hang_ms` 卡顿分布，并按时间窗查 `obs-events` 与 `obs-sessions`。
+
+### 5.1 崩溃排障闭环（`.ips` + `.dSYM`）
+
+当应用发生意外退出或用户反馈闪退时，按以下 4 步纯本地闭环完成定位：
+
+1. **扫描并解析最新 `.ips` 报告**：
+   ```bash
+   app/.build/debug/ielts-cli obs-crash-reports --limit 5 --dsym dist/IELTSWorkbench.app.dSYM
+   ```
+   获取最新崩溃报告的 `captureTime`、`exception`、`termination`、崩溃线程前若干栈帧、主程序加载基址及自动生成的 `atos` 符号化命令。
+2. **核对构建版本与 `.dSYM` UUID**：
+   运行 `app/.build/debug/ielts-cli obs-sessions --db data/ielts.db --limit 10` 对照崩溃时间点对应会话的 `build_version` 与 `git_sha`（异常终止会话的 `ended_at` 通常为空）；再用 `dwarfdump --uuid dist/IELTSWorkbench.app.dSYM` 确认本地 `.dSYM` 的 UUID 与 `.ips` 中 `IELTSWorkbench` 镜像 UUID 匹配。
+3. **使用 `atos` 符号化崩溃栈帧**：
+   直接运行 `obs-crash-reports` 提示的 `atos` 命令（格式如下），还原出具体 Swift 符号与源码文件行号：
+   ```bash
+   atos -arch arm64 \
+     -o dist/IELTSWorkbench.app.dSYM/Contents/Resources/DWARF/IELTSWorkbench \
+     -l <load_address> <frame_address_1> [<frame_address_2> ...]
+   ```
+4. **关联崩溃前运行时上下文**：
+   将崩溃时间窗传入 `obs-events`（重点查看 `ui_error`、`web_health`、`memory_purge`）、`obs-perf --kind fluidity|memory|stability` 与系统统一日志：
+   ```bash
+   log show --predicate 'subsystem == "io.github.nanzhi84.IELTSWorkbench"' --last 1h --info --debug
+   ```
+   结合还原出的崩溃栈帧定位根因并补充回归测试，修复后按 [build-and-verify.md](build-and-verify.md) 重新执行 `bash app/scripts/build_app.sh --release` 生成匹配的新 `.app` 与 `.dSYM`。
