@@ -115,6 +115,18 @@ public struct CaptureParseDiagnostic: Codable, Equatable, Hashable, Sendable {
     public var details: [String: String]? = nil
 }
 
+public struct CaptureBridgeRecentError: Codable, Equatable, Hashable, Sendable {
+    public let stage: String
+    public let name: String
+    public let msg: String
+
+    public init(stage: String, name: String, msg: String) {
+        self.stage = stage
+        self.name = name
+        self.msg = msg
+    }
+}
+
 public struct CaptureBridgeTelemetry: Codable, Equatable, Hashable, Sendable {
     public let jsRetries: Int
     public let triggerSource: String
@@ -123,9 +135,47 @@ public struct CaptureBridgeTelemetry: Codable, Equatable, Hashable, Sendable {
     public let jsErrors: Int
     public let trimmedExcerptCount: Int
     public let evictedResultApiCount: Int
+    public var attemptGroupID: String? = nil
+    public var routeToDispatchMs: Double? = nil
+    public var jsCaptureMs: Double? = nil
+    public var recentErrors: [CaptureBridgeRecentError] = []
+    public var totalJsErrors: Int = 0
+    public var totalTrimmedExcerptCount: Int = 0
+    public var totalEvictedResultApiCount: Int = 0
+
+    public init(
+        jsRetries: Int, triggerSource: String, completenessTier: Int, payloadBytes: Int,
+        jsErrors: Int, trimmedExcerptCount: Int, evictedResultApiCount: Int,
+        attemptGroupID: String? = nil, routeToDispatchMs: Double? = nil, jsCaptureMs: Double? = nil,
+        recentErrors: [CaptureBridgeRecentError] = [],
+        totalJsErrors: Int = 0, totalTrimmedExcerptCount: Int = 0, totalEvictedResultApiCount: Int = 0
+    ) {
+        self.jsRetries = jsRetries
+        self.triggerSource = triggerSource
+        self.completenessTier = completenessTier
+        self.payloadBytes = payloadBytes
+        self.jsErrors = jsErrors
+        self.trimmedExcerptCount = trimmedExcerptCount
+        self.evictedResultApiCount = evictedResultApiCount
+        self.attemptGroupID = attemptGroupID
+        self.routeToDispatchMs = routeToDispatchMs
+        self.jsCaptureMs = jsCaptureMs
+        self.recentErrors = recentErrors
+        self.totalJsErrors = totalJsErrors
+        self.totalTrimmedExcerptCount = totalTrimmedExcerptCount
+        self.totalEvictedResultApiCount = totalEvictedResultApiCount
+    }
 
     internal var diagnosticsMap: [String: Int] {
         ["js_errors": jsErrors, "trimmed_excerpt": trimmedExcerptCount, "evicted_result_api": evictedResultApiCount].filter { $0.value > 0 }
+    }
+
+    internal var totalDiagnosticsMap: [String: Int] {
+        [
+            "total_js_errors": totalJsErrors,
+            "total_trimmed_excerpt": totalTrimmedExcerptCount,
+            "total_evicted_result_api": totalEvictedResultApiCount,
+        ].filter { $0.value > 0 }
     }
 }
 
@@ -139,9 +189,13 @@ public struct CaptureParseResult: Sendable {
     public var diagnostics: [CaptureParseDiagnostic] = []
     public var bridgeTelemetry: CaptureBridgeTelemetry? = nil
     public var parseMs: Double = 0
+    public var parseSource: String? = nil
+    public var parseMeta: [String: String] = [:]
 }
 
 public enum KoolearnCaptureParser {
+    private static let logger = ObsLog.logger(category: "KoolearnCaptureParser")
+
     private final class ParseDiagnosticCollector {
         private(set) var items: [CaptureParseDiagnostic] = []
 
@@ -149,6 +203,12 @@ public enum KoolearnCaptureParser {
             guard items.count < 64 else { return }
             items.append(CaptureParseDiagnostic(code: code, severity: severity, message: message, details: details))
         }
+    }
+
+    private final class BranchRejectReasons {
+        var writing = "not_attempted"
+        var objective = "not_attempted"
+        var speaking = "not_attempted"
     }
 
     private struct CacheEntry {
@@ -177,6 +237,7 @@ public enum KoolearnCaptureParser {
         let networkCache: [CacheEntry]
         let orderedCache: [CacheEntry]
         let diagnostics: ParseDiagnosticCollector
+        let rejectReasons: BranchRejectReasons
     }
 
     private static let knownSpeakers: Set<String> = [
@@ -188,7 +249,28 @@ public enum KoolearnCaptureParser {
     private static let inlineFormattingTagNames: Set<String> = [
         "strong", "b", "em", "i", "u", "span", "sub", "sup", "mark", "font", "a", "small", "label",
     ]
-    private static let sensitiveHeaderKeys: Set<String> = ["cookie", "set-cookie", "authorization", "proxy-authorization"]
+    private static let sensitiveHeaderKeys: Set<String> = [
+        "cookie", "set-cookie", "authorization", "proxy-authorization",
+    ]
+    private static let sensitiveJSONExactKeys: Set<String> = [
+        "cookie", "set-cookie", "authorization", "proxy-authorization",
+        "token", "accesstoken", "access_token", "refreshtoken", "refresh_token", "idtoken", "id_token",
+        "ticket", "secret", "password", "passwd", "pwd", "session", "sessionid", "session_id", "jsessionid", "sid",
+        "phone", "mobile", "telephone", "tel", "email", "mail", "useremail", "user_email", "userphone", "user_phone",
+        "account", "accountid", "account_id", "sign", "signature", "apikey", "api_key", "accesskey", "access_key",
+    ]
+    private static let sensitiveJSONKeySubstrings: [String] = [
+        "cookie", "authorization", "token", "ticket", "secret", "password", "passwd",
+        "session", "phone", "mobile", "email", "signature", "apikey", "api_key", "access_key",
+    ]
+    private static let rawJSONQuotedSecretRegex = rx(
+        #""([^"\\]{0,48}?(?:cookie|authorization|token|ticket|secret|password|passwd|session|phone|mobile|email|signature|api[_-]?key|access[_-]?key)[^"\\]{0,24})"\s*:\s*"[^"]*""#,
+        .caseInsensitive
+    )
+    private static let rawRelativeQuerySecretRegex = rx(
+        #"([?&#][^=&#\s"'<>]*?(?:token|ticket|cookie|auth|sign|signature|key|secret|password|passwd|session|sid|phone|mobile|email|user|account)[^=&#\s"'<>]*)=([^&#\s"'<>]*)"#,
+        .caseInsensitive
+    )
     private static let objectiveImageHTMLKeys = ["stem", "content", "description", "describe", "questionStem", "materialStem", "prompt"]
     private static let objectiveDirectImageURLKeys = [
         "imageUrl", "image_url", "picUrl", "pic_url", "imgUrl", "img_url", "chartUrl", "chart_url",
@@ -387,22 +469,28 @@ public enum KoolearnCaptureParser {
     public static func parseWithDiagnostics(payloadData: Data) -> CaptureParseResult {
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let collector = ParseDiagnosticCollector()
+        let rejects = BranchRejectReasons()
         func elapsedMs() -> Double { Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0 }
         func failSnapshot(
             code: String, detail: String, url: String = "", title: String = "", skill: String = "unknown",
-            pageKind: String = "snapshot", fp: String = "", telemetry: CaptureBridgeTelemetry? = nil
+            pageKind: String = "snapshot", fp: String = "", telemetry: CaptureBridgeTelemetry? = nil,
+            parseMeta: [String: String] = [:]
         ) -> CaptureParseResult {
-            CaptureParseResult(
+            var meta = parseMeta
+            meta["parse_source"] = "snapshot_fallback"
+            return CaptureParseResult(
                 draft: .snapshot(RawSnapshotDraft(
                     sourceUrl: url, pageTitle: title, skillHint: skill,
                     payloadJson: String(data: payloadData, encoding: .utf8) ?? "{}", status: .pending
                 )),
                 sourceUrl: url, pageKind: pageKind, outerFingerprint: fp, errorCode: code, errorDetail: detail,
-                diagnostics: collector.items, bridgeTelemetry: telemetry, parseMs: elapsedMs()
+                diagnostics: collector.items, bridgeTelemetry: telemetry, parseMs: elapsedMs(),
+                parseSource: "snapshot_fallback", parseMeta: meta
             )
         }
         func failInvalidJSON(_ code: String, _ detail: String) -> CaptureParseResult {
             collector.add(code: code, severity: "error", message: detail)
+            logger.warning("Capture parse failed (\(code, privacy: .public)): \(ObsSanitizer.sanitizeText(detail, maxLength: 200), privacy: .public)")
             return failSnapshot(code: code, detail: detail)
         }
         let decodedAny: Any
@@ -440,26 +528,70 @@ public enum KoolearnCaptureParser {
             sourceUrl: sourceUrl, pageTitle: pageTitle, skillHint: resolvedSkillHint, sourceFingerprint: sourceFingerprint,
             routePassageKey: routePassageKey, routeEntityId: routeEntityId, routeResultId: routeResultId,
             routeSerialNumber: routeToken("serial_number"), dom: dom, networkCache: networkCache,
-            orderedCache: orderedCache, diagnostics: collector
+            orderedCache: orderedCache, diagnostics: collector, rejectReasons: rejects
         )
-        func successResult(_ draft: CaptureDraft) -> CaptureParseResult {
+        func successResult(_ draft: CaptureDraft, parseSource: String) -> CaptureParseResult {
             CaptureParseResult(
                 draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
                 outerFingerprint: sourceFingerprint, diagnostics: collector.items,
-                bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs()
+                bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
+                parseSource: parseSource, parseMeta: ["parse_source": parseSource]
             )
         }
-        if let writing = parseStructuredWriting(envelope: envelope) { return successResult(.writing(writing)) }
-        if let objective = parseStructuredObjective(envelope: envelope) { return successResult(.objectiveTest(objective)) }
-        if let speaking = parseStructuredSpeaking(envelope: envelope) { return successResult(.speaking(speaking)) }
+        if let writing = parseStructuredWriting(envelope: envelope) {
+            return successResult(.writing(writing.draft), parseSource: writing.parseSource)
+        }
+        if let objective = parseStructuredObjective(envelope: envelope) {
+            return successResult(.objectiveTest(objective.draft), parseSource: objective.parseSource)
+        }
+        if let speaking = parseStructuredSpeaking(envelope: envelope) {
+            return successResult(.speaking(speaking.draft), parseSource: speaking.parseSource)
+        }
+        let endpointSummary = summarizeSanitizedCacheEndpoints(networkCache, limit: 12)
+        let fallbackDetail = "No structured writing, objective, or speaking capture matched "
+            + "(skill_hint=\(resolvedSkillHint), network_cache=\(networkCache.count), ordered_cache=\(orderedCache.count), "
+            + "rejects=[writing:\(rejects.writing), objective:\(rejects.objective), speaking:\(rejects.speaking)])."
+        var fallbackMeta: [String: String] = [
+            "parse_source": "snapshot_fallback",
+            "skill_hint": resolvedSkillHint,
+            "network_cache_count": "\(networkCache.count)",
+            "ordered_cache_count": "\(orderedCache.count)",
+            "writing_reject": rejects.writing,
+            "objective_reject": rejects.objective,
+            "speaking_reject": rejects.speaking,
+        ]
+        if !endpointSummary.isEmpty { fallbackMeta["cached_endpoints"] = endpointSummary }
+        collector.add(
+            code: "snapshot_fallback", severity: "warning", message: fallbackDetail, details: fallbackMeta
+        )
+        logger.warning(
+            "Capture downgraded to snapshot_fallback (skill=\(resolvedSkillHint, privacy: .public), cache=\(networkCache.count), w=\(rejects.writing, privacy: .public), o=\(rejects.objective, privacy: .public), s=\(rejects.speaking, privacy: .public))"
+        )
         return failSnapshot(
-            code: "snapshot_fallback",
-            detail: "No structured writing, objective, or speaking capture matched "
-                + "(skill_hint=\(resolvedSkillHint), network_cache=\(networkCache.count)).",
+            code: "snapshot_fallback", detail: fallbackDetail,
             url: sourceUrl, title: pageTitle, skill: resolvedSkillHint,
             pageKind: resolvedSkillHint.isEmpty ? "snapshot" : resolvedSkillHint,
-            fp: sourceFingerprint, telemetry: bridgeTelemetry
+            fp: sourceFingerprint, telemetry: bridgeTelemetry, parseMeta: fallbackMeta
         )
+    }
+
+    private static func summarizeSanitizedCacheEndpoints(_ entries: [CacheEntry], limit: Int = 12) -> String {
+        guard !entries.isEmpty else { return "" }
+        var seen = Set<String>()
+        var paths: [String] = []
+        for entry in entries {
+            let cleanURL = ObsSanitizer.sanitizeURL(entry.url)
+            let path: String
+            if let comps = URLComponents(string: cleanURL), !comps.path.isEmpty {
+                path = ObsSanitizer.sanitizeText(comps.path, maxLength: 120)
+            } else {
+                path = ObsSanitizer.sanitizeText(cleanURL, maxLength: 120)
+            }
+            guard !path.isEmpty, seen.insert(path).inserted else { continue }
+            paths.append(path)
+            if paths.count >= limit { break }
+        }
+        return paths.joined(separator: ",")
     }
 
     public static func canonicalPageKind(for draft: CaptureDraft, fallback: String = "unknown") -> String {
@@ -498,23 +630,78 @@ public enum KoolearnCaptureParser {
         if let rawObj = try? JSONSerialization.jsonObject(with: data) {
             let sanitized = redactSensitiveKeys(in: rawObj)
             if let text = encodeIfFits(sanitized) ?? encodeIfFits(trimDomTextExcerpt(in: sanitized, maxChars: 4000)) { return text }
+            if JSONSerialization.isValidJSONObject(sanitized),
+               let encodedSanitized = try? JSONSerialization.data(
+                   withJSONObject: trimDomTextExcerpt(in: sanitized, maxChars: 4000),
+                   options: [.sortedKeys, .withoutEscapingSlashes]
+               ),
+               let sanitizedText = String(data: encodedSanitized, encoding: .utf8) {
+                let previewBudget = min(max(256, limit - 256), 65_536)
+                let wrapper: [String: Any] = [
+                    "truncated": true, "original_bytes": data.count,
+                    "preview": String(sanitizedText.prefix(previewBudget)),
+                ]
+                return encodeIfFits(wrapper) ?? #"{"truncated":true}"#
+            }
         }
         let rawString = String(data: data, encoding: .utf8) ?? ""
-        if rawString.utf8.count <= limit && !rawString.isEmpty { return rawString }
+        guard !rawString.isEmpty else { return #"{"truncated":true,"original_bytes":0}"# }
+        let maxSanitizeChars = max(limit * 2, 131_072)
+        let wasPreCapped = rawString.count > maxSanitizeChars
+        let workingRaw = wasPreCapped ? String(rawString.prefix(maxSanitizeChars)) : rawString
+        let sanitizedRaw = sanitizeRawDiagnosticText(workingRaw)
+        if !wasPreCapped && sanitizedRaw.utf8.count <= limit { return sanitizedRaw }
+        let previewBudget = min(max(256, limit - 256), 65_536)
         let wrapper: [String: Any] = [
             "truncated": true, "original_bytes": data.count,
-            "preview": String(rawString.prefix(min(max(256, limit - 256), 65_536))),
+            "preview": String(sanitizedRaw.prefix(previewBudget)),
         ]
         return encodeIfFits(wrapper) ?? #"{"truncated":true}"#
     }
 
-    private static func redactSensitiveKeys(in value: Any) -> Any {
+    private static func isSensitiveDiagnosticKey(_ rawKey: String) -> Bool {
+        let lower = rawKey.webLowerTrimmed
+        guard !lower.isEmpty else { return false }
+        if sensitiveHeaderKeys.contains(lower) || sensitiveJSONExactKeys.contains(lower) { return true }
+        return sensitiveJSONKeySubstrings.contains { lower.contains($0) }
+    }
+
+    private static func sanitizeDiagnosticStringValue(_ value: String, keyHint: String?) -> String {
+        guard !value.isEmpty else { return value }
+        let lowerKey = keyHint?.webLowerTrimmed ?? ""
+        let trimmed = value.webTrimmed
+        var working = value
+        let isLikelyURL = lowerKey == "url" || lowerKey.hasSuffix("_url") || lowerKey.hasSuffix("url")
+            || lowerKey == "href" || lowerKey == "referer" || lowerKey == "referrer"
+            || trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")
+            || trimmed.hasPrefix("//") || (trimmed.hasPrefix("/") && (trimmed.contains("?") || trimmed.contains("#")))
+        if isLikelyURL {
+            working = ObsSanitizer.sanitizeURL(working)
+        }
+        return ObsSanitizer.sanitizeText(working, maxLength: 0)
+    }
+
+    private static func sanitizeRawDiagnosticText(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var out = regexReplace(rawJSONQuotedSecretRegex, in: raw, with: "\"$1\":\"[redacted]\"")
+        out = ObsSanitizer.sanitizeText(out, maxLength: 0)
+        out = regexReplace(rawRelativeQuerySecretRegex, in: out, with: "$1=REDACTED")
+        return out
+    }
+
+    private static func redactSensitiveKeys(in value: Any, parentKey: String? = nil) -> Any {
         if let dict = value as? [String: Any] {
             return Dictionary(uniqueKeysWithValues: dict.map { k, v in
-                (k, sensitiveHeaderKeys.contains(k.webLowerTrimmed) ? "[redacted]" : redactSensitiveKeys(in: v))
+                (k, isSensitiveDiagnosticKey(k) ? "[redacted]" : redactSensitiveKeys(in: v, parentKey: k))
             })
         }
-        return (value as? [Any])?.map(redactSensitiveKeys) ?? value
+        if let arr = value as? [Any] {
+            return arr.map { redactSensitiveKeys(in: $0, parentKey: parentKey) }
+        }
+        if let str = value as? String {
+            return sanitizeDiagnosticStringValue(str, keyHint: parentKey)
+        }
+        return value
     }
 
     private static func trimDomTextExcerpt(in value: Any, maxChars: Int) -> Any {
@@ -527,6 +714,21 @@ public enum KoolearnCaptureParser {
         return dict
     }
 
+    internal static func parseBridgeRecentErrors(from raw: Any?, limit: Int = 5) -> [CaptureBridgeRecentError] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        return list.prefix(max(1, limit)).compactMap { item in
+            let stage = ObsSanitizer.sanitizeText(item.trimmed("stage"), maxLength: 48)
+            let name = ObsSanitizer.sanitizeText(item.trimmed("name"), maxLength: 64)
+            let msg = ObsSanitizer.sanitizeText(item.trimmed("msg"), maxLength: 160)
+            guard !stage.isEmpty || !name.isEmpty || !msg.isEmpty else { return nil }
+            return CaptureBridgeRecentError(
+                stage: stage.isEmpty ? "unknown" : stage,
+                name: name.isEmpty ? "Error" : name,
+                msg: msg
+            )
+        }
+    }
+
     private static func extractBridgeTelemetry(
         envelopeRoot: [String: Any], payloadRoot: [String: Any], payloadBytes: Int
     ) -> CaptureBridgeTelemetry? {
@@ -534,17 +736,37 @@ public enum KoolearnCaptureParser {
         let reported = max(0, raw.int("payload_bytes") ?? 0)
         let diag = raw.dict("diagnostics")
         let trigger = raw.trimmed("trigger_source")
+        let attemptGroupID = raw.nonEmpty("attempt_group_id").map { ObsSanitizer.sanitizeText($0, maxLength: 96) }
+        let routeToDispatchMs = WebSharedJSON.doubleValue(raw["route_to_dispatch_ms"]).map { max(0, $0) }
+        let jsCaptureMs = WebSharedJSON.doubleValue(raw["js_capture_ms"]).map { max(0, $0) }
+        let recentErrors = parseBridgeRecentErrors(from: raw["recent_errors"])
         return CaptureBridgeTelemetry(
             jsRetries: max(0, raw.int("js_retries") ?? 0), triggerSource: trigger.isEmpty ? "unknown" : trigger,
             completenessTier: max(0, raw.int("completeness_tier") ?? 0), payloadBytes: reported > 0 ? reported : payloadBytes,
             jsErrors: max(0, diag?.int("js_errors") ?? 0), trimmedExcerptCount: max(0, diag?.int("trimmed_excerpt") ?? 0),
-            evictedResultApiCount: max(0, diag?.int("evicted_result_api") ?? 0)
+            evictedResultApiCount: max(0, diag?.int("evicted_result_api") ?? 0),
+            attemptGroupID: attemptGroupID, routeToDispatchMs: routeToDispatchMs, jsCaptureMs: jsCaptureMs,
+            recentErrors: recentErrors,
+            totalJsErrors: max(0, diag?.int("total_js_errors") ?? 0),
+            totalTrimmedExcerptCount: max(0, diag?.int("total_trimmed_excerpt") ?? 0),
+            totalEvictedResultApiCount: max(0, diag?.int("total_evicted_result_api") ?? 0)
         )
     }
 
-    private static func parseStructuredObjective(envelope: Envelope) -> CapturedObjectiveTestDraft? {
-        envelope.networkCache.reversed().firstMapped { parseDirectObjectiveEntry(entry: $0, envelope: envelope) }
-            ?? parseKoolearnSplitObjective(envelope: envelope) ?? parseDOMObjective(envelope: envelope)
+    private static func parseStructuredObjective(envelope: Envelope) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
+        if let direct = envelope.networkCache.reversed().firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) }) {
+            return (direct, "api_direct")
+        }
+        var splitReject = "unknown"
+        if let split = parseKoolearnSplitObjective(envelope: envelope, rejectReason: &splitReject) {
+            return split
+        }
+        var domReject = "unknown"
+        if let domObj = parseDOMObjective(envelope: envelope, rejectReason: &domReject) {
+            return (domObj, "dom_fallback")
+        }
+        envelope.rejectReasons.objective = "split:\(splitReject);dom:\(domReject)"
+        return nil
     }
 
     private static func parseFlatObjectiveItems(
@@ -620,7 +842,9 @@ public enum KoolearnCaptureParser {
         )
     }
 
-    private static func parseKoolearnSplitObjective(envelope: Envelope) -> CapturedObjectiveTestDraft? {
+    private static func parseKoolearnSplitObjective(
+        envelope: Envelope, rejectReason: inout String
+    ) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
         let orderedCache = envelope.orderedCache
         var selectedResult: (entry: CacheEntry, body: [String: Any])?
         var resultEntryCount = 0
@@ -651,16 +875,28 @@ public enum KoolearnCaptureParser {
                 keys.forEach { resultByKey[$0] = idx }
             }
         }
-        guard let selectedResult, !resultList.isEmpty else { return nil }
+        guard let selectedResult, !resultList.isEmpty else {
+            rejectReason = "no_result_groups"
+            return nil
+        }
         let resolvedQuestion = resolveKoolearnQuestionRoot(envelope: envelope)
-        guard let questionRoot = resolvedQuestion.root else { return nil }
+        guard let questionRoot = resolvedQuestion.root else {
+            rejectReason = "no_question_root"
+            return nil
+        }
         let childEntries = extractKoolearnChildrenWithParts(from: questionRoot)
-        guard !childEntries.isEmpty,
-              let skill = resolveObjectiveSkill(
-                  explicit: questionRoot.firstStr(["questionType", "category"]),
-                  url: resolvedQuestion.sourceUrl + " " + selectedResult.entry.url,
-                  envelope: envelope, rawQuestions: childEntries.map(\.child)
-              ) else { return nil }
+        guard !childEntries.isEmpty else {
+            rejectReason = "empty_question_children"
+            return nil
+        }
+        guard let skill = resolveObjectiveSkill(
+            explicit: questionRoot.firstStr(["questionType", "category"]),
+            url: resolvedQuestion.sourceUrl + " " + selectedResult.entry.url,
+            envelope: envelope, rawQuestions: childEntries.map(\.child)
+        ) else {
+            rejectReason = "unresolved_objective_skill"
+            return nil
+        }
 
         let displayNums = (questionRoot.dictArray("questionIndex") ?? []).compactMap { $0.str("displayName").flatMap(firstInt(in:)) }
         let explicitSectionPart = inferSingleSectionPart(from: questionRoot, skill: skill)
@@ -786,7 +1022,10 @@ public enum KoolearnCaptureParser {
             addDiag("unmatched_result_group", "warning",
                     "Result group did not match any question child during split objective parse.", details)
         }
-        guard !parsedItems.isEmpty else { return nil }
+        guard !parsedItems.isEmpty else {
+            rejectReason = "no_matched_scored_items"
+            return nil
+        }
         parsedItems.sort { $0.qNum < $1.qNum }
 
         let questionName = questionRoot.str("questionName")
@@ -803,12 +1042,16 @@ public enum KoolearnCaptureParser {
             fallbackRoot: envelope.dom.dict("next_data_question"), baseURL: envelope.sourceUrl, diagnostics: envelope.diagnostics
         )
         mergeAdditionalCachedPartMaterials(into: &partSeeds, envelope: envelope, skill: skill)
-        return buildObjectiveDraft(
+        guard let draft = buildObjectiveDraft(
             skill: skill, testName: testName,
             durationMin: resolveObjectiveDurationMinutes(resultBody: selectedResult.body, resultList: resultList, dom: envelope.dom),
             items: parsedItems, partSeeds: partSeeds, childOptionsByQNum: childOptionsByQNum,
             childImageUrlsByQNum: childImageUrlsByQNum, envelope: envelope
-        )
+        ) else {
+            rejectReason = "empty_final_items"
+            return nil
+        }
+        return (draft, resolvedQuestion.parseSource)
     }
 
     private static func alignUnorderedMultiMCQ(
@@ -846,19 +1089,37 @@ public enum KoolearnCaptureParser {
         }
     }
 
-    private static func parseDOMObjective(envelope: Envelope) -> CapturedObjectiveTestDraft? {
+    private static func parseDOMObjective(envelope: Envelope, rejectReason: inout String) -> CapturedObjectiveTestDraft? {
         guard (envelope.skillHint == "listening" || envelope.skillHint == "reading"),
-              let skill = Skill(rawValue: envelope.skillHint),
-              let rows = envelope.dom.dictArray("question_rows"), rows.count >= 10 else { return nil }
+              let skill = Skill(rawValue: envelope.skillHint) else {
+            rejectReason = "skill_mismatch(\(envelope.skillHint))"
+            return nil
+        }
+        guard let rows = envelope.dom.dictArray("question_rows"), rows.count >= 10 else {
+            rejectReason = "rows_insufficient(\(envelope.dom.dictArray("question_rows")?.count ?? 0))"
+            return nil
+        }
         let parsed = parseFlatObjectiveItems(from: rows, skill: skill, isDOM: true, sourceUrl: envelope.sourceUrl)
-        guard parsed.items.count >= 10 else { return nil }
+        guard parsed.items.count >= 10 else {
+            rejectReason = "valid_items_insufficient(\(parsed.items.count))"
+            return nil
+        }
         let testName = resolveTestName(
             candidates: [envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)], fallback: objectiveFallbackTitle(for: skill)
         )
-        return buildObjectiveDraft(
+        guard let draft = buildObjectiveDraft(
             skill: skill, testName: testName, durationMin: resolveDurationMinutesFromDomSummary(envelope.dom),
             items: parsed.items, partSeeds: [:], childImageUrlsByQNum: parsed.imagesByQNum, envelope: envelope
+        ) else {
+            rejectReason = "empty_final_items"
+            return nil
+        }
+        envelope.diagnostics.add(
+            code: "dom_fallback", severity: "warning",
+            message: "Objective capture fell back to DOM question_rows because structured API data did not match.",
+            details: ["parse_source": "dom_fallback", "skill": skill.rawValue, "question_count": "\(draft.totalQuestions)"]
         )
+        return draft
     }
 
     private static func buildObjectiveDraft(
@@ -929,14 +1190,17 @@ public enum KoolearnCaptureParser {
             || (checkEntryPassageKey && passageKeysConflict(envelope.routePassageKey, entry.passageKey))
     }
 
-    private static func parseStructuredSpeaking(envelope: Envelope) -> CapturedSpeakingDraft? {
+    private static func parseStructuredSpeaking(envelope: Envelope) -> (draft: CapturedSpeakingDraft, parseSource: String)? {
         let orderedCache = envelope.orderedCache
         let speakingEndpoints = [
             "submitoralanswer", "recordingwall/getanswerbyresultid", "recordingwall/studentlist", "orderquestionlist",
         ]
         guard envelope.skillHint == "speaking"
             || envelope.dom.dictArray("next_data_speaking_list")?.isEmpty == false
-            || orderedCache.contains(where: { e in speakingEndpoints.contains { e.lowerURL.contains($0) } }) else { return nil }
+            || orderedCache.contains(where: { e in speakingEndpoints.contains { e.lowerURL.contains($0) } }) else {
+            envelope.rejectReasons.speaking = "no_speaking_signal(skill=\(envelope.skillHint))"
+            return nil
+        }
 
         let routeTypeParam = queryValue(in: envelope.sourceUrl, keys: ["type"])?.lowercased() ?? ""
         let fpTrimmed = envelope.sourceFingerprint.webTrimmed
@@ -979,9 +1243,22 @@ public enum KoolearnCaptureParser {
         }
         func statusOK(_ body: [String: Any]) -> Bool { body["status"].map { WebSharedJSON.intValue($0) == 0 } ?? true }
 
+        var speakingConflictFiltered = 0
+        var speakingStatusErrors = 0
         for entry in orderedCache.reversed() {
+            let isRecEndpoint = entry.lowerURL.contains("recordingwall/studentlist")
+                || entry.lowerURL.contains("recordingwall/getanswerbyresultid")
+                || entry.lowerURL.contains("submitoralanswer")
+            if isRecEndpoint && hasSpeakingPassageConflict(entry, envelope: envelope) {
+                speakingConflictFiltered += 1
+                continue
+            }
             guard !hasSpeakingPassageConflict(entry, envelope: envelope),
-                  let bodyDict = entry.bodyDict, statusOK(bodyDict) else { continue }
+                  let bodyDict = entry.bodyDict else { continue }
+            guard statusOK(bodyDict) else {
+                if isRecEndpoint { speakingStatusErrors += 1 }
+                continue
+            }
             if entry.lowerURL.contains("recordingwall/studentlist") {
                 let qKeys = ["childQuestionCode", "questionCode", "parentQuestionCode"]
                 let childCode = cleanWhitespace(queryValue(in: entry.url, keys: qKeys) ?? entry.requestBody?.firstNonEmpty(qKeys) ?? "")
@@ -1007,12 +1284,37 @@ public enum KoolearnCaptureParser {
                 if recorded, let tc = timeConsuming { totalTimeConsumingSec += tc }
             }
         }
+        if speakingConflictFiltered > 0 {
+            envelope.diagnostics.add(
+                code: "speaking_passage_conflict_filtered", severity: "info",
+                message: "Filtered \(speakingConflictFiltered) speaking recording cache entry(s) due to passage key conflict.",
+                details: ["filtered_count": "\(speakingConflictFiltered)"]
+            )
+        }
+        if speakingStatusErrors > 0 {
+            envelope.diagnostics.add(
+                code: "speaking_api_status_error", severity: "warning",
+                message: "Skipped \(speakingStatusErrors) speaking API response(s) with non-zero status code.",
+                details: ["error_count": "\(speakingStatusErrors)"]
+            )
+        }
 
         let domRecordedAudioUrls: [String] = recordingsByCode.isEmpty
             ? dedupMapped(envelope.dom.dict("speaking")?.strArr("recorded_audio_urls") ?? []) {
                 normalizeSpeakingAudioURL($0, baseURL: envelope.sourceUrl)
             } : []
-        guard !recordingsByCode.isEmpty || !domRecordedAudioUrls.isEmpty else { return nil }
+        guard !recordingsByCode.isEmpty || !domRecordedAudioUrls.isEmpty else {
+            envelope.rejectReasons.speaking = "no_user_recordings"
+            return nil
+        }
+        let recordingSource = recordingsByCode.isEmpty ? "dom_fallback" : "api_split"
+        if recordingSource == "dom_fallback" {
+            envelope.diagnostics.add(
+                code: "speaking_dom_audio_fallback", severity: "warning",
+                message: "Speaking capture fell back to DOM recorded_audio_urls because no API recording matched.",
+                details: ["parse_source": "dom_fallback", "dom_audio_count": "\(domRecordedAudioUrls.count)"]
+            )
+        }
 
         var orderIds: [String] = []
         var orderCodes: [String] = []
@@ -1124,6 +1426,7 @@ public enum KoolearnCaptureParser {
             }
         }
 
+        var seedSource = seeds.isEmpty ? "none" : "api_split"
         if seeds.isEmpty {
             let speakingList: [[String: Any]] = {
                 if let domList = envelope.dom.dictArray("next_data_speaking_list"), !domList.isEmpty { return domList }
@@ -1146,6 +1449,14 @@ public enum KoolearnCaptureParser {
                     hasChildren: speakingList.count > 1 && idx > 0, meta: meta
                 )
             }
+            if !seeds.isEmpty {
+                seedSource = "ssr_next_data"
+                envelope.diagnostics.add(
+                    code: "speaking_seeds_ssr_fallback", severity: "info",
+                    message: "Speaking question seeds resolved from SSR next_data because API question endpoints were absent.",
+                    details: ["parse_source": "ssr_next_data", "seed_count": "\(seeds.count)"]
+                )
+            }
         }
 
         if seeds.isEmpty, let domSpeaking = envelope.dom.dict("speaking") {
@@ -1162,12 +1473,22 @@ public enum KoolearnCaptureParser {
                     itemIndex: idx, hasChildren: count > 1, meta: domMeta
                 )
             }
+            if !seeds.isEmpty {
+                seedSource = "dom_fallback"
+                envelope.diagnostics.add(
+                    code: "speaking_seeds_dom_fallback", severity: "warning",
+                    message: "Speaking question seeds fell back to DOM extraction because API and SSR question seeds were empty.",
+                    details: ["parse_source": "dom_fallback", "seed_count": "\(seeds.count)"]
+                )
+            }
         }
 
         var questions: [CapturedSpeakingQuestionDraft] = []
         questions.reserveCapacity(max(seeds.count, recordingsByCode.count))
         var usedRecordingKeys = Set<String>()
         var latestRecordingTimestampMs: Int64 = 0
+        var placeholderStemCount = 0
+        var unmatchedRecordingCount = 0
         func appendQ(
             part: Int, key: String, stem: String, qAudio: String = "",
             userUrl: String, dur: Double?, recAt: String?, ts: Int64?
@@ -1193,6 +1514,7 @@ public enum KoolearnCaptureParser {
             }
             let domUrl = (matched == nil && recordingsByCode.isEmpty && idx < domRecordedAudioUrls.count) ? domRecordedAudioUrls[idx] : ""
             let domTs = domUrl.isEmpty ? nil : extractSpeakingRecordingTimestampMs(from: domUrl)
+            if seed.examinerQuestion.isEmpty { placeholderStemCount += 1 }
             latestRecordingTimestampMs = max(latestRecordingTimestampMs, appendQ(
                 part: seed.part, key: seed.sourceQuestionKey.isEmpty ? (matched?.childCode ?? "") : seed.sourceQuestionKey,
                 stem: seed.examinerQuestion, qAudio: seed.questionAudioUrl,
@@ -1203,6 +1525,8 @@ public enum KoolearnCaptureParser {
         }
         for normKey in recordingOrderKeys where !usedRecordingKeys.contains(normKey) {
             guard let rec = recordingsByCode[normKey] else { continue }
+            unmatchedRecordingCount += 1
+            placeholderStemCount += 1
             let part = inferSpeakingPart(
                 routeTypeParam: routeTypeParam, sourceQuestionKey: rec.childCode, parentQuestionCode: rec.childCode,
                 stemText: "", recordingTimeSec: rec.durationSec.map { Int($0.rounded()) }, isPart23: isPart23,
@@ -1213,7 +1537,24 @@ public enum KoolearnCaptureParser {
                 dur: rec.durationSec, recAt: rec.recordedAtISO, ts: rec.timestampMs
             ))
         }
-        guard questions.contains(where: \.hasUserAudio) else { return nil }
+        guard questions.contains(where: \.hasUserAudio) else {
+            envelope.rejectReasons.speaking = "no_questions_with_user_audio"
+            return nil
+        }
+        if unmatchedRecordingCount > 0 {
+            envelope.diagnostics.add(
+                code: "speaking_unmatched_recording_appended", severity: "warning",
+                message: "Appended \(unmatchedRecordingCount) speaking recording(s) without matching question seed.",
+                details: ["unmatched_count": "\(unmatchedRecordingCount)", "seed_count": "\(seeds.count)"]
+            )
+        }
+        if placeholderStemCount > 0 {
+            envelope.diagnostics.add(
+                code: "speaking_missing_question_stem", severity: "warning",
+                message: "\(placeholderStemCount) speaking turn(s) used placeholder question stem.",
+                details: ["placeholder_count": "\(placeholderStemCount)", "total_turns": "\(questions.count)"]
+            )
+        }
 
         let distinctParts = Array(Set(questions.map(\.part))).filter { (1...3).contains($0) }.sorted()
         let (partScope, partScopeDisplay) = formatSpeakingPartScope(parts: distinctParts)
@@ -1238,13 +1579,16 @@ public enum KoolearnCaptureParser {
         let captureFingerprint = fpTrimmed.lowercased().hasPrefix("koolearn:speaking:")
             ? fpTrimmed : "koolearn:speaking:\(isPart23 ? "part23" : "q"):\(entityId):\(practicedDate)"
         let totalUserAudioSec = questions.compactMap(\.userAudioDurationSec).reduce(0, +)
-        return CapturedSpeakingDraft(
+        let speakingParseSource: String = (recordingSource == "dom_fallback" || seedSource == "dom_fallback")
+            ? "dom_fallback" : (seedSource == "ssr_next_data" ? "ssr_next_data" : "api_split")
+        let draft = CapturedSpeakingDraft(
             sourceSite: "koolearn",
             topicTitle: ReviewRecordHierarchy.speakingDisplayTitle(topicTitle: rawTopicTitle, partScope: partScope),
             partScope: partScope, practicedDate: practicedDate,
             durationMin: durationMinutes(fromSeconds: max(totalUserAudioSec, totalTimeConsumingSec)),
             questions: questions, captureFingerprint: captureFingerprint, sourceUrl: envelope.sourceUrl.webTrimmed
         )
+        return (draft, speakingParseSource)
     }
 
     private static func normalizeSpeakingAudioURL(_ raw: String?, baseURL: String? = nil) -> String? {
@@ -1398,7 +1742,7 @@ public enum KoolearnCaptureParser {
 
     private static func stripWritingHTML(_ raw: String?) -> String { stripHTML(raw ?? "", blockSeparator: "\n\n", preserveTables: false) }
 
-    private static func parseStructuredWriting(envelope: Envelope) -> CapturedWritingDraft? {
+    private static func parseStructuredWriting(envelope: Envelope) -> (draft: CapturedWritingDraft, parseSource: String)? {
         var cachedCtx: WritingCacheContext?
         func getCacheCtx() -> WritingCacheContext {
             if let cachedCtx { return cachedCtx }
@@ -1408,14 +1752,32 @@ public enum KoolearnCaptureParser {
         }
         if let direct = envelope.orderedCache.firstMapped({
             parseDirectWritingEntry(entry: $0, envelope: envelope, getCacheCtx: getCacheCtx)
-        }) { return direct }
-        if let draft = parseKoolearnWritingEndpoints(envelope: envelope, getCacheCtx: getCacheCtx) { return draft }
-        guard envelope.skillHint == "writing", let domWriting = envelope.dom.dict("writing") else { return nil }
+        }) { return (direct, "api_direct") }
+        var endpointReject = "no_writing_note_endpoint"
+        if let draft = parseKoolearnWritingEndpoints(envelope: envelope, getCacheCtx: getCacheCtx, rejectReason: &endpointReject) {
+            return (draft, "api_split")
+        }
+        guard envelope.skillHint == "writing" else {
+            envelope.rejectReasons.writing = "skill_mismatch(\(envelope.skillHint));\(endpointReject)"
+            return nil
+        }
+        guard let domWriting = envelope.dom.dict("writing") else {
+            envelope.rejectReasons.writing = "\(endpointReject);missing_dom_writing"
+            return nil
+        }
         let domPromptText = stripWritingHTML(domWriting.str("prompt_text"))
         let essayText = normalizeWritingEssayText(domWriting.str("essay_text") ?? "")
-        guard !domPromptText.isEmpty, !essayText.isEmpty else { return nil }
+        guard !domPromptText.isEmpty, !essayText.isEmpty else {
+            envelope.rejectReasons.writing = "\(endpointReject);dom_writing_incomplete(prompt=\(!domPromptText.isEmpty),essay=\(!essayText.isEmpty))"
+            return nil
+        }
         let cacheCtx = getCacheCtx()
-        return buildWritingDraft(
+        envelope.diagnostics.add(
+            code: "writing_dom_fallback", severity: "warning",
+            message: "Writing capture fell back to DOM extraction because no writing API note matched.",
+            details: ["parse_source": "dom_fallback", "endpoint_reject": endpointReject]
+        )
+        let draft = buildWritingDraft(
             promptText: pickBetterStructuredWritingText(
                 primary: domPromptText, fallback: stripWritingHTML(cacheCtx.prompt), stripTimingPrefix: true
             ),
@@ -1423,6 +1785,7 @@ public enum KoolearnCaptureParser {
             explicitNames: [cacheCtx.promptMeta.ielts], taskTypeURLContext: envelope.sourceUrl,
             rawWordCount: domWriting.int("word_count") ?? 0, rawDurationSec: domWriting.int("duration_sec") ?? 0, envelope: envelope
         )
+        return (draft, "dom_fallback")
     }
 
     private static func parseDirectWritingEntry(
@@ -1451,21 +1814,36 @@ public enum KoolearnCaptureParser {
     }
 
     private static func parseKoolearnWritingEndpoints(
-        envelope: Envelope, getCacheCtx: () -> WritingCacheContext
+        envelope: Envelope, getCacheCtx: () -> WritingCacheContext, rejectReason: inout String
     ) -> CapturedWritingDraft? {
         let domWriting = envelope.dom.dict("writing")
+        var noteEndpointCount = 0
+        var emptyEssayCount = 0
+        var emptyPromptCount = 0
         for noteEntry in envelope.orderedCache where isWritingNoteEndpoint(noteEntry.lowerURL) {
+            noteEndpointCount += 1
             guard let bodyDict = noteEntry.bodyDict else { continue }
             let record = extractWritingNoteRecords(from: bodyDict).map {
                 $0.isEmpty ? [:] : selectBestWritingNoteRecord(from: $0, envelope: envelope)
             } ?? unwrapDataObject(bodyDict)
             let reqBody = noteEntry.requestBody
             let rawApiEssay = extractWritingRecordEssay(from: record) ?? extractWritingRecordEssay(from: reqBody) ?? ""
+            let normalizedApiEssay = normalizeWritingEssayText(rawApiEssay)
+            let normalizedDomEssay = normalizeWritingEssayText(domWriting?.str("essay_text") ?? "")
             let essayText = pickBetterStructuredWritingText(
-                primary: normalizeWritingEssayText(rawApiEssay),
-                fallback: normalizeWritingEssayText(domWriting?.str("essay_text") ?? "")
+                primary: normalizedApiEssay, fallback: normalizedDomEssay
             )
-            guard !essayText.isEmpty else { continue }
+            guard !essayText.isEmpty else {
+                emptyEssayCount += 1
+                continue
+            }
+            if normalizedApiEssay.isEmpty && !normalizedDomEssay.isEmpty {
+                envelope.diagnostics.add(
+                    code: "writing_dom_essay_fallback", severity: "info",
+                    message: "Writing note API essay was empty; used DOM essay fallback.",
+                    details: ["endpoint": URLComponents(string: ObsSanitizer.sanitizeURL(noteEntry.url))?.path ?? "unknown"]
+                )
+            }
             let cacheCtx = getCacheCtx()
             let cachedP = stripWritingHTML(cacheCtx.prompt)
             let domP = stripWritingHTML(domWriting?.str("prompt_text"))
@@ -1474,7 +1852,15 @@ public enum KoolearnCaptureParser {
                 primary: !cachedP.isEmpty ? cachedP : (!domP.isEmpty ? domP : recP),
                 fallback: !domP.isEmpty ? domP : recP, stripTimingPrefix: true
             )
-            guard !promptText.isEmpty else { continue }
+            guard !promptText.isEmpty else {
+                emptyPromptCount += 1
+                envelope.diagnostics.add(
+                    code: "writing_note_missing_prompt", severity: "warning",
+                    message: "Skipped writing note endpoint because prompt text could not be resolved.",
+                    details: ["endpoint": URLComponents(string: ObsSanitizer.sanitizeURL(noteEntry.url))?.path ?? "unknown"]
+                )
+                continue
+            }
             let rawWC = record.firstInt(wordCountKeys) ?? reqBody?.firstInt(wordCountKeys) ?? domWriting?.int("word_count") ?? 0
             let rawDur = record.firstInt(durationSecKeys) ?? reqBody?.firstInt(durationSecKeys) ?? domWriting?.int("duration_sec") ?? 0
             return buildWritingDraft(
@@ -1485,6 +1871,20 @@ public enum KoolearnCaptureParser {
                 explicitTaskType: record.firstStr(["taskType", "task_type"]), taskTypeURLContext: envelope.sourceUrl + " " + noteEntry.url,
                 rawWordCount: rawWC, rawDurationSec: rawDur, envelope: envelope
             )
+        }
+        if noteEndpointCount > 0 {
+            if emptyPromptCount > 0 {
+                rejectReason = "writing_note_missing_prompt(endpoints=\(noteEndpointCount))"
+            } else if emptyEssayCount > 0 {
+                rejectReason = "writing_note_empty_essay(endpoints=\(noteEndpointCount))"
+                envelope.diagnostics.add(
+                    code: "writing_note_empty_essay", severity: "warning",
+                    message: "Matched \(emptyEssayCount) writing note endpoint(s), all with empty essay content.",
+                    details: ["endpoints": "\(noteEndpointCount)", "empty_essay_count": "\(emptyEssayCount)"]
+                )
+            } else {
+                rejectReason = "writing_note_unusable_body(endpoints=\(noteEndpointCount))"
+            }
         }
         return nil
     }
@@ -1768,7 +2168,9 @@ public enum KoolearnCaptureParser {
         return copy
     }
 
-    private static func resolveKoolearnQuestionRoot(envelope: Envelope) -> (root: [String: Any]?, sourceUrl: String) {
+    private static func resolveKoolearnQuestionRoot(
+        envelope: Envelope
+    ) -> (root: [String: Any]?, sourceUrl: String, parseSource: String) {
         let ordered = envelope.orderedCache
         let isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl)
         typealias Candidate = (
@@ -1777,6 +2179,8 @@ public enum KoolearnCaptureParser {
         )
         var collected: [Candidate] = []
         var firstSingleMatch: (root: [String: Any], sourceUrl: String)?
+        var conflictingSerialFiltered = 0
+        var skillMismatchFiltered = 0
         func childKey(_ child: [String: Any]) -> String? {
             let qi = child.dict("questionInfo") ?? child
             return ["serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "id"]
@@ -1798,7 +2202,11 @@ public enum KoolearnCaptureParser {
             var anyValid = false
             for (partIdx, partObj) in partObjs.enumerated() {
                 let children = extractKoolearnChildren(from: partObj)
-                guard !children.isEmpty, !(filterSkill && skillMismatches(partObj, url: entryUrl)) else { continue }
+                guard !children.isEmpty else { continue }
+                if filterSkill && skillMismatches(partObj, url: entryUrl) {
+                    skillMismatchFiltered += 1
+                    continue
+                }
                 anyValid = true
                 let pNum = inferPartNumberForQuestionRoot(partObj, entryUrl: entryUrl, skillHint: envelope.skillHint)
                     ?? min(max(partIdx + 1, 1), 4)
@@ -1814,7 +2222,10 @@ public enum KoolearnCaptureParser {
                 let qCheck = uCheck.dict("questionInfo") ?? uCheck
                 let entryCode = (qCheck.firstStr(["serialNumber", "questionCode"])
                     ?? queryValue(in: entry.url, keys: ["questionCode"]) ?? "").webLowerTrimmed
-                if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber { continue }
+                if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber {
+                    conflictingSerialFiltered += 1
+                    continue
+                }
             }
             if let dataArr = body.dictArray("data"), !dataArr.isEmpty {
                 let wrapped: [String: Any] = ["parts": dataArr]
@@ -1828,7 +2239,11 @@ public enum KoolearnCaptureParser {
             let candidateRoot: [String: Any]? = unwrapped.dict("questionInfo").flatMap {
                 extractKoolearnChildrenWithParts(from: $0).isEmpty ? nil : $0
             } ?? (extractKoolearnChildrenWithParts(from: unwrapped).isEmpty ? nil : unwrapped)
-            guard let rootDict = candidateRoot, !skillMismatches(rootDict, url: entry.url) else { continue }
+            guard let rootDict = candidateRoot else { continue }
+            if skillMismatches(rootDict, url: entry.url) {
+                skillMismatchFiltered += 1
+                continue
+            }
             if firstSingleMatch == nil { firstSingleMatch = (rootDict, entry.url) }
             if ["parts", "sectionList", "materials"].contains(where: { key in
                 rootDict.dictArray(key).map {
@@ -1840,6 +2255,20 @@ public enum KoolearnCaptureParser {
             let count = directChildren.isEmpty ? extractKoolearnChildrenWithParts(from: rootDict).count : directChildren.count
             collected.append((rootDict, entry.url, questionRootPartKey(rootDict, entryUrl: entry.url, partNum: pNum),
                               pNum, entryIdx, entryIdx * 100, count))
+        }
+        if conflictingSerialFiltered > 0 {
+            envelope.diagnostics.add(
+                code: "filtered_conflicting_serial_question", severity: "info",
+                message: "Filtered \(conflictingSerialFiltered) question endpoint(s) with conflicting serial number.",
+                details: ["filtered_count": "\(conflictingSerialFiltered)", "route_serial": envelope.routeSerialNumber]
+            )
+        }
+        if skillMismatchFiltered > 0 {
+            envelope.diagnostics.add(
+                code: "filtered_skill_mismatch_question", severity: "info",
+                message: "Filtered \(skillMismatchFiltered) question root/part(s) whose skill conflicted with route skill_hint.",
+                details: ["filtered_count": "\(skillMismatchFiltered)", "skill_hint": envelope.skillHint]
+            )
         }
 
         var bestByPartKey: [String: Candidate] = [:]
@@ -1857,10 +2286,14 @@ public enum KoolearnCaptureParser {
             var mergedQT: String?
             var mergedCat: String?
             var mergedIeltsName: String?
+            var dedupedChildCount = 0
 
             for cand in sortedCandidates {
                 let rawChildren = extractKoolearnChildren(from: cand.dict)
                 let uniqueChildren = rawChildren.filter { childKey($0).map { seenChildKeys.insert($0).inserted } ?? true }
+                if uniqueChildren.count < rawChildren.count {
+                    dedupedChildCount += (rawChildren.count - uniqueChildren.count)
+                }
                 guard !uniqueChildren.isEmpty else { continue }
                 var partCopy = replacingDirectKoolearnChildren(in: cand.dict, with: uniqueChildren)
                 if let pNum = cand.partNum { partCopy["part"] = pNum }
@@ -1877,6 +2310,13 @@ public enum KoolearnCaptureParser {
                 let keptIndices = (keptSub == origSub && rawQIndex.count >= keptSub && keptSub > 0) ? Array(rawQIndex.prefix(keptSub)) : []
                 if !keptIndices.isEmpty { anyHasIndex = true }
                 perPartIndices.append((cand.partNum, keptSub, keptIndices))
+            }
+            if dedupedChildCount > 0 {
+                envelope.diagnostics.add(
+                    code: "deduped_multipart_children", severity: "info",
+                    message: "Filtered \(dedupedChildCount) duplicate child question(s) while merging multi-part question roots.",
+                    details: ["dropped_count": "\(dedupedChildCount)", "merged_parts": "\(mergedParts.count)"]
+                )
             }
             if mergedParts.count >= 2 {
                 var mergedRoot: [String: Any] = ["parts": mergedParts]
@@ -1903,20 +2343,22 @@ public enum KoolearnCaptureParser {
                     }
                     if !combinedIndices.isEmpty { mergedRoot["questionIndex"] = combinedIndices }
                 }
-                return (mergedRoot, sortedCandidates[0].sourceUrl)
+                return (mergedRoot, sortedCandidates[0].sourceUrl, "api_split")
             }
         }
-        if let firstSingleMatch { return firstSingleMatch }
+        if let firstSingleMatch { return (firstSingleMatch.root, firstSingleMatch.sourceUrl, "api_split") }
         for entry in ordered where entry.lowerURL.contains("/_next/data/") {
             guard let pp = entry.bodyDict?.dict("pageProps") else { continue }
             for key in ["question", "questionInfo"] {
-                if let q = pp.dict(key), !extractKoolearnChildrenWithParts(from: q).isEmpty { return (q, entry.url) }
+                if let q = pp.dict(key), !extractKoolearnChildrenWithParts(from: q).isEmpty {
+                    return (q, entry.url, "ssr_next_data")
+                }
             }
         }
         if let nextQ = envelope.dom.dict("next_data_question"), !extractKoolearnChildrenWithParts(from: nextQ).isEmpty {
-            return (nextQ, envelope.sourceUrl)
+            return (nextQ, envelope.sourceUrl, "ssr_next_data")
         }
-        return (nil, "")
+        return (nil, "", "snapshot_fallback")
     }
 
     private static func extractQuestionOptions(from rawOptions: Any?) -> [QuestionOption] {

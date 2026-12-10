@@ -1,7 +1,9 @@
 import Foundation
+import IELTSData
 import WebKit
 
 public enum KoolearnPurifier {
+    private static let logger = ObsLog.logger(category: "KoolearnPurifier")
     private static let styleElementId = "ielts-wb-pure-style"
 
     public static let focusCSS: String = #"""
@@ -1441,9 +1443,17 @@ html.ielts-wb-pure :is(
           const pendingRoots = new Set();
           const pausedSwipers = new Set();
           const stats = {
-            observerCallbacks: 0, fullScans: 0, incrementalScans: 0, totalRuns: 0, lastRunMs: 0, totalRunMs: 0, lastRootCount: 0
+            observerCallbacks: 0, fullScans: 0, incrementalScans: 0, totalRuns: 0, lastRunMs: 0, totalRunMs: 0, lastRootCount: 0,
+            errors: 0, lastError: ""
           };
           window.__ieltsWbPurifierStats = stats;
+          window.__ieltsWorkbenchGetPurifierStats = () => ({ ...stats });
+          const recordPurifierError = (stage, err) => {
+            stats.errors += 1;
+            const rawMsg = err && typeof err === "object" && err.message ? String(err.message) : String(err || "");
+            const cleanMsg = rawMsg.replace(/\s+/g, " ").trim().slice(0, 120);
+            stats.lastError = cleanMsg ? `${stage}:${cleanMsg}` : String(stage || "unknown");
+          };
 
           const state = {
             lastPath: "", flushTimer: 0, fullScan: false, rescanVisible: false, scannedPath: false, lastMode: null, attached: false
@@ -1470,7 +1480,7 @@ html.ielts-wb-pure :is(
               if (root.childElementCount !== 0 && typeof root.querySelectorAll === "function") {
                 for (const item of root.querySelectorAll(selector)) results.push(item);
               }
-            } catch (_) {}
+            } catch (err) { recordPurifierError("collect_matches", err); }
             return results;
           }
 
@@ -1539,7 +1549,7 @@ html.ielts-wb-pure :is(
                       ap.stop();
                       pausedSwipers.add(sw);
                     }
-                  } catch (_) {}
+                  } catch (err) { recordPurifierError("pause_swiper", err); }
                 });
                 stats.pausedSwipersCount = pausedSwipers.size;
 
@@ -1599,7 +1609,7 @@ html.ielts-wb-pure :is(
                     autoSwitchedTabs.add(myTab);
                     const targetTab = myTab;
                     window.setTimeout(() => {
-                      if (window.__ieltsWbPureDesired && targetTab.isConnected) try { targetTab.click(); } catch (_) {}
+                      if (window.__ieltsWbPureDesired && targetTab.isConnected) try { targetTab.click(); } catch (err) { recordPurifierError("auto_switch_tab", err); }
                     }, 0);
                   }
                 });
@@ -1620,7 +1630,7 @@ html.ielts-wb-pure :is(
                   if (!isClutter(tool) && containsAny(normText(tool), ["下载App", "扫码下载"])) markClutter(tool, true);
                 });
               }
-            } catch (_) {}
+            } catch (err) { recordPurifierError("tag_clutter", err); }
 
             if (t0 > 0) stats.totalRunMs += (stats.lastRunMs = performance.now() - t0);
             stats.totalRuns += 1;
@@ -1736,7 +1746,7 @@ html.ielts-wb-pure :is(
               return runFullScan();
             }
             resetPendingScan(false);
-            pausedSwipers.forEach((sw) => { try { if (sw?.isConnected) sw.swiper?.autoplay?.start?.(); } catch (_) {} });
+            pausedSwipers.forEach((sw) => { try { if (sw?.isConnected) sw.swiper?.autoplay?.start?.(); } catch (err) { recordPurifierError("resume_swiper", err); } });
             pausedSwipers.clear();
             stats.pausedSwipersCount = 0;
           };
@@ -1763,6 +1773,10 @@ html.ielts-wb-pure :is(
         })();
         """#.replacingOccurrences(of: "__INITIAL_ENABLED__", with: enabledLiteral)
         }
+    }
+
+    static func logPurifierScriptError(_ detail: String) {
+        logger.warning("KoolearnPurifier script error: \(ObsSanitizer.sanitizeText(detail, maxLength: 200), privacy: .public)")
     }
 
     static func togglePureModeJS(enabled: Bool) -> String {
