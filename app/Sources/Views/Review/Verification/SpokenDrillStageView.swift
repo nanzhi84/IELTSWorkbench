@@ -62,7 +62,7 @@ struct SpokenDrillStageView: View {
                                 icon: isPlayingQuestion ? .pause3 : .volumeHigh,
                                 muted: !isPlayingQuestion,
                                 flushRail: .trailing,
-                                tooltip: "重播考官问题 R",
+                                tooltip: "重播考官问题",
                                 action: onToggleQuestionAudio
                             )
                         }
@@ -211,13 +211,12 @@ struct SpokenDrillStageView: View {
                 recordTriggerButton(state: state)
 
                 if state.isRecording {
-                    DSTextButton("取消", muted: true, tooltip: "取消本次录音 Esc", action: onCancelRecording)
+                    DSTextButton("取消", muted: true, tooltip: "取消本次录音", action: onCancelRecording)
                 } else if state.canStartRecording {
-                    Text("按住 Space 开口说，松开自动判分（最少 \(payload.minWordCount) 词）")
-                        .font(DS.Font.body)
+                    Text("最少 \(payload.minWordCount) 词")
+                        .font(DS.Font.bodyTabular)
                         .foregroundStyle(DS.Color.inkSecondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .fixedSize()
                 }
 
                 Spacer(minLength: 0)
@@ -257,7 +256,7 @@ struct SpokenDrillStageView: View {
         let title: String = {
             switch state {
             case .recording:
-                return isHoldingSpace ? "松开 Space 结束" : "结束录音并判分"
+                return isHoldingSpace ? "松开结束" : "结束录音并判分"
             case .finalizing:
                 return "正在判分…"
             case .requestingPermission:
@@ -312,7 +311,7 @@ struct SpokenDrillStageView: View {
             isDisabled: isDisabled,
             isHovered: $isMicButtonHovered,
             label: title,
-            tooltip: isRecording ? "结束录音并自动判分" : "按住 Space 或点击开始离线录音"
+            tooltip: isRecording ? "结束录音并自动判分" : "开始离线录音"
         )
     }
 
@@ -430,7 +429,7 @@ struct SpokenDrillStageView: View {
                 Spacer(minLength: DS.Space.s4)
                 DSPrimaryButton(
                     (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
-                    tooltip: "继续 Enter",
+                    tooltip: "继续",
                     action: onAdvance
                 )
             }

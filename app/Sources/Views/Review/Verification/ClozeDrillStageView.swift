@@ -127,8 +127,9 @@ struct ClozeDrillStageView: View {
         VStack(alignment: .leading, spacing: DS.Space.s3) {
             ForEach(orderedBlanks) { blank in
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    if isMultiBlank || !blank.cue.isEmpty {
-                        HStack(alignment: .center, spacing: DS.Space.s2) {
+                    let cue = blank.cue.dsNonEmpty
+                    if isMultiBlank || cue != nil {
+                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                             if isMultiBlank {
                                 let isFocused = focusedBlankIndex == blank.index
                                 Text("空 \(blank.index)")
@@ -136,8 +137,12 @@ struct ClozeDrillStageView: View {
                                     .foregroundStyle(isFocused ? DS.Color.accent : DS.Color.inkSecondary)
                                     .fixedSize()
                             }
-                            if !blank.cue.isEmpty {
-                                DSChip(blank.cue, tone: .neutral, size: .compact)
+                            if let cue {
+                                Text(cue)
+                                    .font(DS.Font.body)
+                                    .foregroundStyle(DS.Color.inkSecondary)
+                                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
                         }
                     }
@@ -156,21 +161,9 @@ struct ClozeDrillStageView: View {
     }
 
     private var promptActionRow: some View {
-        let shortcutHint: String = {
-            var parts: [String] = []
-            if isMultiBlank { parts.append("Tab 切空") }
-            parts.append("Enter 提交")
-            if payload.stimulus.kind == .audioClip { parts.append("⌘R 重播") }
-            return parts.joined(separator: " · ")
-        }()
-
-        return HStack(alignment: .center, spacing: DS.Space.s3) {
-            Text(shortcutHint)
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .lineLimit(1)
-            Spacer(minLength: DS.Space.s4)
-            DSPrimaryButton("提交", isDisabled: !canSubmit, tooltip: "提交判分 Enter", action: onSubmit)
+        HStack(alignment: .center, spacing: DS.Space.s3) {
+            Spacer(minLength: 0)
+            DSPrimaryButton("提交", isDisabled: !canSubmit, tooltip: "提交判分", action: onSubmit)
         }
         .padding(.top, DS.Space.s2)
     }
@@ -235,12 +228,12 @@ struct ClozeDrillStageView: View {
 
             HStack(alignment: .center, spacing: DS.Space.s3) {
                 if payload.stimulus.kind == .audioClip {
-                    DSTextButton("重播切片", icon: .rotateRight, muted: true, flushRail: .leading, tooltip: "重播切片 R", action: onReplayAudio)
+                    DSTextButton("重播切片", icon: .rotateRight, muted: true, flushRail: .leading, tooltip: "重播切片", action: onReplayAudio)
                 }
                 Spacer(minLength: DS.Space.s4)
                 DSPrimaryButton(
                     (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
-                    tooltip: "继续 Enter",
+                    tooltip: "继续",
                     action: onAdvance
                 )
             }
@@ -259,7 +252,7 @@ struct ClozeDrillStageView: View {
             .fixedSize()
 
             if isMultiBlank {
-                Text("(\(result.index))")
+                Text("\(result.index).")
                     .font(DS.Font.bodyStrongTabular)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .fixedSize()
@@ -328,23 +321,24 @@ struct ClozeDrillStageView: View {
                 } else {
                     let typed = inputs[idx]?.dsTrimmed ?? ""
                     let isFocused = focusedBlankIndex == idx
-                    let display: String
+                    if isMultiBlank {
+                        var indexToken = AttributedString("\(idx) ")
+                        indexToken.font = DS.Font.bodyStrongTabular
+                        indexToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.inkSecondary
+                        combined += indexToken
+                    }
                     if !typed.isEmpty {
-                        display = typed
-                    } else if isMultiBlank {
-                        display = "(\(idx)) ____"
+                        var answerToken = AttributedString(typed)
+                        answerToken.font = DS.Font.readingStrong
+                        answerToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.ink
+                        DS.TextMark.saved.apply(to: &answerToken)
+                        combined += answerToken
                     } else {
-                        display = "____"
+                        var blankToken = AttributedString("____")
+                        blankToken.font = isFocused ? DS.Font.readingStrong : DS.Font.reading
+                        blankToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.inkSecondary
+                        combined += blankToken
                     }
-                    var token = AttributedString(display)
-                    token.font = (isFocused || !typed.isEmpty) ? DS.Font.readingStrong : DS.Font.reading
-                    token.foregroundColor = isFocused ? DS.Color.accent : (typed.isEmpty ? DS.Color.inkSecondary : DS.Color.ink)
-                    if isFocused || !typed.isEmpty {
-                        DS.TextMark.saved.apply(to: &token)
-                    } else {
-                        DS.TextMark.guessed.apply(to: &token)
-                    }
-                    combined += token
                 }
             }
         }
@@ -426,7 +420,7 @@ private struct ListeningDrillSliceAudioBar: View {
                     DSIconButton(
                         .rotateRight,
                         label: "重播切片",
-                        tooltip: "重播切片 R / ⌘R",
+                        tooltip: "重播切片",
                         layout: .compactSlot,
                         iconSize: .body,
                         isDisabled: !canInteract,

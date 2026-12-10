@@ -642,7 +642,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
               let payload = entry.drill.spokenPayload else { return }
         let trimmed = transcript.dsTrimmed
         if trimmed.isEmpty || metrics.noSpeechDetected {
-            spokenNoSpeechMessage = "未检测到清晰英语语音，请按住 Space 或点击麦克风重新作答。"
+            spokenNoSpeechMessage = "未检测到清晰英语语音，请点击麦克风或使用录音快捷键重新作答。"
             return
         }
         spokenNoSpeechMessage = nil

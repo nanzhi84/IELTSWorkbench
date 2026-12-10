@@ -1865,3 +1865,38 @@ struct SpeechModelProbe {
         redline_pat = re.compile(r"(?:agy\s+-p|openai\.com|anthropic\.com|generativelanguage\.googleapis\.com)")
         for raw_src in (sprint_raw, cloze_raw, spoken_raw, session_raw, audio_raw):
             assert not redline_pat.search(raw_src)
+
+        # 7. UI polish contracts: clean blank indices/underlines, unboxed cue text, zero shortcut captions
+        template_builder_code = extract_method_body(cloze_code, r"\bfunc\s+buildTemplateAttributedString\b[^{]*\{")
+        assert "DS.TextMark.guessed" not in cloze_code, "Empty blanks must not apply dotted/dashed DS.TextMark.guessed underline"
+        assert "(\\(idx))" not in cloze_raw, "Cloze template blank indices must not be wrapped in parentheses"
+        assert "(\\(result.index))" not in cloze_raw, "Cloze result blank indices must not be wrapped in parentheses"
+        assert "indexToken" in template_builder_code and "blankToken" in template_builder_code
+        assert "DS.TextMark.saved.apply(to: &indexToken)" not in template_builder_code
+        assert "DS.TextMark.saved.apply(to: &blankToken)" not in template_builder_code
+
+        input_fields_code = extract_method_body(cloze_code, r"\bvar\s+inputFieldsSection\b[^{]*\{")
+        assert "DSChip" not in input_fields_code, "blank.cue must render as plain text without gray DSChip pill fill"
+        assert "blank.cue" in input_fields_code and "DS.Color.inkSecondary" in input_fields_code
+
+        for forbidden_cloze_hint in (
+            "shortcutHint",
+            "Tab 切空",
+            "Enter 提交",
+            "⌘R 重播",
+            "提交判分 Enter",
+            "重播切片 R",
+            "继续 Enter",
+        ):
+            assert forbidden_cloze_hint not in cloze_raw, f"Shortcut caption/key tooltip leaked in ClozeDrillStageView: {forbidden_cloze_hint}"
+
+        for forbidden_spoken_hint in (
+            "按住 Space",
+            "松开 Space",
+            "取消本次录音 Esc",
+            "重播考官问题 R",
+            "继续 Enter",
+        ):
+            assert forbidden_spoken_hint not in spoken_raw, f"Shortcut caption/key tooltip leaked in SpokenDrillStageView: {forbidden_spoken_hint}"
+
+        assert "按住 Space" not in session_raw, "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
