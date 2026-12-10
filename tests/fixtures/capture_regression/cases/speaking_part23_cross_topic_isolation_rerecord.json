@@ -1,0 +1,407 @@
+{
+  "id": "speaking_part23_cross_topic_isolation_rerecord",
+  "category": "speaking_stability",
+  "title": "Speaking Part 2+3 cross-topic cache isolation & timestamp re-record ordering",
+  "description": "Records Topic A (1353) Part 2 + Part 3 + Part 3 re-record (newer timestamp wins), then SPA-navigates to Topic B (1354) verifying 0 cross-topic question/recording bleed and 2 isolated speaking_sessions.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=1353&type=part23",
+    "pageTitle": "当季新题 Describe a helpful person",
+    "html": "<html><head><title>当季新题 Describe a helpful person</title></head><body><h1>Describe a person who helped you</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/orderQuestionList?parentLabelId=1353",
+        "responseBody": {
+          "status": 0,
+          "data": [
+            {
+              "labelName": "Describe a person who helped you",
+              "ieltsQuestionInfoVos": [
+                {
+                  "id": 8001,
+                  "questionCode": "ielts--season_ky_1353_p2"
+                },
+                {
+                  "id": 8002,
+                  "questionCode": "ielts--season_ky_1353_p3"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=8001",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "questionInfo": {
+              "id": 8001,
+              "labelId": 1353,
+              "serialNumber": "ielts--season_ky_1353_p2",
+              "ieltsName": "当季口语 Part 2&3",
+              "questionName": "Describe a person who helped you",
+              "questionType": "oral",
+              "question": {
+                "stem": "<strong>Describe a person who helped you in an important situation.</strong> <br> <br>You should say: <br>who this person is <br>how they helped you <br>what the result was <br>and explain how you felt about their help.",
+                "listenUrl": [
+                  "https://example.invalid/speaking/prompts/season_a_p2.mp3"
+                ],
+                "listen_text": "Describe a person who helped you in an important situation.",
+                "recording_time": {
+                  "time": "120",
+                  "type": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=8002",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "questionInfo": {
+              "id": 8002,
+              "labelId": 1353,
+              "serialNumber": "ielts--season_ky_1353_p3",
+              "ieltsName": "当季口语 Part 2&3",
+              "questionName": "Describe a person who helped you",
+              "questionType": "oral",
+              "question": {
+                "stem": "<p>Helping others</p>",
+                "listenUrl": [],
+                "children": [
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--season_ky_1353_p3__1",
+                      "question": {
+                        "stem": "<p>Why do some people like to help others?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/season_a_p3_q1.mp3"
+                        ],
+                        "listen_text": "Why do some people like to help others?",
+                        "recording_time": {
+                          "time": "45",
+                          "type": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--season_ky_1353_p3__2",
+                      "question": {
+                        "stem": "<p>Do you think children should be taught to help others at school?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/season_a_p3_q2.mp3"
+                        ],
+                        "listen_text": "Do you think children should be taught to help others at school?",
+                        "recording_time": {
+                          "time": "45",
+                          "type": 1
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1353,
+          "timeConsuming": 115000,
+          "parentQuestionCode": "ielts--season_ky_1353_p2",
+          "childQuestionCode": "ielts--season_ky_1353_p2",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700700000.mp3",
+          "recordingTimeConsuming": 110000,
+          "from": "oral_answer"
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 88101
+        }
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=1353&type=part23&test=88101"
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1353,
+          "timeConsuming": 42000,
+          "parentQuestionCode": "ielts--season_ky_1353_p3",
+          "childQuestionCode": "ielts--season_ky_1353_p3__1",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700750000.mp3",
+          "recordingTimeConsuming": 38000,
+          "from": "oral_answer"
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 88102
+        }
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=1353&type=part23&questionNo=2&test=88101&test2=88102"
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1353,
+          "timeConsuming": 45000,
+          "parentQuestionCode": "ielts--season_ky_1353_p3",
+          "childQuestionCode": "ielts--season_ky_1353_p3__1",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700899000.mp3",
+          "recordingTimeConsuming": 41000,
+          "from": "oral_answer",
+          "testResultId": 88102
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 88102
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_topic_a"
+      },
+      {
+        "type": "pushState",
+        "url": "/ielts/speak/answer?id=1354&type=part23",
+        "html": "<html><head><title>当季新题 Describe a memorable outdoor journey</title></head><body><h1>Describe a memorable outdoor journey</h1></body></html>"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/orderQuestionList?parentLabelId=1354",
+        "responseBody": {
+          "status": 0,
+          "data": [
+            {
+              "labelName": "Describe a memorable outdoor journey",
+              "ieltsQuestionInfoVos": [
+                {
+                  "id": 8011,
+                  "questionCode": "ielts--season_ky_1354_p2"
+                },
+                {
+                  "id": 8012,
+                  "questionCode": "ielts--season_ky_1354_p3"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=8011",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "questionInfo": {
+              "id": 8011,
+              "labelId": 1354,
+              "serialNumber": "ielts--season_ky_1354_p2",
+              "ieltsName": "当季口语 Part 2&3",
+              "questionName": "Describe a memorable outdoor journey",
+              "questionType": "oral",
+              "question": {
+                "stem": "<strong>Describe a memorable outdoor journey you took.</strong><br>You should say where you went and why it was memorable.",
+                "listenUrl": [
+                  "https://example.invalid/speaking/prompts/season_b_p2.mp3"
+                ],
+                "listen_text": "Describe a memorable outdoor journey you took.",
+                "recording_time": {
+                  "time": "120",
+                  "type": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=8012",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "questionInfo": {
+              "id": 8012,
+              "labelId": 1354,
+              "serialNumber": "ielts--season_ky_1354_p3",
+              "ieltsName": "当季口语 Part 2&3",
+              "questionName": "Describe a memorable outdoor journey",
+              "questionType": "oral",
+              "question": {
+                "stem": "<p>Outdoor travel</p>",
+                "listenUrl": [],
+                "children": [
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--season_ky_1354_p3__1",
+                      "question": {
+                        "stem": "<p>Why do many urban residents enjoy travelling to rural areas?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/season_b_p3_q1.mp3"
+                        ],
+                        "listen_text": "Why do many urban residents enjoy travelling to rural areas?",
+                        "recording_time": {
+                          "time": "45",
+                          "type": 1
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1354,
+          "timeConsuming": 108000,
+          "parentQuestionCode": "ielts--season_ky_1354_p2",
+          "childQuestionCode": "ielts--season_ky_1354_p2",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796701000000.mp3",
+          "recordingTimeConsuming": 104000,
+          "from": "oral_answer"
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 88201
+        }
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=1354&type=part23&test=88201"
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_topic_b"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 4,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprints": [
+        "koolearn:speaking:part23:1353:{local_ymd}",
+        "koolearn:speaking:part23:1353:{local_ymd}",
+        "koolearn:speaking:part23:1353:{local_ymd}",
+        "koolearn:speaking:part23:1354:{local_ymd}"
+      ],
+      "require_zero_uncaught_errors": true,
+      "checkpoints": {
+        "after_topic_a": {
+          "captureCount": 3
+        },
+        "after_topic_b": {
+          "captureCount": 4
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 4,
+      "expected_draft_kind": "speaking",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "final_db": {
+        "speaking_session_count": 2,
+        "speaking_turn_count": 5
+      },
+      "per_task_checks": [
+        {
+          "index": 2,
+          "draft_kind": "speaking",
+          "question_count": 3,
+          "recorded_count": 2,
+          "required_user_audio_substrings": [
+            "ieltsRecord_1796700700000.mp3",
+            "ieltsRecord_1796700899000.mp3"
+          ],
+          "forbidden_user_audio_substrings": [
+            "ieltsRecord_1796700750000.mp3",
+            "ieltsRecord_1796701000000.mp3"
+          ]
+        },
+        {
+          "index": 3,
+          "draft_kind": "speaking",
+          "question_count": 2,
+          "recorded_count": 1,
+          "required_user_audio_substrings": [
+            "ieltsRecord_1796701000000.mp3"
+          ],
+          "forbidden_user_audio_substrings": [
+            "ieltsRecord_1796700700000.mp3",
+            "ieltsRecord_1796700899000.mp3"
+          ]
+        }
+      ],
+      "bleed_checks": [
+        {
+          "task_index": 3,
+          "forbidden_titles": [
+            "helpful person",
+            "helped you"
+          ],
+          "forbidden_question_keys": [
+            "ielts--season_ky_1353_p2",
+            "ielts--season_ky_1353_p3__1"
+          ]
+        }
+      ]
+    }
+  }
+}

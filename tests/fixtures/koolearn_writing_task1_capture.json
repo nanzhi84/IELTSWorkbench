@@ -1,0 +1,34 @@
+{
+  "source_url": "https://ielts.koolearn.com/practice/writing/result/cambridge-18-test-1-task1",
+  "page_title": "剑桥雅思18 Test 1 写作 Task 1 提交记录 - 新东方在线雅思",
+  "skill_hint": "writing",
+  "dom": {
+    "title": "Cambridge 18 Test 1 Writing Task 1",
+    "headings": [
+      "Cambridge 18 Test 1 Writing Task 1",
+      "Task 1"
+    ],
+    "text_excerpt": "The graph below shows the percentage of households with internet access in three countries between 2005 and 2020."
+  },
+  "network_cache": [
+    {
+      "url": "https://ielts.koolearn.com/api/practice/writing/report?submissionId=w-c18t1-t1",
+      "method": "GET",
+      "status": 200,
+      "captured_at": "2026-12-03T11:32:00Z",
+      "body": {
+        "code": 0,
+        "data": {
+          "paperName": "Cambridge 18 Test 1 Writing Task 1",
+          "skill": "writing",
+          "taskType": "task1",
+          "promptText": "The line graph below shows the percentage of households with internet access in three countries between 2005 and 2020. Summarise the information by selecting and reporting the main features, and make comparisons where relevant.",
+          "essayText": "The line graph compares the proportion of households connected to the internet in Country A, Country B, and Country C over a fifteen-year period from 2005 to 2020.\n\nOverall, internet adoption rose steadily in all three nations throughout the period. Country A consistently recorded the highest penetration rate, whereas Country C began from the lowest base yet experienced the fastest rate of expansion.\n\nIn 2005, roughly 62 percent of households in Country A already had internet access, compared with 40 percent in Country B and only 15 percent in Country C. Over the next decade, Country A climbed gradually to 88 percent, while Country B narrowed the gap by reaching 76 percent in 2015.\n\nBetween 2015 and 2020, growth in Country A plateaued just above 94 percent. Meanwhile, Country C surged from 48 percent in 2015 to 79 percent in 2020, finishing only six percentage points behind Country B at 85 percent.",
+          "wordCount": 152,
+          "durationSec": 1140,
+          "imageUrl": "https://cdn.koolearn.com/ielts/charts/c18-t1-task1.png"
+        }
+      }
+    }
+  ]
+}

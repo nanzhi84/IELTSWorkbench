@@ -1,0 +1,28 @@
+{
+  "source_url": "https://ielts.koolearn.com/v2/experimental/redesigned-summary/99123",
+  "page_title": "练习结果概览 - 新东方在线雅思",
+  "skill_hint": "listening",
+  "dom": {
+    "title": "练习结果概览",
+    "headings": [
+      "新版报告页",
+      "正确率统计"
+    ],
+    "text_excerpt": "新版页面结构已变更：共完成40题，等待后续解析。Section A 得分 7，Section B 得分 6。"
+  },
+  "network_cache": [
+    {
+      "url": "https://ielts.koolearn.com/api/v2/opaque/report-blob/99123",
+      "method": "GET",
+      "status": 200,
+      "captured_at": "2026-12-03T11:35:00Z",
+      "body": {
+        "schemaVersion": "99.0-beta",
+        "opaqueBlocks": [
+          {"blockId": "b1", "rawHtmlFragment": "<div class='x-score'>24</div>"},
+          {"blockId": "b2", "encodedItems": "base64:unknown-format"}
+        ]
+      }
+    }
+  ]
+}

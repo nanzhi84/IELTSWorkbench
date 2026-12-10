@@ -1,0 +1,4919 @@
+(() => {
+  "use strict";
+
+  if (window.__ieltsWorkbenchBridge?.__installed) return;
+
+  const MAX_CACHE_ENTRIES = 15;
+  const MAX_PINNED_PASSAGES = 4;
+  const MAX_PINNED_SLOTS_PER_PASSAGE = 24;
+  const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024;
+  const MAX_OBSERVED_MEDIA_URLS = 40;
+  const MAX_REPORTED_MEDIA_URLS = 500;
+  const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+  const MAX_POST_MESSAGE_BYTES = 3.5 * 1024 * 1024;
+  const MAX_TEXT_EXCERPT_CHARS = 80000;
+  const MAX_STEM_HTML_CHARS = 120000;
+  const MAX_LYRIC_ITEMS = 1200;
+  const MAX_LYRIC_STRING_CHARS = 240000;
+  const MAX_CHILDREN_ITEMS = 120;
+  const AUTO_CAPTURE_DEBOUNCE_MS = 800;
+  const AUTO_CAPTURE_BACKOFF_DELAYS = [1000, 2000, 4000];
+  const MAX_INCOMPLETE_RETRIES = AUTO_CAPTURE_BACKOFF_DELAYS.length;
+  const RESULT_DOM_OBSERVER_CAP_MS = 10000;
+  const RESULT_DOM_OBSERVER_DEBOUNCE_MS = 220;
+  const HIGHLIGHT_RESTORE_DEBOUNCE_MS = 220;
+  const MAX_HIGHLIGHT_RESTORE_ATTEMPTS = 5;
+  const MEDIA_DISCOVERY_HYDRATION_DELAY_MS = 600;
+  const SELECTION_DEBOUNCE_MS = 120;
+  const LOGIN_OBSERVER_HYDRATION_CAP_MS = 12000;
+  const LOGIN_OBSERVER_MODAL_CAP_MS = 120000;
+  const LOGIN_OBSERVER_DEBOUNCE_MS = 160;
+  const AUTH_CHUGUO_SNIFF_MAX_BYTES = 4096;
+  const MAX_STICKY_META_ENTRIES = 24;
+
+  const KOOLEARN_HOSTS = new Set(["ielts.koolearn.com", "liuxue.koolearn.com"]);
+  const AUTH_SIGNAL_HOSTS = new Set(["ielts.koolearn.com", "liuxue.koolearn.com", "i.koolearn.com", "login.koolearn.com"]);
+
+  const prefixAll = (pre, list) => list.map((s) => `${pre}${s}`);
+  const clsSel = (list) => list.map((s) => `[class*="${s}"]`).join(", ");
+  const IGNORED_PATH_PATTERNS = [
+    "/api/report/web/action", "/chuguoapi/util/upload/state", "cmp.koolearn.com/api/report", "rumlol.staff.xdf.cn", "/heartbeat",
+    ...prefixAll("/chuguoapi/ielts/", [
+      "wishing/", "course/", "product/", "navbar/", "ad/", "banner/", "recommend/", "vip/", "user/info", "user/vip",
+      "dict/", "word/", "wordbook/", "collect/", "sentence/collect", "label/visitrecord", "question/visitrecord",
+      ...prefixAll("recordingwall/", ["list", "play", "support", "report", "upperwall"]),
+      ...prefixAll("study/", ["addstudytime", "submitsingleuseranswer", "insertorupdatenote", "startexam", "continuetest"]),
+    ]),
+    ...prefixAll("/api/", [
+      "coupon/", "promote", "marketing/", "telemetry/", "vip/", "banner/", "recommend/", "dict/", "wordbook/", "collect/",
+    ]),
+  ];
+
+  const RELEVANT_ENDPOINT_KEYWORDS = [
+    "gettestresultinfobyresultid", "getmockreport", "getquestiondata", "getquestionbycode", "getquestioninfosby",
+    "getusernotelist", "getlastusernote", "saveusernote", "mywriteanswer", "getieltstreename", "submitoralanswer",
+    "recordingwall/studentlist", "recordingwall/getanswerbyresultid", "orderquestionlist", "writing/report",
+    "listtestresult", "writemodelessay", "mocktest", "report", "result", "analysis", "question", "paper", "exam",
+    "writing", "essay", "answer",
+  ];
+
+  const SINGLE_WORD_ABBREVIATIONS = new Set([
+    "dr", "mr", "mrs", "ms", "prof", "st", "sr", "jr", "rev", "gen", "gov", "sen", "rep", "capt", "col", "lt", "sgt",
+    "vs", "etc", "fig", "no", "vol", "al", "approx", "dept", "est", "inc", "ltd", "co", "corp",
+    "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept", "oct", "nov", "dec", "min", "max", "sec", "hr", "tel", "ext", "pp",
+  ]);
+  const NON_ENTITY_ROUTE_SLUGS = new Set([
+    "answer", "result", "end", "lyric", "index", "list", "practice", "report", "analysis", "test", "mock", "newmock", "paper", "practical",
+  ]);
+
+  const RESULT_ID_KEYS = ["testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id"];
+  const REQ_RESULT_ID_KEYS = ["testResultId", "test_result_id", "resultId", "result_id", "test", "reportId", "report_id"];
+  const ENTITY_ID_KEYS = ["id", "paperId", "questionId"];
+  const ENTITY_OR_CODE_KEYS = ["id", "paperId", "questionId", "questionCode"];
+  const LABEL_ID_KEYS = ["labelId", "lableId", "label"];
+  const SPEAKING_CODE_KEYS = [
+    "childQuestionCode", "child_question_code", "questionCode", "question_code",
+    "serialNumber", "serial_number", "parentQuestionCode", "parent_question_code",
+  ];
+  const SPEAKING_QUERY_CODE_KEYS = ["childQuestionCode", "questionCode", "parentQuestionCode"];
+  const ESSAY_TEXT_KEYS = [
+    "essayContent", "essay_content", "content", "essayText", "essay_text",
+    "userAnswer", "user_answer", "essay", "answer",
+  ];
+
+  const doc = () => (typeof document !== "undefined" && document ? document : null);
+  const isObj = (v) => v !== null && typeof v === "object";
+  const isPlainObj = (v) => isObj(v) && !Array.isArray(v);
+  const asArr = (v) => (Array.isArray(v) ? v : []);
+  const lower = (v) => String(v || "").toLowerCase();
+  const strVal = (v) => (typeof v === "string" ? v : "");
+  const isEl = (n) => Boolean(n && n.nodeType === 1);
+  const upperTag = (el) => String(el?.tagName || "").toUpperCase();
+  const tryRun = (fn, fallback) => {
+    try { return fn(); } catch (_) { return fallback; }
+  };
+  const entryRid = (e) => normalizeEntityToken(e?.__resultId || e?.result_id || "");
+  const entryPKey = (e) => lower(e?.__passageKey || e?.passage_key);
+  const firstToken = (keys, ...objs) => {
+    for (const o of objs) {
+      const t = o ? tokenFromObj(o, keys) : "";
+      if (t) return t;
+    }
+    return "";
+  };
+  const unwrapDataObj = (v) => (isPlainObj(v?.data) ? v.data : isObj(v) ? v : null);
+  const getElSrc = (el) => el?.getAttribute?.("src") || strVal(el?.src);
+  const recordingUrlOf = (o) => normalizeMediaUrl(o?.recordingUrl || o?.recording_url || "");
+  const normPathOf = (rawUrl) => {
+    const p = resolveUrl(rawUrl || safeHref());
+    return p ? normalizeRoutePathname(p.pathname) : "";
+  };
+  const qParamOf = (urlOrParsed, names) => {
+    const p = typeof urlOrParsed === "string" ? resolveUrl(urlOrParsed) : urlOrParsed;
+    if (!p?.searchParams) return "";
+    return tryRun(() => {
+      for (const name of names) {
+        const v = p.searchParams.get(name);
+        if (v && String(v).trim()) return String(v).trim();
+      }
+      const lowerNames = new Set(names.map((n) => n.toLowerCase()));
+      let found = "";
+      p.searchParams.forEach((val, key) => {
+        if (!found && lowerNames.has(lower(key)) && String(val).trim()) found = String(val).trim();
+      });
+      return found;
+    }, "");
+  };
+  const walkAncestors = (start, maxDepth, fn) => {
+    for (let cur = start, d = 0; cur && d < maxDepth; d += 1, cur = cur.parentElement || cur.parentNode || null) {
+      if (fn(cur, d)) return true;
+    }
+    return false;
+  };
+  const HIDDEN_TAG_NAMES = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
+  const hasHiddenDomAttr = (el, includeClutter) =>
+    typeof el?.getAttribute === "function" && (
+      (includeClutter && el.getAttribute("data-ielts-wb-clutter") === "1") ||
+      el.getAttribute("hidden") !== null ||
+      lower(el.getAttribute("aria-hidden")) === "true"
+    );
+  function makeUniqueCollector(cap) {
+    const items = [];
+    const seen = new Set();
+    return {
+      items,
+      add(key, stored) {
+        if (key && !seen.has(key) && (!cap || items.length < cap)) {
+          seen.add(key);
+          items.push(stored !== undefined ? stored : key);
+        }
+      },
+    };
+  }
+  const isObjectiveResultUrl = (u) => u.includes("gettestresultinfobyresultid") || u.includes("getmockreport");
+  const isWritingReadUrl = (u, includeLast) =>
+    u.includes("getusernotelist") || u.includes("mywriteanswer") || u.includes("writing/report") ||
+    (includeLast && u.includes("getlastusernote"));
+  const isWritingSubmitEntry = (entry, lowerUrl) =>
+    (lowerUrl || lower(entry?.url)).includes("saveusernote") &&
+    isFormalWritingSubmit(resolveUrl(entry.url), entry.request_body, entry.body);
+  const isQuestionEndpointUrl = (u, includeNextData) =>
+    u.includes("getquestiondata") || u.includes("getquestionbycode") || u.includes("getquestioninfosby") ||
+    (includeNextData && u.includes("/_next/data/"));
+  const isNumStatus = (v, n) => v === n || v === String(n);
+
+  const timers = Object.create(null);
+  const hasTimer = (k) => timers[k] != null;
+  function clearTimer(k) {
+    if (timers[k] == null) return;
+    tryRun(() => clearTimeout(timers[k]));
+    timers[k] = null;
+  }
+  const clearTimers = (...keys) => keys.forEach(clearTimer);
+  function setTimer(k, ms, fn) {
+    clearTimer(k);
+    timers[k] = setTimeout(() => {
+      timers[k] = null;
+      fn();
+    }, ms);
+  }
+
+  function evictLruExcept(coll, maxSize, keepPred) {
+    while (coll.size > maxSize) {
+      const victim = keepPred ? Array.from(coll.keys()).find((k) => !keepPred(k)) : undefined;
+      const delKey = victim !== undefined ? victim : coll.keys().next().value;
+      if (delKey === undefined) break;
+      coll.delete(delKey);
+    }
+  }
+  const capCollectionSize = (coll, maxSize) => evictLruExcept(coll, maxSize, null);
+  function touchLru(map, key, val, maxSize) {
+    map.delete(key);
+    map.set(key, val);
+    if (maxSize) capCollectionSize(map, maxSize);
+  }
+  const safePerfNow = () => tryRun(() => {
+    const val = typeof performance !== "undefined" ? performance?.now?.() : 0;
+    return Number.isFinite(val) ? val : 0;
+  }, 0);
+
+  // Network cache, media, and sticky metadata state
+  const networkCache = [];
+  const pinnedCacheByPassage = new Map();
+  const observedMediaByPassage = new Map();
+  const reportedMediaUrls = new Set();
+  const stickyMetaByKey = new Map();
+  let nextSequence = 0;
+  let passageEnteredSeq = 0;
+  let passageEnteredPerfTime = 0;
+  let lastPassageKey = null;
+
+  // Event-driven auto-capture state (zero idle polling)
+  const freshRoute = (enteredSeq = 0, triggerSource = "unknown") => ({
+    enteredSeq, ready: false, writingSubmit: false, speakingSubmit: false,
+    accepted: false, dispatchedFp: "", triggerSource,
+  });
+  let route = freshRoute();
+  let lastObservedHref = "";
+  const activeObs = { resultDom: false, loginHydration: false, loginPortal: false, hlRestore: false };
+  const pendingVis = { resultDom: false, loginDom: false, loginStop: false, hlRestore: false };
+  let resultDomObserverPendingReadyHandler = null;
+  const pendingResultMutationNodes = new Set();
+  const dispatchedTierByFp = new Map();
+  const acceptedFingerprints = new Set();
+  const lastDispatchedCoverageByFp = new Map();
+  const lastPostedSnapshotHashByFp = new Map();
+  const incompleteRetryCountByFp = new Map();
+  const autoCaptureFailureEmittedKeys = new Set();
+  const AUTO_CAPTURE_FAILURE_REASONS = new Set(["dom_observer_timeout", "readiness_timeout", "incomplete_exhausted", "bridge_exception"]);
+  const bridgeDiagnostics = { js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0 };
+  const recordBridgeError = () => { bridgeDiagnostics.js_errors += 1; };
+  const safeRun = (fn) => {
+    try { fn(); } catch (_) { recordBridgeError(); }
+  };
+  const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
+  const FP_RESET_MAPS = [
+    dispatchedTierByFp, acceptedFingerprints, lastDispatchedCoverageByFp,
+    lastPostedSnapshotHashByFp, incompleteRetryCountByFp,
+  ];
+  const stopFlaggedSub = (key, id, unsub = unsubscribeBodySubtree) => {
+    if (!activeObs[key]) return;
+    activeObs[key] = false;
+    unsub(id);
+  };
+  const startFlaggedSub = (key, id, cb, sub = subscribeBodySubtree, unsub = unsubscribeBodySubtree) => {
+    activeObs[key] = true;
+    if (sub(id, cb)) return true;
+    stopFlaggedSub(key, id, unsub);
+    return false;
+  };
+  const deferOnHidden = (visKey, onDefer) => {
+    if (!isDocumentHidden()) return false;
+    pendingVis[visKey] = true;
+    onDefer?.();
+    return true;
+  };
+  const restoreMapEntry = (map, k, val) => (val !== undefined ? map.set(k, val) : map.delete(k));
+
+  // Live selection clip & cross-page highlighter state
+  let lastSelectionWasActive = false;
+  let lastSelectionPayloadHash = "";
+  const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:";
+  const HIGHLIGHT_STYLE_ID = "ielts-wb-hl-style";
+  const HIGHLIGHT_NAME = "ielts-wb-hl";
+  const MAX_PAGE_HIGHLIGHTS = 120;
+  const MAX_HIGHLIGHT_SELECTION_CHARS = 4000;
+  const HIGHLIGHT_CONTEXT_WINDOW_CHARS = 40;
+  const MAX_IN_MEMORY_HIGHLIGHT_KEYS = 24;
+  const inMemoryHighlightsByKey = new Map();
+  const storageWriteFailedKeys = new Set();
+  let activeHighlightRanges = [];
+  let lastContextHighlightId = "";
+  let lastActiveSelectionSnapshot = null;
+  let isPointerSelecting = false;
+  let highlightRestoreAttemptCount = 0;
+
+  // Passive auth & login-state detection state (zero polling, zero PII/token logging)
+  const LOGIN_POSITIVE_SELECTOR = clsSel([
+    "style_personal-center__", "personal-center__", "style_personal-info__", "personal-info__",
+    "style_user-panel-login__", "user-panel-login__", "style_practice-list-login__", "practice-list-login__",
+    "style_user-header-name__", "user-header-name__", "UserInfo_isLogin__", "UserInfo_user-name__",
+  ]);
+  const LOGIN_LOADING_SELECTOR =
+    '[class*="login-box__"] [class*="placeholder__"], [class*="style_header-wrap__"] [class*="style_placeholder__"]';
+  const LOGIN_HEADER_EXPLICIT_LOGOUT_SELECTOR = clsSel([
+    "style_button-ieltsLogin__", "button-ieltsLogin__", "style_button-Login__", "button-Login__",
+  ]);
+  const LOGIN_HEADER_GENERIC_LOGOUT_SELECTOR =
+    '[class*="login-box__"] [class*="style_btn__"], [class*="login-box__"] button, [class*="login-box__"] a';
+  const LOGIN_SIDEBAR_LOGOUT_SELECTOR = '.user-login-btn, [class*="UserInfo_login__"], [class*="style_no-login-warp__"]';
+  const LOGIN_CONTAINER_SELECTOR = `${clsSel([
+    "style_header-wrap__", "style_home-wrapper-right__", "List_sider__", "login-box__", "user-panel__", "UserInfo_wrapper__",
+  ])}, .dxlogin-root`;
+  const PURIFIER_HIDDEN_CONTAINER_RE = /(?:style_header-wrap__|style_head-warp__|style_home-wrapper-right__|List_sider__)/;
+  const SITE_HIDE_CLASS_RE = /(?:^|\s)(?:hidden|hide|is-hidden|d-none|ant-hidden)(?:\s|$)/i;
+  const AUTH_MUTATION_CLASS_RE = /(?:login|personal|user|avatar|avator|header|placeholder|dxlogin|logout)/i;
+  const LOGIN_TEXT_RE = /^(?:立即)?登录(?:\/注册)?$/;
+  const NOT_LOGIN_MESSAGE_RE = /(?:not\s*login|unlogin|no\s*login|未登录|请先?登录|登录(?:已)?过期|登录(?:已)?失效)/i;
+  const IGNORED_LOGIN_MUTATION_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "BR", "HR", "AUDIO", "VIDEO", "SOURCE"]);
+  const IGNORED_LOGIN_LEAF_CLASS_RE = /(?:^|[\s_-])(?:time|timer|clock|countdown|progress|duration|sec|minute|audio|lyric)(?:$|[\s_-]|__)/i;
+
+  const freshLoginRoute = () => ({ domPositive: false, everDomPositive: false, domPositiveSeq: 0, dxPortalOpen: false });
+  let loginRoute = freshLoginRoute();
+  let authSignalSeq = 0;
+  let authApiState = null;
+  let lastPostedLoginValue = null;
+  let lastPostedLoginWasFinalFalse = false;
+  let loginObserverStartedAt = 0;
+  let loginObserverCapMs = LOGIN_OBSERVER_HYDRATION_CAP_MS;
+
+  // Single multiplexed MutationObserver shared by capture, login, highlight-restore, and Pure Mode purifier.
+  let sharedMutationObserver = null;
+  let sharedDomObserverPendingReady = false;
+  const bodySubtreeSubscribers = new Map();
+  const bodyPortalSubscribers = new Map();
+  const containerObserverEntries = new Map();
+
+  const notifyMutationCallbacks = (callbacks, recs) => {
+    if (recs?.length) for (const cb of callbacks) safeRun(() => cb(recs));
+  };
+  const isChildListRec = (r) => Boolean(r && (!r.type || r.type === "childList"));
+
+  function dispatchSharedMutations(records) {
+    if (!Array.isArray(records) || !records.length) return;
+    const body = doc()?.body;
+    if (bodyPortalSubscribers.size && body) {
+      notifyMutationCallbacks(bodyPortalSubscribers.values(), records.filter((r) => isChildListRec(r) && r.target === body));
+    }
+    for (const spec of Array.from(containerObserverEntries.values())) {
+      if (!spec?.elements?.size) continue;
+      notifyMutationCallbacks([spec.callback], records.filter((r) =>
+        r && !(r.type === "attributes" && !spec.options.attributes) && !(r.type === "childList" && !spec.options.childList) &&
+        walkAncestors(r.target, 32, (cur) => spec.elements.has(cur))
+      ));
+    }
+    if (bodySubtreeSubscribers.size) {
+      notifyMutationCallbacks(bodySubtreeSubscribers.values(), records.filter(isChildListRec));
+    }
+  }
+
+  function syncSharedMutationObserver() {
+    const d = doc();
+    if (typeof MutationObserver !== "function" || !d) return false;
+    const body = d.body;
+    const needsSub = bodySubtreeSubscribers.size > 0;
+    const needsPortal = bodyPortalSubscribers.size > 0;
+    let activeContainers = 0;
+    containerObserverEntries.forEach((spec) => {
+      if (!spec?.elements) return;
+      for (const el of Array.from(spec.elements)) if (!el || el.isConnected === false) spec.elements.delete(el);
+      activeContainers += spec.elements.size;
+    });
+    if (!needsSub && !needsPortal && !activeContainers) {
+      tryRun(() => sharedMutationObserver?.disconnect());
+      return false;
+    }
+    if (!body && !activeContainers) {
+      if (!sharedDomObserverPendingReady && typeof d.addEventListener === "function") {
+        sharedDomObserverPendingReady = true;
+        d.addEventListener("DOMContentLoaded", () => {
+          sharedDomObserverPendingReady = false;
+          syncSharedMutationObserver();
+        }, { once: true });
+      }
+      return sharedDomObserverPendingReady;
+    }
+    if (sharedMutationObserver) tryRun(() => sharedMutationObserver.disconnect());
+    else if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null))) return false;
+    let observedAny = false;
+    const obs = (target, opts) => tryRun(() => {
+      sharedMutationObserver.observe(target, opts);
+      observedAny = true;
+    });
+    if (body && (needsSub || needsPortal)) obs(body, { childList: true, subtree: needsSub });
+    containerObserverEntries.forEach((spec) => spec?.elements?.forEach((el) => obs(el, spec.options)));
+    if (!observedAny) tryRun(() => sharedMutationObserver.disconnect());
+    return observedAny;
+  }
+
+  function subscribeObserver(map, id, cb) {
+    if (!id || typeof cb !== "function") return false;
+    map.set(String(id), cb);
+    return syncSharedMutationObserver();
+  }
+  const unsubscribeObserver = (map, id) => { if (id && map.delete(String(id))) syncSharedMutationObserver(); };
+  const subscribeBodySubtree = (id, cb) => subscribeObserver(bodySubtreeSubscribers, id, cb);
+  const unsubscribeBodySubtree = (id) => unsubscribeObserver(bodySubtreeSubscribers, id);
+
+  window.__ieltsWorkbenchDomObserver = {
+    subscribeBodySubtree, unsubscribeBodySubtree,
+    getStats() {
+      let containerTargets = 0;
+      containerObserverEntries.forEach((s) => { containerTargets += s?.elements?.size || 0; });
+      return {
+        bodySubtreeSubscribers: bodySubtreeSubscribers.size,
+        bodySubtreeSubscriberIds: Array.from(bodySubtreeSubscribers.keys()),
+        bodyPortalSubscribers: bodyPortalSubscribers.size,
+        containerTargets,
+      };
+    },
+  };
+  for (const item of asArr(window.__ieltsWbPendingDomSubscribers).splice(0)) {
+    if (item?.id && typeof item.callback === "function") subscribeBodySubtree(item.id, item.callback);
+  }
+
+  const safeHref = () => tryRun(() => String(window.location?.href || ""), "") || tryRun(() => String(doc()?.URL || ""), "");
+  lastObservedHref = safeHref();
+  const resolveUrl = (rawUrl) => rawUrl ? tryRun(() => new URL(String(rawUrl), safeHref() || "https://ielts.koolearn.com/"), null) : null;
+  const isJsonContentType = (ct) => !ct || lower(ct).includes("json");
+
+  function shouldInspectResponse(rawUrl, status, contentType) {
+    const code = Number(status || 0);
+    if (code < 200 || code >= 300 || !isJsonContentType(contentType)) return null;
+    const parsedUrl = resolveUrl(rawUrl);
+    if (!parsedUrl) return null;
+    const pageUrl = resolveUrl(safeHref());
+    const allowed = Boolean(pageUrl && (
+      parsedUrl.origin === pageUrl.origin || (
+        parsedUrl.protocol === pageUrl.protocol &&
+        KOOLEARN_HOSTS.has(lower(pageUrl.hostname)) && KOOLEARN_HOSTS.has(lower(parsedUrl.hostname))
+      )
+    ));
+    if (!allowed) return null;
+    const target = lower(`${parsedUrl.pathname || ""}${parsedUrl.search || ""}`);
+    if (IGNORED_PATH_PATTERNS.some((p) => target.includes(p))) return null;
+    const relevant = (target.includes("/_next/data/") && target.includes("/ielts/") && !target.includes("/ielts/practice/")) ||
+      RELEVANT_ENDPOINT_KEYWORDS.some((kw) => target.includes(kw));
+    return relevant ? parsedUrl : null;
+  }
+
+  function tryParseJson(rawText) {
+    if (typeof rawText !== "string" || !rawText.length || rawText.length > MAX_PAYLOAD_BYTES) return null;
+    const trimmed = rawText.trim();
+    if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
+    return tryRun(() => {
+      const parsed = JSON.parse(trimmed);
+      return isObj(parsed) ? parsed : null;
+    }, null);
+  }
+
+  function parseRequestBody(rawBody) {
+    if (rawBody == null) return null;
+    const collect = (iter, stringOnly, requireKey) => {
+      const out = {};
+      let hasKey = false;
+      tryRun(() => iter.forEach((val, key) => {
+        if (stringOnly && typeof val !== "string") return;
+        hasKey = true;
+        out[key] = key === "status" && /^\d+$/.test(val) ? parseInt(val, 10) : val;
+      }));
+      return !requireKey || hasKey ? out : null;
+    };
+    if (typeof rawBody === "string") {
+      const parsed = tryParseJson(rawBody);
+      return parsed !== null || !rawBody.includes("=") ? parsed : tryRun(() => collect(new URLSearchParams(rawBody), false, true), null);
+    }
+    const isFD = typeof FormData !== "undefined" && rawBody instanceof FormData;
+    if (isFD || (typeof URLSearchParams !== "undefined" && rawBody instanceof URLSearchParams)) return collect(rawBody, isFD);
+    if (typeof rawBody !== "object" || typeof rawBody.getReader === "function" ||
+      typeof rawBody.arrayBuffer === "function" || typeof rawBody.byteLength === "number") return null;
+    return tryRun(() => (Object.prototype.toString.call(rawBody) === "[object Object]" ? rawBody : null), null);
+  }
+
+  const isPrefetchRequest = (input, init) => [init?.headers, isObj(input) ? input.headers : null].some((h) => h && tryRun(() => {
+    if (typeof h.get === "function") {
+      return lower(h.get("purpose") || h.get("sec-purpose")).includes("prefetch") ||
+        Boolean(h.get("x-nextjs-prefetch") || h.get("next-router-prefetch"));
+    }
+    const pairs = Array.isArray(h) ? h.filter((p) => Array.isArray(p) && p.length >= 2) : typeof h === "object" ? Object.entries(h) : [];
+    return pairs.some(([k, v]) => {
+      const lk = lower(k);
+      return ((lk === "purpose" || lk === "sec-purpose") && lower(v).includes("prefetch")) ||
+        lk === "x-nextjs-prefetch" || lk === "next-router-prefetch";
+    });
+  }, false));
+
+  function isFormalWritingSubmit(parsedUrl, reqBodyParsed, respBody) {
+    if (isObj(reqBodyParsed)) {
+      if (isNumStatus(reqBodyParsed.status, 1)) return true;
+      if (isNumStatus(reqBodyParsed.status, 0)) return false;
+    }
+    const qStatus = qParamOf(parsedUrl, ["status"]);
+    if (qStatus === "1" || qStatus === "0") return qStatus === "1";
+    return !reqBodyParsed && isObj(respBody) && isNumStatus(unwrapDataObj(respBody)?.status, 1);
+  }
+
+  function extractWritingRecordsFromBody(body) {
+    if (!isObj(body)) return [];
+    if (Array.isArray(body.data)) return body.data.filter(isObj);
+    const data = unwrapDataObj(body) || body;
+    const listKey = ["list", "records", "items", "noteList", "rows"].find((k) => Array.isArray(data[k]));
+    return listKey ? data[listKey].filter(isObj) : [isPlainObj(body.data) ? body.data : body];
+  }
+
+  const extractEssayTextFromWritingRecord = (rec) =>
+    isObj(rec) ? rec[ESSAY_TEXT_KEYS.find((k) => typeof rec[k] === "string" && cleanText(rec[k]))] || "" : "";
+
+  function selectBestWritingRecord(records) {
+    let best = null;
+    let bestSt = -1;
+    let bestRecency = -Infinity;
+    for (const rec of asArr(records)) {
+      if (!extractEssayTextFromWritingRecord(rec)) continue;
+      const st = isNumStatus(rec.status, 1) ? 2 : isNumStatus(rec.status, 0) ? 0 : 1;
+      const recency = Number(
+        rec.updateTime || rec.update_time || rec.submitTime || rec.createTime || rec.create_time || rec.writingNoteId || rec.id || 0
+      ) || 0;
+      if (st > bestSt || (st === bestSt && recency >= bestRecency)) {
+        best = rec;
+        bestSt = st;
+        bestRecency = recency;
+      }
+    }
+    return best;
+  }
+
+  const writingApiResponseHasEssay = (respBody, reqBodyParsed, requireSubmitted) => {
+    const okRec = (r) => Boolean(extractEssayTextFromWritingRecord(r) && (!requireSubmitted || !isNumStatus(r.status, 0)));
+    return extractWritingRecordsFromBody(respBody).some(okRec) || (isObj(reqBodyParsed) && okRec(reqBodyParsed));
+  };
+
+  const isSpeakingRoute = (rawUrl) => {
+    const normPath = normPathOf(rawUrl);
+    return Boolean(normPath) && !isCatalogPathname(normPath) && /^\/ielts\/speak(?:\/|$)/i.test(normPath);
+  };
+  const isSpeakingQueryParam = (rawUrl, param, expected) => {
+    const parsed = resolveUrl(rawUrl || safeHref());
+    return Boolean(parsed && isSpeakingRoute(parsed.href) && lower(qParamOf(parsed, [param])) === expected);
+  };
+  const isSpeakingPart23Route = (rawUrl) => isSpeakingQueryParam(rawUrl, "type", "part23");
+
+  function entryConflictsWithPart23Route(entry, routeKey) {
+    if (!entry || !routeKey) return false;
+    const reqPKey = lower(entry.__requestPassageKey || entry.request_passage_key).trim();
+    if (reqPKey && passageKeysConflict(routeKey, reqPKey)) return true;
+    const u = lower(entry.url);
+    const isSpkApi = u.includes("submitoralanswer") || u.includes("recordingwall/") || u.includes("orderquestionlist");
+    const entryPKey = isSpkApi ? lower(entry.__passageKey || entry.passage_key).trim() : "";
+    return Boolean(entryPKey && passageKeysConflict(routeKey, entryPKey));
+  }
+
+  function isSpeakingQueryOnlyReplace(prevHref, nextHref) {
+    const p = resolveUrl(prevHref);
+    const n = resolveUrl(nextHref);
+    const pPath = p && n ? normalizeRoutePathname(p.pathname).replace(/\/+$/, "") : "";
+    if (!pPath || pPath !== normalizeRoutePathname(n.pathname).replace(/\/+$/, "")) return false;
+    if (pPath !== "/ielts/speak/answer" && !/^\/ielts\/speak\/[^/]+\.html$/i.test(pPath)) return false;
+    const pId = canonicalPageIdentity(p.href);
+    return Boolean(pId && pId === canonicalPageIdentity(n.href) && lower(qParamOf(p, ["type"])) === lower(qParamOf(n, ["type"])));
+  }
+
+  function normalizeSpeakingTimeMs(item, fallbackUrl) {
+    const rawTime = Number(item?.createTimeNum || item?.createTime || item?.updateTime || 0);
+    return Number.isFinite(rawTime) && rawTime > 0 ? (rawTime < 1e12 ? rawTime * 1000 : rawTime)
+      : fallbackUrl ? extractTimestampFromRecordingUrl(fallbackUrl) : 0;
+  }
+
+  const extractSpeakingChildCodeFromObj = (obj) =>
+    isObj(obj) ? SPEAKING_CODE_KEYS.map((k) => (typeof obj[k] === "string" ? cleanText(obj[k]) : "")).find(Boolean) || "" : "";
+
+  function extractSpeakingRecordings(rawUrl, reqBody, respBody, timestamp) {
+    const u = lower(rawUrl);
+    const kind = u.includes("submitoralanswer") ? "speaking_submit"
+      : u.includes("recordingwall/getanswerbyresultid") ? "speaking_result"
+      : u.includes("recordingwall/studentlist") ? "speaking_my_record" : null;
+    if (!kind) return null;
+    if (!isObj(respBody) || (respBody.status != null && !isNumStatus(respBody.status, 0) && String(respBody.status).trim() !== "0")) {
+      return { kind, items: [] };
+    }
+    const mk = (code, url, timeMs, source, priority) => ({ code: lower(code), url, timeMs, source, priority });
+    if (kind === "speaking_submit") {
+      const url = isObj(reqBody) ? recordingUrlOf(reqBody) : "";
+      const tsMs = timestamp ? Date.parse(timestamp) : 0;
+      const t = Number.isFinite(tsMs) && tsMs > 0 ? tsMs : extractTimestampFromRecordingUrl(url);
+      return { kind, items: url ? [mk(extractSpeakingChildCodeFromObj(reqBody) || "default", url, t, "submit", 3)] : [] };
+    }
+    if (kind === "speaking_result") {
+      return {
+        kind,
+        items: asArr(respBody.data).flatMap((item, j) => {
+          const url = isObj(item) ? recordingUrlOf(item) : "";
+          const code = extractSpeakingChildCodeFromObj(item) || `q${j + 1}`;
+          return url ? [mk(code, url, normalizeSpeakingTimeMs(item, url), "get_answer", 2)] : [];
+        }),
+      };
+    }
+    const best = asArr(respBody.data?.resultList).reduce((acc, item) => {
+      const url = isObj(item) ? recordingUrlOf(item) : "";
+      const timeMs = url ? normalizeSpeakingTimeMs(item, "") : 0;
+      return url && (!acc || timeMs > acc.timeMs) ? { url, timeMs } : acc;
+    }, null);
+    if (!best) return { kind, items: [] };
+    const code = qParamOf(rawUrl, SPEAKING_QUERY_CODE_KEYS) || extractSpeakingChildCodeFromObj(reqBody) || "default";
+    return { kind, items: [mk(code, best.url, best.timeMs || extractTimestampFromRecordingUrl(best.url), "student_list", 1)] };
+  }
+  const isExcludedSpeakingAudioUrl = (rawUrl) => {
+    const n = normalizeMediaUrl(rawUrl);
+    return !n || lower(n).includes("/yd/imfile/teacher/");
+  };
+  const hasAncestorMatchingClass = (node, pattern) =>
+    walkAncestors(node, 16, (cur) => typeof cur.className === "string" && Boolean(cur.className) && pattern.test(cur.className));
+
+  function isSpeakingAllowedDomAudioNode(node, href) {
+    if (!node || hasAncestorMatchingClass(node, /style_model-answer|model[_-]answer|sample[_-]audio/i)) return false;
+    if (hasAncestorMatchingClass(node, /style_record-list__|record-list__/i)) return isSpeakingQueryParam(href, "tab", "my");
+    return hasAncestorMatchingClass(node, /style_question-header__|style_stem-audio__|style_recorded__/i);
+  }
+
+  const WRITING_PINNED_SLOTS = [
+    ["getusernotelist", "writing:note_list"], ["getlastusernote", "writing:last_note"],
+    ["mywriteanswer", "writing:my_answer"], ["writing/report", "writing:report"],
+  ];
+
+  function classifyPinnedSlot(rawUrl, reqBodyParsed, body) {
+    const lUrl = lower(rawUrl);
+    const parsed = resolveUrl(rawUrl);
+    const rid = () => extractRouteResultId(rawUrl) || tokenFromObj(reqBodyParsed, REQ_RESULT_ID_KEYS) || tokenFromObj(body, RESULT_ID_KEYS);
+    const speakCode = (reqFirst) => {
+      const a = extractSpeakingChildCodeFromObj(reqBodyParsed);
+      const b = qParamOf(parsed, SPEAKING_QUERY_CODE_KEYS);
+      return lower((reqFirst ? a || b : b || a) || "latest");
+    };
+    if (isObjectiveResultUrl(lUrl)) return `${lUrl.includes("getmockreport") ? "mock_report" : "result"}:${rid() || "latest"}`;
+    if (lUrl.includes("submitoralanswer")) {
+      return extractSpeakingRecordings(rawUrl, reqBodyParsed, body)?.items.length ? `speak:submit:${speakCode(true)}` : null;
+    }
+    if (lUrl.includes("recordingwall/studentlist")) return `speak:student_list:${speakCode(false)}`;
+    if (lUrl.includes("recordingwall/getanswerbyresultid")) {
+      const k = ["resultId", "testResultId", "test"];
+      return `speak:result:${normalizeEntityToken(qParamOf(parsed, k)) || tokenFromObj(reqBodyParsed, k) || "latest"}`;
+    }
+    if (lUrl.includes("orderquestionlist")) {
+      return `speak:order_list:${normalizeEntityToken(qParamOf(parsed, ["parentLabelId", "labelId", "id"])) || "latest"}`;
+    }
+    if (isQuestionEndpointUrl(lUrl, false) || lUrl.includes("getieltstreename")) {
+      const meta = extractNetworkEntryMetadata(rawUrl, body);
+      if (lUrl.includes("getieltstreename")) return `tree:${lower(meta?.serialNumber || meta?.entityId || meta?.labelId || "latest")}`;
+      const fb = parsed ? `${parsed.pathname}${parsed.search}`.slice(-48) : "latest";
+      return `question:${lower(meta?.serialNumber || meta?.entityId || meta?.resultId || fb)}`;
+    }
+    const wSlot = WRITING_PINNED_SLOTS.find(([needle]) => lUrl.includes(needle));
+    if (wSlot) return wSlot[1];
+    if (lUrl.includes("saveusernote")) return isFormalWritingSubmit(parsed, reqBodyParsed, body) ? "writing:submit" : null;
+    const tk = lUrl.includes("/_next/data/") && body?.pageProps ? extractNextDataTargetKey(rawUrl, body) : "";
+    return tk ? `next_data:${tk}` : null;
+  }
+
+  function estimateValueBytes(val, depth) {
+    if (val == null) return 8;
+    if (typeof val === "string") return val.length * 2 + 16;
+    if (typeof val !== "object") return 16;
+    if (depth >= 4) return 64;
+    let sum = 32;
+    if (Array.isArray(val)) {
+      const lim = Math.min(val.length, 64);
+      for (let i = 0; i < lim; i += 1) sum += estimateValueBytes(val[i], depth + 1);
+      return val.length > lim ? sum + Math.round((sum / Math.max(1, lim)) * (val.length - lim)) : sum;
+    }
+    const keys = Object.keys(val);
+    const lim = Math.min(keys.length, 48);
+    for (let i = 0; i < lim; i += 1) sum += keys[i].length * 2 + estimateValueBytes(val[keys[i]], depth + 1);
+    return keys.length > lim ? sum + (keys.length - lim) * 48 : sum;
+  }
+
+  const estimateCacheEntryBytes = (entry) => !isObj(entry) ? 0
+    : typeof entry.__approxBytes === "number" && entry.__approxBytes > 0 ? entry.__approxBytes
+    : (entry.__approxBytes = estimateValueBytes(entry.body, 0) +
+      (entry.request_body ? estimateValueBytes(entry.request_body, 0) : 0) + String(entry.url || "").length * 2 + 128);
+
+  function computeTotalCacheApproxBytes() {
+    const seen = new Set();
+    let total = 0;
+    const add = (e) => {
+      if (!e || seen.has(e)) return;
+      seen.add(e);
+      total += estimateCacheEntryBytes(e);
+    };
+    networkCache.forEach(add);
+    pinnedCacheByPassage.forEach((b) => b?.forEach(add));
+    return total;
+  }
+
+  function enforceCacheHeapBudget(activePassageKey) {
+    const keepKey = activePassageKey || lastPassageKey || canonicalPageIdentity(safeHref()) || "";
+    evictLruExcept(pinnedCacheByPassage, MAX_PINNED_PASSAGES, (k) => k === keepKey || k === lastPassageKey);
+    const overBudget = () => computeTotalCacheApproxBytes() > MAX_CACHE_TOTAL_BYTES;
+    if (!overBudget()) return;
+    const dropKeys = (map, canDrop, minSize) => {
+      for (const k of Array.from(map.keys())) {
+        if (!overBudget() || map.size <= minSize) break;
+        if (canDrop(k)) map.delete(k);
+      }
+    };
+    dropKeys(pinnedCacheByPassage, (k) => k !== keepKey, 0);
+    for (let i = 0; i < networkCache.length && overBudget(); ) {
+      if (!networkCache[i] || (keepKey && networkCache[i].__passageKey === keepKey)) i += 1;
+      else networkCache.splice(i, 1);
+    }
+    while (networkCache.length > 1 && overBudget()) networkCache.shift();
+    const activeBucket = keepKey && overBudget() ? pinnedCacheByPassage.get(keepKey) : null;
+    if (activeBucket) dropKeys(activeBucket, (slotKey) => !/^(?:result|writing|speak):/.test(slotKey), 1);
+  }
+
+  const entryMatchesCtxIds = (entry, ctx, includeResultId2) => Boolean(entry && ctx && (
+    (ctx.resultId && entry.__resultId === ctx.resultId) ||
+    (includeResultId2 && ctx.resultId2 && entry.__resultId === ctx.resultId2) ||
+    (ctx.entityId && entry.__entityId === ctx.entityId)
+  ));
+
+  function forEachRoutePinnedEntry(ctx, visitor, opts) {
+    if (!pinnedCacheByPassage.size || !ctx || ctx.isCatalog) return false;
+    const isPart23 = opts?.checkPart23 && isSpeakingPart23Route(ctx.href);
+    const incR2 = Boolean(opts?.includeResultId2);
+    const scanBucket = (bucket, requireMatch) => {
+      for (const entry of bucket ? bucket.values() : []) {
+        if (!entry || (isPart23 && ctx.key && entryConflictsWithPart23Route(entry, ctx.key))) continue;
+        if ((requireMatch && !entryMatchesCtxIds(entry, ctx, incR2)) || opts?.skipEntry?.(entry)) continue;
+        const meta = extractNetworkEntryMetadata(entry.url, entry.body);
+        if (meta && metaConflictsWithCurrentRoute(meta, ctx)) continue;
+        if (visitor(entry, meta) === true) return true;
+      }
+      return false;
+    };
+    if (ctx.key && pinnedCacheByPassage.has(ctx.key) && scanBucket(pinnedCacheByPassage.get(ctx.key), false)) return true;
+    if (ctx.resultId || (incR2 && ctx.resultId2) || ctx.entityId) {
+      for (const [bucketKey, bucket] of pinnedCacheByPassage.entries()) {
+        if (bucketKey !== ctx.key && scanBucket(bucket, true)) return true;
+      }
+    }
+    return false;
+  }
+
+  function pruneMemoryCaches() {
+    const activeHref = safeHref();
+    const activeCtx = buildCurrentRouteContext(activeHref);
+    const activeKey = activeCtx?.key || canonicalPageIdentity(activeHref) || lastPassageKey || "";
+    const belongs = (e) => Boolean(
+      e && ((activeKey && e.__passageKey === activeKey) || (!activeCtx?.isCatalog && entryMatchesCtxIds(e, activeCtx, true)))
+    );
+    for (const [k, bucket] of Array.from(pinnedCacheByPassage.entries())) {
+      if (k === activeKey) continue;
+      bucket?.forEach((entry, slotKey) => { if (!belongs(entry)) bucket.delete(slotKey); });
+      if (!bucket?.size) pinnedCacheByPassage.delete(k);
+    }
+    for (let i = networkCache.length - 1; i >= 0; i -= 1) if (!belongs(networkCache[i])) networkCache.splice(i, 1);
+    enforceCacheHeapBudget(activeKey);
+    return getCacheStats();
+  }
+
+  function getCacheStats() {
+    let pinnedEntryCount = 0;
+    pinnedCacheByPassage.forEach((b) => { pinnedEntryCount += b?.size || 0; });
+    return {
+      ringCount: networkCache.length, pinnedPassageCount: pinnedCacheByPassage.size,
+      pinnedEntryCount, totalApproxBytes: computeTotalCacheApproxBytes(),
+      maxTotalBytes: MAX_CACHE_TOTAL_BYTES, maxPinnedPassages: MAX_PINNED_PASSAGES,
+    };
+  }
+
+  function pinEntryForPassage(passageKey, slotKey, entry) {
+    if (!passageKey || !slotKey || !entry) return;
+    const bucket = pinnedCacheByPassage.get(passageKey) || new Map();
+    touchLru(pinnedCacheByPassage, passageKey, bucket);
+    bucket.set(slotKey, entry);
+    capCollectionSize(bucket, MAX_PINNED_SLOTS_PER_PASSAGE);
+    enforceCacheHeapBudget(passageKey);
+  }
+
+  function pushCacheEntry(url, method, status, body, seq, timestamp, requestBody, requestPassageKey) {
+    if (!isObj(body)) return;
+    const meta = extractNetworkEntryMetadata(url, body);
+    const resolvedResultId =
+      meta?.resultId || extractRouteResultId(url) || tokenFromObj(requestBody, REQ_RESULT_ID_KEYS) || tokenFromObj(body, RESULT_ID_KEYS);
+    const resolvedEntityId = meta !== null ? meta.entityId || "" : extractPrimaryRouteId(url) || "";
+    const curHref = safeHref();
+    const curRid = extractRouteResultId(curHref);
+    const isPreNavDiff = isObjectiveResultUrl(lower(url)) && resolvedResultId &&
+      !extractPrimaryRouteId(url) && curRid && curRid !== resolvedResultId;
+    const preNavSeg = meta?.skillSeg || extractSkillSegmentFromPath(resolveUrl(curHref)?.pathname || "") || "result";
+    const owningPassageKey =
+      meta?.targetKey || (isPreNavDiff ? `${preNavSeg}:result:${resolvedResultId}` : "") ||
+      requestPassageKey || canonicalPageIdentity(curHref) || "";
+
+    const entry = {
+      __seq: seq, __requestPassageKey: requestPassageKey || "", __passageKey: owningPassageKey,
+      __entityId: resolvedEntityId, __resultId: resolvedResultId,
+      url: String(url), method: String(method || "GET").toUpperCase(),
+      status: Number(status || 200), timestamp: timestamp || new Date().toISOString(), body,
+      ...(isObj(requestBody) ? { request_body: requestBody } : {}),
+    };
+    estimateCacheEntryBytes(entry);
+    updateStickyMetaFromNetworkEntry(entry.url, body, seq, requestPassageKey);
+
+    const slotKey = classifyPinnedSlot(entry.url, requestBody, body);
+    if (slotKey && owningPassageKey) {
+      pinEntryForPassage(owningPassageKey, slotKey, entry);
+      const currentKey = canonicalPageIdentity(curHref);
+      if (
+        currentKey && currentKey !== owningPassageKey && requestPassageKey === currentKey &&
+        (isSpeakingPart23Route(curHref) || !meta || !metaConflictsWithCurrentRoute(meta, buildCurrentRouteContext(curHref)))
+      ) pinEntryForPassage(currentKey, slotKey, entry);
+    }
+
+    let insertAt = networkCache.length;
+    while (insertAt > 0 && networkCache[insertAt - 1].__seq > seq) insertAt -= 1;
+    networkCache.splice(insertAt, 0, entry);
+    while (networkCache.length > MAX_CACHE_ENTRIES) {
+      const eu = lower(networkCache.shift()?.url);
+      if (eu && (isObjectiveResultUrl(eu) || isWritingReadUrl(eu, false) ||
+        /submitoralanswer|recordingwall\/(?:getanswerbyresultid|studentlist)/.test(eu))) {
+        bridgeDiagnostics.evicted_result_api += 1;
+      }
+    }
+    enforceCacheHeapBudget(canonicalPageIdentity(safeHref()) || owningPassageKey);
+    discoverAndReportMediaFromNetworkBody(entry.url, body, meta, requestBody, requestPassageKey);
+  }
+
+  // MARK: - Event-Driven Auto-Capture & Bounded Backoff
+
+  const clearFpState = (fp) => FP_RESET_MAPS.forEach((c) => c.delete(fp));
+  const tokenFromObj = (obj, keys) => normalizeEntityToken(extractIdFromObject(obj, keys));
+
+  function unwrapQuestionInfo(body) {
+    if (!isObj(body)) return null;
+    const data = (isObj(body.data) && body.data) || (isObj(body.pageProps) && body.pageProps) || body;
+    return (isObj(data.questionInfo) && data.questionInfo) || (isObj(data.question) && data.question) || data;
+  }
+
+  const stemOf = (obj) => isObj(obj) ? strVal(obj.stem) || strVal(obj.question?.stem) : "";
+  const combinePayloadEntries = (p) => asArr(p?.pinned_cache).concat(asArr(p?.network_cache));
+  const payloadRouteKeyOf = (p) => lower(p?.route_context?.passage_key || canonicalPageIdentity(String(p?.source_url || "")));
+
+  function entryConflictsForPayload(e, routeKey, isMockMulti, isSpeakPart23) {
+    if (!routeKey) return false;
+    if (isSpeakPart23) return entryConflictsWithPart23Route(e, routeKey);
+    if (isMockMulti) return false;
+    const entryPKey = lower(e.passage_key || e.__passageKey);
+    return Boolean(entryPKey && passageKeysConflict(routeKey, entryPKey));
+  }
+
+  const getMessageHandler = (name) => tryRun(() => {
+    const h = window.webkit?.messageHandlers?.[name];
+    return typeof h?.postMessage === "function" ? h : null;
+  }, null);
+
+  const lowerPathnameOf = (rawUrl) => lower(resolveUrl(rawUrl || safeHref())?.pathname);
+  const isEndSummaryRoute = (rawUrl) => /\/end(\/|$)/.test(lowerPathnameOf(rawUrl));
+  const isSummaryHubRoute = (rawUrl) => /\/ielts\/(?:mock|newmock|paper)\/result(\/|$)/.test(lowerPathnameOf(rawUrl));
+  const isResultRoute = (rawUrl) => /\/(?:result|analysis|write\/report|report)(\/|$)/.test(lowerPathnameOf(rawUrl));
+  const isAutoCaptureResultRoute = (rawUrl) => isResultRoute(rawUrl) && !isEndSummaryRoute(rawUrl) && !isSummaryHubRoute(rawUrl);
+  const isMockMultiPartRoute = (rawUrl) =>
+    /\/ielts\/(?:mock|newmock|paper)(?:\/|$)|\/analysis\/(?:listen|read|write|speak)(?:\/|$)/.test(normPathOf(rawUrl));
+
+  function isEligibleForAutoCaptureFailure(rawUrl) {
+    const href = rawUrl || safeHref();
+    const parsed = resolveUrl(href);
+    const normPath = parsed ? normalizeRoutePathname(parsed.pathname) : "";
+    const host = lower(parsed?.hostname);
+    if (!normPath || (host && !KOOLEARN_HOSTS.has(host)) || /(?:^|\/)(?:login|sso|signin|auth)(?:\/|\.|$)/.test(normPath) ||
+      isCatalogPathname(normPath) || isEndSummaryRoute(href) || isSummaryHubRoute(href)) return false;
+    return isAutoCaptureResultRoute(href) || route.writingSubmit || route.speakingSubmit;
+  }
+
+  const PAGE_KIND_RULES = [
+    [/\/write\/report(?:\/|$)/, "writing_report"], [/\/analysis\/write(?:\/|$)/, "mock_writing_analysis"],
+    [/\/write\/result(?:\/|$)/, "writing_result"], [/\/speak\/answer(?:\/|$)/, "speaking_answer"],
+    [/\/ielts\/speak\/[^/]+\.html$/i, "speaking_detail"], [/\/analysis\/listen(?:\/|$)/, "mock_listening_analysis"],
+    [/\/analysis\/read(?:\/|$)/, "mock_reading_analysis"], [/\/analysis(?:\/|$)/, "mock_analysis"],
+    [/\/listen\/result(?:\/|$)/, "listening_result"], [/\/read\/result(?:\/|$)/, "reading_result"],
+    [/\/result(?:\/|$)/, "result"], [/\/report(?:\/|$)/, "report"],
+  ];
+
+  const routeFailurePrefix = (rawUrl) => {
+    const href = rawUrl || safeHref();
+    const key = canonicalPageIdentity(href) || String(href || "");
+    return key ? `${key}::` : "";
+  };
+
+  function clearAutoCaptureFailureKeysForRoute(rawUrl, fingerprints) {
+    const prefix = routeFailurePrefix(rawUrl);
+    const fps = Array.from(fingerprints || []);
+    for (const key of Array.from(autoCaptureFailureEmittedKeys)) {
+      if ((prefix && key.startsWith(prefix)) || fps.some((fp) => fp && key.endsWith(`::${fp}`))) {
+        autoCaptureFailureEmittedKeys.delete(key);
+      }
+    }
+  }
+
+  function emitAutoCaptureFailed(reason, fingerprint, retries, errorDetail) {
+    const handler = getMessageHandler("ieltsWorkbenchAutoCapture");
+    const currentUrl = safeHref();
+    if (!handler || !isEligibleForAutoCaptureFailure(currentUrl)) return false;
+    const fp = String(fingerprint || route.dispatchedFp || "").trim();
+    const prefix = routeFailurePrefix(currentUrl);
+    const dedupKey = `${prefix}${fp}`;
+    if (autoCaptureFailureEmittedKeys.has(dedupKey) ||
+      (fp ? autoCaptureFailureEmittedKeys.has(prefix) : Array.from(autoCaptureFailureEmittedKeys).some((k) => k.startsWith(prefix)))) {
+      return false;
+    }
+    autoCaptureFailureEmittedKeys.add(dedupKey);
+    capCollectionSize(autoCaptureFailureEmittedKeys, 64);
+    const normPath = normPathOf(currentUrl);
+    const pageKind = PAGE_KIND_RULES.slice(0, 3).find(([re]) => re.test(normPath))?.[1] ||
+      (route.writingSubmit || /\/write\/answer(?:\/|$)/.test(normPath) ? "writing_submit" : "") ||
+      (route.speakingSubmit ? "speaking_submit" : "") ||
+      PAGE_KIND_RULES.slice(3).find(([re]) => re.test(normPath))?.[1] || inferSkillHint(currentUrl, "", []) || "unknown";
+    const detail = errorDetail == null ? "" : tryRun(() => {
+      const msg = typeof errorDetail === "string" ? errorDetail
+        : strVal(errorDetail?.message)
+          ? `${strVal(errorDetail.name) && errorDetail.name !== "Error" ? `${errorDetail.name}: ` : ""}${errorDetail.message}`
+          : String(errorDetail);
+      return msg.replace(/\s+/g, " ").trim().slice(0, 240);
+    }, "");
+    const payload = {
+      event: "autoCaptureFailed",
+      reason: AUTO_CAPTURE_FAILURE_REASONS.has(reason) ? reason : "incomplete_exhausted",
+      url: String(currentUrl || ""), pageKind: String(pageKind || ""),
+      fingerprint: fp, retries: Number(retries || 0),
+      trigger_source: String(route.triggerSource || "unknown"),
+      diagnostics: snapshotBridgeDiagnostics(),
+      ...(detail ? { detail } : {}),
+    };
+    try {
+      handler.postMessage(payload);
+      return true;
+    } catch (_) {
+      recordBridgeError();
+      return false;
+    }
+  }
+
+  function emitBridgeExceptionIfEligible(err, fallbackRetries) {
+    if (!isEligibleForAutoCaptureFailure(safeHref())) return;
+    const fp = route.dispatchedFp || "";
+    const retries = fallbackRetries !== undefined && !fp ? fallbackRetries : (fp ? incompleteRetryCountByFp.get(fp) || 0 : 0);
+    emitAutoCaptureFailed("bridge_exception", fp, retries, err);
+  }
+
+  const isActivePracticeMediaRoute = (rawUrl) => {
+    const p = normPathOf(rawUrl);
+    return Boolean(p) && !isCatalogPathname(p) && (
+      /^\/ielts\/(?:listen|read|write|speak)\/(?:(?:answer|result|lyric|report|analysis)(?:\/|$)|[^/]+\.html$)/i.test(p) ||
+      /^\/ielts\/(?:mock|newmock|paper)\/(?:test|answer|result|analysis)(?:\/|$)/.test(p) ||
+      /\/analysis\/(?:listen|read|write|speak)(?:\/|$)/.test(p)
+    );
+  };
+
+  const routeMatchesResultId = (rid, ctx) =>
+    Boolean(rid && ((ctx?.resultId && rid === ctx.resultId) || (ctx?.resultId2 && rid === ctx.resultId2)));
+
+  function isExactResultIdMatchedEntry(entry, ctx) {
+    if (!entry || !ctx || !isObjectiveResultUrl(lower(entry.url))) return false;
+    return routeMatchesResultId(entryRid(entry), ctx);
+  }
+
+  function isEntryResultResponse(entry, threshold, allowExact, ctx) {
+    if (!entry) return false;
+    const stale = threshold > 0 && typeof entry.__seq === "number" && entry.__seq <= threshold;
+    if (stale && !(allowExact && isExactResultIdMatchedEntry(entry, ctx))) return false;
+    const u = lower(entry.url);
+    return isObjectiveResultUrl(u) || isWritingSubmitEntry(entry, u) ||
+      (isWritingReadUrl(u, false) && writingApiResponseHasEssay(entry.body, entry.request_body, false)) ||
+      Boolean(extractSpeakingRecordings(u, entry.request_body, entry.body)?.items.length);
+  }
+
+  function hasCachedResultResponse(minSeq) {
+    const threshold = typeof minSeq === "number" ? minSeq : 0;
+    const href = safeHref();
+    if (isEndSummaryRoute(href) || isSummaryHubRoute(href)) return false;
+    const ctx = buildCurrentRouteContext(href);
+    const isMockMulti = isMockMultiPartRoute(href);
+    const isSpeakPart23 = isSpeakingPart23Route(href);
+    const allowExact = isAutoCaptureResultRoute(href);
+    const hasConflictRid = (entry) => {
+      if (isSpeakPart23 || isMockMulti || !ctx || (!ctx.resultId && !ctx.resultId2)) return false;
+      const rid = entryRid(entry);
+      return Boolean(rid && !routeMatchesResultId(rid, ctx));
+    };
+
+    for (let i = networkCache.length - 1; i >= 0; i -= 1) {
+      const entry = networkCache[i];
+      if (!entry || hasConflictRid(entry)) continue;
+      const exactMatch = allowExact && isExactResultIdMatchedEntry(entry, ctx);
+      if (ctx?.key && (!exactMatch || isSpeakPart23) && entryConflictsForPayload(entry, ctx.key, isMockMulti, isSpeakPart23)) continue;
+      const meta = extractNetworkEntryMetadata(entry.url, entry.body);
+      if (meta && ctx && metaConflictsWithCurrentRoute(meta, ctx)) continue;
+      if (isEntryResultResponse(entry, threshold, allowExact, ctx)) return true;
+    }
+    return forEachRoutePinnedEntry(
+      ctx,
+      (entry) => isEntryResultResponse(entry, threshold, allowExact, ctx),
+      { checkPart23: true, includeResultId2: true, skipEntry: hasConflictRid }
+    );
+  }
+
+  function classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody) {
+    if (!parsedUrl) return null;
+    const target = lower(`${parsedUrl.pathname || ""}${parsedUrl.search || ""}`);
+    if (target.includes("saveusernote")) return isFormalWritingSubmit(parsedUrl, reqBodyParsed, respBody) ? "writing_submit" : null;
+    const spk = extractSpeakingRecordings(parsedUrl.href, reqBodyParsed, respBody);
+    if (spk) return spk.items.length ? spk.kind : null;
+    const href = safeHref();
+    if (isObjectiveResultUrl(target)) {
+      if (isEndSummaryRoute(href) || isSummaryHubRoute(href)) return null;
+      return target.includes("getmockreport") ? "mock_report" : "objective_result";
+    }
+    if (isWritingReadUrl(target, false)) {
+      return writingApiResponseHasEssay(respBody, reqBodyParsed, !isAutoCaptureResultRoute(href)) ? "writing_result" : null;
+    }
+    if (isQuestionEndpointUrl(target, false)) return isAutoCaptureResultRoute(href) || hasCachedResultResponse(0) ? "question_data" : null;
+    return target.includes("getieltstreename") && isAutoCaptureResultRoute(href) && (route.ready || hasCachedResultResponse(0))
+      ? "tree_name" : null;
+  }
+
+  function stopResultDomObserver(clearPending) {
+    if (clearPending) pendingVis.resultDom = false;
+    if (resultDomObserverPendingReadyHandler) {
+      tryRun(() => doc()?.removeEventListener?.("DOMContentLoaded", resultDomObserverPendingReadyHandler));
+      resultDomObserverPendingReadyHandler = null;
+    }
+    stopFlaggedSub("resultDom", "result_dom");
+    clearTimers("resultDomStop", "resultDomDebounce");
+    pendingResultMutationNodes.clear();
+  }
+
+  const domHasFullObjectiveRows = (dom) =>
+    Array.isArray(dom?.question_rows) && dom.question_rows.length >= 10 && dom.question_rows.some((r) => r?.correct_answer);
+
+  function computeCompletenessTier(payload) {
+    if (!isObj(payload)) return 0;
+    const dom = payload.dom || {};
+    const skill = payload.skill_hint || "unknown";
+    const title = cleanSourceTestTitle(dom.title || "");
+    const hasSpecificTitle = Boolean(title) && !isCoarseBookOnlyTitle(title);
+    const routeUrl = String(payload.source_url || "");
+    const routeKey = payloadRouteKeyOf(payload);
+    const isMockMulti = isMockMultiPartRoute(routeUrl);
+    const isSpeakPart23 = isSpeakingPart23Route(routeUrl);
+    const sig = { result: false, question: false, rich: false, wEssay: false, wPrompt: false, spkRec: false };
+
+    const absorbQuestionSignals = (qInfo, checkLyricAndAudio) => {
+      sig.question = true;
+      const stem = stemOf(qInfo);
+      if (stem.length > 40) sig.wPrompt = true;
+      if (stem.length > 200) sig.rich = true;
+      const hasRichMedia = checkLyricAndAudio
+        ? (qInfo.lyric?.length > 0 && (Array.isArray(qInfo.lyric) || (typeof qInfo.lyric === "string" && qInfo.lyric.length > 40))) ||
+          (Array.isArray(qInfo.question?.lyric) && qInfo.question.lyric.length > 0) || collectAudioUrlsFromObject(qInfo).length > 0
+        : qInfo.audio_urls?.length > 0;
+      if (hasRichMedia) sig.rich = true;
+    };
+
+    for (const e of combinePayloadEntries(payload)) {
+      if (!e?.url || entryConflictsForPayload(e, routeKey, isMockMulti, isSpeakPart23)) continue;
+      const u = lower(e.url);
+      if (isObjectiveResultUrl(u) || u.includes("listtestresult")) sig.result = true;
+      if (extractSpeakingRecordings(u, e.request_body, e.body)?.items.length) sig.spkRec = true;
+      if (isQuestionEndpointUrl(u, true)) {
+        const qInfo = unwrapQuestionInfo(e.body);
+        if (qInfo) absorbQuestionSignals(qInfo, true);
+        else sig.question = true;
+      }
+      if ((isWritingReadUrl(u, true) && writingApiResponseHasEssay(e.body, e.request_body, false)) || isWritingSubmitEntry(e, u)) {
+        sig.wEssay = true;
+      }
+    }
+    if (isObj(dom.next_data_question)) absorbQuestionSignals(dom.next_data_question, false);
+
+    const tierOf = (a, b, full) => (a && b && full && hasSpecificTitle ? 3 : a && b ? 2 : a || route.ready ? 1 : 0);
+    if (skill === "writing" || sig.wEssay || Boolean(dom.writing?.essay_text)) {
+      return tierOf(sig.wEssay || Boolean(dom.writing?.essay_text), sig.wPrompt || Boolean(dom.writing?.prompt_text), true);
+    }
+    if (skill === "speaking" || sig.spkRec) {
+      return tierOf(
+        sig.spkRec || Boolean(dom.speaking?.recorded_audio_urls?.length),
+        sig.question || Boolean(dom.next_data_speaking_list?.length), true
+      );
+    }
+    const domFull = domHasFullObjectiveRows(dom);
+    const hasRich = sig.rich || Boolean(dom.transcripts?.length || dom.observed_audio_urls?.length);
+    return tierOf(sig.result || domFull, sig.question || domFull, hasRich);
+  }
+
+  function extractNormalizedWritingEssayHash(payload) {
+    if (!isObj(payload)) return "";
+    const routeKey = payloadRouteKeyOf(payload);
+    const isMockMulti = isMockMultiPartRoute(String(payload.source_url || ""));
+    const skip = (e) => entryConflictsForPayload(e, routeKey, isMockMulti, false);
+    const text =
+      findWritingEssayInList(asArr(payload.network_cache), { skip, formalSubmit: true }) ||
+      findWritingEssayInList(asArr(payload.pinned_cache), { skip, formalSubmit: true }) ||
+      (payload.dom?.writing?.essay_text ? normalizeWritingEssayForFingerprint(payload.dom.writing.essay_text) : "");
+    return text ? fnv1aHex(text) : "";
+  }
+
+  const extractTimestampFromRecordingUrl = (urlStr) => {
+    const m = String(urlStr || "").match(/ieltsrecord_(\d{13})\b/i);
+    const ms = m ? parseInt(m[1], 10) : 0;
+    return Number.isFinite(ms) && ms > 0 ? ms : 0;
+  };
+  const formatLocalDateYMD = (msOrDate) => {
+    const d = msOrDate instanceof Date ? msOrDate : new Date(msOrDate);
+    return d && Number.isFinite(d.getTime())
+      ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : "";
+  };
+
+  function extractSpeakingRecordingMapFromEntries(entries, routeUrl, routeKey) {
+    const byCode = new Map();
+    const isPart23 = isSpeakingPart23Route(routeUrl || "");
+    const lowerRouteKey = lower(routeKey);
+    for (const entry of asArr(entries)) {
+      if (!entry?.url || entryConflictsForPayload(entry, lowerRouteKey, false, isPart23)) continue;
+      for (const cand of extractSpeakingRecordings(entry.url, entry.request_body, entry.body, entry.timestamp)?.items || []) {
+        const prev = byCode.get(cand.code);
+        const samePriBetter = prev && cand.priority === prev.priority && (
+          (cand.timeMs > 0 && (prev.timeMs <= 0 || cand.timeMs >= prev.timeMs)) || (cand.timeMs <= 0 && prev.timeMs <= 0)
+        );
+        if (!prev || cand.priority > prev.priority || samePriBetter) byCode.set(cand.code, cand);
+      }
+    }
+    return byCode;
+  }
+
+  function extractSpeakingRecordingSig(payload) {
+    if (!isObj(payload)) return "";
+    const byCode = extractSpeakingRecordingMapFromEntries(
+      combinePayloadEntries(payload), String(payload.source_url || ""), payloadRouteKeyOf(payload)
+    );
+    if (byCode.size > 0) return fnv1aHex(Array.from(byCode.keys()).sort().map((c) => `${c}=${byCode.get(c).url}`).join("|"));
+    const domUrls = payload.dom?.speaking?.recorded_audio_urls;
+    return Array.isArray(domUrls) && domUrls.length > 0 ? fnv1aHex(domUrls.slice().sort().join("|")) : "";
+  }
+
+  function extractPartTokenFromObject(obj, rawUrl) {
+    const tokenFromCode = (code) => {
+      const pm = code.match(/(?:_[ps]|part\s*|passage\s*|section\s*)([1-4])\b/i);
+      return pm ? `part:${pm[1]}` : `code:${lower(code)}`;
+    };
+    if (isObj(obj)) {
+      const num = parseInt(String(obj.part ?? obj.section ?? obj.passage ?? "").trim(), 10);
+      if (Number.isFinite(num) && num >= 1 && num <= 4) return `part:${num}`;
+      const serial = cleanText(obj.serialNumber || obj.questionCode || "");
+      if (serial) return tokenFromCode(serial);
+      const tm = cleanText(`${obj.questionName || ""} ${obj.ieltsName || ""}`).match(/\b(?:part|section|passage)\s*([1-4])\b/i);
+      if (tm) return `part:${tm[1]}`;
+      const idVal = String(obj.id ?? obj.questionId ?? "").trim();
+      if (idVal) return `id:${lower(idVal)}`;
+    }
+    const parsed = rawUrl ? resolveUrl(rawUrl) : null;
+    if (!parsed) return "";
+    const qCode = qParamOf(parsed, ["questionCode"]);
+    const qId = !qCode ? qParamOf(parsed, ["id", "questionId", "paperId"]) : "";
+    return qCode ? tokenFromCode(qCode) : qId ? `id:${lower(qId)}` : lower(`url:${parsed.pathname}${parsed.search}`);
+  }
+
+  function countScoredQuestionsFromPart(partObj, partKey, seenChildKeys) {
+    const children = !isObj(partObj) ? [] : [
+      partObj.question?.children, partObj.questionInfo?.question?.children,
+      partObj.questionInfo?.children, partObj.children, partObj.questionList,
+    ].find(Array.isArray) || [];
+    let count = 0;
+    children.forEach((child, i) => {
+      if (!isObj(child)) return;
+      const qInfo = isObj(child.questionInfo) ? child.questionInfo : child;
+      const qObj = isObj(qInfo.question) ? qInfo.question : qInfo;
+      const rawKey = qInfo.serialNumber || qInfo.childQuestionCode || qInfo.questionCode || qInfo.questionId ||
+        qInfo.childQuestionId || qInfo.id || child.serialNumber || child.childQuestionCode || child.id || "";
+      const childKey = rawKey !== "" ? lower(String(rawKey).trim()) : `${partKey}#${i}`;
+      if (seenChildKeys.has(childKey)) return;
+      seenChildKeys.add(childKey);
+      const validVal = qObj?.validation?.valid_response?.value;
+      if (Array.isArray(validVal) && validVal.length) count += validVal.length;
+      else if ((typeof validVal === "string" && validVal.trim()) ||
+        (child.q_num ?? child.qNum ?? child.correct_answer ?? child.correctAnswer) !== undefined) count += 1;
+    });
+    return count;
+  }
+
+  function computeLoadedQuestionCoverage(payload) {
+    if (!isObj(payload)) return { partCount: 0, partKeys: [], questionCount: 0 };
+    const dom = isObj(payload.dom) ? payload.dom : {};
+    const partKeys = new Set();
+    const seenChildKeys = new Set();
+    let questionCount = 0;
+    const hasContent = (obj, qCount, checkLyric) =>
+      qCount > 0 || stemOf(obj).length > 40 || (checkLyric && obj.lyric?.length > 0) || collectAudioUrlsFromObject(obj).length > 0;
+
+    function absorbQuestionRoot(rootObj, rawUrl) {
+      if (!isObj(rootObj)) return;
+      for (const k of ["parts", "sectionList", "materials"]) {
+        if (!Array.isArray(rootObj[k]) || !rootObj[k].length) continue;
+        let absorbed = false;
+        rootObj[k].forEach((partObj, j) => {
+          if (!isObj(partObj)) return;
+          const pKey = extractPartTokenFromObject(partObj, "") || `part:${j + 1}`;
+          const qCount = countScoredQuestionsFromPart(partObj, pKey, seenChildKeys);
+          if (!hasContent(partObj, qCount, false)) return;
+          partKeys.add(pKey);
+          questionCount += qCount;
+          absorbed = true;
+        });
+        if (absorbed) return;
+      }
+      const pKey = extractPartTokenFromObject(rootObj, rawUrl);
+      const qCount = countScoredQuestionsFromPart(rootObj, pKey || "part:1", seenChildKeys);
+      if (pKey && hasContent(rootObj, qCount, true)) partKeys.add(pKey);
+      questionCount += qCount;
+    }
+
+    for (const e of combinePayloadEntries(payload)) {
+      if (!e?.url || !isObj(e.body) || !isQuestionEndpointUrl(lower(e.url), true)) continue;
+      if (Array.isArray(e.body.data) && e.body.data.length) {
+        e.body.data.forEach((item, j) => isObj(item) && absorbQuestionRoot(item, `${e.url}#part=${j + 1}`));
+      } else absorbQuestionRoot(unwrapQuestionInfo(e.body), e.url);
+    }
+    if (isObj(dom.next_data_question)) absorbQuestionRoot(dom.next_data_question, payload.source_url || "");
+    return {
+      partCount: partKeys.size, partKeys: Array.from(partKeys).sort(),
+      questionCount: Math.max(questionCount, asArr(dom.question_rows).length),
+    };
+  }
+
+  function fastHashString(str) {
+    let h = 2166136261;
+    const s = String(str || "");
+    for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+    return (h >>> 0).toString(36);
+  }
+
+  function computePayloadStructuralHash(fingerprint, payload) {
+    if (!isObj(payload)) return "";
+    return tryRun(() => {
+      const dom = isObj(payload.dom) ? payload.dom : {};
+      const rows = asArr(dom.question_rows);
+      const transcripts = asArr(dom.transcripts);
+      const w = isObj(dom.writing) ? dom.writing : null;
+      const apiWHash = extractNormalizedWritingEssayHash(payload);
+      const wSig = w || apiWHash ? [
+        String(w?.prompt_text || "").length, String(w?.essay_text || "").length,
+        w?.essay_text ? fnv1aHex(cleanText(w.essay_text)) : "", apiWHash, w?.word_count || 0, w?.image_url || "",
+      ].join(":") : "";
+      const cov = computeLoadedQuestionCoverage(payload);
+      const net = asArr(payload.network_cache);
+      const pinned = asArr(payload.pinned_cache);
+      const fmt = (list) =>
+        list.filter(Boolean).map((e) => `${e.method || ""}:${e.url || ""}:${e.status || ""}:${e.timestamp || ""}`).join("|");
+      const excerpt = String(dom.text_excerpt || "");
+      return fastHashString([
+        fingerprint, payload.source_url || payload.url || "", payload.skill_hint || "", dom.title || "", dom.score_summary || "",
+        excerpt.length, excerpt.slice(0, 64), excerpt.slice(-64),
+        rows.length, rows.filter(Boolean).map((r) => `${r.q_num || ""}:${r.user_answer || ""}:${r.correct_answer || ""}`).join("|"),
+        transcripts.length, transcripts.reduce((s, t) => s + String(t || "").length, 0),
+        wSig, extractSpeakingRecordingSig(payload), `${cov.partCount}:${cov.questionCount}:${cov.partKeys.join(",")}`,
+        asArr(dom.observed_audio_urls).length, net.length, fmt(net), pinned.length, fmt(pinned),
+      ].join("\u001F"));
+    }, "");
+  }
+
+  function postAutoCaptureMessage(handler, fingerprint, payload, telemetryMeta) {
+    const structuralHash = computePayloadStructuralHash(fingerprint, payload);
+    if (structuralHash && lastPostedSnapshotHashByFp.get(fingerprint) === structuralHash) return "deduped";
+    const tel = {
+      js_retries: Number(telemetryMeta?.js_retries || 0),
+      trigger_source: String(telemetryMeta?.trigger_source || route.triggerSource || "unknown"),
+      completeness_tier: Number(telemetryMeta?.completeness_tier || 0),
+      payload_bytes: 0, diagnostics: snapshotBridgeDiagnostics(),
+    };
+    const send = (msg) => {
+      handler.postMessage(msg);
+      if (fingerprint && structuralHash) touchLru(lastPostedSnapshotHashByFp, fingerprint, structuralHash, 64);
+      return "posted";
+    };
+    try {
+      let payloadJson = JSON.stringify(payload);
+      if (payloadJson.length > MAX_POST_MESSAGE_BYTES && payload?.dom) {
+        bridgeDiagnostics.trimmed_excerpt += 1;
+        payloadJson = JSON.stringify({
+          ...payload,
+          dom: { ...payload.dom, text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000) },
+        });
+      }
+      tel.payload_bytes = payloadJson.length;
+      tel.diagnostics = snapshotBridgeDiagnostics();
+      return send(
+        `{"source_fingerprint":${JSON.stringify(fingerprint)},"bridge_telemetry":${JSON.stringify(tel)},"payload":${payloadJson}}`
+      );
+    } catch (_) {
+      recordBridgeError();
+      tel.diagnostics = snapshotBridgeDiagnostics();
+      try {
+        return send({ source_fingerprint: fingerprint, bridge_telemetry: tel, payload });
+      } catch (_) {
+        recordBridgeError();
+        return "error";
+      }
+    }
+  }
+
+  const TRIVIAL_MUTATION_CLASS_RE =
+    /(?:^|[\s_-])(?:time|timer|clock|countdown|progress|duration|tooltip|popover|hover|ripple|caret|cursor|selection)(?:$|[\s_-]|__)/i;
+  const isDocumentHidden = () => doc()?.visibilityState === "hidden";
+
+  function isTrivialMutationNode(node) {
+    if (!node) return true;
+    if (node.nodeType === 3) return !String(node.nodeValue || "").trim();
+    if (!isEl(node) || HIDDEN_TAG_NAMES.has(upperTag(node))) return true;
+    if (node.id === HIGHLIGHT_STYLE_ID || node.id === "ielts-wb-pure-style" || node.id === "ielts-wb-geist-font") return true;
+    if (node.getAttribute?.("data-ielts-wb-clutter") === "1" || lower(node.getAttribute?.("aria-hidden")) === "true") return true;
+    return node.childElementCount === 0 && typeof node.className === "string" && TRIVIAL_MUTATION_CLASS_RE.test(node.className);
+  }
+
+  function startResultDomObserverIfNeeded() {
+    const d = doc();
+    if (!isAutoCaptureResultRoute(safeHref()) || !getMessageHandler("ieltsWorkbenchAutoCapture")) return;
+    if (!hasTimer("resultDomStop") && !route.accepted) {
+      setTimer("resultDomStop", RESULT_DOM_OBSERVER_CAP_MS, () => {
+        const wasActive = activeObs.resultDom;
+        const hidden = isDocumentHidden();
+        const onResult = isAutoCaptureResultRoute(safeHref());
+        stopResultDomObserver();
+        if (!onResult) return;
+        if (hidden) pendingVis.resultDom = true;
+        else if (!route.accepted && !route.dispatchedFp) {
+          emitAutoCaptureFailed(wasActive ? "dom_observer_timeout" : "readiness_timeout", "", 0);
+        }
+      });
+    }
+    if (activeObs.resultDom || typeof MutationObserver !== "function" || !d) return;
+    if (!d.body) {
+      if (!resultDomObserverPendingReadyHandler && typeof d.addEventListener === "function") {
+        resultDomObserverPendingReadyHandler = () => {
+          resultDomObserverPendingReadyHandler = null;
+          if (isAutoCaptureResultRoute(safeHref()) && !route.accepted) startResultDomObserverIfNeeded();
+        };
+        try { d.addEventListener("DOMContentLoaded", resultDomObserverPendingReadyHandler, { once: true }); }
+        catch (_) { resultDomObserverPendingReadyHandler = null; }
+      }
+      return;
+    }
+    const flushMutations = () => {
+      if (!isAutoCaptureResultRoute(safeHref())) return stopResultDomObserver(true);
+      if (deferOnHidden("resultDom", () => pendingResultMutationNodes.clear()) || !pendingResultMutationNodes.size) return;
+      const sawResultNode = Array.from(pendingResultMutationNodes).some((node) =>
+        isEl(node) && node.isConnected !== false && (
+          /(?:question|answer|result|lyric|stem|text-box)/.test(lower(node.className)) || node.tagName === "TEXTAREA" ||
+          Boolean(node.querySelector?.('.question-item, input[id^="titleNum"], [class*="my-answer"], [class*="stem-question"]'))
+        )
+      );
+      pendingResultMutationNodes.clear();
+      if (sawResultNode && !hasTimer("autoCapture")) scheduleAutoCaptureCheck(AUTO_CAPTURE_DEBOUNCE_MS, true, 0, "dom_mutation");
+    };
+    try {
+      startFlaggedSub("resultDom", "result_dom", (records) => {
+        if (!isAutoCaptureResultRoute(safeHref())) return stopResultDomObserver(true);
+        if (deferOnHidden("resultDom")) return;
+        let collected = false;
+        for (const rec of records) {
+          if (!isChildListRec(rec) || !rec.addedNodes?.length) continue;
+          for (const node of rec.addedNodes) {
+            if (!isEl(node) || isTrivialMutationNode(node)) continue;
+            if (pendingResultMutationNodes.size < 64) pendingResultMutationNodes.add(node);
+            collected = true;
+          }
+        }
+        if (collected) setTimer("resultDomDebounce", RESULT_DOM_OBSERVER_DEBOUNCE_MS, flushMutations);
+      });
+    } catch (_) {
+      recordBridgeError();
+      stopFlaggedSub("resultDom", "result_dom");
+    }
+  }
+
+  const QUICK_STRUCTURED_DOM_SELECTOR = [
+    ".question-item", 'input[id^="titleNum"]', '[class*="question-wrap"][data-qnum]', '[class*="choice-item"][data-qnum]',
+    clsSel(["my-answer", "stem-question", "style_my-answer-list__", "essay"]),
+    ".writing-prompt", '[class*="write"] [class*="stem"]', '[class*="answer"] [class*="text-box"]', "textarea",
+  ].join(", ");
+
+  const hasQuickStructuredDomReadinessHint = () =>
+    Boolean(extractCurrentNextDataResult()) ||
+    Boolean(doc() && tryRun(() => safeQueryFirst(QUICK_STRUCTURED_DOM_SELECTOR) || safeQueryFirst("table tr td"), null));
+
+  function scheduleBackoffOrStop(allowBackoff, currentUrl, effectiveRetryIndex) {
+    if (allowBackoff && isAutoCaptureResultRoute(currentUrl) && effectiveRetryIndex < AUTO_CAPTURE_BACKOFF_DELAYS.length) {
+      return setTimer("autoCapture", AUTO_CAPTURE_BACKOFF_DELAYS[effectiveRetryIndex], () =>
+        attemptAutoCapture(true, effectiveRetryIndex + 1, "backoff_retry")
+      );
+    }
+    if (isDocumentHidden() && isAutoCaptureResultRoute(currentUrl)) pendingVis.resultDom = true;
+    if (!isAutoCaptureResultRoute(currentUrl)) stopResultDomObserver();
+  }
+
+  function attemptAutoCapture(allowBackoffOrReason, retryIndex, triggerSource) {
+    const isManual = allowBackoffOrReason === "manual_retry";
+    const allowBackoff = isManual || Boolean(allowBackoffOrReason);
+    const retryIdx = typeof retryIndex === "number" ? retryIndex : 0;
+    try {
+      const trigger = String(triggerSource || (isManual ? "manual_retry" : route.triggerSource || "unknown"));
+      if (trigger && trigger !== "unknown") route.triggerSource = trigger;
+      const handler = getMessageHandler("ieltsWorkbenchAutoCapture");
+      if (!handler) return;
+      const currentUrl = safeHref();
+      if ((!route.ready && !isAutoCaptureResultRoute(currentUrl)) || isEndSummaryRoute(currentUrl) || isSummaryHubRoute(currentUrl)) {
+        return stopResultDomObserver(true);
+      }
+      if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) {
+        return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
+      }
+      const payload = capture();
+      const dom = payload.dom;
+      const domReady = isObj(dom) && (domHasFullObjectiveRows(dom) || Boolean(dom.writing?.prompt_text && dom.writing?.essay_text));
+      const ready = route.ready || hasCachedResultResponse(route.enteredSeq) ||
+        Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || extractCurrentNextDataResult(payload.source_url)));
+      if (!ready) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
+      const fp = payload.source_fingerprint;
+      if (!fp) return clearTimer("autoCapture");
+      if (isManual) {
+        clearFpState(fp);
+        clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]);
+      }
+      const tier = Math.max(1, computeCompletenessTier(payload));
+      const cov = computeLoadedQuestionCoverage(payload);
+      const essayHash = extractNormalizedWritingEssayHash(payload);
+      const spkSig = extractSpeakingRecordingSig(payload);
+      const prevTier = dispatchedTierByFp.get(fp) || 0;
+      const prevCov = lastDispatchedCoverageByFp.get(fp) || null;
+      const improved = Boolean(
+        (prevCov && (cov.partCount > prevCov.partCount || cov.questionCount > prevCov.questionCount)) ||
+        (route.writingSubmit && essayHash && prevCov?.essayHash && essayHash !== prevCov.essayHash) ||
+        (spkSig && (!prevCov || prevCov.speakingRecordingSig !== spkSig))
+      );
+      const settleObs = (t) => {
+        if (t >= 3 && !isMockMultiPartRoute(currentUrl)) stopResultDomObserver(true);
+        else if (!activeObs.resultDom) clearTimer("resultDomStop");
+      };
+      route.dispatchedFp = fp;
+      clearTimer("autoCapture");
+      if (!isManual && prevTier >= tier && !improved) {
+        if (acceptedFingerprints.has(fp)) route.accepted = true;
+        return settleObs(prevTier);
+      }
+      const nextTier = Math.max(prevTier, tier);
+      touchLru(dispatchedTierByFp, fp, nextTier, 128);
+      touchLru(lastDispatchedCoverageByFp, fp, {
+        tier: nextTier, partCount: Math.max(prevCov?.partCount || 0, cov.partCount),
+        questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
+        essayHash: essayHash || prevCov?.essayHash || "", speakingRecordingSig: spkSig || prevCov?.speakingRecordingSig || "",
+      }, 128);
+      if (isManual || improved) lastPostedSnapshotHashByFp.delete(fp);
+      const jsRetries = Math.max(retryIdx, incompleteRetryCountByFp.get(fp) || 0);
+      const st = postAutoCaptureMessage(handler, fp, payload, {
+        js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier,
+      });
+      if (st === "error") {
+        route.dispatchedFp = "";
+        restoreMapEntry(dispatchedTierByFp, fp, prevTier > 0 ? prevTier : undefined);
+        restoreMapEntry(lastDispatchedCoverageByFp, fp, prevCov || undefined);
+        return emitAutoCaptureFailed("bridge_exception", fp, jsRetries, "postMessage_failed");
+      }
+      settleObs(nextTier);
+    } catch (err) {
+      recordBridgeError();
+      clearTimer("autoCapture");
+      emitBridgeExceptionIfEligible(err, retryIdx);
+    }
+  }
+
+  function scheduleAutoCaptureCheck(delayMs, allowBackoff, retryIndex, triggerSource) {
+    if (!getMessageHandler("ieltsWorkbenchAutoCapture")) return;
+    if (triggerSource) route.triggerSource = String(triggerSource);
+    setTimer("autoCapture", delayMs, () => attemptAutoCapture(allowBackoff, retryIndex, triggerSource));
+  }
+
+  const fpMatchesId = (fp, id) => Boolean(id && (fp.endsWith(`:${id}`) || fp.includes(`:${id}:`)));
+
+  function collectRouteFingerprints(currentUrl, maps) {
+    const out = new Set(route.dispatchedFp ? [route.dispatchedFp] : []);
+    const rid = extractRouteResultId(currentUrl);
+    if (rid) for (const m of maps) for (const fp of m.keys()) if (fpMatchesId(fp, rid)) out.add(fp);
+    return out;
+  }
+
+  function notifyAutoCaptureResult(fingerprint, status) {
+    const fp = String(fingerprint || "").trim();
+    const st = lower(status).trim();
+    if (!fp) return;
+    const currentUrl = safeHref();
+    const matchesCurrentRoute =
+      fp === route.dispatchedFp || !route.dispatchedFp ||
+      fpMatchesId(fp, extractRouteResultId(currentUrl)) || fpMatchesId(fp, extractPrimaryRouteId(currentUrl));
+
+    if (st === "accepted" || st === "deferred") {
+      if (st === "accepted") {
+        incompleteRetryCountByFp.delete(fp);
+        clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]);
+      }
+      acceptedFingerprints.add(fp);
+      capCollectionSize(acceptedFingerprints, 128);
+      if (matchesCurrentRoute) {
+        route.accepted = true;
+        if (!activeObs.resultDom) clearTimer("resultDomStop");
+      }
+      return;
+    }
+    if (st !== "incomplete") return;
+    const retryCount = incompleteRetryCountByFp.get(fp) || 0;
+    if (retryCount >= MAX_INCOMPLETE_RETRIES) {
+      clearTimer("autoCapture");
+      stopResultDomObserver();
+      return emitAutoCaptureFailed("incomplete_exhausted", fp, retryCount);
+    }
+    touchLru(incompleteRetryCountByFp, fp, retryCount + 1, 64);
+    [dispatchedTierByFp, lastDispatchedCoverageByFp, lastPostedSnapshotHashByFp].forEach((m) => m.delete(fp));
+    if ((isAutoCaptureResultRoute(currentUrl) || route.writingSubmit || route.speakingSubmit) && !hasTimer("autoCapture")) {
+      scheduleAutoCaptureCheck(AUTO_CAPTURE_BACKOFF_DELAYS[retryCount], true, retryCount + 1, "incomplete_retry");
+    }
+  }
+
+  function resetFingerprint(fingerprint) {
+    const fp = fingerprint != null ? String(fingerprint).trim() : "";
+    if (fp) {
+      clearFpState(fp);
+      clearAutoCaptureFailureKeysForRoute(safeHref(), [fp]);
+      return;
+    }
+    FP_RESET_MAPS.forEach((c) => c.clear());
+    autoCaptureFailureEmittedKeys.clear();
+  }
+
+  function retryAutoCapture() {
+    const currentUrl = safeHref();
+    clearTimer("autoCapture");
+    stopResultDomObserver(true);
+    route.accepted = false;
+    const fps = collectRouteFingerprints(currentUrl, FP_RESET_MAPS);
+    fps.forEach(clearFpState);
+    clearAutoCaptureFailureKeysForRoute(currentUrl, fps);
+    route.dispatchedFp = "";
+    if (isAutoCaptureResultRoute(currentUrl)) startResultDomObserverIfNeeded();
+    attemptAutoCapture("manual_retry", 0, "manual_retry");
+    return true;
+  }
+
+  const flushPendingAutoCaptureBeforeLeave = () => {
+    if (hasTimer("autoCapture") && route.ready) attemptAutoCapture(false, 0, "page_leave_flush");
+  };
+  const READY_NETWORK_TRIGGER_KINDS = new Set([
+    "objective_result", "mock_report", "writing_result", "speaking_result", "speaking_my_record",
+  ]);
+
+  function onRelevantNetworkResponseCached(parsedUrl, reqBodyParsed, respBody) {
+    const kind = classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody);
+    if (!kind) return;
+    const currentUrl = safeHref();
+    const cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
+    if (cands.size > 0) clearAutoCaptureFailureKeysForRoute(currentUrl, cands);
+    for (const fp of cands) {
+      const count = incompleteRetryCountByFp.get(fp) || 0;
+      if (!count) continue;
+      incompleteRetryCountByFp.delete(fp);
+      if (count >= MAX_INCOMPLETE_RETRIES) {
+        dispatchedTierByFp.delete(fp);
+        lastDispatchedCoverageByFp.delete(fp);
+      }
+    }
+    if (kind === "writing_submit") route.writingSubmit = true;
+    else if (kind === "speaking_submit") route.speakingSubmit = true;
+    if (kind === "writing_submit" || kind === "speaking_submit" || READY_NETWORK_TRIGGER_KINDS.has(kind)) route.ready = true;
+    scheduleAutoCaptureCheck(AUTO_CAPTURE_DEBOUNCE_MS, isAutoCaptureResultRoute(currentUrl), 0, `network:${kind}`);
+  }
+
+  function triggerPracticeMediaDiscovery() {
+    discoverAndReportMediaFromCachedEntries();
+    discoverAndReportMediaFromDOM();
+    clearTimer("mediaDiscovery");
+    if (getActiveMediaHandler(safeHref())) setTimer("mediaDiscovery", MEDIA_DISCOVERY_HYDRATION_DELAY_MS, discoverAndReportMediaFromDOM);
+  }
+
+  function armResultRouteCapture(trigger, skipIfTimer) {
+    if (!skipIfTimer || !hasTimer("autoCapture")) scheduleAutoCaptureCheck(AUTO_CAPTURE_DEBOUNCE_MS, true, 0, trigger);
+    startResultDomObserverIfNeeded();
+  }
+
+  function handleRouteChange(prevHref, nextHref, triggerSource) {
+    const effectiveTrigger = String(triggerSource || "route_change");
+    try {
+      const before = String(prevHref || lastObservedHref || "");
+      const after = String(nextHref || safeHref() || "");
+      if (after !== before) safeRun(flushPendingAutoCaptureBeforeLeave);
+      lastObservedHref = after;
+      safeRun(() => {
+        clearSelectionSnapshot();
+        clearSelectionNotification();
+        clearTimer("highlightPostAction");
+      });
+      if (after !== before) {
+        clearTimers("autoCapture", "mediaDiscovery", "loginDomDebounce");
+        pendingVis.hlRestore = false;
+        pendingVis.loginDom = false;
+        stopResultDomObserver(true);
+        route = freshRoute(nextSequence, effectiveTrigger);
+        autoCaptureFailureEmittedKeys.clear();
+        reportedMediaUrls.clear();
+        safeRun(() => {
+          loginRoute = freshLoginRoute();
+          unsubscribeObserver(containerObserverEntries, "login_containers");
+          enforceCacheHeapBudget(syncStickyMetaKey(after));
+          scheduleHighlightRestoreForCurrentPage();
+          startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, lastPostedLoginValue !== true || loginRoute.dxPortalOpen);
+          scheduleDebouncedLoginDomCheck(effectiveTrigger);
+        });
+      }
+      if (isAutoCaptureResultRoute(after)) armResultRouteCapture(effectiveTrigger, false);
+      else {
+        clearTimer("autoCapture");
+        stopResultDomObserver();
+      }
+      safeRun(() => isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery"));
+    } catch (err) {
+      recordBridgeError();
+      emitBridgeExceptionIfEligible(err, 0);
+    }
+  }
+
+  function syncRouteFromHost(href) {
+    try {
+      const liveHref = safeHref();
+      const explicitHref = strVal(href).trim();
+      const targetHref = resolveUrl(explicitHref || liveHref)?.href || explicitHref || liveHref;
+      const routeNorm = (u) => {
+        const p = resolveUrl(u);
+        return p ? `${p.origin}${p.pathname.replace(/\/+$/, "")}${p.search}` : String(u || "");
+      };
+      if (!targetHref || (explicitHref && liveHref && routeNorm(liveHref) !== routeNorm(targetHref))) return false;
+      const routeChanged = routeNorm(lastObservedHref) !== routeNorm(targetHref);
+      const prefix = routeFailurePrefix(targetHref);
+      const hasFail = Boolean(prefix) && Array.from(autoCaptureFailureEmittedKeys).some((k) => k.startsWith(prefix));
+      const needsUnsettledSync = isAutoCaptureResultRoute(targetHref) && !(
+        route.accepted || Boolean(route.dispatchedFp) || hasTimer("autoCapture") ||
+        activeObs.resultDom || hasTimer("resultDomStop") || pendingVis.resultDom || hasFail
+      );
+      if (!routeChanged && !needsUnsettledSync) return false;
+      handleRouteChange(lastObservedHref, targetHref, "host_route_sync");
+      return true;
+    } catch (err) {
+      recordBridgeError();
+      emitBridgeExceptionIfEligible(err, 0);
+      return false;
+    }
+  }
+
+  const isSettledLoginConfidence = (c) => c === "dom_positive" || c === "dom_header_logout" || c === "authoritative";
+
+  function installLifecycleListeners() {
+    const onColdLoad = () => {
+      const href = safeHref();
+      if (isAutoCaptureResultRoute(href)) armResultRouteCapture("cold_load", true);
+      if (isActivePracticeMediaRoute(href)) triggerPracticeMediaDiscovery();
+      const coldLogin = checkAndReportLoginState("cold_load");
+      startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, !(coldLogin && isSettledLoginConfidence(coldLogin.confidence)));
+    };
+    tryRun(() => {
+      const d = doc();
+      if (d) {
+        if (d.readyState === "loading") {
+          d.addEventListener?.("DOMContentLoaded", onColdLoad, { once: true });
+          window.addEventListener?.("load", onColdLoad, { once: true });
+        } else onColdLoad();
+        d.addEventListener?.("visibilitychange", () => {
+          if (isDocumentHidden()) {
+            clearTimer("loginDomDebounce");
+            if (hasTimer("loginHydrationStop")) {
+              clearTimer("loginHydrationStop");
+              if (activeObs.loginHydration) pendingVis.loginStop = true;
+            }
+            return;
+          }
+          const take = (k) => {
+            const v = pendingVis[k];
+            pendingVis[k] = false;
+            return v;
+          };
+          if (take("loginStop") && activeObs.loginHydration) armLoginHydrationStopTimer();
+          if (take("resultDom") && isAutoCaptureResultRoute(safeHref())) armResultRouteCapture("visibility_resume", true);
+          if (take("hlRestore")) scheduleHighlightRestoreForCurrentPage();
+          if (take("loginDom")) checkAndReportLoginState("visibility_resume");
+        });
+      }
+      window.addEventListener?.("pagehide", () => {
+        flushPendingAutoCaptureBeforeLeave();
+        clearTimer("loginDomDebounce");
+        stopLoginHydrationObserver();
+        unsubscribeObserver(containerObserverEntries, "login_containers");
+        stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
+      });
+    });
+  }
+
+  // MARK: - Passive Login-State Detection (API + Hydration-Safe DOM + Bounded Observers)
+
+  const isAllowedPracticeHostNow = () =>
+    tryRun(() => KOOLEARN_HOSTS.has(lower(resolveUrl(safeHref())?.hostname)), false);
+  const currentAuthRouteKey = () => {
+    const p = resolveUrl(safeHref());
+    return p ? `${lower(p.pathname)}${p.search || ""}` : "";
+  };
+
+  function classifyAuthEndpoint(parsedUrl) {
+    if (!parsedUrl) return null;
+    const protocol = lower(parsedUrl.protocol);
+    const host = lower(parsedUrl.hostname);
+    if ((protocol !== "https:" && protocol !== "http:") || !AUTH_SIGNAL_HOSTS.has(host)) return null;
+    const path = lower(parsedUrl.pathname);
+    if (/\/(?:sso\/)?logout(?:\.do|\/|$)/.test(path)) return "logout";
+    if (
+      /\/(?:chuguoapi\/(?:base\/user\/(?:getinfo|getuserinfo)|ielts\/(?:userinfo\/cardinfo|user\/info))|logininfo|api\/(?:base\/)?user\/(?:getinfo|info|logininfo))(?:\/|$)/.test(path)
+    ) return "auth_info";
+    return KOOLEARN_HOSTS.has(host) && path.includes("/chuguoapi/") ? "chuguo_api" : null;
+  }
+
+  const hasPositiveUserIdentity = (obj) => isPlainObj(obj) && (
+    ["userId", "userid", "user_id", "uid", "ssoUserId", "accountId"].some((k) => {
+      const v = obj[k];
+      return typeof v === "number" ? Number.isFinite(v) && v > 0
+        : typeof v === "string" && Boolean(v.trim()) && !/^(?:0|null|undefined|false)$/i.test(v.trim());
+    }) ||
+    ["username", "userName", "nickName", "nickname", "loginName"].some((k) =>
+      typeof obj[k] === "string" && Boolean(obj[k].trim()) && !/^(?:null|undefined)$/i.test(obj[k].trim())
+    )
+  );
+  const numericField = (val) => typeof val === "number" && Number.isFinite(val) ? val
+    : typeof val === "string" && /^\d+$/.test(val.trim()) ? parseInt(val.trim(), 10) : null;
+  const hasLoginFlag = (obj, val) => obj.isLogin === val || obj.login === val || obj.loggedIn === val;
+  const makeLoginResult = (logged_in, state, confidence, source) => ({ logged_in, state, confidence, source });
+
+  function evaluateAuthInfoPayload(body, endpointKind) {
+    if (!isPlainObj(body)) return null;
+    const st = numericField(body.status);
+    const cd = numericField(body.code);
+    const data = isPlainObj(body.data) ? body.data : null;
+    const nonZero = (st !== null && st !== 0 && st !== 200) || (cd !== null && cd !== 0 && cd !== 200);
+    if (
+      st === 7206 || cd === 7206 || st === 401 || cd === 401 || hasLoginFlag(body, false) ||
+      (data && hasLoginFlag(data, false)) || (nonZero && NOT_LOGIN_MESSAGE_RE.test(String(body.message || body.msg || "")))
+    ) return false;
+    if (endpointKind !== "auth_info") return null;
+    const isTransient = (v) => v === 601 || v === 602 || v === 403 || (v !== null && v >= 500);
+    const isOkCode = (st === null && cd === null) || st === 0 || st === 200 || cd === 0 || cd === 200;
+    if (isTransient(st) || isTransient(cd) || !isOkCode) return null;
+    if (hasLoginFlag(body, true)) return true;
+    if (data) return hasLoginFlag(data, true) || hasPositiveUserIdentity(data) ? true : Object.keys(data).length === 0 ? false : null;
+    if (Object.prototype.hasOwnProperty.call(body, "data") && (body.data === null || body.data === "")) return false;
+    return hasPositiveUserIdentity(body) ? true : null;
+  }
+
+  function postLoginStateToHost(loggedIn, confidence, source) {
+    if (typeof loggedIn !== "boolean") return;
+    const isFinalFalse =
+      !loggedIn && (confidence === "authoritative" || confidence === "dom_header_logout" || confidence === "dom_logout_transition");
+    const dedup = (loggedIn && lastPostedLoginValue === true) ||
+      (!loggedIn && lastPostedLoginValue === false && (lastPostedLoginWasFinalFalse || !isFinalFalse));
+    const handler = !dedup ? getMessageHandler("ieltsWorkbenchLoginState") : null;
+    if (!handler) return;
+    lastPostedLoginValue = loggedIn;
+    lastPostedLoginWasFinalFalse = isFinalFalse;
+    const msg = { logged_in: loggedIn, confidence: String(confidence || "none"), source: String(source || "bridge") };
+    tryRun(() => handler.postMessage(msg));
+  }
+
+  function recordApiAuthSignal(loggedIn, source) {
+    if (typeof loggedIn !== "boolean") return;
+    authSignalSeq += 1;
+    authApiState = { logged_in: loggedIn, source: String(source || "api_auth"), routeKey: currentAuthRouteKey(), seq: authSignalSeq };
+    if (!loggedIn) {
+      loginRoute.everDomPositive = false;
+      if (detectLoginStateFromDOM().confidence === "dom_positive") {
+        loginRoute.domPositive = true;
+        loginRoute.domPositiveSeq = authSignalSeq - 1;
+      }
+    }
+    postLoginStateToHost(loggedIn, "authoritative", authApiState.source);
+    if (loggedIn && !loginRoute.dxPortalOpen) stopLoginHydrationObserver();
+  }
+
+  function inspectAuthJsonBody(parsedUrl, authKind, statusCode, jsonBody) {
+    if (!authKind || handleNonRelevantAuthStatus(authKind, Number(statusCode || 0)) || !isObj(jsonBody)) return;
+    const verdict = evaluateAuthInfoPayload(jsonBody, authKind);
+    if (verdict !== null) recordApiAuthSignal(verdict, authKind === "auth_info" ? "api_auth_info" : "api_not_login");
+  }
+
+  function isElementHiddenBySite(el) {
+    const isDomLike = (n) => n && (n.nodeType === undefined || n.nodeType === 1);
+    if (!isDomLike(el)) return true;
+    const isPurifierCont = (n) => Boolean(
+      isDomLike(n) && ((typeof n.className === "string" && PURIFIER_HIDDEN_CONTAINER_RE.test(n.className)) ||
+        n.getAttribute?.("data-ielts-wb-clutter") === "1")
+    );
+    const insidePurifier = walkAncestors(el.parentElement, 10, isPurifierCont);
+    for (let cur = el, d = 0; isDomLike(cur) && d < 10; d += 1, cur = cur.parentElement) {
+      if (cur !== el && isPurifierCont(cur)) break;
+      if (cur.hidden === true || hasHiddenDomAttr(cur, false)) return true;
+      const styleAttr = typeof cur.getAttribute === "function" ? lower(cur.getAttribute("style")) : "";
+      if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b|(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/.test(styleAttr)) {
+        return true;
+      }
+      if (cur.style && (lower(cur.style.display) === "none" || lower(cur.style.visibility) === "hidden")) return true;
+      if (typeof cur.className === "string" && SITE_HIDE_CLASS_RE.test(cur.className)) return true;
+      const cs = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+        ? tryRun(() => window.getComputedStyle(cur), null) : null;
+      if (cs && (cs.display === "none" || (!insidePurifier && cs.visibility === "hidden"))) return true;
+    }
+    return false;
+  }
+
+  const hasVisibleElementMatch = (sel, pred) =>
+    safeQueryAll(sel).some((el) => el && !isElementHiddenBySite(el) && (!pred || pred(el)));
+  const LOGIN_BOX_POSITIVE_SELECTOR =
+    '[class*="login-box__"] [class*="portrait__"], [class*="login-box__"] a[href*="/account/"], ' +
+    '[class*="login-box__"] a[href*="/ielts/my/"]';
+
+  function detectLoginStateFromDOM() {
+    if (!isAllowedPracticeHostNow()) return makeLoginResult(null, "unknown", "none", "non_koolearn");
+    if (
+      hasVisibleElementMatch(LOGIN_POSITIVE_SELECTOR) || hasVisibleElementMatch(LOGIN_BOX_POSITIVE_SELECTOR) ||
+      hasVisibleElementMatch('[class*="login-box__"]', (box) => cleanText(box.textContent || "").includes("退出登录"))
+    ) return makeLoginResult(true, "logged_in", "dom_positive", "dom_positive");
+    if (hasVisibleElementMatch(LOGIN_LOADING_SELECTOR)) return makeLoginResult(null, "loading", "none", "dom_loading_placeholder");
+    const isLoginText = (el) => LOGIN_TEXT_RE.test(cleanText(el.textContent || "").replace(/\s+/g, ""));
+    if (hasVisibleElementMatch(LOGIN_HEADER_EXPLICIT_LOGOUT_SELECTOR) ||
+      hasVisibleElementMatch(LOGIN_HEADER_GENERIC_LOGOUT_SELECTOR, isLoginText)) {
+      return makeLoginResult(false, "logged_out", "dom_header_logout", "dom_header_logout");
+    }
+    return hasVisibleElementMatch(LOGIN_SIDEBAR_LOGOUT_SELECTOR)
+      ? makeLoginResult(false, "logged_out", "dom_sidebar_logout", "dom_sidebar_logout")
+      : makeLoginResult(null, "unknown", "none", "dom_unknown");
+  }
+
+  function detectLoginState() {
+    const dom = detectLoginStateFromDOM();
+    if (dom.source === "non_koolearn") return dom;
+    const apiVal = authApiState && authApiState.routeKey === currentAuthRouteKey() ? authApiState.logged_in : null;
+    const authRes = (val) => makeLoginResult(val, val ? "logged_in" : "logged_out", "authoritative", authApiState.source);
+    const isPositiveNow = dom.confidence === "dom_positive";
+    if (isPositiveNow) {
+      if (!loginRoute.domPositive) loginRoute.domPositiveSeq = (authSignalSeq += 1);
+      loginRoute.everDomPositive = true;
+    }
+    loginRoute.domPositive = isPositiveNow;
+    if (isPositiveNow) return apiVal === false && authApiState.seq > loginRoute.domPositiveSeq ? authRes(false) : dom;
+    if (loginRoute.everDomPositive && (dom.confidence === "dom_header_logout" || dom.confidence === "dom_sidebar_logout")) {
+      loginRoute.everDomPositive = false;
+      if (apiVal === true) authApiState = null;
+      return makeLoginResult(false, "logged_out", "dom_logout_transition", "dom_logout_transition");
+    }
+    return apiVal !== null ? authRes(apiVal) : dom;
+  }
+
+  function checkAndReportLoginState(reason) {
+    const result = detectLoginState();
+    attachLoginContainerObservers();
+    if (typeof result.logged_in === "boolean") {
+      postLoginStateToHost(result.logged_in, result.confidence, reason ? `${result.source}:${reason}` : result.source);
+      if (!loginRoute.dxPortalOpen && isSettledLoginConfidence(result.confidence)) stopLoginHydrationObserver();
+      else if (result.confidence === "dom_sidebar_logout" && !activeObs.loginHydration) {
+        startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, true);
+      }
+    } else if (result.state === "loading" && !activeObs.loginHydration) startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, true);
+    return result;
+  }
+
+  const checkLoginState = (reason) => checkAndReportLoginState(reason || "manual");
+
+  function armLoginHydrationStopTimer() {
+    pendingVis.loginStop = false;
+    clearTimer("loginHydrationStop");
+    if (!activeObs.loginHydration || deferOnHidden("loginStop")) return;
+    const elapsed = loginObserverStartedAt > 0 ? Math.max(0, safePerfNow() - loginObserverStartedAt) : 0;
+    setTimer("loginHydrationStop", Math.max(0, loginObserverCapMs - elapsed), () => {
+      if (!loginRoute.dxPortalOpen) stopLoginHydrationObserver();
+    });
+  }
+
+  function stopLoginHydrationObserver() {
+    pendingVis.loginStop = false;
+    clearTimer("loginHydrationStop");
+    stopFlaggedSub("loginHydration", "login_hydration");
+  }
+
+  function scheduleDebouncedLoginDomCheck(reason) {
+    if (!isAllowedPracticeHostNow() || !getMessageHandler("ieltsWorkbenchLoginState")) return;
+    clearTimer("loginDomDebounce");
+    if (deferOnHidden("loginDom")) return;
+    setTimer("loginDomDebounce", LOGIN_OBSERVER_DEBOUNCE_MS, () => {
+      if (!deferOnHidden("loginDom")) checkAndReportLoginState(reason || "dom_mutation");
+    });
+  }
+
+  const isDxLoginElement = (n) => isEl(n) && (/dxlogin/i.test(strVal(n.className)) || /dxlogin/i.test(strVal(n.id)));
+  const canObserveLogin = (needBody) =>
+    typeof MutationObserver === "function" && Boolean(needBody ? doc()?.body : doc()) &&
+    isAllowedPracticeHostNow() && Boolean(getMessageHandler("ieltsWorkbenchLoginState"));
+
+  function attachLoginContainerObservers() {
+    if (!canObserveLogin(false)) return;
+    const containers = safeQueryAll(LOGIN_CONTAINER_SELECTOR).filter((c) => isEl(c) && c.isConnected !== false);
+    if (!containers.length) return;
+    const existing = containerObserverEntries.get("login_containers");
+    const next = new Set(Array.from(existing?.elements || []).filter((el) => isEl(el) && el.isConnected !== false));
+    const prevSize = next.size;
+    containers.forEach((c) => next.add(c));
+    if (existing && next.size === prevSize) return;
+    containerObserverEntries.set("login_containers", {
+      elements: next,
+      options: { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "hidden", "aria-hidden"] },
+      callback: () => scheduleDebouncedLoginDomCheck("auth_container_mutation"),
+    });
+    syncSharedMutationObserver();
+  }
+
+  function startLoginObservers(capMs, includeHydrationObserver) {
+    if (!canObserveLogin(true)) return;
+    attachLoginContainerObservers();
+    if (!activeObs.loginPortal) {
+      const portalCb = (records) => {
+        const flags = { open: false, close: false, auth: false };
+        for (const r of records) {
+          for (const [nodes, isAdd] of [[r?.addedNodes, true], [r?.removedNodes, false]]) {
+            for (const n of nodes || []) {
+              if (isDxLoginElement(n)) flags[isAdd ? "open" : "close"] = true;
+              else if (isEl(n) && AUTH_MUTATION_CLASS_RE.test(strVal(n.className))) flags.auth = true;
+            }
+          }
+        }
+        if (flags.open) {
+          loginRoute.dxPortalOpen = true;
+          armLoginWatch();
+        }
+        if (flags.close) {
+          loginRoute.dxPortalOpen = false;
+          scheduleDebouncedLoginDomCheck("dxlogin_closed");
+        } else if (flags.auth) scheduleDebouncedLoginDomCheck("portal_auth_mutation");
+      };
+      startFlaggedSub(
+        "loginPortal", "login_portal", portalCb,
+        (id, cb) => subscribeObserver(bodyPortalSubscribers, id, cb),
+        (id) => unsubscribeObserver(bodyPortalSubscribers, id)
+      );
+    }
+
+    const desiredCap = typeof capMs === "number" && capMs > 0 ? capMs : LOGIN_OBSERVER_HYDRATION_CAP_MS;
+    loginObserverStartedAt = safePerfNow();
+    loginObserverCapMs = Math.max(desiredCap, loginRoute.dxPortalOpen ? LOGIN_OBSERVER_MODAL_CAP_MS : desiredCap);
+    if (includeHydrationObserver === false && !loginRoute.dxPortalOpen) return;
+    if (activeObs.loginHydration) return armLoginHydrationStopTimer();
+
+    try {
+      const ok = startFlaggedSub("loginHydration", "login_hydration", (records) => {
+        const now = safePerfNow();
+        if (now > 0 && loginObserverStartedAt > 0 && now - loginObserverStartedAt > loginObserverCapMs && !loginRoute.dxPortalOpen) {
+          return stopLoginHydrationObserver();
+        }
+        if (deferOnHidden("loginDom", () => clearTimer("loginDomDebounce"))) return;
+        const hasRel = (nodes, isAdd) => Array.from(nodes || []).some((n) => {
+          if (isDxLoginElement(n)) {
+            loginRoute.dxPortalOpen = isAdd;
+            if (isAdd) {
+              loginObserverCapMs = LOGIN_OBSERVER_MODAL_CAP_MS;
+              armLoginHydrationStopTimer();
+            }
+            return true;
+          }
+          if (!isEl(n) || IGNORED_LOGIN_MUTATION_TAGS.has(upperTag(n))) return false;
+          const cls = strVal(n.className);
+          if (cls && AUTH_MUTATION_CLASS_RE.test(cls)) return true;
+          const cc = typeof n.childElementCount === "number" ? n.childElementCount : 0;
+          return !(cc === 0 && cls && IGNORED_LOGIN_LEAF_CLASS_RE.test(cls)) && (cc > 0 || upperTag(n) === "BUTTON" || upperTag(n) === "A");
+        });
+        if (records.some((r) => r && (hasRel(r.addedNodes, true) || hasRel(r.removedNodes, false)))) {
+          scheduleDebouncedLoginDomCheck("hydration_mutation");
+        }
+      });
+      if (ok) armLoginHydrationStopTimer();
+    } catch (_) { stopLoginHydrationObserver(); }
+  }
+
+  function armLoginWatch() {
+    if (authApiState?.logged_in === false) authApiState = null;
+    startLoginObservers(LOGIN_OBSERVER_MODAL_CAP_MS, true);
+    return detectLoginState();
+  }
+
+  // Hook SPA History API (patch History.prototype when inherited to avoid double-firing)
+  tryRun(() => {
+    if (window.history) {
+      const proto = typeof window.History === "function" && window.History.prototype
+        ? window.History.prototype : Object.getPrototypeOf(window.history);
+      const patchHistory = (name, wrapFn) => {
+        const inherited = !Object.prototype.hasOwnProperty.call(window.history, name) &&
+          typeof proto?.[name] === "function" && window.history[name] === proto[name];
+        if (inherited) try { proto[name] = wrapFn(proto[name]); } catch (_) { window.history[name] = wrapFn(proto[name]); }
+        else if (typeof window.history[name] === "function") window.history[name] = wrapFn(window.history[name]);
+      };
+      for (const isReplace of [false, true]) {
+        patchHistory(isReplace ? "replaceState" : "pushState", (origFn) => function wrappedHistoryState() {
+          const prev = safeHref();
+          const argUrl = isReplace && arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
+          const candNext = argUrl ? resolveUrl(argUrl)?.href || prev : prev;
+          if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) safeRun(flushPendingAutoCaptureBeforeLeave);
+          const result = origFn.apply(this, arguments);
+          const after = safeHref();
+          if (isReplace && isSpeakingQueryOnlyReplace(prev, after)) {
+            lastObservedHref = after;
+            if (isActivePracticeMediaRoute(after)) discoverAndReportMediaFromDOM();
+          } else handleRouteChange(prev, after);
+          return result;
+        });
+      }
+    }
+    window.addEventListener?.("popstate", () => handleRouteChange(lastObservedHref, safeHref()));
+  });
+
+  function handleNonRelevantAuthStatus(authKind, statusCode) {
+    const src = authKind === "logout" && statusCode >= 200 && statusCode < 400 ? "api_logout"
+      : authKind && statusCode === 401 ? "api_401" : "";
+    if (!src) return false;
+    recordApiAuthSignal(false, src);
+    return true;
+  }
+
+  function sniffNonRelevantAuthText(authParsedUrl, authKind, status, rawText) {
+    if (authKind === "chuguo_api" && String(rawText || "").length > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
+    const authJson = tryParseJson(rawText);
+    if (authJson !== null) inspectAuthJsonBody(authParsedUrl, authKind, status, authJson);
+  }
+
+  function commitInterceptedResponse(parsedUrl, status, jsonBody, info) {
+    if (jsonBody === null) return;
+    if (info.authKind) inspectAuthJsonBody(info.authUrl, info.authKind, status, jsonBody);
+    if (info.prefetch && lower(parsedUrl.pathname).includes("/_next/data/")) {
+      return updateStickyMetaFromNetworkEntry(parsedUrl.href, jsonBody, info.seq, info.reqKey);
+    }
+    pushCacheEntry(parsedUrl.href, info.method, status, jsonBody, info.seq, info.ts, info.reqBody, info.reqKey);
+    onRelevantNetworkResponseCached(parsedUrl, info.reqBody, jsonBody);
+  }
+
+  function inspectNetworkResponse(respUrl, status, contentType, onSniffAuth, onRelevant) {
+    const authUrl = resolveUrl(respUrl);
+    const authKind = classifyAuthEndpoint(authUrl);
+    const parsedUrl = shouldInspectResponse(respUrl, status, contentType);
+    if (parsedUrl) return onRelevant(parsedUrl, authUrl, authKind);
+    if (!handleNonRelevantAuthStatus(authKind, status) &&
+      (authKind === "auth_info" || authKind === "chuguo_api") && status >= 200 && status < 300 && isJsonContentType(contentType)) {
+      onSniffAuth(authUrl, authKind);
+    }
+  }
+
+  // Passive window.fetch observer (never consumes caller's response stream)
+  if (typeof window.fetch === "function") {
+    const originalFetch = window.fetch;
+    window.fetch = function wrappedFetch(input, init) {
+      let reqUrl = "";
+      let reqMethod = "GET";
+      let reqBody = null;
+      let reqBodyPromise = null;
+      let prefetch = false;
+      const reqKey = canonicalPageIdentity(safeHref());
+      tryRun(() => {
+        prefetch = isPrefetchRequest(input, init);
+        reqUrl = typeof input === "string" ? input : typeof input?.url === "string" ? input.url : input != null ? String(input) : "";
+        reqMethod = String(init?.method || (typeof input?.url === "string" && input.method) || "GET");
+        if (init && init.body !== undefined) reqBody = parseRequestBody(init.body);
+        else if (isObj(input)) {
+          if (typeof input.clone === "function" && input.body != null) {
+            tryRun(() => {
+              const reqClone = input.clone();
+              if (typeof reqClone?.text === "function") {
+                reqBodyPromise = reqClone.text().then(parseRequestBody).catch(() => {
+                  recordBridgeError();
+                  return null;
+                });
+              }
+            });
+          } else if ("body" in input) reqBody = parseRequestBody(input.body);
+        }
+      });
+
+      const resultPromise = originalFetch.apply(this, arguments);
+      resultPromise?.then?.((response) => safeRun(() => {
+        if (typeof response?.clone !== "function") return;
+        inspectNetworkResponse(
+          response.url || reqUrl, response.status, response.headers?.get?.("content-type") || "",
+          (authUrl, authKind) => {
+            const len = Number(response.headers?.get?.("content-length") || 0);
+            if (authKind === "chuguo_api" && Number.isFinite(len) && len > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
+            response.clone()?.text?.()
+              .then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t)).catch(recordBridgeError);
+          },
+          (parsedUrl, authUrl, authKind) => {
+            const cloned = response.clone();
+            if (typeof cloned?.text !== "function") return;
+            const info = { method: reqMethod, seq: (nextSequence += 1), ts: new Date().toISOString(), reqKey, authUrl, authKind, prefetch };
+            const finish = (text, finalReq) =>
+              commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text), { ...info, reqBody: finalReq });
+            (reqBodyPromise !== null
+              ? Promise.all([cloned.text(), reqBodyPromise]).then(([t, r]) => finish(t, r || reqBody))
+              : cloned.text().then((t) => finish(t, reqBody))
+            ).catch(recordBridgeError);
+          }
+        );
+      }), () => {});
+      return resultPromise;
+    };
+  }
+
+  function cloneResponseShallow(raw) {
+    if (!isObj(raw)) return null;
+    if (Array.isArray(raw)) return raw.slice();
+    const copy = { ...raw };
+    if (isObj(copy.data)) copy.data = Array.isArray(copy.data) ? copy.data.slice() : { ...copy.data };
+    return copy;
+  }
+
+  // Passive XMLHttpRequest observer
+  if (typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype) {
+    const xhrProto = window.XMLHttpRequest.prototype;
+    const originalOpen = xhrProto.open;
+    const originalSend = xhrProto.send;
+    if (typeof originalOpen === "function" && typeof originalSend === "function") {
+      xhrProto.open = function wrappedOpen(method, url) {
+        tryRun(() => {
+          this.__ieltsWbMethod = String(method || "GET").toUpperCase();
+          this.__ieltsWbUrl = url != null ? String(url) : "";
+        });
+        return originalOpen.apply(this, arguments);
+      };
+      xhrProto.send = function wrappedSend(body) {
+        tryRun(() => {
+          this.__ieltsWbRequestBody = parseRequestBody(body);
+          this.__ieltsWbRequestPassageKey = canonicalPageIdentity(safeHref());
+          if (this.__ieltsWbListenerAttached || typeof this.addEventListener !== "function") return;
+          this.__ieltsWbListenerAttached = true;
+          this.addEventListener("load", function onBridgeLoad() {
+            safeRun(() => {
+              const respType = String(this.responseType || "");
+              inspectNetworkResponse(
+                this.responseURL || this.__ieltsWbUrl || "", this.status, this.getResponseHeader?.("content-type") || "",
+                (authUrl, authKind) => {
+                  if (respType === "json" && isObj(this.response)) inspectAuthJsonBody(authUrl, authKind, this.status, this.response);
+                  else if (respType === "" || respType === "text") {
+                    sniffNonRelevantAuthText(authUrl, authKind, this.status, String(this.responseText || ""));
+                  }
+                },
+                (parsedUrl, authUrl, authKind) => {
+                  let jsonBody = null;
+                  if (respType === "json" && isObj(this.response)) {
+                    try { jsonBody = cloneResponseShallow(this.response); } catch (_) { recordBridgeError(); }
+                  } else if (respType === "" || respType === "text") jsonBody = tryParseJson(this.responseText || "");
+                  commitInterceptedResponse(parsedUrl, this.status, jsonBody, {
+                    method: this.__ieltsWbMethod || "GET", reqBody: this.__ieltsWbRequestBody || null,
+                    seq: (nextSequence += 1), ts: new Date().toISOString(),
+                    reqKey: this.__ieltsWbRequestPassageKey || "", authUrl, authKind, prefetch: false,
+                  });
+                }
+              );
+            });
+          });
+        });
+        return originalSend.apply(this, arguments);
+      };
+    }
+  }
+
+  // MARK: - Safe DOM Extraction Helpers
+
+  const safeQueryAll = (selector) => tryRun(() => {
+    const d = doc();
+    return typeof d?.querySelectorAll === "function" ? Array.from(d.querySelectorAll(selector) || []) : [];
+  }, []);
+  const safeQueryFirst = (selector) =>
+    tryRun(() => (typeof doc()?.querySelector === "function" ? doc().querySelector(selector) : safeQueryAll(selector)[0] || null), null);
+  const firstVisible = (selectors) => {
+    for (const sel of selectors) {
+      const node = safeQueryFirst(sel);
+      if (node && !isHiddenOrClutter(node)) return node;
+    }
+    return null;
+  };
+  const cleanText = (raw) => String(raw || "").replace(/\u00A0/g, " ").replace(/\s+/g, " ").trim();
+
+  function isNodeDirectlyHidden(node, checkInlineStyleAttr) {
+    if (HIDDEN_TAG_NAMES.has(upperTag(node)) || hasHiddenDomAttr(node, true)) return true;
+    if (checkInlineStyleAttr && typeof node.getAttribute === "function") {
+      if (/(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(lower(node.getAttribute("style")))) return true;
+    }
+    return Boolean(node.style && (node.style.display === "none" || node.style.visibility === "hidden"));
+  }
+
+  function isHiddenOrClutter(el) {
+    if (!isEl(el)) return false;
+    const d = doc();
+    for (let cur = el, depth = 1; isEl(cur) && depth <= 12; depth += 1, cur = cur.parentElement) {
+      if (isNodeDirectlyHidden(cur, true)) return true;
+      if (depth === 1 && cur !== d?.body && cur !== d?.documentElement && isRealDomElement(cur)) {
+        const cs = typeof window.getComputedStyle === "function" ? tryRun(() => window.getComputedStyle(cur), null) : null;
+        if (cs && (cs.display === "none" || cs.visibility === "hidden")) return true;
+      }
+    }
+    return false;
+  }
+
+  const CLONE_NOISE_SELECTOR = [
+    '[data-ielts-wb-clutter="1"]', "[hidden]", '[aria-hidden="true"]', "script", "style", "noscript", "template",
+    "button", '[role="button"]',
+    clsSel(["style_operate__", "style_collect", "style_star", "style_vip-", "style_dictionary", "translate", "chinese", "zhtext"]),
+  ].join(", ");
+
+  function stripHiddenAndClutterFromClone(el) {
+    if (!el || !isRealDomElement(el) || typeof el.cloneNode !== "function" || el.childElementCount === 0) return null;
+    if (tryRun(() => typeof el.querySelector === "function" && !el.querySelector(CLONE_NOISE_SELECTOR), false)) return null;
+    return tryRun(() => {
+      const clone = el.cloneNode(true);
+      for (const n of clone.querySelectorAll?.(CLONE_NOISE_SELECTOR) || []) n?.parentNode?.removeChild(n);
+      return clone;
+    }, null);
+  }
+
+  function fastText(el, maxChars) {
+    if (!el) return "";
+    const limit = typeof maxChars === "number" && maxChars > 0 ? maxChars : 0;
+    return tryRun(() => {
+      const d = doc();
+      if (isRealDomElement(el) && el.childElementCount > 0 && typeof d?.createTreeWalker === "function") {
+        const nf = typeof NodeFilter !== "undefined" ? NodeFilter : null;
+        const walker = d.createTreeWalker(el, nf ? nf.SHOW_ELEMENT | nf.SHOW_TEXT : 5, {
+          acceptNode: (n) => !n ? (nf ? nf.FILTER_SKIP : 3)
+            : isEl(n) ? (isNodeDirectlyHidden(n, false) ? (nf ? nf.FILTER_REJECT : 2) : (nf ? nf.FILTER_SKIP : 3))
+            : n.nodeType === 3 ? (nf ? nf.FILTER_ACCEPT : 1) : (nf ? nf.FILTER_SKIP : 3),
+        });
+        const chunks = [];
+        for (let cur = walker.nextNode(), total = 0; cur; cur = walker.nextNode()) {
+          const val = String(cur.nodeValue || "");
+          if (!val) continue;
+          chunks.push(val);
+          if (limit > 0 && (total += val.length) >= limit) break;
+        }
+        return chunks.join(" ");
+      }
+      if (typeof el.textContent === "string") return limit > 0 ? el.textContent.slice(0, limit) : el.textContent;
+      if (typeof el.innerText === "string") {
+        const t = el.innerText;
+        return limit > 0 ? t.slice(0, limit) : t;
+      }
+      return "";
+    }, "");
+  }
+
+  const elementText = (el, maxChars) => (!el || isHiddenOrClutter(el) ? "" : cleanText(fastText(el, maxChars)));
+
+  const JUNK_IMAGE_URL_PATTERN =
+    /(?:^|[/_.-])(?:vip[-_]?0?\d*|qrcode|qr[-_]?code|avatar|logo|icon|emoji|banner|advert|loading|spinner|placeholder|badge|arrow|close|btn|star|collect|kefu|meiqia|mini[-_]?program)(?:[/_.-]|$)/i;
+
+  const isJunkImageUrl = (urlStr) => {
+    const norm = normalizeMediaUrl(urlStr);
+    return !norm || /\.(?:svg|ico)(\?|#|$)/i.test(norm) || JUNK_IMAGE_URL_PATTERN.test(norm);
+  };
+
+  function isJunkImageElement(img) {
+    if (!img || isHiddenOrClutter(img)) return true;
+    const src = getElSrc(img);
+    const alt = String(img.getAttribute?.("alt") || img.alt || "");
+    if (!src || isJunkImageUrl(src) || /vip|会员|二维码|下载\s*app|扫码|头像|logo|icon/i.test(alt)) return true;
+    const nw = Number(img.naturalWidth || 0);
+    const nh = Number(img.naturalHeight || 0);
+    return nw > 0 && nh > 0 && nw < 48 && nh < 48;
+  }
+
+  function extractContentImageUrlsFromHtml(htmlStr) {
+    if (typeof htmlStr !== "string" || !htmlStr) return [];
+    const col = makeUniqueCollector(0);
+    const valPat = `(?:"([^"]+)"|'([^']+)'|((?:[^\\s"'\`<>/]|/(?!>))+))`;
+    const attrRes = ["data-(?:src|original)", "src"].map((a) => new RegExp(`(?:[\\s/"'])${a}\\s*=\\s*${valPat}`, "i"));
+    for (let m, tagRe = /<\s*img\b[^>]*>/gi; (m = tagRe.exec(htmlStr)) !== null; ) {
+      if (/\balt\s*=\s*["'][^"']*(?:vip|会员|二维码|扫码|icon|logo)[^"']*["']/i.test(m[0])) continue;
+      for (const re of attrRes) {
+        const match = re.exec(m[0]);
+        const norm = match ? normalizeMediaUrl(String(match[1] || match[2] || match[3] || "").replace(/&amp;/gi, "&")) : "";
+        if (norm && !isJunkImageUrl(norm)) {
+          col.add(norm);
+          break;
+        }
+      }
+    }
+    return col.items;
+  }
+
+  const MEDIA_WALK_NESTED_KEYS = [
+    "data", "pageProps", "listeningInfos", "questionInfos", "question",
+    "questionInfo", "material", "parts", "sectionList", "questionList", "materials", "children",
+  ];
+
+  function walkMediaTree(rootObj, maxDepth, arrayCap, nestedKeys, onObject) {
+    const visited = new Set();
+    (function walk(node, depth) {
+      if (!isObj(node) || depth > maxDepth || visited.has(node)) return;
+      visited.add(node);
+      if (Array.isArray(node)) {
+        for (let i = 0, cap = Math.min(node.length, arrayCap); i < cap; i += 1) walk(node[i], depth + 1);
+        return;
+      }
+      onObject(node, walk, depth);
+      for (const key of nestedKeys) if (isObj(node[key])) walk(node[key], depth + 1);
+    })(rootObj, 0);
+  }
+
+  function collectContentImageUrlsFromObject(rootObj) {
+    const col = makeUniqueCollector(30);
+    const addUrl = (raw) => {
+      const n = normalizeMediaUrl(raw);
+      if (n && !isJunkImageUrl(n)) col.add(n);
+    };
+    const directKeys = ["imageUrl", "image_url", "imgUrl", "img_url", "picUrl", "pic_url", "chartUrl"];
+    const htmlKeys = ["stem", "content", "questionStem", "topic", "prompt", "description", "describe", "materialStem"];
+    walkMediaTree(rootObj, 7, 60, MEDIA_WALK_NESTED_KEYS, (node) => {
+      for (const k of directKeys) if (typeof node[k] === "string") addUrl(node[k]);
+      for (const k of htmlKeys) {
+        if (typeof node[k] === "string" && /<\s*img\b/i.test(node[k])) extractContentImageUrlsFromHtml(node[k]).forEach(addUrl);
+      }
+    });
+    return col.items;
+  }
+
+  function recordObservedAudioUrl(rawUrl) {
+    const norm = normalizeMediaUrl(rawUrl);
+    if (!norm) return;
+    const href = safeHref();
+    const key = canonicalPageIdentity(href) || "__global__";
+    let list = observedMediaByPassage.get(key);
+    if (!list) {
+      observedMediaByPassage.set(key, (list = []));
+      capCollectionSize(observedMediaByPassage, MAX_PINNED_PASSAGES);
+    }
+    if (!list.includes(norm)) {
+      list.push(norm);
+      if (list.length > MAX_OBSERVED_MEDIA_URLS) list.shift();
+    }
+    if (isActivePracticeMediaRoute(href)) emitDiscoveredMedia([{ url: norm, kind: "audio" }]);
+  }
+
+  const getActiveMediaHandler = (href) =>
+    isActivePracticeMediaRoute(href) ? getMessageHandler("ieltsWorkbenchMediaDiscovered") : null;
+
+  function emitDiscoveredMedia(items) {
+    const href = safeHref();
+    const handler = items?.length ? getActiveMediaHandler(href) : null;
+    if (!handler) return;
+    const fresh = [];
+    for (const item of items) {
+      const kind = item?.kind === "audio" ? "audio" : "image";
+      const norm = typeof item?.url === "string" ? normalizeMediaUrl(item.url) : "";
+      const dedupKey = `${kind}:${norm}`;
+      if (!norm || (kind === "image" && isJunkImageUrl(norm)) || reportedMediaUrls.has(dedupKey)) continue;
+      reportedMediaUrls.add(dedupKey);
+      capCollectionSize(reportedMediaUrls, MAX_REPORTED_MEDIA_URLS);
+      fresh.push({ url: norm, kind });
+    }
+    if (!fresh.length) return;
+    const msg = { type: "media_discovered", source_url: href, urls: fresh };
+    try { handler.postMessage(JSON.stringify(msg)); } catch (_) { tryRun(() => handler.postMessage(msg)); }
+  }
+
+  function createMediaCollector(isSpeakRoute) {
+    const items = [];
+    const addAudio = (raw, forceSpeak) => {
+      const u = normalizeMediaUrl(raw);
+      if (u && (!(isSpeakRoute || forceSpeak) || !isExcludedSpeakingAudioUrl(u))) items.push({ url: u, kind: "audio" });
+    };
+    const addImage = (raw) => { if (!isSpeakRoute && raw) items.push({ url: raw, kind: "image" }); };
+    return {
+      addAudio, addImage,
+      addFromObj(obj) {
+        collectAudioUrlsFromObject(obj).forEach((u) => addAudio(u));
+        if (!isSpeakRoute) collectContentImageUrlsFromObject(obj).forEach(addImage);
+      },
+      flush() { if (items.length) emitDiscoveredMedia(items); },
+    };
+  }
+
+  function discoverAndReportMediaFromNetworkBody(rawUrl, body, precomputedMeta, reqBodyParsed, requestPassageKey) {
+    const href = safeHref();
+    if (!isObj(body) || !isActivePracticeMediaRoute(href)) return;
+    const u = lower(rawUrl);
+    const spk = extractSpeakingRecordings(rawUrl, reqBodyParsed, body);
+    if (!isQuestionEndpointUrl(u, true) && !isObjectiveResultUrl(u) && !isWritingReadUrl(u, false) && !spk) return;
+    const ctx = buildCurrentRouteContext(href);
+    if (!ctx || ctx.isCatalog) return;
+    const isSpeakRoute = isSpeakingRoute(href);
+    const isSpeakPart23 = isSpeakingPart23Route(href);
+    if (isSpeakPart23 && ctx.key && requestPassageKey && passageKeysConflict(ctx.key, requestPassageKey)) return;
+    const meta = precomputedMeta !== undefined ? precomputedMeta : extractNetworkEntryMetadata(rawUrl, body);
+    if (meta && metaConflictsWithCurrentRoute(meta, ctx)) return;
+    const entryEntityId = meta?.entityId || extractPrimaryRouteId(rawUrl) || "";
+    const entryResultId = meta?.resultId || extractRouteResultId(rawUrl) || "";
+    if ((!isSpeakPart23 && ctx.entityId && entryEntityId && entryEntityId !== ctx.entityId) ||
+      (ctx.resultId && entryResultId && !routeMatchesResultId(entryResultId, ctx))) return;
+    const col = createMediaCollector(isSpeakRoute);
+    if (spk) spk.items.forEach((it) => col.addAudio(it.url, true));
+    else col.addFromObj(body);
+    col.flush();
+  }
+
+  function discoverAndReportMediaFromDOM() {
+    const href = safeHref();
+    if (!getActiveMediaHandler(href)) return;
+    const isSpeakRoute = isSpeakingRoute(href);
+    const col = createMediaCollector(isSpeakRoute);
+    extractObservedAudioUrls().forEach((u) => col.addAudio(u));
+    const nextQ = extractCurrentNextDataQuestion();
+    if (nextQ) col.addFromObj(nextQ);
+    for (const item of asArr(extractCurrentNextDataSpeakingList())) {
+      asArr(item?.question?.listenUrl).forEach((raw) => col.addAudio(raw, true));
+    }
+    if (!isSpeakRoute) {
+      const sel = ['[class*="stem"]', '[class*="question"]', '[class*="passage"]', ".writing-prompt", '[class*="material"]']
+        .map((p) => `${p} img[src]`).join(", ");
+      for (const img of safeQueryAll(sel)) if (!isJunkImageElement(img)) col.addImage(getElSrc(img));
+    }
+    col.flush();
+  }
+
+  function discoverAndReportMediaFromCachedEntries() {
+    const href = safeHref();
+    const ctx = getActiveMediaHandler(href) ? buildCurrentRouteContext(href) : null;
+    if (!ctx || ctx.isCatalog) return;
+    const seenSeq = new Set();
+    const reportEntry = (entry, meta) => {
+      if (!entry?.body || seenSeq.has(entry.__seq)) return;
+      seenSeq.add(entry.__seq);
+      discoverAndReportMediaFromNetworkBody(entry.url, entry.body, meta, entry.request_body, entry.__requestPassageKey);
+    };
+    forEachRoutePinnedEntry(ctx, (entry, meta) => { reportEntry(entry, meta); });
+    for (const entry of networkCache) {
+      if (!entry?.body || seenSeq.has(entry.__seq)) continue;
+      const keyHit = ctx.key && (entry.__passageKey === ctx.key || entry.__requestPassageKey === ctx.key);
+      if (!keyHit && !entryMatchesCtxIds(entry, ctx, false)) continue;
+      const meta = extractNetworkEntryMetadata(entry.url, entry.body);
+      if (!meta || !metaConflictsWithCurrentRoute(meta, ctx)) reportEntry(entry, meta);
+    }
+  }
+
+  // Passive HTMLMediaElement & Audio() observer (immune to ResourceTiming 250-entry cap)
+  function installPassiveMediaObservers() {
+    const recordDomAudio = (node, src) => {
+      if (typeof src !== "string" || !src || /\.(?:mp4|webm|mov|m3u8)(\?|#|$)/i.test(src)) return;
+      const href = safeHref();
+      if (!isSpeakingRoute(href) || (!isExcludedSpeakingAudioUrl(src) && isSpeakingAllowedDomAudioNode(node, href))) {
+        recordObservedAudioUrl(src);
+      }
+    };
+    tryRun(() => {
+      const mp = typeof HTMLMediaElement !== "undefined" ? HTMLMediaElement?.prototype : null;
+      if (typeof mp?.play === "function") {
+        const origPlay = mp.play;
+        mp.play = function wrappedMediaPlay() {
+          tryRun(() => recordDomAudio(this, this.currentSrc || this.src || ""));
+          return origPlay.apply(this, arguments);
+        };
+      }
+      const srcDesc = mp ? Object.getOwnPropertyDescriptor(mp, "src") : null;
+      if (typeof srcDesc?.set === "function" && srcDesc.configurable) {
+        Object.defineProperty(mp, "src", {
+          configurable: true, enumerable: srcDesc.enumerable, get: srcDesc.get,
+          set(val) {
+            tryRun(() => recordDomAudio(this, val));
+            return srcDesc.set.call(this, val);
+          },
+        });
+      }
+      if (typeof window.Audio === "function") {
+        const OrigAudio = window.Audio;
+        const WrappedAudio = function Audio(src) {
+          tryRun(() => { if (typeof src === "string" && src && !isSpeakingRoute(safeHref())) recordObservedAudioUrl(src); });
+          return arguments.length === 0 || src === undefined ? new OrigAudio() : new OrigAudio(src);
+        };
+        WrappedAudio.prototype = OrigAudio.prototype;
+        tryRun(() => Object.setPrototypeOf(WrappedAudio, OrigAudio));
+        window.Audio = WrappedAudio;
+      }
+    });
+  }
+
+  const isRealDomElement = (el) => tryRun(() => typeof Element !== "undefined" && el instanceof Element, false);
+
+  function extractInnerClassText(el, className) {
+    if (!el) return "";
+    if (isRealDomElement(el) && typeof el.querySelector === "function") {
+      const found = tryRun(() => {
+        const child = el.querySelector(`.${className}`);
+        return child ? elementText(child) : "";
+      }, null);
+      if (found !== null) return found;
+    }
+    return tryRun(() => {
+      const esc = className.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = String(el.innerHTML || "").match(
+        new RegExp(`<([a-z0-9]+)[^>]*class=["'][^"']*\\b${esc}\\b[^"']*["'][^>]*>([\\s\\S]*?)<\\/[a-z0-9]+>`, "i")
+      );
+      return m ? cleanText(m[2].replace(/<[^>]+>/g, " ")) : "";
+    }, "");
+  }
+
+  const SKILL_SPECS = [
+    ["listen", "listening", "listen", "_tl_", /\blisten(?:ing)?\b/, /listening|听力/],
+    ["read", "reading", "read", "_yd_", /\bread(?:ing)?\b/, /reading|阅读/],
+    ["write", "writing", "writ", "_xz_", /\bwrit(?:e|ing)\b/, /writing|写作|作文|\btask\s*[12]\b/],
+    ["speak", "speaking", "speak", "_ky_", /\bspeak(?:ing)?\b/, /speaking|口语/],
+  ];
+  const isValidEntity = (tok) => Boolean(tok && !NON_ENTITY_ROUTE_SLUGS.has(tok));
+  const pickUniqueSkill = (pred) => {
+    const m = SKILL_SPECS.filter(pred);
+    return m.length === 1 ? m[0][1] : "";
+  };
+
+  function inferSkillHint(sourceUrl, pageTitle, headings) {
+    const parsed = resolveUrl(sourceUrl);
+    if (parsed) {
+      const sec = lower(tryRun(() => parsed.searchParams.get("section"), ""));
+      const secMatch = SKILL_SPECS.find(([, , cKey]) => sec.includes(cKey));
+      if (secMatch) return secMatch[1];
+      const ps = lower(`${parsed.pathname || ""}${parsed.search || ""}`);
+      const fromUrl = pickUniqueSkill(([, , , , urlRe]) => urlRe.test(ps));
+      if (fromUrl) return fromUrl;
+    }
+    const validSkills = new Set(SKILL_SPECS.map((s) => s[1]));
+    for (const node of safeQueryAll(".score-summary, [data-skill]")) {
+      const attr = lower(tryRun(() => node.dataset?.skill || node.getAttribute?.("data-skill"), ""));
+      if (validSkills.has(attr)) return attr;
+    }
+    const combined = lower(`${pageTitle || ""} ${asArr(headings).join(" ")}`);
+    return pickUniqueSkill(([, , , , , txtRe]) => txtRe.test(combined)) || "unknown";
+  }
+
+  function extractQuestionRows() {
+    const rows = [];
+    const seen = new Set();
+    const parseIntMatch = (raw, re = /\d+/) => {
+      const m = String(raw || "").match(re);
+      return m ? parseInt(m[m.length - 1], 10) : 0;
+    };
+    const dataAttr = (el, k) => el.dataset?.[k] || el.getAttribute?.(`data-${k}`) || "";
+    const readAns = (root, sel) => {
+      const node = root?.querySelector?.(sel);
+      return node
+        ? cleanText(elementText(node)).replace(/^(?:正确|参考|标准|官方)?答案\s*[:：]\s*/i, "")
+          .replace(/^(?:correct|official|standard)\s*answer\s*[:：]\s*/i, "").trim()
+        : "";
+    };
+    const pushRow = (q_num, user_answer, correct_answer, part = 0, question_text = "", transcript_excerpt = "") => {
+      seen.add(q_num);
+      rows.push({ q_num, part, question_text, user_answer, correct_answer, transcript_excerpt });
+    };
+
+    safeQueryAll(".question-item").forEach((el, i) => tryRun(() => {
+      const qNum = parseIntMatch(dataAttr(el, "qnum") || extractInnerClassText(el, "q-num")) || (i + 1);
+      if (seen.has(qNum)) return;
+      const partNum = parseInt(dataAttr(el, "part"), 10);
+      pushRow(
+        qNum, extractInnerClassText(el, "user-answer"), extractInnerClassText(el, "correct-answer"),
+        Number.isFinite(partNum) && partNum > 0 ? partNum : 0,
+        extractInnerClassText(el, "question-text"), extractInnerClassText(el, "transcript-excerpt")
+      );
+    }));
+    const ansSel = clsSel(["right-answer", "correct", "standard"]);
+    for (const input of safeQueryAll('.analysis-click-wrapper input[id^="titleNum"], input[id^="titleNum"]')) {
+      tryRun(() => {
+        const qNum = parseIntMatch(input.id, /titleNum(\d+)/i);
+        if (!qNum || seen.has(qNum)) return;
+        const wrap = isRealDomElement(input) ? input.closest?.('.analysis-click-wrapper, [class*="answer-con"]') : null;
+        pushRow(qNum, cleanText(input.value || input.getAttribute?.("value") || ""), readAns(wrap, ansSel));
+      });
+    }
+    const checkedSel = 'input[type="radio"]:checked, input[type="checkbox"]:checked, [class*="checked"], [class*="selected"]';
+    for (const wrap of safeQueryAll('[class*="question-wrap"][data-qnum], [class*="choice-item"][data-qnum]')) {
+      if (isHiddenOrClutter(wrap)) continue;
+      tryRun(() => {
+        const qNum = parseIntMatch(dataAttr(wrap, "qnum"));
+        if (!qNum || seen.has(qNum)) return;
+        const checked = wrap.querySelector?.(checkedSel);
+        const userAns = checked
+          ? cleanText(checked.value || checked.getAttribute?.("data-option") || checked.getAttribute?.("value") || elementText(checked))
+          : "";
+        const correctAns = readAns(wrap, clsSel(["right-answer", "correct-answer", "standard"]));
+        if (userAns || correctAns) pushRow(qNum, userAns, correctAns);
+      });
+    }
+    return rows;
+  }
+
+  function extractWritingDom() {
+    return tryRun(() => {
+      const images = makeUniqueCollector(0);
+      const addChart = (raw) => {
+        const n = normalizeMediaUrl(raw);
+        if (n && !isJunkImageUrl(n)) images.add(n);
+      };
+      const promptNode = firstVisible(['[class*="stem-question"]', '[class*="write"] [class*="stem"]', ".writing-prompt"]);
+      const promptText = promptNode ? extractWritingBlockText(promptNode) : "";
+      if (promptNode) {
+        if (isRealDomElement(promptNode) && typeof promptNode.querySelectorAll === "function") {
+          for (const img of promptNode.querySelectorAll("img[src]")) if (!isJunkImageElement(img)) addChart(getElSrc(img));
+        } else extractContentImageUrlsFromHtml(strVal(promptNode.innerHTML)).forEach(addChart);
+      }
+      const ta = firstVisible(['[class*="user-answer-card"] textarea', "textarea"]);
+      let essayText = ta ? normalizeWritingParagraphText(typeof ta.value === "string" ? ta.value : extractWritingBlockText(ta)) : "";
+      if (!essayText) {
+        const ps = safeQueryAll('[class*="my-answer-warp"] [class*="text-box"] p, [class*="answer"] [class*="text-box"] p')
+          .filter((p) => !isHiddenOrClutter(p));
+        essayText = ps.map(extractWritingBlockText).filter(Boolean).join("\n\n") ||
+          extractWritingBlockText(firstVisible(['[class*="my-answer-warp"] [class*="text-box"], [class*="answer"] [class*="text-box"]']));
+      }
+      const countNode = firstVisible(['[class*="my-answer-title-left"] [class*="count"] i']);
+      const footerNode = !countNode ? firstVisible(['[class*="user-answer-footer"]']) : null;
+      const countNum = countNode ? parseInt(elementText(countNode).replace(/[^\d]/g, ""), 10) : 0;
+      const footerMatch = footerNode?.textContent ? elementText(footerNode).match(/(?:word\s*count|字数)\s*[:：]?\s*(\d+)/i) : null;
+      const wordCount = Number.isFinite(countNum) && countNum > 0 ? countNum
+        : footerMatch ? parseInt(footerMatch[1], 10) : essayText ? essayText.split(/\s+/).filter(Boolean).length : 0;
+      const timeText = cleanText(elementText(firstVisible([
+        '[class*="my-answer-title-left"] [class*="use-time"] i', clsSel(["style_time__", "timer", "use-time"]),
+      ])));
+      const colon = timeText.match(/(\d+):(\d{1,2})(?::(\d{1,2}))?/);
+      const minM = !colon && timeText.match(/(\d+)\s*(?:min|分钟|分)/i);
+      const secM = !colon && !minM && timeText.match(/(\d+)\s*(?:sec|s|秒)/i);
+      const durationSec = colon ? (colon[3] !== undefined ? +colon[1] * 3600 + +colon[2] * 60 + +colon[3] : +colon[1] * 60 + +colon[2])
+        : minM ? parseInt(minM[1], 10) * 60 : secM ? parseInt(secM[1], 10) : 0;
+      const imageUrl = images.items[0] || "";
+      return !promptText && !essayText && !imageUrl ? null : {
+        prompt_text: promptText, image_url: imageUrl, image_urls: images.items,
+        essay_text: essayText, word_count: wordCount, duration_sec: durationSec,
+      };
+    }, null);
+  }
+
+  const forEachAllowedDomAudioNode = (sel, href, isSpeak, fn) => {
+    for (const node of safeQueryAll(sel)) if (!isSpeak || isSpeakingAllowedDomAudioNode(node, href)) tryRun(() => fn(node));
+  };
+
+  function extractSpeakingDom() {
+    const href = safeHref();
+    if (!isSpeakingRoute(href)) return null;
+    const stems = makeUniqueCollector(24);
+    const promptAudio = makeUniqueCollector(24);
+    const recordedAudio = makeUniqueCollector(24);
+    tryRun(() => {
+      for (const node of safeQueryAll(clsSel(["style_stem__", "style_stem-question__"]))) {
+        if (stems.items.length >= 24) break;
+        const txt = isHiddenOrClutter(node) ? "" : extractWritingBlockText(node);
+        if (txt) stems.add(txt, txt.slice(0, 4000));
+      }
+      forEachAllowedDomAudioNode("audio[src], audio source[src], [data-audio-url]", href, true, (node) => {
+        const norm = normalizeMediaUrl(node.getAttribute?.("src") || node.getAttribute?.("data-audio-url") || strVal(node.src));
+        if (!norm || isExcludedSpeakingAudioUrl(norm)) return;
+        if (hasAncestorMatchingClass(node, /style_recorded__|style_record-list__|record-list__/i)) recordedAudio.add(norm);
+        else if (hasAncestorMatchingClass(node, /style_question-header__|style_stem-audio__/i)) promptAudio.add(norm);
+      });
+    });
+    return !stems.items.length && !promptAudio.items.length && !recordedAudio.items.length ? null
+      : { stems: stems.items, prompt_audio_urls: promptAudio.items, recorded_audio_urls: recordedAudio.items };
+  }
+
+  function extractDom() {
+    const d = doc();
+    const headings = Array.from(new Set(safeQueryAll("h1, h2, h3").map((n) => elementText(n)).filter(Boolean))).slice(0, 20);
+    const pageTitle = cleanText(d?.title || "");
+    const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]'));
+    const paperTitle = elementText(safeQueryFirst(".paper-title"));
+    const transcriptCol = makeUniqueCollector(10);
+    const rawTNodes = safeQueryAll(clsSel(["lyric-wrap", "lyric-wrap-read", "transcript"])).filter((n) => !isHiddenOrClutter(n));
+    const nodeContains = (p, c) =>
+      typeof p.contains === "function" ? tryRun(() => p.contains(c), false) : walkAncestors(c.parentElement, 64, (cur) => cur === p);
+    for (const node of rawTNodes.filter((n) => !rawTNodes.some((o) => o !== n && nodeContains(n, o)))) {
+      if (transcriptCol.items.length >= 10) break;
+      const txt = extractRichBlockText(stripHiddenAndClutterFromClone(node) || node, false);
+      if (txt) transcriptCol.add(txt, txt.slice(0, 60000));
+    }
+    const nextDataQuestion = extractCurrentNextDataQuestion();
+    const nextDataSpeakingList = extractCurrentNextDataSpeakingList();
+    const firstSpk = asArr(nextDataSpeakingList)[0] || null;
+    const resolvedDomTitle =
+      inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) ||
+      cleanSourceTestTitle(
+        nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName ||
+        bannerTitle || paperTitle ||
+        elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]')) ||
+        headings[0] || pageTitle
+      ) || bannerTitle || paperTitle || headings[0] || pageTitle;
+    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null);
+    const nd = readRawNextData();
+    return {
+      title: resolvedDomTitle, headings,
+      breadcrumbs: safeQueryAll('[class*="breadcrumb"]').map((n) => elementText(n)).filter(Boolean).slice(0, 5),
+      score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]']
+        .map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
+      text_excerpt: mainEl ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "") : "",
+      question_rows: extractQuestionRows(), transcripts: transcriptCol.items,
+      observed_audio_urls: extractObservedAudioUrls(), writing: extractWritingDom(), speaking: extractSpeakingDom(),
+      next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
+      next_data_question: nextDataQuestion, next_data_speaking_list: nextDataSpeakingList,
+      iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0),
+      has_shadow_roots: tryRun(
+        () => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main")].some((el) => el?.shadowRoot)), false
+      ),
+    };
+  }
+
+  const normalizeWritingParagraphText = (raw) => normalizeBlockPreservingNewlines(raw).replace(/\n{3,}/g, "\n\n");
+  const HTML_ENTITY_MAP = {
+    nbsp: " ", hellip: "...", mdash: "—", ndash: "–", rsquo: "’", lsquo: "‘",
+    rdquo: "”", ldquo: "“", lt: "<", gt: ">", quot: '"', apos: "'",
+  };
+  function decodeWritingHtmlEntities(str) {
+    const fromCode = (radix) => (_, num) => {
+      const code = parseInt(num, radix);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    };
+    return String(str || "")
+      .replace(/&(nbsp|hellip|mdash|ndash|rsquo|lsquo|rdquo|ldquo|lt|gt|quot|apos);/gi, (_, k) => HTML_ENTITY_MAP[k.toLowerCase()])
+      .replace(/&#39;/g, "'").replace(/&#(\d+);/g, fromCode(10)).replace(/&#x([0-9a-f]+);/gi, fromCode(16)).replace(/&amp;/gi, "&");
+  }
+
+  const VOID_HTML_TAGS = new Set([
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
+  ]);
+
+  function stripHiddenAndClutterElementsFromHtml(html) {
+    const src = String(html || "").replace(/<(?:script|style|noscript|template)\b[\s\S]*?<\/(?:script|style|noscript|template)>/gi, "");
+    const hasHiddenAttr = (attrsRaw) => {
+      if (!attrsRaw) return false;
+      const re = /(?:^|\s)([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`/]+)))?/g;
+      for (let m; (m = re.exec(attrsRaw)) !== null; ) {
+        const name = lower(m[1]);
+        const val = m[2] ?? m[3] ?? m[4] ?? null;
+        if ((name === "data-ielts-wb-clutter" && val === "1") || (name === "aria-hidden" && lower(val) === "true") ||
+          (name === "hidden" && (val === null || /^(?:|hidden|true)$/i.test(String(val))))) return true;
+      }
+      return false;
+    };
+    let out = "";
+    let lastIdx = 0;
+    let skipTag = "";
+    let skipDepth = 0;
+    for (let m, tagRe = /<(\/?)([a-z0-9]+)\b((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi; (m = tagRe.exec(src)) !== null; ) {
+      const isClose = m[1] === "/";
+      const tag = lower(m[2]);
+      const rawAttrs = m[3] || "";
+      const isSelfClosing = !isClose && /\/\s*$/.test(rawAttrs) && !/=\s*[^\s"']*\/\s*$/.test(rawAttrs);
+      const isVoid = isSelfClosing || VOID_HTML_TAGS.has(tag);
+      if (skipTag) {
+        if (tag === skipTag && !isVoid && (skipDepth += isClose ? -1 : 1) <= 0) {
+          skipTag = "";
+          skipDepth = 0;
+          lastIdx = tagRe.lastIndex;
+        }
+        continue;
+      }
+      if (!isClose && hasHiddenAttr(isSelfClosing ? rawAttrs.replace(/\/\s*$/, "") : rawAttrs)) {
+        out += src.slice(lastIdx, m.index);
+        if (isVoid) lastIdx = tagRe.lastIndex;
+        else {
+          skipTag = tag;
+          skipDepth = 1;
+        }
+      }
+    }
+    return skipTag ? out : out + src.slice(lastIdx);
+  }
+
+  function htmlToNormalizedText(html, paragraphMode) {
+    const closeRe = paragraphMode
+      ? /<\/(?:p|div|li|h[1-6]|blockquote|tr|section|article)>/gi : /<\/(?:p|div|li|h[1-6]|blockquote|tr)>/gi;
+    const decoded = decodeWritingHtmlEntities(
+      stripHiddenAndClutterElementsFromHtml(html)
+        .replace(/<br\s*\/?>/gi, "\n").replace(closeRe, paragraphMode ? "\n\n" : "\n")
+        .replace(/<\/?(?:strong|b|em|i|u|span|sub|sup|mark|font|a|small)\b[^>]*>/gi, "").replace(/<[^>]+>/g, " ")
+    );
+    return paragraphMode ? normalizeWritingParagraphText(decoded) : normalizeBlockPreservingNewlines(decoded);
+  }
+
+  function extractRichBlockText(el, paragraphMode) {
+    if (!el || isHiddenOrClutter(el)) return "";
+    return tryRun(() => {
+      const target = paragraphMode ? stripHiddenAndClutterFromClone(el) || el : el;
+      const html = strVal(target.innerHTML);
+      const isRich = paragraphMode
+        ? /<(?:p|div|br|li|h[1-6]|blockquote|section|article|span|strong|em|b|i|u|font|pre)\b/i.test(html) || /[\r\n]/.test(html)
+        : /<(?:p|div|br|li|h[1-6]|blockquote)\b/i.test(html);
+      if (html && isRich) return htmlToNormalizedText(html, paragraphMode);
+      return paragraphMode ? normalizeWritingParagraphText(fastText(target)) : normalizeBlockPreservingNewlines(fastText(target));
+    }, paragraphMode ? normalizeWritingParagraphText(fastText(el)) : elementText(el));
+  }
+  const extractWritingBlockText = (el) => extractRichBlockText(el, true);
+
+  const stripHtmlOrDecodeEntities = (raw) => {
+    const t = String(raw || "");
+    return t && /<[a-z]/i.test(t) ? htmlToNormalizedText(t, true) : t && t.includes("&") ? decodeWritingHtmlEntities(t) : t;
+  };
+  const normalizeWritingEssayForFingerprint = (raw) => cleanText(stripHtmlOrDecodeEntities(raw));
+
+  function normalizeMediaUrl(raw) {
+    if (typeof raw !== "string") return "";
+    const trimmed = raw.trim();
+    if (!trimmed || /^(?:data:|blob:|javascript:|#)/i.test(trimmed)) return "";
+    const parsed = resolveUrl(trimmed.startsWith("//") ? `https:${trimmed}` : trimmed);
+    return parsed && (parsed.protocol === "https:" || parsed.protocol === "http:") ? parsed.href : "";
+  }
+
+  const isMediaAudioUrl = (urlStr) => /\.(mp3|m4a|aac|wav|ogg)(\?|#|$)/i.test(String(urlStr || ""));
+
+  function extractObservedAudioUrls() {
+    const col = makeUniqueCollector(30);
+    const href = safeHref();
+    const isSpeakRoute = isSpeakingRoute(href);
+    const addCandidate = (raw) => {
+      const norm = normalizeMediaUrl(raw);
+      if (norm && !(isSpeakRoute && isExcludedSpeakingAudioUrl(norm))) col.add(norm);
+    };
+    forEachAllowedDomAudioNode("audio[src], source[src], [data-audio-url]", href, isSpeakRoute, (node) => {
+      const src = getElSrc(node);
+      const isLooseSource = upperTag(node) === "SOURCE" && upperTag(node.parentElement) !== "AUDIO";
+      if (!isLooseSource || (src && (lower(node.getAttribute?.("type") || node.type).startsWith("audio/") || isMediaAudioUrl(src)))) {
+        addCandidate(src);
+      }
+      if (!isLooseSource) addCandidate(node.getAttribute?.("data-audio-url") || node.dataset?.audioUrl || "");
+    });
+    tryRun(() => (observedMediaByPassage.get(canonicalPageIdentity(href) || "__global__") || []).forEach(addCandidate));
+    if (!isSpeakRoute) {
+      tryRun(() => {
+        for (const entry of (typeof performance !== "undefined" ? performance?.getEntriesByType?.("resource") : null) || []) {
+          if (typeof entry?.name !== "string") continue;
+          if (passageEnteredPerfTime > 0 && typeof entry.startTime === "number" && entry.startTime < passageEnteredPerfTime) continue;
+          const initType = lower(entry.initiatorType);
+          const isNonAudio = /\.(mp4|webm|mov|m3u8|ts|vtt|png|jpe?g|gif|webp|svg|css|js)(\?|#|$)/i.test(entry.name);
+          if (initType === "audio" || (initType === "media" && !isNonAudio) || isMediaAudioUrl(entry.name)) addCandidate(entry.name);
+        }
+      });
+    }
+    return col.items;
+  }
+
+  // MARK: - Deterministic Source Fingerprint
+
+  function fnv1aHex(input) {
+    const str = String(input || "");
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < str.length; i += 1) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+      h2 = Math.imul(h2 ^ ((c + i) & 0xffff), 0x85ebca6b) >>> 0;
+    }
+    return (h1 >>> 0).toString(16).padStart(8, "0") + (h2 >>> 0).toString(16).padStart(8, "0");
+  }
+
+  function extractIdFromObject(obj, keys) {
+    if (!isObj(obj)) return "";
+    for (const target of isObj(obj.data) ? [obj, Array.isArray(obj.data) ? obj.data[0] : obj.data] : [obj]) {
+      if (!isObj(target)) continue;
+      for (const k of keys) if (target[k] != null && String(target[k]).trim() !== "") return String(target[k]).trim();
+    }
+    return "";
+  }
+
+  function normalizeWritingTaskToken(raw) {
+    const text = lower(cleanText(raw));
+    if (!text) return "";
+    if (/^(?:1|task\s*1|t1|小作文|writing_task_1)$/.test(text)) return "task1";
+    if (/^(?:2|task\s*2|t2|大作文|writing_task_2)$/.test(text)) return "task2";
+    const m = text.match(/(?:_t|_task)([12])$/);
+    return m ? `task${m[1]}` : "";
+  }
+
+  function inferWritingTaskFromText(raw) {
+    const text = cleanText(raw);
+    if (!text) return "";
+    const t1 = /\btask\s*1\b|小作文|\b20\s*minutes\b|at\s+least\s+150\s+words/i.test(text);
+    const t2 = /\btask\s*2\b|大作文|\b40\s*minutes\b|at\s+least\s+250\s+words/i.test(text);
+    return t1 !== t2 ? (t1 ? "task1" : "task2") : "";
+  }
+
+  function inferMockWritingQualifier(parsedPage, dom, entries) {
+    const taskKeys = ["taskType", "task_type", "task"];
+    const direct = (parsedPage && normalizeWritingTaskToken(qParamOf(parsedPage, taskKeys))) ||
+      (isObj(dom?.writing) && (inferWritingTaskFromText(dom.writing.prompt_text || "") || (dom.writing.image_url ? "task1" : ""))) ||
+      (isObj(dom) && inferWritingTaskFromText(`${dom.title || ""} ${asArr(dom.headings).join(" ")}`));
+    if (direct) return direct;
+
+    const list = asArr(entries);
+    const qIdKeys = ["questionId", "question_id", "questionCode", "serialNumber"];
+    let fallbackQId = "";
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const entry = list[i];
+      const u = lower(entry?.url);
+      if (!u || !(isQuestionEndpointUrl(u, false) || u.includes("saveusernote") || isWritingReadUrl(u, true))) continue;
+      const reqBody = isObj(entry.request_body) ? entry.request_body : null;
+      const body = isObj(entry.body) ? entry.body : null;
+      const data = body
+        ? Array.isArray(body.data) && isObj(body.data[0]) ? body.data[body.data.length - 1] : isObj(body.data) ? body.data : body : null;
+      const qInfo = data ? (isObj(data.questionInfo) ? data.questionInfo : isObj(data.question) ? data.question : data) : null;
+      const entryQId = firstToken(qIdKeys, reqBody) || firstToken([...qIdKeys, "id"], qInfo) || firstToken(qIdKeys, data);
+      if (fallbackQId && entryQId && entryQId !== fallbackQId) continue;
+
+      const task = (reqBody && (normalizeWritingTaskToken(extractIdFromObject(reqBody, taskKeys)) ||
+          inferWritingTaskFromText(reqBody.questionName || ""))) ||
+        (qInfo && (normalizeWritingTaskToken(
+          extractIdFromObject(qInfo, taskKeys) || extractIdFromObject(data, taskKeys) ||
+          extractIdFromObject(qInfo, ["serialNumber", "questionCode"])
+        ) || inferWritingTaskFromText(`${qInfo.questionName || ""} ${qInfo.ieltsName || ""} ${qInfo.stem || ""}`)));
+      if (task) return task;
+      if (!fallbackQId && entryQId) fallbackQId = entryQId;
+    }
+    const urlQId = parsedPage ? normalizeEntityToken(qParamOf(parsedPage, ["questionId", "question_id", "questionCode", "id"])) : "";
+    const chosen = (isValidEntity(urlQId) && urlQId) || (isValidEntity(fallbackQId) && fallbackQId);
+    return chosen ? `q:${chosen}` : "";
+  }
+
+  function findWritingEssayInList(list, opts) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const e = list[i];
+      const u = lower(e?.url);
+      if (!u || opts.skip?.(e)) continue;
+      if (!isWritingReadUrl(u, true) && !(opts.formalSubmit ? isWritingSubmitEntry(e, u) : u.includes("saveusernote"))) continue;
+      const normRec = (r) => (r ? normalizeWritingEssayForFingerprint(extractEssayTextFromWritingRecord(r)) : "");
+      const fromReq = () => (isObj(e.request_body) ? normRec(e.request_body) : "");
+      const fromBody = () => (isObj(e.body) ? normRec(selectBestWritingRecord(extractWritingRecordsFromBody(e.body))) : "");
+      const essay = opts.reqFirst ? fromReq() || fromBody() : fromBody() || fromReq();
+      if (essay) return essay;
+    }
+    return "";
+  }
+
+  function passageKeysConflict(routeKey, entryKey) {
+    const parseKey = (key) => {
+      const p = lower(key).trim().split(":");
+      return p.length < 2 || !/^(?:listen|read|write|speak)$/.test(p[0]) ? null
+        : { skill: p[0], kind: p.length === 2 ? "entity" : p[1], id: p.length === 2 ? p[1] : p.slice(2).join(":") };
+    };
+    const rRaw = lower(routeKey).trim();
+    const eRaw = lower(entryKey).trim();
+    if (!rRaw || !eRaw || rRaw === eRaw) return false;
+    const r = parseKey(rRaw);
+    const e = parseKey(eRaw);
+    return Boolean(r && e && (r.skill !== e.skill || (r.kind === "entity" && e.kind === "entity" && r.id && e.id && r.id !== e.id)));
+  }
+
+  function computeSourceFingerprint(sourceUrl, skillHint, dom, cachedResponses) {
+    const skillTag = skillHint && skillHint !== "unknown" ? skillHint : "unknown";
+    const parsedPage = resolveUrl(sourceUrl);
+    const entries = Array.isArray(cachedResponses) ? cachedResponses : networkCache;
+    const routeCtx = buildCurrentRouteContext(sourceUrl);
+    const isMockMulti = isMockMultiPartRoute(sourceUrl);
+    const isSpeakPart23 = isSpeakingPart23Route(sourceUrl);
+    const isMultiEntity = isMockMulti || isSpeakPart23;
+    const scopeMockWriting = skillTag === "writing" && Boolean(
+      parsedPage && (isMockMultiPartRoute(parsedPage.href) || qParamOf(parsedPage, ["taskType", "task_type", "task"]))
+    );
+    const isCrossNsPair = (a, b) => {
+      if (!a || !b || a === b) return false;
+      const aNum = /^\d+$/.test(a);
+      return aNum !== /^\d+$/.test(b) && ((aNum ? b : a).includes("ielts") || (aNum ? b : a).includes("_"));
+    };
+
+    const compatibleEntries = entries.filter((entry) => {
+      if (!isObj(entry)) return false;
+      const entryUrl = String(entry.url || "");
+      const lowerEntryUrl = lower(entryUrl);
+      const meta = extractNetworkEntryMetadata(entryUrl, entry.body);
+      const pKey = entryPKey(entry);
+      if (skillTag === "writing" || skillTag === "speaking") {
+        const shortSeg = skillTag === "writing" ? "write" : "speak";
+        if (lowerEntryUrl.includes("gettestresultinfobyresultid") || lowerEntryUrl.includes("listtestresult")) return false;
+        if (meta?.skillSeg && meta.skillSeg !== shortSeg && meta.skillSeg !== skillTag) return false;
+        if (pKey && (skillTag === "writing" ? /^(?:listen|read|speak):/ : /^(?:listen|read|write):/).test(pKey)) return false;
+      } else if ((skillTag === "listening" || skillTag === "reading") &&
+        pKey && routeCtx?.skillSeg && !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) {
+        return false;
+      }
+      if ((meta && routeCtx && metaConflictsWithCurrentRoute(meta, routeCtx)) ||
+        (routeCtx?.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
+      const entryEntityId = normalizeEntityToken(entry.__entityId || entry.entity_id || meta?.entityId || "");
+      if (!isMultiEntity && routeCtx?.entityId && entryEntityId && entryEntityId !== routeCtx.entityId &&
+        !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
+      const entryResultId = entryRid(entry) || normalizeEntityToken(meta?.resultId || "");
+      const matchesRouteResult = routeMatchesResultId(entryResultId, routeCtx);
+      if (!isSpeakPart23 && (routeCtx?.resultId || routeCtx?.resultId2) && entryResultId && !matchesRouteResult) return false;
+      if (typeof entry.__seq === "number" && route.enteredSeq > 0 && entry.__seq <= route.enteredSeq) {
+        const epk = String(entry.__passageKey || entry.passage_key || "");
+        const keep = (routeCtx?.key && epk === routeCtx.key) ||
+          (routeCtx?.entityId && entryEntityId === routeCtx.entityId) || matchesRouteResult;
+        if (!keep) return false;
+      }
+      return true;
+    });
+
+    if (skillTag === "speaking") {
+      const scope = isSpeakPart23 || compatibleEntries.some((e) => lower(e?.url).includes("orderquestionlist")) ? "part23" : "q";
+      const firstSpk = dom?.next_data_speaking_list?.[0];
+      const entityId = (isValidEntity(routeCtx?.entityId) && routeCtx.entityId) ||
+        (firstSpk && normalizeEntityToken(firstSpk.id || firstSpk.parentQuestionCode || firstSpk.serialNumber || "")) ||
+        (routeCtx?.serialNumber && normalizeEntityToken(routeCtx.serialNumber)) || `h${fnv1aHex(String(sourceUrl || ""))}`;
+      let latestTimeMs = 0;
+      extractSpeakingRecordingMapFromEntries(compatibleEntries, sourceUrl, routeCtx?.key || "").forEach((rec) => {
+        if (typeof rec?.timeMs === "number" && rec.timeMs > latestTimeMs) latestTimeMs = rec.timeMs;
+      });
+      if (latestTimeMs <= 0) {
+        for (const u of asArr(dom?.speaking?.recorded_audio_urls)) {
+          latestTimeMs = Math.max(latestTimeMs, extractTimestampFromRecordingUrl(u));
+        }
+      }
+      const dateStr = (latestTimeMs > 0 ? formatLocalDateYMD(latestTimeMs) : "") || formatLocalDateYMD(new Date()) || "unknown";
+      return `koolearn:speaking:${scope}:${entityId}:${dateStr}`;
+    }
+
+    const scopeWriting = (base) => {
+      if (!scopeMockWriting) return base;
+      const q = inferMockWritingQualifier(parsedPage, dom, compatibleEntries);
+      return q ? `${base}:${q}` : base;
+    };
+
+    if (parsedPage) {
+      const urlId = qParamOf(parsedPage, ["testResultId", "resultId", "test", "reportId"]);
+      if (urlId) return scopeWriting(`koolearn:${skillTag}:result:${urlId}`);
+      const reportMatch = String(parsedPage.pathname || "").match(/\/write\/report\/([a-zA-Z0-9_-]+)/i);
+      if (reportMatch?.[1]) return scopeWriting(`koolearn:${skillTag}:report:${reportMatch[1]}`);
+    }
+
+    const writingFpRe =
+      /(?:saveusernote|getusernotelist|getlastusernote|mywriteanswer|writing\/report|writemodelessay|getmockreport|\/write\/|\/writing\/)/;
+    for (let i = compatibleEntries.length - 1; i >= 0; i -= 1) {
+      const entry = compatibleEntries[i];
+      if (!entry) continue;
+      const allowRid = skillTag !== "writing" || isMockMulti || writingFpRe.test(lower(entry.url));
+      const bodyRid = allowRid ? extractIdFromObject(entry.body, RESULT_ID_KEYS) : "";
+      if (bodyRid) return scopeWriting(`koolearn:${skillTag}:result:${bodyRid}`);
+      const noteId = extractIdFromObject(entry.body, ["writingNoteId", "writing_note_id"]);
+      if (noteId) return `koolearn:${skillTag}:note:${noteId}`;
+      const apiId = allowRid ? qParamOf(entry.url, ["testResultId", "resultId"]) : "";
+      if (apiId) return scopeWriting(`koolearn:${skillTag}:result:${apiId}`);
+    }
+
+    const pushLatestFallback = (arr, prefixKey, useReq) => {
+      if (compatibleEntries.length > 0) {
+        const latest = compatibleEntries[compatibleEntries.length - 1];
+        arr.push(prefixKey || String(latest.url || ""));
+        tryRun(() => arr.push(JSON.stringify((useReq && latest.request_body) || latest.body || {}).slice(0, 2000)));
+      } else arr.push(prefixKey || String(sourceUrl || ""));
+    };
+
+    if (skillTag === "writing") {
+      const canonicalEssay = normalizeWritingEssayForFingerprint(
+        dom?.writing?.essay_text || findWritingEssayInList(compatibleEntries, { reqFirst: true })
+      );
+      const writingQKey = isValidEntity(routeCtx?.entityId) ? `q:${routeCtx.entityId}`
+        : routeCtx?.serialNumber ? `code:${lower(routeCtx.serialNumber)}`
+        : (() => {
+            let rawPrompt = dom?.writing?.prompt_text || "";
+            for (let i = compatibleEntries.length - 1; !rawPrompt && i >= 0; i -= 1) {
+              const b = compatibleEntries[i]?.body;
+              if (!isObj(b)) continue;
+              const d = unwrapDataObj(b) || (isObj(b.pageProps) ? b.pageProps : b);
+              const stem = stemOf(unwrapQuestionInfo(b)) || strVal(d.promptText) || strVal(d.prompt_text);
+              if (cleanText(stem)) rawPrompt = stem;
+            }
+            const p = lower(cleanText(
+              cleanText(stripHtmlOrDecodeEntities(rawPrompt))
+                .replace(/^you\s+should\s+spend\s+about\s+\d+\s+minutes?\s+on\s+this\s+task\.?\s*/i, "")
+            ));
+            return p ? `prompt:${p.slice(0, 300)}` : lower(cleanSourceTestTitle(dom?.title || ""));
+          })();
+      const hashParts = [skillTag];
+      if (canonicalEssay) hashParts.push(writingQKey, canonicalEssay.slice(0, 2000));
+      else pushLatestFallback(hashParts, writingQKey, true);
+      return scopeWriting(`koolearn:${skillTag}:hash:${fnv1aHex(hashParts.join("::"))}`);
+    }
+
+    const parts = [skillTag, dom?.title || ""];
+    if (dom?.question_rows?.length > 0) {
+      parts.push(dom.question_rows.map((r) => `${r.q_num}:${r.user_answer || ""}:${r.correct_answer || ""}`).join("|"));
+    } else pushLatestFallback(parts, "", false);
+    return `koolearn:${skillTag}:hash:${fnv1aHex(parts.join("::"))}`;
+  }
+
+  // MARK: - Pure-Local Selection Clip Context Extraction
+
+  const normalizeBlockPreservingNewlines = (raw) =>
+    String(raw || "").replace(/\r\n?/g, "\n").replace(/\u00A0/g, " ").replace(/[ \t\f\v]+/g, " ").replace(/ *\n */g, "\n").trim();
+
+  function isAbbreviationPeriod(text, dotIndex) {
+    if (dotIndex <= 0 || text[dotIndex] !== ".") return false;
+    const prevCh = text[dotIndex - 1];
+    const nextCh = dotIndex + 1 < text.length ? text[dotIndex + 1] : "";
+    if ((/\d/.test(prevCh) && /\d/.test(nextCh)) || /[A-Za-z0-9]/.test(nextCh)) return true;
+    const prefix = text.slice(Math.max(0, dotIndex - 24), dotIndex + 1);
+    if (/(?:^|[\s(\["'“‘,/;-])(?:[A-Za-z]{1,2}\.){2,}$/.test(prefix)) return true;
+    const m = prefix.match(/(?:^|[\s(\["'“‘,/;-])([A-Za-z]{1,8})\.$/);
+    return Boolean(m && SINGLE_WORD_ABBREVIATIONS.has(m[1].toLowerCase()));
+  }
+
+  function sentenceBoundaryEndIndex(text, idx) {
+    const ch = text[idx];
+    if (ch === "\n") return idx;
+    if (!/[.!?。！？]/.test(ch)) return -1;
+    if (ch === "." && ((idx + 1 < text.length && text[idx + 1] === ".") || isAbbreviationPeriod(text, idx))) return -1;
+    let endIdx = idx;
+    while (endIdx + 1 < text.length && /["'”’)\]]/.test(text[endIdx + 1])) endIdx += 1;
+    return ch === "。" || ch === "！" || ch === "？" || endIdx + 1 >= text.length || /\s/.test(text[endIdx + 1]) ? endIdx : -1;
+  }
+
+  function findAllPositions(haystack, needle) {
+    const out = [];
+    for (let pos = haystack.indexOf(needle, 0); pos !== -1; pos = haystack.indexOf(needle, pos + 1)) out.push(pos);
+    return out;
+  }
+
+  const isLatinWordChar = (ch) => Boolean(ch) && /[A-Za-z]/.test(ch);
+  const isLatinTokenChar = (t, i) => i >= 0 && i < t.length && (
+    isLatinWordChar(t[i]) ||
+    ((t[i] === "-" || t[i] === "'" || t[i] === "’") && i > 0 && i + 1 < t.length && isLatinWordChar(t[i - 1]) && isLatinWordChar(t[i + 1]))
+  );
+  const OPEN_CLOSE_PAIRS = { "“": "”", "‘": "’", "(": ")", "[": "]" };
+  const CLOSE_OPEN_PAIRS = { "”": "“", "’": "‘", ")": "(", "]": "[" };
+
+  const trimWsBounds = (text, s, e) => {
+    while (s < e && /\s/.test(text[s])) s += 1;
+    while (e > s && /\s/.test(text[e - 1])) e -= 1;
+    return [s, e];
+  };
+
+  function trimStrayEdgePunctuation(text, rawStart, rawEnd) {
+    let [start, end] = [rawStart, rawEnd];
+    while (start < end) {
+      const prevStart = start;
+      const prevEnd = end;
+      [start, end] = trimWsBounds(text, start, end);
+      if (start >= end) break;
+      const slice = text.slice(start, end);
+      const first = slice[0];
+      const last = slice[slice.length - 1];
+      if (/^[,;:–—-]$/.test(first) || (OPEN_CLOSE_PAIRS[first] && !slice.includes(OPEN_CLOSE_PAIRS[first])) ||
+        ((first === '"' || first === "'") && slice.indexOf(first, 1) === -1)) {
+        start += 1;
+        continue;
+      }
+      const isPluralPoss = slice.length > 1 && /[sS]/.test(slice[slice.length - 2]);
+      const isTrailingDot = last === "." && !/\s/.test(slice) && slice.length > 1 &&
+        slice[slice.length - 2] !== "." && !isAbbreviationPeriod(text, end - 1);
+      if (/^[,;:–—-]$/.test(last) || isTrailingDot ||
+        (CLOSE_OPEN_PAIRS[last] && !slice.includes(CLOSE_OPEN_PAIRS[last]) && !(last === "’" && isPluralPoss)) ||
+        (last === '"' && slice.lastIndexOf('"', slice.length - 2) === -1) ||
+        (last === "'" && slice.lastIndexOf("'", slice.length - 2) === -1 && !isPluralPoss)) end -= 1;
+      if (start === prevStart && end === prevEnd) break;
+    }
+    return start < end ? { start, end } : { start: rawStart, end: rawEnd };
+  }
+
+  function snapSelectionRange(text, rawStart, rawEnd) {
+    if (!text || rawStart < 0 || rawEnd <= rawStart || rawEnd > text.length) return { start: rawStart, end: rawEnd };
+    let [start, end] = trimWsBounds(text, rawStart, rawEnd);
+    if (start >= end) return { start: rawStart, end: rawEnd };
+
+    const snapEdge = (pos, isEnd) => {
+      let tStart = pos;
+      let tEnd = pos;
+      while (tStart > (isEnd ? start : 0) && isLatinTokenChar(text, tStart - 1)) tStart -= 1;
+      while (tEnd < (isEnd ? text.length : end) && isLatinTokenChar(text, tEnd)) tEnd += 1;
+      const inside = isEnd ? pos - tStart : tEnd - pos;
+      const outside = isEnd ? tEnd - pos : pos - tStart;
+      if (isEnd) {
+        let before = tStart;
+        while (before > start) {
+          const ch = text[before - 1];
+          if (!/[\s,;:–—\-!?]/.test(ch) && !(ch === "." && !isAbbreviationPeriod(text, before - 1))) break;
+          before -= 1;
+        }
+        return before > start && inside <= 2 && inside <= outside ? before : tEnd;
+      }
+      let after = tEnd;
+      while (after < end && /[\s,;:–—\-.!?]/.test(text[after])) after += 1;
+      return after < end && inside <= 2 && inside <= outside ? after : tStart;
+    };
+    if (end > start && end < text.length && isLatinWordChar(text[end - 1]) && isLatinWordChar(text[end])) end = snapEdge(end, true);
+    if (start > 0 && start < end && isLatinWordChar(text[start - 1]) && isLatinWordChar(text[start])) start = snapEdge(start, false);
+    const trimmed = trimStrayEdgePunctuation(text, start, end);
+    return trimmed.start < trimmed.end ? trimmed : start < end ? { start, end } : { start: rawStart, end: rawEnd };
+  }
+
+  function extractSelectionClip(selectedText, blockText, preferredOffset) {
+    let sel = cleanText(selectedText);
+    if (!sel) return null;
+    const normalizedBlock = normalizeBlockPreservingNewlines(blockText);
+    const positions = normalizedBlock ? findAllPositions(normalizedBlock, sel) : [];
+    let matchStart = !normalizedBlock ? -1 : !positions.length ? lower(normalizedBlock).indexOf(lower(sel))
+      : positions.length === 1 || typeof preferredOffset !== "number" || !Number.isFinite(preferredOffset) ? positions[0]
+      : positions.reduce((best, pos) => (Math.abs(pos - preferredOffset) < Math.abs(best - preferredOffset) ? pos : best));
+    if (matchStart < 0) return { selected_text: sel, context_sentence: sel, highlight_start: 0, highlight_end: sel.length };
+    let matchEnd = matchStart + sel.length;
+
+    const snapped = snapSelectionRange(normalizedBlock, matchStart, matchEnd);
+    if (snapped.start >= 0 && snapped.end > snapped.start && snapped.end <= normalizedBlock.length) {
+      matchStart = snapped.start;
+      matchEnd = snapped.end;
+      sel = cleanText(normalizedBlock.slice(matchStart, matchEnd));
+    }
+
+    let sentStart = 0;
+    for (let i = matchStart - 1; i >= 0; i -= 1) {
+      const bEnd = sentenceBoundaryEndIndex(normalizedBlock, i);
+      if (bEnd !== -1 && bEnd < matchStart) {
+        sentStart = bEnd + 1;
+        break;
+      }
+    }
+    while (sentStart < matchStart && /\s/.test(normalizedBlock[sentStart])) sentStart += 1;
+
+    const endB = sentenceBoundaryEndIndex(normalizedBlock, matchEnd - 1);
+    let sentEnd = endB !== -1 ? endB + 1 : normalizedBlock.length;
+    for (let i = matchEnd; endB === -1 && i < normalizedBlock.length; i += 1) {
+      const isNl = normalizedBlock[i] === "\n";
+      const bEnd = isNl ? i - 1 : sentenceBoundaryEndIndex(normalizedBlock, i);
+      if (bEnd !== -1 || isNl) {
+        sentEnd = isNl ? i : bEnd + 1;
+        break;
+      }
+    }
+    while (sentEnd > matchEnd && /\s/.test(normalizedBlock[sentEnd - 1])) sentEnd -= 1;
+
+    let sentence = normalizedBlock.slice(sentStart, sentEnd).replace(/\n+/g, " ");
+    let highlightStart = matchStart - sentStart;
+    let highlightEnd = matchEnd - sentStart;
+    if (sentence.length > 600 && sel.length < 500) {
+      let winStart = Math.max(0, highlightStart - 200);
+      let winEnd = Math.min(sentence.length, highlightEnd + 200);
+      const ns = winStart > 0 && winStart < highlightStart ? sentence.indexOf(" ", winStart) : -1;
+      if (ns !== -1 && ns < highlightStart) winStart = ns + 1;
+      const ps = winEnd < sentence.length && winEnd > highlightEnd ? sentence.lastIndexOf(" ", winEnd) : -1;
+      if (ps > highlightEnd) winEnd = ps;
+      const sliced = sentence.slice(winStart, winEnd);
+      sentence = sliced.trim();
+      highlightStart = Math.max(0, highlightStart - winStart - (sliced.length - sliced.trimStart().length));
+      highlightEnd = Math.min(sentence.length, highlightStart + sel.length);
+    }
+    if (sentence.slice(highlightStart, highlightEnd) !== sel) {
+      const idx = sentence.indexOf(sel);
+      const foundIdx = idx >= 0 ? idx : lower(sentence).indexOf(lower(sel));
+      if (foundIdx >= 0) {
+        highlightStart = foundIdx;
+        highlightEnd = foundIdx + sel.length;
+      }
+    }
+    return { selected_text: sel, context_sentence: sentence, highlight_start: highlightStart, highlight_end: highlightEnd };
+  }
+
+  const isEditableElement = (node) => walkAncestors(node, 64, (cur) => {
+    if (!isEl(cur)) return false;
+    const tag = upperTag(cur);
+    const ce = cur.getAttribute?.("contenteditable");
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || cur.isContentEditable === true || ce === "" || lower(ce) === "true";
+  });
+
+  // MARK: - Canonical Passage Identity, Sticky Test Metadata & SSR Question Extraction
+
+  const safeDecodePathComponent = (raw) => tryRun(() => decodeURIComponent(String(raw || "")), String(raw || ""));
+  const normalizeEntityToken = (raw) => {
+    const d = safeDecodePathComponent(raw).trim();
+    return d ? lower(d.replace(/\.(?:html\.json|json|html)$/i, "").trim()) : "";
+  };
+  const normalizeRoutePathname = (p) => lower(safeDecodePathComponent(p).replace(/^\/_next\/data\/[^/]+(?=\/|$)/i, ""));
+  const isCatalogPathname = (p) => {
+    const n = normalizeRoutePathname(p);
+    return n === "/ielts/practice" || n.startsWith("/ielts/practice/");
+  };
+  const extractSkillSegmentFromPath = (pathname) => {
+    const p = normalizeRoutePathname(pathname);
+    return ["read", "listen", "write", "speak", "newmock", "mock", "paper"].find((seg) => p.includes(`/${seg}`)) || "";
+  };
+  const MOCK_SKILL_SEGS = new Set(["mock", "newmock", "paper"]);
+  const skillsCompatible = (a, b) => !a || !b || a === b || MOCK_SKILL_SEGS.has(a) || MOCK_SKILL_SEGS.has(b);
+
+  function inferSkillSegmentFromMetadata(obj, rawUrl) {
+    if (isObj(obj)) {
+      const cat = lower(obj.category || obj.questionType || obj.skill);
+      const catHit = SKILL_SPECS.find(([seg, , cKey]) => cat.includes(cKey) || (seg === "speak" && cat.includes("oral")));
+      if (catHit) return catHit[0];
+      const serial = lower(obj.serialNumber || obj.questionCode || obj.parentQuestionCode);
+      const serHit = SKILL_SPECS.find(([, , , sKey]) => serial.includes(sKey));
+      if (serHit) return serHit[0];
+    }
+    const parsed = resolveUrl(rawUrl);
+    if (!parsed) return "";
+    const catParam = lower(qParamOf(parsed, ["category"]));
+    return catParam === "oral" || catParam.includes("speak") ? "speak" : extractSkillSegmentFromPath(parsed.pathname);
+  }
+
+  const extractRouteQueryToken = (rawUrl, keys) => normalizeEntityToken(qParamOf(rawUrl || safeHref(), keys));
+  const extractRouteResultId = (rawUrl) => extractRouteQueryToken(rawUrl, ["testResultId", "resultId", "test", "reportId"]);
+  const extractRouteLabelId = (rawUrl) => extractRouteQueryToken(rawUrl, LABEL_ID_KEYS);
+
+  function extractPathEntity(normPath) {
+    const m = normPath.match(/\/ielts\/(read|listen|write|speak)\/([^/?#]+?)(?:\.(?:html\.json|html|json))$/i) ||
+      normPath.match(/\/(write)\/report\/([^/?#]+?)(?:\.(?:html\.json|html|json))?(?:\/|$)/i);
+    if (!m) return null;
+    const tok = normalizeEntityToken(m[2]);
+    return isValidEntity(tok) ? { skill: lower(m[1]), tok, isReport: m[0].includes("/report/") } : null;
+  }
+
+  function extractPrimaryRouteId(rawUrl) {
+    const parsed = resolveUrl(rawUrl || safeHref());
+    const normPath = parsed ? normalizeRoutePathname(parsed.pathname) : "";
+    if (!normPath || isCatalogPathname(normPath)) return "";
+    const qId = normalizeEntityToken(qParamOf(parsed, ENTITY_ID_KEYS));
+    if (isValidEntity(qId)) return qId;
+    const qCode = normalizeEntityToken(qParamOf(parsed, ["questionCode"]));
+    if (isValidEntity(qCode) && (!normPath.includes("/chuguoapi/") || /^\d+$/.test(qCode))) return qCode;
+    return extractPathEntity(normPath)?.tok || "";
+  }
+
+  function canonicalPageIdentity(rawUrl) {
+    const parsed = resolveUrl(rawUrl || safeHref());
+    if (!parsed) return "";
+    const normPath = normalizeRoutePathname(parsed.pathname);
+    if (isCatalogPathname(normPath)) return normPath.replace(/\.(?:html\.json|json|html)$/i, "").replace(/\/+$/, "") || "/";
+    const skillSeg = extractSkillSegmentFromPath(normPath);
+    const itemQId = normalizeEntityToken(qParamOf(parsed, ENTITY_OR_CODE_KEYS));
+    if (skillSeg && isValidEntity(itemQId)) return `${skillSeg}:${itemQId}`;
+    const pathEntity = extractPathEntity(normPath);
+    if (pathEntity) return pathEntity.isReport ? `write:report:${pathEntity.tok}` : `${pathEntity.skill}:${pathEntity.tok}`;
+    const resultId = extractRouteResultId(parsed.href);
+    if (skillSeg && resultId) return `${skillSeg}:result:${resultId}`;
+    const labelId = normalizeEntityToken(qParamOf(parsed, ["labelId", "lableId"]));
+    if (skillSeg && labelId) return `${skillSeg}:label:${labelId}`;
+    return normPath.replace(/\/+$/, "") || "/";
+  }
+
+  function syncStickyMetaKey(rawUrl) {
+    const nextKey = canonicalPageIdentity(rawUrl);
+    if (lastPassageKey === null) lastPassageKey = nextKey;
+    else if (lastPassageKey !== nextKey) {
+      lastPassageKey = nextKey;
+      passageEnteredSeq = nextSequence;
+      passageEnteredPerfTime = safePerfNow();
+    }
+    return nextKey;
+  }
+  lastPassageKey = canonicalPageIdentity(lastObservedHref);
+
+  const isGenericSiteFallbackTitle = (raw) => {
+    const text = cleanText(raw);
+    return !text || /出国留学英语考试培训|托福网课.*雅思辅导|gre_gmat_sat_act/i.test(text) ||
+      /^新东方(?:在线|雅思)?(?:出国留学)?$/i.test(text) || /^(?:答题结果|加载中|loading\.{0,3}|返回(?:列表|题库|首页|上一页)?)$/i.test(text);
+  };
+
+  function normalizeWritingSourceCode(raw) {
+    const text = cleanText(raw);
+    return !text ? "" : cleanText(
+      text
+        .replace(
+          /(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?(?:ielts[-_]+(?:app[-_]+)?)?\bC0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?T0*(\d{1,2})[-_\s]+(?:Task\s*|T)([12])\b/gi,
+          (_, b, t, k) => `剑${parseInt(b, 10)} Test ${parseInt(t, 10)} Task ${k}`
+        )
+        .replace(
+          /(?:^|[\s/])ielts[-_]+(?:app[-_]+)?c0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?t0*(\d{1,2})[-_\s]+(?:task\s*|t)([12])(?=$|[^a-z0-9])/gi,
+          (full, b, t, k) => `${full[0] === " " || full[0] === "/" ? full[0] : ""}剑${parseInt(b, 10)} Test ${parseInt(t, 10)} Task ${k}`
+        )
+        .replace(/^Task\s*([12])\s+(剑\d+\s+Test\s+\d+\s+Task\s+\1)\b/i, "$2")
+    );
+  }
+
+  function cleanSourceTestTitle(raw) {
+    let cleaned = cleanText(raw);
+    if (!cleaned || isGenericSiteFallbackTitle(cleaned)) return "";
+    cleaned = normalizeWritingSourceCode(
+      cleaned.replace(/「新东方.*$/i, "").replace(/\s*[-–|_]\s*(?:新东方|koolearn).*$/i, "").replace(/答案及解析.*$/i, "")
+        .replace(/[_|–-]\s*(?:雅思|托福)(?:阅读|听力|写作|口语)?(?:练习|真题|模考|解析|机考|范文|备考).*$/i, "").trim()
+    );
+    return !cleaned || isGenericSiteFallbackTitle(cleaned) ? "" : cleaned;
+  }
+
+  const hasSpecificSectionToken = (raw) => {
+    const t = cleanText(raw);
+    return Boolean(t && (
+      /\b(?:test|passage|part|section|task)\s*\d+/i.test(t) || /\b(?:t\d+\s*p\d+|p\d+|s\d+)\b/i.test(t) ||
+      /第\s*\d+\s*[套篇部分题]/.test(t) || /[小大]作文|模考\s*\d+|\d{4}[/-]\d{1,2}[/-]\d{1,2}/.test(t)
+    ));
+  };
+  const isCoarseBookOnlyTitle = (raw) => {
+    const t = cleanText(raw);
+    return !t || (!hasSpecificSectionToken(t) && (
+      /^(?:剑(?:桥)?(?:雅(?:思)?)?|cambridge(?:\s+ielts)?|c)\s*\d{1,2}$/i.test(t) ||
+      /^(?:雅思)?(?:真题|真经|模考|阅读|听力|写作|口语)(?:真题|练习|题库|真经)?$/i.test(t)
+    ));
+  };
+  const isSectionOnlyTitle = (raw) => Boolean(cleanText(raw) &&
+    /^(?:(?:reading|listening|writing|speaking)\s+)?(?:test\s*\d+(?:\s*(?:passage|part|section|task)\s*\d+)?|(?:passage|part|section|task)\s*\d+)$/i.test(cleanText(raw))
+  );
+
+  function combineTreeAndQuestionName(treeName, questionName) {
+    const tree = cleanSourceTestTitle(treeName);
+    const qName = cleanSourceTestTitle(questionName);
+    if (!tree || !qName) return tree || qName || "";
+    if (lower(tree).includes(lower(qName))) return tree;
+    return lower(qName).includes(lower(tree)) ? qName : normalizeWritingSourceCode(`${tree} ${qName}`);
+  }
+
+  function findStickyMetaBySerialNumber(serialNumber) {
+    const target = lower(cleanText(serialNumber));
+    let found = null;
+    if (target) stickyMetaByKey.forEach((m) => { if (lower(m?.serialNumber) === target) found = m; });
+    return found;
+  }
+
+  function applyTitleParts(target, patch, overwrite) {
+    if (!target || !patch) return;
+    const full = cleanSourceTestTitle(patch.fullName || "");
+    const tree = cleanSourceTestTitle(patch.treeName || "");
+    const qName = cleanSourceTestTitle(patch.questionName || "");
+    if (full) {
+      if (isCoarseBookOnlyTitle(full)) { if (!target.treeName) target.treeName = full; }
+      else if (isSectionOnlyTitle(full)) { if (!target.questionName) target.questionName = full; }
+      else if (overwrite || !target.fullName) target.fullName = full;
+    }
+    if (tree && (!target.treeName || (overwrite && !lower(target.treeName).includes(lower(tree))))) target.treeName = tree;
+    if (qName) {
+      if (isCoarseBookOnlyTitle(qName)) { if (!target.treeName) target.treeName = qName; }
+      else if (!target.questionName || (overwrite && !lower(target.questionName).includes(lower(qName)))) target.questionName = qName;
+    }
+    const serial = overwrite ? cleanText(patch.serialNumber || "") : "";
+    if (serial) target.serialNumber = serial;
+  }
+
+  function mergeStickyMeta(key, patch) {
+    if (!key || !patch) return;
+    let meta = stickyMetaByKey.get(key);
+    if (meta) touchLru(stickyMetaByKey, key, meta);
+    else {
+      stickyMetaByKey.set(key, (meta = { key, treeName: "", questionName: "", fullName: "", serialNumber: "" }));
+      evictLruExcept(stickyMetaByKey, MAX_STICKY_META_ENTRIES, (k) => k === lastPassageKey || k === key);
+    }
+    applyTitleParts(meta, patch, true);
+  }
+
+  const extractPagePropsQuestionObject = (pp) => !isObj(pp) ? null
+    : (isObj(pp.question) && pp.question) || (isObj(pp.questionInfo) && pp.questionInfo) ||
+      (isObj(pp.data?.question) && pp.data.question) || (isObj(pp.data?.questionInfo) && pp.data.questionInfo) || null;
+
+  const readRawNextData = () =>
+    tryRun(() => (isObj(window.__NEXT_DATA__) ? window.__NEXT_DATA__ : null), null) ||
+    tryRun(() => {
+      const s = doc()?.getElementById?.("__NEXT_DATA__");
+      return s?.textContent ? tryParseJson(s.textContent) : null;
+    }, null);
+
+  function nextDataMatchesCurrentRoute(nd) {
+    if (!isObj(nd)) return false;
+    const parsed = resolveUrl(safeHref());
+    if (!parsed) return true;
+    const normTrim = (p) => normalizeRoutePathname(p).replace(/\/+$/, "").replace(/\/index$/, "");
+    const currentPath = normTrim(parsed.pathname) || "/";
+    const ndPage = normTrim(nd.page || "");
+    if (ndPage) {
+      if (ndPage.includes("[")) {
+        const prefix = ndPage.split("/[")[0];
+        const dyn = prefix ? normalizeEntityToken(currentPath.slice(prefix.length + 1).split("/")[0]) : "";
+        if (prefix && (!currentPath.startsWith(`${prefix}/`) || !isValidEntity(dyn))) return false;
+      } else if (ndPage !== currentPath && !currentPath.startsWith(`${ndPage}/`)) return false;
+    }
+    const q = isObj(nd.query) ? nd.query : {};
+    const ppQ = extractPagePropsQuestionObject(nd.props?.pageProps);
+    const mismatch = (rVal, nVal) => Boolean(rVal && nVal && nVal !== rVal);
+    return !mismatch(extractPrimaryRouteId(parsed.href), firstToken(ENTITY_OR_CODE_KEYS, q, ppQ)) &&
+      !mismatch(extractRouteResultId(parsed.href), tokenFromObj(q, ["testResultId", "resultId", "test", "reportId"])) &&
+      !mismatch(extractRouteLabelId(parsed.href), firstToken(LABEL_ID_KEYS, q, ppQ));
+  }
+
+  const readRouteMatchedNextDataPageProps = () => tryRun(() => {
+    const nd = readRawNextData();
+    return nd && nextDataMatchesCurrentRoute(nd) && isObj(nd.props?.pageProps) ? nd.props.pageProps : null;
+  }, null);
+
+  const AUDIO_SCALAR_KEYS = ["audioUrl", "audio_url", "audio", "mp3Url", "mp3_url", "mediaUrl", "voiceUrl", "listenUrl"];
+  const AUDIO_INFO_KEYS = ["url", "src", "audioUrl", "audio_url", "mp3Url", "mp3_url", "duration", "audioDuration"];
+  const AUDIO_WALK_NESTED_KEYS = [...MEDIA_WALK_NESTED_KEYS, "questionInfoList"];
+
+  function copyNonEmptyProps(src, dst, keys) {
+    for (const k of keys) if (src[k] != null && src[k] !== "") dst[k] = src[k];
+  }
+
+  function forEachAudioScalar(obj, onStr, onArr) {
+    for (const k of AUDIO_SCALAR_KEYS) {
+      const val = obj[k];
+      if (typeof val === "string" && val.trim()) onStr(k, val);
+      else if (Array.isArray(val)) {
+        const arr = val.slice(0, 12).filter((u) => typeof u === "string" && u.trim());
+        if (arr.length) onArr(k, arr);
+      }
+    }
+  }
+
+  function copyAudioFields(src, dst) {
+    if (!isObj(src) || !dst) return;
+    forEachAudioScalar(src, (k, v) => { dst[k] = v; }, (k, a) => { dst[k] = a; });
+    copyNonEmptyProps(src, dst, ["duration", "audioDuration", "audio_duration", "audioDurationSec", "audio_duration_sec"]);
+    if (isObj(src.audioInfo)) {
+      const ai = {};
+      copyNonEmptyProps(src.audioInfo, ai, AUDIO_INFO_KEYS);
+      if (Object.keys(ai).length) dst.audioInfo = ai;
+    } else if (typeof src.audioInfo === "string" && src.audioInfo.trim()) dst.audioInfo = src.audioInfo;
+    if (isObj(src.material)) {
+      const mat = {};
+      copyAudioFields(src.material, mat);
+      const m = src.material;
+      for (const k of ["url", "title", "subtitle"]) if (typeof m[k] === "string" && m[k].trim()) mat[k] = m[k];
+      if (typeof m.stem === "string" && m.stem.length) mat.stem = m.stem.slice(0, MAX_STEM_HTML_CHARS);
+      const ml = m.lyric !== undefined ? compactLyricField(m.lyric) : undefined;
+      if (ml !== undefined) mat.lyric = ml;
+      if (Object.keys(mat).length) dst.material = mat;
+    }
+  }
+
+  function collectAudioUrlsFromObject(rootObj) {
+    const col = makeUniqueCollector(30);
+    const addUrl = (raw) => col.add(normalizeMediaUrl(raw));
+    const scanScalar = (o) => forEachAudioScalar(o, (_, v) => addUrl(v), (_, a) => a.forEach(addUrl));
+    walkMediaTree(rootObj, 7, 40, AUDIO_WALK_NESTED_KEYS, (node) => {
+      scanScalar(node);
+      for (const k of ["url", "src"]) if (typeof node[k] === "string" && isMediaAudioUrl(node[k])) addUrl(node[k]);
+      if (isObj(node.audioInfo)) {
+        const ai = node.audioInfo;
+        const aiUrl = ai.url || ai.audioUrl || ai.audio_url || ai.mp3Url || ai.mp3_url || ai.src;
+        if (typeof aiUrl === "string") addUrl(aiUrl);
+      } else if (typeof node.audioInfo === "string" && isMediaAudioUrl(node.audioInfo)) addUrl(node.audioInfo);
+      if (isObj(node.material)) {
+        scanScalar(node.material);
+        if (typeof node.material.url === "string" && isMediaAudioUrl(node.material.url)) addUrl(node.material.url);
+      }
+      if (typeof node.stem === "string" && /<(?:audio|source)\b/i.test(node.stem)) {
+        for (let m, re = /<(?:audio|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi; (m = re.exec(node.stem)) !== null; ) addUrl(m[1]);
+      }
+    });
+    return col.items;
+  }
+
+  const LYRIC_META_KEYS = [
+    "sortNum", "sort_num", "index", "part", "section", "startTime", "start_time", "beginTime", "begin_time",
+    "start", "start_sec", "endTime", "end_time", "finishTime", "finish_time", "end", "end_sec",
+    "speaker", "role", "speakerName", "audioUrl", "audio_url",
+  ];
+  const compactLyricField = (raw) => Array.isArray(raw) ? raw.slice(0, MAX_LYRIC_ITEMS).map((item) => {
+    if (typeof item === "string") return { entext: item.slice(0, 8000) };
+    if (!isObj(item)) return {};
+    const out = {};
+    copyNonEmptyProps(item, out, LYRIC_META_KEYS);
+    for (const k of ["entext", "text", "en", "content"]) if (typeof item[k] === "string" && item[k].length) out[k] = item[k].slice(0, 8000);
+    return out;
+  }) : typeof raw === "string" ? raw.slice(0, MAX_LYRIC_STRING_CHARS) : undefined;
+
+  function compactNextDataQuestion(raw, depth = 0) {
+    if (!isObj(raw)) return null;
+    const out = {};
+    const copyCommon = (src, dst) => {
+      copyAudioFields(src, dst);
+      if (typeof src.stem === "string") dst.stem = src.stem.slice(0, MAX_STEM_HTML_CHARS);
+      const lyr = compactLyricField(src.lyric);
+      if (lyr !== undefined) dst.lyric = lyr;
+    };
+    for (const k of [
+      "id", "type", "ieltsName", "ieltsTreeName", "paperName", "category", "labelId", "questionName",
+      "serialNumber", "questionType", "childQuestionCount", "title", "subtitle", "subTitle", "part", "section",
+    ]) if (raw[k] != null) out[k] = raw[k];
+    copyCommon(raw, out);
+    if (Array.isArray(raw.questionIndex)) out.questionIndex = raw.questionIndex.slice(0, MAX_CHILDREN_ITEMS);
+    if (isObj(raw.question)) {
+      const q = raw.question;
+      const qOut = {};
+      if (q.type !== undefined) qOut.type = q.type;
+      for (const k of ["title", "subtitle", "subTitle"]) if (typeof q[k] === "string") qOut[k] = q[k];
+      copyCommon(q, qOut);
+      if (Array.isArray(q.children)) qOut.children = q.children.slice(0, MAX_CHILDREN_ITEMS);
+      out.question = qOut;
+    } else if (Array.isArray(raw.children)) out.children = raw.children.slice(0, MAX_CHILDREN_ITEMS);
+    if (depth < 2) {
+      for (const key of ["parts", "sectionList", "questionList", "materials"]) {
+        if (Array.isArray(raw[key]) && raw[key].length) {
+          out[key] = raw[key].slice(0, 20).map((p) => compactNextDataQuestion(p, depth + 1)).filter(Boolean);
+        }
+      }
+    }
+    if (depth === 0) {
+      const audioUrls = collectAudioUrlsFromObject(raw);
+      if (audioUrls.length) out.audio_urls = audioUrls;
+    }
+    return out;
+  }
+
+  function extractPagePropsSpeakingList(pp) {
+    const rawList = !isObj(pp) ? null
+      : Array.isArray(pp.questionInfoList) ? pp.questionInfoList
+      : Array.isArray(pp.data?.questionInfoList) ? pp.data.questionInfoList : null;
+    if (!rawList?.length) return null;
+    const compacted = rawList.slice(0, MAX_CHILDREN_ITEMS).map((rawItem) => {
+      if (!isObj(rawItem)) return null;
+      const qi = isObj(rawItem.questionInfo) ? rawItem.questionInfo : rawItem;
+      const q = isObj(qi.question) ? qi.question : {};
+      const parentCode = cleanText(qi.parentQuestionCode || qi.parent_question_code || "");
+      const rawListen = q.listenUrl !== undefined ? q.listenUrl : qi.listenUrl;
+      const listenUrls = (Array.isArray(rawListen) ? rawListen.slice(0, 8) : typeof rawListen === "string" ? [rawListen] : [])
+        .map(normalizeMediaUrl).filter((n) => n && !isExcludedSpeakingAudioUrl(n));
+      const qOut = {};
+      if (typeof q.stem === "string" && q.stem.length) qOut.stem = q.stem.slice(0, MAX_STEM_HTML_CHARS);
+      if (listenUrls.length) qOut.listenUrl = listenUrls;
+      if (typeof q.listen_text === "string" && q.listen_text.trim()) qOut.listen_text = q.listen_text.slice(0, 8000);
+      if (q.recording_time != null) qOut.recording_time = q.recording_time;
+      const out = {
+        parentQuestionCode: parentCode, serialNumber: cleanText(qi.serialNumber || qi.questionCode || "") || parentCode,
+        ieltsName: qi.ieltsName || pp?.ieltsName || "", questionName: qi.questionName || pp?.questionName || "", question: qOut,
+      };
+      for (const k of ["id", "labelId", "questionType", "questionIndex"]) if (qi[k] != null) out[k] = qi[k];
+      if ((qi.type ?? pp?.type) != null) out.type = qi.type ?? pp?.type;
+      return out;
+    }).filter(Boolean);
+    return compacted.length ? compacted : null;
+  }
+
+  const readPagePropsPrimary = (pp) => {
+    if (!isObj(pp)) return null;
+    const qObj = extractPagePropsQuestionObject(pp);
+    const firstSpk = (!qObj && extractPagePropsSpeakingList(pp)?.[0]) || null;
+    const eff = qObj || firstSpk;
+    if (!eff) return null;
+    const serialNumber = cleanText(
+      firstSpk?.parentQuestionCode || firstSpk?.serialNumber || qObj?.serialNumber || qObj?.questionCode || ""
+    );
+    return { qObj, firstSpk, eff, serialNumber };
+  };
+  const extractCurrentNextDataSpeakingList = () => extractPagePropsSpeakingList(readRouteMatchedNextDataPageProps());
+  const extractCurrentNextDataQuestion = () => compactNextDataQuestion(extractPagePropsQuestionObject(readRouteMatchedNextDataPageProps()));
+
+  function extractCurrentNextDataResult(rawUrl) {
+    return tryRun(() => {
+      const pp = isAutoCaptureResultRoute(rawUrl || safeHref()) ? readRouteMatchedNextDataPageProps() : null;
+      if (!pp) return null;
+      const objKeys = ["userAnswer", "user_answer", "userResults", "childQuestionCode", "correctAnswer", "correct_answer", "rightAnswer"];
+      const isObjItem = (it) => isPlainObj(it) && objKeys.some((k) => it[k] !== undefined);
+      const listKeys = ["testResultProcessVos", "userResultList", "resultList", "childResults", "results", "list", "items"];
+      const objCands = [
+        pp.testResultInfo, pp.resultInfo, pp.result, pp.report,
+        pp.data?.testResultInfo, pp.data?.resultInfo, pp.data?.result, pp.data, pp,
+      ];
+      for (const c of objCands) {
+        if (!isObj(c)) continue;
+        if (Array.isArray(c)) {
+          if (c.some(isObjItem)) return { kind: "objective", resultList: c, resultObj: null };
+          continue;
+        }
+        const list = listKeys.map((k) => c[k]).find((arr) => Array.isArray(arr) && arr.length && arr.some(isObjItem));
+        if (list) return { kind: "objective", resultList: list, resultObj: c };
+      }
+      for (const c of [pp.writingReport, pp.userNote, pp.note, pp.myWriteAnswer, pp.report, pp.data, pp]) {
+        const best = isObj(c) ? selectBestWritingRecord(extractWritingRecordsFromBody(c)) : null;
+        if (best) return { kind: "writing", record: best };
+      }
+      return null;
+    }, null);
+  }
+
+  function extractNextDataTargetKey(rawUrl, body) {
+    const parsed = resolveUrl(rawUrl);
+    const fromUrl = parsed ? canonicalPageIdentity(parsed.href) : "";
+    if (fromUrl && fromUrl.includes(":")) return fromUrl;
+    const pri = readPagePropsPrimary(body?.pageProps);
+    if (!pri) return "";
+    if (pri.qObj) {
+      const qId = tokenFromObj(pri.qObj, ENTITY_OR_CODE_KEYS);
+      const skillSeg = inferSkillSegmentFromMetadata(pri.qObj, rawUrl);
+      if (skillSeg && isValidEntity(qId)) return `${skillSeg}:${qId}`;
+    }
+    const spkId = pri.firstSpk ? tokenFromObj(pri.firstSpk, ["id", "labelId", "parentQuestionCode"]) : "";
+    return isValidEntity(spkId) ? `speak:${spkId}` : "";
+  }
+
+  function extractNetworkEntryMetadata(rawUrl, body) {
+    if (!isObj(body)) return null;
+    const lowerUrl = lower(rawUrl);
+    const parsedUrl = resolveUrl(rawUrl);
+    const qParam = (keys) => qParamOf(parsedUrl, keys);
+    const routeResultId = extractRouteResultId(rawUrl);
+    const routeLabelId = extractRouteLabelId(rawUrl);
+    const queryEntityId = normalizeEntityToken(qParam(ENTITY_ID_KEYS));
+    const buildMeta = (kind, fields) => ({
+      kind, targetKey: "", entityId: "", resultId: routeResultId, labelId: routeLabelId,
+      skillSeg: "", serialNumber: "", fullName: "", treeName: "", questionName: "", ...fields,
+    });
+    const pickTitle = (a, b, serialNumber, extraFull) => {
+      const treeName = cleanSourceTestTitle(a?.ieltsTreeName || b?.ieltsTreeName || "");
+      let fullName = cleanSourceTestTitle(
+        a?.ieltsName || a?.paperName || a?.paper_name || b?.ieltsName || b?.paperName || b?.paper_name || extraFull || ""
+      );
+      let questionName = cleanSourceTestTitle(a?.questionName || b?.questionName || "");
+      if ((!questionName || isCoarseBookOnlyTitle(questionName)) && serialNumber) {
+        const fromCode = normalizeWritingSourceCode(serialNumber);
+        if (fromCode && lower(fromCode) !== lower(serialNumber)) {
+          if (!fullName || isCoarseBookOnlyTitle(fullName)) fullName = fromCode;
+          questionName = fromCode;
+        }
+      }
+      return fullName || treeName || questionName || serialNumber ? { treeName, fullName, questionName } : null;
+    };
+
+    if (lowerUrl.includes("/_next/data/")) {
+      const pp = isObj(body.pageProps) ? body.pageProps : null;
+      if (!pp) return null;
+      const pri = readPagePropsPrimary(pp);
+      const eff = pri?.eff || null;
+      const serialNumber = pri?.serialNumber || "";
+      const title = pickTitle(eff, pp, serialNumber, pp.labelName);
+      return title ? buildMeta("next_data", {
+        targetKey: extractNextDataTargetKey(rawUrl, body),
+        entityId: extractPrimaryRouteId(rawUrl) || tokenFromObj(eff, ENTITY_OR_CODE_KEYS),
+        labelId: routeLabelId || tokenFromObj(eff, LABEL_ID_KEYS),
+        skillSeg: pri?.firstSpk ? "speak" : inferSkillSegmentFromMetadata(pri?.qObj, rawUrl), serialNumber, ...title,
+      }) : null;
+    }
+    if (lowerUrl.includes("orderquestionlist")) {
+      const pid = normalizeEntityToken(qParam(["parentLabelId", "labelId", "id"]));
+      return pid ? buildMeta("order_question_list", {
+        targetKey: `speak:${pid}`, entityId: pid, resultId: "", labelId: pid, skillSeg: "speak",
+      }) : null;
+    }
+
+    const data = unwrapDataObj(body) || body;
+    if (lowerUrl.includes("getieltstreename")) {
+      const treeName = cleanSourceTestTitle(data.ieltsTreeName || "");
+      const questionName = cleanSourceTestTitle(data.questionName || "");
+      if (!treeName && !questionName) return null;
+      const serialNumber = cleanText(qParam(["questionCode"]) || data.serialNumber || data.questionCode || "");
+      return buildMeta("tree_name", {
+        entityId: queryEntityId, labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS),
+        skillSeg: inferSkillSegmentFromMetadata({ serialNumber, category: data.category, questionType: data.questionType }, ""),
+        serialNumber, treeName, questionName,
+      });
+    }
+    const buildFromPair = (kind, a, b, serialNumber, extra) => {
+      const title = pickTitle(a, b, serialNumber);
+      return title ? buildMeta(kind, { serialNumber, ...extra, ...title }) : null;
+    };
+    const pickSerial = (a, b, qKeys) =>
+      cleanText(a?.serialNumber || b?.serialNumber || a?.questionCode || b?.questionCode || qParam(qKeys) || "");
+    if (isQuestionEndpointUrl(lowerUrl, false)) {
+      const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
+      const serial = pickSerial(qInfo, data, ["questionCode"]);
+      const entityId = queryEntityId || firstToken(ENTITY_ID_KEYS, qInfo, data);
+      const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(data, rawUrl) ||
+        inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
+      return buildFromPair("question_data", qInfo, data, serial, {
+        targetKey: skillSeg && entityId ? `${skillSeg}:${entityId}` : "", entityId,
+        labelId: routeLabelId || firstToken(LABEL_ID_KEYS, qInfo, data), skillSeg,
+      });
+    }
+    if (lowerUrl.includes("getmockreport")) {
+      const label = cleanSourceTestTitle(data.labelName || "");
+      return label ? buildMeta("mock_report", {
+        entityId: normalizeEntityToken(qParam(["id", "paperId"])), resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
+        labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS), skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName: label,
+      }) : null;
+    }
+    if (/(?:getusernotelist|getlastusernote|mywriteanswer|saveusernote|getteachermodelessay|writing\/report)/.test(lowerUrl)) {
+      const records = extractWritingRecordsFromBody(body);
+      const bestRec = selectBestWritingRecord(records) || records[0] || data;
+      const serial = cleanText(
+        bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode ||
+        qParam(["questionCode", "serialNumber"]) || ""
+      );
+      const entityId = queryEntityId || firstToken(["questionId", "question_id"], bestRec, data);
+      return buildFromPair("writing_api", bestRec, data, serial, {
+        targetKey: entityId ? `write:${entityId}` : "", entityId,
+        resultId: routeResultId || firstToken(RESULT_ID_KEYS, bestRec, data), skillSeg: "write",
+      });
+    }
+    const paperName = cleanSourceTestTitle(data.paperName || data.paper_name || "");
+    return paperName ? buildMeta("generic", {
+      entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS), resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
+      skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName: paperName,
+    }) : null;
+  }
+
+  function buildCurrentRouteContext(rawHref) {
+    const href = rawHref || safeHref();
+    const normPath = normPathOf(href);
+    const key = syncStickyMetaKey(href);
+    return {
+      href, key, isCatalog: isCatalogPathname(normPath), skillSeg: extractSkillSegmentFromPath(normPath),
+      entityId: extractPrimaryRouteId(href), resultId: extractRouteResultId(href),
+      resultId2: extractRouteQueryToken(href, ["test2", "resultId2", "testResultId2"]),
+      labelId: extractRouteLabelId(href),
+      serialNumber: stickyMetaByKey.get(key)?.serialNumber ||
+        readPagePropsPrimary(readRouteMatchedNextDataPageProps())?.serialNumber || "",
+    };
+  }
+
+  function metaConflictsWithCurrentRoute(meta, ctx) {
+    if (!meta || !ctx || !skillsCompatible(meta.skillSeg, ctx.skillSeg)) return true;
+    const isSpeakPart23 = isSpeakingPart23Route(ctx.href);
+    const isMultiEntity = isMockMultiPartRoute(ctx.href) || isSpeakPart23;
+    return (!isMultiEntity && meta.entityId && ctx.entityId && meta.entityId !== ctx.entityId) ||
+      (!isSpeakPart23 && meta.resultId && (ctx.resultId || ctx.resultId2) && !routeMatchesResultId(meta.resultId, ctx)) ||
+      (!isSpeakPart23 && meta.labelId && ctx.labelId && meta.labelId !== ctx.labelId) ||
+      Boolean(!isMultiEntity && meta.serialNumber && ctx.serialNumber && lower(meta.serialNumber) !== lower(ctx.serialNumber));
+  }
+
+  function updateStickyMetaFromNetworkEntry(rawUrl, body, seq, requestPassageKey) {
+    tryRun(() => {
+      const ctx = buildCurrentRouteContext(safeHref());
+      const meta = extractNetworkEntryMetadata(rawUrl, body);
+      if (!meta) return;
+      if (meta.kind === "next_data") return meta.targetKey && mergeStickyMeta(meta.targetKey, meta);
+      const isCurSeq = (typeof seq !== "number" || seq > passageEnteredSeq) &&
+        (!requestPassageKey || !ctx.key || requestPassageKey === ctx.key);
+      const canAlsoMergeCur = Boolean(ctx.key && !ctx.isCatalog && isCurSeq && !metaConflictsWithCurrentRoute(meta, ctx));
+      const bySerial = meta.serialNumber ? findStickyMetaBySerialNumber(meta.serialNumber) : null;
+      if (bySerial) {
+        mergeStickyMeta(bySerial.key, meta);
+        if (canAlsoMergeCur && ctx.key !== bySerial.key && !ctx.entityId && meta.kind === "question_data") mergeStickyMeta(ctx.key, meta);
+      } else if (meta.targetKey) {
+        mergeStickyMeta(meta.targetKey, meta);
+        if (canAlsoMergeCur && ctx.key !== meta.targetKey) mergeStickyMeta(ctx.key, meta);
+      } else if (meta.entityId && ctx.entityId && meta.entityId !== ctx.entityId) {
+        const isolatedSkill = meta.skillSeg || ctx.skillSeg;
+        if (isolatedSkill) mergeStickyMeta(`${isolatedSkill}:${meta.entityId}`, meta);
+      } else if (canAlsoMergeCur) mergeStickyMeta(ctx.key, meta);
+    });
+  }
+
+  function networkEntryMatchesCurrentPage(entry, meta, ctx) {
+    if (!entry || !meta || !ctx || ctx.isCatalog) return false;
+    if (meta.kind === "next_data") {
+      return meta.targetKey && ctx.key ? meta.targetKey === ctx.key
+        : Boolean(meta.entityId && ctx.entityId && meta.entityId === ctx.entityId && skillsCompatible(meta.skillSeg, ctx.skillSeg));
+    }
+    if (metaConflictsWithCurrentRoute(meta, ctx)) return false;
+    if (meta.targetKey && ctx.key && ctx.entityId) return meta.targetKey === ctx.key;
+    if (meta.entityId && ctx.entityId) return meta.entityId === ctx.entityId;
+    if (meta.serialNumber) {
+      if (ctx.serialNumber) return lower(meta.serialNumber) === lower(ctx.serialNumber);
+      const owner = findStickyMetaBySerialNumber(meta.serialNumber);
+      if (owner?.key && ctx.key && owner.key !== ctx.key) return false;
+    }
+    if (entry.__requestPassageKey && ctx.key && entry.__requestPassageKey !== ctx.key) return false;
+    if (!isMockMultiPartRoute(ctx.href) && entry.__passageKey && ctx.key && passageKeysConflict(ctx.key, entry.__passageKey)) return false;
+    return entry.__seq > passageEnteredSeq;
+  }
+
+  const resolveCompleteFromAccumulator = (acc) =>
+    acc.fullName && !isCoarseBookOnlyTitle(acc.fullName) && !isSectionOnlyTitle(acc.fullName)
+      ? (acc.questionName ? combineTreeAndQuestionName(acc.fullName, acc.questionName) : acc.fullName)
+      : acc.treeName && acc.questionName ? combineTreeAndQuestionName(acc.treeName, acc.questionName) : "";
+
+  const TEST_TITLE_HINT_RE = /(?:剑(?:桥)?(?:雅(?:思)?)?|cambridge|真题|模考|真经)/i;
+  const isLikelyHeadingTestTitle = (cleaned, existingTree) => Boolean(cleaned) && (
+    (existingTree && lower(cleaned).includes(lower(existingTree))) ||
+    (!/^questions?\s*\d+/i.test(cleaned) && (hasSpecificSectionToken(cleaned) || TEST_TITLE_HINT_RE.test(cleaned)))
+  );
+
+  function tryRefineWithDomCandidate(acc, rawCandidate, isStrictHeading) {
+    const cleaned = cleanSourceTestTitle(rawCandidate);
+    if (!cleaned) return "";
+    const candLower = lower(cleaned);
+    const refineSingle = (existing, onMerge) => {
+      const exLower = lower(existing);
+      return candLower === exLower || exLower.includes(candLower) ? "" : candLower.includes(exLower) ? cleaned : onMerge();
+    };
+    if (acc.treeName && !acc.questionName) {
+      return refineSingle(acc.treeName, () => {
+        if (!isCoarseBookOnlyTitle(acc.treeName)) {
+          return isSectionOnlyTitle(cleaned) ? combineTreeAndQuestionName(acc.treeName, cleaned) : "";
+        }
+        const skip = isCoarseBookOnlyTitle(cleaned) || (isStrictHeading && !isLikelyHeadingTestTitle(cleaned, acc.treeName));
+        return skip ? "" : combineTreeAndQuestionName(acc.treeName, cleaned);
+      });
+    }
+    if (acc.questionName && !acc.treeName) {
+      return refineSingle(acc.questionName, () => (!isStrictHeading || isLikelyHeadingTestTitle(cleaned, "")) &&
+        (isCoarseBookOnlyTitle(cleaned) || TEST_TITLE_HINT_RE.test(cleaned)) ? combineTreeAndQuestionName(cleaned, acc.questionName) : "");
+    }
+    if (isStrictHeading && !isLikelyHeadingTestTitle(cleaned, "")) return "";
+    if (isCoarseBookOnlyTitle(cleaned)) {
+      acc.treeName = acc.treeName || cleaned;
+      return "";
+    }
+    if (isSectionOnlyTitle(cleaned)) {
+      acc.questionName = acc.questionName || cleaned;
+      return "";
+    }
+    return cleaned;
+  }
+
+  function inferSourceTestName(pageTitle, headings, precomputedNextQ) {
+    const ctx = buildCurrentRouteContext(safeHref());
+    const persist = (title) => {
+      if (title && !isCoarseBookOnlyTitle(title) && !isSectionOnlyTitle(title) &&
+        ctx && !ctx.isCatalog && ctx.key?.includes(":") && !isMockMultiPartRoute(ctx.href)) {
+        mergeStickyMeta(ctx.key, { fullName: title, serialNumber: ctx.serialNumber || "" });
+      }
+      return title;
+    };
+    const acc = { fullName: "", treeName: "", questionName: "" };
+    const absorb = (patch, ser) => {
+      if (!ctx.serialNumber && ser) ctx.serialNumber = cleanText(ser);
+      applyTitleParts(acc, patch, false);
+      return resolveCompleteFromAccumulator(acc);
+    };
+    const pp = precomputedNextQ === undefined ? readRouteMatchedNextDataPageProps() : null;
+    const pri = pp ? readPagePropsPrimary(pp) : null;
+    const nextQ = precomputedNextQ !== undefined ? precomputedNextQ : pri && (pri.qObj || {
+      ieltsName: pri.firstSpk.ieltsName || pp.ieltsName, paperName: pp.paperName,
+      ieltsTreeName: pp.ieltsTreeName, questionName: pp.questionName || pri.firstSpk.questionName,
+      serialNumber: pri.serialNumber,
+    });
+    if (nextQ) {
+      absorb({
+        fullName: nextQ.ieltsName || nextQ.paperName || "",
+        treeName: nextQ.ieltsTreeName || "", questionName: nextQ.questionName || "",
+      }, nextQ.serialNumber);
+    }
+    const sticky = ctx.key ? stickyMetaByKey.get(ctx.key) : null;
+    if (sticky) absorb(sticky, sticky.serialNumber);
+    let resolved = resolveCompleteFromAccumulator(acc);
+    if (resolved) return persist(resolved);
+
+    const pinned = ctx.key && pinnedCacheByPassage.has(ctx.key) ? Array.from(pinnedCacheByPassage.get(ctx.key).values()) : [];
+    const scanEntries = pinned.concat(networkCache);
+    for (let i = scanEntries.length - 1; i >= 0; i -= 1) {
+      const entry = scanEntries[i];
+      const meta = isObj(entry?.body) ? extractNetworkEntryMetadata(entry.url, entry.body) : null;
+      if (meta && networkEntryMatchesCurrentPage(entry, meta, ctx)) {
+        if ((resolved = absorb(meta, meta.serialNumber))) return persist(resolved);
+      }
+    }
+    const fromSerial = ctx.serialNumber ? normalizeWritingSourceCode(ctx.serialNumber) : "";
+    if (fromSerial && lower(fromSerial) !== lower(ctx.serialNumber)) {
+      if ((resolved = absorb({ fullName: fromSerial }))) return persist(resolved);
+    }
+
+    const domSels = [
+      '[class*="Result_banner-title__"]', ".paper-title",
+      '[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]', '[class*="style_header-left__"]',
+    ];
+    for (const sel of domSels) {
+      if ((resolved = tryRefineWithDomCandidate(acc, elementText(safeQueryFirst(sel)), false))) return persist(resolved);
+    }
+    for (const h of asArr(headings)) if ((resolved = tryRefineWithDomCandidate(acc, h, true))) return persist(resolved);
+    const tail = tryRefineWithDomCandidate(acc, pageTitle, false) ||
+      combineTreeAndQuestionName(acc.fullName || acc.treeName, acc.questionName);
+    return persist(tail);
+  }
+
+  function getActiveSelectionRange(d) {
+    const sel = window.getSelection?.() || d?.getSelection?.() || null;
+    const range = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt?.(0) || null : null;
+    return range && !range.collapsed ? { sel, range } : null;
+  }
+
+  function extractSelectionFromDOM() {
+    return tryRun(() => {
+      const d = doc();
+      const active = getActiveSelectionRange(d);
+      const selectedText = active ? cleanText(active.sel.toString?.() || "") : "";
+      if (!selectedText) return null;
+      const { sel, range } = active;
+      const hasArea = (r) => Boolean(r && (Number(r.width || 0) > 0 || Number(r.height || 0) > 0));
+      let rectObj = range.getBoundingClientRect?.() || null;
+      if (!hasArea(rectObj) && typeof range.getClientRects === "function") {
+        rectObj = Array.from(range.getClientRects() || []).find(hasArea) || rectObj;
+      }
+      if (!hasArea(rectObj)) return null;
+      const rect = {
+        x: Number.isFinite(rectObj.x) ? Number(rectObj.x) : Number(rectObj.left || 0),
+        y: Number.isFinite(rectObj.y) ? Number(rectObj.y) : Number(rectObj.top || 0),
+        width: Number(rectObj.width || 0), height: Number(rectObj.height || 0),
+      };
+      const containerNode = range.commonAncestorContainer || sel.anchorNode || null;
+      let blockEl = isEl(containerNode) ? containerNode : containerNode?.parentElement || containerNode?.parentNode || null;
+      if (typeof blockEl?.closest === "function") {
+        const cls = clsSel(["lyric-item", "lyric-line", "sentence", "paragraph", "stem-question"]);
+        const sem = blockEl.closest(`p, li, blockquote, td, th, dd, dt, h1, h2, h3, h4, ${cls}`);
+        blockEl = (sem && sem !== d?.body ? sem : blockEl.closest("article, section, div")) || blockEl;
+      }
+      let rawBlockText = blockEl ? fastText(stripHiddenAndClutterFromClone(blockEl) || blockEl) : strVal(containerNode?.textContent);
+      if (!rawBlockText || cleanText(rawBlockText).length < selectedText.length) rawBlockText = selectedText;
+      let preferredOffset;
+      if (blockEl && range.startContainer && typeof d?.createRange === "function") {
+        tryRun(() => {
+          const pre = d.createRange();
+          pre.selectNodeContents(blockEl);
+          pre.setEnd(range.startContainer, range.startOffset);
+          preferredOffset = normalizeBlockPreservingNewlines(pre.toString()).length;
+        });
+      }
+      if (preferredOffset === undefined && range.startContainer?.nodeType === 3 && typeof range.startOffset === "number" &&
+        cleanText(String(range.startContainer.nodeValue || range.startContainer.textContent || "")) === cleanText(rawBlockText)) {
+        preferredOffset = range.startOffset;
+      }
+      const clip = extractSelectionClip(selectedText, rawBlockText, preferredOffset);
+      if (!clip) return null;
+      const sourceUrl = safeHref();
+      const pageTitle = cleanText(d?.title || "");
+      const headings = safeQueryAll("h1, h2, h3").slice(0, 6).map((n) => elementText(n)).filter(Boolean);
+      const inferredSkill = inferSkillHint(sourceUrl, pageTitle, headings);
+      const textMap = buildNormalizedTextMap();
+      captureSelectionSnapshotFromDOM(textMap, range, selectedText);
+      const hlState = getPageHighlightState(textMap);
+      return {
+        ...clip, skill: inferredSkill === "unknown" ? "reading" : inferredSkill,
+        source_test: inferSourceTestName(pageTitle, headings), source_url: sourceUrl,
+        is_fully_highlighted: hlState.selection_is_fully_highlighted, overlaps_highlight: hlState.selection_is_fully_highlighted,
+        page_highlight_count: hlState.count, rect,
+      };
+    }, null);
+  }
+
+  // MARK: - Live Pure-Mode Selection Bridge (Zero Network, Pure Local)
+
+  const isPureModeActive = () => tryRun(() => Boolean(doc()?.documentElement?.classList?.contains("ielts-wb-pure")), false);
+
+  function postSelectionMessage(payload) {
+    const handler = getMessageHandler("ieltsWorkbenchSelection");
+    if (!handler || (payload === null && !lastSelectionWasActive)) return;
+    if (payload === null) {
+      lastSelectionWasActive = false;
+      lastSelectionPayloadHash = "";
+      return tryRun(() => handler.postMessage(null));
+    }
+    const r = isObj(payload.rect) ? payload.rect : {};
+    const fullyHl = typeof payload.is_fully_highlighted === "boolean" ? payload.is_fully_highlighted : Boolean(payload.overlaps_highlight);
+    const selHash = fastHashString([
+      payload.selected_text || "", payload.context_sentence || "", payload.highlight_start || 0, payload.highlight_end || 0,
+      fullyHl ? "1" : "0", payload.page_highlight_count || 0,
+      Math.round(Number(r.x || 0)), Math.round(Number(r.y || 0)), Math.round(Number(r.width || 0)), Math.round(Number(r.height || 0)),
+    ].join("\u001F"));
+    if (lastSelectionWasActive && selHash === lastSelectionPayloadHash) return;
+    lastSelectionWasActive = true;
+    lastSelectionPayloadHash = selHash;
+    tryRun(() => handler.postMessage(payload));
+  }
+
+  const clearSelectionNotification = () => {
+    clearTimer("selection");
+    postSelectionMessage(null);
+  };
+
+  const isCurrentSelectionEditable = () => tryRun(() => {
+    const sel = window.getSelection?.() || null;
+    const hasRange = Boolean(sel && !sel.isCollapsed && sel.rangeCount > 0);
+    const range = hasRange ? tryRun(() => sel.getRangeAt(0), null) : null;
+    const nodes = [sel?.anchorNode, sel?.focusNode, range?.startContainer, range?.endContainer, range?.commonAncestorContainer];
+    if (hasRange && nodes.some(isEditableElement)) return true;
+    const activeEl = doc()?.activeElement || null;
+    return Boolean(activeEl && isEditableElement(activeEl) && (!hasRange || !range || !cleanText(sel.toString?.() || "")));
+  }, false);
+
+  function emitCurrentSelectionIfValid() {
+    if (!isPureModeActive() || isCurrentSelectionEditable()) return postSelectionMessage(null);
+    const clip = extractSelectionFromDOM();
+    postSelectionMessage(clip && clip.selected_text.length <= 600 ? clip : null);
+  }
+
+  function scheduleSelectionSync() {
+    if (!isPureModeActive() || !getMessageHandler("ieltsWorkbenchSelection")) return;
+    if (!lastSelectionWasActive) {
+      const sel = tryRun(() => window.getSelection?.(), null);
+      if (!sel || sel.isCollapsed || !sel.rangeCount) return clearTimer("selection");
+    }
+    setTimer("selection", SELECTION_DEBOUNCE_MS, emitCurrentSelectionIfValid);
+  }
+
+  function installLiveSelectionListeners() {
+    tryRun(() => {
+      const d = doc();
+      if (typeof d?.addEventListener !== "function") return;
+      if (!getMessageHandler("ieltsWorkbenchSelection") && !getMessageHandler("ieltsWorkbenchQuickSaveSelection")) return;
+      const on = (t, ev, fn, opts = { capture: true, passive: true }) => t?.addEventListener?.(ev, fn, opts);
+      const onPure = (t, ev, fn, opts) => on(t, ev, (e) => { if (isPureModeActive()) fn(e); }, opts);
+      const clearSelAll = () => {
+        clearSelectionSnapshot();
+        clearSelectionNotification();
+      };
+      const clearEditable = (evt) => {
+        if (!evt?.target || !isEditableElement(evt.target) || !isCurrentSelectionEditable()) return false;
+        if (lastSelectionWasActive) clearSelectionNotification();
+        return true;
+      };
+      const onMouseUp = (isWin) => (evt) => {
+        if (isWin && !isPointerSelecting) return;
+        isPointerSelecting = false;
+        if (isPureModeActive() && evt?.button !== 2 && (isWin || !clearEditable(evt))) scheduleSelectionSync();
+      };
+      on(d, "mouseup", onMouseUp(false));
+      on(window, "mouseup", onMouseUp(true));
+      on(window, "blur", () => { isPointerSelecting = false; }, { passive: true });
+      onPure(d, "keyup", (evt) => (evt?.key === "Escape" ? clearSelAll() : !clearEditable(evt) && scheduleSelectionSync()));
+      onPure(d, "mousedown", (evt) => {
+        if (evt?.button === 2) {
+          recordContextHighlightAtPoint(evt.clientX, evt.clientY);
+          if (getMessageHandler("ieltsWorkbenchSelection")) {
+            clearTimer("selection");
+            emitCurrentSelectionIfValid();
+          }
+          return;
+        }
+        isPointerSelecting = true;
+        clearSelAll();
+      });
+      onPure(d, "selectionchange", () => {
+        if (isPointerSelecting) return;
+        tryRun(() => {
+          const sel = window.getSelection?.();
+          if (!sel || sel.isCollapsed || !sel.rangeCount || isCurrentSelectionEditable()) {
+            if (lastSelectionWasActive) clearSelectionNotification();
+          } else scheduleSelectionSync();
+        });
+      }, { passive: true });
+      onPure(d, "keydown", (evt) => {
+        if (!evt || (!evt.metaKey && evt.key !== "Escape")) return;
+        if (evt.key === "Escape") return clearSelAll();
+        if (!evt.metaKey || evt.ctrlKey || evt.altKey || isCurrentSelectionEditable()) return;
+        const k = lower(evt.key);
+        const consume = () => {
+          evt.preventDefault?.();
+          evt.stopPropagation?.();
+        };
+        if (k === "s") {
+          const clip = extractSelectionFromDOM();
+          const quickSave = clip && clip.selected_text.length <= 600 ? getMessageHandler("ieltsWorkbenchQuickSaveSelection") : null;
+          if (!quickSave) return;
+          consume();
+          clearTimer("selection");
+          lastSelectionWasActive = false;
+          lastSelectionPayloadHash = "";
+          tryRun(() => quickSave.postMessage(clip));
+        } else if (k === "e") {
+          const sel = window.getSelection?.();
+          if (!sel || sel.isCollapsed) return;
+          consume();
+          const res = isSelectionFullyHighlighted() ? removeHighlightsInCurrentSelection() : highlightCurrentSelection();
+          if (res) tryRun(() => getMessageHandler("ieltsWorkbenchQuickHighlight")?.postMessage(res));
+        }
+      }, true);
+      on(d, "scroll", () => { if (lastSelectionWasActive) clearSelectionNotification(); });
+    });
+  }
+
+  // MARK: - Pure-Local Cross-Page Passage Highlighter (Zero Cloud Upload, Zero DOM Mutation)
+
+  const HIGHLIGHT_BLOCK_TAGS = new Set([
+    "ADDRESS", "ARTICLE", "ASIDE", "BLOCKQUOTE", "DD", "DETAILS", "DIALOG", "DIV", "DL", "DT", "FIELDSET",
+    "FIGCAPTION", "FIGURE", "FOOTER", "FORM", "H1", "H2", "H3", "H4", "H5", "H6", "HEADER", "HR", "LI",
+    "MAIN", "NAV", "OL", "P", "PRE", "SECTION", "SUMMARY", "TABLE", "TBODY", "TD", "TFOOT", "TH", "THEAD", "TR", "UL",
+  ]);
+  const HIGHLIGHT_BLOCK_DISPLAYS = new Set([
+    "block", "flex", "grid", "list-item", "table", "table-row", "table-cell", "table-caption", "flow-root",
+  ]);
+  const HIGHLIGHT_SKIPPED_TAGS = new Set([
+    "SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "INPUT", "TEXTAREA", "SELECT", "OPTION",
+    "SVG", "MATH", "IFRAME", "OBJECT", "EMBED", "AUDIO", "VIDEO", "CANVAS",
+  ]);
+
+  const normalizeHighlightRaw = (raw) =>
+    String(raw || "").replace(/[\u200B-\u200D\uFEFF\u00AD]/g, "").replace(/\u00A0/g, " ").replace(/\s+/g, " ");
+  const cleanHighlightText = (raw) => normalizeHighlightRaw(raw).trim();
+  const getHighlightStorageKey = (rawUrl) => {
+    const id = canonicalPageIdentity(rawUrl || safeHref());
+    return id ? `${HIGHLIGHT_STORAGE_PREFIX}${id}` : "";
+  };
+  const newHighlightId = () => `hl_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
+
+  let hlCache = { key: "", raw: "", items: [] };
+  const setInMemoryHighlights = (key, items) => {
+    if (!key) return;
+    if (!items?.length) inMemoryHighlightsByKey.delete(key);
+    else touchLru(inMemoryHighlightsByKey, key, items.slice(), MAX_IN_MEMORY_HIGHLIGHT_KEYS);
+  };
+  const filterValidHighlightItems = (items) =>
+    asArr(items).filter((it) => it && typeof it.text === "string" && cleanHighlightText(it.text).length > 0);
+  const getLocalStorage = () => tryRun(() => (typeof window.localStorage !== "undefined" ? window.localStorage : null), null);
+
+  function loadHighlightsFromStorage(rawUrl) {
+    const key = getHighlightStorageKey(rawUrl);
+    if (!key) return [];
+    const readMem = () => asArr(inMemoryHighlightsByKey.get(key)).slice();
+    if (storageWriteFailedKeys.has(key)) return readMem();
+    const res = tryRun(() => {
+      const ls = getLocalStorage();
+      if (!ls) return null;
+      const raw = ls.getItem(key);
+      if (!raw) {
+        if (key === hlCache.key) hlCache = { key, raw: "", items: [] };
+        inMemoryHighlightsByKey.delete(key);
+        return [];
+      }
+      if (key === hlCache.key && raw === hlCache.raw) return hlCache.items.slice();
+      const filtered = filterValidHighlightItems(JSON.parse(raw));
+      hlCache = { key, raw, items: filtered };
+      setInMemoryHighlights(key, filtered);
+      return filtered.slice();
+    }, null);
+    return res !== null ? res : readMem();
+  }
+
+  function saveHighlightsToStorage(items, rawUrl) {
+    const key = getHighlightStorageKey(rawUrl);
+    if (!key) return false;
+    const cleaned = filterValidHighlightItems(items).slice(-MAX_PAGE_HIGHLIGHTS);
+    setInMemoryHighlights(key, cleaned);
+    hlCache = { key, raw: "", items: cleaned.slice() };
+    try {
+      const ls = getLocalStorage();
+      if (!ls) {
+        hlCache.raw = cleaned.length ? JSON.stringify(cleaned) : "";
+        storageWriteFailedKeys.add(key);
+        return true;
+      }
+      if (!cleaned.length) ls.removeItem(key);
+      else ls.setItem(key, (hlCache.raw = JSON.stringify(cleaned)));
+      storageWriteFailedKeys.delete(key);
+    } catch (_) {
+      storageWriteFailedKeys.add(key);
+      hlCache.raw = "";
+    }
+    return true;
+  }
+
+  function ensureHighlightStyleInjected() {
+    return tryRun(() => {
+      const d = doc();
+      if (typeof d?.createElement !== "function") return false;
+      const cssText =
+        `::highlight(${HIGHLIGHT_NAME}) {\n  background-color: rgba(0, 113, 227, 0.12);\n  color: inherit;\n}\n` +
+        `@media (prefers-color-scheme: dark) {\n  ::highlight(${HIGHLIGHT_NAME}) {\n` +
+        "    background-color: rgba(41, 151, 255, 0.22);\n    color: inherit;\n  }\n}";
+      let styleEl = d.getElementById?.(HIGHLIGHT_STYLE_ID) || null;
+      if (styleEl && styleEl.isConnected !== false) {
+        if (styleEl.textContent !== cssText) styleEl.textContent = cssText;
+        return true;
+      }
+      const target = d.head || d.documentElement;
+      if (typeof target?.appendChild !== "function") return false;
+      target.appendChild(Object.assign(d.createElement("style"), { id: HIGHLIGHT_STYLE_ID, type: "text/css", textContent: cssText }));
+      return true;
+    }, false);
+  }
+
+  const getElementComputedStyleSafe = (el) =>
+    isEl(el) && isRealDomElement(el) && typeof window?.getComputedStyle === "function"
+      ? tryRun(() => window.getComputedStyle(el), null) : null;
+  const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
+
+  function buildNormalizedTextMap() {
+    const empty = { text: "", nodes: [], offsets: [], realIndices: [] };
+    return tryRun(() => {
+      const body = doc()?.body;
+      if (!body?.childNodes?.length) return empty;
+      const chars = [];
+      const nodes = [];
+      const offsets = [];
+      const realIndices = [];
+      let prevWasSpace = true;
+      const pushChar = (ch, node, off, isWs) => {
+        if (node) realIndices.push(chars.length);
+        chars.push(ch);
+        nodes.push(node);
+        offsets.push(off);
+        prevWasSpace = isWs;
+      };
+      const emitVirtualSpace = () => { if (chars.length && !prevWasSpace) pushChar(" ", null, -1, true); };
+      const stack = [{ node: body, childIdx: 0, isBlock: false, hiddenVis: false }];
+      while (stack.length) {
+        const frame = stack[stack.length - 1];
+        const cur = frame.node;
+        if (frame.childIdx === 0 && cur !== body) {
+          if (cur.nodeType === 3) {
+            if (!frame.hiddenVis) {
+              const val = String(cur.nodeValue || "");
+              for (let i = 0; i < val.length; i += 1) {
+                const c = val.charCodeAt(i);
+                if (c === 0x200b || c === 0x200c || c === 0x200d || c === 0xfeff || c === 0x00ad) continue;
+                const isWs = c <= 32 || c === 160 || (c >= 0x1680 && /\s/.test(val[i]));
+                if (!isWs || !prevWasSpace) pushChar(isWs ? " " : val[i], cur, i, isWs);
+              }
+            }
+            stack.pop();
+            continue;
+          }
+          const cs = isEl(cur) ? getElementComputedStyleSafe(cur) : null;
+          const tag = isEl(cur) ? upperTag(cur) : "";
+          const skipped = !tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) ||
+            hasHiddenDomAttr(cur, true) || cur.style?.display === "none" || cs?.display === "none";
+          if (skipped) {
+            if (tag === "BR") emitVirtualSpace();
+            stack.pop();
+            continue;
+          }
+          const vis = cur.style?.visibility || cs?.visibility || "";
+          if (vis === "hidden" || vis === "collapse") frame.hiddenVis = true;
+          else if (vis === "visible") frame.hiddenVis = false;
+          frame.isBlock = HIGHLIGHT_BLOCK_TAGS.has(tag) || Boolean(cs && HIGHLIGHT_BLOCK_DISPLAYS.has(cs.display));
+          if (frame.isBlock) emitVirtualSpace();
+        }
+        const nextChild = cur.childNodes?.[frame.childIdx++];
+        if (nextChild) stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis });
+        else {
+          if (frame.isBlock) emitVirtualSpace();
+          stack.pop();
+        }
+      }
+      while (chars.length && chars[chars.length - 1] === " ") {
+        if (realIndices[realIndices.length - 1] === chars.length - 1) realIndices.pop();
+        chars.pop();
+        nodes.pop();
+        offsets.pop();
+      }
+      return { text: chars.join(""), nodes, offsets, realIndices };
+    }, empty);
+  }
+
+  function findBestTextMatchIndex(haystack, needle, prefix, suffix, preferredOcc) {
+    const cleanNeedle = cleanHighlightText(needle);
+    if (!haystack || !cleanNeedle) return -1;
+    let candidates = findAllPositions(haystack, cleanNeedle);
+    const ci = !candidates.length;
+    if (ci) candidates = findAllPositions(haystack.toLowerCase(), cleanNeedle.toLowerCase());
+    if (candidates.length <= 1) return candidates[0] ?? -1;
+
+    const cmpHay = ci ? haystack.toLowerCase() : haystack;
+    const normAff = (raw, isPref) => {
+      const s = normalizeHighlightRaw(raw || "").replace(isPref ? /^ +/ : / +$/, "");
+      return ci ? s.toLowerCase() : s;
+    };
+    const pref = normAff(prefix, true);
+    const suff = normAff(suffix, false);
+    const hasPrefOcc = typeof preferredOcc === "number" && Number.isFinite(preferredOcc) && preferredOcc >= 0;
+    const scoreAffix = (actual, expected, rev) => {
+      let sc = 0;
+      for (let k = 0, len = Math.min(expected.length, actual.length); k < len; k += 1) {
+        if ((rev ? actual[actual.length - 1 - k] : actual[k]) !== (rev ? expected[expected.length - 1 - k] : expected[k])) break;
+        sc += 2;
+      }
+      return sc;
+    };
+
+    let bestIdx = candidates[0];
+    let bestCandPos = 0;
+    let bestScore = -1;
+    candidates.forEach((start, c) => {
+      const end = start + cleanNeedle.length;
+      const score =
+        (pref ? scoreAffix(cmpHay.slice(Math.max(0, start - pref.length), start), pref, true) : start === 0 ? 1 : 0) +
+        (suff ? scoreAffix(cmpHay.slice(end, Math.min(cmpHay.length, end + suff.length)), suff, false) : end === cmpHay.length ? 1 : 0);
+      if (score > bestScore || (score === bestScore && hasPrefOcc && Math.abs(c - preferredOcc) < Math.abs(bestCandPos - preferredOcc))) {
+        bestScore = score;
+        bestIdx = start;
+        bestCandPos = c;
+      }
+    });
+    return bestIdx;
+  }
+
+  function trimIntervalInMap(textMap, rawStart, rawEnd) {
+    if (!textMap?.text) return null;
+    let start = Math.max(0, rawStart);
+    let end = Math.min(textMap.text.length, rawEnd);
+    while (start < end && (textMap.nodes[start] === null || /\s/.test(textMap.text[start]))) start += 1;
+    while (end > start && (textMap.nodes[end - 1] === null || /\s/.test(textMap.text[end - 1]))) end -= 1;
+    return start < end ? { start, end } : null;
+  }
+
+  const snapAndTrimInMap = (textMap, rawStart, rawEnd) => {
+    const s = snapSelectionRange(textMap.text, rawStart, rawEnd);
+    const ok = s && s.start >= 0 && s.end > s.start && s.end <= textMap.text.length;
+    return trimIntervalInMap(textMap, ok ? s.start : rawStart, ok ? s.end : rawEnd);
+  };
+
+  function comparePointToRange(range, node, offset) {
+    if (!range || !node) return null;
+    if (typeof range.comparePoint === "function") return tryRun(() => range.comparePoint(node, offset), null);
+    const d = doc();
+    if (typeof d?.createRange === "function" && typeof range.compareBoundaryPoints === "function" && typeof Range !== "undefined") {
+      return tryRun(() => {
+        const pt = d.createRange();
+        pt.setStart(node, offset);
+        pt.setEnd(node, offset);
+        return pt.compareBoundaryPoints(Range.START_TO_START, range) < 0 ? -1
+          : pt.compareBoundaryPoints(Range.END_TO_END, range) > 0 ? 1 : 0;
+      }, null);
+    }
+    return range.startContainer === node && range.endContainer === node
+      ? (offset < range.startOffset ? -1 : offset > range.endOffset ? 1 : 0) : null;
+  }
+
+  function projectDomRangeToTextMap(range, textMap) {
+    const real = textMap?.realIndices;
+    if (!range || range.collapsed || !real?.length) return null;
+    const bsearch = (loStart, offDelta, cmpPred) => {
+      let lo = loStart;
+      let hi = real.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const cmp = comparePointToRange(range, textMap.nodes[real[mid]], textMap.offsets[real[mid]] + offDelta);
+        if (cmp === null) return -1;
+        if (cmpPred(cmp)) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    };
+    const firstPos = bsearch(0, 0, (c) => c < 0);
+    if (firstPos < 0 || firstPos >= real.length) return null;
+    const firstEndCmp = comparePointToRange(range, textMap.nodes[real[firstPos]], textMap.offsets[real[firstPos]] + 1);
+    if (firstEndCmp === null || firstEndCmp > 0) return null;
+    const lastPos = bsearch(firstPos, 1, (c) => c <= 0) - 1;
+    return lastPos >= firstPos ? trimIntervalInMap(textMap, real[firstPos], real[lastPos] + 1) : null;
+  }
+
+  const resolveSelectionIntervalInMap = (range, textMap) => {
+    const proj = projectDomRangeToTextMap(range, textMap);
+    return proj ? snapAndTrimInMap(textMap, proj.start, proj.end) : null;
+  };
+
+  function buildHighlightItemFromMap(textMap, startIdx, endIdx, reuseId) {
+    const t = trimIntervalInMap(textMap, startIdx, endIdx);
+    const text = t ? textMap.text.slice(t.start, t.end) : "";
+    if (!text) return null;
+    let occ = 0;
+    for (let pos = textMap.text.indexOf(text, 0); pos !== -1 && pos < t.start; pos = textMap.text.indexOf(text, pos + 1)) occ += 1;
+    return {
+      id: reuseId || newHighlightId(), text, occ,
+      prefix: textMap.text.slice(Math.max(0, t.start - HIGHLIGHT_CONTEXT_WINDOW_CHARS), t.start),
+      suffix: textMap.text.slice(t.end, Math.min(textMap.text.length, t.end + HIGHLIGHT_CONTEXT_WINDOW_CHARS)),
+    };
+  }
+
+  function createLiveRangeFromMap(textMap, startIdx, endIdx) {
+    const d = doc();
+    if (!textMap?.nodes || typeof d?.createRange !== "function") return null;
+    let s = Math.max(0, startIdx);
+    let e = Math.min(textMap.nodes.length, endIdx);
+    while (s < e && !textMap.nodes[s]) s += 1;
+    while (e > s && !textMap.nodes[e - 1]) e -= 1;
+    if (s >= e) return null;
+    return tryRun(() => {
+      const startNode = textMap.nodes[s];
+      const endNode = textMap.nodes[e - 1];
+      if (!startNode || !endNode || startNode.isConnected === false || endNode.isConnected === false) return null;
+      const range = d.createRange();
+      range.setStart(startNode, textMap.offsets[s]);
+      range.setEnd(endNode, Math.min(textMap.offsets[e - 1] + 1, String(endNode.nodeValue || "").length));
+      return range.collapsed ? null : range;
+    }, null);
+  }
+
+  function resolveSavedHighlightsInMap(saved, textMap) {
+    const resolved = [];
+    const unresolved = [];
+    if (!saved?.length) return { resolved, unresolved };
+    if (!textMap?.text) return { resolved, unresolved: saved.slice() };
+    for (const item of saved) {
+      const cleanNeedle = typeof item?.text === "string" ? cleanHighlightText(item.text) : "";
+      if (!cleanNeedle) continue;
+      const idx = findBestTextMatchIndex(textMap.text, cleanNeedle, item.prefix, item.suffix, item.occ);
+      const t = idx >= 0 ? trimIntervalInMap(textMap, idx, idx + cleanNeedle.length) : null;
+      if (t) resolved.push({ item, id: item.id, start: t.start, end: t.end, range: createLiveRangeFromMap(textMap, t.start, t.end) });
+      else unresolved.push(item);
+    }
+    return { resolved, unresolved };
+  }
+
+  function mergeIntervals(intervals) {
+    const sorted = asArr(intervals).filter((iv) => iv && iv.end > iv.start)
+      .map(({ start, end }) => ({ start, end })).sort((a, b) => a.start - b.start || a.end - b.end);
+    const merged = sorted.length ? [sorted[0]] : [];
+    for (let i = 1; i < sorted.length; i += 1) {
+      const prev = merged[merged.length - 1];
+      if (sorted[i].start <= prev.end) prev.end = Math.max(prev.end, sorted[i].end);
+      else merged.push(sorted[i]);
+    }
+    return merged;
+  }
+
+  const isRangeUsable = (r) =>
+    Boolean(r && !r.collapsed && r.startContainer?.isConnected !== false && r.endContainer?.isConnected !== false);
+
+  function applyHighlightRangesToCSS(ranges) {
+    return tryRun(() => {
+      if (!hasCssHighlightApi()) return { supported: false, applied: 0 };
+      let applied = 0;
+      let hl = null;
+      if (ranges?.length) {
+        ensureHighlightStyleInjected();
+        hl = new window.Highlight();
+        for (const r of ranges) {
+          if (isRangeUsable(r)) tryRun(() => {
+            hl.add(r);
+            applied += 1;
+          });
+        }
+      }
+      if (applied && hl) CSS.highlights.set(HIGHLIGHT_NAME, hl);
+      else CSS.highlights.delete(HIGHLIGHT_NAME);
+      return { supported: true, applied };
+    }, { supported: hasCssHighlightApi(), applied: 0 });
+  }
+
+  const clearRenderedHighlights = () => {
+    activeHighlightRanges = [];
+    return applyHighlightRangesToCSS([]);
+  };
+
+  function renderHighlights(precomputedTextMap) {
+    const saved = loadHighlightsFromStorage();
+    if (!saved.length) return { savedCount: 0, renderedCount: 0, cssSupported: clearRenderedHighlights().supported, cssApplied: 0 };
+    const { resolved } = resolveSavedHighlightsInMap(saved, precomputedTextMap || buildNormalizedTextMap());
+    activeHighlightRanges = resolved.filter((e) => e.range).map(({ id, range, start, end }) => ({ id, range, start, end }));
+    const cssRes = applyHighlightRangesToCSS(activeHighlightRanges.map((e) => e.range));
+    return {
+      savedCount: saved.length, renderedCount: activeHighlightRanges.length,
+      cssSupported: cssRes.supported, cssApplied: cssRes.applied,
+    };
+  }
+
+  function ensureRenderedHighlightsConnected(precomputedTextMap) {
+    const saved = loadHighlightsFromStorage();
+    if (!saved.length) {
+      if (activeHighlightRanges.length) clearRenderedHighlights();
+      return false;
+    }
+    let needsReRender = !activeHighlightRanges.length;
+    if (!needsReRender && hasCssHighlightApi()) {
+      tryRun(() => {
+        if (!CSS.highlights.has(HIGHLIGHT_NAME)) needsReRender = true;
+        else if (doc()?.getElementById && !doc().getElementById(HIGHLIGHT_STYLE_ID)) ensureHighlightStyleInjected();
+      });
+    }
+    if (!needsReRender && !activeHighlightRanges.some((e) => !isRangeUsable(e?.range))) return false;
+    renderHighlights(precomputedTextMap);
+    return true;
+  }
+
+  const schedulePostActionHighlightVerify = () =>
+    tryRun(() => setTimer("highlightPostAction", 180, () => { if (!isDocumentHidden()) ensureRenderedHighlightsConnected(); }));
+  const clearSelectionSnapshot = () => { lastActiveSelectionSnapshot = null; };
+
+  function captureSelectionSnapshotFromDOM(precomputedTextMap, explicitRange, explicitText) {
+    return tryRun(() => {
+      const active = explicitRange ? null : getActiveSelectionRange();
+      const range = explicitRange || active?.range || null;
+      const rawText = cleanHighlightText(explicitRange ? explicitText || "" : active?.sel.toString() || "");
+      if (!range || range.collapsed) return null;
+      const textMap = precomputedTextMap || buildNormalizedTextMap();
+      const iv = textMap.text ? resolveSelectionIntervalInMap(range, textMap) : null;
+      const item = iv ? buildHighlightItemFromMap(textMap, iv.start, iv.end) : null;
+      return (lastActiveSelectionSnapshot = {
+        storageKey: getHighlightStorageKey(), range: typeof range.cloneRange === "function" ? range.cloneRange() : range,
+        text: item ? item.text : rawText, prefix: item ? item.prefix : "",
+        suffix: item ? item.suffix : "", occ: item ? item.occ : undefined, timestamp: Date.now(),
+      });
+    }, null);
+  }
+
+  function resolveFallbackPayloadIntervalInMap(fallbackPayload, textMap) {
+    const needle = isObj(fallbackPayload) && textMap?.text
+      ? cleanHighlightText(fallbackPayload.selected_text || fallbackPayload.selectedText || "") : "";
+    if (!needle) return null;
+    let prefix = "";
+    let suffix = "";
+    const ctx = cleanHighlightText(fallbackPayload.context_sentence || fallbackPayload.contextSentence || "");
+    if (ctx && ctx.length >= needle.length) {
+      const rS = Number(fallbackPayload.highlight_start);
+      const rE = Number(fallbackPayload.highlight_end);
+      const exact = Number.isFinite(rS) && Number.isFinite(rE) && rS >= 0 && rE > rS && rE <= ctx.length &&
+        lower(cleanHighlightText(ctx.slice(rS, rE))) === lower(needle);
+      const found = exact ? rS : ctx.indexOf(needle);
+      const sIdx = found >= 0 ? found : lower(ctx).indexOf(lower(needle));
+      const eIdx = exact ? rE : (sIdx >= 0 ? sIdx + needle.length : -1);
+      if (sIdx >= 0 && eIdx > sIdx) {
+        prefix = ctx.slice(Math.max(0, sIdx - HIGHLIGHT_CONTEXT_WINDOW_CHARS), sIdx);
+        suffix = ctx.slice(eIdx, Math.min(ctx.length, eIdx + HIGHLIGHT_CONTEXT_WINDOW_CHARS));
+      }
+    }
+    const idx = findBestTextMatchIndex(textMap.text, needle, prefix, suffix);
+    return idx >= 0 ? snapAndTrimInMap(textMap, idx, idx + needle.length) : null;
+  }
+
+  function resolveTargetSelectionInMap(textMap, fallbackPayload) {
+    const fromIv = (source, iv) => (iv ? { source, start: iv.start, end: iv.end, text: textMap.text.slice(iv.start, iv.end) } : null);
+    const noDom = (source, text) => ({ source, start: -1, end: -1, text });
+    const hasDom = Boolean(textMap?.text);
+    const active = !isCurrentSelectionEditable() ? getActiveSelectionRange() : null;
+    const activeText = active ? cleanHighlightText(active.sel.toString()) : "";
+    if (activeText) {
+      if (!hasDom) return noDom("live_no_dom", activeText);
+      const liveIv = resolveSelectionIntervalInMap(active.range, textMap);
+      if (liveIv) return fromIv("live", liveIv);
+      const idx = findBestTextMatchIndex(textMap.text, activeText, "", "");
+      return idx >= 0 ? fromIv("live_text_fallback", snapAndTrimInMap(textMap, idx, idx + activeText.length)) : null;
+    }
+    const snap = lastActiveSelectionSnapshot;
+    if (snap && snap.storageKey === getHighlightStorageKey()) {
+      if (!hasDom) return snap.text ? noDom("snapshot_no_dom", snap.text) : null;
+      const rangeIv = isRangeUsable(snap.range) ? resolveSelectionIntervalInMap(snap.range, textMap) : null;
+      if (rangeIv) return fromIv("snapshot_range", rangeIv);
+      const idx = snap.text ? findBestTextMatchIndex(textMap.text, snap.text, snap.prefix, snap.suffix, snap.occ) : -1;
+      const iv = idx >= 0 ? trimIntervalInMap(textMap, idx, idx + snap.text.length) : null;
+      if (iv) return fromIv("snapshot_text", iv);
+    }
+    if (!isObj(fallbackPayload)) return null;
+    if (hasDom) return fromIv("swift_fallback", resolveFallbackPayloadIntervalInMap(fallbackPayload, textMap));
+    const rawText = cleanHighlightText(fallbackPayload.selected_text || fallbackPayload.selectedText || "");
+    return rawText ? noDom("swift_fallback_no_dom", rawText) : null;
+  }
+
+  const isSelectionFullyHighlighted = (precomputedTextMap) => tryRun(() => {
+    const saved = loadHighlightsFromStorage();
+    const active = saved.length ? getActiveSelectionRange() : null;
+    if (!active) return false;
+    const textMap = precomputedTextMap || buildNormalizedTextMap();
+    ensureRenderedHighlightsConnected(textMap);
+    const selIv = textMap?.text ? resolveSelectionIntervalInMap(active.range, textMap) : null;
+    const { resolved } = selIv ? resolveSavedHighlightsInMap(saved, textMap) : { resolved: [] };
+    const merged = resolved.length ? mergeIntervals(resolved) : [];
+    if (!selIv || !merged.length) return false;
+    let hasRealChar = false;
+    for (let i = selIv.start, mIdx = 0; i < selIv.end; i += 1) {
+      if (textMap.nodes?.[i] === null) continue;
+      hasRealChar = true;
+      while (mIdx < merged.length && merged[mIdx].end <= i) mIdx += 1;
+      if (mIdx >= merged.length || merged[mIdx].start > i) return false;
+    }
+    return hasRealChar;
+  }, false);
+
+  function recordContextHighlightAtPoint(clientX, clientY) {
+    lastContextHighlightId = "";
+    tryRun(() => {
+      ensureRenderedHighlightsConnected();
+      const d = doc();
+      if (!activeHighlightRanges.length || typeof d?.caretRangeFromPoint !== "function" || typeof Range === "undefined") return;
+      const caret = d.caretRangeFromPoint(clientX, clientY);
+      const hit = caret && activeHighlightRanges.find((e) => tryRun(
+        () => caret.compareBoundaryPoints(Range.START_TO_START, e.range) >= 0 &&
+          caret.compareBoundaryPoints(Range.END_TO_END, e.range) <= 0,
+        false
+      ));
+      if (hit) lastContextHighlightId = hit.id;
+    });
+  }
+
+  function getPageHighlightState(precomputedTextMap) {
+    ensureRenderedHighlightsConnected(precomputedTextMap);
+    const saved = loadHighlightsFromStorage();
+    const fullyHl = isSelectionFullyHighlighted(precomputedTextMap);
+    return {
+      count: saved.length, rendered_count: activeHighlightRanges.length,
+      selection_is_fully_highlighted: fullyHl, selection_overlaps_highlight: fullyHl,
+      context_highlight_active: Boolean(lastContextHighlightId),
+    };
+  }
+
+  const clearSelectionAfterHighlightAction = () => {
+    clearSelectionSnapshot();
+    tryRun(() => window.getSelection?.()?.removeAllRanges?.());
+    clearSelectionNotification();
+  };
+
+  function highlightCurrentSelection(fallbackPayload) {
+    const fail = (reason, count, action = "none") => ({ ok: false, action, reason, count });
+    try {
+      const sel = window.getSelection?.();
+      const blocked = sel && !sel.isCollapsed && sel.rangeCount > 0 &&
+        isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload;
+      if (blocked) return fail("editable", loadHighlightsFromStorage().length);
+      const textMap = buildNormalizedTextMap();
+      const target = resolveTargetSelectionInMap(textMap, fallbackPayload);
+      const existing = loadHighlightsFromStorage();
+      if (!target?.text) return fail(textMap.text ? "unmappable" : "no_selection", existing.length);
+      if (target.text.length > MAX_HIGHLIGHT_SELECTION_CHARS) return fail("too_long", existing.length);
+
+      let nextItems = existing.slice();
+      if (textMap.text.length > 0) {
+        if (target.start < 0 || target.end <= target.start) return fail("unmappable", existing.length);
+        const { resolved, unresolved } = resolveSavedHighlightsInMap(existing, textMap);
+        const span = mergeIntervals(resolved.concat({ start: target.start, end: target.end }))
+          .find((iv) => iv.start <= target.start && iv.end >= target.end);
+        const mergedItem = span ? buildHighlightItemFromMap(textMap, span.start, span.end) : null;
+        if (!mergedItem) return fail("unmappable", existing.length);
+        const kept = resolved.filter((r) => r.end < span.start || r.start > span.end).map((r) => r.item);
+        nextItems = unresolved.concat(kept, mergedItem);
+        saveHighlightsToStorage(nextItems);
+        const renderRes = renderHighlights(textMap);
+        if (!activeHighlightRanges.some((e) => e?.id === mergedItem.id) || renderRes.renderedCount <= 0 ||
+          (renderRes.cssSupported && renderRes.cssApplied <= 0)) {
+          saveHighlightsToStorage(existing);
+          renderHighlights(textMap);
+          return fail("render_failed", existing.length);
+        }
+        schedulePostActionHighlightVerify();
+      } else {
+        if (!existing.some((it) => cleanHighlightText(it.text) === target.text && !it.prefix && !it.suffix)) {
+          nextItems.push({ id: newHighlightId(), text: target.text, prefix: "", suffix: "" });
+          saveHighlightsToStorage(nextItems);
+        }
+        renderHighlights(textMap);
+      }
+      clearSelectionAfterHighlightAction();
+      return { ok: true, action: "added", count: nextItems.length, rendered_count: activeHighlightRanges.length };
+    } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
+  }
+
+  function removeHighlightsInCurrentSelection(fallbackPayload) {
+    const fail = (reason, count, action = "none") => ({ ok: false, action, reason, removed: 0, count });
+    try {
+      const existing = loadHighlightsFromStorage();
+      if (!existing.length) return fail("empty", 0);
+      const textMap = buildNormalizedTextMap();
+      const target = resolveTargetSelectionInMap(textMap, fallbackPayload);
+      let nextItems = null;
+      let modified = false;
+      const filterDrop = (pred) => existing.filter((it) => {
+        if (!pred(it)) return true;
+        modified = true;
+        return false;
+      });
+
+      if (target?.text && textMap.text.length > 0 && target.start >= 0 && target.end > target.start) {
+        const { resolved, unresolved } = resolveSavedHighlightsInMap(existing, textMap);
+        nextItems = unresolved.slice();
+        for (const r of resolved) {
+          if (r.end <= target.start || r.start >= target.end) nextItems.push(r.item);
+          else {
+            modified = true;
+            const left = r.start < target.start ? buildHighlightItemFromMap(textMap, r.start, target.start) : null;
+            const right = r.end > target.end ? buildHighlightItemFromMap(textMap, target.end, r.end) : null;
+            if (left) nextItems.push(left);
+            if (right) nextItems.push(right);
+          }
+        }
+      } else if (target?.text) {
+        const selLower = lower(target.text);
+        nextItems = filterDrop((it) => {
+          const hl = lower(cleanHighlightText(it.text));
+          return hl.includes(selLower) || selLower.includes(hl);
+        });
+      } else if (lastContextHighlightId) nextItems = filterDrop((it) => it.id === lastContextHighlightId);
+
+      lastContextHighlightId = "";
+      if (!modified || !nextItems) return fail("no_match", existing.length);
+      saveHighlightsToStorage(nextItems);
+      renderHighlights(textMap);
+      if (nextItems.length) schedulePostActionHighlightVerify();
+      else clearTimer("highlightPostAction");
+      clearSelectionAfterHighlightAction();
+      return {
+        ok: true, action: "removed", removed: Math.max(1, existing.length - nextItems.length),
+        count: nextItems.length, rendered_count: activeHighlightRanges.length,
+      };
+    } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
+  }
+
+  const clearPageHighlights = () => tryRun(() => {
+    lastContextHighlightId = "";
+    clearTimer("highlightPostAction");
+    saveHighlightsToStorage([]);
+    clearRenderedHighlights();
+    clearSelectionSnapshot();
+    clearSelectionNotification();
+    return { ok: true, action: "cleared", count: 0 };
+  }, { ok: false, action: "error", count: 0 });
+
+  const stopHighlightRestoreObserver = () => {
+    clearTimers("highlightPostAction", "highlightRestore", "highlightRestoreStop");
+    stopFlaggedSub("hlRestore", "highlight_restore");
+  };
+
+  function scheduleHighlightRestoreForCurrentPage() {
+    stopHighlightRestoreObserver();
+    highlightRestoreAttemptCount = 0;
+    const currentUrl = safeHref();
+    const parsedUrl = resolveUrl(currentUrl);
+    const saved = (parsedUrl && isCatalogPathname(parsedUrl.pathname)) || isEndSummaryRoute(currentUrl) ? [] : loadHighlightsFromStorage();
+    if (!saved.length) return void clearRenderedHighlights();
+    const attempt = () => {
+      const res = renderHighlights();
+      if (!res.savedCount || res.renderedCount >= res.savedCount) stopHighlightRestoreObserver();
+    };
+    attempt();
+    if (activeHighlightRanges.length >= saved.length || typeof MutationObserver !== "function") return;
+    const startObs = () => {
+      if (!doc()?.body) return;
+      attempt();
+      if (activeHighlightRanges.length >= loadHighlightsFromStorage().length) return;
+      const ok = startFlaggedSub("hlRestore", "highlight_restore", (records) => {
+        if (deferOnHidden("hlRestore")) return;
+        if (highlightRestoreAttemptCount >= MAX_HIGHLIGHT_RESTORE_ATTEMPTS) return stopHighlightRestoreObserver();
+        const hasAdd = Array.isArray(records) &&
+          records.some((r) => isChildListRec(r) && Array.from(r.addedNodes || []).some((n) => !isTrivialMutationNode(n)));
+        if (!hasAdd) return;
+        const delay = Math.min(1200, HIGHLIGHT_RESTORE_DEBOUNCE_MS * Math.pow(2, Math.min(highlightRestoreAttemptCount, 3)));
+        const isFinal = (highlightRestoreAttemptCount += 1) >= MAX_HIGHLIGHT_RESTORE_ATTEMPTS;
+        setTimer("highlightRestore", delay, () => {
+          if (deferOnHidden("hlRestore")) return;
+          attempt();
+          if (isFinal) stopHighlightRestoreObserver();
+        });
+      });
+      if (!ok) return stopHighlightRestoreObserver();
+      setTimer("highlightRestoreStop", 15000, stopHighlightRestoreObserver);
+    };
+    const d = doc();
+    if (d?.body) startObs();
+    else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
+  }
+
+  installPassiveMediaObservers();
+  installLiveSelectionListeners();
+  scheduleHighlightRestoreForCurrentPage();
+  installLifecycleListeners();
+
+  // MARK: - Public Bridge API
+
+  const serializeCacheEntry = (e) => ({
+    url: e.url, method: e.method, status: e.status, timestamp: e.timestamp, body: e.body,
+    ...(e.request_body ? { request_body: e.request_body } : {}),
+    ...(e.__passageKey ? { passage_key: e.__passageKey } : {}),
+    ...(e.__requestPassageKey ? { request_passage_key: e.__requestPassageKey } : {}),
+    ...(e.__entityId ? { entity_id: e.__entityId } : {}),
+    ...(e.__resultId ? { result_id: e.__resultId } : {}),
+  });
+
+  const getCachedResponses = () => networkCache.map(serializeCacheEntry);
+
+  function getPinnedEntriesRaw(excludeSeqs) {
+    const ctx = buildCurrentRouteContext(safeHref());
+    if (!ctx || ctx.isCatalog) return [];
+    const seenSeq = new Set(excludeSeqs || []);
+    const collected = [];
+    forEachRoutePinnedEntry(ctx, (entry) => {
+      seenSeq.add(entry.__seq);
+      collected.push(entry);
+    }, { checkPart23: true, includeResultId2: false, skipEntry: (e) => seenSeq.has(e.__seq) });
+    return collected.sort((a, b) => (a.__seq || 0) - (b.__seq || 0));
+  }
+
+  const getPinnedResponses = (excludeSeqs) => getPinnedEntriesRaw(excludeSeqs).map(serializeCacheEntry);
+  const clearCache = () => {
+    networkCache.length = 0;
+    pinnedCacheByPassage.clear();
+  };
+
+  function capture() {
+    const sourceUrl = safeHref();
+    const pageTitle = tryRun(() => cleanText(doc()?.title || ""), "");
+    const dom = extractDom();
+    const skillHint = inferSkillHint(sourceUrl, pageTitle, dom.headings);
+    const routeCtx = buildCurrentRouteContext(sourceUrl);
+    const pinnedRaw = getPinnedEntriesRaw(networkCache.map((e) => e.__seq));
+    const pinnedResponses = pinnedRaw.map(serializeCacheEntry);
+    const allRawForFp = pinnedRaw.concat(networkCache);
+
+    const ssrResult = extractCurrentNextDataResult(sourceUrl);
+    if (ssrResult && !hasCachedResultResponse(route.enteredSeq)) {
+      const ssrSpec = ssrResult.kind === "objective"
+        ? ["getTestResultInfoByResultId", "testResultId", ssrResult.resultObj || ssrResult.resultList]
+        : ssrResult.kind === "writing" && !dom?.writing?.essay_text ? ["writing/report", "reportId", ssrResult.record] : null;
+      if (ssrSpec) {
+        const origin = resolveUrl(sourceUrl)?.origin || "https://liuxue.koolearn.com";
+        const [path, queryKey, data] = ssrSpec;
+        const ssrEntry = {
+          __seq: nextSequence, __passageKey: routeCtx.key || "", __requestPassageKey: routeCtx.key || "",
+          __entityId: routeCtx.entityId || "", __resultId: routeCtx.resultId || "",
+          url: `${origin}/__next_data__/${path}${routeCtx.resultId ? `?${queryKey}=${encodeURIComponent(routeCtx.resultId)}` : ""}`,
+          method: "SSR", status: 200, timestamp: new Date().toISOString(), body: { code: 0, data },
+        };
+        pinnedRaw.push(ssrEntry);
+        pinnedResponses.push(serializeCacheEntry(ssrEntry));
+        allRawForFp.push(ssrEntry);
+      }
+    }
+
+    const sourceFingerprint = computeSourceFingerprint(sourceUrl, skillHint, dom, allRawForFp);
+    const payload = {
+      source_url: sourceUrl, page_title: pageTitle, skill_hint: skillHint, source_fingerprint: sourceFingerprint,
+      route_context: {
+        passage_key: routeCtx.key, entity_id: routeCtx.entityId, result_id: routeCtx.resultId,
+        label_id: routeCtx.labelId, skill_seg: routeCtx.skillSeg, serial_number: routeCtx.serialNumber,
+      },
+      dom, network_cache: getCachedResponses(), pinned_cache: pinnedResponses,
+    };
+    payload.bridge_telemetry = {
+      js_retries: sourceFingerprint ? incompleteRetryCountByFp.get(sourceFingerprint) || 0 : 0,
+      trigger_source: String(route.triggerSource || "manual_capture"),
+      completeness_tier: computeCompletenessTier(payload),
+      diagnostics: snapshotBridgeDiagnostics(),
+    };
+    return payload;
+  }
+
+  window.__ieltsWorkbenchBridge = {
+    __installed: true,
+    getCachedResponses, getPinnedResponses, getCacheStats, pruneMemoryCaches, clearCache,
+    capture,
+    syncRouteFromHost,
+    notifyAutoCaptureResult, resetFingerprint, retryAutoCapture,
+    extractSelectionClip, extractSelectionFromDOM,
+    highlightCurrentSelection, removeHighlightsInCurrentSelection, clearPageHighlights,
+    getPageHighlightState, isSelectionFullyHighlighted, renderHighlights,
+    detectLoginState, checkLoginState, armLoginWatch,
+  };
+})();

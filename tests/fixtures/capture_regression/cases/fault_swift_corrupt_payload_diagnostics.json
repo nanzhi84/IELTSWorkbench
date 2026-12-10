@@ -1,0 +1,57 @@
+{
+  "id": "fault_swift_corrupt_payload_diagnostics",
+  "category": "zero_silent_drop_faults",
+  "title": "Swift parser corrupt JSON & unmatched group fault diagnostics",
+  "description": "Feeds invalid JSON, non-object JSON root, and a split payload with unmatched result group + malformed answer array into Swift KoolearnCaptureParser.parseWithDiagnostics + SQLite, verifying structured diagnostics and lossless fallback.",
+  "kind": "fault_zero_silent_drop",
+  "layer1": null,
+  "layer2": {
+    "source": "static_payloads",
+    "persist": true,
+    "check_local_media_cache": false,
+    "payloads": [
+      "{truncated invalid json payload",
+      "[1, 2, 3]",
+      "{\"source_fingerprint\": \"koolearn:listening:result:77991\", \"bridge_telemetry\": {\"js_retries\": 1, \"trigger_source\": \"incomplete_retry\", \"completeness_tier\": 2, \"payload_bytes\": 2048, \"diagnostics\": {\"js_errors\": 0, \"trimmed_excerpt\": 0, \"evicted_result_api\": 0}}, \"payload\": {\"source_url\": \"https://liuxue.koolearn.com/ielts/listen/result/?id=77991&testResultId=77991\", \"page_title\": \"Cambridge 18 Test 1 Listening Part 1\", \"skill_hint\": \"listening\", \"dom\": {\"title\": \"Cambridge 18 Test 1 Listening Part 1\"}, \"network_cache\": [{\"url\": \"https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=77991\", \"method\": \"GET\", \"status\": 200, \"body\": {\"code\": 0, \"data\": {\"testResultProcessVos\": [{\"childQuestionCode\": \"G1\", \"userAnswer\": \"[malformed_json_array]\", \"userResults\": [\"1\"]}]}}}, {\"url\": \"https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=77991\", \"method\": \"GET\", \"status\": 200, \"body\": {\"code\": 0, \"data\": {\"questionInfo\": {\"questionName\": \"Cambridge 18 Test 1 Listening Part 1\", \"questionType\": \"listen\", \"children\": [{\"childQuestionCode\": \"G1\", \"question\": {\"stem\": \"<p>Q1 stem</p>\", \"validation\": {\"valid_response\": {\"value\": [\"library\"]}}}}, {\"childQuestionCode\": \"G_UNMATCHED\", \"question\": {\"stem\": \"<p>Q2 stem</p>\", \"validation\": {\"valid_response\": {\"value\": [\"museum\"]}}}}]}}}}]}}"
+    ]
+  },
+  "expectations": {
+    "layer2": {
+      "task_count": 3,
+      "require_zero_error_code": false,
+      "require_db_integrity": true,
+      "final_db": {
+        "raw_capture_count": 2,
+        "practice_log_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "snapshot",
+          "expected_error_code": "invalid_json",
+          "required_diagnostics": [
+            "invalid_json"
+          ]
+        },
+        {
+          "index": 1,
+          "draft_kind": "snapshot",
+          "expected_error_code": "invalid_json_root",
+          "required_diagnostics": [
+            "invalid_json_root"
+          ]
+        },
+        {
+          "index": 2,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "question_count": 1,
+          "required_diagnostics": [
+            "dropped_result_group",
+            "malformed_answer_array_json"
+          ]
+        }
+      ]
+    }
+  }
+}

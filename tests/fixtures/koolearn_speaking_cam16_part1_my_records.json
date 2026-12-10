@@ -1,0 +1,171 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
+  "page_title": "剑16 Test 1 Part 1 Work or study - 新东方在线雅思",
+  "skill_hint": "speaking",
+  "source_fingerprint": "koolearn:speaking:q:4179:2026-12-07",
+  "route_context": {
+    "passage_key": "speak:4179",
+    "entity_id": "4179",
+    "result_id": "",
+    "label_id": "",
+    "skill_seg": "speak",
+    "serial_number": "ielts--c16_ky_t1_p1"
+  },
+  "dom": {
+    "title": "剑16 Test 1 Part 1 Work or study",
+    "headings": [
+      "剑16 Test 1 Part 1"
+    ],
+    "breadcrumbs": [
+      "雅思真题",
+      "剑16",
+      "Test 1 Part 1"
+    ],
+    "score_summary": "",
+    "text_excerpt": "Who do you spend most of your time studying with? 我的录音",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": [
+      "https://example.invalid/speaking/prompts/p1_q1.mp3",
+      "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3"
+    ],
+    "writing": null,
+    "speaking": {
+      "stems": [
+        "Who do you spend most of your time studying with?"
+      ],
+      "prompt_audio_urls": [
+        "https://example.invalid/speaking/prompts/p1_q1.mp3"
+      ],
+      "recorded_audio_urls": [
+        "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3"
+      ]
+    },
+    "next_data_hint": {
+      "page": "/ielts/speak/[id]",
+      "query": {
+        "id": "4179.html",
+        "tab": "my"
+      }
+    },
+    "next_data_question": null,
+    "next_data_speaking_list": [
+      {
+        "id": 4179,
+        "labelId": 1081,
+        "type": 1,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "serialNumber": "ielts--c16_ky_t1_p1__1",
+        "ieltsName": "剑16 Test 1 Part 1",
+        "questionName": "Work or study",
+        "questionType": "oral",
+        "questionIndex": [1],
+        "question": {
+          "stem": "<p>Who do you spend most of your time studying with?</p>",
+          "listenUrl": [
+            "https://example.invalid/speaking/prompts/p1_q1.mp3"
+          ],
+          "listen_text": "Who do you spend most of your time studying with?",
+          "recording_time": {
+            "time": "30",
+            "type": 1
+          }
+        }
+      },
+      {
+        "id": 4179,
+        "labelId": 1081,
+        "type": 1,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "serialNumber": "ielts--c16_ky_t1_p1__2",
+        "ieltsName": "剑16 Test 1 Part 1",
+        "questionName": "Work or study",
+        "questionType": "oral",
+        "questionIndex": [2],
+        "question": {
+          "stem": "<p>What kinds of things do you study with other people?</p>",
+          "listenUrl": [
+            "https://example.invalid/speaking/prompts/p1_q2.mp3"
+          ],
+          "listen_text": "What kinds of things do you study with other people?",
+          "recording_time": {
+            "time": "30",
+            "type": 1
+          }
+        }
+      },
+      {
+        "id": 4179,
+        "labelId": 1081,
+        "type": 1,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "serialNumber": "ielts--c16_ky_t1_p1__3",
+        "ieltsName": "剑16 Test 1 Part 1",
+        "questionName": "Work or study",
+        "questionType": "oral",
+        "questionIndex": [3],
+        "question": {
+          "stem": "<p>Are there times when you study better by yourself?</p>",
+          "listenUrl": [
+            "https://example.invalid/speaking/prompts/p1_q3.mp3"
+          ],
+          "listen_text": "Are there times when you study better by yourself?",
+          "recording_time": {
+            "time": "30",
+            "type": 1
+          }
+        }
+      },
+      {
+        "id": 4179,
+        "labelId": 1081,
+        "type": 1,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "serialNumber": "ielts--c16_ky_t1_p1__4",
+        "ieltsName": "剑16 Test 1 Part 1",
+        "questionName": "Work or study",
+        "questionType": "oral",
+        "questionIndex": [4],
+        "question": {
+          "stem": "<p>Is it important to like the people you study with?</p>",
+          "listenUrl": [
+            "https://example.invalid/speaking/prompts/p1_q4.mp3"
+          ],
+          "listen_text": "Is it important to like the people you study with?",
+          "recording_time": {
+            "time": "30",
+            "type": 1
+          }
+        }
+      }
+    ]
+  },
+  "pinned_cache": [],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/recordingWall/studentList?labelId=1081&parentQuestionCode=ielts--c16_ky_t1_p1&childQuestionCode=ielts--c16_ky_t1_p1__1&pageSize=20&pageNo=1",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:08:38.000Z",
+      "passage_key": "speak:4179",
+      "body": {
+        "status": 0,
+        "data": {
+          "totalCount": 1,
+          "resultList": [
+            {
+              "id": 70011,
+              "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3",
+              "recordingTime": 30020,
+              "createTimeNum": 1796700000000,
+              "auditStatus": 1,
+              "supportTimes": 0,
+              "isSupport": 0,
+              "userType": 0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

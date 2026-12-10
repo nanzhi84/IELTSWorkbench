@@ -1,0 +1,100 @@
+{
+  "clips": [
+    {
+      "kind": "word",
+      "selected_text": "ubiquitous",
+      "context_sentence": "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring.",
+      "highlight_start": 31,
+      "highlight_end": 41,
+      "note": "adj. 无处不在的；高频阅读同义替换 prevalent / pervasive",
+      "skill": "reading",
+      "source_test": "剑18 Test 1",
+      "source_url": "/ielts/read/answer/?id=18101"
+    },
+    {
+      "kind": "phrase",
+      "selected_text": "give rise to",
+      "context_sentence": "Prolonged coastal erosion can give rise to severe habitat loss across tidal estuaries.",
+      "highlight_start": 30,
+      "highlight_end": 42,
+      "note": "引发，导致（写作因果替换 lead to / trigger）",
+      "skill": "reading",
+      "source_test": "剑18 Test 1",
+      "source_url": "/ielts/read/answer/?id=18102"
+    },
+    {
+      "kind": "clause",
+      "selected_text": "although the initial capital outlay remained prohibitive",
+      "context_sentence": "Municipal planners expanded tram lines, although the initial capital outlay remained prohibitive.",
+      "highlight_start": 40,
+      "highlight_end": 96,
+      "note": "让步状语从句，适用于 Task 2 政府公共投资类议论文",
+      "skill": "writing",
+      "source_test": "剑18 Test 2",
+      "source_url": "/ielts/write/answer/?id=18201"
+    },
+    {
+      "kind": "full_sentence",
+      "selected_text": "Rapid urbanisation has placed unprecedented strain on municipal water networks.",
+      "context_sentence": "Rapid urbanisation has placed unprecedented strain on municipal water networks.",
+      "highlight_start": 0,
+      "highlight_end": 79,
+      "note": "精听连读：placed unprecedented；城市化核心论点句",
+      "skill": "listening",
+      "source_test": "剑17 Test 3",
+      "source_url": "/ielts/listen/lyric/?id=17301"
+    },
+    {
+      "kind": "speaking_phrase",
+      "selected_text": "strike a healthy balance",
+      "context_sentence": "Working remotely helps commuters strike a healthy balance between career ambitions and family life.",
+      "highlight_start": 33,
+      "highlight_end": 57,
+      "note": "在……之间取得平衡（口语 Part 3 工作生活话题高频搭配）",
+      "skill": "speaking",
+      "source_test": "当季口语 9-12月",
+      "source_url": "/ielts/speak/5491.html"
+    }
+  ],
+  "fallback_offset_cases": [
+    {
+      "label": "zero_offsets_mid_sentence",
+      "selected_text": "mitigate",
+      "context_sentence": "Coastal wetlands can mitigate storm surges during extreme weather events.",
+      "highlight_start": 0,
+      "highlight_end": 0,
+      "expected_start": 21,
+      "expected_end": 29,
+      "note": "v. 缓解，减轻",
+      "skill": "reading",
+      "source_test": "剑18 Test 3",
+      "source_url": "/ielts/read/answer/?id=18301"
+    },
+    {
+      "label": "out_of_bounds_offsets",
+      "selected_text": "storm surges",
+      "context_sentence": "Coastal wetlands can mitigate storm surges during extreme weather events.",
+      "highlight_start": 400,
+      "highlight_end": 420,
+      "expected_start": 30,
+      "expected_end": 42,
+      "note": "风暴潮",
+      "skill": "reading",
+      "source_test": "剑18 Test 3",
+      "source_url": "/ielts/read/answer/?id=18302"
+    },
+    {
+      "label": "reversed_offsets",
+      "selected_text": "extreme weather",
+      "context_sentence": "Coastal wetlands can mitigate storm surges during extreme weather events.",
+      "highlight_start": 65,
+      "highlight_end": 50,
+      "expected_start": 50,
+      "expected_end": 65,
+      "note": "极端天气",
+      "skill": "listening",
+      "source_test": "剑18 Test 3",
+      "source_url": "/ielts/listen/result/?test=18303"
+    }
+  ]
+}

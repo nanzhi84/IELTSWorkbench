@@ -1,0 +1,811 @@
+import AppKit
+import IELTSData
+import SwiftUI
+
+public enum ReviewSegment: String, CaseIterable, Identifiable, Sendable {
+    case listening
+    case reading
+    case writing
+    case speaking
+    public var id: String { rawValue }
+    public var title: String {
+        switch self {
+        case .listening: "听力"
+        case .reading: "阅读"
+        case .writing: "写作"
+        case .speaking: "口语"
+        }
+    }
+}
+
+public struct ReviewNavigationRequest: Equatable, Sendable {
+    public let nonce: UInt64
+    public let segment: ReviewSegment
+    public let targetRecordId: Int64?
+    public let preferredPart: Int?
+    public let hasExplicitTarget: Bool
+
+    public init(
+        nonce: UInt64, segment: ReviewSegment, targetRecordId: Int64?,
+        preferredPart: Int? = nil, hasExplicitTarget: Bool
+    ) {
+        self.nonce = nonce
+        self.segment = segment
+        self.targetRecordId = targetRecordId
+        self.preferredPart = preferredPart
+        self.hasExplicitTarget = hasExplicitTarget
+    }
+}
+
+struct ReviewPartFocusRequest: Equatable, Sendable {
+    let nonce: UInt64
+    let logId: Int64
+    let part: Int
+}
+
+private struct ActiveReviewRecord: Equatable {
+    let segment: ReviewSegment
+    let recordId: Int64
+
+    var entityType: String {
+        switch segment {
+        case .listening, .reading: "practice_log"
+        case .writing: "writing_submission"
+        case .speaking: "speaking_session"
+        }
+    }
+
+    var entityId: String { "\(segment.rawValue):\(recordId)" }
+}
+
+private struct SegmentRecordStore<Record: Identifiable> where Record.ID == Int64 {
+    var records: [Record] = []
+    var byId: [Int64: Record] = [:]
+    var selectedId: Int64?
+
+    var selected: Record? { selectedId.flatMap { byId[$0] } ?? records.first }
+    var isEmpty: Bool { records.isEmpty }
+    func contains(_ id: Int64) -> Bool { byId[id] != nil }
+
+    mutating func replace(with fetched: [Record]) {
+        records = fetched
+        byId = Dictionary(uniqueKeysWithValues: fetched.map { ($0.id, $0) })
+    }
+}
+
+@MainActor
+private final class ReviewDwellTracker {
+    private final class TokenBox: @unchecked Sendable { var token: UInt64? }
+
+    private weak var recorder: ObservabilityRecorder?
+    private var currentRecord: ActiveReviewRecord?
+    private var accumulatedActiveSec: TimeInterval = 0
+    private var activeResumeUptime: TimeInterval?
+    private var isAppActive = true
+    private var isWindowVisible = true
+    private let tokenBox = TokenBox()
+    private var isForegroundCounting: Bool { isAppActive && isWindowVisible }
+
+    deinit {
+        let box = tokenBox
+        if Thread.isMainThread { MainActor.assumeIsolated { Self.unregister(box) } }
+        else { DispatchQueue.main.async { MainActor.assumeIsolated { Self.unregister(box) } } }
+    }
+
+    private static func unregister(_ box: TokenBox) {
+        guard let token = box.token else { return }
+        box.token = nil
+        ObservabilityLifecycleBridge.shared.unregister(token)
+    }
+
+    func attach(recorder: ObservabilityRecorder?) {
+        self.recorder = recorder
+        isAppActive = NSApp?.isActive ?? true
+        guard tokenBox.token == nil else { return }
+        tokenBox.token = ObservabilityLifecycleBridge.shared.register(
+            onResignActive: { [weak self] in self?.pauseForAppResign() },
+            onBecomeActive: { [weak self] in self?.resumeForAppActive() },
+            onVisibilityChanged: { [weak self] in self?.setWindowVisibility(isVisible: $0) },
+            onTerminate: { [weak self] in self?.closeCurrent(reason: "app_terminate") }
+        )
+    }
+
+    func updateRecorder(_ recorder: ObservabilityRecorder?) { self.recorder = recorder }
+
+    func detach() {
+        closeCurrent(reason: "view_disappear")
+        Self.unregister(tokenBox)
+    }
+
+    func sync(isTabActive: Bool, record: ActiveReviewRecord?, reason: String) {
+        let effective = isTabActive ? record : nil
+        if effective == currentRecord {
+            syncClock()
+            return
+        }
+        closeCurrent(reason: reason)
+        guard let next = effective else { return }
+        currentRecord = next
+        accumulatedActiveSec = 0
+        activeResumeUptime = isForegroundCounting ? ProcessInfo.processInfo.systemUptime : nil
+        recorder?.recordUIEvent(
+            type: .testOpen, entityType: next.entityType, entityId: next.entityId,
+            meta: ["skill": next.segment.rawValue, "record_id": "\(next.recordId)", "reason": reason]
+        )
+    }
+
+    func pauseForAppResign() { setForeground(appActive: false) }
+    func resumeForAppActive() { setForeground(appActive: true) }
+    func setWindowVisibility(isVisible: Bool) { setForeground(windowVisible: isVisible) }
+
+    private func setForeground(appActive: Bool? = nil, windowVisible: Bool? = nil) {
+        if let appActive { isAppActive = appActive }
+        if let windowVisible { isWindowVisible = windowVisible }
+        syncClock()
+    }
+
+    private func flushActiveClock() {
+        guard let started = activeResumeUptime else { return }
+        accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
+        activeResumeUptime = nil
+    }
+
+    private func syncClock() {
+        if currentRecord != nil && isForegroundCounting {
+            if activeResumeUptime == nil { activeResumeUptime = ProcessInfo.processInfo.systemUptime }
+        } else { flushActiveClock() }
+    }
+
+    func closeCurrent(reason: String) {
+        guard let active = currentRecord else { return }
+        flushActiveClock()
+        let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
+        currentRecord = nil
+        accumulatedActiveSec = 0
+        recorder?.recordUIEvent(
+            type: .testLeave, entityType: active.entityType, entityId: active.entityId, durationMs: durationMs,
+            meta: ["skill": active.segment.rawValue, "record_id": "\(active.recordId)", "reason": reason]
+        )
+    }
+}
+
+public struct ReviewView: View {
+    private let databaseManager: DatabaseManager
+    @Binding private var selectedSegment: ReviewSegment
+    @Binding private var listeningErrorFilter: String?
+    @Binding private var readingErrorFilter: String?
+    private let usesExternalReadingErrorFilter: Bool
+    private let refreshToken: Int
+    private let isActive: Bool
+    private let navigationRequest: ReviewNavigationRequest?
+    private let observabilityRecorder: ObservabilityRecorder?
+    private let onDataMutated: () -> Void
+    private let onClipSaved: (() -> Void)?
+    private let onShowNotice: ((_ message: String, _ isError: Bool) -> Void)?
+    private let onShowTypedNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var segmentTabNamespace
+
+    @State private var listeningOnlyWrong = true
+    @State private var readingOnlyWrong = true
+    @State private var localReadingErrorFilter: String?
+
+    @State private var listeningStore = SegmentRecordStore<PracticeLog>()
+    @State private var readingStore = SegmentRecordStore<PracticeLog>()
+    @State private var writingStore = SegmentRecordStore<WritingSubmission>()
+    @State private var speakingStore = SegmentRecordStore<SpeakingSession>()
+
+    @StateObject private var writingRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
+    @StateObject private var speakingRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
+    @StateObject private var memoryEvictionBox = ReviewUnobservedBox<ViewsMemoryEvictionToken?>(nil)
+
+    @State private var mountedSegments: Set<ReviewSegment>
+    @State private var loadedSegments: Set<ReviewSegment> = []
+    @State private var dirtySegments: Set<ReviewSegment> = []
+    @State private var failedSegments: Set<ReviewSegment> = []
+    @State private var pendingRefreshWhenActive = false
+    @State private var childRefreshToken = 0
+    @State private var taskGates: [String: ReviewTaskGate] = [:]
+    @State private var lastAppliedNavigationNonce: UInt64 = 0
+    @State private var pendingNavigationRequest: ReviewNavigationRequest?
+    @State private var partFocusRequests: [Skill: ReviewPartFocusRequest] = [:]
+    @State private var dwellTracker = ReviewDwellTracker()
+
+    public init(
+        databaseManager: DatabaseManager, selectedSegment: Binding<ReviewSegment>,
+        listeningErrorFilter: Binding<String?>, readingErrorFilter: Binding<String?>? = nil,
+        refreshToken: Int, isActive: Bool = true, navigationRequest: ReviewNavigationRequest? = nil,
+        observabilityRecorder: ObservabilityRecorder? = nil, onDataMutated: @escaping () -> Void,
+        onClipSaved: (() -> Void)? = nil, onShowNotice: ((_ message: String, _ isError: Bool) -> Void)? = nil,
+        onShowTypedNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
+    ) {
+        self.databaseManager = databaseManager
+        _selectedSegment = selectedSegment
+        _listeningErrorFilter = listeningErrorFilter
+        _readingErrorFilter = readingErrorFilter ?? .constant(nil)
+        usesExternalReadingErrorFilter = readingErrorFilter != nil
+        self.refreshToken = refreshToken
+        self.isActive = isActive
+        self.navigationRequest = navigationRequest
+        self.observabilityRecorder = observabilityRecorder
+        self.onDataMutated = onDataMutated
+        self.onClipSaved = onClipSaved
+        self.onShowNotice = onShowNotice
+        self.onShowTypedNotice = onShowTypedNotice
+        _mountedSegments = State(initialValue: [selectedSegment.wrappedValue])
+    }
+
+    private var activeReadingErrorFilter: Binding<String?> {
+        usesExternalReadingErrorFilter ? $readingErrorFilter : $localReadingErrorFilter
+    }
+
+    private var activeRecordKey: ActiveReviewRecord? {
+        switch selectedSegment {
+        case .listening: listeningStore.selected.map { .init(segment: .listening, recordId: $0.id) }
+        case .reading: readingStore.selected.map { .init(segment: .reading, recordId: $0.id) }
+        case .writing: writingStore.selected.map { .init(segment: .writing, recordId: $0.id) }
+        case .speaking: speakingStore.selected.map { .init(segment: .speaking, recordId: $0.id) }
+        }
+    }
+
+    private func syncActiveRecordDwell(reason: String) {
+        dwellTracker.updateRecorder(observabilityRecorder)
+        dwellTracker.sync(isTabActive: isActive, record: activeRecordKey, reason: reason)
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(DS.Color.canvas)
+        .environment(\.isIntentRevealActive, isActive)
+        .onAppear {
+            mountedSegments.insert(selectedSegment)
+            if memoryEvictionBox.value == nil {
+                memoryEvictionBox.value = ViewsMemoryCacheRegistry.shared.registerMainActorEvictionHandler {
+                    if mountedSegments.count > 1 || mountedSegments != [selectedSegment] { mountedSegments = [selectedSegment] }
+                }
+            }
+            dwellTracker.attach(recorder: observabilityRecorder)
+            applyNavigationRequestIfNeeded(navigationRequest)
+            if isActive {
+                if !loadedSegments.contains(selectedSegment) || dirtySegments.contains(selectedSegment) {
+                    reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true)
+                }
+            } else {
+                pendingRefreshWhenActive = true
+                dirtySegments.insert(selectedSegment)
+            }
+            syncActiveRecordDwell(reason: "appear")
+        }
+        .onDisappear {
+            memoryEvictionBox.value?.cancel()
+            memoryEvictionBox.value = nil
+            dwellTracker.detach()
+            taskGates.values.forEach { $0.cancel() }
+            taskGates.removeAll()
+        }
+        .onChange(of: navigationRequest) { _, next in applyNavigationRequestIfNeeded(next) }
+        .onChange(of: isActive) { _, active in
+            syncActiveRecordDwell(reason: active ? "tab_active" : "tab_inactive")
+            guard active else {
+                DesktopMenuManager.shared.closeActiveMenu(animated: false)
+                LocalDictionaryPopoverPresenter.shared.dismiss()
+                return
+            }
+            mountedSegments.insert(selectedSegment)
+            applyNavigationRequestIfNeeded(navigationRequest)
+            activateSegmentIfNeeded(selectedSegment, consumePendingRefresh: true)
+        }
+        .onChange(of: refreshToken) { _, _ in
+            markInactiveLoadedSegmentsDirty(except: selectedSegment)
+            pendingRefreshWhenActive = !isActive
+            if isActive {
+                childRefreshToken &+= 1
+                reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
+            } else { dirtySegments.insert(selectedSegment) }
+        }
+        .onChange(of: selectedSegment) { _, newSegment in
+            mountedSegments.insert(newSegment)
+            DesktopMenuManager.shared.closeActiveMenu(animated: false)
+            LocalDictionaryPopoverPresenter.shared.dismiss()
+            if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
+            syncActiveRecordDwell(reason: "segment_switch")
+            guard isActive else {
+                pendingRefreshWhenActive = true
+                return
+            }
+            activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
+        }
+        .onChange(of: activeRecordKey) { _, _ in syncActiveRecordDwell(reason: "record_switch") }
+        .onChange(of: writingStore.selectedId) { _, _ in writingRightTabBox.value.reset() }
+        .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
+        .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
+        .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
+        .onChange(of: activeReadingErrorFilter.wrappedValue) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
+        .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
+    }
+
+    private func activateSegmentIfNeeded(_ segment: ReviewSegment, consumePendingRefresh: Bool) {
+        let shouldReload = (consumePendingRefresh && pendingRefreshWhenActive)
+            || !loadedSegments.contains(segment) || dirtySegments.contains(segment)
+            || (pendingNavigationRequest?.segment == segment && needsReloadForPendingNavigation())
+        if shouldReload {
+            if consumePendingRefresh && pendingRefreshWhenActive {
+                pendingRefreshWhenActive = false
+                childRefreshToken &+= 1
+                markInactiveLoadedSegmentsDirty(except: segment)
+            }
+            reloadSegmentDataAsync(segment, autoFocusErrorFilter: !isExplicitNavigationActive(for: segment))
+        } else if let pending = pendingNavigationRequest, pending.segment == segment {
+            scheduleDeferredPendingNavigationClear(nonce: pending.nonce, segment: pending.segment)
+        }
+    }
+
+    private func handleFilterFocus(_ skill: Skill, reloadIfUnloaded: Bool) {
+        let segment: ReviewSegment = skill == .reading ? .reading : .listening
+        let code = skill == .reading ? activeReadingErrorFilter.wrappedValue : listeningErrorFilter
+        guard let code, !code.isEmpty else { return }
+        if reloadIfUnloaded && isExplicitNavigationActive(for: segment) { return }
+        guard isActive else {
+            pendingRefreshWhenActive = true
+            return
+        }
+        if reloadIfUnloaded && (!loadedSegments.contains(segment) || dirtySegments.contains(segment)) {
+            reloadSegmentDataAsync(segment, autoFocusErrorFilter: true)
+        } else {
+            focusFirstLogMatchingAsync(skill: skill, errorCode: code)
+        }
+    }
+
+    private var toolbar: some View {
+        let hasRight = selectedSegment == .listening || selectedSegment == .reading || activeRecordKey != nil
+        return ReviewToolbarLayout(gap: DS.Space.s3, maxSideWidth: 280) {
+            ZStack(alignment: .leading) { recordMenuControl }
+            FlatTabs(
+                items: ReviewSegment.allCases, selection: $selectedSegment,
+                namespace: segmentTabNamespace, indicatorID: "review-segment-pill", title: \.title
+            )
+            .fixedSize()
+            ZStack(alignment: .trailing) {
+                if hasRight { rightToolbarControls.transition(.opacity) } else { Color.clear.frame(width: 0, height: 1) }
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: hasRight)
+        }
+        .padding(.horizontal, DS.Space.splitInset)
+        .frame(maxWidth: .infinity)
+        .frame(height: DS.Space.toolbarHeight)
+        .background(DS.Color.canvas)
+    }
+
+    @ViewBuilder
+    private var recordMenuControl: some View {
+        if activeRecordKey != nil {
+            DesktopMenuButton(
+                title: currentRecordButtonTitle, chevron: .persistent, flushRail: .leading, maxWidth: nil,
+                debugId: "review-record-menu", alignment: .leading, tooltip: currentRecordButtonTitle,
+                nodes: buildRecordMenuNodes
+            )
+        } else if loadedSegments.contains(selectedSegment) {
+            Text("暂无记录").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1).frame(height: DS.Space.buttonHeight)
+        } else {
+            Color.clear.frame(width: 1, height: DS.Space.buttonHeight)
+        }
+    }
+
+    private var currentRecordButtonTitle: String {
+        switch selectedSegment {
+        case .listening: listeningStore.selected?.testName ?? "暂无记录"
+        case .reading: readingStore.selected?.testName ?? "暂无记录"
+        case .writing: writingStore.selected.map(ReviewRecordHierarchy.writingDisplayTitle(for:)) ?? "暂无记录"
+        case .speaking: speakingStore.selected.map(ReviewRecordHierarchy.speakingDisplayTitle(for:)) ?? "暂无记录"
+        }
+    }
+
+    private func buildRecordMenuNodes() -> [DesktopMenuNode] {
+        let rawNodes: [ReviewRecordMenuNode] = switch selectedSegment {
+        case .listening:
+            ReviewRecordHierarchy.buildObjectiveMenu(
+                logs: listeningStore.records, skill: .listening, selectedId: listeningStore.selected?.id
+            )
+        case .reading:
+            ReviewRecordHierarchy.buildObjectiveMenu(
+                logs: readingStore.records, skill: .reading, selectedId: readingStore.selected?.id
+            )
+        case .writing: ReviewRecordHierarchy.buildWritingMenu(submissions: writingStore.records, selectedId: writingStore.selected?.id)
+        case .speaking: ReviewRecordHierarchy.buildSpeakingMenu(sessions: speakingStore.records, selectedId: speakingStore.selected?.id)
+        }
+        let seg = selectedSegment
+        return Self.mapToDesktopMenuNodes(rawNodes) { id in
+            pendingNavigationRequest = nil
+            switch seg {
+            case .listening:
+                partFocusRequests[.listening] = nil
+                listeningStore.selectedId = id
+            case .reading:
+                partFocusRequests[.reading] = nil
+                readingStore.selectedId = id
+            case .writing: writingStore.selectedId = id
+            case .speaking: speakingStore.selectedId = id
+            }
+        }
+    }
+
+    private static func mapToDesktopMenuNodes(
+        _ nodes: [ReviewRecordMenuNode], onSelect: @escaping (Int64) -> Void
+    ) -> [DesktopMenuNode] {
+        nodes.map { node in
+            switch node {
+            case .group(let id, let items): .group(id: id, items: mapToDesktopMenuNodes(items, onSelect: onSelect))
+            case .submenu(let id, let title, let trailingText, let isSelected, let preservesSingleChild, let children):
+                .submenu(
+                    id: id, title: title, trailingText: trailingText, isSelected: isSelected,
+                    preservesSingleChild: preservesSingleChild, children: mapToDesktopMenuNodes(children, onSelect: onSelect)
+                )
+            case .item(let id, let title, let trailingText, let isSelected, let recordId):
+                .item(id: id, title: title, trailingText: trailingText, isSelected: isSelected) { onSelect(recordId) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var rightToolbarControls: some View {
+        switch selectedSegment {
+        case .listening, .reading:
+            DesktopMenuButton(
+                title: currentFilterButtonTitle, chevron: .persistent, flushRail: .trailing,
+                debugId: "review-filter-menu", alignment: .trailing, tooltip: "筛选题目", nodes: buildFilterMenuNodes
+            )
+        case .writing:
+            if let sub = writingStore.selected {
+                ReviewSubjectiveScoreStripLeaf(
+                    isGraded: sub.status == .graded, overall: sub.bandOverall,
+                    criteria: [
+                        (sub.taskType.primaryCriterionCode, sub.trScore),
+                        ("CC", sub.ccScore), ("LR", sub.lrScore), ("GRA", sub.graScore),
+                    ],
+                    ungradedTitle: "待批改",
+                    canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON, fallbackMd: sub.feedbackMd),
+                    rightTabStore: writingRightTabBox.value
+                )
+            }
+        case .speaking:
+            if let session = speakingStore.selected {
+                ReviewSubjectiveScoreStripLeaf(
+                    isGraded: session.status == .graded, overall: session.bandOverall,
+                    criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
+                    ungradedTitle: "待复盘",
+                    canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON, fallbackMd: session.summaryMd),
+                    rightTabStore: speakingRightTabBox.value
+                )
+            }
+        }
+    }
+
+    private static func hasSubjectiveDiagnosis(reviewJSON: String, fallbackMd: String) -> Bool {
+        let trimmed = reviewJSON.trimmedReviewText
+        return (!trimmed.isEmpty && trimmed != "{}") || !fallbackMd.trimmedReviewText.isEmpty
+    }
+
+    private var objectiveFilterSpec: (skill: Skill, onlyWrong: Binding<Bool>, errorFilter: Binding<String?>)? {
+        switch selectedSegment {
+        case .listening: (.listening, $listeningOnlyWrong, $listeningErrorFilter)
+        case .reading: (.reading, $readingOnlyWrong, activeReadingErrorFilter)
+        case .writing, .speaking: nil
+        }
+    }
+
+    private var currentFilterButtonTitle: String {
+        guard let spec = objectiveFilterSpec else { return "筛选" }
+        let base = spec.onlyWrong.wrappedValue ? "仅错题" : "全部"
+        guard let code = spec.errorFilter.wrappedValue, !code.isEmpty else { return base }
+        let errName = ErrorTypeMenuBuilder.shortLabel(skill: spec.skill, code: code)
+        return spec.onlyWrong.wrappedValue ? "\(base) \(errName)" : errName
+    }
+
+    private func buildFilterMenuNodes() -> [DesktopMenuNode] {
+        guard let spec = objectiveFilterSpec else { return [] }
+        let currentCode = spec.errorFilter.wrappedValue
+        let currentErrorLabel = currentCode.flatMap { $0.isEmpty ? nil : ErrorTypeMenuBuilder.shortLabel(skill: spec.skill, code: $0) }
+        return [
+            .group(id: "scope", items: [
+                .item(id: "scope-only-wrong", title: "仅错题", isSelected: spec.onlyWrong.wrappedValue) { spec.onlyWrong.wrappedValue = true },
+                .item(id: "scope-all", title: "全部", isSelected: !spec.onlyWrong.wrappedValue) { spec.onlyWrong.wrappedValue = false },
+            ]),
+            .group(id: "error-type", items: [
+                .submenu(
+                    id: "error-type-submenu", title: "错因", trailingText: currentErrorLabel,
+                    children: ErrorTypeMenuBuilder.filterNodes(skill: spec.skill, current: currentCode) {
+                        spec.errorFilter.wrappedValue = $0
+                    }
+                ),
+            ]),
+        ]
+    }
+
+    @ViewBuilder
+    private func mountedSegment<Content: View>(
+        _ segment: ReviewSegment, in mounted: Set<ReviewSegment>, @ViewBuilder content: (Bool) -> Content
+    ) -> some View {
+        if mounted.contains(segment) {
+            let segActive = isActive && selectedSegment == segment
+            segmentSurface(for: segment, isSegmentActive: segActive) { content(segActive) }
+        }
+    }
+
+    private var contentArea: some View {
+        let mounted = mountedSegments.union([selectedSegment])
+        return ZStack {
+            mountedSegment(.listening, in: mounted) { segActive in
+                ListeningReviewView(
+                    log: listeningStore.selected, databaseManager: databaseManager,
+                    onlyWrong: $listeningOnlyWrong, selectedErrorType: $listeningErrorFilter,
+                    refreshToken: childRefreshToken, isActive: segActive,
+                    partFocusRequest: partFocusRequests[.listening], observabilityRecorder: observabilityRecorder,
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved,
+                    onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice
+                )
+            }
+            mountedSegment(.reading, in: mounted) { segActive in
+                ReadingReviewView(
+                    log: readingStore.selected, databaseManager: databaseManager,
+                    onlyWrong: $readingOnlyWrong, selectedErrorType: activeReadingErrorFilter,
+                    refreshToken: childRefreshToken, isActive: segActive,
+                    partFocusRequest: partFocusRequests[.reading], observabilityRecorder: observabilityRecorder,
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved,
+                    onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice
+                )
+            }
+            mountedSegment(.writing, in: mounted) { segActive in
+                WritingReviewView(
+                    submission: writingStore.selected, databaseManager: databaseManager,
+                    refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
+                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                )
+            }
+            mountedSegment(.speaking, in: mounted) { segActive in
+                SpeakingReviewView(
+                    session: speakingStore.selected, databaseManager: databaseManager,
+                    refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
+                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func segmentSurface<Content: View>(
+        for segment: ReviewSegment, isSegmentActive: Bool, @ViewBuilder content: () -> Content
+    ) -> some View {
+        let isVisible = selectedSegment == segment
+        Group {
+            if loadedSegments.contains(segment) {
+                content()
+            } else if failedSegments.contains(segment) {
+                DSEmptyState("加载记录列表失败", actionTitle: "重试") { reloadSegmentDataAsync(segment, autoFocusErrorFilter: true) }
+            } else {
+                DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .opacity(isVisible ? 1 : 0)
+        .allowsHitTesting(isVisible)
+        .accessibilityHidden(!isVisible)
+        .zIndex(isVisible ? 1 : 0)
+        .environment(\.isIntentRevealActive, isSegmentActive)
+    }
+
+    private func markInactiveLoadedSegmentsDirty(except activeSegment: ReviewSegment) {
+        for segment in ReviewSegment.allCases where segment != activeSegment && loadedSegments.contains(segment) {
+            dirtySegments.insert(segment)
+        }
+    }
+
+    private func isExplicitNavigationActive(for segment: ReviewSegment) -> Bool {
+        [pendingNavigationRequest, navigationRequest?.nonce != lastAppliedNavigationNonce ? navigationRequest : nil]
+            .contains { $0?.segment == segment && $0?.hasExplicitTarget == true }
+    }
+
+    private func containsRecord(_ id: Int64, in segment: ReviewSegment) -> Bool {
+        switch segment {
+        case .listening: listeningStore.contains(id)
+        case .reading: readingStore.contains(id)
+        case .writing: writingStore.contains(id)
+        case .speaking: speakingStore.contains(id)
+        }
+    }
+
+    private func needsReloadForPendingNavigation() -> Bool {
+        guard let p = pendingNavigationRequest, p.segment == selectedSegment, p.hasExplicitTarget,
+              let id = p.targetRecordId else { return false }
+        return !containsRecord(id, in: p.segment)
+    }
+
+    private func scheduleDeferredPendingNavigationClear(nonce: UInt64, segment: ReviewSegment) {
+        Task { @MainActor in
+            if pendingNavigationRequest?.nonce == nonce, !(taskGates["seg-\(segment.rawValue)"]?.isRunning ?? false) {
+                pendingNavigationRequest = nil
+            }
+        }
+    }
+
+    private func applyNavigationRequestIfNeeded(_ request: ReviewNavigationRequest?) {
+        guard let req = request, req.nonce != lastAppliedNavigationNonce else { return }
+        lastAppliedNavigationNonce = req.nonce
+        pendingNavigationRequest = req
+        guard req.hasExplicitTarget, let targetId = req.targetRecordId else {
+            if isActive { scheduleDeferredPendingNavigationClear(nonce: req.nonce, segment: req.segment) }
+            return
+        }
+        let partReq = req.preferredPart.map { ReviewPartFocusRequest(nonce: req.nonce, logId: targetId, part: $0) }
+        switch req.segment {
+        case .listening:
+            taskGates["focus-listening"]?.cancel()
+            listeningStore.selectedId = targetId
+            partFocusRequests[.listening] = partReq
+        case .reading:
+            taskGates["focus-reading"]?.cancel()
+            readingStore.selectedId = targetId
+            partFocusRequests[.reading] = partReq
+        case .writing: writingStore.selectedId = targetId
+        case .speaking: speakingStore.selectedId = targetId
+        }
+        guard isActive else { return }
+        if !containsRecord(targetId, in: req.segment) { reloadSegmentDataAsync(req.segment, autoFocusErrorFilter: false) }
+        else { scheduleDeferredPendingNavigationClear(nonce: req.nonce, segment: req.segment) }
+    }
+
+    private func reloadSegmentDataAsync(_ segment: ReviewSegment, autoFocusErrorFilter: Bool) {
+        let db = databaseManager
+        switch segment {
+        case .listening:
+            startSegmentLoad(.listening, fetch: { try db.fetchPracticeLogs(skill: .listening) }) {
+                applyLoadedRecords(
+                    $0, to: &listeningStore, segment: .listening, onPartFocus: { partFocusRequests[.listening] = $0 },
+                    autoFocus: autoFocusErrorFilter ? (.listening, listeningErrorFilter) : nil
+                )
+            }
+        case .reading:
+            startSegmentLoad(.reading, fetch: { try db.fetchPracticeLogs(skill: .reading) }) {
+                applyLoadedRecords(
+                    $0, to: &readingStore, segment: .reading, onPartFocus: { partFocusRequests[.reading] = $0 },
+                    autoFocus: autoFocusErrorFilter ? (.reading, activeReadingErrorFilter.wrappedValue) : nil
+                )
+            }
+        case .writing:
+            startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissions() }) {
+                applyLoadedRecords($0, to: &writingStore, segment: .writing)
+            }
+        case .speaking:
+            startSegmentLoad(.speaking, fetch: { try db.fetchSpeakingSessions() }) {
+                applyLoadedRecords($0, to: &speakingStore, segment: .speaking)
+            }
+        }
+    }
+
+    private func gate(_ key: String) -> ReviewTaskGate {
+        if let existing = taskGates[key] { return existing }
+        let created = ReviewTaskGate()
+        taskGates[key] = created
+        return created
+    }
+
+    private func startSegmentLoad<Record: Identifiable & Sendable>(
+        _ segment: ReviewSegment,
+        fetch: @escaping @Sendable () throws -> [Record], apply: @escaping ([Record]) -> Void
+    ) where Record.ID == Int64 {
+        let label = segment == .writing ? "作文" : segment.title
+        failedSegments.remove(segment)
+        gate("seg-\(segment.rawValue)").run(work: fetch) { result in
+            switch result {
+            case .success(let fetched):
+                dirtySegments.remove(segment)
+                failedSegments.remove(segment)
+                loadedSegments.insert(segment)
+                apply(fetched)
+            case .failure(let error):
+                if !loadedSegments.contains(segment) { failedSegments.insert(segment) }
+                onShowNotice?("加载\(label)记录列表失败：\(error.localizedDescription)", true)
+            }
+        }
+    }
+
+    private func applyLoadedRecords<Record: Identifiable>(
+        _ fetched: [Record], to store: inout SegmentRecordStore<Record>, segment: ReviewSegment,
+        onPartFocus: ((ReviewPartFocusRequest) -> Void)? = nil, autoFocus: (Skill, String?)? = nil
+    ) where Record.ID == Int64 {
+        store.replace(with: fetched)
+        let pendingExplicit = (pendingNavigationRequest?.segment == segment
+            && pendingNavigationRequest?.hasExplicitTarget == true) ? pendingNavigationRequest : nil
+        if let req = pendingExplicit, let targetId = req.targetRecordId, store.contains(targetId) {
+            store.selectedId = targetId
+            if let part = req.preferredPart { onPartFocus?(ReviewPartFocusRequest(nonce: req.nonce, logId: targetId, part: part)) }
+            pendingNavigationRequest = nil
+            return
+        }
+        if pendingNavigationRequest?.segment == segment { pendingNavigationRequest = nil }
+        if store.selectedId.map({ !store.contains($0) }) ?? true { store.selectedId = fetched.first?.id }
+        if let (skill, code) = autoFocus, let code, !code.isEmpty { focusFirstLogMatchingAsync(skill: skill, errorCode: code) }
+    }
+
+    private func focusFirstLogMatchingAsync(skill: Skill, errorCode: String) {
+        guard let trimmed = errorCode.nonEmptyReview else { return }
+        let onlyWrong = skill == .reading ? readingOnlyWrong : listeningOnlyWrong
+        let preferredId = skill == .reading ? readingStore.selectedId : listeningStore.selectedId
+        let db = databaseManager
+        gate("focus-\(skill.rawValue)").run(work: {
+            try db.fetchFirstLogIdMatching(skill: skill, onlyWrong: onlyWrong, errorCode: trimmed, preferredLogId: preferredId)
+        }) { result in
+            switch result {
+            case .success(let matchedId):
+                guard let matchedId else { return }
+                if skill == .reading { readingStore.selectedId = matchedId } else { listeningStore.selectedId = matchedId }
+            case .failure(let error):
+                onShowNotice?("定位错因记录失败：\(error.localizedDescription)", true)
+            }
+        }
+    }
+
+    private func handleClipSaved() { if let onClipSaved { onClipSaved() } else { onDataMutated() } }
+}
+
+private struct ReviewToolbarLayout: Layout {
+    let gap: CGFloat
+    let maxSideWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 800, height: proposal.height ?? DS.Space.toolbarHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 3, bounds.width > 0 else { return }
+        let totalW = bounds.width
+        let centerSize = subviews[1].sizeThatFits(.unspecified)
+        let rightIdeal = subviews[2].sizeThatFits(.unspecified)
+        let hasRight = rightIdeal.width > 1
+        let symmetricBudget = max(0, (totalW - centerSize.width) / 2 - gap)
+        let canTrueCenter = !hasRight || (rightIdeal.width <= symmetricBudget && symmetricBudget >= 140)
+        let rightBudget = hasRight
+            ? min(rightIdeal.width, canTrueCenter ? symmetricBudget : max(0, totalW - centerSize.width - gap * 2 - 120))
+            : 0
+        let leftBudget = canTrueCenter
+            ? min(maxSideWidth, symmetricBudget)
+            : max(0, min(maxSideWidth, totalW - centerSize.width - rightBudget - gap * 2))
+
+        let leftSize = subviews[0].sizeThatFits(.init(width: leftBudget, height: bounds.height))
+        let placedLeftW = min(leftSize.width, leftBudget)
+        let rightSize = hasRight ? subviews[2].sizeThatFits(.init(width: rightBudget, height: bounds.height)) : .init(width: 0, height: 1)
+        let placedRightW = hasRight ? min(rightSize.width, rightBudget) : 0
+        func place(_ idx: Int, x: CGFloat, anchor: UnitPoint, w: CGFloat, h: CGFloat) {
+            subviews[idx].place(at: CGPoint(x: x, y: bounds.midY), anchor: anchor, proposal: .init(width: w, height: h))
+        }
+        place(0, x: bounds.minX, anchor: .leading, w: placedLeftW, h: leftSize.height)
+        place(2, x: bounds.maxX, anchor: .trailing, w: placedRightW, h: rightSize.height)
+        let minX = bounds.minX + placedLeftW + gap + centerSize.width / 2
+        let maxX = bounds.maxX - placedRightW - gap - centerSize.width / 2
+        let centerX = canTrueCenter ? bounds.midX : (minX <= maxX ? min(max(bounds.midX, minX), maxX) : (minX + maxX) / 2)
+        place(1, x: centerX, anchor: .center, w: centerSize.width, h: centerSize.height)
+    }
+}
+
+private struct ReviewSubjectiveScoreStripLeaf: View {
+    let isGraded: Bool
+    let overall: Double?
+    let criteria: [(String, Double?)]
+    let ungradedTitle: String
+    let canToggleDiagnosis: Bool
+    @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
+
+    var body: some View {
+        let canTap = isGraded && canToggleDiagnosis
+        ReviewScoreStrip(
+            overall: isGraded ? overall : nil, criteria: criteria, ungradedTitle: ungradedTitle,
+            isDiagnosisActive: canTap && rightTabStore.selectedTab == .diagnosis,
+            onTap: canTap ? { rightTabStore.toggle() } : nil
+        )
+        .fixedSize()
+    }
+}

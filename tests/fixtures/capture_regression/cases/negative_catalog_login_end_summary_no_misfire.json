@@ -1,0 +1,209 @@
+{
+  "id": "negative_catalog_login_end_summary_no_misfire",
+  "category": "zero_silent_drop_faults",
+  "title": "Catalog, login, /end, and mock summary hub never misfire",
+  "description": "Navigates across catalog, login SSO, reading /end (even with result API fetched), and mock summary hub (with getMockReport); MUST emit 0 captures, 0 failures, and 0 idle intervals.",
+  "kind": "negative_route",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/practice/read/",
+    "pageTitle": "雅思阅读真题库 - 新东方在线雅思",
+    "html": "<html><head><title>雅思阅读真题库</title></head><body><h1>雅思阅读真题库</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "advance",
+        "ms": 3000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_catalog"
+      },
+      {
+        "type": "pushState",
+        "url": "https://login.koolearn.com/sso/login",
+        "html": "<html><head><title>登录</title></head><body><h1>登录</h1></body></html>"
+      },
+      {
+        "type": "advance",
+        "ms": 3000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_login"
+      },
+      {
+        "type": "pushState",
+        "url": "https://liuxue.koolearn.com/ielts/read/end/?id=4220&test=90001001&source=order",
+        "html": "<html><head><title>交卷</title></head><body><h1>完成练习</h1></body></html>"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001001",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "childQuestionCode": "c16_t2_r_p1_q1",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q2",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q3",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q4",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q5",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q6",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q7",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q8",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_notes",
+              "userAnswer": [
+                "hillfort",
+                "documents",
+                "soil",
+                "fertility",
+                "Rhiannon"
+              ],
+              "userResults": [
+                "0",
+                "1",
+                "1",
+                "1",
+                "1"
+              ],
+              "useTime": 620
+            }
+          ]
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 12000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_end_summary"
+      },
+      {
+        "type": "pushState",
+        "url": "https://liuxue.koolearn.com/ielts/newmock/result/?test=55099",
+        "html": "<html><head><title>模考总报告</title></head><body><h1>模考总报告</h1></body></html>"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/getMockReport?testResultId=55099",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "paperName": "剑18 模考1"
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 12000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_mock_summary_hub"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "none",
+    "persist": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 0,
+      "failure_count": 0,
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true,
+      "checkpoints": {
+        "on_catalog": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "on_login": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "on_end_summary": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "on_mock_summary_hub": {
+          "captureCount": 0,
+          "failureCount": 0
+        }
+      }
+    }
+  }
+}

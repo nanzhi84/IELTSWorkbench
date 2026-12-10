@@ -1,0 +1,1618 @@
+{
+  "id": "listening_4part_full_mock_40q_assembly",
+  "category": "objective_resilience",
+  "title": "Listening 4-part full mock (40Q) multi-part assembly & coverage upgrade",
+  "description": "Lazy-loaded /ielts/newmock/analysis/listen/?test=55010 fetches Parts 1 -> 2 -> 3 -> 4 sequentially, upgrades past Tier 3 to 40Q, deduplicates Part 1 re-click, and upgrades one SQLite log cleanly.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/newmock/analysis/listen/?test=55010",
+    "pageTitle": "剑18 模考1 听力解析",
+    "html": "<html><head><title>剑18 模考1 听力解析</title></head><body><h1>剑18 模考1</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=55010",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "childQuestionCode": "mock1_tl_p1_q1",
+              "userAnswer": [
+                "answer1"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q2",
+              "userAnswer": [
+                "answer2"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q3",
+              "userAnswer": [
+                "answer3"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q4",
+              "userAnswer": [
+                "answer4"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q5",
+              "userAnswer": [
+                "answer5"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q6",
+              "userAnswer": [
+                "answer6"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q7",
+              "userAnswer": [
+                "answer7"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q8",
+              "userAnswer": [
+                "answer8"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q9",
+              "userAnswer": [
+                "answer9"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p1_q10",
+              "userAnswer": [
+                "answer10"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q11",
+              "userAnswer": [
+                "answer11"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q12",
+              "userAnswer": [
+                "answer12"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q13",
+              "userAnswer": [
+                "answer13"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q14",
+              "userAnswer": [
+                "answer14"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q15",
+              "userAnswer": [
+                "answer15"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q16",
+              "userAnswer": [
+                "answer16"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q17",
+              "userAnswer": [
+                "answer17"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q18",
+              "userAnswer": [
+                "answer18"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q19",
+              "userAnswer": [
+                "answer19"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p2_q20",
+              "userAnswer": [
+                "answer20"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q21",
+              "userAnswer": [
+                "answer21"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q22",
+              "userAnswer": [
+                "answer22"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q23",
+              "userAnswer": [
+                "answer23"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q24",
+              "userAnswer": [
+                "answer24"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q25",
+              "userAnswer": [
+                "answer25"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q26",
+              "userAnswer": [
+                "answer26"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q27",
+              "userAnswer": [
+                "answer27"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q28",
+              "userAnswer": [
+                "answer28"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q29",
+              "userAnswer": [
+                "answer29"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p3_q30",
+              "userAnswer": [
+                "answer30"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q31",
+              "userAnswer": [
+                "answer31"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q32",
+              "userAnswer": [
+                "answer32"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q33",
+              "userAnswer": [
+                "answer33"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q34",
+              "userAnswer": [
+                "answer34"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q35",
+              "userAnswer": [
+                "answer35"
+              ],
+              "userResults": [
+                "0"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q36",
+              "userAnswer": [
+                "answer36"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q37",
+              "userAnswer": [
+                "answer37"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q38",
+              "userAnswer": [
+                "answer38"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q39",
+              "userAnswer": [
+                "answer39"
+              ],
+              "userResults": [
+                "1"
+              ]
+            },
+            {
+              "childQuestionCode": "mock1_tl_p4_q40",
+              "userAnswer": [
+                "answer40"
+              ],
+              "userResults": [
+                "0"
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p1",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 9101,
+              "category": "listen",
+              "ieltsName": "剑18 模考1 Part 1",
+              "questionName": "Part 1",
+              "serialNumber": "ielts--mock1_tl_p1",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/mock1_p1.mp3",
+              "stem": "<p>Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context </p>",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 500,
+                  "endTime": 6200,
+                  "entext": "SPEAKER: Welcome to Part 1 of the IELTS Listening mock test."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 14000,
+                  "entext": "SPEAKER: Note carefully the key details for questions 1 to 10."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "1"
+                },
+                {
+                  "displayName": "2"
+                },
+                {
+                  "displayName": "3"
+                },
+                {
+                  "displayName": "4"
+                },
+                {
+                  "displayName": "5"
+                },
+                {
+                  "displayName": "6"
+                },
+                {
+                  "displayName": "7"
+                },
+                {
+                  "displayName": "8"
+                },
+                {
+                  "displayName": "9"
+                },
+                {
+                  "displayName": "10"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "mock1_tl_p1_q1",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>1 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer1"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer1 for question 1.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q2",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>2 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer2"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer2 for question 2.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q3",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>3 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer3"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer3 for question 3.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q4",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>4 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer4"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer4 for question 4.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q5",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>5 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer5"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer5 for question 5.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q6",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>6 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer6"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer6 for question 6.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q7",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>7 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer7"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer7 for question 7.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q8",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>8 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer8"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer8 for question 8.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q9",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>9 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer9"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer9 for question 9.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q10",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>10 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer10"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer10 for question 10.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_part1"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p2",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 9102,
+              "category": "listen",
+              "ieltsName": "剑18 模考1 Part 2",
+              "questionName": "Part 2",
+              "serialNumber": "ielts--mock1_tl_p2",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/mock1_p2.mp3",
+              "stem": "<p>Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context Part 2 listening stem context </p>",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 500,
+                  "endTime": 6200,
+                  "entext": "SPEAKER: Welcome to Part 2 of the IELTS Listening mock test."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 14000,
+                  "entext": "SPEAKER: Note carefully the key details for questions 11 to 20."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "11"
+                },
+                {
+                  "displayName": "12"
+                },
+                {
+                  "displayName": "13"
+                },
+                {
+                  "displayName": "14"
+                },
+                {
+                  "displayName": "15"
+                },
+                {
+                  "displayName": "16"
+                },
+                {
+                  "displayName": "17"
+                },
+                {
+                  "displayName": "18"
+                },
+                {
+                  "displayName": "19"
+                },
+                {
+                  "displayName": "20"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "mock1_tl_p2_q11",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>11 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer11"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer11 for question 11.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q12",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>12 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer12"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer12 for question 12.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q13",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>13 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer13"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer13 for question 13.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q14",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>14 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer14"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer14 for question 14.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q15",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>15 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer15"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer15 for question 15.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q16",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>16 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer16"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer16 for question 16.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q17",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>17 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer17"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer17 for question 17.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q18",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>18 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer18"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer18 for question 18.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q19",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>19 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer19"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer19 for question 19.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p2_q20",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>20 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer20"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer20 for question 20.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_part2"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p3",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 9103,
+              "category": "listen",
+              "ieltsName": "剑18 模考1 Part 3",
+              "questionName": "Part 3",
+              "serialNumber": "ielts--mock1_tl_p3",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/mock1_p3.mp3",
+              "stem": "<p>Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context Part 3 listening stem context </p>",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 500,
+                  "endTime": 6200,
+                  "entext": "SPEAKER: Welcome to Part 3 of the IELTS Listening mock test."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 14000,
+                  "entext": "SPEAKER: Note carefully the key details for questions 21 to 30."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "21"
+                },
+                {
+                  "displayName": "22"
+                },
+                {
+                  "displayName": "23"
+                },
+                {
+                  "displayName": "24"
+                },
+                {
+                  "displayName": "25"
+                },
+                {
+                  "displayName": "26"
+                },
+                {
+                  "displayName": "27"
+                },
+                {
+                  "displayName": "28"
+                },
+                {
+                  "displayName": "29"
+                },
+                {
+                  "displayName": "30"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "mock1_tl_p3_q21",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>21 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer21"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer21 for question 21.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q22",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>22 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer22"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer22 for question 22.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q23",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>23 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer23"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer23 for question 23.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q24",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>24 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer24"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer24 for question 24.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q25",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>25 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer25"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer25 for question 25.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q26",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>26 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer26"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer26 for question 26.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q27",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>27 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer27"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer27 for question 27.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q28",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>28 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer28"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer28 for question 28.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q29",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>29 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer29"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer29 for question 29.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p3_q30",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>30 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer30"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer30 for question 30.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_part3"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p4",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 9104,
+              "category": "listen",
+              "ieltsName": "剑18 模考1 Part 4",
+              "questionName": "Part 4",
+              "serialNumber": "ielts--mock1_tl_p4",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/mock1_p4.mp3",
+              "stem": "<p>Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context Part 4 listening stem context </p>",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 500,
+                  "endTime": 6200,
+                  "entext": "SPEAKER: Welcome to Part 4 of the IELTS Listening mock test."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 14000,
+                  "entext": "SPEAKER: Note carefully the key details for questions 31 to 40."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "31"
+                },
+                {
+                  "displayName": "32"
+                },
+                {
+                  "displayName": "33"
+                },
+                {
+                  "displayName": "34"
+                },
+                {
+                  "displayName": "35"
+                },
+                {
+                  "displayName": "36"
+                },
+                {
+                  "displayName": "37"
+                },
+                {
+                  "displayName": "38"
+                },
+                {
+                  "displayName": "39"
+                },
+                {
+                  "displayName": "40"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "mock1_tl_p4_q31",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>31 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer31"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer31 for question 31.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q32",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>32 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer32"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer32 for question 32.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q33",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>33 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer33"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer33 for question 33.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q34",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>34 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer34"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer34 for question 34.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q35",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>35 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer35"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer35 for question 35.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q36",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>36 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer36"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer36 for question 36.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q37",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>37 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer37"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer37 for question 37.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q38",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>38 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer38"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer38 for question 38.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q39",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>39 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer39"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer39 for question 39.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p4_q40",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>40 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer40"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer40 for question 40.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_part4"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/mockTest/question/getQuestionByCode?questionCode=ielts--mock1_tl_p1",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 9101,
+              "category": "listen",
+              "ieltsName": "剑18 模考1 Part 1",
+              "questionName": "Part 1",
+              "serialNumber": "ielts--mock1_tl_p1",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/mock1_p1.mp3",
+              "stem": "<p>Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context Part 1 listening stem context </p>",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 500,
+                  "endTime": 6200,
+                  "entext": "SPEAKER: Welcome to Part 1 of the IELTS Listening mock test."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 14000,
+                  "entext": "SPEAKER: Note carefully the key details for questions 1 to 10."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "1"
+                },
+                {
+                  "displayName": "2"
+                },
+                {
+                  "displayName": "3"
+                },
+                {
+                  "displayName": "4"
+                },
+                {
+                  "displayName": "5"
+                },
+                {
+                  "displayName": "6"
+                },
+                {
+                  "displayName": "7"
+                },
+                {
+                  "displayName": "8"
+                },
+                {
+                  "displayName": "9"
+                },
+                {
+                  "displayName": "10"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "mock1_tl_p1_q1",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>1 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer1"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer1 for question 1.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q2",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>2 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer2"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer2 for question 2.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q3",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>3 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer3"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer3 for question 3.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q4",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>4 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer4"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer4 for question 4.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q5",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>5 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer5"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer5 for question 5.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q6",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>6 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer6"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer6 for question 6.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q7",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>7 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer7"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer7 for question 7.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q8",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>8 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer8"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer8 for question 8.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q9",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>9 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer9"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer9 for question 9.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "mock1_tl_p1_q10",
+                    "questionType": "listening_gap_filling",
+                    "question": {
+                      "stem": "<p>10 Complete the note with one word: {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "answer10"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Audio explicitly mentions answer10 for question 10.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1500
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:55010",
+        "status": "accepted"
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_reclick_part1"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 4,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "require_all_captures_same_fingerprint": true,
+      "expected_fingerprints": [
+        "koolearn:listening:result:55010"
+      ],
+      "require_zero_uncaught_errors": true,
+      "checkpoints": {
+        "after_part1": {
+          "captureCount": 1
+        },
+        "after_part2": {
+          "captureCount": 2
+        },
+        "after_part3": {
+          "captureCount": 3
+        },
+        "after_part4": {
+          "captureCount": 4
+        },
+        "after_reclick_part1": {
+          "captureCount": 4
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 4,
+      "expected_draft_kind": "objective",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "require_zero_richness_regression": true,
+      "require_richness_upgrade": true,
+      "final_db": {
+        "practice_log_count": 1,
+        "question_item_count": 40,
+        "practice_material_count": 4
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "question_count": 10,
+          "distinct_parts": [
+            1
+          ]
+        },
+        {
+          "index": 1,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "question_count": 20,
+          "distinct_parts": [
+            1,
+            2
+          ]
+        },
+        {
+          "index": 2,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "question_count": 30,
+          "distinct_parts": [
+            1,
+            2,
+            3
+          ]
+        },
+        {
+          "index": 3,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "question_count": 40,
+          "raw_score": 32,
+          "q_nums_range": [
+            1,
+            40
+          ],
+          "distinct_parts": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "min_material_count": 4,
+          "min_audio_url_count": 4
+        }
+      ]
+    }
+  }
+}

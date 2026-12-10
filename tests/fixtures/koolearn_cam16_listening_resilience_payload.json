@@ -1,0 +1,207 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/listen/result/?id=4202&test=90003001&source=order",
+  "page_title": "出国留学英语考试培训_托福网课_雅思辅导_GRE_GMAT_SAT_ACT_新东方在线出国留学",
+  "skill_hint": "listening",
+  "source_fingerprint": "koolearn:listening:result:90003001",
+  "route_context": {
+    "passage_key": "listen:4202",
+    "entity_id": "4202",
+    "result_id": "90003001",
+    "label_id": "1097",
+    "skill_seg": "listen",
+    "serial_number": "ielts--app_c16_tl_t1_p2"
+  },
+  "dom": {
+    "title": "剑16 Test 1 Part 2",
+    "headings": ["剑16 Test 1 Part 2"],
+    "breadcrumbs": [],
+    "score_summary": "",
+    "text_excerpt": "",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": []
+  },
+  "pinned_cache": [],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/label/getIeltsTreeName?questionCode=ielts--app_c16_tl_t1_p2",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:00:01Z",
+      "passage_key": "listen:4202",
+      "body": {
+        "code": 0,
+        "data": {
+          "ieltsTreeName": "剑16"
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/_next/data/build2026/ielts/listen/answer.json?id=9999",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:00:02Z",
+      "passage_key": "listen:9999",
+      "entity_id": "9999",
+      "body": {
+        "pageProps": {
+          "question": {
+            "id": "9999",
+            "ieltsName": "剑19 Test 4 Part 4",
+            "questionName": "Test 4 Part 4",
+            "category": "listen",
+            "question": {
+              "children": [
+                {
+                  "serialNumber": "wrong_passage",
+                  "questionType": "listening_gap_filling",
+                  "question": {
+                    "stem": "<p>Unrelated prefetched question {{response}}</p>",
+                    "validation": { "valid_response": { "value": ["wrong"] } }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=4202&labelId=1097",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:00:03Z",
+      "passage_key": "listen:4202",
+      "entity_id": "4202",
+      "body": {
+        "code": 0,
+        "data": {
+          "questionInfo": {
+            "id": 4202,
+            "category": "listen",
+            "questionName": "Test 1 Part 2",
+            "serialNumber": "ielts--app_c16_tl_t1_p2",
+            "audioUrl": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3",
+            "lyric": [
+              {
+                "sortNum": 1,
+                "startTime": 1200,
+                "endTime": 6400,
+                "entext": "GUIDE: Welcome to Stevenson&#8217;s factory tour."
+              },
+              {
+                "sortNum": 2,
+                "startTime": 6500,
+                "endTime": 12000,
+                "entext": "GUIDE: The main entrance is right opposite the harbour."
+              }
+            ],
+            "questionIndex": [
+              { "displayName": "15" },
+              { "displayName": "16" },
+              { "displayName": "21" },
+              { "displayName": "22" },
+              { "displayName": "23" },
+              { "displayName": "24" }
+            ],
+            "question": {
+              "children": [
+                {
+                  "serialNumber": "c16_p2_intro_banner",
+                  "questionType": "instruction",
+                  "question": {
+                    "stem": "<p>You will hear a manager introducing the factory layout.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_p2_map",
+                  "questionType": "listening_map",
+                  "question": {
+                    "stem": "<p>Questions 15-16. Label the map below. Write the correct letter, <strong>A-G</strong>.</p><p><img src=\"https://uploadimg.koolearn.com/ielts/cam16_t1_p2_map.png\" alt=\"Stevenson Map\" /><img src=\"https://img.koocdn.com/vip-04-banner.png\" alt=\"VIP\" /></p><p>15 Factory entrance {{response}}</p><p>16 Reception {{response}}</p>",
+                    "validation": {
+                      "valid_response": {
+                        "value": ["H;h;", "G;g;"]
+                      }
+                    }
+                  }
+                },
+                {
+                  "serialNumber": "c16_p3_multi",
+                  "questionType": "listening_multi_choice",
+                  "question": {
+                    "stem": "<p>Questions 21-22. Choose <strong>TWO</strong> letters, <strong>A-E</strong>. Which two things do the students agree about?</p>",
+                    "options": [
+                      { "value": "A", "label": "A. Timing" },
+                      { "value": "B", "label": "B. Budget" },
+                      { "value": "C", "label": "C. Materials" },
+                      { "value": "D", "label": "D. Staffing" },
+                      { "value": "E", "label": "E. Equipment" }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": ["C", "E"]
+                      }
+                    }
+                  }
+                },
+                {
+                  "serialNumber": "c16_p3_table",
+                  "questionType": "listening_table",
+                  "question": {
+                    "stem": "<p>Questions 23-24. Complete the table below.</p><table><tr><th>Year</th><th>Milestone</th></tr><tr><td>1995</td><td><span>23</span><span>{{response}}</span>, &pound;50 &hellip;</td></tr><tr><td>2001</td><td>Architect&#8217;s plan: <span>24</span><span>{{response}}</span></td></tr></table>",
+                    "validation": {
+                      "valid_response": {
+                        "value": ["practice;practise;", "harbour;harbor;"]
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90003001",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:00:04Z",
+      "passage_key": "listen:4202",
+      "result_id": "90003001",
+      "body": {
+        "code": 0,
+        "data": [
+          {
+            "childQuestionCode": "c16_p2_map",
+            "userAnswer": ["h", "F"],
+            "useTime": 180
+          },
+          {
+            "childQuestionCode": "c16_p3_multi",
+            "userAnswer": ["B", "C"],
+            "userResults": ["1", "0"],
+            "useTime": 120
+          },
+          {
+            "childQuestionCode": "c16_p3_table",
+            "userAnswer": ["practise", "harbor"],
+            "useTime": 140
+          }
+        ]
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90003001",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:00:05Z",
+      "passage_key": "listen:4202",
+      "result_id": "90003001",
+      "body": {
+        "code": 0,
+        "data": []
+      }
+    }
+  ]
+}

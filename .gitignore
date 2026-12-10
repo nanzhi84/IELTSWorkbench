@@ -1,0 +1,29 @@
+# Universal Harness runtime & verification sandboxes
+work/
+artifacts/
+
+# macOS & SwiftPM build outputs
+.DS_Store
+app/.build/
+app/.swiftpm/
+dist/
+
+# Personal local SQLite database, backups & attachments (keep data/.gitkeep tracked)
+data/*.db*
+data/*.sqlite*
+data/attachments/
+data/backups/
+!data/.gitkeep
+
+# SQLite WAL runtime sidecar files
+*.db-wal
+*.db-shm
+
+# Python test caches & virtual environments
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Local environment overrides
+.env
+*.local.env

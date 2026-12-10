@@ -1,0 +1,18 @@
+# AGENTS.md
+
+`IELTS Workbench` 是本地原生 macOS 雅思备考工作台，采用 SwiftUI + WKWebView + 本地 SQLite 单一数据源架构，目标分与阶段底线在数据库 `settings` 表中按需配置。
+
+## 验证命令
+
+```bash
+harness watch --timeout 30s -- harness doctor
+harness watch --timeout 5m -- swift build --package-path app -Xswiftc -warnings-as-errors
+harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v
+```
+
+## 领域红线
+
+- **零后台 AI/CLI 与外部付费 API**：严禁调用 `agy -p`、拉起 Agent 子进程或请求外部 LLM API；智能复盘、批改、补释、口语模考与计划更新一律由用户手动打开本地 AI Coding Agent（如 Antigravity、Claude Code、Codex）触发（详见 [docs/runbooks/agy-workflow.md](docs/runbooks/agy-workflow.md)）。
+- **单一在线题源与零云端上传**：`刷题` 仅接入新东方在线雅思（`ielts.koolearn.com` / `liuxue.koolearn.com`）3 个入口，屏蔽站内查词与星标云端上传，禁止多站点书签池、重复快录弹窗与非授权批量爬虫。
+- **同源词句表（`study_clips`）**：单词、短语、分句与整句统一存入本地 `study_clips`（原句配选区高亮，不拆分生词/句子两套结构）；不提供导出（Anki/CSV）、不自建离线词典或重型 SRS 排程器。
+- **原始作答真实留档**：保留逐题原始作答、作文原文、口语转译与 `is_guessed` 标记，禁止伪造练习数据或篡改历史成绩。

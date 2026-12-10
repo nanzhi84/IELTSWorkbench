@@ -1,0 +1,90 @@
+{
+  "id": "fault_incomplete_nack_backoff_exhaustion",
+  "category": "zero_silent_drop_faults",
+  "title": "Incomplete NACK backoff exhaustion emits incomplete_exhausted",
+  "description": "Swift NACKs 'incomplete' across 3 exponential backoffs (1s/2s/4s); bridge MUST retry 3 times and emit autoCaptureFailed('incomplete_exhausted') with retries=3.",
+  "kind": "fault_zero_silent_drop",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/listen/result/?id=4298&test=90009002",
+    "pageTitle": "剑18 Test 3 Listening Part 1",
+    "html": "<html><head><title>剑18 Test 3 Listening Part 1</title></head><body><h1>剑18 Test 3 Listening Part 1</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90009002",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "testResultId": 90009002,
+            "userResultList": []
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:90009002",
+        "status": "incomplete"
+      },
+      {
+        "type": "advance",
+        "ms": 1200
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:90009002",
+        "status": "incomplete"
+      },
+      {
+        "type": "advance",
+        "ms": 2200
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:90009002",
+        "status": "incomplete"
+      },
+      {
+        "type": "advance",
+        "ms": 4200
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:90009002",
+        "status": "incomplete"
+      },
+      {
+        "type": "advance",
+        "ms": 500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_exhausted"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "none",
+    "persist": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 4,
+      "failure_count": 1,
+      "expected_failure_reasons": [
+        "incomplete_exhausted"
+      ],
+      "expected_failure_retries": 3,
+      "min_dispatched_js_retries": 3,
+      "expected_trigger_sources_contain": [
+        "incomplete_retry"
+      ],
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true
+    }
+  }
+}

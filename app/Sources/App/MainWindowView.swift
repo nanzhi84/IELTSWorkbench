@@ -1,0 +1,361 @@
+import AppKit
+import IELTSData
+import IELTSViews
+import IELTSWeb
+import QuartzCore
+import SwiftUI
+
+struct MainWindowView: View {
+    @ObservedObject var controller: WorkbenchController
+    @State private var mountedTabs: Set<SidebarTab>
+    @State private var captureCoordinator = WorkbenchCaptureCoordinator()
+    @Namespace private var sidebarNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(controller: WorkbenchController) {
+        self._controller = ObservedObject(wrappedValue: controller)
+        self._mountedTabs = State(initialValue: [controller.selectedTab])
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebarView.frame(width: DS.Space.sidebarWidth).frame(maxHeight: .infinity)
+            detailSurface
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.Color.canvas)
+                .overlay(alignment: .bottomTrailing) {
+                    WorkbenchToastOverlay(toastStore: controller.toastStore) { controller.dismissNotice() }
+                }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .frame(minWidth: 1024, minHeight: 680)
+        .background(DS.Color.canvas)
+        .background(WindowChromeConfigurator(controller: controller, captureCoordinator: captureCoordinator))
+        .onAppear { controller.webController.isPracticeSurfaceVisible = (controller.selectedTab == .practice) }
+        .onChange(of: controller.selectedTab) { oldTab, newTab in
+            if oldTab != newTab {
+                DesktopMenuManager.shared.closeActiveMenu(animated: false)
+                LocalDictionaryPopoverPresenter.shared.dismiss()
+                if let window = NSApp.keyWindow ?? NSApp.mainWindow, window.firstResponder !== window { window.makeFirstResponder(nil) }
+            }
+            let isPractice = (newTab == .practice)
+            controller.webController.isPracticeSurfaceVisible = isPractice
+            mountedTabs.insert(newTab)
+            if !isPractice, controller.webController.activeSelectionClip != nil { controller.webController.activeSelectionClip = nil }
+        }
+    }
+
+    private var sidebarView: some View {
+        VStack(alignment: .leading, spacing: DS.Space.s1) {
+            ForEach(SidebarTab.allCases) { tab in
+                SidebarRowButton(
+                    tab: tab, isSelected: controller.selectedTab == tab, indicatorNamespace: sidebarNamespace,
+                    captureBadgeStore: tab == .practice ? controller.captureBadgeStore : nil,
+                    action: { controller.selectedTab = tab }
+                )
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, DS.Space.s3)
+        .padding(.top, DS.Space.sidebarTopInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(DS.Color.surface)
+        .animation(DS.Motion.tabIndicatorAnimation(reduceMotion: reduceMotion), value: controller.selectedTab)
+    }
+
+    @ViewBuilder
+    private var detailSurface: some View {
+        if let errorDetail = controller.dbInitError, controller.databaseManager == nil {
+            VStack(spacing: DS.Space.s6) {
+                Reicon(.warning, color: DS.Color.ink)
+                Text("无法打开本地数据库").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+                Text(errorDetail).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                    .lineSpacing(DS.Font.lineSpacingBodyMultiline).multilineTextAlignment(.center).textSelection(.enabled)
+                HStack(spacing: DS.Space.s3) {
+                    DSPrimaryButton(controller.isDatabaseLoading ? "重试中" : "重试", isDisabled: controller.isDatabaseLoading) {
+                        controller.retryDatabaseInitialization()
+                    }
+                    DSTextButton("打开数据目录") { controller.revealDataDirectoryInFinder() }
+                }
+            }
+            .frame(maxWidth: 480).padding(DS.Space.pageInset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
+        } else {
+            persistentTabsContainer
+        }
+    }
+
+    private func isMounted(_ tab: SidebarTab) -> Bool { mountedTabs.contains(tab) || controller.selectedTab == tab }
+
+    private var persistentTabsContainer: some View {
+        let active = controller.selectedTab
+        return ZStack {
+            DashboardTabHost(dashboardStore: controller.dashboardStore, controller: controller, isActive: active == .dashboard)
+                .tabSurface(isActive: active == .dashboard)
+            if let db = controller.databaseManager {
+                if isMounted(.practice) {
+                    PracticeTabHost(
+                        controller: controller, practiceStore: controller.practiceStore,
+                        badgeStore: controller.captureBadgeStore, databaseManager: db, isActive: active == .practice
+                    )
+                    .tabSurface(isActive: active == .practice)
+                }
+                if isMounted(.review) {
+                    ReviewTabHost(
+                        controller: controller, reviewStore: controller.reviewStore, databaseManager: db, isActive: active == .review
+                    )
+                    .tabSurface(isActive: active == .review)
+                }
+                if isMounted(.clips) {
+                    ClipsTabHost(controller: controller, clipsStore: controller.clipsStore, databaseManager: db, isActive: active == .clips)
+                        .tabSurface(isActive: active == .clips)
+                }
+            } else if active != .dashboard {
+                DSLoadingState().background(DS.Color.canvas).zIndex(1)
+            }
+        }
+    }
+}
+
+private extension View {
+    func tabSurface(isActive: Bool) -> some View {
+        self.intentRevealActive(isActive)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DS.Color.canvas)
+            .opacity(isActive ? 1 : 0)
+            .allowsHitTesting(isActive)
+            .accessibilityHidden(!isActive)
+            .zIndex(isActive ? 1 : 0)
+    }
+}
+
+// MARK: - Scoped Leaf Tab & Overlay Hosts (Eliminate Cross-Tab Re-Evaluation)
+
+private struct WorkbenchToastOverlay: View {
+    @ObservedObject var toastStore: WorkbenchToastStore
+    let onDismiss: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if let toast = toastStore.activeToast {
+                DSStatusPill(message: toast.message, kind: toast.kind, onDismiss: onDismiss)
+                    .padding(.trailing, DS.Space.s6)
+                    .padding(.bottom, DS.Space.s6)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: toastStore.activeToast)
+    }
+}
+
+private struct PracticeSidebarIndicatorDot: View {
+    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
+
+    var body: some View {
+        if badgeStore.value > 0 {
+            Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2).accessibilityLabel("有待确认抓取")
+        }
+    }
+}
+
+private struct DashboardTabHost: View {
+    @ObservedObject var dashboardStore: WorkbenchDashboardStore
+    let controller: WorkbenchController
+    let isActive: Bool
+
+    var body: some View {
+        DashboardView(
+            snapshot: dashboardStore.snapshot, preparedModel: dashboardStore.preparedModel,
+            observabilityRecorder: controller.observabilityRecorder,
+            onToggleTask: { controller.handleTogglePlanTask($0) },
+            onSelectListeningError: { controller.openSkillReviewDrilldown(skill: .listening, errorCode: $0) },
+            onSelectReadingError: { controller.openSkillReviewDrilldown(skill: .reading, errorCode: $0) },
+            onSelectSkillReview: { controller.openSkillReviewDrilldown(skill: $0, errorCode: nil) },
+            onNavigateTaskTarget: { controller.handleNavigateTaskTarget($0) }
+        )
+        .intentRevealActive(isActive)
+    }
+}
+
+private struct PracticeTabHost: View {
+    let controller: WorkbenchController
+    @ObservedObject var practiceStore: WorkbenchValueStore<CaptureDraft?>
+    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
+    let databaseManager: DatabaseManager
+    let isActive: Bool
+
+    var body: some View {
+        PracticeStudioView(
+            controller: controller.webController, databaseManager: databaseManager,
+            observabilityRecorder: controller.observabilityRecorder,
+            presentedDraft: practiceStore.binding, isActive: isActive, pendingAutoCaptureCount: badgeStore.binding,
+            onCaptureSaved: { controller.notifyCaptureSaved(skill: $0, fingerprint: $1) },
+            onClipSaved: { controller.notifyExternalClipSaved() },
+            onShowNotice: { controller.showNotice($0, kind: $1) }
+        )
+    }
+}
+
+private struct ReviewTabHost: View {
+    let controller: WorkbenchController
+    @ObservedObject var reviewStore: WorkbenchReviewStore
+    let databaseManager: DatabaseManager
+    let isActive: Bool
+
+    var body: some View {
+        ReviewView(
+            databaseManager: databaseManager,
+            selectedSegment: Binding(get: { reviewStore.selectedSegment }, set: { reviewStore.setSelectedSegment($0) }),
+            listeningErrorFilter: Binding(get: { reviewStore.listeningErrorFilter }, set: { reviewStore.setListeningErrorFilter($0) }),
+            readingErrorFilter: Binding(get: { reviewStore.readingErrorFilter }, set: { reviewStore.setReadingErrorFilter($0) }),
+            refreshToken: reviewStore.refreshVersion, isActive: isActive, navigationRequest: reviewStore.navigationRequest,
+            observabilityRecorder: controller.observabilityRecorder,
+            onDataMutated: { controller.notifyDomainMutated(affectsDashboard: true) },
+            onClipSaved: { controller.notifyExternalClipSaved() },
+            onShowNotice: { controller.showNotice($0, kind: $1 ? .error : .info) },
+            onShowTypedNotice: { controller.showNotice($0, kind: $1) }
+        )
+    }
+}
+
+private struct ClipsTabHost: View {
+    let controller: WorkbenchController
+    @ObservedObject var clipsStore: WorkbenchClipsStore
+    let databaseManager: DatabaseManager
+    let isActive: Bool
+
+    var body: some View {
+        VocabClipsView(
+            databaseManager: databaseManager, refreshToken: clipsStore.refreshVersion, isActive: isActive,
+            observabilityRecorder: controller.observabilityRecorder,
+            onClipsMutated: { controller.notifyDomainMutated(affectsDashboard: $0) },
+            onShowNotice: { controller.showNotice($0, kind: $1) }
+        )
+    }
+}
+
+// MARK: - Sidebar Row & Window Chrome
+
+private struct SidebarRowButton: View {
+    let tab: SidebarTab
+    let isSelected: Bool
+    let indicatorNamespace: Namespace.ID
+    let captureBadgeStore: WorkbenchValueStore<Int>?
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        DSPressableButton(action: action) { isPressed in
+            let engaged = isSelected || isHovered || isPressed
+            let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
+            let hoverFill = isPressed ? DS.Color.fillPressed : (isHovered ? DS.Color.fillHover : Color.clear)
+            HStack(spacing: DS.Space.s3) {
+                Reicon(tab.icon, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
+                Text(tab.title).font(isSelected ? DS.Font.bodyStrong : DS.Font.body)
+                    .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
+                Spacer(minLength: 0)
+                if let captureBadgeStore { PracticeSidebarIndicatorDot(badgeStore: captureBadgeStore) }
+            }
+            .padding(.horizontal, DS.Space.s3)
+            .frame(height: DS.Space.sidebarRowHeight)
+            .background {
+                ZStack {
+                    if !isSelected {
+                        shape.fill(hoverFill).animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                    } else {
+                        shape.fill(DS.Color.fillSelected)
+                            .matchedGeometryEffect(id: "sidebar-active-pill", in: indicatorNamespace)
+                            .transition(.identity)
+                    }
+                }
+            }
+            .contentShape(shape)
+        }
+        .onHover { if isHovered != $0 { isHovered = $0 } }
+        .accessibilityLabel(tab.title)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct WindowChromeConfigurator: NSViewRepresentable {
+    let controller: WorkbenchController
+    let captureCoordinator: WorkbenchCaptureCoordinator
+
+    final class Coordinator {
+        var configuredWindowNumber: Int?
+        var hasScheduledFirstFrame = false
+        private var observers: [NSObjectProtocol] = []
+        private var lastReportedVisibility: Bool?
+        deinit { removeObservers() }
+
+        func removeObservers() {
+            observers.forEach(NotificationCenter.default.removeObserver)
+            observers.removeAll()
+        }
+
+        private func observe(_ names: [Notification.Name], object: AnyObject?, handler: @escaping @MainActor () -> Void) {
+            observers += names.map {
+                NotificationCenter.default.addObserver(forName: $0, object: object, queue: .main) { _ in MainActor.assumeIsolated(handler) }
+            }
+        }
+
+        @MainActor
+        func observeVisibility(of window: NSWindow, controller: WorkbenchController) {
+            removeObservers()
+            let report: @MainActor () -> Void = { [weak self, weak window, weak controller] in
+                guard let self, let window, let controller else { return }
+                let visible = !NSApp.isHidden && !window.isMiniaturized
+                guard self.lastReportedVisibility != visible else { return }
+                self.lastReportedVisibility = visible
+                controller.handleWindowVisibilityChanged(isVisible: visible)
+            }
+            observe([NSWindow.didMiniaturizeNotification, NSWindow.didDeminiaturizeNotification], object: window, handler: report)
+            observe([NSApplication.didHideNotification, NSApplication.didUnhideNotification], object: NSApp, handler: report)
+            observe([NSApplication.didBecomeActiveNotification], object: NSApp) { [weak controller] in
+                controller?.handleAppDidBecomeActive()
+            }
+            report()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        configureIfNeeded(for: view, coordinator: context.coordinator)
+        return view
+    }
+    func updateNSView(_ nsView: NSView, context: Context) { configureIfNeeded(for: nsView, coordinator: context.coordinator) }
+
+    private func configureIfNeeded(for view: NSView, coordinator: Coordinator) {
+        if let window = view.window { applyOnce(to: window, coordinator: coordinator) }
+        else {
+            DispatchQueue.main.async { [weak view, weak coordinator] in
+                if let window = view?.window, let coordinator { applyOnce(to: window, coordinator: coordinator) }
+            }
+        }
+    }
+
+    private func applyOnce(to window: NSWindow, coordinator: Coordinator) {
+        if coordinator.configuredWindowNumber != window.windowNumber {
+            coordinator.configuredWindowNumber = window.windowNumber
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.styleMask.insert(.fullSizeContentView)
+            window.isMovableByWindowBackground = false
+            coordinator.observeVisibility(of: window, controller: controller)
+        }
+        if !coordinator.hasScheduledFirstFrame {
+            coordinator.hasScheduledFirstFrame = true
+            let targetController = controller
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak targetController] in
+                DispatchQueue.main.async { [weak targetController] in targetController?.notifyFirstFrameRendered() }
+            }
+            CATransaction.commit()
+        }
+        captureCoordinator.attach(window: window, controller: controller)
+    }
+}

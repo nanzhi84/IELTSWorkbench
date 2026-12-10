@@ -1,0 +1,274 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/speak/answer?id=1353&type=part23&questionNo=3&test=88101&test2=88102",
+  "page_title": "当季新题 Describe a helpful person - 新东方在线雅思",
+  "skill_hint": "speaking",
+  "source_fingerprint": "koolearn:speaking:part23:1353:2026-12-07",
+  "route_context": {
+    "passage_key": "speak:1353",
+    "entity_id": "1353",
+    "result_id": "88101",
+    "label_id": "",
+    "skill_seg": "speak",
+    "serial_number": ""
+  },
+  "dom": {
+    "title": "当季新题 Describe a helpful person",
+    "headings": [
+      "Describe a person who helped you"
+    ],
+    "breadcrumbs": [
+      "雅思真经",
+      "口语 Part 2&3"
+    ],
+    "score_summary": "",
+    "text_excerpt": "Describe a person who helped you. Why do some people like to help others?",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": [
+      "https://example.invalid/speaking/prompts/season_a_p2.mp3",
+      "https://example.invalid/speaking/prompts/season_a_p3_q1.mp3",
+      "https://example.invalid/speaking/prompts/season_a_p3_q2.mp3"
+    ],
+    "writing": null,
+    "speaking": {
+      "stems": [
+        "Do you think children should be taught to help others at school?"
+      ],
+      "prompt_audio_urls": [
+        "https://example.invalid/speaking/prompts/season_a_p3_q2.mp3"
+      ],
+      "recorded_audio_urls": [
+        "https://example.invalid/speaking/recordings/ieltsRecord_1796700800000.mp3"
+      ]
+    },
+    "next_data_hint": {
+      "page": "/ielts/speak/answer",
+      "query": {
+        "id": "1353",
+        "type": "part23"
+      }
+    },
+    "next_data_question": null,
+    "next_data_speaking_list": null
+  },
+  "pinned_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/label/orderQuestionList?parentLabelId=1353",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:18:00.000Z",
+      "passage_key": "speak:1353",
+      "entity_id": "1353",
+      "body": {
+        "status": 0,
+        "data": [
+          {
+            "labelName": "Describe a person who helped you",
+            "ieltsQuestionInfoVos": [
+              {
+                "id": 8001,
+                "questionCode": "ielts--season_ky_1353_p2"
+              },
+              {
+                "id": 8002,
+                "questionCode": "ielts--season_ky_1353_p3"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=8001",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:18:01.000Z",
+      "passage_key": "speak:8001",
+      "entity_id": "8001",
+      "body": {
+        "status": 0,
+        "data": {
+          "questionInfo": {
+            "id": 8001,
+            "labelId": 1353,
+            "serialNumber": "ielts--season_ky_1353_p2",
+            "ieltsName": "当季口语 Part 2&3",
+            "questionName": "Describe a person who helped you",
+            "questionType": "oral",
+            "question": {
+              "stem": "<strong>Describe a person who helped you in an important situation.</strong> <br> <br>You should say: <br>who this person is <br>how they helped you <br>what the result was <br>and explain how you felt about their help.",
+              "listenUrl": [
+                "https://example.invalid/speaking/prompts/season_a_p2.mp3"
+              ],
+              "listen_text": "Describe a person who helped you in an important situation.",
+              "recording_time": {
+                "time": "120",
+                "type": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=8002",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:18:02.000Z",
+      "passage_key": "speak:8002",
+      "entity_id": "8002",
+      "body": {
+        "status": 0,
+        "data": {
+          "questionInfo": {
+            "id": 8002,
+            "labelId": 1353,
+            "serialNumber": "ielts--season_ky_1353_p3",
+            "ieltsName": "当季口语 Part 2&3",
+            "questionName": "Describe a person who helped you",
+            "questionType": "oral",
+            "question": {
+              "stem": "<p>Helping others</p>",
+              "listenUrl": [],
+              "children": [
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--season_ky_1353_p3__1",
+                    "question": {
+                      "stem": "<p>Why do some people like to help others?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/season_a_p3_q1.mp3"
+                      ],
+                      "listen_text": "Why do some people like to help others?",
+                      "recording_time": {
+                        "time": "45",
+                        "type": 1
+                      }
+                    }
+                  }
+                },
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--season_ky_1353_p3__2",
+                    "question": {
+                      "stem": "<p>Do you think children should be taught to help others at school?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/season_a_p3_q2.mp3"
+                      ],
+                      "listen_text": "Do you think children should be taught to help others at school?",
+                      "recording_time": {
+                        "time": "45",
+                        "type": 1
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:20:00.000Z",
+      "passage_key": "speak:1353",
+      "request_body": {
+        "labelId": 1353,
+        "timeConsuming": 115000,
+        "parentQuestionCode": "ielts--season_ky_1353_p2",
+        "childQuestionCode": "ielts--season_ky_1353_p2",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700700000.mp3",
+        "recordingTimeConsuming": 112000,
+        "from": "oral_answer"
+      },
+      "body": {
+        "status": 0,
+        "data": 88101
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/recordingWall/getAnswerByResultId?resultId=88101",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:20:05.000Z",
+      "passage_key": "speak:1353",
+      "result_id": "88101",
+      "body": {
+        "status": 0,
+        "data": [
+          {
+            "childQuestionCode": "ielts--season_ky_1353_p2",
+            "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700700000.mp3"
+          }
+        ]
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:20:50.000Z",
+      "passage_key": "speak:1353",
+      "request_body": {
+        "labelId": 1353,
+        "timeConsuming": 42000,
+        "parentQuestionCode": "ielts--season_ky_1353_p3",
+        "childQuestionCode": "ielts--season_ky_1353_p3__1",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700750000.mp3",
+        "recordingTimeConsuming": 38400,
+        "from": "oral_answer"
+      },
+      "body": {
+        "status": 0,
+        "data": 88102
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:21:40.000Z",
+      "passage_key": "speak:1353",
+      "request_body": {
+        "labelId": 1353,
+        "timeConsuming": 44000,
+        "parentQuestionCode": "ielts--season_ky_1353_p3",
+        "childQuestionCode": "ielts--season_ky_1353_p3__2",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700800000.mp3",
+        "recordingTimeConsuming": 41200,
+        "from": "oral_answer",
+        "testResultId": 88102
+      },
+      "body": {
+        "status": 0,
+        "data": 88102
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/recordingWall/getAnswerByResultId?resultId=88102",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:21:45.000Z",
+      "passage_key": "speak:1353",
+      "result_id": "88102",
+      "body": {
+        "status": 0,
+        "data": [
+          {
+            "childQuestionCode": "ielts--season_ky_1353_p3__1",
+            "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700750000.mp3"
+          },
+          {
+            "childQuestionCode": "ielts--season_ky_1353_p3__2",
+            "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700800000.mp3"
+          }
+        ]
+      }
+    }
+  ]
+}

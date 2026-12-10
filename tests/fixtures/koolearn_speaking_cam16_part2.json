@@ -1,0 +1,104 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/speak/4180.html?type=part2&tab=my",
+  "page_title": "剑16 Test 1 Part 2 旅游景点 - 新东方在线雅思",
+  "skill_hint": "speaking",
+  "source_fingerprint": "koolearn:speaking:q:4180:2026-12-07",
+  "route_context": {
+    "passage_key": "speak:4180",
+    "entity_id": "4180",
+    "result_id": "",
+    "label_id": "",
+    "skill_seg": "speak",
+    "serial_number": "ielts--c16_ky_t1_p2"
+  },
+  "dom": {
+    "title": "剑16 Test 1 Part 2 旅游景点",
+    "headings": [
+      "剑16 Test 1 Part 2"
+    ],
+    "breadcrumbs": [
+      "雅思真题",
+      "剑16",
+      "Test 1 Part 2"
+    ],
+    "score_summary": "",
+    "text_excerpt": "Describe a tourist attraction you enjoyed visiting. You should say: what this tourist attraction is, when and why you visited it, what you did there, and explain why you enjoyed visiting this tourist attraction.",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": [
+      "https://example.invalid/speaking/prompts/p2_cue.mp3"
+    ],
+    "writing": null,
+    "speaking": {
+      "stems": [
+        "Describe a tourist attraction you enjoyed visiting.\n\nYou should say:\nwhat this tourist attraction is\nwhen and why you visited it\nwhat you did there\nand explain why you enjoyed visiting this tourist attraction."
+      ],
+      "prompt_audio_urls": [
+        "https://example.invalid/speaking/prompts/p2_cue.mp3"
+      ],
+      "recorded_audio_urls": [
+        "https://example.invalid/speaking/recordings/ieltsRecord_1796700400000.mp3"
+      ]
+    },
+    "next_data_hint": {
+      "page": "/ielts/speak/[id]",
+      "query": {
+        "id": "4180.html",
+        "type": "part2",
+        "tab": "my"
+      }
+    },
+    "next_data_question": null,
+    "next_data_speaking_list": [
+      {
+        "id": 4180,
+        "labelId": 1081,
+        "type": "part2",
+        "parentQuestionCode": "ielts--c16_ky_t1_p2",
+        "serialNumber": "ielts--c16_ky_t1_p2",
+        "ieltsName": "剑16 Test 1 Part 2",
+        "questionName": "旅游景点",
+        "questionType": "oral",
+        "question": {
+          "stem": "<strong>Describe a tourist attraction you enjoyed visiting.</strong> <br> <br>You should say: <br>what this tourist attraction is <br>when and why you visited it <br>what you did there <br>and explain why you enjoyed visiting this tourist attraction.",
+          "listenUrl": [
+            "https://example.invalid/speaking/prompts/p2_cue.mp3"
+          ],
+          "listen_text": "Describe a tourist attraction you enjoyed visiting.",
+          "recording_time": {
+            "time": "120",
+            "type": 1
+          }
+        }
+      }
+    ]
+  },
+  "pinned_cache": [],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/recordingWall/studentList?labelId=1081&parentQuestionCode=ielts--c16_ky_t1_p2&childQuestionCode=ielts--c16_ky_t1_p2&pageSize=20&pageNo=1",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:15:10.000Z",
+      "passage_key": "speak:4180",
+      "body": {
+        "status": 0,
+        "data": {
+          "totalCount": 1,
+          "resultList": [
+            {
+              "id": 70022,
+              "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700400000.mp3",
+              "recordingTime": 108400,
+              "createTimeNum": 1796700400000,
+              "auditStatus": 1,
+              "supportTimes": 0,
+              "isSupport": 0,
+              "userType": 0
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

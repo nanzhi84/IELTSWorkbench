@@ -1,0 +1,34 @@
+{
+  "practiced_date": "2026-12-08",
+  "topic_title": "科技与日常 / Part 2 创新产品",
+  "duration_min": 14,
+  "band_overall": 6.5,
+  "fc_score": 6.5,
+  "lr_score": 6.5,
+  "gra_score": 6.0,
+  "p_score": 6.5,
+  "summary_md": "整体流利度稳定，Part 3 抽象延展时偶发主谓一致失误，建议加强虚拟条件句与精准学术搭配。",
+  "turns": [
+    {
+      "part": 1,
+      "turn_order": 1,
+      "examiner_question": "Do you use technology often in your daily studies?",
+      "user_transcript": "Yes, I rely on my laptop and tablet every day for reading academic papers and organizing revision notes.",
+      "turn_feedback": "自然流畅；可将 organizing revision notes 升档为 consolidating my study notes。"
+    },
+    {
+      "part": 2,
+      "turn_order": 1,
+      "examiner_question": "Describe an innovative product that made your life easier.",
+      "user_transcript": "I would like to talk about noise-cancelling headphones which help me concentrate in crowded libraries and cafes.",
+      "turn_feedback": "切题清晰；建议补充具体场景细节以延长展开时间。"
+    },
+    {
+      "part": 3,
+      "turn_order": 1,
+      "examiner_question": "Do you think older generations find modern technology harder to adopt?",
+      "user_transcript": "Sometimes they feels overwhelmed because interfaces change rapidly without clear guidance.",
+      "turn_feedback": "语法纠错：they feels -> they feel；overwhelmed 用词准确。"
+    }
+  ]
+}

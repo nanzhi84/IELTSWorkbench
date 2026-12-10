@@ -1,0 +1,79 @@
+{
+  "rootAllowlist": [
+    "app",
+    "scripts",
+    "data"
+  ],
+  "architecture": {
+    "layers": [
+      {
+        "name": "data",
+        "path": "app/Sources/Data",
+        "allowImportsFrom": []
+      },
+      {
+        "name": "web",
+        "path": "app/Sources/Web",
+        "allowImportsFrom": [
+          "data"
+        ]
+      },
+      {
+        "name": "views",
+        "path": "app/Sources/Views",
+        "allowImportsFrom": [
+          "data",
+          "web"
+        ]
+      },
+      {
+        "name": "app",
+        "path": "app/Sources/App",
+        "allowImportsFrom": [
+          "data",
+          "web",
+          "views"
+        ]
+      },
+      {
+        "name": "corecli",
+        "path": "app/Sources/CoreCLI",
+        "allowImportsFrom": [
+          "data",
+          "web"
+        ]
+      }
+    ],
+    "coreCleanliness": [
+      {
+        "paths": [
+          "app/Sources/Data"
+        ],
+        "forbiddenPatterns": [
+          "koolearn\\.com",
+          "xdf\\.cn",
+          "ielts\\.koolearn",
+          "document\\.querySelector",
+          "querySelectorAll",
+          "getElementById",
+          "getElementsByClassName",
+          "WKWebView",
+          "WKUserScript",
+          "WKContentRuleList"
+        ]
+      },
+      {
+        "paths": [
+          "app/Sources",
+          "scripts"
+        ],
+        "forbiddenPatterns": [
+          "\\bagy\\s+-p\\b",
+          "api\\.openai\\.com",
+          "api\\.anthropic\\.com",
+          "generativelanguage\\.googleapis\\.com"
+        ]
+      }
+    ]
+  }
+}

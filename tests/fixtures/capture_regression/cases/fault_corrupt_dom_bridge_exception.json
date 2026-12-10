@@ -1,0 +1,161 @@
+{
+  "id": "fault_corrupt_dom_bridge_exception",
+  "category": "zero_silent_drop_faults",
+  "title": "Corrupt DOM exception emits autoCaptureFailed('bridge_exception') with 0 silent drops",
+  "description": "Injects a hostile DOM node whose getter throws TypeError during capture; hardened bridge catches it, increments diagnostics.js_errors, and emits autoCaptureFailed('bridge_exception').",
+  "kind": "fault_zero_silent_drop",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/read/result/?id=4297&test=90009003&source=order",
+    "pageTitle": "剑16 Test 2 Passage 3",
+    "html": "<html><head><title>剑16 Test 2 Passage 3</title></head><body><div>Result container</div></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "corruptDom",
+        "mode": "hostile_node"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90009003",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "childQuestionCode": "c16_t2_r_p3_mcq_27",
+              "userAnswer": [
+                "B"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 105
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_mcq_28",
+              "userAnswer": [
+                "C"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 105
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_mcq_29",
+              "userAnswer": [
+                "A"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 105
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_mcq_30",
+              "userAnswer": [
+                "D"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 105
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_summary",
+              "userAnswer": [
+                "humility",
+                "perspectives",
+                "compromise",
+                "observer",
+                "justice"
+              ],
+              "userResults": [
+                "1",
+                "1",
+                "1",
+                "1",
+                "1"
+              ],
+              "useTime": 460
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_tfng_36",
+              "userAnswer": [
+                "FALSE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_tfng_37",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_tfng_38",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_tfng_39",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p3_tfng_40",
+              "userAnswer": [
+                "FALSE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 90
+            }
+          ]
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_bridge_exception"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "none",
+    "persist": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 0,
+      "failure_count": 1,
+      "expected_failure_reasons": [
+        "bridge_exception"
+      ],
+      "max_failure_at_ms": 2000,
+      "min_js_errors": 1,
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true
+    }
+  }
+}

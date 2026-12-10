@@ -1,0 +1,128 @@
+{
+  "id": "writing_task2_revision_redispatch",
+  "category": "writing_stability",
+  "title": "Writing Task 2 revision re-dispatch with reused writingNoteId",
+  "description": "Re-submitting an edited Task 2 essay with the same writingNoteId re-dispatches v2 and updates the single writing_submissions row cleanly without duplication.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/write/answer/?id=4193",
+    "pageTitle": "剑16 Test 2 Task 2",
+    "html": "<html><head><title>剑16 Test 2 Task 2</title></head><body><div class=\"style_stem-question__a\"><p>Some people argue public libraries are no longer necessary due to digital technology. Do you agree or disagree?</p></div><div class=\"user-answer-card\"><textarea>Public libraries remain essential civic spaces that guarantee equal access to reliable information.\n\nEven with smartphones, many residents rely on libraries for quiet study spaces and community programs.</textarea></div></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+        "requestBody": {
+          "writingNoteId": 66101,
+          "questionId": 4193,
+          "content": "Public libraries remain essential civic spaces that guarantee equal access to reliable information.\n\nEven with smartphones, many residents rely on libraries for quiet study spaces and community programs.",
+          "status": 1
+        },
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "writingNoteId": 66101
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:writing:note:66101",
+        "status": "accepted"
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_v1"
+      },
+      {
+        "type": "setHtml",
+        "html": "<html><head><title>剑16 Test 2 Task 2</title></head><body><div class=\"style_stem-question__a\"><p>Some people argue public libraries are no longer necessary due to digital technology. Do you agree or disagree?</p></div><div class=\"user-answer-card\"><textarea>Public libraries remain essential civic spaces that guarantee equal access to reliable information across all generations.\n\nEven in an era of ubiquitous smartphones, residents depend on libraries for quiet study rooms, digital literacy workshops, and curated academic databases.\n\nTherefore, municipal governments should sustain library budgets rather than treating physical branches as obsolete.</textarea></div></body></html>"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+        "requestBody": {
+          "writingNoteId": 66101,
+          "questionId": 4193,
+          "content": "Public libraries remain essential civic spaces that guarantee equal access to reliable information across all generations.\n\nEven in an era of ubiquitous smartphones, residents depend on libraries for quiet study rooms, digital literacy workshops, and curated academic databases.\n\nTherefore, municipal governments should sustain library budgets rather than treating physical branches as obsolete.",
+          "status": 1
+        },
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "writingNoteId": 66101
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_v2"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 2,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "require_all_captures_same_fingerprint": true,
+      "expected_fingerprints": [
+        "koolearn:writing:note:66101"
+      ],
+      "require_zero_uncaught_errors": true,
+      "checkpoints": {
+        "after_v1": {
+          "captureCount": 1
+        },
+        "after_v2": {
+          "captureCount": 2
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 2,
+      "expected_draft_kind": "writing",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "require_zero_richness_regression": true,
+      "require_richness_upgrade": true,
+      "final_db": {
+        "writing_submission_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "writing",
+          "task_type": "task2",
+          "min_paragraphs": 2,
+          "min_word_count": 25
+        },
+        {
+          "index": 1,
+          "draft_kind": "writing",
+          "task_type": "task2",
+          "min_paragraphs": 3,
+          "min_word_count": 50,
+          "essay_contains": "municipal governments should sustain library budgets"
+        }
+      ]
+    }
+  }
+}

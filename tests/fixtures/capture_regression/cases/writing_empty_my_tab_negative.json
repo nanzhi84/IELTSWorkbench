@@ -1,0 +1,110 @@
+{
+  "id": "writing_empty_my_tab_negative",
+  "category": "writing_stability",
+  "title": "Empty /ielts/write/4192.html?tab=my negative case (zero spurious captures)",
+  "description": "Reproduces obs_capture_runs id=1 regression guard: opening ?tab=my with empty note list or draft-only status=0 note MUST NOT emit any capture or snapshot_fallback.",
+  "kind": "negative_route",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/write/4192.html?tab=my",
+    "pageTitle": "Task 2 C16-T1-T2答案及解析_雅思写作练习",
+    "html": "<html><head><title>Task 2 C16-T1-T2答案及解析</title></head><body><div class=\"style_stem-question__a\"><p>In some countries, people research the history of their house.</p></div></body></html>",
+    "startMs": 1796700000000,
+    "nextData": {
+      "page": "/ielts/write/[questionCode]",
+      "query": {
+        "questionCode": "4192.html",
+        "tab": "my"
+      },
+      "props": {
+        "pageProps": {
+          "question": {
+            "id": 4192,
+            "questionName": "剑16",
+            "type": "analysis"
+          }
+        }
+      }
+    },
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/writeModelEssay/getTeacherModelEssay?questionCode=ielts--c16_xz_t1_t2",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "id": 386,
+            "questionCode": "ielts--c16_xz_t1_t2",
+            "teacherAnswer": "Model essay text."
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+        "responseBody": {
+          "status": 0,
+          "message": "SUCCESS",
+          "data": {
+            "count": 0,
+            "list": []
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 2500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_empty_list"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "count": 1,
+            "list": [
+              {
+                "id": 1001,
+                "status": 0,
+                "content": "Unfinished draft"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 3000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_draft_only"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "none",
+    "persist": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 0,
+      "failure_count": 0,
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true,
+      "checkpoints": {
+        "after_empty_list": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "after_draft_only": {
+          "captureCount": 0,
+          "failureCount": 0
+        }
+      }
+    }
+  }
+}

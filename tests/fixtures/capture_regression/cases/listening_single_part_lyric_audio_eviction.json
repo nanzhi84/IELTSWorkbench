@@ -1,0 +1,459 @@
+{
+  "id": "listening_single_part_lyric_audio_eviction",
+  "category": "objective_resilience",
+  "title": "Listening single-part with lyric timestamps, audio URL & 20-API ring eviction",
+  "description": "Loads listening getQuestionData (lyric timestamps + audioUrl + map image + multi-MCQ + table), floods 20 noisy APIs to evict the 15-entry ring buffer, then captures via pinned_cache rescue.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/listen/answer/?id=4202&labelId=1097",
+    "pageTitle": "剑16 Test 1 Part 2",
+    "html": "<html><head><title>剑16 Test 1 Part 2</title></head><body><h1>剑16 Test 1 Part 2</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/getIeltsTreeName?questionCode=ielts--app_c16_tl_t1_p2",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "ieltsTreeName": "剑16"
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=4202&labelId=1097",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 4202,
+              "category": "listen",
+              "questionName": "Test 1 Part 2",
+              "serialNumber": "ielts--app_c16_tl_t1_p2",
+              "audioUrl": "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3",
+              "lyric": [
+                {
+                  "sortNum": 1,
+                  "startTime": 1200,
+                  "endTime": 6400,
+                  "entext": "GUIDE: Welcome to Stevenson&#8217;s factory tour."
+                },
+                {
+                  "sortNum": 2,
+                  "startTime": 6500,
+                  "endTime": 12000,
+                  "entext": "GUIDE: The main entrance is right opposite the harbour."
+                }
+              ],
+              "questionIndex": [
+                {
+                  "displayName": "15"
+                },
+                {
+                  "displayName": "16"
+                },
+                {
+                  "displayName": "21"
+                },
+                {
+                  "displayName": "22"
+                },
+                {
+                  "displayName": "23"
+                },
+                {
+                  "displayName": "24"
+                }
+              ],
+              "question": {
+                "children": [
+                  {
+                    "serialNumber": "c16_p2_intro_banner",
+                    "questionType": "instruction",
+                    "question": {
+                      "stem": "<p>You will hear a manager introducing the factory layout.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_p2_map",
+                    "questionType": "listening_map",
+                    "question": {
+                      "stem": "<p>Questions 15-16. Label the map below. Write the correct letter, <strong>A-G</strong>.</p><p><img src=\"https://uploadimg.koolearn.com/ielts/cam16_t1_p2_map.png\" alt=\"Stevenson Map\" /><img src=\"https://img.koocdn.com/vip-04-banner.png\" alt=\"VIP\" /></p><p>15 Factory entrance {{response}}</p><p>16 Reception {{response}}</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "H;h;",
+                            "G;g;"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_p3_multi",
+                    "questionType": "listening_multi_choice",
+                    "question": {
+                      "stem": "<p>Questions 21-22. Choose <strong>TWO</strong> letters, <strong>A-E</strong>. Which two things do the students agree about?</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "A. Timing"
+                        },
+                        {
+                          "value": "B",
+                          "label": "B. Budget"
+                        },
+                        {
+                          "value": "C",
+                          "label": "C. Materials"
+                        },
+                        {
+                          "value": "D",
+                          "label": "D. Staffing"
+                        },
+                        {
+                          "value": "E",
+                          "label": "E. Equipment"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "C",
+                            "E"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_p3_table",
+                    "questionType": "listening_table",
+                    "question": {
+                      "stem": "<p>Questions 23-24. Complete the table below.</p><table><tr><th>Year</th><th>Milestone</th></tr><tr><td>1995</td><td><span>23</span><span>{{response}}</span>, &pound;50 &hellip;</td></tr><tr><td>2001</td><td>Architect&#8217;s plan: <span>24</span><span>{{response}}</span></td></tr></table>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "practice;practise;",
+                            "harbour;harbor;"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=0",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 0
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=1",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 1
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=2",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 2
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=3",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 3
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=4",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 4
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=5",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 5
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=6",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 6
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=7",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 7
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=8",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 8
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=9",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 9
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=10",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 10
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=11",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 11
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=12",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 12
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=13",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 13
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=14",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 14
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=15",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 15
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=16",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 16
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=17",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 17
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=18",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 18
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/paper?noise=19",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "noiseIndex": 19
+          }
+        }
+      },
+      {
+        "type": "pushState",
+        "url": "/ielts/listen/result/?id=4202&test=90003001&source=order",
+        "html": "<html><head><title>剑16 Test 1 Part 2</title></head><body><h1>剑16 Test 1 Part 2</h1></body></html>"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90003001",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "childQuestionCode": "c16_p2_map",
+              "userAnswer": [
+                "h",
+                "F"
+              ],
+              "useTime": 180
+            },
+            {
+              "childQuestionCode": "c16_p3_multi",
+              "userAnswer": [
+                "B",
+                "C"
+              ],
+              "userResults": [
+                "1",
+                "0"
+              ],
+              "useTime": 120
+            },
+            {
+              "childQuestionCode": "c16_p3_table",
+              "userAnswer": [
+                "practise",
+                "harbor"
+              ],
+              "useTime": 140
+            }
+          ]
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1200
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:listening:result:90003001",
+        "status": "accepted"
+      },
+      {
+        "type": "advance",
+        "ms": 500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_evicted_rescue"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 1,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprints": [
+        "koolearn:listening:result:90003001"
+      ],
+      "require_evicted_result_api_or_pinned_rescue": true,
+      "require_zero_uncaught_errors": true
+    },
+    "layer2": {
+      "task_count": 1,
+      "expected_draft_kind": "objective",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 1,
+      "allowed_anomaly_codes": [
+        "question_number_gap"
+      ],
+      "require_db_integrity": true,
+      "final_db": {
+        "practice_log_count": 1,
+        "question_item_count": 6,
+        "practice_material_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "objective",
+          "skill": "listening",
+          "test_name": "剑16 Test 1 Part 2",
+          "question_count": 6,
+          "raw_score": 4,
+          "min_material_count": 1,
+          "min_content_blocks": 2,
+          "required_audio_url_substring": "cam16_t1_p2.mp3",
+          "required_image_url_substring": "cam16_t1_p2_map.png",
+          "forbidden_image_url_substring": "vip-04-banner"
+        }
+      ]
+    }
+  }
+}

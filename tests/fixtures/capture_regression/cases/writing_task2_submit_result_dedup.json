@@ -1,0 +1,167 @@
+{
+  "id": "writing_task2_submit_result_dedup",
+  "category": "writing_stability",
+  "title": "Writing Task 2 answer-submit + result-route deduplication & paragraphs",
+  "description": "Draft autosave stays silent, formal saveUserNote(status=1) flushes on fast 80ms redirect to /write/result, /result getUserNoteList deduplicates with identical hash fingerprint and preserves all 3 paragraphs.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/write/answer/?id=4192",
+    "pageTitle": "剑16 C16-T1-T2_雅思写作练习「新东方雅思官方网校」",
+    "html": "<html><head><title>剑16 C16-T1-T2_雅思写作练习「新东方雅思官方网校」</title></head><body><div class=\"style_stem-question__a\"><p>You should spend about 40 minutes on this task.</p><p>In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.</p><p>What are the reasons for this? How can people research this?</p></div><div class=\"user-answer-card\"><textarea>In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in. \n\nThere are several reasons behind this trend. First, digital archives and local libraries have made historical property records far easier to search than in previous decades. \n\nIn conclusion, researching a building's past connects modern residents with neighbourhood heritage and can be accomplished through public records and older relatives.</textarea></div></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=4192",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 4192,
+              "serialNumber": "ielts--c16_xz_t1_t2",
+              "ieltsName": "剑16 Test 1 Task 2",
+              "questionName": "C16-T1-T2",
+              "stem": "<p>You should spend about 40 minutes on this task.</p><p>In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.</p><p>What are the reasons for this? How can people research this?</p>"
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+        "requestBody": {
+          "questionId": 4192,
+          "content": "In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.",
+          "status": 0
+        },
+        "responseBody": {
+          "status": 0,
+          "message": "SUCCESS",
+          "data": true
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_draft_autosave"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/writeModelEssay/saveUserNote",
+        "requestBody": {
+          "questionId": 4192,
+          "content": "In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in. \n\nThere are several reasons behind this trend. First, digital archives and local libraries have made historical property records far easier to search than in previous decades. \n\nIn conclusion, researching a building's past connects modern residents with neighbourhood heritage and can be accomplished through public records and older relatives.",
+          "status": 1
+        },
+        "responseBody": {
+          "status": 0,
+          "message": "SUCCESS",
+          "data": true
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 80
+      },
+      {
+        "type": "pushState",
+        "url": "/ielts/write/result/?id=4192",
+        "html": "<html><head><title>雅思写作练习_新东方雅思官方网校</title></head><body><h1>剑16</h1><div class=\"style_stem-question__a\"><p>You should spend about 40 minutes on this task.</p><p>In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.</p><p>What are the reasons for this? How can people research this?</p></div><div class=\"style_my-answer-warp__x\"><div class=\"style_text-box__y\"><p>In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.\n\nThere are several reasons behind this trend. First, digital archives and local libraries have made historical property records far easier to search than in previous decades.\n\nIn conclusion, researching a building's past connects modern residents with neighbourhood heritage and can be accomplished through public records and older relatives.</p></div></div></body></html>"
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_leave_flush"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionCode=ielts--c16_xz_t1_t2",
+        "responseBody": {
+          "status": 0,
+          "message": "SUCCESS",
+          "data": {
+            "count": 1,
+            "list": [
+              {
+                "id": 98765,
+                "questionCode": "ielts--c16_xz_t1_t2",
+                "content": "In some countries, more and more people are becoming interested in finding out about the history of the house or building they live in.\n\nThere are several reasons behind this trend. First, digital archives and local libraries have made historical property records far easier to search than in previous decades.\n\nIn conclusion, researching a building's past connects modern residents with neighbourhood heritage and can be accomplished through public records and older relatives.",
+                "status": 1,
+                "useTime": 1410,
+                "wordCount": 77
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 2000
+      },
+      {
+        "type": "manualCapture",
+        "name": "result_manual"
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_result_dedup"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 1,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprint_prefixes": [
+        "koolearn:writing:hash:"
+      ],
+      "require_manual_capture_matches_last_fp": true,
+      "require_zero_uncaught_errors": true,
+      "checkpoints": {
+        "after_draft_autosave": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "after_leave_flush": {
+          "captureCount": 1,
+          "failureCount": 0
+        },
+        "after_result_dedup": {
+          "captureCount": 1,
+          "failureCount": 0
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 1,
+      "expected_draft_kind": "writing",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "final_db": {
+        "writing_submission_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "writing",
+          "task_type": "task2",
+          "test_name": "剑16 Test 1 Task 2",
+          "min_paragraphs": 3,
+          "min_word_count": 70,
+          "essay_contains": "There are several reasons behind this trend. First, digital archives and local libraries have made historical property records far easier to search than in previous decades."
+        }
+      ]
+    }
+  }
+}

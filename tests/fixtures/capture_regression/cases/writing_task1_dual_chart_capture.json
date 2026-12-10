@@ -1,0 +1,116 @@
+{
+  "id": "writing_task1_dual_chart_capture",
+  "category": "writing_stability",
+  "title": "Writing Task 1 dual-chart images + prompt + essay capture",
+  "description": "Captures Task 1 result (4191 / 55601) with two chart images (excluding VIP badge noise), C16-T1-T1 title normalization, and multi-paragraph HTML essay.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/write/result/?id=4191&test=55601",
+    "pageTitle": "出国留学英语考试培训_新东方在线出国留学",
+    "html": "<html><head><title>出国留学英语考试培训</title></head><body><h1>剑16</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/getIeltsTreeName?labelId=1097",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "ieltsTreeName": "剑16"
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=4191",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 4191,
+              "questionName": "C16-T1-T1",
+              "stem": "<p>The charts below show the changes in ownership of electrical appliances and amount of time spent doing housework in households in one country between 1920 and 2019.</p><p>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</p><p><img src=\"https://uploadimg.koolearn.com/ielts/c16_t1_t1_chart1.png\" alt=\"Chart 1\" /><img src=\"https://uploadimg.koolearn.com/ielts/c16_t1_t1_chart2.png\" alt=\"Chart 2\" /><img src=\"https://img.koocdn.com/vip-04-badge.png\" alt=\"VIP\" /></p>"
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4191",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "writingNoteId": 55500,
+              "questionId": 4191,
+              "status": 0,
+              "updateTime": 1700000000,
+              "content": "Old incomplete draft."
+            },
+            {
+              "writingNoteId": 55601,
+              "questionId": 4191,
+              "status": 1,
+              "updateTime": 1700005000,
+              "useTime": 1210,
+              "content": "<p>The two line graphs compare electrical appliance ownership and weekly housework hours from 1920 to 2019.</p><p>Overall, household access to washing machines, refrigerators, and vacuum cleaners rose substantially, while weekly housework declined sharply.</p>"
+            }
+          ]
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1200
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:writing:result:55601",
+        "status": "accepted"
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_task1"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 1,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprint_prefixes": [
+        "koolearn:writing:"
+      ],
+      "require_zero_uncaught_errors": true
+    },
+    "layer2": {
+      "task_count": 1,
+      "expected_draft_kind": "writing",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "final_db": {
+        "writing_submission_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "writing",
+          "task_type": "task1",
+          "test_name": "剑16 Test 1 Task 1",
+          "min_paragraphs": 2,
+          "min_word_count": 30,
+          "expected_image_count": 2,
+          "required_image_url_substring": "c16_t1_t1_chart1.png",
+          "required_extra_image_substring": "c16_t1_t1_chart2.png",
+          "forbidden_image_url_substring": "vip-04-badge"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,96 @@
+{
+  "single_word_cases": [
+    {
+      "label": "middle_sentence_word",
+      "selected_text": "ubiquitous",
+      "block_text": "Early environmental sensors were bulky and expensive to deploy. Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring. Cities now collect real-time noise data at minimal cost.",
+      "expected_sentence": "Smartphone sensors have become ubiquitous in modern urban infrastructure monitoring.",
+      "expected_start": 31,
+      "expected_end": 41
+    },
+    {
+      "label": "first_sentence_word",
+      "selected_text": "resilient",
+      "block_text": "Coastal salt marshes build resilient natural barriers against winter storms! Planners previously relied almost exclusively on concrete sea walls.",
+      "expected_sentence": "Coastal salt marshes build resilient natural barriers against winter storms!",
+      "expected_start": 27,
+      "expected_end": 36
+    },
+    {
+      "label": "last_sentence_word",
+      "selected_text": "feasible",
+      "block_text": "Did early transit models account for suburban sprawl? Later simulations proved that electrified bus corridors were commercially feasible.",
+      "expected_sentence": "Later simulations proved that electrified bus corridors were commercially feasible.",
+      "expected_start": 74,
+      "expected_end": 82
+    }
+  ],
+  "multi_granularity_cases": [
+    {
+      "label": "multi_word_phrase",
+      "selected_text": "give rise to",
+      "block_text": "Shifting rainfall patterns threaten river basins. Prolonged coastal erosion can give rise to severe habitat loss across tidal estuaries. Conservationists urge stricter zoning rules.",
+      "expected_sentence": "Prolonged coastal erosion can give rise to severe habitat loss across tidal estuaries.",
+      "expected_start": 30,
+      "expected_end": 42
+    },
+    {
+      "label": "subordinate_clause",
+      "selected_text": "although the initial capital outlay remained prohibitive",
+      "block_text": "Voters debated transit funding for years. Municipal planners expanded tram lines, although the initial capital outlay remained prohibitive. Ridership doubled within five years.",
+      "expected_sentence": "Municipal planners expanded tram lines, although the initial capital outlay remained prohibitive.",
+      "expected_start": 40,
+      "expected_end": 96
+    },
+    {
+      "label": "full_sentence_exact",
+      "selected_text": "Rapid urbanisation has placed unprecedented strain on municipal water networks.",
+      "block_text": "Population forecasts shifted markedly after 2000. Rapid urbanisation has placed unprecedented strain on municipal water networks. Desalination plants offer only a partial remedy.",
+      "expected_sentence": "Rapid urbanisation has placed unprecedented strain on municipal water networks.",
+      "expected_start": 0,
+      "expected_end": 79
+    }
+  ],
+  "abbreviation_cases": [
+    {
+      "label": "abbrev_dr",
+      "selected_text": "mangroves",
+      "block_text": "Field teams sampled three estuaries. According to Dr. Eleanor Vance, coastal mangroves absorb three times more carbon than inland forests. Subsequent surveys confirmed her findings.",
+      "expected_sentence": "According to Dr. Eleanor Vance, coastal mangroves absorb three times more carbon than inland forests.",
+      "expected_start": 40,
+      "expected_end": 49
+    },
+    {
+      "label": "abbrev_mr",
+      "selected_text": "reception desk",
+      "block_text": "Welcome to the marine archive. Ask for Mr. Kemp at the reception desk before noon. He will issue your visitor pass.",
+      "expected_sentence": "Ask for Mr. Kemp at the reception desk before noon.",
+      "expected_start": 24,
+      "expected_end": 38
+    },
+    {
+      "label": "abbrev_eg",
+      "selected_text": "utility batteries",
+      "block_text": "Wind generation fluctuates daily. Renewable grids rely on storage technologies, e.g. pumped hydro and utility batteries, to balance demand. Peak tariffs otherwise rise sharply.",
+      "expected_sentence": "Renewable grids rely on storage technologies, e.g. pumped hydro and utility batteries, to balance demand.",
+      "expected_start": 68,
+      "expected_end": 85
+    },
+    {
+      "label": "abbrev_ie",
+      "selected_text": "short private trips",
+      "block_text": "Congestion charges reshaped commuter choices. The policy targeted non-essential journeys, i.e. short private trips under three kilometres, during peak hours. Commuters shifted quickly to rail.",
+      "expected_sentence": "The policy targeted non-essential journeys, i.e. short private trips under three kilometres, during peak hours.",
+      "expected_start": 49,
+      "expected_end": 68
+    },
+    {
+      "label": "abbrev_us",
+      "selected_text": "aquifer depletion",
+      "block_text": "Satellite gravimetry tracks groundwater reserves. Data from the U.S. Geological Survey revealed rapid aquifer depletion across arid basins. Local municipalities introduced metering rules.",
+      "expected_sentence": "Data from the U.S. Geological Survey revealed rapid aquifer depletion across arid basins.",
+      "expected_start": 52,
+      "expected_end": 69
+    }
+  ]
+}

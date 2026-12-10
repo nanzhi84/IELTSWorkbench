@@ -1,0 +1,250 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179&questionNo=4&test=998877",
+  "page_title": "剑16 Test 1 Part 1 口语练习 - 新东方在线雅思",
+  "skill_hint": "speaking",
+  "source_fingerprint": "koolearn:speaking:q:4179:2026-12-07",
+  "route_context": {
+    "passage_key": "speak:4179",
+    "entity_id": "4179",
+    "result_id": "998877",
+    "label_id": "",
+    "skill_seg": "speak",
+    "serial_number": "ielts--c16_ky_t1_p1"
+  },
+  "dom": {
+    "title": "剑16 Test 1 Part 1",
+    "headings": [
+      "剑16 Test 1 Part 1",
+      "Work or study"
+    ],
+    "breadcrumbs": [
+      "雅思真题",
+      "剑16",
+      "Test 1 Part 1"
+    ],
+    "score_summary": "",
+    "text_excerpt": "Who do you spend most of your time studying with? What kinds of things do you study with other people? Are there times when you study better by yourself? Is it important to like the people you study with?",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": [
+      "https://example.invalid/speaking/prompts/p1_q1.mp3",
+      "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3"
+    ],
+    "writing": null,
+    "speaking": {
+      "stems": [
+        "Is it important to like the people you study with?"
+      ],
+      "prompt_audio_urls": [
+        "https://example.invalid/speaking/prompts/p1_q4.mp3"
+      ],
+      "recorded_audio_urls": [
+        "https://example.invalid/speaking/recordings/ieltsRecord_1796700180000.mp3"
+      ]
+    },
+    "next_data_hint": {
+      "page": "/ielts/speak/answer",
+      "query": {
+        "id": "4179"
+      }
+    },
+    "next_data_question": null,
+    "next_data_speaking_list": null
+  },
+  "pinned_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=4179",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:07:10.000Z",
+      "passage_key": "speak:4179",
+      "entity_id": "4179",
+      "body": {
+        "status": 0,
+        "data": {
+          "questionInfo": {
+            "id": 4179,
+            "labelId": 1081,
+            "serialNumber": "ielts--c16_ky_t1_p1",
+            "ieltsName": "剑16 Test 1 Part 1",
+            "questionName": "Work or study",
+            "questionType": "oral",
+            "question": {
+              "stem": "<p>Work or study</p>",
+              "listenUrl": [],
+              "children": [
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--c16_ky_t1_p1__1",
+                    "question": {
+                      "stem": "<p>Who do you spend most of your time studying with?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/p1_q1.mp3"
+                      ],
+                      "listen_text": "Who do you spend most of your time studying with?",
+                      "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q1.mp3",
+                      "recording_time": {
+                        "time": "30",
+                        "type": 1
+                      }
+                    }
+                  }
+                },
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--c16_ky_t1_p1__2",
+                    "question": {
+                      "stem": "<p>What kinds of things do you study with other people?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/p1_q2.mp3"
+                      ],
+                      "listen_text": "What kinds of things do you study with other people?",
+                      "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q2.mp3",
+                      "recording_time": {
+                        "time": "30",
+                        "type": 1
+                      }
+                    }
+                  }
+                },
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--c16_ky_t1_p1__3",
+                    "question": {
+                      "stem": "<p>Are there times when you study better by yourself?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/p1_q3.mp3"
+                      ],
+                      "listen_text": "Are there times when you study better by yourself?",
+                      "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q3.mp3",
+                      "recording_time": {
+                        "time": "30",
+                        "type": 1
+                      }
+                    }
+                  }
+                },
+                {
+                  "questionInfo": {
+                    "serialNumber": "ielts--c16_ky_t1_p1__4",
+                    "question": {
+                      "stem": "<p>Is it important to like the people you study with?</p>",
+                      "listenUrl": [
+                        "https://example.invalid/speaking/prompts/p1_q4.mp3"
+                      ],
+                      "listen_text": "Is it important to like the people you study with?",
+                      "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q4.mp3",
+                      "recording_time": {
+                        "time": "30",
+                        "type": 1
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/label/getIeltsTreeName?category=oral&questionCode=ielts--c16_ky_t1_p1",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-08T07:07:11.000Z",
+      "passage_key": "speak:4179",
+      "body": {
+        "status": 0,
+        "data": {
+          "ieltsTreeName": "剑16 Test 1 Part 1",
+          "questionName": "Work or study"
+        }
+      }
+    }
+  ],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:08:21.000Z",
+      "passage_key": "speak:4179",
+      "request_body": {
+        "labelId": 1081,
+        "timeConsuming": 35000,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3",
+        "recordingTimeConsuming": 30020,
+        "from": "oral_answer"
+      },
+      "body": {
+        "status": 0,
+        "data": 998877
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:09:10.000Z",
+      "passage_key": "speak:4179",
+      "request_body": {
+        "labelId": 1081,
+        "timeConsuming": 28000,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "childQuestionCode": "ielts--c16_ky_t1_p1__2",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700050000.mp3",
+        "recordingTimeConsuming": 24500,
+        "from": "oral_answer",
+        "testResultId": 998877
+      },
+      "body": {
+        "status": 0,
+        "data": 998877
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:10:05.000Z",
+      "passage_key": "speak:4179",
+      "request_body": {
+        "labelId": 1081,
+        "timeConsuming": 26000,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "childQuestionCode": "ielts--c16_ky_t1_p1__3",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700105000.mp3",
+        "recordingTimeConsuming": 22100,
+        "from": "oral_answer",
+        "testResultId": 998877
+      },
+      "body": {
+        "status": 0,
+        "data": 998877
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/study/submitOralAnswer",
+      "method": "POST",
+      "status": 200,
+      "timestamp": "2026-12-08T07:11:20.000Z",
+      "passage_key": "speak:4179",
+      "request_body": {
+        "labelId": 1081,
+        "timeConsuming": 31000,
+        "parentQuestionCode": "ielts--c16_ky_t1_p1",
+        "childQuestionCode": "ielts--c16_ky_t1_p1__4",
+        "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700180000.mp3",
+        "recordingTimeConsuming": 27300,
+        "from": "oral_answer",
+        "testResultId": 998877
+      },
+      "body": {
+        "status": 0,
+        "data": 998877
+      }
+    }
+  ]
+}

@@ -1,0 +1,516 @@
+{
+  "id": "reading_cold_load_ssr_next_data",
+  "category": "objective_resilience",
+  "title": "Cold-load SSR /ielts/read/result (__NEXT_DATA__ + delayed DOM)",
+  "description": "Cold-loads /ielts/read/result in readyState=loading with SSR __NEXT_DATA__ question & result data and delayed DOM hydration; no post-nav XHR.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/read/result/?id=4220&test=90001004&source=order",
+    "pageTitle": "剑16 Test 2 Passage 1",
+    "html": "<html><head><title>剑16 Test 2 Passage 1</title></head><body><div class=\"loading\">Loading...</div></body></html>",
+    "initialReadyState": "loading",
+    "startMs": 1796700000000,
+    "nextData": {
+      "page": "/ielts/read/result",
+      "query": {
+        "id": "4220",
+        "test": "90001004",
+        "source": "order"
+      },
+      "props": {
+        "pageProps": {
+          "question": {
+            "id": 4220,
+            "category": "read",
+            "ieltsName": "剑16 Test 2 Passage 1",
+            "questionName": "Test 2 Passage 1",
+            "serialNumber": "ielts--app_c16_yd_t2_p1",
+            "stem": "<h2>The Timber Beacons of Northport</h2><p>Along the rocky headlands surrounding the fictional harbor of Northport, coastal communities maintained tall timber signal beacons for more than eight centuries. Field surveys have documented 42 surviving posthole sites across the northern peninsulas, with most concentrated along windward sandstone ridges.</p><p>Historical sketches depict square towers, tripod frames, slatted lanterns, and stone-footed platforms. Although most standing reconstructions date from the last two hundred years, archival clues point to much earlier coastal warning networks.</p><p>The best-preserved example is the Northport Ridge Beacon overlooking the outer estuary. Recent tree-ring analysis on waterlogged base timbers indicates that the structure is significantly older than the sixteenth-century date once assigned by regional chronicles.</p><p>Scholars remain divided over the neighboring Saltmarsh Signal Frame further east. While several maritime archaeologists regard its lower pilings as medieval, other researchers contend that merchant guilds assembled the tower during an eighteenth-century expansion of coastal shipping.</p><p>Constructing each beacon required hauling seasoned larch trunks up steep trails and seating them into carved stone sockets. Once erected, the lattice had to be tarred and inspected each autumn by a rotating crew of local wardens before winter storms arrived.</p><p>One reason the majority of coastal beacons have vanished is that when electric harbor lighthouses replaced open-flame braziers, parish councils stopped funding seasonal timber repairs and abandoned the exposed hilltops.</p><p>In addition, repeated storm replacements gradually shifted the footprint of several frames, because carpenters sometimes sank new corner posts beside rotted sockets rather than excavating the original stone beds.</p><p>That any early beacon foundations remain legible today reflects the persistence of maritime safety traditions that bound fishing villages and trading ports together across generations.</p><p>The Northport Ridge Beacon features an unusual stepped profile consisting of four braced oak uprights, twin observation landings, an iron basket cradle, and a windbreak shutter facing the sea.</p><p>From the shoreline below, the weathered timber almost blends into the grey cliff face. The site sits roughly two kilometers inland from Northport quay along a narrow ridge overlooking an older watchtower earthwork and a cobbled salt-wagon track.</p><p>Adjacent terraces contain shallow storage pits used to keep dry brushwood and resin barrels ready for rapid ignition. Nearby lies a cluster of twelve circular stone shelters once occupied by off-duty signalers during long winter vigils.</p><p>Because the ridge sits behind a low coastal saddle, the lower frame is difficult to spot from the village lanes and is easiest to appreciate from vessels approaching the harbor mouth. Even so, clear afternoon views from the southern headland reveal its complete silhouette.</p><p>The earliest written reference to a watch station at Northport appears in customs ledgers from 1184, while a dedicated register of timber repairs first names the ridge beacon specifically in 1215.</p><p>Even earlier origins have long been proposed. Because the beacon's iron brazier brackets resemble shipwright fittings depicted on twelfth-century seals, earlier historians assumed the entire tower belonged to that single era.</p><p>In 2018, however, dendrochronology specialists examined core samples drawn from charred oak stumps sealed in wet clay beneath two corner sockets and beside a drainage trench.</p><p>The ring sequence yielded felling dates between 940 and 1030, demonstrating that a permanent timber navigation marker operated on the ridge well before the earliest surviving port ledgers.</p><p>Those dates coincide with the expansion of regional herring trade along the northern coast, suggesting the beacon guided night cargo boats safely into Northport harbor while signaling seasonal fishing fleets.</p>",
+            "questionIndex": [
+              {
+                "displayName": "1"
+              },
+              {
+                "displayName": "2"
+              },
+              {
+                "displayName": "3"
+              },
+              {
+                "displayName": "4"
+              },
+              {
+                "displayName": "5"
+              },
+              {
+                "displayName": "6"
+              },
+              {
+                "displayName": "7"
+              },
+              {
+                "displayName": "8"
+              },
+              {
+                "displayName": "9"
+              },
+              {
+                "displayName": "10"
+              },
+              {
+                "displayName": "11"
+              },
+              {
+                "displayName": "12"
+              },
+              {
+                "displayName": "13"
+              }
+            ],
+            "question": {
+              "stem": "<h2>The Timber Beacons of Northport</h2><p>Along the rocky headlands surrounding the fictional harbor of Northport, coastal communities maintained tall timber signal beacons for more than eight centuries. Field surveys have documented 42 surviving posthole sites across the northern peninsulas, with most concentrated along windward sandstone ridges.</p><p>Historical sketches depict square towers, tripod frames, slatted lanterns, and stone-footed platforms. Although most standing reconstructions date from the last two hundred years, archival clues point to much earlier coastal warning networks.</p><p>The best-preserved example is the Northport Ridge Beacon overlooking the outer estuary. Recent tree-ring analysis on waterlogged base timbers indicates that the structure is significantly older than the sixteenth-century date once assigned by regional chronicles.</p><p>Scholars remain divided over the neighboring Saltmarsh Signal Frame further east. While several maritime archaeologists regard its lower pilings as medieval, other researchers contend that merchant guilds assembled the tower during an eighteenth-century expansion of coastal shipping.</p><p>Constructing each beacon required hauling seasoned larch trunks up steep trails and seating them into carved stone sockets. Once erected, the lattice had to be tarred and inspected each autumn by a rotating crew of local wardens before winter storms arrived.</p><p>One reason the majority of coastal beacons have vanished is that when electric harbor lighthouses replaced open-flame braziers, parish councils stopped funding seasonal timber repairs and abandoned the exposed hilltops.</p><p>In addition, repeated storm replacements gradually shifted the footprint of several frames, because carpenters sometimes sank new corner posts beside rotted sockets rather than excavating the original stone beds.</p><p>That any early beacon foundations remain legible today reflects the persistence of maritime safety traditions that bound fishing villages and trading ports together across generations.</p><p>The Northport Ridge Beacon features an unusual stepped profile consisting of four braced oak uprights, twin observation landings, an iron basket cradle, and a windbreak shutter facing the sea.</p><p>From the shoreline below, the weathered timber almost blends into the grey cliff face. The site sits roughly two kilometers inland from Northport quay along a narrow ridge overlooking an older watchtower earthwork and a cobbled salt-wagon track.</p><p>Adjacent terraces contain shallow storage pits used to keep dry brushwood and resin barrels ready for rapid ignition. Nearby lies a cluster of twelve circular stone shelters once occupied by off-duty signalers during long winter vigils.</p><p>Because the ridge sits behind a low coastal saddle, the lower frame is difficult to spot from the village lanes and is easiest to appreciate from vessels approaching the harbor mouth. Even so, clear afternoon views from the southern headland reveal its complete silhouette.</p><p>The earliest written reference to a watch station at Northport appears in customs ledgers from 1184, while a dedicated register of timber repairs first names the ridge beacon specifically in 1215.</p><p>Even earlier origins have long been proposed. Because the beacon's iron brazier brackets resemble shipwright fittings depicted on twelfth-century seals, earlier historians assumed the entire tower belonged to that single era.</p><p>In 2018, however, dendrochronology specialists examined core samples drawn from charred oak stumps sealed in wet clay beneath two corner sockets and beside a drainage trench.</p><p>The ring sequence yielded felling dates between 940 and 1030, demonstrating that a permanent timber navigation marker operated on the ridge well before the earliest surviving port ledgers.</p><p>Those dates coincide with the expansion of regional herring trade along the northern coast, suggesting the beacon guided night cargo boats safely into Northport harbor while signaling seasonal fishing fleets.</p>",
+              "children": [
+                {
+                  "serialNumber": "c16_t2_r_p1_q1",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>Questions 1-8 Do the following statements agree with the information given in Reading Passage 1?</p><p>1 Most documented beacon sites around Northport are situated on a specific type of coastal landform.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "TRUE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 1 notes that most of the 42 surviving beacon sites are concentrated along windward sandstone ridges.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q2",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>2 Tripod frames outnumbered square beacon towers along the northern coast.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "NOT GIVEN"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 2 lists several tower designs without comparing how common each form was.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q3",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>3 Recent timber dating shows earlier regional chronicles underestimated the age of the Northport Ridge Beacon.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "TRUE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 3 explains that tree-ring analysis proved the beacon is significantly older than the sixteenth-century chronicle date.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q4",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>4 Researchers have reached consensus on when the Saltmarsh Signal Frame was built.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "FALSE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 4 states scholars remain divided between medieval pilings and an eighteenth-century merchant build.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q5",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>5 Beacon builders imported cast-iron columns rather than using timber uprights.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "FALSE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 5 specifies that builders hauled seasoned larch trunks and seated them into stone sockets.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q6",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>6 Most of the region's early timber beacons are no longer standing.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "TRUE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 6 states the majority of coastal beacons vanished once electric harbor lighthouses took over.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q7",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>7 Storm repairs occasionally altered the ground footprint of some beacon towers.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "TRUE"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Paragraph 7 explains carpenters sometimes sank replacement corner posts beside rotted sockets.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_q8",
+                  "questionType": "reading_tfng",
+                  "question": {
+                    "stem": "<p>8 The Northport Ridge Beacon became famous primarily because it was the tallest tower in Europe.</p>",
+                    "options": [
+                      {
+                        "value": "A",
+                        "label": "TRUE"
+                      },
+                      {
+                        "value": "B",
+                        "label": "FALSE"
+                      },
+                      {
+                        "value": "C",
+                        "label": "NOT GIVEN"
+                      }
+                    ],
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "NOT GIVEN"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>The passage makes no claim comparing the beacon's height against other European towers.</p>"
+                  }
+                },
+                {
+                  "serialNumber": "c16_t2_r_p1_notes",
+                  "questionType": "reading_gap_filling",
+                  "question": {
+                    "stem": "<p>Questions 9-13 Complete the notes below. Choose ONE WORD ONLY from the passage for each answer.</p><p>The Northport Ridge Beacon: built two kilometers inland on a narrow 9 {{response}}. First written mention appears in 1184 customs 10 {{response}}. Core samples came from oak stumps sealed in wet 11 {{response}}. Dating aligns with regional herring 12 {{response}} guiding vessels into Northport 13 {{response}}.</p>",
+                    "validation": {
+                      "valid_response": {
+                        "value": [
+                          "ridge",
+                          "ledgers",
+                          "clay",
+                          "trade",
+                          "harbor"
+                        ]
+                      }
+                    },
+                    "analysis": "<p>Q9-13 map directly to Paragraphs 10, 13, 15, and 17: ridge, ledgers, clay, trade, harbor.</p>"
+                  }
+                }
+              ]
+            }
+          },
+          "testResultInfo": [
+            {
+              "childQuestionCode": "c16_t2_r_p1_q1",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q2",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q3",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q4",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q5",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q6",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q7",
+              "userAnswer": [
+                "TRUE"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_q8",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 110
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p1_notes",
+              "userAnswer": [
+                "quarry",
+                "ledgers",
+                "clay",
+                "trade",
+                "harbor"
+              ],
+              "userResults": [
+                "0",
+                "1",
+                "1",
+                "1",
+                "1"
+              ],
+              "useTime": 620
+            }
+          ]
+        }
+      }
+    },
+    "actions": [
+      {
+        "type": "domContentLoaded",
+        "readyState": "interactive"
+      },
+      {
+        "type": "advance",
+        "ms": 400
+      },
+      {
+        "type": "setHtml",
+        "html": "<html><head><title>剑16 Test 2 Passage 1</title></head><body><h1>剑16 Test 2 Passage 1</h1><div class=\"lyric-wrap-read\"><p>Along the rocky headlands surrounding the fictional harbor of Northport, coastal communities maintained tall timber signal beacons for more than eight centuries.</p><p>The Northport Ridge Beacon sits roughly two kilometers inland along a narrow sandstone ridge overlooking the harbor mouth.</p><p>Dendrochronology core samples sealed in wet clay dated the earliest timber posts to between 940 and 1030.</p></div><div class=\"question-item\" data-qnum=\"1\" data-part=\"1\"><span class=\"q-num\">1</span><span class=\"question-text\">Statement 1 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"2\" data-part=\"1\"><span class=\"q-num\">2</span><span class=\"question-text\">Statement 2 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"3\" data-part=\"1\"><span class=\"q-num\">3</span><span class=\"question-text\">Statement 3 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"4\" data-part=\"1\"><span class=\"q-num\">4</span><span class=\"question-text\">Statement 4 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"5\" data-part=\"1\"><span class=\"q-num\">5</span><span class=\"question-text\">Statement 5 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"6\" data-part=\"1\"><span class=\"q-num\">6</span><span class=\"question-text\">Statement 6 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"7\" data-part=\"1\"><span class=\"q-num\">7</span><span class=\"question-text\">Statement 7 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"8\" data-part=\"1\"><span class=\"q-num\">8</span><span class=\"question-text\">Statement 8 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"9\" data-part=\"1\"><span class=\"q-num\">9</span><span class=\"question-text\">Statement 9 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"10\" data-part=\"1\"><span class=\"q-num\">10</span><span class=\"question-text\">Statement 10 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"11\" data-part=\"1\"><span class=\"q-num\">11</span><span class=\"question-text\">Statement 11 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div><div class=\"question-item\" data-qnum=\"12\" data-part=\"1\"><span class=\"q-num\">12</span><span class=\"question-text\">Statement 12 about the Northport Ridge Beacon.</span><span class=\"user-answer\">NOT GIVEN</span><span class=\"correct-answer\">NOT GIVEN</span></div><div class=\"question-item\" data-qnum=\"13\" data-part=\"1\"><span class=\"q-num\">13</span><span class=\"question-text\">Statement 13 about the Northport Ridge Beacon.</span><span class=\"user-answer\">TRUE</span><span class=\"correct-answer\">TRUE</span></div></body></html>"
+      },
+      {
+        "type": "emitMutation"
+      },
+      {
+        "type": "windowLoad"
+      },
+      {
+        "type": "advance",
+        "ms": 1500
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:reading:result:90001004",
+        "status": "accepted"
+      },
+      {
+        "type": "advance",
+        "ms": 500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_ssr_hydrated"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_last_capture",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "min_capture_count": 1,
+      "max_capture_count": 2,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprints": [
+        "koolearn:reading:result:90001004"
+      ],
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true
+    },
+    "layer2": {
+      "task_count": 1,
+      "expected_draft_kind": "objective",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "final_db": {
+        "practice_log_count": 1,
+        "question_item_count": 13,
+        "practice_material_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "objective",
+          "skill": "reading",
+          "test_name": "剑16 Test 2 Passage 1",
+          "question_count": 13,
+          "q_nums_range": [
+            1,
+            13
+          ],
+          "distinct_parts": [
+            1
+          ],
+          "min_material_count": 1,
+          "min_content_blocks": 3
+        }
+      ]
+    }
+  }
+}

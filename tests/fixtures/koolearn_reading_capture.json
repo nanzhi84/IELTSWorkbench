@@ -1,0 +1,75 @@
+{
+  "source_url": "https://ielts.koolearn.com/practice/report/reading/cambridge-18-test-1",
+  "page_title": "剑桥雅思18 Test 1 阅读练习报告 - 新东方在线雅思",
+  "skill_hint": "reading",
+  "dom": {
+    "title": "Cambridge 18 Test 1",
+    "headings": [
+      "Cambridge 18 Test 1",
+      "Academic Reading Report",
+      "Score: 32 / 40"
+    ],
+    "text_excerpt": "Cambridge 18 Test 1 Academic Reading Report Score 32/40 Passage 1 12/13 Passage 2 10/13 Passage 3 10/14"
+  },
+  "network_cache": [
+    {
+      "url": "https://ielts.koolearn.com/api/practice/report/detail?paperId=c18t1-reading",
+      "method": "GET",
+      "status": 200,
+      "captured_at": "2026-12-03T11:25:00Z",
+      "body": {
+        "code": 0,
+        "data": {
+          "paperName": "Cambridge 18 Test 1",
+          "skill": "reading",
+          "totalCount": 40,
+          "correctCount": 32,
+          "questions": [
+            {"q_num": 1, "part": 1, "question_type": "gap_fill", "question_text": "Urban farming uses recycled ___", "user_answer": "containers", "correct_answer": "containers", "is_correct": true, "transcript_excerpt": "Growers repurpose shipping containers on rooftops."},
+            {"q_num": 2, "part": 1, "question_type": "gap_fill", "question_text": "Main crop grown in Paris project: ___", "user_answer": "strawberries", "correct_answer": "strawberries", "is_correct": true, "transcript_excerpt": "Rows of strawberries flourish above the exhibition hall."},
+            {"q_num": 3, "part": 1, "question_type": "gap_fill", "question_text": "Soil replaced by coconut ___", "user_answer": "fibres", "correct_answer": "fibres", "is_correct": true, "transcript_excerpt": "Roots sit in lightweight coconut fibres rather than earth."},
+            {"q_num": 4, "part": 1, "question_type": "gap_fill", "question_text": "Nutrients delivered via ___", "user_answer": "pipes", "correct_answer": "pipes", "is_correct": true, "transcript_excerpt": "Closed-loop pipes circulate mineral-rich water."},
+            {"q_num": 5, "part": 1, "question_type": "gap_fill", "question_text": "Harvested produce sold to local ___", "user_answer": "restaurants", "correct_answer": "restaurants", "is_correct": true, "transcript_excerpt": "Neighborhood restaurants purchase herbs within hours of harvest."},
+            {"q_num": 6, "part": 1, "question_type": "gap_fill", "question_text": "Weight kept low to protect ___", "user_answer": "roofs", "correct_answer": "roofs", "is_correct": true, "transcript_excerpt": "Structural engineers verified that flat roofs support the load."},
+            {"q_num": 7, "part": 1, "question_type": "gap_fill", "question_text": "Water consumption reduced by ___%", "user_answer": "90", "correct_answer": "90", "is_correct": true, "transcript_excerpt": "Aeroponic systems cut water demand by ninety percent."},
+            {"q_num": 8, "part": 1, "question_type": "tfng", "question_text": "Urban farms can replace all rural wheat production.", "user_answer": "FALSE", "correct_answer": "FALSE", "is_correct": true, "transcript_excerpt": "Staple grains such as wheat still require vast open fields."},
+            {"q_num": 9, "part": 1, "question_type": "tfng", "question_text": "Most Paris rooftop workers have university degrees in botany.", "user_answer": "FALSE", "correct_answer": "NOT GIVEN", "is_correct": false, "transcript_excerpt": "Staff receive hands-on training in irrigation and pest monitoring."},
+            {"q_num": 10, "part": 1, "question_type": "tfng", "question_text": "Shorter transport distances lower spoilage rates.", "user_answer": "TRUE", "correct_answer": "TRUE", "is_correct": true, "transcript_excerpt": "Eliminating long-haul freight markedly decreases bruised produce."},
+            {"q_num": 11, "part": 1, "question_type": "tfng", "question_text": "Artificial lighting accounts for the highest running cost indoors.", "user_answer": "TRUE", "correct_answer": "TRUE", "is_correct": true, "transcript_excerpt": "Electricity for LED arrays dominates operating expenses."},
+            {"q_num": 12, "part": 1, "question_type": "tfng", "question_text": "Pesticides are sprayed weekly in aeroponic towers.", "user_answer": "FALSE", "correct_answer": "FALSE", "is_correct": true, "transcript_excerpt": "Enclosed trays operate entirely without chemical sprays."},
+            {"q_num": 13, "part": 1, "question_type": "tfng", "question_text": "Residents prefer rooftop tomatoes over supermarket varieties.", "user_answer": "NOT GIVEN", "correct_answer": "NOT GIVEN", "is_correct": true, "transcript_excerpt": "Local shops display rooftop harvests alongside conventional stock."},
+
+            {"q_num": 14, "part": 2, "question_type": "heading", "question_text": "Paragraph A", "user_answer": "iii", "correct_answer": "iii", "is_correct": true, "transcript_excerpt": "Old-growth timber stands provide irreplaceable nesting cavities."},
+            {"q_num": 15, "part": 2, "question_type": "heading", "question_text": "Paragraph B", "user_answer": "vii", "correct_answer": "vii", "is_correct": true, "transcript_excerpt": "Selective thinning reduces ladder fuels before dry summers."},
+            {"q_num": 16, "part": 2, "question_type": "heading", "question_text": "Paragraph C", "user_answer": "v", "correct_answer": "ii", "is_correct": false, "transcript_excerpt": "Economic incentives often favor fast-growing monocultures over biodiversity."},
+            {"q_num": 17, "part": 2, "question_type": "heading", "question_text": "Paragraph D", "user_answer": "i", "correct_answer": "i", "is_correct": true, "transcript_excerpt": "Indigenous fire stewardship maintained open oak savannas for centuries."},
+            {"q_num": 18, "part": 2, "question_type": "heading", "question_text": "Paragraph E", "user_answer": "vi", "correct_answer": "vi", "is_correct": true, "transcript_excerpt": "Cross-laminated timber beams rival steel in structural strength."},
+            {"q_num": 19, "part": 2, "question_type": "heading", "question_text": "Paragraph F", "user_answer": "iv", "correct_answer": "iv", "is_correct": true, "transcript_excerpt": "Mycorrhizal fungi transfer carbon between neighboring root systems."},
+            {"q_num": 20, "part": 2, "question_type": "matching", "question_text": "Reference to beetle outbreaks", "user_answer": "B", "correct_answer": "B", "is_correct": true, "transcript_excerpt": "Drought-stressed pines become vulnerable to bark beetles."},
+            {"q_num": 21, "part": 2, "question_type": "matching", "question_text": "Comparison of wood and concrete emissions", "user_answer": "D", "correct_answer": "E", "is_correct": false, "transcript_excerpt": "Manufacturing steel and concrete emits substantially more CO2 than engineered timber."},
+            {"q_num": 22, "part": 2, "question_type": "matching", "question_text": "Historical land management technique", "user_answer": "D", "correct_answer": "D", "is_correct": true, "transcript_excerpt": "Controlled low-intensity burns cleared dense undergrowth."},
+            {"q_num": 23, "part": 2, "question_type": "gap_fill", "question_text": "Logging roads accelerate soil ___", "user_answer": "runoff", "correct_answer": "runoff", "is_correct": true, "transcript_excerpt": "Compacted tracks channel rainwater and intensify runoff."},
+            {"q_num": 24, "part": 2, "question_type": "gap_fill", "question_text": "Dead logs retain essential ___", "user_answer": "moisture", "correct_answer": "moisture", "is_correct": true, "transcript_excerpt": "Decaying trunks act like sponges that hold summer moisture."},
+            {"q_num": 25, "part": 2, "question_type": "gap_fill", "question_text": "Mixed species stands improve ___", "user_answer": "growth", "correct_answer": "resilience", "is_correct": false, "transcript_excerpt": "Diverse stands demonstrate higher resilience against windstorms."},
+            {"q_num": 26, "part": 2, "question_type": "gap_fill", "question_text": "Certification labels track legal ___", "user_answer": "harvesting", "correct_answer": "harvesting", "is_correct": true, "transcript_excerpt": "Independent audits verify legal harvesting chains."},
+
+            {"q_num": 27, "part": 3, "question_type": "mcq", "question_text": "What is the author's main argument about orbital debris?", "user_answer": "B", "correct_answer": "B", "is_correct": true, "transcript_excerpt": "Without binding disposal rules, low Earth orbit risks cascading collisions."},
+            {"q_num": 28, "part": 3, "question_type": "mcq", "question_text": "Why do small paint flecks pose a serious hazard?", "user_answer": "D", "correct_answer": "D", "is_correct": true, "transcript_excerpt": "At seven kilometres per second even millimetre fragments puncture shielding."},
+            {"q_num": 29, "part": 3, "question_type": "mcq", "question_text": "What limitation affects ground-based radar?", "user_answer": "A", "correct_answer": "A", "is_correct": true, "transcript_excerpt": "Sensors reliably catalog objects larger than ten centimetres."},
+            {"q_num": 30, "part": 3, "question_type": "mcq", "question_text": "How does Dr Alvarez view active removal missions?", "user_answer": "C", "correct_answer": "A", "is_correct": false, "transcript_excerpt": "Alvarez regards harpoons and nets as promising prototypes yet still costly."},
+            {"q_num": 31, "part": 3, "question_type": "tfng", "question_text": "International treaties already impose steep fines for abandoned satellites.", "user_answer": "NO", "correct_answer": "NO", "is_correct": true, "transcript_excerpt": "Current guidelines remain voluntary and carry no financial penalties."},
+            {"q_num": 32, "part": 3, "question_type": "tfng", "question_text": "Atmospheric drag clears very low orbits faster than high orbits.", "user_answer": "YES", "correct_answer": "YES", "is_correct": true, "transcript_excerpt": "Below 500 kilometres residual air molecules pull craft down within years."},
+            {"q_num": 33, "part": 3, "question_type": "tfng", "question_text": "Private operators share full maneuver data automatically.", "user_answer": "NO", "correct_answer": "NO", "is_correct": true, "transcript_excerpt": "Commercial fleets rarely publish proprietary thrust schedules."},
+            {"q_num": 34, "part": 3, "question_type": "tfng", "question_text": "Laser nudging has already de-orbited three defunct rockets.", "user_answer": "YES", "correct_answer": "NOT GIVEN", "is_correct": false, "transcript_excerpt": "Researchers have modeled ground-based pulses to nudge tumbling stages."},
+            {"q_num": 35, "part": 3, "question_type": "tfng", "question_text": "Insurance premiums for crowded orbital shells are rising.", "user_answer": "YES", "correct_answer": "YES", "is_correct": true, "transcript_excerpt": "Underwriters now price collision risk into launch policies."},
+            {"q_num": 36, "part": 3, "question_type": "gap_fill", "question_text": "Defunct satellites are moved to a ___ orbit", "user_answer": "graveyard", "correct_answer": "graveyard", "is_correct": true, "transcript_excerpt": "Geostationary craft boost into a higher graveyard orbit at end of life."},
+            {"q_num": 37, "part": 3, "question_type": "gap_fill", "question_text": "Drag ___ accelerate re-entry", "user_answer": "sails", "correct_answer": "sails", "is_correct": true, "transcript_excerpt": "Deployable drag sails expand surface area to hasten decay."},
+            {"q_num": 38, "part": 3, "question_type": "gap_fill", "question_text": "Collision alerts rely on shared ___", "user_answer": "catalogues", "correct_answer": "catalogues", "is_correct": true, "transcript_excerpt": "Operators cross-check trajectories against open orbital catalogues."},
+            {"q_num": 39, "part": 3, "question_type": "gap_fill", "question_text": "Automated avoidance saves propellant and ___", "user_answer": "time", "correct_answer": "downtime", "is_correct": false, "transcript_excerpt": "Autonomous thrusters minimize fuel waste and service downtime."},
+            {"q_num": 40, "part": 3, "question_type": "gap_fill", "question_text": "Standardised docking ___ simplify capture", "user_answer": "rings", "correct_answer": "fixtures", "is_correct": false, "transcript_excerpt": "Magnetic docking fixtures allow servicing tugs to latch safely."}
+          ]
+        }
+      }
+    }
+  ]
+}

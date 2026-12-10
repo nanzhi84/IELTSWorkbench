@@ -1,0 +1,204 @@
+{
+  "items": [
+    {
+      "q_num": 1,
+      "part": 1,
+      "user_answer": "harbour",
+      "correct_answer": "harbour",
+      "is_correct": true,
+      "is_guessed": false,
+      "transcript_excerpt": "The ferry departs from the main harbour at nine o'clock.",
+      "expected_auto_error_type": ""
+    },
+    {
+      "q_num": 2,
+      "part": 1,
+      "user_answer": "castle",
+      "correct_answer": "castle",
+      "is_correct": true,
+      "is_guessed": true,
+      "transcript_excerpt": "On Saturday morning visitors usually tour the medieval castle.",
+      "expected_auto_error_type": "guessed_lucky"
+    },
+    {
+      "q_num": 3,
+      "part": 1,
+      "user_answer": "",
+      "correct_answer": "reception",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Please leave your luggage at the reception desk.",
+      "expected_auto_error_type": "missed_blank"
+    },
+    {
+      "q_num": 4,
+      "part": 1,
+      "user_answer": "books",
+      "correct_answer": "book",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Every participant receives a complimentary guide book.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 5,
+      "part": 1,
+      "user_answer": "bus",
+      "correct_answer": "buses",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Shuttle buses run every twenty minutes from the gate.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 6,
+      "part": 1,
+      "user_answer": "15",
+      "correct_answer": "50",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The refundable deposit is fifty pounds per room.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 7,
+      "part": 1,
+      "user_answer": "fourteen",
+      "correct_answer": "forty",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The workshop lasts forty minutes in total.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 8,
+      "part": 2,
+      "user_answer": "libary",
+      "correct_answer": "library",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The archive room is located beside the central library.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 9,
+      "part": 2,
+      "user_answer": "recieve",
+      "correct_answer": "receive",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Members receive quarterly newsletters by post.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 10,
+      "part": 2,
+      "user_answer": "Monday",
+      "correct_answer": "Friday",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The walking tour used to run on Monday, however it now operates on Friday.",
+      "expected_auto_error_type": "distractor_trap"
+    },
+    {
+      "q_num": 11,
+      "part": 2,
+      "user_answer": "",
+      "correct_answer": "pavilion",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Turn left past the glass pavilion to reach the lake.",
+      "expected_auto_error_type": "lost_track"
+    },
+    {
+      "q_num": 12,
+      "part": 2,
+      "user_answer": "   ",
+      "correct_answer": "orchard",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Behind the greenhouse there is a heritage apple orchard.",
+      "expected_auto_error_type": "lost_track"
+    },
+    {
+      "q_num": 13,
+      "part": 2,
+      "user_answer": "\t",
+      "correct_answer": "fountain",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The stone fountain marks the entrance to the rose garden.",
+      "expected_auto_error_type": "lost_track"
+    },
+    {
+      "q_num": 14,
+      "part": 3,
+      "user_answer": "station",
+      "correct_answer": "laboratory",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Initially they planned to measure samples at the weather station, actually they moved to the marine laboratory.",
+      "expected_auto_error_type": "distractor_trap"
+    },
+    {
+      "q_num": 15,
+      "part": 3,
+      "user_answer": "art",
+      "correct_answer": "funding",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The department secured external funding for three years.",
+      "expected_auto_error_type": "needs_review"
+    },
+    {
+      "q_num": 16,
+      "part": 3,
+      "user_answer": "glacier",
+      "correct_answer": "volcano",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "The geologists collected basalt cores near the dormant volcano.",
+      "expected_auto_error_type": "needs_review"
+    },
+    {
+      "q_num": 17,
+      "part": 4,
+      "user_answer": "park",
+      "correct_answer": "parking",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Underground parking reduced street congestion across the district.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 18,
+      "part": 4,
+      "user_answer": "walk",
+      "correct_answer": "walked",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Early surveyors walked along the ridge for six weeks.",
+      "expected_auto_error_type": "spelling_form"
+    },
+    {
+      "q_num": 19,
+      "part": 4,
+      "user_answer": "  ",
+      "correct_answer": "timber",
+      "is_correct": false,
+      "is_guessed": false,
+      "transcript_excerpt": "Imported timber replaced local stone during the reconstruction.",
+      "expected_auto_error_type": "missed_blank"
+    },
+    {
+      "q_num": 20,
+      "part": 4,
+      "user_answer": "erosion",
+      "correct_answer": "erosion",
+      "is_correct": true,
+      "is_guessed": false,
+      "transcript_excerpt": "Coastal erosion threatened the wooden jetty.",
+      "expected_auto_error_type": ""
+    }
+  ]
+}

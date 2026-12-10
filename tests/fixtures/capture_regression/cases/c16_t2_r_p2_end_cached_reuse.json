@@ -1,0 +1,567 @@
+{
+  "id": "c16_t2_r_p2_end_cached_reuse",
+  "category": "incident_regressions",
+  "title": "C16 T2 Reading Passage 2 /end-cached resultId reuse (2026-12-08 P2 incident)",
+  "description": "Reproduces 2026-12-08 P2 silent drop: getTestResultInfoByResultId arrives on /end (4221 / 90001002), then SPA transitions to /result reusing cached data with NO 2nd XHR.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/read/answer/?id=4221&source=order",
+    "pageTitle": "剑16 Test 2 Passage 2 - 新东方在线雅思",
+    "html": "<html><head><title>剑16 Test 2 Passage 2 - 新东方在线雅思</title></head><body><h1>剑16 Test 2 Passage 2</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/getIeltsTreeName?questionCode=ielts--app_c16_yd_t2_p2",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "ieltsTreeName": "剑16"
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=4221",
+        "responseBody": {
+          "code": 0,
+          "data": {
+            "questionInfo": {
+              "id": 4221,
+              "category": "read",
+              "ieltsName": "剑16 Test 2 Passage 2",
+              "questionName": "Test 2 Passage 2",
+              "serialNumber": "ielts--app_c16_yd_t2_p2",
+              "stem": "<h2>Networks Beneath the Canopy</h2><p>Beneath the leaf litter of temperate cedar forests, fine fungal threads form vast underground webs that link tree roots across entire hillsides. Although hidden from casual hikers, these symbiotic filaments are nearly ubiquitous in healthy woodland soils.</p><p>Each fungal thread, known collectively as mycelium, wraps around or penetrates tiny root tips and extends far beyond the reach of a tree's own root hairs. Forest ecologists studying long-term experimental plots argue that overlooking this hidden layer distorts how we understand woodland resilience.</p><p>Different tree species partner with distinct suites of root fungi, and the composition of those fungal communities varies not only across climates but also from one valley slope to another.</p><p>Field measurements illustrate the sheer scale of the partnership: a single handful of moist forest loam can hold several kilometers of microscopic filaments, giving trees access to a vastly expanded surface area for absorbing water and trace minerals.</p><p>Some ecologists therefore treat a tree and its root-zone fungi as a coupled functional unit rather than an isolated woody stem drawing nutrients on its own.</p><p>In balanced stands, trees supply sugars manufactured through photosynthesis in the sunlit canopy, while partner fungi deliver phosphorus, nitrogen, and moisture pulled from narrow rock crevices.</p><p>Carbon-tracing experiments show that nutrients can also travel from well-lit mature trees toward shaded seedlings struggling on the forest floor, improving survival rates during their first two winters.</p><p>Yet the relationship is not purely altruistic. When light is scarce or soil chemistry shifts abruptly, certain fungal species retain a larger share of carbon or behave as opportunistic parasites.</p><p>Intensive clear-cutting and heavy soil compaction break up mature mycelial networks, slowing natural regeneration and leaving replanted saplings far more vulnerable to summer drought.</p><p>In response, timber managers in several test watersheds now retain scattered legacy trees during harvests so intact root fungi can rapidly colonize newly planted seedlings.</p><p>Conservation teams restoring former mine sites are also inoculating nursery stock with native woodland soil fungi to accelerate the return of stable ground cover.</p><p>Viewing a woodland as an interconnected subterranean economy encourages forestry practices that protect living soil structure alongside standing timber.</p>",
+              "questionIndex": [
+                {
+                  "displayName": "14"
+                },
+                {
+                  "displayName": "15"
+                },
+                {
+                  "displayName": "16"
+                },
+                {
+                  "displayName": "17"
+                },
+                {
+                  "displayName": "18"
+                },
+                {
+                  "displayName": "19"
+                },
+                {
+                  "displayName": "20"
+                },
+                {
+                  "displayName": "21"
+                },
+                {
+                  "displayName": "22"
+                },
+                {
+                  "displayName": "23"
+                },
+                {
+                  "displayName": "24"
+                },
+                {
+                  "displayName": "25"
+                },
+                {
+                  "displayName": "26"
+                }
+              ],
+              "question": {
+                "stem": "<h2>Networks Beneath the Canopy</h2><p>Beneath the leaf litter of temperate cedar forests, fine fungal threads form vast underground webs that link tree roots across entire hillsides. Although hidden from casual hikers, these symbiotic filaments are nearly ubiquitous in healthy woodland soils.</p><p>Each fungal thread, known collectively as mycelium, wraps around or penetrates tiny root tips and extends far beyond the reach of a tree's own root hairs. Forest ecologists studying long-term experimental plots argue that overlooking this hidden layer distorts how we understand woodland resilience.</p><p>Different tree species partner with distinct suites of root fungi, and the composition of those fungal communities varies not only across climates but also from one valley slope to another.</p><p>Field measurements illustrate the sheer scale of the partnership: a single handful of moist forest loam can hold several kilometers of microscopic filaments, giving trees access to a vastly expanded surface area for absorbing water and trace minerals.</p><p>Some ecologists therefore treat a tree and its root-zone fungi as a coupled functional unit rather than an isolated woody stem drawing nutrients on its own.</p><p>In balanced stands, trees supply sugars manufactured through photosynthesis in the sunlit canopy, while partner fungi deliver phosphorus, nitrogen, and moisture pulled from narrow rock crevices.</p><p>Carbon-tracing experiments show that nutrients can also travel from well-lit mature trees toward shaded seedlings struggling on the forest floor, improving survival rates during their first two winters.</p><p>Yet the relationship is not purely altruistic. When light is scarce or soil chemistry shifts abruptly, certain fungal species retain a larger share of carbon or behave as opportunistic parasites.</p><p>Intensive clear-cutting and heavy soil compaction break up mature mycelial networks, slowing natural regeneration and leaving replanted saplings far more vulnerable to summer drought.</p><p>In response, timber managers in several test watersheds now retain scattered legacy trees during harvests so intact root fungi can rapidly colonize newly planted seedlings.</p><p>Conservation teams restoring former mine sites are also inoculating nursery stock with native woodland soil fungi to accelerate the return of stable ground cover.</p><p>Viewing a woodland as an interconnected subterranean economy encourages forestry practices that protect living soil structure alongside standing timber.</p>",
+                "children": [
+                  {
+                    "serialNumber": "c16_t2_r_p2_mcq_14",
+                    "questionType": "reading_single_choice",
+                    "question": {
+                      "stem": "<p>14 What point does the writer make about underground fungal threads in the first paragraph?</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "A. Explaining a shift in nutrient balance"
+                        },
+                        {
+                          "value": "B",
+                          "label": "B. Disrupting soil webs through heavy logging"
+                        },
+                        {
+                          "value": "C",
+                          "label": "C. Expanding root absorption capacity dramatically"
+                        },
+                        {
+                          "value": "D",
+                          "label": "D. Linking tree roots widely across healthy forests"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "D"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 1 highlights that hidden fungal webs link tree roots across healthy woodland soils.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_mcq_15",
+                    "questionType": "reading_single_choice",
+                    "question": {
+                      "stem": "<p>15 In the fourth paragraph, the writer emphasizes field measurements showing that fungal webs</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "A. Explaining a shift in nutrient balance"
+                        },
+                        {
+                          "value": "B",
+                          "label": "B. Disrupting soil webs through heavy logging"
+                        },
+                        {
+                          "value": "C",
+                          "label": "C. Expanding root absorption capacity dramatically"
+                        },
+                        {
+                          "value": "D",
+                          "label": "D. Linking tree roots widely across healthy forests"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "C"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 4 emphasizes kilometers of filaments per handful of loam dramatically expanding absorption area.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_mcq_16",
+                    "questionType": "reading_single_choice",
+                    "question": {
+                      "stem": "<p>16 What is the writer doing in the eighth paragraph?</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "A. Explaining a shift in nutrient balance"
+                        },
+                        {
+                          "value": "B",
+                          "label": "B. Disrupting soil webs through heavy logging"
+                        },
+                        {
+                          "value": "C",
+                          "label": "C. Expanding root absorption capacity dramatically"
+                        },
+                        {
+                          "value": "D",
+                          "label": "D. Linking tree roots widely across healthy forests"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "A"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 8 explains how changing light or soil chemistry can shift fungal partners toward retaining carbon.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_mcq_17",
+                    "questionType": "reading_single_choice",
+                    "question": {
+                      "stem": "<p>17 What does the writer say about intensive clear-cutting in the ninth paragraph?</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "A. Explaining a shift in nutrient balance"
+                        },
+                        {
+                          "value": "B",
+                          "label": "B. Disrupting soil webs through heavy logging"
+                        },
+                        {
+                          "value": "C",
+                          "label": "C. Expanding root absorption capacity dramatically"
+                        },
+                        {
+                          "value": "D",
+                          "label": "D. Linking tree roots widely across healthy forests"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "B"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 9 explains that clear-cutting and compaction break mature soil webs and increase drought vulnerability.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_summary",
+                    "questionType": "reading_gap_filling",
+                    "question": {
+                      "stem": "<p>Questions 18-22 Complete the summary below. Choose ONE WORD ONLY from the passage.</p><p>Forest roots connect via underground 18 {{response}}. Trees produce sugars in the sunlit 19 {{response}} in exchange for water and trace 20 {{response}}. Breaking soil webs exposes replanted trees to summer 21 {{response}}, so managers keep legacy trees to help colonize young 22 {{response}}.</p>",
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "mycelium",
+                            "canopy",
+                            "minerals",
+                            "drought",
+                            "seedlings"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Q18-22 align directly with Paragraphs 2, 4, 6, 9, and 10: mycelium, canopy, minerals, drought, seedlings.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_ynng_23",
+                    "questionType": "reading_tfng",
+                    "question": {
+                      "stem": "<p>23 Carbon-tracing studies indicate shaded young trees can receive support from mature neighbors.</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "YES"
+                        },
+                        {
+                          "value": "B",
+                          "label": "NO"
+                        },
+                        {
+                          "value": "C",
+                          "label": "NOT GIVEN"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "YES"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 7 states carbon-tracing experiments show nutrients traveling from mature trees toward shaded seedlings.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_ynng_24",
+                    "questionType": "reading_tfng",
+                    "question": {
+                      "stem": "<p>24 Root fungi always behave altruistically regardless of light or soil changes.</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "YES"
+                        },
+                        {
+                          "value": "B",
+                          "label": "NO"
+                        },
+                        {
+                          "value": "C",
+                          "label": "NOT GIVEN"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "NO"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 8 directly contradicts this, noting some fungi retain carbon or turn parasitic under stress.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_ynng_25",
+                    "questionType": "reading_tfng",
+                    "question": {
+                      "stem": "<p>25 Heavy soil compaction accelerates the natural regeneration of clear-cut stands.</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "YES"
+                        },
+                        {
+                          "value": "B",
+                          "label": "NO"
+                        },
+                        {
+                          "value": "C",
+                          "label": "NOT GIVEN"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "NO"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 9 states heavy soil compaction slows natural regeneration.</p>"
+                    }
+                  },
+                  {
+                    "serialNumber": "c16_t2_r_p2_ynng_26",
+                    "questionType": "reading_tfng",
+                    "question": {
+                      "stem": "<p>26 Inoculating nursery stock with woodland fungi has doubled regional timber profits.</p>",
+                      "options": [
+                        {
+                          "value": "A",
+                          "label": "YES"
+                        },
+                        {
+                          "value": "B",
+                          "label": "NO"
+                        },
+                        {
+                          "value": "C",
+                          "label": "NOT GIVEN"
+                        }
+                      ],
+                      "validation": {
+                        "valid_response": {
+                          "value": [
+                            "NOT GIVEN"
+                          ]
+                        }
+                      },
+                      "analysis": "<p>Paragraph 11 mentions faster ground-cover recovery on former mine sites, with no mention of timber profits.</p>"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 800
+      },
+      {
+        "type": "pushState",
+        "url": "/ielts/read/end/?id=4221&test=90001002&source=order",
+        "html": "<html><head><title>练习完成</title></head><body><h1>交卷成功</h1></body></html>"
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=90001002",
+        "responseBody": {
+          "code": 0,
+          "data": [
+            {
+              "childQuestionCode": "c16_t2_r_p2_mcq_14",
+              "userAnswer": [
+                "D"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_mcq_15",
+              "userAnswer": [
+                "C"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_mcq_16",
+              "userAnswer": [
+                "B"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_mcq_17",
+              "userAnswer": [
+                "B"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 90
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_summary",
+              "userAnswer": [
+                "mycelium",
+                "canopy",
+                "minerals",
+                "drought",
+                "seedlings"
+              ],
+              "userResults": [
+                "1",
+                "1",
+                "1",
+                "1",
+                "1"
+              ],
+              "useTime": 400
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_ynng_23",
+              "userAnswer": [
+                "YES"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 95
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_ynng_24",
+              "userAnswer": [
+                "NO"
+              ],
+              "userResults": [
+                "1"
+              ],
+              "useTime": 95
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_ynng_25",
+              "userAnswer": [
+                "NOT GIVEN"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 95
+            },
+            {
+              "childQuestionCode": "c16_t2_r_p2_ynng_26",
+              "userAnswer": [
+                "YES"
+              ],
+              "userResults": [
+                "0"
+              ],
+              "useTime": 95
+            }
+          ]
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 2000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_end_after_result_fetch"
+      },
+      {
+        "type": "pushState",
+        "url": "/ielts/read/result/?id=4221&test=90001002&source=order",
+        "html": "<html><head><title>剑16 Test 2 Passage 2 解析</title></head><body><h1>剑16 Test 2 Passage 2</h1></body></html>"
+      },
+      {
+        "type": "advance",
+        "ms": 1500
+      },
+      {
+        "type": "notifyAutoCaptureResult",
+        "fingerprint": "koolearn:reading:result:90001002",
+        "status": "accepted"
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "on_result_reused_cache"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 1,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "expected_fingerprints": [
+        "koolearn:reading:result:90001002"
+      ],
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true,
+      "checkpoints": {
+        "on_end_after_result_fetch": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "on_result_reused_cache": {
+          "captureCount": 1,
+          "failureCount": 0
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 1,
+      "expected_draft_kind": "objective",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "final_db": {
+        "practice_log_count": 1,
+        "question_item_count": 13,
+        "practice_material_count": 1
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "objective",
+          "skill": "reading",
+          "test_name": "剑16 Test 2 Passage 2",
+          "question_count": 13,
+          "raw_score": 10,
+          "q_nums_range": [
+            14,
+            26
+          ],
+          "distinct_parts": [
+            2
+          ],
+          "required_question_types": [
+            "mcq",
+            "gap_fill",
+            "tfng"
+          ],
+          "min_material_count": 1,
+          "min_content_blocks": 10,
+          "min_question_groups": 2,
+          "min_explanations": 13,
+          "material_title_contains": "Beneath the Canopy"
+        }
+      ]
+    }
+  }
+}

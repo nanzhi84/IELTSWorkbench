@@ -1,0 +1,366 @@
+{
+  "id": "speaking_part1_incremental_q1_q4_rerecord",
+  "category": "speaking_stability",
+  "title": "Speaking Part 1 incremental Q1 -> Q2 -> Q4 merge & Q1 re-record",
+  "description": "Filters failed/blob submits, merges Q1->Q4 incrementally under one daily fingerprint, re-dispatches Q1 re-record via speakingRecordingSig, and persists 1 session + 4 turns in SQLite.",
+  "kind": "positive_structured",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
+    "pageTitle": "剑16 Test 1 Part 1",
+    "html": "<html><head><title>剑16 Test 1 Part 1</title></head><body><h1>剑16 Test 1 Part 1</h1></body></html>",
+    "startMs": 1796700000000,
+    "actions": [
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/question/getQuestionData?id=4179",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "questionInfo": {
+              "id": 4179,
+              "labelId": 1081,
+              "serialNumber": "ielts--c16_ky_t1_p1",
+              "ieltsName": "剑16 Test 1 Part 1",
+              "questionName": "Work or study",
+              "questionType": "oral",
+              "question": {
+                "stem": "<p>Work or study</p>",
+                "listenUrl": [],
+                "children": [
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--c16_ky_t1_p1__1",
+                      "question": {
+                        "stem": "<p>Who do you spend most of your time studying with?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/p1_q1.mp3"
+                        ],
+                        "listen_text": "Who do you spend most of your time studying with?",
+                        "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q1.mp3",
+                        "recording_time": {
+                          "time": "30",
+                          "type": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--c16_ky_t1_p1__2",
+                      "question": {
+                        "stem": "<p>What kinds of things do you study with other people?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/p1_q2.mp3"
+                        ],
+                        "listen_text": "What kinds of things do you study with other people?",
+                        "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q2.mp3",
+                        "recording_time": {
+                          "time": "30",
+                          "type": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--c16_ky_t1_p1__3",
+                      "question": {
+                        "stem": "<p>Are there times when you study better by yourself?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/p1_q3.mp3"
+                        ],
+                        "listen_text": "Are there times when you study better by yourself?",
+                        "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q3.mp3",
+                        "recording_time": {
+                          "time": "30",
+                          "type": 1
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "questionInfo": {
+                      "serialNumber": "ielts--c16_ky_t1_p1__4",
+                      "question": {
+                        "stem": "<p>Is it important to like the people you study with?</p>",
+                        "listenUrl": [
+                          "https://example.invalid/speaking/prompts/p1_q4.mp3"
+                        ],
+                        "listen_text": "Is it important to like the people you study with?",
+                        "model_answer_url": "https://example.invalid/chuguo/ielts/sample_c16_t1_p1_q4.mp3",
+                        "recording_time": {
+                          "time": "30",
+                          "type": 1
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      {
+        "type": "fetch",
+        "url": "/chuguoapi/ielts/label/getIeltsTreeName?category=oral&questionCode=ielts--c16_ky_t1_p1",
+        "responseBody": {
+          "status": 0,
+          "data": {
+            "ieltsTreeName": "剑16 Test 1 Part 1",
+            "questionName": "Work or study"
+          }
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+          "recordingUrl": "blob:https://liuxue.koolearn.com/temp-1"
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_err.mp3"
+        },
+        "responseBody": {
+          "status": 1,
+          "message": "failed"
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_invalid_submits"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1081,
+          "timeConsuming": 30000,
+          "parentQuestionCode": "ielts--c16_ky_t1_p1",
+          "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700000000.mp3",
+          "recordingTimeConsuming": 26000,
+          "from": "oral_answer"
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=4179&test=998877"
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=2"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1081,
+          "timeConsuming": 30000,
+          "parentQuestionCode": "ielts--c16_ky_t1_p1",
+          "childQuestionCode": "ielts--c16_ky_t1_p1__2",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700050000.mp3",
+          "recordingTimeConsuming": 26000,
+          "from": "oral_answer",
+          "testResultId": 998877
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=3"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1081,
+          "timeConsuming": 30000,
+          "parentQuestionCode": "ielts--c16_ky_t1_p1",
+          "childQuestionCode": "ielts--c16_ky_t1_p1__3",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700105000.mp3",
+          "recordingTimeConsuming": 26000,
+          "from": "oral_answer",
+          "testResultId": 998877
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=4"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1081,
+          "timeConsuming": 30000,
+          "parentQuestionCode": "ielts--c16_ky_t1_p1",
+          "childQuestionCode": "ielts--c16_ky_t1_p1__4",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700180000.mp3",
+          "recordingTimeConsuming": 26000,
+          "from": "oral_answer",
+          "testResultId": 998877
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "replaceState",
+        "url": "/ielts/speak/answer?id=4179&test=998877&questionNo=1"
+      },
+      {
+        "type": "fetch",
+        "method": "POST",
+        "url": "/chuguoapi/ielts/study/submitOralAnswer",
+        "requestBody": {
+          "labelId": 1081,
+          "timeConsuming": 30000,
+          "parentQuestionCode": "ielts--c16_ky_t1_p1",
+          "childQuestionCode": "ielts--c16_ky_t1_p1__1",
+          "recordingUrl": "https://example.invalid/speaking/recordings/ieltsRecord_1796700255000.mp3",
+          "recordingTimeConsuming": 26000,
+          "from": "oral_answer",
+          "testResultId": 998877
+        },
+        "responseBody": {
+          "status": 0,
+          "data": 998877
+        }
+      },
+      {
+        "type": "advance",
+        "ms": 1000
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_q1_rerecord"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "layer1_captures",
+    "persist": true,
+    "check_local_media_cache": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 5,
+      "failure_count": 0,
+      "min_completeness_tier": 3,
+      "require_all_captures_same_fingerprint": true,
+      "expected_fingerprints": [
+        "koolearn:speaking:q:4179:{local_ymd}"
+      ],
+      "require_zero_uncaught_errors": true,
+      "checkpoints": {
+        "after_invalid_submits": {
+          "captureCount": 0,
+          "failureCount": 0
+        },
+        "after_q1_rerecord": {
+          "captureCount": 5,
+          "failureCount": 0
+        }
+      }
+    },
+    "layer2": {
+      "task_count": 5,
+      "expected_draft_kind": "speaking",
+      "require_zero_error_code": true,
+      "max_audit_anomalies": 0,
+      "require_db_integrity": true,
+      "require_zero_richness_regression": true,
+      "final_db": {
+        "speaking_session_count": 1,
+        "speaking_turn_count": 4
+      },
+      "per_task_checks": [
+        {
+          "index": 0,
+          "draft_kind": "speaking",
+          "question_count": 4,
+          "recorded_count": 1
+        },
+        {
+          "index": 1,
+          "draft_kind": "speaking",
+          "question_count": 4,
+          "recorded_count": 2
+        },
+        {
+          "index": 3,
+          "draft_kind": "speaking",
+          "question_count": 4,
+          "recorded_count": 4
+        },
+        {
+          "index": 4,
+          "draft_kind": "speaking",
+          "question_count": 4,
+          "recorded_count": 4,
+          "prompt_audio_count": 4,
+          "required_user_audio_substrings": [
+            "ieltsRecord_1796700255000.mp3",
+            "ieltsRecord_1796700050000.mp3",
+            "ieltsRecord_1796700105000.mp3",
+            "ieltsRecord_1796700180000.mp3"
+          ]
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "source_url": "https://liuxue.koolearn.com/ielts/write/result/?id=4191&test=55601",
+  "page_title": "出国留学英语考试培训_托福网课_雅思辅导_GRE_GMAT_SAT_ACT_新东方在线出国留学",
+  "skill_hint": "writing",
+  "source_fingerprint": "koolearn:writing:result:55601",
+  "route_context": {
+    "passage_key": "write:4191",
+    "entity_id": "4191",
+    "result_id": "55601",
+    "label_id": "1097",
+    "skill_seg": "write",
+    "serial_number": ""
+  },
+  "dom": {
+    "title": "剑16",
+    "headings": ["Writing Task 1"],
+    "breadcrumbs": [],
+    "score_summary": "",
+    "text_excerpt": "",
+    "question_rows": [],
+    "transcripts": [],
+    "observed_audio_urls": []
+  },
+  "pinned_cache": [],
+  "network_cache": [
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/label/getIeltsTreeName?labelId=1097",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:10:01Z",
+      "passage_key": "write:4191",
+      "body": {
+        "code": 0,
+        "data": {
+          "ieltsTreeName": "剑16"
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/question/getQuestionData?id=4191",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:10:02Z",
+      "passage_key": "write:4191",
+      "entity_id": "4191",
+      "body": {
+        "code": 0,
+        "data": {
+          "questionInfo": {
+            "id": 4191,
+            "questionName": "C16-T1-T1",
+            "stem": "<p>The charts below show the changes in ownership of electrical appliances and amount of time spent doing housework in households in one country between 1920 and 2019.</p><p>Summarise the information by selecting and reporting the main features, and make comparisons where relevant.</p><p><img src=\"https://uploadimg.koolearn.com/ielts/c16_t1_t1_chart1.png\" alt=\"Chart 1\" /><img src=\"https://uploadimg.koolearn.com/ielts/c16_t1_t1_chart2.png\" alt=\"Chart 2\" /><img src=\"https://img.koocdn.com/vip-04-badge.png\" alt=\"VIP\" /></p>"
+          }
+        }
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/getUserNoteList?questionId=4191",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:10:03Z",
+      "passage_key": "write:4191",
+      "entity_id": "4191",
+      "body": {
+        "code": 0,
+        "data": [
+          {
+            "writingNoteId": 55500,
+            "questionId": 4191,
+            "status": 0,
+            "updateTime": 1700000000,
+            "content": "Old incomplete draft."
+          },
+          {
+            "writingNoteId": 55601,
+            "questionId": 4191,
+            "status": 1,
+            "updateTime": 1700005000,
+            "useTime": 1210,
+            "content": "<p>The two line graphs compare electrical appliance ownership and weekly housework hours from 1920 to 2019.</p><p>Overall, household access to washing machines, refrigerators, and vacuum cleaners rose substantially, while weekly housework declined sharply.</p>"
+          }
+        ]
+      }
+    },
+    {
+      "url": "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/getLastUserNote?questionId=4191",
+      "method": "GET",
+      "status": 200,
+      "timestamp": "2026-12-06T01:10:04Z",
+      "passage_key": "write:4191",
+      "entity_id": "4191",
+      "body": {
+        "code": 0,
+        "data": {}
+      }
+    }
+  ]
+}

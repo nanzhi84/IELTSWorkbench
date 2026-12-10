@@ -1,0 +1,76 @@
+{
+  "source_url": "https://ielts.koolearn.com/practice/report/listening/cambridge-18-test-1",
+  "page_title": "剑桥雅思18 Test 1 听力练习报告 - 新东方在线雅思",
+  "skill_hint": "listening",
+  "dom": {
+    "title": "Cambridge 18 Test 1",
+    "headings": [
+      "Cambridge 18 Test 1",
+      "Listening Practice Report",
+      "Score: 25 / 40"
+    ],
+    "text_excerpt": "Cambridge 18 Test 1 Listening Practice Report Score 25/40 Part 1 8/10 Part 2 6/10 Part 3 5/10 Part 4 6/10"
+  },
+  "network_cache": [
+    {
+      "url": "https://ielts.koolearn.com/api/practice/report/detail?paperId=c18t1-listening",
+      "method": "GET",
+      "status": 200,
+      "captured_at": "2026-12-03T11:20:00Z",
+      "body": {
+        "code": 0,
+        "data": {
+          "paperName": "Cambridge 18 Test 1",
+          "skill": "listening",
+          "totalCount": 40,
+          "correctCount": 25,
+          "questions": [
+            {"q_num": 1, "part": 1, "question_type": "gap_fill", "question_text": "Transport cost by taxi: £___", "user_answer": "45", "correct_answer": "45", "is_correct": true, "transcript_excerpt": "A taxi from the airport costs forty-five pounds."},
+            {"q_num": 2, "part": 1, "question_type": "gap_fill", "question_text": "Driver's surname: ___", "user_answer": "Kemp", "correct_answer": "Kemp", "is_correct": true, "transcript_excerpt": "Ask for Mr Kemp, spelled K-E-M-P."},
+            {"q_num": 3, "part": 1, "question_type": "gap_fill", "question_text": "Pickup location: ___ Street", "user_answer": "Bridge", "correct_answer": "Bridge", "is_correct": true, "transcript_excerpt": "We will collect you outside Bridge Street station."},
+            {"q_num": 4, "part": 1, "question_type": "gap_fill", "question_text": "Luggage limit per passenger: ___", "user_answer": "", "correct_answer": "suitcases", "is_correct": false, "transcript_excerpt": "Each guest can bring two large suitcases."},
+            {"q_num": 5, "part": 1, "question_type": "gap_fill", "question_text": "Departure date: 14 ___", "user_answer": "October", "correct_answer": "October", "is_correct": true, "transcript_excerpt": "Your booking is confirmed for the fourteenth of October."},
+            {"q_num": 6, "part": 1, "question_type": "gap_fill", "question_text": "Hotel breakfast included in ___", "user_answer": "garden", "correct_answer": "garden", "is_correct": true, "transcript_excerpt": "Breakfast is served on the terrace overlooking the garden."},
+            {"q_num": 7, "part": 1, "question_type": "gap_fill", "question_text": "Contact phone ending: ___", "user_answer": "8821", "correct_answer": "8821", "is_correct": true, "transcript_excerpt": "The reception line ends in double eight two one."},
+            {"q_num": 8, "part": 1, "question_type": "gap_fill", "question_text": "Nearby facility: public ___", "user_answer": "libary", "correct_answer": "library", "is_correct": false, "transcript_excerpt": "Right across the square is the public library."},
+            {"q_num": 9, "part": 1, "question_type": "gap_fill", "question_text": "Evening activity: ___ concert", "user_answer": "jazz", "correct_answer": "jazz", "is_correct": true, "transcript_excerpt": "There is a free jazz concert on Friday night."},
+            {"q_num": 10, "part": 1, "question_type": "gap_fill", "question_text": "Booking reference: ___", "user_answer": "TR704", "correct_answer": "TR704", "is_correct": true, "transcript_excerpt": "Your reference number is T-R-seven-zero-four."},
+
+            {"q_num": 11, "part": 2, "question_type": "mcq", "question_text": "What is the main aim of the community garden?", "user_answer": "B", "correct_answer": "B", "is_correct": true, "transcript_excerpt": "Above all, we want local residents to learn sustainable growing methods."},
+            {"q_num": 12, "part": 2, "question_type": "mcq", "question_text": "Which section was added last year?", "user_answer": "", "correct_answer": "C", "is_correct": false, "transcript_excerpt": "Last autumn volunteers constructed the wildlife pond."},
+            {"q_num": 13, "part": 2, "question_type": "mcq", "question_text": "How are tools funded?", "user_answer": "", "correct_answer": "A", "is_correct": false, "transcript_excerpt": "Local hardware shops donate spades and wheelbarrows."},
+            {"q_num": 14, "part": 2, "question_type": "mcq", "question_text": "When do beginners meet?", "user_answer": "A", "correct_answer": "A", "is_correct": true, "transcript_excerpt": "New volunteers gather at nine every Saturday."},
+            {"q_num": 15, "part": 2, "question_type": "map", "question_text": "Location of the compost bins", "user_answer": "D", "correct_answer": "D", "is_correct": true, "transcript_excerpt": "The compost bins sit in the far corner behind the shed."},
+            {"q_num": 16, "part": 2, "question_type": "gap_fill", "question_text": "Volunteer orientation day", "user_answer": "Monday", "correct_answer": "Friday", "is_correct": false, "transcript_excerpt": "Orientation used to be on Monday, however we moved it to Friday."},
+            {"q_num": 17, "part": 2, "question_type": "map", "question_text": "Location of the herb spiral", "user_answer": "F", "correct_answer": "F", "is_correct": true, "transcript_excerpt": "Just left of the main path is our circular herb spiral."},
+            {"q_num": 18, "part": 2, "question_type": "map", "question_text": "Location of the seed library", "user_answer": "G", "correct_answer": "G", "is_correct": true, "transcript_excerpt": "Inside the wooden cabin near the gate you will find the seed library."},
+            {"q_num": 19, "part": 2, "question_type": "gap_fill", "question_text": "Annual membership fee: £___", "user_answer": "15", "correct_answer": "50", "is_correct": false, "transcript_excerpt": "Full household membership is fifty pounds per year."},
+            {"q_num": 20, "part": 2, "question_type": "map", "question_text": "Location of the picnic benches", "user_answer": "H", "correct_answer": "H", "is_correct": true, "transcript_excerpt": "Picnic benches are placed under the oak trees along the river."},
+
+            {"q_num": 21, "part": 3, "question_type": "mcq", "question_text": "Why did the students choose urban cycling?", "user_answer": "C", "correct_answer": "C", "is_correct": true, "transcript_excerpt": "Council data on cycle lanes was newly released this semester."},
+            {"q_num": 22, "part": 3, "question_type": "mcq", "question_text": "What surprised Maria about the survey?", "user_answer": "", "correct_answer": "B", "is_correct": false, "transcript_excerpt": "I expected weather to top the list, not secure bike storage."},
+            {"q_num": 23, "part": 3, "question_type": "mcq", "question_text": "Which sample size issue did the tutor raise?", "user_answer": "", "correct_answer": "A", "is_correct": false, "transcript_excerpt": "Commuters from outer suburbs were underrepresented."},
+            {"q_num": 24, "part": 3, "question_type": "mcq", "question_text": "What will they revise first?", "user_answer": "", "correct_answer": "C", "is_correct": false, "transcript_excerpt": "Let us rewrite the questionnaire before interviewing anyone else."},
+            {"q_num": 25, "part": 3, "question_type": "matching", "question_text": "Copenhagen case study", "user_answer": "E", "correct_answer": "E", "is_correct": true, "transcript_excerpt": "Copenhagen illustrates separated junction design."},
+            {"q_num": 26, "part": 3, "question_text": "Utrecht case study", "question_type": "matching", "user_answer": "B", "correct_answer": "B", "is_correct": true, "transcript_excerpt": "Utrecht stands out for multi-storey bicycle parking."},
+            {"q_num": 27, "part": 3, "question_type": "gap_fill", "question_text": "Primary interview venue", "user_answer": "station", "correct_answer": "harbour", "is_correct": false, "transcript_excerpt": "They initially stood near the train station before relocating to the harbour."},
+            {"q_num": 28, "part": 3, "question_type": "matching", "question_text": "Portland case study", "user_answer": "A", "correct_answer": "A", "is_correct": true, "transcript_excerpt": "Portland invested heavily in neighborhood greenways."},
+            {"q_num": 29, "part": 3, "question_type": "gap_fill", "question_text": "Department offering guidance", "user_answer": "biology", "correct_answer": "ecology", "is_correct": false, "transcript_excerpt": "Dr Patel from urban ecology reviewed our methodology."},
+            {"q_num": 30, "part": 3, "question_type": "matching", "question_text": "Seville case study", "user_answer": "D", "correct_answer": "D", "is_correct": true, "transcript_excerpt": "Seville built its core network within just four years."},
+
+            {"q_num": 31, "part": 4, "question_type": "gap_fill", "question_text": "Early kelp forests supported coastal ___", "user_answer": "fisheries", "correct_answer": "fisheries", "is_correct": true, "transcript_excerpt": "Dense kelp canopies historically sustained local fisheries."},
+            {"q_num": 32, "part": 4, "question_type": "gap_fill", "question_text": "Divers ___ along transect lines", "user_answer": "walk", "correct_answer": "walked", "is_correct": false, "transcript_excerpt": "At low tide researchers walked along fixed transect lines."},
+            {"q_num": 33, "part": 4, "question_type": "gap_fill", "question_text": "Key predator of sea urchins: sea ___", "user_answer": "otters", "correct_answer": "otters", "is_correct": true, "transcript_excerpt": "Sea otters kept urchin populations under control."},
+            {"q_num": 34, "part": 4, "question_type": "gap_fill", "question_text": "Primary cause of recent warming: ocean ___", "user_answer": "currents", "correct_answer": "currents", "is_correct": true, "transcript_excerpt": "Shifting ocean currents raised winter water temperatures."},
+            {"q_num": 35, "part": 4, "question_type": "gap_fill", "question_text": "Nutrient source from coastal ___", "user_answer": "mountain", "correct_answer": "glacier", "is_correct": false, "transcript_excerpt": "Meltwater from a retreating glacier supplied iron."},
+            {"q_num": 36, "part": 4, "question_type": "gap_fill", "question_text": "Restoration method using seeded ___", "user_answer": "ropes", "correct_answer": "ropes", "is_correct": true, "transcript_excerpt": "Technicians anchor spore-seeded ropes to the seabed."},
+            {"q_num": 37, "part": 4, "question_type": "gap_fill", "question_text": "Commercial use in food ___", "user_answer": "", "correct_answer": "packaging", "is_correct": false, "transcript_excerpt": "Seaweed extracts now replace plastic in biodegradable packaging."},
+            {"q_num": 38, "part": 4, "question_type": "gap_fill", "question_text": "Carbon stored in deep ___", "user_answer": "sediment", "correct_answer": "sediment", "is_correct": true, "transcript_excerpt": "Detached fronds sink into deep marine sediment."},
+            {"q_num": 39, "part": 4, "question_type": "gap_fill", "question_text": "Satellite tracking measures canopy ___", "user_answer": "climate", "correct_answer": "density", "is_correct": false, "transcript_excerpt": "Multispectral imagery estimates surface canopy density."},
+            {"q_num": 40, "part": 4, "question_type": "gap_fill", "question_text": "Long-term benefit for shore ___", "user_answer": "protection", "correct_answer": "protection", "is_correct": true, "transcript_excerpt": "Healthy beds dampen storm waves and improve shore protection."}
+          ]
+        }
+      }
+    }
+  ]
+}

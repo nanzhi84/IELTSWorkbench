@@ -1,0 +1,42 @@
+{
+  "id": "fault_unrecoverable_result_page_timeout",
+  "category": "zero_silent_drop_faults",
+  "title": "Unrecoverable empty result page emits autoCaptureFailed within 10s",
+  "description": "Empty /ielts/read/result page with zero result API and empty DOM MUST emit autoCaptureFailed (dom_observer_timeout or readiness_timeout) within bounded 10.5s (0% silent drop).",
+  "kind": "fault_zero_silent_drop",
+  "layer1": {
+    "pageUrl": "https://liuxue.koolearn.com/ielts/read/result/?id=4299&test=90009001&source=order",
+    "pageTitle": "剑16 Test 2 Passage 2",
+    "html": "<html><head><title>剑16 Test 2 Passage 2</title></head><body><div class=\"skeleton\"></div></body></html>",
+    "startMs": 1796700000000,
+    "enableMutationObserver": true,
+    "actions": [
+      {
+        "type": "advance",
+        "ms": 11500
+      },
+      {
+        "type": "checkpoint",
+        "name": "after_watchdog"
+      }
+    ]
+  },
+  "layer2": {
+    "source": "none",
+    "persist": false
+  },
+  "expectations": {
+    "layer1": {
+      "capture_count": 0,
+      "failure_count": 1,
+      "expected_failure_reasons": [
+        "dom_observer_timeout",
+        "readiness_timeout"
+      ],
+      "max_failure_at_ms": 10500,
+      "require_zero_uncaught_errors": true,
+      "require_zero_intervals": true,
+      "max_active_timers_at_end": 1
+    }
+  }
+}
