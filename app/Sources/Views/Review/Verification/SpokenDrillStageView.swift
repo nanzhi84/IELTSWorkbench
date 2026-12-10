@@ -47,11 +47,13 @@ struct SpokenDrillStageView: View {
         let isLoadingQuestion = audioController.isLoadingTrack(questionTrackKey)
         let questionError = audioController.errorMessage(for: questionTrackKey)
 
-        return VStack(alignment: .leading, spacing: DS.Space.s3) {
+        return VStack(alignment: .leading, spacing: DS.Space.s6) {
             if !drill.examinerQuestion.isEmpty || drill.questionAudioURL != nil {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
                     HStack(alignment: .center, spacing: DS.Space.s2) {
-                        DSChip("Part \(drill.speakingTurnPart)", tone: .muted, size: .compact)
+                        Text("Part \(drill.speakingTurnPart)")
+                            .font(DS.Font.bodyStrong)
+                            .foregroundStyle(DS.Color.inkSecondary)
                         Spacer(minLength: DS.Space.s2)
                         if drill.questionAudioURL != nil {
                             if isLoadingQuestion {
@@ -70,9 +72,9 @@ struct SpokenDrillStageView: View {
 
                     if !drill.examinerQuestion.isEmpty {
                         Text(drill.examinerQuestion)
-                            .font(DS.Font.reading)
+                            .font(DS.Font.title)
                             .foregroundStyle(DS.Color.ink)
-                            .lineSpacing(DS.Font.lineSpacingReading)
+                            .lineSpacing(DS.Font.lineSpacingTitle)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     }
@@ -83,12 +85,7 @@ struct SpokenDrillStageView: View {
                             .foregroundStyle(DS.Color.inkSecondary)
                     }
                 }
-                .padding(DS.Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                        .fill(DS.Color.surface)
-                )
             }
 
             VStack(alignment: .leading, spacing: DS.Space.s1) {
@@ -114,8 +111,7 @@ struct SpokenDrillStageView: View {
                 Text("必用表达")
                     .font(DS.Font.bodyStrong)
                     .foregroundStyle(DS.Color.inkSecondary)
-                    .frame(width: DS.Space.s16, alignment: .leading)
-                    .padding(.top, DS.Space.s1)
+                    .frame(width: DS.Space.s16, height: DS.Space.s6, alignment: .leading)
 
                 ReviewFlowLayout(horizontalSpacing: DS.Space.s2, verticalSpacing: DS.Space.s2) {
                     ForEach(Array(payload.requiredGroups.enumerated()), id: \.offset) { idx, group in
@@ -138,20 +134,14 @@ struct SpokenDrillStageView: View {
                     Text("避开旧错")
                         .font(DS.Font.bodyStrong)
                         .foregroundStyle(DS.Color.inkSecondary)
-                        .frame(width: DS.Space.s16, alignment: .leading)
-                        .padding(.top, DS.Space.s1)
+                        .frame(width: DS.Space.s16, height: DS.Font.lh20, alignment: .leading)
 
-                    ReviewFlowLayout(horizontalSpacing: DS.Space.s2, verticalSpacing: DS.Space.s2) {
+                    ReviewFlowLayout(horizontalSpacing: DS.Space.s4, verticalSpacing: DS.Space.s2) {
                         ForEach(Array(payload.forbiddenPatterns.enumerated()), id: \.offset) { _, item in
                             Text(item.pattern)
                                 .font(DS.Font.body)
                                 .textMark(.deleted)
-                                .padding(.horizontal, DS.Space.s2)
-                                .frame(height: DS.Space.s6)
-                                .background(
-                                    RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-                                        .fill(DS.Color.fillHover)
-                                )
+                                .frame(minHeight: DS.Font.lh20, alignment: .leading)
                                 .dsOptionalHelp(item.reason.dsNonEmpty)
                         }
                     }
@@ -174,7 +164,7 @@ struct SpokenDrillStageView: View {
             }
 
             if state.isActive || !liveText.isEmpty {
-                VStack(alignment: .leading, spacing: DS.Space.s3) {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
                     if liveText.isEmpty {
                         Text(state.isFinalizing ? "正在落定离线转写…" : "正在聆听，请自然说出完整短答…")
                             .font(DS.Font.body)
@@ -186,42 +176,37 @@ struct SpokenDrillStageView: View {
                             .lineSpacing(DS.Font.lineSpacingReading)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
+            VerificationStageActionRow {
+                if state.isRecording {
                     HStack(alignment: .center, spacing: DS.Space.s3) {
-                        if state.isRecording {
-                            SpokenInputLevelMeter(level: recognizer.inputLevel)
-                        } else if state.isFinalizing {
-                            ProgressView().controlSize(.small)
-                        }
-                        Spacer(minLength: DS.Space.s2)
+                        DSTextButton("取消", muted: true, flushRail: .leading, tooltip: "取消本次录音", action: onCancelRecording)
+                        SpokenInputLevelMeter(level: recognizer.inputLevel)
                         Text("\(liveWordCount) / \(payload.minWordCount) 词")
                             .font(DS.Font.bodyTabular)
                             .foregroundStyle(liveWordCount >= payload.minWordCount ? DS.Color.accent : DS.Color.inkSecondary)
+                            .fixedSize()
                     }
-                }
-                .padding(DS.Space.s4)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                        .fill(DS.Color.surface)
-                )
-            }
-
-            HStack(alignment: .center, spacing: DS.Space.s3) {
-                recordTriggerButton(state: state)
-
-                if state.isRecording {
-                    DSTextButton("取消", muted: true, tooltip: "取消本次录音", action: onCancelRecording)
+                } else if state.isFinalizing {
+                    HStack(alignment: .center, spacing: DS.Space.s2) {
+                        ProgressView().controlSize(.small)
+                        Text("\(liveWordCount) / \(payload.minWordCount) 词")
+                            .font(DS.Font.bodyTabular)
+                            .foregroundStyle(liveWordCount >= payload.minWordCount ? DS.Color.accent : DS.Color.inkSecondary)
+                            .fixedSize()
+                    }
                 } else if state.canStartRecording {
                     Text("最少 \(payload.minWordCount) 词")
                         .font(DS.Font.bodyTabular)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .fixedSize()
                 }
-
-                Spacer(minLength: 0)
+            } trailing: {
+                recordTriggerButton(state: state)
             }
-            .padding(.top, DS.Space.s2)
         }
     }
 
@@ -320,28 +305,14 @@ struct SpokenDrillStageView: View {
         let isLoadingModel = audioController.isLoadingTrack(modelTrackKey)
         let modelError = audioController.errorMessage(for: modelTrackKey)
 
-        return VStack(alignment: .leading, spacing: DS.Space.s4) {
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Reicon(
-                    eval.passed ? .tickCircle : .xmark,
-                    size: .body,
-                    color: eval.passed ? DS.Color.accent : DS.Color.ink
-                )
-                Text(eval.passed ? "通过" : "未通过")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(eval.passed ? DS.Color.accent : DS.Color.ink)
-                if !eval.passed {
-                    Text("已排至本轮队尾，稍后重测")
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                }
-                Spacer(minLength: DS.Space.s2)
-                Text("\(eval.wordCount) / \(eval.minWordCount) 词")
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(eval.meetsMinWordCount ? DS.Color.inkSecondary : DS.Color.ink)
-            }
+        return VStack(alignment: .leading, spacing: DS.Space.s6) {
+            VerificationEvaluationBanner(
+                passed: eval.passed,
+                trailingText: "\(eval.wordCount) / \(eval.minWordCount) 词",
+                trailingEmphasized: !eval.meetsMinWordCount
+            )
 
-            VStack(alignment: .leading, spacing: DS.Space.s2) {
+            VStack(alignment: .leading, spacing: DS.Space.s1) {
                 Text("离线识别结果")
                     .font(DS.Font.bodyStrong)
                     .foregroundStyle(DS.Color.inkSecondary)
@@ -350,12 +321,7 @@ struct SpokenDrillStageView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
             }
-            .padding(DS.Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                    .fill(DS.Color.surface)
-            )
 
             if !eval.passed {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
@@ -383,7 +349,7 @@ struct SpokenDrillStageView: View {
             }
 
             if !eval.passed {
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                VStack(alignment: .leading, spacing: DS.Space.s1) {
                     HStack(alignment: .center, spacing: DS.Space.s2) {
                         Text("参考示范")
                             .font(DS.Font.bodyStrong)
@@ -417,23 +383,16 @@ struct SpokenDrillStageView: View {
                             .foregroundStyle(DS.Color.inkSecondary)
                     }
                 }
-                .padding(DS.Space.s4)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                        .fill(DS.Color.surface)
-                )
             }
 
-            HStack(alignment: .center, spacing: DS.Space.s3) {
-                Spacer(minLength: DS.Space.s4)
+            VerificationStageActionRow {
                 DSPrimaryButton(
                     (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
                     tooltip: "继续",
                     action: onAdvance
                 )
             }
-            .padding(.top, DS.Space.s2)
         }
     }
 

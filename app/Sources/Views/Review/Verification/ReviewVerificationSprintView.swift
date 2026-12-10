@@ -374,6 +374,23 @@ struct ReviewVerificationSprintView: View {
         }
     }
 
+    private func handleClozeConfirmShortcut(for payload: ClozeDrillPayload) {
+        switch ClozeKeyboardRouting.resolveConfirm(
+            blankIndices: payload.blanks.map(\.index),
+            inputs: session.clozeInputs,
+            focusedBlankIndex: focusedBlankIndex
+        ) {
+        case .focusBlank(let targetIndex):
+            focusedBlankIndex = targetIndex
+        case .submit:
+            if session.canSubmitCloze {
+                submitCloze()
+            }
+        case nil:
+            break
+        }
+    }
+
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
         if WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
@@ -416,10 +433,8 @@ struct ReviewVerificationSprintView: View {
                     return true
                 }
                 if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
-                    if session.canSubmitCloze {
-                        submitCloze()
-                    } else if focusedBlankIndex == nil {
-                        focusedBlankIndex = cloze.blanks.map(\.index).min()
+                    if !event.isARepeat {
+                        handleClozeConfirmShortcut(for: cloze)
                     }
                     return true
                 }

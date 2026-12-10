@@ -11,6 +11,7 @@ struct ClozeDrillStageView: View {
     let canSubmit: Bool
     @ObservedObject var audioController: DrillClipAudioController
     @FocusState.Binding var focusedBlankIndex: Int?
+    var simulatedFocusedBlankIndex: Int? = nil
     let onSubmit: () -> Void
     let onAdvance: () -> Void
     let onReplayAudio: () -> Void
@@ -23,21 +24,46 @@ struct ClozeDrillStageView: View {
         orderedBlanks.count > 1
     }
 
+    private var stimulusToTaskSpacing: CGFloat {
+        switch payload.stimulus.kind {
+        case .audioClip:
+            return DS.Space.s6
+        case .passageBlock:
+            return DS.Space.s9
+        case .transferPrompt:
+            return 0
+        }
+    }
+
+    private var taskInstruction: String? {
+        switch payload.stimulus.kind {
+        case .audioClip:
+            return payload.stimulus.instruction.dsNonEmpty
+        case .passageBlock:
+            return payload.stimulus.instruction.dsNonEmpty ?? "阅读上方段落，填入原文原词"
+        case .transferPrompt:
+            return payload.stimulus.instruction.dsNonEmpty ?? "结合语义条件，在新语境中独立填入准确表达"
+        }
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: DS.Space.s6) {
+        VStack(alignment: .leading, spacing: 0) {
             if isRequeueRetry {
                 DSChip("本轮重测", tone: .muted, size: .compact)
+                    .padding(.bottom, DS.Space.s4)
             }
 
             stimulusSection
 
-            clozeTemplateView
+            clozeTaskSection
+                .padding(.top, stimulusToTaskSpacing)
 
             if let evaluation {
                 evaluationFeedbackSection(evaluation)
+                    .padding(.top, DS.Space.s6)
             } else {
-                inputFieldsSection
                 promptActionRow
+                    .padding(.top, DS.Space.s6)
             }
         }
         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
@@ -47,156 +73,78 @@ struct ClozeDrillStageView: View {
     private var stimulusSection: some View {
         switch payload.stimulus.kind {
         case .audioClip:
-            VStack(alignment: .leading, spacing: DS.Space.s2) {
-                ListeningDrillSliceAudioBar(
-                    audioController: audioController,
-                    trackKey: "listening-drill:\(drill.id)",
-                    onReplay: onReplayAudio
-                )
-                if let instruction = payload.stimulus.instruction.dsNonEmpty {
-                    Text(instruction)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
+            ListeningDrillSliceAudioBar(
+                audioController: audioController,
+                trackKey: "listening-drill:\(drill.id)",
+                onReplay: onReplayAudio
+            )
 
         case .passageBlock:
-            VStack(alignment: .leading, spacing: DS.Space.s3) {
-                if drill.readingPassageBlocks.isEmpty {
-                    DSInlineBanner("未找到对应的阅读原文段落。", icon: .warning, style: .compact)
-                } else {
-                    VStack(alignment: .leading, spacing: DS.Space.s4) {
-                        ForEach(drill.readingPassageBlocks) { block in
-                            VStack(alignment: .leading, spacing: DS.Space.s1) {
-                                if !block.label.isEmpty && block.label.count <= 12 {
-                                    Text(block.label)
-                                        .font(DS.Font.bodyStrong)
-                                        .foregroundStyle(DS.Color.inkSecondary)
-                                }
-                                Text(block.text)
-                                    .font(DS.Font.reading)
-                                    .foregroundStyle(DS.Color.ink)
-                                    .lineSpacing(DS.Font.lineSpacingReading)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
+            if drill.readingPassageBlocks.isEmpty {
+                DSInlineBanner("未找到对应的阅读原文段落。", icon: .warning, style: .compact)
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.s4) {
+                    ForEach(drill.readingPassageBlocks) { block in
+                        VStack(alignment: .leading, spacing: DS.Space.s1) {
+                            if !block.label.isEmpty && block.label.count <= 12 {
+                                Text(block.label)
+                                    .font(DS.Font.bodyStrong)
+                                    .foregroundStyle(DS.Color.inkSecondary)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Text(block.text)
+                                .font(DS.Font.reading)
+                                .foregroundStyle(DS.Color.ink)
+                                .lineSpacing(DS.Font.lineSpacingReading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(DS.Space.s6)
-                    .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                            .fill(DS.Color.surface)
-                    )
                 }
-
-                let instruction = payload.stimulus.instruction.dsNonEmpty ?? "阅读上方段落，填入原文原词"
-                Text(instruction)
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                    .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
             }
 
         case .transferPrompt:
-            let instruction = payload.stimulus.instruction.dsNonEmpty ?? "结合语义条件，在新语境中独立填入准确表达"
-            HStack(alignment: .top, spacing: DS.Space.s2) {
-                Reicon(.edit2, size: .inline, color: DS.Color.inkSecondary)
-                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .center)
+            EmptyView()
+        }
+    }
+
+    private var clozeTaskSection: some View {
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            if let instruction = taskInstruction {
                 Text(instruction)
                     .font(DS.Font.body)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .lineSpacing(DS.Font.lineSpacingBodyMultiline)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        }
-    }
 
-    private var clozeTemplateView: some View {
-        Text(buildTemplateAttributedString())
-            .lineSpacing(DS.Font.lineSpacingReading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
-    }
-
-    private var inputFieldsSection: some View {
-        VStack(alignment: .leading, spacing: DS.Space.s3) {
-            ForEach(orderedBlanks) { blank in
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    let cue = blank.cue.dsNonEmpty
-                    if isMultiBlank || cue != nil {
-                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
-                            if isMultiBlank {
-                                let isFocused = focusedBlankIndex == blank.index
-                                Text("空 \(blank.index)")
-                                    .font(DS.Font.bodyStrongTabular)
-                                    .foregroundStyle(isFocused ? DS.Color.accent : DS.Color.inkSecondary)
-                                    .fixedSize()
-                            }
-                            if let cue {
-                                Text(cue)
-                                    .font(DS.Font.body)
-                                    .foregroundStyle(DS.Color.inkSecondary)
-                                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                    }
-
-                    DSInputField(
-                        text: bindingForBlank(blank.index),
-                        placeholder: isMultiBlank ? "输入第 \(blank.index) 空答案" : "输入答案",
-                        size: isMultiBlank ? .regular : .large,
-                        showsFocusRing: true,
-                        onSubmit: onSubmit
-                    )
-                    .focused($focusedBlankIndex, equals: blank.index)
-                }
-            }
+            InlineClozeEditorView(
+                payload: payload,
+                inputs: $inputs,
+                evaluation: evaluation,
+                focusedBlankIndex: $focusedBlankIndex,
+                simulatedFocusedBlankIndex: simulatedFocusedBlankIndex
+            )
         }
     }
 
     private var promptActionRow: some View {
-        HStack(alignment: .center, spacing: DS.Space.s3) {
-            Spacer(minLength: 0)
+        VerificationStageActionRow {
             DSPrimaryButton("提交", isDisabled: !canSubmit, tooltip: "提交判分", action: onSubmit)
         }
-        .padding(.top, DS.Space.s2)
     }
 
     private func evaluationFeedbackSection(_ eval: ClozeDrillEvaluation) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Reicon(
-                    eval.passed ? .tickCircle : .xmark,
-                    size: .body,
-                    color: eval.passed ? DS.Color.accent : DS.Color.ink
-                )
-                Text(eval.passed ? "通过" : "未通过")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(eval.passed ? DS.Color.accent : DS.Color.ink)
-                if !eval.passed {
-                    Text("已排至本轮队尾，稍后重测")
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                }
-            }
+            VerificationEvaluationBanner(passed: eval.passed)
 
             VStack(alignment: .leading, spacing: DS.Space.s2) {
                 ForEach(eval.blankResults) { result in
                     blankResultRow(result)
                 }
             }
-            .padding(DS.Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                    .fill(DS.Color.surface)
-            )
 
             if let mistakeRef = payload.stimulus.sourceMistakeRef.dsNonEmpty {
                 HStack(alignment: .top, spacing: DS.Space.s2) {
@@ -209,12 +157,7 @@ struct ClozeDrillStageView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
-                .padding(DS.Space.s3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-                        .fill(DS.Color.fillHover)
-                )
             }
 
             if let explanation = drill.record.explanation.dsNonEmpty {
@@ -226,18 +169,17 @@ struct ClozeDrillStageView: View {
                     .textSelection(.enabled)
             }
 
-            HStack(alignment: .center, spacing: DS.Space.s3) {
+            VerificationStageActionRow {
                 if payload.stimulus.kind == .audioClip {
                     DSTextButton("重播切片", icon: .rotateRight, muted: true, flushRail: .leading, tooltip: "重播切片", action: onReplayAudio)
                 }
-                Spacer(minLength: DS.Space.s4)
+            } trailing: {
                 DSPrimaryButton(
                     (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
                     tooltip: "继续",
                     action: onAdvance
                 )
             }
-            .padding(.top, DS.Space.s2)
         }
     }
 
@@ -252,7 +194,7 @@ struct ClozeDrillStageView: View {
             .fixedSize()
 
             if isMultiBlank {
-                Text("\(result.index).")
+                Text("\(result.index)")
                     .font(DS.Font.bodyStrongTabular)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .fixedSize()
@@ -301,50 +243,6 @@ struct ClozeDrillStageView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func buildTemplateAttributedString() -> AttributedString {
-        let baseAttrs = AttributeContainer([.font: DS.Font.reading, .foregroundColor: DS.Color.ink])
-        let evalByIndex = evaluation.map { Dictionary(uniqueKeysWithValues: $0.blankResults.map { ($0.index, $0) }) } ?? [:]
-        var combined = AttributedString()
-
-        for segment in payload.templateSegments() {
-            switch segment {
-            case .text(let literal):
-                combined += AttributedString(literal, attributes: baseAttrs)
-            case .blank(let idx):
-                if let blankEval = evalByIndex[idx] {
-                    let answerText = blankEval.matchedAcceptedAnswer ?? blankEval.expectedAnswer
-                    var token = AttributedString(answerText)
-                    token.font = DS.Font.readingStrong
-                    token.foregroundColor = DS.Color.accent
-                    DS.TextMark.saved.apply(to: &token)
-                    combined += token
-                } else {
-                    let typed = inputs[idx]?.dsTrimmed ?? ""
-                    let isFocused = focusedBlankIndex == idx
-                    if isMultiBlank {
-                        var indexToken = AttributedString("\(idx) ")
-                        indexToken.font = DS.Font.bodyStrongTabular
-                        indexToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.inkSecondary
-                        combined += indexToken
-                    }
-                    if !typed.isEmpty {
-                        var answerToken = AttributedString(typed)
-                        answerToken.font = DS.Font.readingStrong
-                        answerToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.ink
-                        DS.TextMark.saved.apply(to: &answerToken)
-                        combined += answerToken
-                    } else {
-                        var blankToken = AttributedString("____")
-                        blankToken.font = isFocused ? DS.Font.readingStrong : DS.Font.reading
-                        blankToken.foregroundColor = isFocused ? DS.Color.accent : DS.Color.inkSecondary
-                        combined += blankToken
-                    }
-                }
-            }
-        }
-        return combined
-    }
-
     private func buildDiffAttributedString(_ segments: [AnswerDiffSegment]) -> AttributedString {
         var result = AttributedString()
         for segment in segments where !segment.text.isEmpty {
@@ -363,13 +261,6 @@ struct ClozeDrillStageView: View {
             result += part
         }
         return result
-    }
-
-    private func bindingForBlank(_ index: Int) -> Binding<String> {
-        Binding(
-            get: { inputs[index] ?? "" },
-            set: { inputs[index] = $0 }
-        )
     }
 }
 
@@ -391,8 +282,9 @@ private struct ListeningDrillSliceAudioBar: View {
         let errorMessage = isActive ? audioController.loadErrorMessage : nil
         let clipDuration = isActive ? audioController.clipDurationSec : 0
         let canInteract = isReady || isLoading
+        let rateTitle = AudioPlayerFormatting.formatRate(audioController.playbackRate)
 
-        VStack(alignment: .leading, spacing: DS.Space.s2) {
+        Group {
             if let errorMessage, !errorMessage.isEmpty, !canInteract {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     Reicon(.volumeSlash, size: .body, color: DS.Color.inkSecondary)
@@ -427,6 +319,25 @@ private struct ListeningDrillSliceAudioBar: View {
                         action: onReplay
                     )
 
+                    SliceProgressScrubber(
+                        timeState: audioController.relativeTimeState,
+                        duration: clipDuration,
+                        isActive: isActive,
+                        isScrubEnabled: isReady && clipDuration > 0,
+                        isScrubbing: $isScrubbing,
+                        scrubPreviewSeconds: $scrubPreviewSeconds,
+                        isTrackHovered: $isTrackHovered,
+                        reduceMotion: reduceMotion,
+                        onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
+                        onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
+                        onCancelScrub: { audioController.cancelScrub() }
+                    )
+                    .frame(maxWidth: .infinity)
+
+                    if isLoading {
+                        ProgressView().controlSize(.small)
+                    }
+
                     SliceRelativeTimeLeaf(
                         wholeSecondState: audioController.relativeWholeSecondState,
                         duration: clipDuration,
@@ -435,64 +346,39 @@ private struct ListeningDrillSliceAudioBar: View {
                         scrubPreviewSeconds: scrubPreviewSeconds
                     )
 
-                    if isLoading {
-                        ProgressView().controlSize(.small)
-                    }
-
-                    Spacer(minLength: DS.Space.s2)
-
-                    DesktopMenuIconButton(
-                        .more,
-                        label: "播放速度",
-                        layout: .compactSlot,
-                        iconSize: .body,
-                        debugId: "drill-slice-speed-menu",
-                        alignment: .trailing,
-                        tooltip: "播放速度",
-                        isDisabled: !canInteract
-                    ) {
-                        [
-                            .submenu(
-                                id: "drill-slice-speed",
-                                title: "速度",
-                                trailingText: AudioPlayerFormatting.formatRate(audioController.playbackRate),
-                                children: DrillClipAudioController.supportedRates.map { rate in
-                                    let label = AudioPlayerFormatting.formatRate(rate)
-                                    return .item(
-                                        id: "drill-speed-\(label)",
-                                        title: label,
-                                        isSelected: abs(audioController.playbackRate - rate) < 0.01
-                                    ) {
-                                        audioController.setPlaybackRate(rate)
-                                    }
+                    if canInteract {
+                        DesktopMenuButton(
+                            title: rateTitle,
+                            chevron: .none,
+                            style: .muted,
+                            flushRail: .trailing,
+                            compactSlot: true,
+                            debugId: "drill-slice-speed-menu",
+                            alignment: .trailing,
+                            tooltip: "播放速度"
+                        ) {
+                            DrillClipAudioController.supportedRates.map { rate in
+                                let label = AudioPlayerFormatting.formatRate(rate)
+                                return .item(
+                                    id: "drill-speed-\(label)",
+                                    title: label,
+                                    isSelected: abs(audioController.playbackRate - rate) < 0.01
+                                ) {
+                                    audioController.setPlaybackRate(rate)
                                 }
-                            ),
-                        ]
+                            }
+                        }
+                    } else {
+                        Text(rateTitle)
+                            .font(DS.Font.bodyTabular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .opacity(DS.Color.disabledOpacity)
+                            .fixedSize()
                     }
                 }
-
-                SliceProgressScrubber(
-                    timeState: audioController.relativeTimeState,
-                    duration: clipDuration,
-                    isActive: isActive,
-                    isScrubEnabled: isReady && clipDuration > 0,
-                    isScrubbing: $isScrubbing,
-                    scrubPreviewSeconds: $scrubPreviewSeconds,
-                    isTrackHovered: $isTrackHovered,
-                    reduceMotion: reduceMotion,
-                    onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
-                    onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
-                    onCancelScrub: { audioController.cancelScrub() }
-                )
             }
         }
-        .padding(.horizontal, DS.Space.s4)
-        .padding(.vertical, DS.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-                .fill(DS.Color.surface)
-        )
     }
 }
 

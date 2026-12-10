@@ -1756,19 +1756,21 @@ struct SpeechModelProbe {
         assert probe["meta_locale"] == "en-US" and probe["meta_on_device"] == "1"
         assert probe["meta_stage"] == "finalized" and probe["meta_drill_id"] == "7"
 
-    def test_review_verification_ui_no_hint_post_grade_reveal_and_design_system_contracts(self) -> None:
+    def test_review_verification_ui_no_hint_post_grade_reveal_and_design_system_contracts(self, tmp_path: Path) -> None:
         verification_dir = VIEWS_DIR / "Review" / "Verification"
         sprint_path = verification_dir / "ReviewVerificationSprintView.swift"
+        components_path = verification_dir / "VerificationStageComponents.swift"
         cloze_path = verification_dir / "ClozeDrillStageView.swift"
         spoken_path = verification_dir / "SpokenDrillStageView.swift"
         session_path = verification_dir / "ReviewVerificationSessionModel.swift"
         audio_path = verification_dir / "DrillClipAudioController.swift"
         review_path = VIEWS_DIR / "Review" / "ReviewView.swift"
 
-        for p in (sprint_path, cloze_path, spoken_path, session_path, audio_path, review_path):
+        for p in (sprint_path, components_path, cloze_path, spoken_path, session_path, audio_path, review_path):
             assert p.is_file(), f"Missing expected verification UI file: {p}"
 
         sprint_raw = sprint_path.read_text(encoding="utf-8")
+        components_raw = components_path.read_text(encoding="utf-8")
         cloze_raw = cloze_path.read_text(encoding="utf-8")
         spoken_raw = spoken_path.read_text(encoding="utf-8")
         session_raw = session_path.read_text(encoding="utf-8")
@@ -1776,23 +1778,25 @@ struct SpeechModelProbe {
         review_raw = review_path.read_text(encoding="utf-8")
 
         sprint_code = strip_swift_comments_and_strings(sprint_raw)
+        components_code = strip_swift_comments_and_strings(components_raw)
         cloze_code = strip_swift_comments_and_strings(cloze_raw)
         spoken_code = strip_swift_comments_and_strings(spoken_raw)
         session_code = strip_swift_comments_and_strings(session_raw)
         audio_code = strip_swift_comments_and_strings(audio_raw)
 
-        # 1. Zero hint buttons / hint state across all sprint & stage views
+        # 1. Zero hint buttons / hint state across all sprint, component & stage views
         hint_pat = re.compile(r'"[^"]*(?:显示提示|看提示|首字母提示|给我提示|提示字母)[^"]*"|\bhintLevel\b|\brevealHint\b')
-        for label, raw_src in (("sprint", sprint_raw), ("cloze", cloze_raw), ("spoken", spoken_raw)):
+        for label, raw_src in (("sprint", sprint_raw), ("components", components_raw), ("cloze", cloze_raw), ("spoken", spoken_raw)):
             assert not hint_pat.search(raw_src), f"Forbidden hint UI found in {label} view"
 
         # 2. source_mistake_ref MUST ONLY be rendered post-grading (inside evaluationFeedbackSection), NEVER pre-grading
         assert "sourceMistakeRef" in cloze_code
+        assert "sourceMistakeRef" not in components_code
         eval_feedback_body = extract_method_body(cloze_code, r"\bfunc\s+evaluationFeedbackSection\b[^{]*\{")
         assert "sourceMistakeRef" in eval_feedback_body
         for pre_grade_prop in (
             r"\bvar\s+stimulusSection\b[^{]*\{",
-            r"\bvar\s+inputFieldsSection\b[^{]*\{",
+            r"\bvar\s+clozeTaskSection\b[^{]*\{",
             r"\bvar\s+promptActionRow\b[^{]*\{",
         ):
             assert "sourceMistakeRef" not in extract_method_body(cloze_code, pre_grade_prop), (
@@ -1816,6 +1820,7 @@ struct SpeechModelProbe {
         )
         for p, code_src in (
             (sprint_path, sprint_code),
+            (components_path, components_code),
             (cloze_path, cloze_code),
             (spoken_path, spoken_code),
             (session_path, session_code),
@@ -1849,6 +1854,7 @@ struct SpeechModelProbe {
 
         assert "DSPageToolbar(" in sprint_code
         assert "DS.Layout.proseMaxWidth" in sprint_code
+        assert "minHeight: geo.size.height, alignment: .center" in sprint_code
         assert "DS.TextMark.deleted" in cloze_code
         assert "DS.TextMark.deleted" in spoken_code or ".textMark(.deleted)" in spoken_code
         assert "Reicon(.microphone2" in spoken_code
@@ -1856,28 +1862,46 @@ struct SpeechModelProbe {
         assert "case microphone2" in reicon_paths
         assert "ReviewVerificationSprintView(" in review_raw
         assert "fetchReviewDrillProgressMap(forSkill:" in review_raw
-        for code_src in (sprint_code, cloze_code, spoken_code):
+        for code_src in (sprint_code, components_code, cloze_code, spoken_code):
             assert not re.search(r"\bColor\s*\(\s*red\s*:|\bFont\.system\s*\(", code_src), (
                 "Verification views must exclusively use DS design system color/font tokens"
             )
 
         # 6. Zero domain redlines (background CLI / external paid LLM APIs)
         redline_pat = re.compile(r"(?:agy\s+-p|openai\.com|anthropic\.com|generativelanguage\.googleapis\.com)")
-        for raw_src in (sprint_raw, cloze_raw, spoken_raw, session_raw, audio_raw):
+        for raw_src in (sprint_raw, components_raw, cloze_raw, spoken_raw, session_raw, audio_raw):
             assert not redline_pat.search(raw_src)
 
-        # 7. UI polish contracts: clean blank indices/underlines, unboxed cue text, zero shortcut captions
-        template_builder_code = extract_method_body(cloze_code, r"\bfunc\s+buildTemplateAttributedString\b[^{]*\{")
-        assert "DS.TextMark.guessed" not in cloze_code, "Empty blanks must not apply dotted/dashed DS.TextMark.guessed underline"
-        assert "(\\(idx))" not in cloze_raw, "Cloze template blank indices must not be wrapped in parentheses"
-        assert "(\\(result.index))" not in cloze_raw, "Cloze result blank indices must not be wrapped in parentheses"
-        assert "indexToken" in template_builder_code and "blankToken" in template_builder_code
-        assert "DS.TextMark.saved.apply(to: &indexToken)" not in template_builder_code
-        assert "DS.TextMark.saved.apply(to: &blankToken)" not in template_builder_code
+        # 7. Refined Direction B contracts: open editorial canvas, true inline-in-sentence cloze, shared components,
+        #    zero shaded surface boxes, zero dividers, zero left vertical bars, zero shortcut captions
+        for shared_symbol in (
+            "struct VerificationStageActionRow",
+            "struct VerificationEvaluationBanner",
+            "struct InlineClozeFlowLayout",
+            "struct InlineClozeEditorView",
+        ):
+            assert shared_symbol in components_code, f"VerificationStageComponents missing {shared_symbol}"
 
-        input_fields_code = extract_method_body(cloze_code, r"\bvar\s+inputFieldsSection\b[^{]*\{")
-        assert "DSChip" not in input_fields_code, "blank.cue must render as plain text without gray DSChip pill fill"
-        assert "blank.cue" in input_fields_code and "DS.Color.inkSecondary" in input_fields_code
+        assert "InlineClozeEditorView(" in cloze_code
+        assert "VerificationStageActionRow" in cloze_code and "VerificationStageActionRow" in spoken_code
+        assert "VerificationEvaluationBanner(" in cloze_code and "VerificationEvaluationBanner(" in spoken_code
+        assert "DSInputField(" not in cloze_code and "DSInputField(" not in components_code, (
+            "Cloze stages must use inline-in-sentence blanks instead of stacked bottom DSInputField boxes"
+        )
+
+        for label, code_src in (("components", components_code), ("cloze", cloze_code), ("spoken", spoken_code)):
+            assert "DS.Color.surface" not in code_src, f"Open editorial canvas forbids DS.Color.surface card boxes in {label}"
+            assert "Divider(" not in code_src, f"Horizontal/vertical Divider() is forbidden in {label}"
+            assert "DS.TextMark.guessed" not in code_src, f"Empty blanks must not apply dashed DS.TextMark.guessed underline in {label}"
+
+        assert "DS.Color.hairline" not in components_code and "DS.Color.hairline" not in spoken_code
+        assert "DS.Color.fillHover" not in eval_feedback_body, "sourceMistakeRef must be unboxed on open canvas"
+        assert "(\\(idx))" not in cloze_raw and "(\\(index))" not in components_raw and "(\\(blankIndex))" not in components_raw
+        assert "(\\(result.index))" not in cloze_raw
+
+        cues_body = extract_method_body(components_code, r"\bvar\s+cuesSection\b[^{]*\{")
+        assert "DSChip" not in cues_body, "blank.cue must render as plain text without gray DSChip pill fill"
+        assert "DS.Color.inkSecondary" in cues_body
 
         for forbidden_cloze_hint in (
             "shortcutHint",
@@ -1888,7 +1912,9 @@ struct SpeechModelProbe {
             "重播切片 R",
             "继续 Enter",
         ):
-            assert forbidden_cloze_hint not in cloze_raw, f"Shortcut caption/key tooltip leaked in ClozeDrillStageView: {forbidden_cloze_hint}"
+            assert forbidden_cloze_hint not in cloze_raw and forbidden_cloze_hint not in components_raw, (
+                f"Shortcut caption/key tooltip leaked in cloze UI: {forbidden_cloze_hint}"
+            )
 
         for forbidden_spoken_hint in (
             "按住 Space",
@@ -1900,3 +1926,101 @@ struct SpeechModelProbe {
             assert forbidden_spoken_hint not in spoken_raw, f"Shortcut caption/key tooltip leaked in SpokenDrillStageView: {forbidden_spoken_hint}"
 
         assert "按住 Space" not in session_raw, "Hardcoded Space shortcut text must not remain in ReviewVerificationSessionModel"
+        assert ".onSubmit(" not in components_code, (
+            "InlineBlankSlot must not wire TextField.onSubmit directly; VerificationKeyEventMonitor owns customizable confirmOrAdvance"
+        )
+        assert "ClozeKeyboardRouting.resolveConfirm(" in sprint_code, (
+            "ReviewVerificationSprintView must route Cloze keyboard confirm through ClozeKeyboardRouting.resolveConfirm"
+        )
+        assert "proposedWidth.isFinite" in components_code, (
+            "InlineClozeFlowLayout.sizeThatFits must guard against non-finite (.infinity) width proposals"
+        )
+
+        # 8. Runtime unit probe of InlineClozeTokenizer & ClozeKeyboardRouting
+        tokenizer_probe = r"""
+import Foundation
+import IELTSData
+@testable import IELTSViews
+
+@main
+struct InlineClozeTokenizerProbe {
+    static func main() throws {
+        func summarize(_ template: String) -> [[String: Any]] {
+            let p = ClozeDrillPayload(
+                template: template,
+                blanks: [
+                    ClozeBlank(index: 1, answer: "a"),
+                    ClozeBlank(index: 2, answer: "b"),
+                    ClozeBlank(index: 3, answer: "c"),
+                ],
+                stimulus: ClozeStimulus(kind: .transferPrompt)
+            )
+            return InlineClozeTokenizer.tokenize(p.templateSegments()).map { tok in
+                switch tok {
+                case .word(_, let text, let glued):
+                    return ["kind": "word", "text": text, "glued": glued]
+                case .blank(_, let index, let leading, let trailing, let glued):
+                    return ["kind": "blank", "index": index, "leading": leading, "trailing": trailing, "glued": glued]
+                case .lineBreak:
+                    return ["kind": "break"]
+                }
+            }
+        }
+
+        func routeLabel(_ blanks: [Int], _ inputs: [Int: String], _ focused: Int?) -> String {
+            switch ClozeKeyboardRouting.resolveConfirm(blankIndices: blanks, inputs: inputs, focusedBlankIndex: focused) {
+            case .focusBlank(let idx): return "focus:\(idx)"
+            case .submit: return "submit"
+            case nil: return "nil"
+            }
+        }
+
+        let out: [String: Any] = [
+            "trailing_dot": summarize("Learn how to {{1}} model {{2}}."),
+            "leading_blank": summarize("{{1}} compelling factor."),
+            "quotes_and_possessive": summarize("He called “{{1}}”, and {{2}}’s work."),
+            "adjacent_dash": summarize("Costs rose {{1}}% in {{2}}–{{3}}."),
+            "newline": summarize("Line one {{1}}.\nLine two {{2}}."),
+            "route_b1_filled_b2_empty": routeLabel([1, 2], [1: "repair", 2: "   "], 1),
+            "route_b1_empty_b2_filled": routeLabel([1, 2], [1: "", 2: "planes"], 2),
+            "route_three_blanks_advance_forward": routeLabel([1, 2, 3], [1: "", 2: "mid", 3: ""], 2),
+            "route_both_empty_stays_on_focused": routeLabel([1, 2], [:], 1),
+            "route_both_empty_unfocused": routeLabel([1, 2], [:], nil),
+            "route_all_filled_submits": routeLabel([1, 2], [1: "repair", 2: "planes"], 2),
+            "route_single_empty": routeLabel([1], [1: "  "], 1),
+            "route_single_filled": routeLabel([1], [1: "Another"], 1),
+        ]
+        print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+    }
+}
+"""
+        tok_out = compile_and_run_swift(
+            tmp_path,
+            "inline_cloze_tokenizer_probe",
+            tokenizer_probe,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "Speech", "CoreText", "SwiftUI"),
+            parse_as_library=True,
+            symlink_views_bundle=True,
+            compile_timeout=60.0,
+            run_timeout=30.0,
+        )
+        tok = json.loads(tok_out)
+        b2_dot = [x for x in tok["trailing_dot"] if x["kind"] == "blank" and x["index"] == 2][0]
+        assert b2_dot["trailing"] == "." and tok["trailing_dot"][-1]["kind"] == "blank"
+        assert tok["leading_blank"][0] == {"kind": "blank", "index": 1, "leading": "", "trailing": "", "glued": False}
+        q_blanks = [x for x in tok["quotes_and_possessive"] if x["kind"] == "blank"]
+        assert q_blanks[0]["leading"] == "“" and q_blanks[0]["trailing"] == "”,"
+        assert q_blanks[1]["trailing"] == "’s"
+        adj_blanks = [x for x in tok["adjacent_dash"] if x["kind"] == "blank"]
+        assert adj_blanks[0]["trailing"] == "%"
+        assert adj_blanks[1]["trailing"] == "–" and adj_blanks[2]["glued"] is True and adj_blanks[2]["trailing"] == "."
+        assert any(x["kind"] == "break" for x in tok["newline"])
+        assert tok["route_b1_filled_b2_empty"] == "focus:2"
+        assert tok["route_b1_empty_b2_filled"] == "focus:1"
+        assert tok["route_three_blanks_advance_forward"] == "focus:3"
+        assert tok["route_both_empty_stays_on_focused"] == "focus:1"
+        assert tok["route_both_empty_unfocused"] == "focus:1"
+        assert tok["route_all_filled_submits"] == "submit"
+        assert tok["route_single_empty"] == "focus:1"
+        assert tok["route_single_filled"] == "submit"
