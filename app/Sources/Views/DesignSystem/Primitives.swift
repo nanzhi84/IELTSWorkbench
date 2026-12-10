@@ -131,7 +131,7 @@ public struct DSOutsetRoundedRectShape: Shape, Equatable {
 }
 
 extension DSOutsetRoundedRectShape {
-    init(cornerRadius: CGFloat = DS.Radius.r8, horizontalOutset: CGFloat, verticalOutset: CGFloat = 0) {
+    init(cornerRadius: CGFloat = DS.Radius.r8, horizontalOutset: CGFloat = 0, verticalOutset: CGFloat = 0) {
         self.init(
             cornerRadius: cornerRadius, leadingOutset: horizontalOutset,
             trailingOutset: horizontalOutset, verticalOutset: verticalOutset

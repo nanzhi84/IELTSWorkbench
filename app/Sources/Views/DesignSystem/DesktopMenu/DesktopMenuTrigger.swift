@@ -211,6 +211,7 @@ public struct DesktopMenuChipTrigger: View {
                 ? (tone == .accent ? DS.Color.accentHighlight : DS.Color.fillPressed)
                 : (isHovered ? (tone == .accent ? DS.Color.accentHighlight : DS.Color.fillSelected) : nil)
             DSChip(title, tone: tone, size: size, backgroundOverride: bg)
+                .contentShape(DSOutsetRoundedRectShape(cornerRadius: DS.Radius.r8, verticalOutset: vOutset))
                 .dsHoverOpacity(isDisabled: false, isHovered: isHovered, reduceMotion: reduceMotion)
                 .dsTrackHover($isHovered).accessibilityLabel(title)
         }
