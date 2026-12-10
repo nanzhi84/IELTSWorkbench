@@ -1,5 +1,4 @@
 import AppKit
-import Foundation
 import IELTSData
 import ImageIO
 import SwiftUI
@@ -49,10 +48,7 @@ final class ReviewBoundedCache<Key: Hashable, Value>: @unchecked Sendable {
     private final class KeyBox: NSObject {
         let key: Key
         private let cachedHash: Int
-        init(_ key: Key) {
-            self.key = key
-            cachedHash = key.hashValue
-        }
+        init(_ key: Key) { (self.key, cachedHash) = (key, key.hashValue) }
         override var hash: Int { cachedHash }
         override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox).map { cachedHash == $0.cachedHash && key == $0.key } ?? false }
     }
@@ -128,6 +124,12 @@ final class ReviewTaskGate: ObservableObject {
             pendingReloadFlag = pendingReloadFlag ?? false
         }
         onDeactivate()
+    }
+
+    func deferIfInactive(_ isActive: Bool, flag: Bool) -> Bool {
+        guard !isActive else { return false }
+        pendingReloadFlag = (pendingReloadFlag ?? false) || flag
+        return true
     }
 
     func deferOrRun(isActive: Bool, hasRecord: Bool, flag: Bool, onClearEmpty: () -> Void, onRun: (Bool) -> Void) {
@@ -267,9 +269,8 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
 
     func dismissOthers(except pane: Pane) {
         let keep = clipController(for: pane)
-        for slot in orderedSlots where slot.clipController !== keep { slot.clipController.dismiss() }
+        orderedSlots.forEach { if $0.clipController !== keep { $0.clipController.dismiss() } }
     }
-
     func dismissAllClips() { orderedSlots.forEach { $0.clipController.dismiss() } }
     func clearAllLookups() { orderedSlots.forEach { $0.lookupStore.clear() } }
 
@@ -324,35 +325,6 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
             in: pane, save: save, clearSelection: clearSelection
         )
     }
-
-    func makeSelectionClipContext(
-        for pane: Pane, clippedTexts: [String], target: ReviewClipTargetContext,
-        save: ReviewClipSaveContext, beforePresent: (() -> Void)? = nil, onClearSelection: @escaping () -> Void
-    ) -> ClippableTextContext {
-        ClippableTextContext(
-            clippedTexts: clippedTexts, overlayAnchorRef: anchorRef(for: pane), selectionCoordinator: selectionCoordinator,
-            onClipSelection: { [weak self] payload in
-                beforePresent?()
-                self?.present(
-                    in: pane,
-                    draft: payload.toSelectionClipDraft(
-                        skill: target.skill, sourceTest: target.sourceTest.trimmedReviewText, sourceURL: target.sourceURL
-                    )
-                )
-            },
-            onQuickClip: { [weak self] payload in
-                beforePresent?()
-                self?.quickSaveSelection(
-                    in: pane, payload: payload, skill: target.skill, sourceTest: target.sourceTest,
-                    sourceURL: target.sourceURL, save: save
-                )
-            },
-            onClearSelection: onClearSelection,
-            onLookUp: { [weak self] term, point in
-                if let cleaned = term.nonEmptyReview { self?.lookupStore(for: pane).trigger(term: cleaned, at: point) }
-            }
-        )
-    }
 }
 
 struct ReviewClipPaneHost<Pane: Hashable, Content: View>: View {
@@ -388,9 +360,28 @@ extension ReviewClipPaneHost {
         onClearSelection: (() -> Void)? = nil, onContextClearSelection: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) {
-        let ctx = coordinator.makeSelectionClipContext(
-            for: pane, clippedTexts: clippedTexts, target: clipTargetContext, save: contextSave ?? save,
-            beforePresent: beforePresent, onClearSelection: onContextClearSelection ?? { coordinator.dismissAllClips() }
+        let activeSave = contextSave ?? save
+        let ctx = ClippableTextContext(
+            clippedTexts: clippedTexts, overlayAnchorRef: coordinator.anchorRef(for: pane),
+            selectionCoordinator: coordinator.selectionCoordinator,
+            onClipSelection: { [weak coordinator] payload in
+                beforePresent?()
+                coordinator?.present(in: pane, draft: payload.toSelectionClipDraft(
+                    skill: clipTargetContext.skill, sourceTest: clipTargetContext.sourceTest.trimmedReviewText,
+                    sourceURL: clipTargetContext.sourceURL
+                ))
+            },
+            onQuickClip: { [weak coordinator] payload in
+                beforePresent?()
+                coordinator?.quickSaveSelection(
+                    in: pane, payload: payload, skill: clipTargetContext.skill,
+                    sourceTest: clipTargetContext.sourceTest, sourceURL: clipTargetContext.sourceURL, save: activeSave
+                )
+            },
+            onClearSelection: onContextClearSelection ?? { coordinator.dismissAllClips() },
+            onLookUp: { [weak coordinator] term, point in
+                if let cleaned = term.nonEmptyReview { coordinator?.lookupStore(for: pane).trigger(term: cleaned, at: point) }
+            }
         )
         self.init(
             coordinator: coordinator, pane: pane, clipTargetContext: clipTargetContext, save: save,
@@ -486,13 +477,10 @@ enum ReviewTextSpanSearch {
         var occupied: [Range<String.Index>] = []
         for item in items {
             guard let phrase = item.phrase.nonEmptyReview, seen.insert(phrase.lowercased()).inserted else { continue }
-            let enclosing: String
-            if let found = findNonOverlappingRange(of: phrase, in: text, usedRanges: occupied) {
+            let enclosing = findNonOverlappingRange(of: phrase, in: text, usedRanges: occupied).map { found in
                 occupied.append(found)
-                enclosing = enclosingSentence(for: found, in: text, fallback: text.trimmedReviewText)
-            } else {
-                enclosing = item.fallbackContext.nonEmptyReview ?? text
-            }
+                return enclosingSentence(for: found, in: text, fallback: text.trimmedReviewText)
+            } ?? item.fallbackContext.nonEmptyReview ?? text
             targets.append(.init(phrase: phrase, context: enclosing, meaningHint: item.hint))
         }
         return targets
@@ -516,6 +504,29 @@ extension View {
         }
         .onChange(of: isSurfaceActive) { _, active in if !active && isHovered.wrappedValue { isHovered.wrappedValue = false } }
         .onDisappear { if isHovered.wrappedValue { isHovered.wrappedValue = false } }
+    }
+}
+
+struct SubjectivePaneVersion: Hashable {
+    let recordId: Int64
+    let epoch: UInt64
+    let sourceTest, sourceUrl: String
+    let clippedMatcherId: ObjectIdentifier
+    let isActive: Bool
+    var tag = 0, isLoading = false, statusRaw = ""
+    var selectedItemId: Int64?
+    var scrollToken: UUID?
+}
+
+extension ReviewSentenceExpansionStore {
+    func handleNavigationKey(
+        _ keyCode: UInt16, scope: AnyHashable, expandableIndices: [Int], defaultIndex: Int?, beforeStep: () -> Void
+    ) -> Bool {
+        if keyCode == 53 { return collapseAll(in: scope, defaultIndex: defaultIndex) }
+        guard (keyCode == 125 || keyCode == 126), !expandableIndices.isEmpty else { return false }
+        beforeStep()
+        step(delta: keyCode == 125 ? 1 : -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+        return true
     }
 }
 
@@ -565,10 +576,6 @@ struct ReviewSentenceScrollPane<ScrollID: Hashable, Content: View>: View {
 
     var body: some View {
         ScrollViewReader { scrollProxy in
-            let clearSel = {
-                clipContext.selectionCoordinator.clearSelection()
-                clipContext.onClearSelection()
-            }
             ReviewProseScrollPane(
                 coordinateSpaceName: coordinateSpaceName, coordinator: coordinator,
                 onScrollActivity: {
@@ -578,7 +585,11 @@ struct ReviewSentenceScrollPane<ScrollID: Hashable, Content: View>: View {
                         hasUserScrolled = true
                     }
                 },
-                onClearSelection: clearSel, content: content
+                onClearSelection: {
+                    clipContext.selectionCoordinator.clearSelection()
+                    clipContext.onClearSelection()
+                },
+                content: content
             )
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                 guard height.isFinite, height > 0 else { return }
@@ -637,17 +648,17 @@ enum ReviewQuestionMutationHelper {
 
     static func resolveGroupImagePaths(for groups: [QuestionGroup], attachmentStore: AttachmentStore) -> [Int: [String]] {
         var result: [Int: [String]] = [:]
+        func resolve(_ relPath: String?) -> String? {
+            relPath?.nonEmptyReview.flatMap(attachmentStore.existingFileURL(forRelativePath:))?.standardizedFileURL.path
+        }
         for group in groups {
-            var resolved: [String] = []
-            var seen = Set<String>()
-            func append(_ relPath: String?) {
-                if let url = relPath?.nonEmptyReview.flatMap(attachmentStore.existingFileURL(forRelativePath:)),
-                   seen.insert(url.standardizedFileURL.path).inserted { resolved.append(url.standardizedFileURL.path) }
+            var resolved = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageLocalPaths ?? []).compactMap(resolve)])
+            let remotes = ObjectiveReviewNavigation.collectUniqueTexts([(group.imageUrls ?? []).compactMap(\.nonEmptyReview)])
+            if resolved.count < remotes.count {
+                resolved = ObjectiveReviewNavigation.collectUniqueTexts([
+                    resolved, remotes.compactMap { resolve(attachmentStore.cachedRelativePath(forRemoteURL: $0)) },
+                ])
             }
-            (group.imageLocalPaths ?? []).forEach { append($0) }
-            var seenRemote = Set<String>()
-            let remotes = (group.imageUrls ?? []).compactMap(\.nonEmptyReview).filter { seenRemote.insert($0).inserted }
-            if resolved.count < remotes.count { remotes.forEach { append(attachmentStore.cachedRelativePath(forRemoteURL: $0)) } }
             if !resolved.isEmpty { result[group.groupIndex] = resolved }
         }
         return result
@@ -662,10 +673,7 @@ enum ReviewFormatting {
     }
 
     struct TFNGRubricParts: Equatable {
-        struct LegendRow: Equatable {
-            let label: String
-            let description: String
-        }
+        struct LegendRow: Equatable { let label, description: String }
         let intro: String
         let legend: [LegendRow]
     }
@@ -804,7 +812,7 @@ enum ReviewFormatting {
             return NSAttributedString(string: lineText, attributes: baseAttrs)
         }
         let result = NSMutableAttributedString()
-        func append(_ str: String, font: NSFont, color: NSColor, highlight: Bool = false) {
+        func append(_ str: String, font: NSFont = baseFont, color: NSColor = baseColor, highlight: Bool = false) {
             var attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
             if highlight { attrs[.backgroundColor] = DS.Color.nsAccentTint }
             result.append(NSAttributedString(string: str, attributes: attrs))
@@ -813,24 +821,23 @@ enum ReviewFormatting {
         for match in matches {
             guard match.numberOfRanges >= 2, let fullRange = Range(match.range, in: lineText),
                   let numRange = Range(match.range(at: 1), in: lineText), let qNum = Int(lineText[numRange]) else { continue }
-            if cursor < fullRange.lowerBound { append(String(lineText[cursor..<fullRange.lowerBound]), font: baseFont, color: baseColor) }
+            if cursor < fullRange.lowerBound { append(String(lineText[cursor..<fullRange.lowerBound])) }
             if validQuestionNumbers.contains(qNum) {
                 let sel = selectedQNum == qNum
-                let numColor = sel ? DS.Color.nsAccent : baseColor
-                append("\(qNum)", font: DS.Font.nsBodyStrong(tabular: true), color: numColor, highlight: sel)
-                append("\u{00A0}", font: baseFont, color: numColor, highlight: sel)
-                append("________", font: baseFont, color: sel ? DS.Color.nsAccent : DS.Color.nsInkSecondary, highlight: sel)
+                append("\(qNum)", font: DS.Font.nsBodyStrong(tabular: true), color: sel ? DS.Color.nsAccent : baseColor, highlight: sel)
+                append("\u{00A0}________", color: sel ? DS.Color.nsAccent : DS.Color.nsInkSecondary, highlight: sel)
             } else {
-                append(String(lineText[fullRange]), font: baseFont, color: baseColor)
+                append(String(lineText[fullRange]))
             }
             cursor = fullRange.upperBound
         }
-        if cursor < lineText.endIndex { append(String(lineText[cursor...]), font: baseFont, color: baseColor) }
+        if cursor < lineText.endIndex { append(String(lineText[cursor...])) }
         return result
     }
 }
 
 enum QuestionPromptClue {
+    private static let snippetTrimChars = CharacterSet(charactersIn: " ·•-–—:;")
     private static let blankRegex = try? NSRegularExpression(pattern: #"(?:^|\b)(\d{1,2})\s*_{2,}"#)
     private static let numberedRegex = try? NSRegularExpression(pattern: #"(?:^|\s)(\d{1,2})\s+(?=[A-Za-z0-9"'“‘(])"#)
     private static let rubricEndRegex = try? NSRegularExpression(
@@ -872,7 +879,7 @@ enum QuestionPromptClue {
             }
             idx = next
         }
-        return String(text[startIdx..<endIdx]).trimmingCharacters(in: CharacterSet(charactersIn: " ·•-–—:;"))
+        return String(text[startIdx..<endIdx]).trimmingCharacters(in: snippetTrimChars)
             .collapsedReviewWhitespace.replacingOccurrences(of: " .", with: ".").replacingOccurrences(of: " ,", with: ",")
             .nonEmptyReview?.truncatedReviewText(maxChars: 150)
     }
@@ -917,13 +924,12 @@ struct ReviewFlowLayout: Layout {
         if let width = proposal.width, width.isFinite {
             if cache.subviewCount == count, let cached = cache.boundedWidth, abs(cached - width) < 0.001 { return cache.boundedResult }
             cache.boundedSizes.removeAll(keepingCapacity: true)
-            let result = CGSize(width: width, height: layoutRows(subviews, maxWidth: width, recordTo: &cache.boundedSizes).1)
+            let result = CGSize(width: width, height: layoutRows(subviews, maxWidth: width) { cache.boundedSizes.append($0) }.1)
             (cache.subviewCount, cache.boundedWidth, cache.boundedResult) = (count, width, result)
             return result
         }
         if proposal.width == nil, cache.subviewCount == count, let cached = cache.unconstrainedResult { return cached }
-        var ignored: [CGSize] = []
-        let laid = layoutRows(subviews, maxWidth: proposal.width ?? .greatestFiniteMagnitude, recordTo: &ignored, storeSizes: false)
+        let laid = layoutRows(subviews, maxWidth: proposal.width ?? .greatestFiniteMagnitude)
         let result = CGSize(width: proposal.width ?? laid.0, height: laid.1)
         if proposal.width == nil { (cache.subviewCount, cache.unconstrainedResult) = (count, result) }
         return result
@@ -933,25 +939,21 @@ struct ReviewFlowLayout: Layout {
         guard !subviews.isEmpty else { return }
         let useCached = cache.subviewCount == subviews.count && cache.boundedSizes.count == subviews.count
             && (cache.boundedWidth.map { abs($0 - bounds.width) < 0.001 } ?? false)
-        var unused: [CGSize] = []
         _ = layoutRows(
             subviews, origin: bounds.origin, maxWidth: bounds.width,
-            cachedSizes: useCached ? cache.boundedSizes : nil, recordTo: &unused, storeSizes: false, place: true
+            cachedSizes: useCached ? cache.boundedSizes : nil, place: true
         )
     }
 
     private func layoutRows(
-        _ subviews: Subviews, origin: CGPoint = .zero, maxWidth: CGFloat, cachedSizes: [CGSize]? = nil,
-        recordTo sizes: inout [CGSize], storeSizes: Bool = true, place: Bool = false
+        _ subviews: Subviews, origin: CGPoint = .zero, maxWidth: CGFloat,
+        cachedSizes: [CGSize]? = nil, place: Bool = false, onMeasure: (CGSize) -> Void = { _ in }
     ) -> (CGFloat, CGFloat) {
         let subProposal = ProposedViewSize(width: maxWidth, height: nil)
-        var x: CGFloat = 0
-        var y: CGFloat = 0
-        var rowH: CGFloat = 0
-        var maxW: CGFloat = 0
+        var x: CGFloat = 0, y: CGFloat = 0, rowH: CGFloat = 0, maxW: CGFloat = 0
         for (idx, subview) in subviews.enumerated() {
             let size = cachedSizes?[idx] ?? subview.sizeThatFits(subProposal)
-            if storeSizes { sizes.append(size) }
+            onMeasure(size)
             if x > 0 && x + horizontalSpacing + size.width > maxWidth {
                 y += rowH + verticalSpacing
                 x = 0
@@ -1009,7 +1011,8 @@ enum ReviewLocalImageCache {
     private static func positive(_ value: CGFloat?) -> CGFloat? { value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } }
     private static func pixelBucket(for cap: CGFloat?) -> Int { positive(cap).map { Int($0.rounded()) } ?? 0 }
     private static func requestKey(_ path: String, cap: CGFloat?) -> String {
-        pixelBucket(for: cap) > 0 ? "\(path)|px\(pixelBucket(for: cap))" : path
+        let px = pixelBucket(for: cap)
+        return px > 0 ? "\(path)|px\(px)" : path
     }
 
     static func warmCachedImage(forResolvedPath path: String, maxPixelDimension: CGFloat? = nil) -> NSImage? {
@@ -1034,10 +1037,9 @@ enum ReviewLocalImageCache {
         }
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
             let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-            let pw = positive(props?[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
-            let ph = positive(props?[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
-            let dpiW = positive(props?[kCGImagePropertyDPIWidth] as? CGFloat) ?? 72
-            let dpiH = positive(props?[kCGImagePropertyDPIHeight] as? CGFloat) ?? 72
+            func prop(_ key: CFString, _ fallback: CGFloat = 0) -> CGFloat { positive(props?[key] as? CGFloat) ?? fallback }
+            let (pw, ph) = (prop(kCGImagePropertyPixelWidth), prop(kCGImagePropertyPixelHeight))
+            let (dpiW, dpiH) = (prop(kCGImagePropertyDPIWidth, 72), prop(kCGImagePropertyDPIHeight, 72))
             let downsample = cap.map { max(pw, ph) > $0 } ?? false
             let cgImage: CGImage? = (downsample ? cap : nil).flatMap {
                 CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -1067,13 +1069,15 @@ enum ReviewLocalImageCache {
             return decodeBitmap(fromPath: path, maxPixelDimension: maxPixelDimension).map { (key, $0) }
         }.value
         guard let decoded else { return nil }
+        let image: NSImage
         if let existing = store.imageCache.object(forKey: decoded.key as NSString) {
-            store.recordKey(decoded.key, for: reqKey)
-            return existing
+            image = existing
+        } else if let bitmap = decoded.bitmap {
+            image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
+            store.imageCache.setObject(image, forKey: decoded.key as NSString, cost: max(0, bitmap.byteCost))
+        } else {
+            return nil
         }
-        guard let bitmap = decoded.bitmap else { return nil }
-        let image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
-        store.imageCache.setObject(image, forKey: decoded.key as NSString, cost: max(0, bitmap.byteCost))
         store.recordKey(decoded.key, for: reqKey)
         return image
     }
@@ -1121,7 +1125,7 @@ struct ReviewScrollFocusRowReporter: View {
     var body: some View {
         GeometryReader { proxy in
             let rect = proxy.frame(in: .named(coordinateSpaceName))
-            let key = [Self.bucket(rect.minY), Self.bucket(rect.height), Self.bucket(viewportHeight)]
+            let key = SIMD3(Self.bucket(rect.minY), Self.bucket(rect.height), Self.bucket(viewportHeight))
             let report = {
                 guard rect.minY.isFinite, rect.height.isFinite, viewportHeight.isFinite else { return }
                 coordinator?.reportRowFrame(id: rowId, frame: rect, viewportHeight: viewportHeight)

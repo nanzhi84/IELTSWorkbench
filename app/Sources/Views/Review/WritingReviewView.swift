@@ -6,27 +6,11 @@ struct WritingReviewView: View {
     private struct SubmissionCacheSignature: Hashable {
         let id: Int64
         let status: WritingStatus
-        let essayText: String
-        let feedbackMd: String
-        let reviewJSON: String
+        let essayText, feedbackMd, reviewJSON: String
 
-        init(_ sub: WritingSubmission) {
-            id = sub.id
-            status = sub.status
-            essayText = sub.essayText
-            feedbackMd = sub.feedbackMd
-            reviewJSON = sub.reviewJSON
+        init(_ s: WritingSubmission) {
+            (id, status, essayText, feedbackMd, reviewJSON) = (s.id, s.status, s.essayText, s.feedbackMd, s.reviewJSON)
         }
-    }
-
-    private struct PaneVersion: Hashable {
-        let submissionId: Int64
-        let derivedDataEpoch: UInt64
-        let extraTag: Int
-        let sourceTest: String
-        let sourceUrl: String
-        let clippedMatcherId: ObjectIdentifier
-        let isActive: Bool
     }
 
     private enum ClipPane: Hashable { case left, right, prompt }
@@ -94,11 +78,11 @@ struct WritingReviewView: View {
     }
 
     private func paneVersion(
-        for sub: WritingSubmission, extraTag: Int, sourceTest: String, matcherId: ObjectIdentifier
+        for sub: WritingSubmission, tag: Int, sourceTest: String, matcherId: ObjectIdentifier
     ) -> AnyHashable {
-        AnyHashable(PaneVersion(
-            submissionId: sub.id, derivedDataEpoch: derivedDataEpoch, extraTag: extraTag,
-            sourceTest: sourceTest, sourceUrl: sub.sourceUrl, clippedMatcherId: matcherId, isActive: isActive
+        AnyHashable(SubjectivePaneVersion(
+            recordId: sub.id, epoch: derivedDataEpoch, sourceTest: sourceTest, sourceUrl: sub.sourceUrl,
+            clippedMatcherId: matcherId, isActive: isActive, tag: tag
         ))
     }
 
@@ -112,8 +96,8 @@ struct WritingReviewView: View {
         SubjectiveReviewSplitShell(
             record: submission, ratioStorageKey: "ielts.review.splitRatio.writing",
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
-            leftVersion: { paneVersion(for: $0, extraTag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
-            rightVersion: { paneVersion(for: $0, extraTag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
+            leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
+            rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
             rightTabStore: activeRightTabStore, onBeforeTabSwitch: dismissAllOverlaysAndSelections, onKeyDown: handleSentenceKeyDown
         ) { sub in
             leftPane(
@@ -290,16 +274,11 @@ struct WritingReviewView: View {
         }
         guard !clipHost.selectionCoordinator.hasActiveSelection, !clipHost.hasPinnedDraft,
               let sub = submission, let review = Self.resolvePayload(for: sub).review else { return false }
-        let expandable = review.sentences.filter(\.hasExpandableContent).map(\.index)
-        guard !expandable.isEmpty else { return false }
-        let scope = AnyHashable(sub.id)
-        let defaultIndex = review.firstExpandableSentenceIndex
-        if event.keyCode == 125 || event.keyCode == 126 {
-            dismissAllOverlaysAndSelections()
-            expansionStore.step(delta: event.keyCode == 125 ? 1 : -1, expandableIndices: expandable, in: scope, defaultIndex: defaultIndex)
-            return true
-        }
-        return event.keyCode == 53 ? expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex) : false
+        return expansionStore.handleNavigationKey(
+            event.keyCode, scope: AnyHashable(sub.id),
+            expandableIndices: review.sentences.filter(\.hasExpandableContent).map(\.index),
+            defaultIndex: review.firstExpandableSentenceIndex, beforeStep: dismissAllOverlaysAndSelections
+        )
     }
 
     private func clearFallbackSelectionProgrammatically() {
@@ -352,23 +331,22 @@ struct WritingReviewView: View {
         let db = databaseManager
         auxLoadGate.run(work: {
             let clips = (try? db.fetchWritingClippedTexts(for: sub)) ?? []
-            var seen = Set<String>()
-            let charts = rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) }.filter { seen.insert($0).inserted }
+            let charts = ObjectiveReviewNavigation.collectUniqueTexts([
+                rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) },
+            ])
             return (clips, charts)
         }) { result in
-            guard submission?.id == sub.id, case .success(let loaded) = result else { return }
-            guard isActive else {
-                auxLoadGate.pendingReloadFlag = (auxLoadGate.pendingReloadFlag ?? false) || resetSelection
-                return
-            }
+            guard submission?.id == sub.id, case .success(let loaded) = result,
+                  !auxLoadGate.deferIfInactive(isActive, flag: resetSelection) else { return }
             clipState.replace(with: loaded.0)
             promptPopoverStore.setChartState(resolvedPaths: loaded.1, isResolving: false)
         }
     }
 
     private nonisolated static func resolveLocalChartPath(_ rawPath: String, databaseManager: DatabaseManager) -> String? {
-        guard let trimmed = rawPath.nonEmptyReview,
-              !trimmed.lowercased().hasPrefix("http://"), !trimmed.lowercased().hasPrefix("https://") else { return nil }
+        guard let trimmed = rawPath.nonEmptyReview else { return nil }
+        let lower = trimmed.lowercased()
+        guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return nil }
         if let url = databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed) { return url.standardizedFileURL.path }
         let expanded = (trimmed as NSString).expandingTildeInPath
         let dbDir = URL(fileURLWithPath: databaseManager.databasePath).deletingLastPathComponent()

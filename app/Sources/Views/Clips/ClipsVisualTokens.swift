@@ -1,4 +1,3 @@
-import Foundation
 import IELTSData
 import SwiftUI
 
@@ -66,7 +65,8 @@ struct ClipTextKey: Hashable, Sendable {
     let selectedText, contextSentence: String
     let highlightStart, highlightEnd: Int
     init(_ c: StudyClip) {
-        (id, selectedText, contextSentence, highlightStart, highlightEnd) = (c.id, c.selectedText, c.contextSentence, c.highlightStart, c.highlightEnd)
+        (id, selectedText, contextSentence) = (c.id, c.selectedText, c.contextSentence)
+        (highlightStart, highlightEnd) = (c.highlightStart, c.highlightEnd)
     }
 }
 

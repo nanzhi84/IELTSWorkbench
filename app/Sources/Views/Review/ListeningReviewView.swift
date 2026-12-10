@@ -166,7 +166,9 @@ struct ListeningReviewView: View {
             onEnsureValidSelection: ensureValidSelection,
             onPartFocusChanged: { _ = applyPartFocusRequestIfReady($0) },
             onSelectQuestion: { selectQuestion($0, forceScrollTranscript: true, trigger: "card") },
-            onSelectQuestionNumber: { if let target = question(forQNum: $0) { selectQuestion(target, forceScrollTranscript: true, trigger: "number") } },
+            onSelectQuestionNumber: {
+                if let target = question(forQNum: $0) { selectQuestion(target, forceScrollTranscript: true, trigger: "number") }
+            },
             onPlayAudio: { playQuestionWithLeadIn($0, trigger: "question_replay") },
             onTapParaphrase: hasAnyTranscriptOrLocalAudio ? { focusParaphrase($1, for: $0) } : nil,
             paraphraseContextCandidatesProvider: paraphraseContextCandidates,
@@ -244,7 +246,9 @@ struct ListeningReviewView: View {
                     controller: audioController, parts: renderModel.audioPartSegments,
                     markers: renderModel.audioMarkers, cleanupOnDisappear: true,
                     onSelectPart: { _ in hosts.surfaceController.resumePlaybackAutoScroll() },
-                    onSelectMarker: { if let matched = question(forQNum: $0.qNum) { selectAndScrollToQuestion(matched, trigger: "marker") } }
+                    onSelectMarker: {
+                        if let matched = question(forQNum: $0.qNum) { selectAndScrollToQuestion(matched, trigger: "marker") }
+                    }
                 )
             } else if renderModel.hasTranscriptBlocks {
                 AudioPlayerStatusRow(icon: .volumeSlash, message: "本地听力录音暂不可用") {

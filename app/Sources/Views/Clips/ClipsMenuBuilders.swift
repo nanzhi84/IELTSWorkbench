@@ -1,4 +1,3 @@
-import Foundation
 import IELTSData
 import SwiftUI
 
@@ -6,9 +5,7 @@ import SwiftUI
 
 struct ClipsScopeMenuPlan: Equatable, Sendable {
     struct LeafEntry: Equatable, Sendable {
-        let id: String
-        let title: String
-        let countText: String
+        let id, title, countText: String
         let filter: ClipNavigationFilter
     }
 
@@ -79,26 +76,16 @@ enum ClipsScopeMenuBuilder {
         from plan: ClipsScopeMenuPlan, selectedFilter: ClipNavigationFilter, currentAccent: ClipSpeechAccent,
         onSelectFilter: @escaping (ClipNavigationFilter) -> Void, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
     ) -> [DesktopMenuNode] {
-        func leafNode(_ entry: ClipsScopeMenuPlan.LeafEntry) -> DesktopMenuNode {
-            .item(id: entry.id, title: entry.title, trailingText: entry.countText, isSelected: selectedFilter == entry.filter) {
-                onSelectFilter(entry.filter)
-            }
+        func filterItem(_ id: String, _ title: String, _ count: String, _ filter: ClipNavigationFilter) -> DesktopMenuNode {
+            .item(id: id, title: title, trailingText: count, isSelected: selectedFilter == filter) { onSelectFilter(filter) }
         }
-        var groups: [DesktopMenuNode] = [
-            .group(id: "m5:all-group", items: [
-                .item(id: "m5:all", title: "全部词句", trailingText: plan.totalCountText, isSelected: selectedFilter == .all) {
-                    onSelectFilter(.all)
-                },
-            ]),
-        ]
+        func leafNode(_ e: ClipsScopeMenuPlan.LeafEntry) -> DesktopMenuNode { filterItem(e.id, e.title, e.countText, e.filter) }
+        var groups: [DesktopMenuNode] = [.group(id: "m5:all-group", items: [filterItem("m5:all", "全部词句", plan.totalCountText, .all)])]
         if !plan.skillSections.isEmpty {
             groups.append(.group(id: "m5:skills-group", items: plan.skillSections.map { section in
                 let skill = section.skill
                 guard !section.sources.isEmpty else {
-                    return .item(
-                        id: "m5:skill:\(skill.rawValue)", title: skill.displayName,
-                        trailingText: section.countText, isSelected: selectedFilter == .skill(skill)
-                    ) { onSelectFilter(.skill(skill)) }
+                    return filterItem("m5:skill:\(skill.rawValue)", skill.displayName, section.countText, .skill(skill))
                 }
                 let sourceNodes: [DesktopMenuNode] = section.sources.map { item in
                     switch item {
@@ -115,10 +102,7 @@ enum ClipsScopeMenuBuilder {
                     trailingText: section.countText, isSelected: selectedFilter.skill == skill,
                     children: [
                         .group(id: "m5:skill:all-group:\(skill.rawValue)", items: [
-                            .item(
-                                id: "m5:skill:all:\(skill.rawValue)", title: "全部\(skill.displayName)",
-                                trailingText: section.countText, isSelected: selectedFilter == .skill(skill)
-                            ) { onSelectFilter(.skill(skill)) },
+                            filterItem("m5:skill:all:\(skill.rawValue)", "全部\(skill.displayName)", section.countText, .skill(skill)),
                         ]),
                         .group(id: "m5:skill:sources-group:\(skill.rawValue)", items: sourceNodes),
                     ]

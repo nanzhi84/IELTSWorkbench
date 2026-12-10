@@ -1,4 +1,3 @@
-import AppKit
 import IELTSData
 import SwiftUI
 
@@ -14,12 +13,8 @@ final class ClipNoteFlushCoordinator {
     var suppressNextFlush = false
 
     func syncActive(clipId: Int64?, draft: String, lastPersisted: String, error: String? = nil) {
-        activeClipId = clipId
-        draftNote = draft
-        lastPersistedNote = lastPersisted
-        lastEnqueuedNote = ClipsHelpers.trimmed(lastPersisted)
-        lastSaveError = error
-        suppressNextFlush = false
+        (activeClipId, draftNote, lastPersistedNote) = (clipId, draft, lastPersisted)
+        (lastEnqueuedNote, lastSaveError, suppressNextFlush) = (ClipsHelpers.trimmed(lastPersisted), error, false)
     }
 
     func load(clip: StudyClip) -> (draft: String, error: String?) {
@@ -63,10 +58,12 @@ final class ClipNoteFlushCoordinator {
         if activeClipId == clipId { lastSaveError = nil }
     }
 
-    func pendingSaveIfNeeded() -> (clipId: Int64, note: String)? {
+    func pendingSaveIfNeeded(markEnqueued shouldMark: Bool = false) -> (clipId: Int64, note: String)? {
         guard !suppressNextFlush, let clipId = activeClipId else { return nil }
         let trimmed = ClipsHelpers.trimmed(draftNote)
-        return trimmed != lastEnqueuedNote ? (clipId, trimmed) : nil
+        guard trimmed != lastEnqueuedNote else { return nil }
+        if shouldMark { lastEnqueuedNote = trimmed }
+        return (clipId, trimmed)
     }
 
     func resolveFlush(draft: String, for clipId: Int64?, force: Bool) -> (note: String?, clearError: Bool) {
@@ -177,7 +174,7 @@ struct ClipDetailPaneView: View, Equatable {
             }
             .background(DS.Color.canvas)
             .onAppear { loadClipState(clip) }
-            .onDisappear { handleDisappear() }
+            .onDisappear(perform: handleDisappear)
             .task(id: currentPhoneticKey) {
                 if let next = await ClipResolvedPhonetic.load(term: selectedTerm, key: currentPhoneticKey, accent: speechAccent) {
                     phonetic = next
@@ -248,7 +245,7 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     private var termAudioLabel: String { isPlayingTerm ? "停止朗读" : "朗读" }
-    private var termAudioTooltip: String { isPlayingTerm ? "停止朗读 ⌘R" : "朗读 ⌘R" }
+    private var termAudioTooltip: String { "\(termAudioLabel) ⌘R" }
     private var isHeaderActive: Bool { isPlayingTerm || isMoreMenuOpen || forceHeaderReveal }
 
     private func headerRow(metadata: PreparedClipConsolidationMetadata, selectedTerm: String) -> some View {
@@ -350,10 +347,7 @@ struct ClipDetailPaneView: View, Equatable {
 
     private func handleDisappear() {
         cancelNoteDebounce()
-        if let pending = noteFlusher.pendingSaveIfNeeded() {
-            noteFlusher.markEnqueued(pending.note, for: pending.clipId)
-            onSaveNote(pending.clipId, pending.note, true)
-        }
+        if let pending = noteFlusher.pendingSaveIfNeeded(markEnqueued: true) { onSaveNote(pending.clipId, pending.note, true) }
         noteFlusher.clear(ifMatching: loadedClipId, discardFailedDraft: false)
     }
 
@@ -402,11 +396,8 @@ struct ClipDetailPaneView: View, Equatable {
 
     private func loadClipState(_ target: StudyClip) {
         cancelNoteDebounce()
-        loadedClipId = target.id
-        suppressNextBlurSave = false
-        let loaded = noteFlusher.load(clip: target)
-        draftNote = loaded.draft
-        noteSaveError = loaded.error
+        (loadedClipId, suppressNextBlurSave) = (target.id, false)
+        (draftNote, noteSaveError) = noteFlusher.load(clip: target)
     }
 
     private func scheduleDebouncedNoteSave(for clipId: Int64) {

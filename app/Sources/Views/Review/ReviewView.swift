@@ -244,6 +244,8 @@ public struct ReviewView: View {
         }
     }
 
+    private func needsSegmentReload(_ s: ReviewSegment) -> Bool { !loadedSegments.contains(s) || dirtySegments.contains(s) }
+
     private func syncActiveRecordDwell(reason: String) {
         dwellTracker.sync(recorder: observabilityRecorder, isTabActive: isActive, record: activeRecordKey, reason: reason)
     }
@@ -286,9 +288,7 @@ public struct ReviewView: View {
             dwellTracker.attach(recorder: observabilityRecorder)
             applyNavigationRequestIfNeeded(navigationRequest)
             if isActive {
-                if !loadedSegments.contains(selectedSegment) || dirtySegments.contains(selectedSegment) {
-                    reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true)
-                }
+                if needsSegmentReload(selectedSegment) { reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: true) }
             } else {
                 pendingRefreshWhenActive = true
                 dirtySegments.insert(selectedSegment)
@@ -343,7 +343,7 @@ public struct ReviewView: View {
 
     private func activateSegmentIfNeeded(_ segment: ReviewSegment, consumePendingRefresh: Bool) {
         let shouldReload = (consumePendingRefresh && pendingRefreshWhenActive)
-            || !loadedSegments.contains(segment) || dirtySegments.contains(segment)
+            || needsSegmentReload(segment)
             || (pendingNavigationRequest?.segment == segment && needsReloadForPendingNavigation())
         if shouldReload {
             if consumePendingRefresh && pendingRefreshWhenActive {
@@ -366,7 +366,7 @@ public struct ReviewView: View {
             pendingRefreshWhenActive = true
             return
         }
-        if reloadIfUnloaded && (!loadedSegments.contains(segment) || dirtySegments.contains(segment)) {
+        if reloadIfUnloaded && needsSegmentReload(segment) {
             reloadSegmentDataAsync(segment, autoFocusErrorFilter: true)
         } else {
             focusFirstLogMatchingAsync(skill: skill, errorCode: code)
@@ -419,13 +419,11 @@ public struct ReviewView: View {
 
     private func buildRecordMenuNodes() -> [DesktopMenuNode] {
         let rawNodes: [ReviewRecordMenuNode] = switch selectedSegment {
-        case .listening:
+        case .listening, .reading:
             ReviewRecordHierarchy.buildObjectiveMenu(
-                logs: listeningStore.records, skill: .listening, selectedId: listeningStore.selected?.id
-            )
-        case .reading:
-            ReviewRecordHierarchy.buildObjectiveMenu(
-                logs: readingStore.records, skill: .reading, selectedId: readingStore.selected?.id
+                logs: selectedSegment == .listening ? listeningStore.records : readingStore.records,
+                skill: selectedSegment == .listening ? .listening : .reading,
+                selectedId: (selectedSegment == .listening ? listeningStore.selected : readingStore.selected)?.id
             )
         case .writing: ReviewRecordHierarchy.buildWritingMenu(submissions: writingStore.records, selectedId: writingStore.selected?.id)
         case .speaking: ReviewRecordHierarchy.buildSpeakingMenu(sessions: speakingStore.records, selectedId: speakingStore.selected?.id)
@@ -659,10 +657,11 @@ public struct ReviewView: View {
             let filterCode = segment == .listening ? listeningErrorFilter : activeReadingErrorFilter.wrappedValue
             startSegmentLoad(segment, fetch: { try db.fetchPracticeLogs(skill: skill) }) { fetched in
                 let autoFocus: (Skill, String?)? = autoFocusErrorFilter ? (skill, filterCode) : nil
+                let setFocus: (ReviewPartFocusRequest) -> Void = { partFocusRequests[skill] = $0 }
                 if segment == .listening {
-                    applyLoadedRecords(fetched, to: &listeningStore, segment: .listening, onPartFocus: { partFocusRequests[.listening] = $0 }, autoFocus: autoFocus)
+                    applyLoadedRecords(fetched, to: &listeningStore, segment: .listening, onPartFocus: setFocus, autoFocus: autoFocus)
                 } else {
-                    applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: { partFocusRequests[.reading] = $0 }, autoFocus: autoFocus)
+                    applyLoadedRecords(fetched, to: &readingStore, segment: .reading, onPartFocus: setFocus, autoFocus: autoFocus)
                 }
             }
         case .writing:
@@ -708,15 +707,14 @@ public struct ReviewView: View {
         onPartFocus: ((ReviewPartFocusRequest) -> Void)? = nil, autoFocus: (Skill, String?)? = nil
     ) where Record.ID == Int64 {
         store.replace(with: fetched)
-        let pendingExplicit = (pendingNavigationRequest?.segment == segment
-            && pendingNavigationRequest?.hasExplicitTarget == true) ? pendingNavigationRequest : nil
-        if let req = pendingExplicit, let targetId = req.targetRecordId, store.contains(targetId) {
-            store.selectedId = targetId
-            if let part = req.preferredPart { onPartFocus?(ReviewPartFocusRequest(nonce: req.nonce, logId: targetId, part: part)) }
+        if let req = pendingNavigationRequest, req.segment == segment {
             pendingNavigationRequest = nil
-            return
+            if req.hasExplicitTarget, let targetId = req.targetRecordId, store.contains(targetId) {
+                store.selectedId = targetId
+                if let part = req.preferredPart { onPartFocus?(ReviewPartFocusRequest(nonce: req.nonce, logId: targetId, part: part)) }
+                return
+            }
         }
-        if pendingNavigationRequest?.segment == segment { pendingNavigationRequest = nil }
         if store.selectedId.map({ !store.contains($0) }) ?? true { store.selectedId = fetched.first?.id }
         if let (skill, code) = autoFocus, let code, !code.isEmpty { focusFirstLogMatchingAsync(skill: skill, errorCode: code) }
     }

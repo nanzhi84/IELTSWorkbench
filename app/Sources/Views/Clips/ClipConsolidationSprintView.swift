@@ -68,16 +68,12 @@ struct ClipConsolidationSprintView: View {
     }
 
     private struct CardState {
-        var typedInput = ""
+        var typedInput = "", quickNoteDraft = ""
         var hintLevel = 0
-        var isRevealed = false
-        var hasJudged = false
-        var passed = false
+        var isRevealed = false, hasJudged = false, passed = false
+        var isEditingQuickNote = false, isQuickNoteRowHovered = false
         var typedEvaluation: TypedAnswerEvaluation?
         var updatedClip: StudyClip?
-        var isEditingQuickNote = false
-        var quickNoteDraft = ""
-        var isQuickNoteRowHovered = false
     }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -231,11 +227,12 @@ struct ClipConsolidationSprintView: View {
 
     private var sprintToolbar: some View {
         let queueCue = queueInfo.highPriorityCount > 0 ? "高频优先 \(queueInfo.highPriorityCount) 题" : "按权重优先"
+        let showProgress = (phase == .active || phase == .summary)
         return IntentRevealContainer(isSelectedOrActive: isSettingsMenuOpen) { isToolbarRevealed in
-            DSPageToolbar(progress: (phase == .active || phase == .summary) ? .determinate(progressFraction) : .none) {
+            DSPageToolbar(progress: showProgress ? .determinate(progressFraction) : .none) {
                 DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句 Esc", action: exitSprint)
             } center: {
-                if (phase == .active || phase == .summary) && initialUniqueCount > 0 {
+                if showProgress && initialUniqueCount > 0 {
                     Text("\(phase == .summary ? initialUniqueCount : progressStepNumber) / \(initialUniqueCount)")
                         .font(DS.Font.bodyStrongTabular)
                         .foregroundStyle(DS.Color.ink)
@@ -650,12 +647,8 @@ struct ClipConsolidationSprintView: View {
                 }
                 guard !Task.isCancelled, !isTornDown, generation == loadGeneration else { return }
                 let built = payload.queue
-                queueInfo = built
-                scopeClipCount = payload.scopeClipCount
-                queueItems = built.items
-                currentIndex = 0
-                initialUniqueCount = built.items.count
-                stats = SprintSessionStats()
+                (queueInfo, scopeClipCount, queueItems) = (built, payload.scopeClipCount, built.items)
+                (currentIndex, initialUniqueCount, stats) = (0, built.items.count, SprintSessionStats())
                 animate(0.16) {
                     if !built.items.isEmpty {
                         phase = .active
@@ -790,9 +783,7 @@ struct ClipConsolidationSprintView: View {
         )
 
         hasUnsyncedMutations = true
-        card.updatedClip = optimisticClip
-        card.hasJudged = true
-        card.passed = passed
+        (card.updatedClip, card.hasJudged, card.passed) = (optimisticClip, true, passed)
         stats.applyJudgment(
             item: item, transition: transition, optimisticClip: optimisticClip,
             passed: passed, isOverrideFromPass: isOverrideFromPass
@@ -837,9 +828,7 @@ struct ClipConsolidationSprintView: View {
                 stats.restoreMembership(for: clipId, from: rollback.stats)
                 if phase == .active && presentationStepId == rollback.stepId {
                     queueItems = rollback.queueItems
-                    card.updatedClip = rollback.updatedClip
-                    card.hasJudged = rollback.hasJudged
-                    card.passed = rollback.passed
+                    (card.updatedClip, card.hasJudged, card.passed) = (rollback.updatedClip, rollback.hasJudged, rollback.passed)
                     onShowNotice?("进度保存失败：\(error.localizedDescription)", .error)
                 } else {
                     if currentIndex + 1 < queueItems.count {
@@ -1007,15 +996,10 @@ private struct SprintCardRenderCache {
     let clipId: Int64
     let isDarkMode: Bool
     let metadata: PreparedClipConsolidationMetadata
-    let targetText: String
-    let trimmedContextSentence: String
-    let trimmedMeaning: String
-    let maskedMeaning: String
-    let maskedNote: String
+    let targetText, trimmedContextSentence, trimmedMeaning, maskedMeaning, maskedNote, speakablePrimaryText: String
     let clozeByLevel: [AttributedString]
     let progressiveHints: [String]
     let highlightedSentence: AttributedString
-    let speakablePrimaryText: String
 
     func clozeAttributed(forHintLevel level: Int) -> AttributedString {
         clozeByLevel[min(max(level, 0), clozeByLevel.count - 1)]
@@ -1050,8 +1034,8 @@ private struct SprintCardRenderCache {
             trimmedContextSentence: trimmedContext, trimmedMeaning: trimmedMeaning,
             maskedMeaning: StudyClipConsolidationEngine.maskSpoiler(in: trimmedMeaning, target: targetText),
             maskedNote: StudyClipConsolidationEngine.maskSpoiler(in: ClipsHelpers.trimmed(clip.note), target: targetText),
-            clozeByLevel: clozeByLevel, progressiveHints: hints, highlightedSentence: highlighted,
-            speakablePrimaryText: ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata)
+            speakablePrimaryText: ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata),
+            clozeByLevel: clozeByLevel, progressiveHints: hints, highlightedSentence: highlighted
         )
     }
 }
