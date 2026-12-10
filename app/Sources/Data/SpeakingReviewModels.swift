@@ -35,7 +35,7 @@ public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendabl
     public let note: String
     public let ipaOrTip: String
 
-    public static func derivedId(category: SpeakingErrorCategory, originalSlice: String, replacement: String) -> String {
+    private static func derivedId(category: SpeakingErrorCategory, originalSlice: String, replacement: String) -> String {
         "\(category.rawValue)|\(originalSlice)|\(replacement)"
     }
 
@@ -47,16 +47,15 @@ public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendabl
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let orig = DataDomainUtil.decStr(c, .originalSlice)
-        let rep = DataDomainUtil.decStr(c, .replacement)
+        let orig = c.decStr(.originalSlice)
+        let rep = c.decStr(.replacement)
         let cat = (try? c.decodeIfPresent(SpeakingErrorCategory.self, forKey: .category)) ?? .lexical
-        let rawId = DataDomainUtil.trimWS(DataDomainUtil.decOptStr(c, .id) ?? "")
-        id = rawId.isEmpty ? Self.derivedId(category: cat, originalSlice: orig, replacement: rep) : rawId
+        id = DataDomainUtil.nonEmpty(c.decOptStr(.id)) ?? Self.derivedId(category: cat, originalSlice: orig, replacement: rep)
         originalSlice = orig
         replacement = rep
         category = cat
-        note = DataDomainUtil.decStr(c, .note)
-        ipaOrTip = DataDomainUtil.decStr(c, .ipaOrTip)
+        note = c.decStr(.note)
+        ipaOrTip = c.decStr(.ipaOrTip)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -88,10 +87,10 @@ public struct SpeakingUpgradeItem: Codable, Identifiable, Hashable, Sendable {
 extension SpeakingUpgradeItem {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        original = DataDomainUtil.decStr(c, .original)
-        upgraded = DataDomainUtil.decStr(c, .upgraded)
-        context = DataDomainUtil.decStr(c, .context)
-        meaningHint = DataDomainUtil.decStr(c, .meaningHint)
+        original = c.decStr(.original)
+        upgraded = c.decStr(.upgraded)
+        context = c.decStr(.context)
+        meaningHint = c.decStr(.meaningHint)
     }
 }
 
@@ -99,7 +98,7 @@ public struct SpeakingClippablePhrase: Codable, Identifiable, Hashable, Sendable
     public var id: String { "\(phrase)|\(context)" }
     public let phrase: String
     public let context: String
-    public let meaningHint: String
+    public internal(set) var meaningHint: String = ""
 
     private enum CodingKeys: String, CodingKey {
         case phrase, context
@@ -110,11 +109,31 @@ public struct SpeakingClippablePhrase: Codable, Identifiable, Hashable, Sendable
 extension SpeakingClippablePhrase {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        phrase = DataDomainUtil.decStr(c, .phrase)
-        context = DataDomainUtil.decStr(c, .context)
-        meaningHint = DataDomainUtil.decStr(c, .meaningHint)
+        phrase = c.decStr(.phrase)
+        context = c.decStr(.context)
+        meaningHint = c.decStr(.meaningHint)
     }
 }
+
+public struct ReviewNextRule: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { "\(title)|\(detail)" }
+    public let title: String
+    public let detail: String
+
+    private enum CodingKeys: String, CodingKey { case title, detail }
+    private enum LegacyCodingKeys: String, CodingKey { case rule }
+}
+
+extension ReviewNextRule {
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = c.decStr(.title)
+        let d = c.decStr(.detail)
+        detail = !d.isEmpty ? d : ((try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.rule) ?? "")
+    }
+}
+
+public typealias SpeakingNextRule = ReviewNextRule
 
 public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
     public var schemaVersion: Int = 1
@@ -128,7 +147,7 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
     public var clippablePhrases: [SpeakingClippablePhrase] = []
 
     public var isEmpty: Bool {
-        estimatedBand == nil && DataDomainUtil.trimWS(summary).isEmpty
+        estimatedBand == nil && DataDomainUtil.isBlank(summary)
             && inlineAnnotations.isEmpty && pronunciationNotes.isEmpty && fluencyNotes.isEmpty
             && upgrades.isEmpty && modelAnswerHighlights.isEmpty && clippablePhrases.isEmpty
     }
@@ -149,29 +168,27 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
         DataDomainUtil.decodeNonEmptyPayload(Self.self, from: json) { $0.schemaVersion > 0 && !$0.isEmpty }
     }
 
-    public func encodeToJSON() -> String { DataDomainUtil.encodeSortedJSON(self) }
-
     public func validateAlignment(against userTranscript: String, modelAnswerText: String = "") -> [String] {
         var errors: [String] = []
-        let hasTranscript = !DataDomainUtil.trimWS(userTranscript).isEmpty
+        let hasTranscript = !DataDomainUtil.isBlank(userTranscript)
         var claimed: [Range<String.Index>] = []
         for (i, ann) in inlineAnnotations.enumerated() {
             let s = ann.originalSlice
-            if DataDomainUtil.trimWS(s).isEmpty {
-                errors.append("inline_annotations[\(i)]: original_slice is empty")
-            } else if !hasTranscript {
+            if !DataDomainUtil.isBlank(s) && !hasTranscript {
                 errors.append("inline_annotations[\(i)]: user_transcript is empty so \"\(s)\" cannot be aligned")
-            } else if let m = DataDomainUtil.findFirstNonOverlappingRange(of: s, in: userTranscript, excluding: claimed) {
-                claimed.append(m)
-            } else if userTranscript.range(of: s) != nil {
-                errors.append("inline_annotations[\(i)]: original_slice \"\(s)\" overlaps another annotation")
             } else {
-                errors.append("inline_annotations[\(i)]: original_slice \"\(s)\" is not a verbatim substring of user_transcript")
+                DataDomainUtil.validateNonOverlappingSlice(
+                    s, in: userTranscript, claimed: &claimed,
+                    emptyMessage: "inline_annotations[\(i)]: original_slice is empty",
+                    overlapMessage: "inline_annotations[\(i)]: original_slice \"\(s)\" overlaps another annotation",
+                    missingMessage: "inline_annotations[\(i)]: original_slice \"\(s)\" is not a verbatim substring of user_transcript",
+                    into: &errors
+                )
             }
         }
-        let hasModel = !DataDomainUtil.trimWS(modelAnswerText).isEmpty
+        let hasModel = !DataDomainUtil.isBlank(modelAnswerText)
         for (i, h) in modelAnswerHighlights.enumerated() {
-            if DataDomainUtil.trimWS(h).isEmpty {
+            if DataDomainUtil.isBlank(h) {
                 errors.append("model_answer_highlights[\(i)]: highlight is empty")
             } else if !hasModel {
                 errors.append("model_answer_highlights[\(i)]: model_answer_text is empty so \"\(h)\" cannot be aligned")
@@ -180,16 +197,16 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
             }
         }
         for (i, u) in upgrades.enumerated() {
-            if DataDomainUtil.trimWS(u.upgraded).isEmpty {
+            if DataDomainUtil.isBlank(u.upgraded) {
                 errors.append("upgrades[\(i)]: upgraded expression is empty")
-            } else if !DataDomainUtil.trimWS(u.context).isEmpty && u.context.range(of: u.upgraded) == nil {
+            } else if !DataDomainUtil.isBlank(u.context) && u.context.range(of: u.upgraded) == nil {
                 errors.append("upgrades[\(i)]: upgraded \"\(u.upgraded)\" is not a verbatim substring of context")
             }
         }
         for (i, clip) in clippablePhrases.enumerated() {
-            if DataDomainUtil.trimWS(clip.phrase).isEmpty {
+            if DataDomainUtil.isBlank(clip.phrase) {
                 errors.append("clippable_phrases[\(i)]: phrase is empty")
-            } else if DataDomainUtil.trimWS(clip.context).isEmpty {
+            } else if DataDomainUtil.isBlank(clip.context) {
                 errors.append("clippable_phrases[\(i)]: context is empty for \"\(clip.phrase)\"")
             } else if clip.context.range(of: clip.phrase) == nil {
                 errors.append("clippable_phrases[\(i)]: phrase \"\(clip.phrase)\" is not a verbatim substring of context")
@@ -199,21 +216,18 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
     }
 
     public static func fallback(from turn: SpeakingTurn) -> SpeakingTurnAnalysisPayload? {
-        let raw = DataDomainUtil.trimWS(turn.turnFeedback)
-        guard !raw.isEmpty else { return nil }
+        guard let raw = DataDomainUtil.nonEmpty(turn.turnFeedback) else { return nil }
         let quoteSet = CharacterSet(charactersIn: "\"'`“”‘’* ")
         var upgrades: [SpeakingUpgradeItem] = []
         var summaryLines: [String] = []
-        let lines = raw.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        for line in lines {
-            var cleaned = line
+        for rawLine in raw.components(separatedBy: .newlines) {
+            var cleaned = rawLine.trimmingCharacters(in: .whitespaces)
+            guard !cleaned.isEmpty else { continue }
             for prefix in ["- ", "* ", "• "] where cleaned.hasPrefix(prefix) {
                 cleaned = String(cleaned.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
                 break
             }
-            if let marker = cleaned.contains("→") ? "→" : (cleaned.contains("->") ? "->" : nil),
-               let r = cleaned.range(of: marker)
-            {
+            if let r = cleaned.range(of: "→") ?? cleaned.range(of: "->") {
                 var lhs = String(cleaned[..<r.lowerBound])
                 if let colon = lhs.range(of: "：", options: .backwards) ?? lhs.range(of: ":", options: .backwards) {
                     lhs = String(lhs[colon.upperBound...])
@@ -232,34 +246,34 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
 extension SpeakingTurnAnalysisPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func trimmed(_ k: CodingKeys) -> [String] {
-            c.decodeLossyArrayIfPresent(String.self, forKey: k).map(DataDomainUtil.trimWS).filter { !$0.isEmpty }
-        }
-        schemaVersion = c.decodeLenientIntIfPresent(forKey: .schemaVersion) ?? 1
-        estimatedBand = DataDomainUtil.clampedBand(c.decodeLenientDoubleIfPresent(forKey: .estimatedBand))
-        summary = DataDomainUtil.decStr(c, .summary)
-        inlineAnnotations = DataDomainUtil.decLossyFallback(
-            SpeakingInlineAnnotation.self, c, .inlineAnnotations, decoder, fallback: LegacyCodingKeys.inlineFixes
+        schemaVersion = c.decInt(.schemaVersion) ?? 1
+        estimatedBand = DataDomainUtil.clampedBand(c.decDbl(.estimatedBand))
+        summary = c.decStr(.summary)
+        inlineAnnotations = c.decLossyFallback(
+            SpeakingInlineAnnotation.self, .inlineAnnotations, decoder, fallback: LegacyCodingKeys.inlineFixes
         )
-        pronunciationNotes = trimmed(.pronunciationNotes)
-        fluencyNotes = trimmed(.fluencyNotes)
-        upgrades = c.decodeLossyArrayIfPresent(SpeakingUpgradeItem.self, forKey: .upgrades)
-        modelAnswerHighlights = trimmed(.modelAnswerHighlights)
-        clippablePhrases = c.decodeLossyArrayIfPresent(SpeakingClippablePhrase.self, forKey: .clippablePhrases)
+        pronunciationNotes = c.decTrimmedStrings(.pronunciationNotes)
+        fluencyNotes = c.decTrimmedStrings(.fluencyNotes)
+        upgrades = c.decLossy(SpeakingUpgradeItem.self, .upgrades)
+        modelAnswerHighlights = c.decTrimmedStrings(.modelAnswerHighlights)
+        clippablePhrases = c.decLossy(SpeakingClippablePhrase.self, .clippablePhrases)
     }
 }
 
-// MARK: - Session-Level Structured Speaking Review Payload
+// MARK: - Shared Review Criterion Feedback & Session-Level Speaking Payload
 
-public struct SpeakingCriterionFeedback: Codable, Identifiable, Hashable, Sendable {
+public struct ReviewCriterionFeedback: Codable, Identifiable, Hashable, Sendable {
     public var id: String { code }
     public let code: String
-    public let score: Double?
-    public let summary: String
-    public let codeTokens: [String]
+    public internal(set) var score: Double? = nil
+    public internal(set) var summary: String = ""
+    public internal(set) var codeTokens: [String] = []
 
     public var displayName: String {
-        ["FC": "流利连贯", "LR": "词汇资源", "GRA": "语法准确", "P": "发音语调"][code.uppercased()] ?? code
+        [
+            "TA": "任务完成", "TR": "任务回应", "CC": "连贯衔接",
+            "FC": "流利连贯", "LR": "词汇资源", "GRA": "语法准确", "P": "发音语调",
+        ][code.uppercased()] ?? code
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -269,33 +283,17 @@ public struct SpeakingCriterionFeedback: Codable, Identifiable, Hashable, Sendab
     private enum LegacyCodingKeys: String, CodingKey { case tokens }
 }
 
-extension SpeakingCriterionFeedback {
+extension ReviewCriterionFeedback {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        code = DataDomainUtil.trimWS(DataDomainUtil.decStr(c, .code)).uppercased()
-        score = DataDomainUtil.clampedBand(c.decodeLenientDoubleIfPresent(forKey: .score))
-        summary = DataDomainUtil.decStr(c, .summary)
-        codeTokens = DataDomainUtil.decLossyFallback(String.self, c, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
+        code = DataDomainUtil.trimWS(c.decStr(.code)).uppercased()
+        score = DataDomainUtil.clampedBand(c.decDbl(.score))
+        summary = c.decStr(.summary)
+        codeTokens = c.decLossyFallback(String.self, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
     }
 }
 
-public struct SpeakingNextRule: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { "\(title)|\(detail)" }
-    public let title: String
-    public let detail: String
-
-    private enum CodingKeys: String, CodingKey { case title, detail }
-    private enum LegacyCodingKeys: String, CodingKey { case rule }
-}
-
-extension SpeakingNextRule {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        title = DataDomainUtil.decStr(c, .title)
-        let d = DataDomainUtil.decStr(c, .detail)
-        detail = !d.isEmpty ? d : ((try? decoder.container(keyedBy: LegacyCodingKeys.self)).map { DataDomainUtil.decStr($0, .rule) } ?? "")
-    }
-}
+public typealias SpeakingCriterionFeedback = ReviewCriterionFeedback
 
 public struct SpeakingSessionReviewPayload: Codable, Hashable, Sendable {
     public var schemaVersion: Int = 1
@@ -303,7 +301,7 @@ public struct SpeakingSessionReviewPayload: Codable, Hashable, Sendable {
     public var criteria: [SpeakingCriterionFeedback] = []
     public var nextRules: [SpeakingNextRule] = []
 
-    public var isEmpty: Bool { DataDomainUtil.trimWS(executiveDiagnosis).isEmpty && criteria.isEmpty && nextRules.isEmpty }
+    public var isEmpty: Bool { DataDomainUtil.isBlank(executiveDiagnosis) && criteria.isEmpty && nextRules.isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case criteria
@@ -315,16 +313,15 @@ public struct SpeakingSessionReviewPayload: Codable, Hashable, Sendable {
     public static func decode(from json: String) -> SpeakingSessionReviewPayload? {
         DataDomainUtil.decodeNonEmptyPayload(Self.self, from: json) { $0.schemaVersion > 0 && !$0.isEmpty }
     }
-    public func encodeToJSON() -> String { DataDomainUtil.encodeSortedJSON(self) }
 }
 
 extension SpeakingSessionReviewPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = c.decodeLenientIntIfPresent(forKey: .schemaVersion) ?? 1
-        executiveDiagnosis = DataDomainUtil.decStr(c, .executiveDiagnosis)
-        criteria = c.decodeLossyArrayIfPresent(SpeakingCriterionFeedback.self, forKey: .criteria)
-        nextRules = c.decodeLossyArrayIfPresent(SpeakingNextRule.self, forKey: .nextRules)
+        schemaVersion = c.decInt(.schemaVersion) ?? 1
+        executiveDiagnosis = c.decStr(.executiveDiagnosis)
+        criteria = c.decLossy(SpeakingCriterionFeedback.self, .criteria)
+        nextRules = c.decLossy(SpeakingNextRule.self, .nextRules)
     }
 }
 
@@ -382,25 +379,25 @@ public struct SpeakingTurnReviewUpdate: Codable, Hashable, Sendable {
 extension SpeakingTurnReviewUpdate {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        turnId = c.decodeLenientIntIfPresent(forKey: .turnId).map(Int64.init)
-            ?? (try? decoder.container(keyedBy: AliasCodingKeys.self))?.decodeLenientIntIfPresent(forKey: .id).map(Int64.init)
-        part = c.decodeLenientIntIfPresent(forKey: .part)
-        turnOrder = c.decodeLenientIntIfPresent(forKey: .turnOrder)
+        turnId = c.decInt(.turnId).map(Int64.init)
+            ?? (try? decoder.container(keyedBy: AliasCodingKeys.self))?.decInt(.id).map(Int64.init)
+        part = c.decInt(.part)
+        turnOrder = c.decInt(.turnOrder)
         sourceQuestionKey = try c.decodeIfPresent(String.self, forKey: .sourceQuestionKey)
         examinerQuestion = try c.decodeIfPresent(String.self, forKey: .examinerQuestion)
         questionAudioUrl = try c.decodeIfPresent(String.self, forKey: .questionAudioUrl)
         questionAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .questionAudioLocalPath)
-        questionAudioDurationSec = c.decodeLenientDoubleIfPresent(forKey: .questionAudioDurationSec)
+        questionAudioDurationSec = c.decDbl(.questionAudioDurationSec)
         userAudioUrl = try c.decodeIfPresent(String.self, forKey: .userAudioUrl)
         userAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .userAudioLocalPath)
-        userAudioDurationSec = c.decodeLenientDoubleIfPresent(forKey: .userAudioDurationSec)
+        userAudioDurationSec = c.decDbl(.userAudioDurationSec)
         userTranscript = try c.decodeIfPresent(String.self, forKey: .userTranscript)
         turnFeedback = try c.decodeIfPresent(String.self, forKey: .turnFeedback)
         analysisPayload = try c.decodeIfPresent(SpeakingTurnAnalysisPayload.self, forKey: .analysisPayload)
         analysisJSON = try c.decodeIfPresent(String.self, forKey: .analysisJSON)
         modelAnswerText = try c.decodeIfPresent(String.self, forKey: .modelAnswerText)
         modelAnswerAudioLocalPath = try c.decodeIfPresent(String.self, forKey: .modelAnswerAudioLocalPath)
-        modelAnswerAudioDurationSec = c.decodeLenientDoubleIfPresent(forKey: .modelAnswerAudioDurationSec)
+        modelAnswerAudioDurationSec = c.decDbl(.modelAnswerAudioDurationSec)
     }
 }
 
@@ -448,19 +445,19 @@ public struct SpeakingSessionReviewUpdate: Codable, Hashable, Sendable {
 extension SpeakingSessionReviewUpdate {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        topicTitle = DataDomainUtil.decOptStr(c, .topicTitle)
-        partScope = DataDomainUtil.decOptStr(c, .partScope)
-        practicedDate = DataDomainUtil.decOptStr(c, .practicedDate)
-        durationMin = c.decodeLenientIntIfPresent(forKey: .durationMin)
+        topicTitle = c.decOptStr(.topicTitle)
+        partScope = c.decOptStr(.partScope)
+        practicedDate = c.decOptStr(.practicedDate)
+        durationMin = c.decInt(.durationMin)
         status = try? c.decodeIfPresent(SpeakingStatus.self, forKey: .status)
-        bandOverall = c.decodeLenientDoubleIfPresent(forKey: .bandOverall)
-        fcScore = c.decodeLenientDoubleIfPresent(forKey: .fcScore)
-        lrScore = c.decodeLenientDoubleIfPresent(forKey: .lrScore)
-        graScore = c.decodeLenientDoubleIfPresent(forKey: .graScore)
-        pScore = c.decodeLenientDoubleIfPresent(forKey: .pScore)
-        summaryMd = DataDomainUtil.decOptStr(c, .summaryMd)
+        bandOverall = c.decDbl(.bandOverall)
+        fcScore = c.decDbl(.fcScore)
+        lrScore = c.decDbl(.lrScore)
+        graScore = c.decDbl(.graScore)
+        pScore = c.decDbl(.pScore)
+        summaryMd = c.decOptStr(.summaryMd)
         reviewPayload = try? c.decodeIfPresent(SpeakingSessionReviewPayload.self, forKey: .reviewPayload)
-        reviewJSON = DataDomainUtil.decOptStr(c, .reviewJSON)
+        reviewJSON = c.decOptStr(.reviewJSON)
         turns = try c.decodeIfPresent([SpeakingTurnReviewUpdate].self, forKey: .turns) ?? []
         syncPracticeLog = c.decodeLenientBoolIfPresent(forKey: .syncPracticeLog) ?? true
     }

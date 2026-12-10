@@ -40,16 +40,14 @@ public struct WritingInlineFix: Codable, Identifiable, Hashable, Sendable {
     public init(
         id: String? = nil, originalSlice: String, replacement: String, category: WritingErrorCategory = .lexical, note: String = ""
     ) {
-        let trimmedId = DataDomainUtil.trimWS(id ?? "")
-        self.id = trimmedId.isEmpty
-            ? Self.derivedId(category: category, originalSlice: originalSlice, replacement: replacement) : trimmedId
+        self.id = DataDomainUtil.nonEmpty(id) ?? Self.derivedId(category: category, originalSlice: originalSlice, replacement: replacement)
         self.originalSlice = originalSlice
         self.replacement = replacement
         self.category = category
         self.note = note
     }
 
-    public static func derivedId(category: WritingErrorCategory, originalSlice: String, replacement: String) -> String {
+    private static func derivedId(category: WritingErrorCategory, originalSlice: String, replacement: String) -> String {
         "\(category.rawValue)|\(originalSlice)|\(replacement)"
     }
 
@@ -61,10 +59,8 @@ public struct WritingInlineFix: Codable, Identifiable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            id: DataDomainUtil.decOptStr(c, .id), originalSlice: DataDomainUtil.decStr(c, .originalSlice),
-            replacement: DataDomainUtil.decStr(c, .replacement),
-            category: (try? c.decodeIfPresent(WritingErrorCategory.self, forKey: .category)) ?? .lexical,
-            note: DataDomainUtil.decStr(c, .note)
+            id: c.decOptStr(.id), originalSlice: c.decStr(.originalSlice), replacement: c.decStr(.replacement),
+            category: (try? c.decodeIfPresent(WritingErrorCategory.self, forKey: .category)) ?? .lexical, note: c.decStr(.note)
         )
     }
 
@@ -80,54 +76,9 @@ public struct WritingInlineFix: Codable, Identifiable, Hashable, Sendable {
     }
 }
 
-public struct WritingClippablePhrase: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { "\(phrase)|\(context)" }
-    public let phrase: String
-    public let context: String
-    public internal(set) var meaningHint: String = ""
-
-    private enum CodingKeys: String, CodingKey {
-        case phrase, context
-        case meaningHint = "meaning_hint"
-    }
-}
-
-extension WritingClippablePhrase {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        phrase = DataDomainUtil.decStr(c, .phrase)
-        context = DataDomainUtil.decStr(c, .context)
-        meaningHint = DataDomainUtil.decStr(c, .meaningHint)
-    }
-}
-
-public struct WritingCriterionFeedback: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { code }
-    public let code: String
-    public internal(set) var score: Double? = nil
-    public internal(set) var summary: String = ""
-    public internal(set) var codeTokens: [String] = []
-
-    public var displayName: String {
-        ["TA": "任务完成", "TR": "任务回应", "CC": "连贯衔接", "LR": "词汇资源", "GRA": "语法准确"][code.uppercased()] ?? code
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case code, score, summary
-        case codeTokens = "code_tokens"
-    }
-    private enum LegacyCodingKeys: String, CodingKey { case tokens }
-}
-
-extension WritingCriterionFeedback {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        code = DataDomainUtil.trimWS(DataDomainUtil.decStr(c, .code)).uppercased()
-        score = c.decodeLenientDoubleIfPresent(forKey: .score).flatMap { $0.isFinite ? $0 : nil }
-        summary = DataDomainUtil.decStr(c, .summary)
-        codeTokens = DataDomainUtil.decLossyFallback(String.self, c, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
-    }
-}
+public typealias WritingClippablePhrase = SpeakingClippablePhrase
+public typealias WritingNextRule = ReviewNextRule
+public typealias WritingCriterionFeedback = ReviewCriterionFeedback
 
 public struct WritingSentenceReview: Codable, Identifiable, Hashable, Sendable {
     public var id: Int { index }
@@ -139,9 +90,9 @@ public struct WritingSentenceReview: Codable, Identifiable, Hashable, Sendable {
     public internal(set) var rationale: String = ""
     public internal(set) var clippablePhrases: [WritingClippablePhrase] = []
 
-    public var hasRewrite: Bool { !DataDomainUtil.trimWS(band7Rewrite).isEmpty }
-    public var detailedInlineFixes: [WritingInlineFix] { inlineFixes.filter { !DataDomainUtil.trimWS($0.note).isEmpty } }
-    public var hasExpandableContent: Bool { hasRewrite || !DataDomainUtil.trimWS(rationale).isEmpty || !detailedInlineFixes.isEmpty }
+    public var hasRewrite: Bool { !DataDomainUtil.isBlank(band7Rewrite) }
+    public var detailedInlineFixes: [WritingInlineFix] { inlineFixes.filter { !DataDomainUtil.isBlank($0.note) } }
+    public var hasExpandableContent: Bool { hasRewrite || !DataDomainUtil.isBlank(rationale) || !detailedInlineFixes.isEmpty }
 
     private enum CodingKeys: String, CodingKey {
         case index, original, rationale
@@ -156,13 +107,13 @@ public struct WritingSentenceReview: Codable, Identifiable, Hashable, Sendable {
 extension WritingSentenceReview {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        index = c.decodeLenientIntIfPresent(forKey: .index) ?? 0
-        paragraphIndex = max(1, c.decodeLenientIntIfPresent(forKey: .paragraphIndex) ?? 1)
-        original = DataDomainUtil.decStr(c, .original)
-        inlineFixes = DataDomainUtil.decLossyFallback(WritingInlineFix.self, c, .inlineFixes, decoder, fallback: LegacyCodingKeys.spans)
-        band7Rewrite = DataDomainUtil.decStr(c, .band7Rewrite)
-        rationale = DataDomainUtil.decStr(c, .rationale)
-        clippablePhrases = c.decodeLossyArrayIfPresent(WritingClippablePhrase.self, forKey: .clippablePhrases)
+        index = c.decInt(.index) ?? 0
+        paragraphIndex = max(1, c.decInt(.paragraphIndex) ?? 1)
+        original = c.decStr(.original)
+        inlineFixes = c.decLossyFallback(WritingInlineFix.self, .inlineFixes, decoder, fallback: LegacyCodingKeys.spans)
+        band7Rewrite = c.decStr(.band7Rewrite)
+        rationale = c.decStr(.rationale)
+        clippablePhrases = c.decLossy(WritingClippablePhrase.self, .clippablePhrases)
     }
 }
 
@@ -184,7 +135,7 @@ public struct WritingModelParagraph: Codable, Identifiable, Hashable, Sendable {
             if let s = try? decoder.singleValueContainer().decode(String.self) { phrase = s }
             else {
                 enum Keys: String, CodingKey { case phrase }
-                phrase = DataDomainUtil.decStr(try decoder.container(keyedBy: Keys.self), .phrase)
+                phrase = (try decoder.container(keyedBy: Keys.self)).decStr(.phrase)
             }
         }
     }
@@ -193,11 +144,10 @@ public struct WritingModelParagraph: Codable, Identifiable, Hashable, Sendable {
 extension WritingModelParagraph {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        roleLabel = DataDomainUtil.decStr(c, .roleLabel)
-        roleKind = DataDomainUtil.decStr(c, .roleKind, default: "body1")
-        text = DataDomainUtil.decStr(c, .text)
-        highlights = c.decodeLossyArrayIfPresent(HighlightElement.self, forKey: .highlights)
-            .map(\.phrase).filter { !DataDomainUtil.trimWS($0).isEmpty }
+        roleLabel = c.decStr(.roleLabel)
+        roleKind = c.decStr(.roleKind, default: "body1")
+        text = c.decStr(.text)
+        highlights = c.decLossy(HighlightElement.self, .highlights).map(\.phrase).filter { !DataDomainUtil.isBlank($0) }
     }
 }
 
@@ -230,31 +180,12 @@ public struct WritingModelEssay: Codable, Hashable, Sendable {
 extension WritingModelEssay {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let paras = c.decodeLossyArrayIfPresent(WritingModelParagraph.self, forKey: .paragraphs)
-        let rawP = c.decodeLenientIntIfPresent(forKey: .paragraphCount) ?? 0
+        let paras = c.decLossy(WritingModelParagraph.self, .paragraphs)
+        let rawP = c.decInt(.paragraphCount) ?? 0
         self = Self.make(
-            title: DataDomainUtil.decStr(c, .title), wordCount: c.decodeLenientIntIfPresent(forKey: .wordCount) ?? 0,
+            title: c.decStr(.title), wordCount: c.decInt(.wordCount) ?? 0,
             paragraphCount: rawP > 0 ? rawP : paras.count, paragraphs: paras
         )
-    }
-}
-
-public struct WritingNextRule: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { "\(title)|\(detail)" }
-    public let title: String
-    public let detail: String
-
-    private enum CodingKeys: String, CodingKey { case title, detail }
-    private enum LegacyCodingKeys: String, CodingKey { case rule }
-}
-
-extension WritingNextRule {
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        title = DataDomainUtil.decStr(c, .title)
-        let d = DataDomainUtil.decStr(c, .detail)
-        detail = !d.isEmpty ? d
-            : ((try? decoder.container(keyedBy: LegacyCodingKeys.self)).map { DataDomainUtil.decStr($0, .rule) } ?? "")
     }
 }
 
@@ -274,8 +205,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     public internal(set) var nextRules: [WritingNextRule] = []
 
     public var isEmpty: Bool {
-        DataDomainUtil.trimWS(executiveDiagnosis).isEmpty && criteria.isEmpty
-            && sentences.isEmpty && modelEssay.isEmpty && nextRules.isEmpty
+        DataDomainUtil.isBlank(executiveDiagnosis) && criteria.isEmpty && sentences.isEmpty && modelEssay.isEmpty && nextRules.isEmpty
     }
     public var firstExpandableSentenceIndex: Int? { sentences.first(where: \.hasExpandableContent)?.index }
 
@@ -303,7 +233,6 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     public static func decode(from json: String) -> WritingReviewPayload? {
         DataDomainUtil.decodeNonEmptyPayload(Self.self, from: json) { $0.schemaVersion > 0 && !$0.isEmpty }
     }
-    public func encodeToJSON() -> String { DataDomainUtil.encodeSortedJSON(self) }
 
     public func validateAlignment(against essayText: String) -> [String] {
         var errors: [String] = []
@@ -313,8 +242,9 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             let pfx = "Sentence #\(s.index): "
             if !seen.insert(s.index).inserted { errors.append("\(pfx)duplicate sentence index") }
             let orig = s.original
-            if DataDomainUtil.trimWS(orig).isEmpty { errors.append("\(pfx)original text is empty") }
-            else if !essayText.isEmpty {
+            if DataDomainUtil.isBlank(orig) {
+                errors.append("\(pfx)original text is empty")
+            } else if !essayText.isEmpty {
                 if let r = essayText.range(of: orig, range: cursor..<essayText.endIndex) { cursor = r.upperBound }
                 else {
                     errors.append(essayText.range(of: orig) != nil
@@ -325,24 +255,24 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             var claimed: [Range<String.Index>] = []
             for fix in s.inlineFixes {
                 let slice = fix.originalSlice
-                if DataDomainUtil.trimWS(slice).isEmpty { errors.append("\(pfx)inline_fix has empty original_slice") }
-                else if let m = DataDomainUtil.findFirstNonOverlappingRange(of: slice, in: orig, excluding: claimed) { claimed.append(m) }
-                else {
-                    errors.append(orig.range(of: slice) != nil
-                        ? "\(pfx)inline_fix original_slice \"\(slice)\" overlaps another inline_fix"
-                        : "\(pfx)inline_fix original_slice \"\(slice)\" is not a verbatim substring of sentence original")
-                }
+                DataDomainUtil.validateNonOverlappingSlice(
+                    slice, in: orig, claimed: &claimed,
+                    emptyMessage: "\(pfx)inline_fix has empty original_slice",
+                    overlapMessage: "\(pfx)inline_fix original_slice \"\(slice)\" overlaps another inline_fix",
+                    missingMessage: "\(pfx)inline_fix original_slice \"\(slice)\" is not a verbatim substring of sentence original",
+                    into: &errors
+                )
             }
             for clip in s.clippablePhrases {
                 let phrase = clip.phrase
-                guard !DataDomainUtil.trimWS(phrase).isEmpty else {
+                guard !DataDomainUtil.isBlank(phrase) else {
                     errors.append("\(pfx)clippable_phrase has empty phrase")
                     continue
                 }
                 if !s.band7Rewrite.isEmpty && s.band7Rewrite.range(of: phrase) == nil {
                     errors.append("\(pfx)clippable_phrase \"\(phrase)\" is not a verbatim substring of band7_rewrite")
                 }
-                if DataDomainUtil.trimWS(clip.context).isEmpty {
+                if DataDomainUtil.isBlank(clip.context) {
                     errors.append("\(pfx)clippable_phrase \"\(phrase)\" has empty context")
                 } else if clip.context.range(of: phrase) == nil {
                     errors.append("\(pfx)clippable_phrase \"\(phrase)\" is not a verbatim substring of its context")
@@ -352,7 +282,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
         for (idx, p) in modelEssay.paragraphs.enumerated() {
             let lbl = p.roleLabel.isEmpty ? "#\(idx + 1)" : p.roleLabel
             for h in p.highlights {
-                if DataDomainUtil.trimWS(h).isEmpty { errors.append("Model paragraph \(lbl): highlight string is empty") }
+                if DataDomainUtil.isBlank(h) { errors.append("Model paragraph \(lbl): highlight string is empty") }
                 else if p.text.range(of: h) == nil {
                     errors.append("Model paragraph \(lbl): highlight \"\(h)\" is not a verbatim substring of paragraph text")
                 }
@@ -364,8 +294,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     // MARK: - Section-Aware Legacy Markdown Fallback Parser
 
     public static func fallback(from submission: WritingSubmission) -> WritingReviewPayload? {
-        let rawMd = DataDomainUtil.trimWS(submission.feedbackMd)
-        guard !rawMd.isEmpty else { return nil }
+        guard let rawMd = DataDomainUtil.nonEmpty(submission.feedbackMd) else { return nil }
         let sections = splitMarkdownSections(rawMd)
         let essaySentences = splitEssayIntoSentences(submission.essayText)
         var exec = ""
@@ -383,8 +312,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             exec = stripMD(rawMd)
         } else {
             for sec in sections {
-                let body = DataDomainUtil.trimWS(sec.body)
-                guard !body.isEmpty else { continue }
+                guard let body = DataDomainUtil.nonEmpty(sec.body) else { continue }
                 let low = sec.heading.lowercased()
                 let kind = headingRules.first { $0.1.contains(where: low.contains) }?.0 ?? "other"
                 switch kind {
@@ -431,16 +359,14 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     )
     private static let nextRuleLineRegex = DataDomainUtil.rx(#"^\s*(?:[-*]|\d+\.)\s+\*{0,2}([^：:*]+)\*{0,2}\s*[：:]\s*(.+)$"#)
 
-    private static func cap(_ m: NSTextCheckingResult, _ idx: Int, in ns: NSString) -> String? {
-        guard idx < m.numberOfRanges, m.range(at: idx).location != NSNotFound else { return nil }
-        return DataDomainUtil.trimWS(ns.substring(with: m.range(at: idx)))
+    private static func cap(_ m: NSTextCheckingResult, _ idx: Int, in text: String) -> String? {
+        DataDomainUtil.capture(m, idx, in: text, trimmed: true)
     }
     private static func stripMD(_ s: String) -> String {
         DataDomainUtil.trimWS(s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: ""))
     }
-    private static func normQuotes(_ s: String) -> String {
-        s.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
-            .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
+    private static func nonEmptyLines(_ body: String) -> [String] {
+        body.components(separatedBy: .newlines).compactMap(DataDomainUtil.nonEmpty)
     }
 
     private static func splitMarkdownSections(_ md: String) -> [(heading: String, body: String)] {
@@ -452,7 +378,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             if t.hasPrefix("## ") {
                 let joined = buf.joined(separator: "\n")
                 if let h = heading { sections.append((h, joined)) }
-                else if !DataDomainUtil.trimWS(joined).isEmpty { sections.append(("总体诊断", joined)) }
+                else if !DataDomainUtil.isBlank(joined) { sections.append(("总体诊断", joined)) }
                 heading = DataDomainUtil.trimWS(String(t.dropFirst(3)))
                 buf = []
             } else { buf.append(line) }
@@ -462,18 +388,13 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     }
 
     private static func splitEssayIntoSentences(_ essay: String) -> [(paragraphIndex: Int, original: String)] {
-        let t = DataDomainUtil.trimWS(essay)
-        guard !t.isEmpty else { return [] }
-        return t.components(separatedBy: .newlines).map(DataDomainUtil.trimWS).filter { !$0.isEmpty }
-            .enumerated().flatMap { off, para in splitParagraphSentences(para).map { (off + 1, $0) } }
+        nonEmptyLines(essay).enumerated().flatMap { off, para in splitParagraphSentences(para).map { (off + 1, $0) } }
     }
 
     private static func splitParagraphSentences(_ para: String) -> [String] {
-        let t = DataDomainUtil.trimWS(para)
-        guard !t.isEmpty else { return [] }
+        guard let t = DataDomainUtil.nonEmpty(para) else { return [] }
         var out: [String] = []
-        var start = t.startIndex
-        var cur = t.startIndex
+        var (start, cur) = (t.startIndex, t.startIndex)
         while cur < t.endIndex {
             let ch = t[cur]
             if ch == "." || ch == "!" || ch == "?" {
@@ -487,8 +408,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
                 if !isDec && !(ch == "." && sentenceAbbreviations.contains(prevTok))
                     && (endAfter == t.endIndex || t[endAfter].isWhitespace)
                 {
-                    let cand = DataDomainUtil.trimWS(String(t[start..<endAfter]))
-                    if !cand.isEmpty { out.append(cand) }
+                    if let cand = DataDomainUtil.nonEmpty(String(t[start..<endAfter])) { out.append(cand) }
                     var next = endAfter
                     while next < t.endIndex && t[next].isWhitespace { next = t.index(after: next) }
                     start = next
@@ -498,10 +418,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             }
             cur = t.index(after: cur)
         }
-        if start < t.endIndex {
-            let tail = DataDomainUtil.trimWS(String(t[start...]))
-            if !tail.isEmpty { out.append(tail) }
-        }
+        if start < t.endIndex, let tail = DataDomainUtil.nonEmpty(String(t[start...])) { out.append(tail) }
         return out
     }
 
@@ -510,18 +427,15 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             "TA": submission.trScore, "TR": submission.trScore,
             "CC": submission.ccScore, "LR": submission.lrScore, "GRA": submission.graScore,
         ]
-        return body.components(separatedBy: .newlines).compactMap { rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty, let m = DataDomainUtil.firstMatch(criteriaLineRegex, in: line) else { return nil }
-            let ns = line as NSString
-            let code = (cap(m, 1, in: ns) ?? "").uppercased()
-            let score = (cap(m, 2, in: ns).flatMap(Double.init) ?? (fb[code] ?? nil)).flatMap { $0.isFinite ? $0 : nil }
-            let rawSum = cap(m, 3, in: ns) ?? ""
-            let sumNS = rawSum as NSString
+        return nonEmptyLines(body).compactMap { line in
+            guard let m = DataDomainUtil.firstMatch(criteriaLineRegex, in: line) else { return nil }
+            let code = (cap(m, 1, in: line) ?? "").uppercased()
+            let score = (cap(m, 2, in: line).flatMap(Double.init) ?? (fb[code] ?? nil)).flatMap { $0.isFinite ? $0 : nil }
+            let rawSum = cap(m, 3, in: line) ?? ""
             var seen = Set<String>()
             let tokens: [String] = DataDomainUtil.matches(codeTokenRegex, in: rawSum).compactMap { cm in
-                guard let a = cap(cm, 1, in: sumNS), !a.isEmpty else { return nil }
-                let tok = cap(cm, 2, in: sumNS).flatMap { $0.isEmpty ? nil : "\(a) → \($0)" } ?? a
+                guard let a = cap(cm, 1, in: rawSum), !a.isEmpty else { return nil }
+                let tok = cap(cm, 2, in: rawSum).flatMap { $0.isEmpty ? nil : "\(a) → \($0)" } ?? a
                 return seen.insert(tok).inserted ? tok : nil
             }
             return WritingCriterionFeedback(code: code, score: score, summary: stripMD(rawSum), codeTokens: tokens)
@@ -531,12 +445,11 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     private static func parseSentenceSection(
         _ body: String
     ) -> [(quoted: String, rewrite: String, rationale: String, rawRationale: String)] {
-        body.components(separatedBy: .newlines).compactMap { rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty, let m = DataDomainUtil.firstMatch(sentenceBulletRegex, in: line) else { return nil }
-            let ns = line as NSString
-            guard let q = cap(m, 1, in: ns), !q.isEmpty, let r = cap(m, 2, in: ns), !r.isEmpty else { return nil }
-            let rawRat = cap(m, 3, in: ns) ?? ""
+        nonEmptyLines(body).compactMap { line in
+            guard let m = DataDomainUtil.firstMatch(sentenceBulletRegex, in: line),
+                  let q = cap(m, 1, in: line), !q.isEmpty, let r = cap(m, 2, in: line), !r.isEmpty
+            else { return nil }
+            let rawRat = cap(m, 3, in: line) ?? ""
             return (q, r, stripMD(rawRat), rawRat)
         }
     }
@@ -549,16 +462,14 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
         var matched: [Int: (quoted: String, rewrite: String, rationale: String, rawRationale: String)] = [:]
         var used = Set<Int>()
         for b in bullets {
-            let nq = normQuotes(b.quoted)
-            let exact = essaySentences.indices.first {
-                !used.contains($0) && (essaySentences[$0].original == b.quoted || normQuotes(essaySentences[$0].original) == nq)
+            let nq = DataDomainUtil.normalizeSmartQuotes(b.quoted)
+            func firstMatch(_ pred: (String, String) -> Bool) -> Int? {
+                essaySentences.indices.first {
+                    !used.contains($0) && (pred(essaySentences[$0].original, b.quoted)
+                        || pred(DataDomainUtil.normalizeSmartQuotes(essaySentences[$0].original), nq))
+                }
             }
-            let partial = essaySentences.indices.first {
-                !used.contains($0) && (
-                    essaySentences[$0].original.contains(b.quoted) || normQuotes(essaySentences[$0].original).contains(nq)
-                )
-            }
-            if let idx = exact ?? partial {
+            if let idx = firstMatch(==) ?? firstMatch({ $0.contains($1) }) {
                 matched[idx] = b
                 used.insert(idx)
             }
@@ -582,7 +493,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             (.taskData, ["年份", "年代", "数据", "图外"]), (.cohesion, ["衔接", "指代", "过渡"]),
         ]
         for m in DataDomainUtil.matches(inlineFixArrowRegex, in: raw) {
-            guard let w = cap(m, 1, in: ns), !w.isEmpty, let r = cap(m, 2, in: ns), !r.isEmpty,
+            guard let w = cap(m, 1, in: raw), !w.isEmpty, let r = cap(m, 2, in: raw), !r.isEmpty,
                   let range = DataDomainUtil.findFirstNonOverlappingRange(of: w, in: sentenceOriginal, excluding: claimed)
             else { continue }
             claimed.append(range)
@@ -597,8 +508,7 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     }
 
     private static func parseModelEssaySection(heading: String, body: String) -> WritingModelEssay {
-        let stripped = DataDomainUtil.trimWS(DataDomainUtil.replaceMatches(parenPairRegex, in: heading, with: ""))
-        let title = stripped.isEmpty ? "Band 7.0 示范重构" : stripped
+        let title = DataDomainUtil.nonEmpty(DataDomainUtil.replaceMatches(parenPairRegex, in: heading, with: "")) ?? "Band 7.0 示范重构"
         let defaults = [("intro", "引言"), ("overview", "Overview"), ("body1", "主体一"), ("body2", "主体二")]
         let roles: [([String], String, String)] = [
             (["引言", "intro"], "intro", "引言"), (["概览", "overview", "综述"], "overview", "Overview"),
@@ -606,14 +516,12 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
             (["图二"], "body2", "图二主体"), (["主体二", "body 2", "body2"], "body2", "主体二"),
             (["结论", "conclusion"], "conclusion", "结论"),
         ]
-        let lines = body.components(separatedBy: .newlines).map(DataDomainUtil.trimWS).filter { !$0.isEmpty }
-        let paragraphs: [WritingModelParagraph] = lines.enumerated().compactMap { idx, line in
-            let ns = line as NSString
+        let paragraphs: [WritingModelParagraph] = nonEmptyLines(body).enumerated().compactMap { idx, line in
             let m = DataDomainUtil.firstMatch(modelParenLabelRegex, in: line)
                 ?? ((line.hasPrefix("**") || line.hasPrefix("Paragraph") || line.hasPrefix("P"))
                     ? DataDomainUtil.firstMatch(modelSimpleLabelRegex, in: line) : nil)
-            let rawLbl = m.flatMap { cap($0, 1, in: ns) } ?? ""
-            let txt = stripMD(m.flatMap { cap($0, 2, in: ns) } ?? line)
+            let rawLbl = m.flatMap { cap($0, 1, in: line) } ?? ""
+            let txt = stripMD(m.flatMap { cap($0, 2, in: line) } ?? line)
             guard !txt.isEmpty else { return nil }
             let low = rawLbl.lowercased()
             let role = roles.first { $0.0.contains(where: low.contains) }.map { ($0.1, $0.2) }
@@ -624,13 +532,9 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
     }
 
     private static func parseNextRulesSection(_ body: String) -> [WritingNextRule] {
-        body.components(separatedBy: .newlines).compactMap { rawLine in
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
-            guard !line.isEmpty else { return nil }
+        nonEmptyLines(body).compactMap { line in
             if let m = DataDomainUtil.firstMatch(nextRuleLineRegex, in: line) {
-                let ns = line as NSString
-                let t = stripMD(cap(m, 1, in: ns) ?? "")
-                let d = stripMD(cap(m, 2, in: ns) ?? "")
+                let (t, d) = (stripMD(cap(m, 1, in: line) ?? ""), stripMD(cap(m, 2, in: line) ?? ""))
                 return (!t.isEmpty || !d.isEmpty) ? WritingNextRule(title: t, detail: d) : nil
             }
             guard line.hasPrefix("- ") || line.hasPrefix("* ") else { return nil }
@@ -643,17 +547,17 @@ public struct WritingReviewPayload: Codable, Hashable, Sendable {
 extension WritingReviewPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schemaVersion = c.decodeLenientIntIfPresent(forKey: .schemaVersion) ?? 1
-        structuralTag = DataDomainUtil.decStr(c, .structuralTag)
-        executiveDiagnosis = DataDomainUtil.decStr(c, .executiveDiagnosis)
-        criteria = c.decodeLossyArrayIfPresent(WritingCriterionFeedback.self, forKey: .criteria)
-        sentences = c.decodeLossyArrayIfPresent(WritingSentenceReview.self, forKey: .sentences)
+        schemaVersion = c.decInt(.schemaVersion) ?? 1
+        structuralTag = c.decStr(.structuralTag)
+        executiveDiagnosis = c.decStr(.executiveDiagnosis)
+        criteria = c.decLossy(WritingCriterionFeedback.self, .criteria)
+        sentences = c.decLossy(WritingSentenceReview.self, .sentences)
         modelEssay = (try? c.decodeIfPresent(WritingModelEssay.self, forKey: .modelEssay)) ?? .empty
-        nextRules = DataDomainUtil.decLossyFallback(WritingNextRule.self, c, .nextRules, decoder, fallback: LegacyCodingKeys.nextEssayRules)
+        nextRules = c.decLossyFallback(WritingNextRule.self, .nextRules, decoder, fallback: LegacyCodingKeys.nextEssayRules)
     }
 }
 
-// MARK: - Cached Pure Inline Diff Engine (O(1) Thread-Safe Bounded LRU)
+// MARK: - Cached Pure Inline Diff Engine (O(1) Thread-Safe Bounded Cache)
 
 public enum WritingInlineDiffSegmentKind: String, Codable, Hashable, Sendable { case unchanged, removed, added }
 
@@ -677,57 +581,18 @@ public enum WritingInlineDiffEngine {
         let hash: UInt64
     }
 
-    private final class BoundedLRU<Key: Hashable, Value> {
-        private let lock = UnfairLock()
-        private let capacity: Int
-        private var storage: [Key: Value] = [:]
-        private var order: [Key] = []
-
-        init(capacity: Int) {
-            self.capacity = max(16, capacity)
-            storage.reserveCapacity(self.capacity)
-            order.reserveCapacity(self.capacity)
-        }
-        @inline(__always) func get(_ key: Key) -> Value? { lock.withLock { storage.isEmpty ? nil : storage[key] } }
-        @inline(__always) func getOrInsert(_ key: Key, compute: () -> Value) -> Value {
-            if let hit = get(key) { return hit }
-            let val = compute()
-            lock.withLock {
-                if storage[key] == nil {
-                    if storage.count >= capacity, !order.isEmpty {
-                        let evict = max(1, capacity / 8)
-                        for old in order.prefix(evict) { storage.removeValue(forKey: old) }
-                        order.removeFirst(min(evict, order.count))
-                    }
-                    order.append(key)
-                }
-                storage[key] = val
-            }
-            return val
-        }
-        func removeAll() {
-            lock.withLock {
-                storage.removeAll(keepingCapacity: true)
-                order.removeAll(keepingCapacity: true)
-            }
-        }
-    }
-
-    private static let fixSegmentsCache = BoundedLRU<FixCacheKey, [WritingInlineDiffSegment]>(capacity: 512)
-    private static let fixAttributedCache = BoundedLRU<FixCacheKey, AttributedString>(capacity: 512)
-    private static let pairSegmentsCache = BoundedLRU<SentencePairKey, [WritingInlineDiffSegment]>(capacity: 512)
-    private static let pairAttributedCache = BoundedLRU<SentencePairKey, AttributedString>(capacity: 512)
+    private static let fixSegmentsCache = DataDomainUtil.BoundedCache<FixCacheKey, [WritingInlineDiffSegment]>(capacity: 512)
+    private static let fixAttributedCache = DataDomainUtil.BoundedCache<FixCacheKey, AttributedString>(capacity: 512)
+    private static let pairSegmentsCache = DataDomainUtil.BoundedCache<SentencePairKey, [WritingInlineDiffSegment]>(capacity: 512)
+    private static let pairAttributedCache = DataDomainUtil.BoundedCache<SentencePairKey, AttributedString>(capacity: 512)
     private static let maxWordDiffTokens = 160
-    private static let removedAttrs: AttributeContainer = {
+    private static func intentAttrs(_ intent: InlinePresentationIntent) -> AttributeContainer {
         var c = AttributeContainer()
-        c.inlinePresentationIntent = .strikethrough
+        c.inlinePresentationIntent = intent
         return c
-    }()
-    private static let addedAttrs: AttributeContainer = {
-        var c = AttributeContainer()
-        c.inlinePresentationIntent = .stronglyEmphasized
-        return c
-    }()
+    }
+    private static let removedAttrs = intentAttrs(.strikethrough)
+    private static let addedAttrs = intentAttrs(.stronglyEmphasized)
 
     public static func clearCache() {
         fixSegmentsCache.removeAll()
@@ -775,12 +640,21 @@ public enum WritingInlineDiffEngine {
     // MARK: - Attributed Rendering
 
     @inline(__always)
-    private static func applyASCIISpans(to result: inout AttributedString, spans: [(lo: Int, hi: Int, isRemoved: Bool)]) {
+    private static func applySpans(
+        to result: inout AttributedString, spans: [(lo: Int, hi: Int, isRemoved: Bool)], useUTF8: Bool = false
+    ) {
         var off = 0
         var idx = result.startIndex
         for sp in spans {
-            let s = result.unicodeScalars.index(idx, offsetBy: sp.lo - off)
-            let e = result.unicodeScalars.index(s, offsetBy: sp.hi - sp.lo)
+            let s: AttributedString.Index
+            let e: AttributedString.Index
+            if useUTF8, #available(macOS 26, *) {
+                s = result.utf8.index(idx, offsetBy: sp.lo - off)
+                e = result.utf8.index(s, offsetBy: sp.hi - sp.lo)
+            } else {
+                s = result.unicodeScalars.index(idx, offsetBy: sp.lo - off)
+                e = result.unicodeScalars.index(s, offsetBy: sp.hi - sp.lo)
+            }
             idx = e
             off = sp.hi
             result[s..<e].setAttributes(sp.isRemoved ? removedAttrs : addedAttrs)
@@ -790,7 +664,7 @@ public enum WritingInlineDiffEngine {
     private static func renderAttributedASCII(bytes: [UInt8], spans: [(lo: Int, hi: Int, isRemoved: Bool)]) -> AttributedString {
         guard !bytes.isEmpty else { return AttributedString() }
         var result = AttributedString(String(decoding: bytes, as: UTF8.self))
-        if !spans.isEmpty { applyASCIISpans(to: &result, spans: spans) }
+        if !spans.isEmpty { applySpans(to: &result, spans: spans) }
         return result
     }
 
@@ -816,17 +690,9 @@ public enum WritingInlineDiffEngine {
         var result = AttributedString(combined)
         guard !spans.isEmpty else { return result }
         if allASCII {
-            applyASCIISpans(to: &result, spans: spans)
+            applySpans(to: &result, spans: spans)
         } else if #available(macOS 26, *) {
-            var off = 0
-            var idx = result.startIndex
-            for sp in spans {
-                let s = result.utf8.index(idx, offsetBy: sp.lo - off)
-                let e = result.utf8.index(s, offsetBy: sp.hi - sp.lo)
-                idx = e
-                off = sp.hi
-                result[s..<e].setAttributes(sp.isRemoved ? removedAttrs : addedAttrs)
-            }
+            applySpans(to: &result, spans: spans, useUTF8: true)
         } else {
             for (r, isRem) in ranges {
                 if let s = AttributedString.Index(r.lowerBound, within: result),
@@ -847,8 +713,7 @@ public enum WritingInlineDiffEngine {
         claimed.reserveCapacity(fixes.count)
         var extraBytes = 0
         for fix in fixes {
-            let needle = DataDomainUtil.trimWS(fix.originalSlice)
-            guard !needle.isEmpty else { continue }
+            guard let needle = DataDomainUtil.nonEmpty(fix.originalSlice) else { continue }
             guard DataDomainUtil.isPureASCII(needle) else { return nil }
             let rep = DataDomainUtil.trimWS(fix.replacement)
             if !rep.isEmpty && !DataDomainUtil.isPureASCII(rep) { return nil }
@@ -891,8 +756,9 @@ public enum WritingInlineDiffEngine {
         matches.reserveCapacity(fixes.count)
         claimed.reserveCapacity(fixes.count)
         for fix in fixes {
-            let needle = DataDomainUtil.trimWS(fix.originalSlice)
-            if !needle.isEmpty, let r = findNonOverlapping(needle: needle, in: original, existing: claimed) {
+            if let needle = DataDomainUtil.nonEmpty(fix.originalSlice),
+               let r = findNonOverlapping(needle: needle, in: original, existing: claimed)
+            {
                 matches.append((r, fix))
                 claimed.append(r)
             }
@@ -905,8 +771,7 @@ public enum WritingInlineDiffEngine {
         for m in matches {
             if cur < m.range.lowerBound { segs.append(.init(kind: .unchanged, text: String(original[cur..<m.range.lowerBound]))) }
             segs.append(.init(kind: .removed, text: String(original[m.range])))
-            let rep = DataDomainUtil.trimWS(m.fix.replacement)
-            if !rep.isEmpty {
+            if let rep = DataDomainUtil.nonEmpty(m.fix.replacement) {
                 segs.append(.init(kind: .unchanged, text: " "))
                 segs.append(.init(kind: .added, text: rep))
             }
@@ -918,12 +783,10 @@ public enum WritingInlineDiffEngine {
 
     private static func findNonOverlappingASCII(needle: String, in haystack: String, existing: [(Int, Int)]) -> (Int, Int)? {
         let needsB = needle.utf8.allSatisfy(DataDomainUtil.isASCIIAlnum)
-        var hCopy = haystack
-        var nCopy = needle
+        var (hCopy, nCopy) = (haystack, needle)
         return hCopy.withUTF8 { hBuf in
             nCopy.withUTF8 { nBuf in
-                let hLen = hBuf.count
-                let nLen = nBuf.count
+                let (hLen, nLen) = (hBuf.count, nBuf.count)
                 guard nLen > 0, nLen <= hLen else { return nil }
                 let passes: [(Bool, Bool)] = needsB
                     ? [(false, true), (true, true), (false, false), (true, false)] : [(false, false), (true, false)]
@@ -986,10 +849,8 @@ public enum WritingInlineDiffEngine {
         while prefix < minC && equals(prefix, prefix) { prefix += 1 }
         var suffix = 0
         while suffix < (minC - prefix) && equals(origCount - 1 - suffix, revCount - 1 - suffix) { suffix += 1 }
-        let midAEnd = origCount - suffix
-        let midBEnd = revCount - suffix
-        let m = midAEnd - prefix
-        let n = midBEnd - prefix
+        let (midAEnd, midBEnd) = (origCount - suffix, revCount - suffix)
+        let (m, n) = (midAEnd - prefix, midBEnd - prefix)
 
         for k in 0..<prefix { emit(.unchanged, k) }
         if m == 0 {
@@ -1004,21 +865,16 @@ public enum WritingInlineDiffEngine {
             let stride = n + 1
             withUnsafeTemporaryAllocation(of: Int32.self, capacity: m + n + dpCount) { scratch in
                 guard let base = scratch.baseAddress else { return }
-                let idsA = base
-                let idsB = base.advanced(by: m)
-                let dp = base.advanced(by: m + n)
+                let (idsA, idsB, dp) = (base, base.advanced(by: m), base.advanced(by: m + n))
                 dp.initialize(repeating: 0, count: dpCount)
                 intern(prefix, m, n, idsA, idsB)
                 for i in Swift.stride(from: m - 1, through: 0, by: -1) {
-                    let row = i * stride
-                    let next = (i + 1) * stride
-                    let idA = idsA[i]
+                    let (row, next, idA) = (i * stride, (i + 1) * stride, idsA[i])
                     for j in Swift.stride(from: n - 1, through: 0, by: -1) {
                         dp[row + j] = (idA == idsB[j]) ? (dp[next + j + 1] + 1) : max(dp[next + j], dp[row + j + 1])
                     }
                 }
-                var i = 0
-                var j = 0
+                var (i, j) = (0, 0)
                 while i < m || j < n {
                     if i < m && j < n && idsA[i] == idsB[j] {
                         emit(.unchanged, prefix + i)
@@ -1061,19 +917,13 @@ public enum WritingInlineDiffEngine {
 
     private static func computeWordLCSAttributedASCII(original: String, revised: String) -> AttributedString? {
         guard DataDomainUtil.isPureASCII(original) && DataDomainUtil.isPureASCII(revised) else { return nil }
-        var oCopy = original
-        var rCopy = revised
+        var (oCopy, rCopy) = (original, revised)
         return oCopy.withUTF8 { oBuf in
             rCopy.withUTF8 { rBuf in
-                let oToks = tokenizeASCII(oBuf)
-                let rToks = tokenizeASCII(rBuf)
+                let (oToks, rToks) = (tokenizeASCII(oBuf), tokenizeASCII(rBuf))
                 guard let oBase = oBuf.baseAddress, let rBase = rBuf.baseAddress, !oToks.isEmpty, !rToks.isEmpty else {
-                    if oToks.isEmpty && !rToks.isEmpty {
-                        return renderAttributedASCII(bytes: Array(rBuf), spans: [(0, rBuf.count, false)])
-                    }
-                    if !oToks.isEmpty && rToks.isEmpty {
-                        return renderAttributedASCII(bytes: Array(oBuf), spans: [(0, oBuf.count, true)])
-                    }
+                    if !rToks.isEmpty { return renderAttributedASCII(bytes: Array(rBuf), spans: [(0, rBuf.count, false)]) }
+                    if !oToks.isEmpty { return renderAttributedASCII(bytes: Array(oBuf), spans: [(0, oBuf.count, true)]) }
                     return AttributedString()
                 }
                 @inline(__always) func tokEq(
@@ -1148,8 +998,7 @@ public enum WritingInlineDiffEngine {
     }
 
     private static func computeWordLCSDiff(original: String, revised: String) -> [WritingInlineDiffSegment] {
-        let oToks = original.split(whereSeparator: \.isWhitespace)
-        let rToks = revised.split(whereSeparator: \.isWhitespace)
+        let (oToks, rToks) = (original.split(whereSeparator: \.isWhitespace), revised.split(whereSeparator: \.isWhitespace))
         if oToks.isEmpty { return rToks.isEmpty ? [] : [.init(kind: .added, text: revised)] }
         if rToks.isEmpty { return [.init(kind: .removed, text: original)] }
 
@@ -1166,8 +1015,7 @@ public enum WritingInlineDiffEngine {
         runTokenLCS(
             origCount: oToks.count, revCount: rToks.count, equals: { oToks[$0] == rToks[$1] },
             intern: { prefix, m, n, idsA, idsB in
-                var map: [Substring: Int32] = [:]
-                map.reserveCapacity(m + n)
+                var map = [Substring: Int32](minimumCapacity: m + n)
                 var next: Int32 = 1
                 @inline(__always) func idOf(_ s: Substring) -> Int32 {
                     if let e = map[s] { return e }

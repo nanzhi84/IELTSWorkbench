@@ -20,7 +20,6 @@ public struct TrendYAxisScale: Codable, Equatable, Hashable, Sendable {
     public let ticks: [Double]
     public let lower: Double
     public let upper: Double
-
     public var domain: ClosedRange<Double> { lower...upper }
 }
 
@@ -50,10 +49,9 @@ public enum BandCalculator {
     }
 
     public static func bandScore(skillName: String, rawScore: Int) throws -> Double {
-        let normalized = DataDomainUtil.trimWS(skillName).lowercased()
-        guard let skill = Skill(rawValue: normalized), skill == .listening || skill == .reading else {
-            throw BandCalculationError.unsupportedSkill(skillName)
-        }
+        guard let skill = Skill(rawValue: DataDomainUtil.trimWS(skillName).lowercased()),
+              skill == .listening || skill == .reading
+        else { throw BandCalculationError.unsupportedSkill(skillName) }
         return try bandScore(skill: skill, rawScore: rawScore)
     }
 
@@ -61,13 +59,8 @@ public enum BandCalculator {
         guard skill == .listening || skill == .reading else { throw BandCalculationError.unsupportedSkill(skill.rawValue) }
         guard totalQuestions >= fullTestMinimumQuestions else { return nil }
         guard rawScore >= 0 else { throw BandCalculationError.invalidRawScore(rawScore) }
-        let lookupRaw: Int
-        if totalQuestions == 40 {
-            lookupRaw = min(40, rawScore)
-        } else {
-            let scaled = (Double(min(rawScore, totalQuestions)) / Double(totalQuestions)) * 40.0
-            lookupRaw = scaled.isFinite ? min(40, max(0, Int(scaled.rounded()))) : 0
-        }
+        let scaled = (Double(min(rawScore, totalQuestions)) / Double(totalQuestions)) * 40.0
+        let lookupRaw = scaled.isFinite ? min(40, max(0, Int(scaled.rounded()))) : 0
         return try bandScore(skill: skill, rawScore: lookupRaw)
     }
 
@@ -96,13 +89,20 @@ public enum BandCalculator {
         let r = try recentAverage(reading)
         let w = try recentAverage(writing)
         let s = try recentAverage(speaking)
-        let overall: Double? = if let l, let r, let w, let s { try overallBand(scores: [l, r, w, s]) } else { nil }
-        return DashboardOverallResult(overall: overall, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s))
+        let overall: Double?
+        if let l, let r, let w, let s {
+            overall = try overallBand(scores: [l, r, w, s])
+        } else {
+            overall = nil
+        }
+        return DashboardOverallResult(
+            overall: overall, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
+        )
     }
 
     private static func validateBands(_ scores: [Double]) throws {
-        for score in scores where !(score.isFinite && (0.0...9.0).contains(score)) {
-            throw BandCalculationError.invalidBandScore(score)
+        if let bad = scores.first(where: { !($0.isFinite && (0.0...9.0).contains($0)) }) {
+            throw BandCalculationError.invalidBandScore(bad)
         }
     }
 

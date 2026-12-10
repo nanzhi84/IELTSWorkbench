@@ -57,12 +57,10 @@ public struct ListeningClassificationOutput: Codable, Hashable, Sendable {
 public enum ErrorClassifier {
     private static let teenTyMap: [String: String] = {
         let pairs = [
-            ("13", "30"), ("14", "40"), ("15", "50"), ("16", "60"), ("17", "70"), ("18", "80"), ("19", "90"),
             ("thirteen", "thirty"), ("fourteen", "forty"), ("fifteen", "fifty"), ("sixteen", "sixty"),
             ("seventeen", "seventy"), ("eighteen", "eighty"), ("nineteen", "ninety"),
         ]
-        var map: [String: String] = [:]
-        map.reserveCapacity(pairs.count * 2)
+        var map = [String: String](minimumCapacity: pairs.count * 2)
         for (a, b) in pairs {
             map[a] = b
             map[b] = a
@@ -92,19 +90,8 @@ public enum ErrorClassifier {
     }
 
     @inline(__always)
-    private static func isBlankString(_ text: String) -> Bool {
-        guard !text.isEmpty else { return true }
-        for b in text.utf8 {
-            if b >= 128 { return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            if !DataDomainUtil.isASCIIWhitespace(b) { return false }
-        }
-        return true
-    }
-
-    @inline(__always)
     private static func isSimpleSingleVariantASCII(_ raw: String) -> Bool {
-        for b in raw.utf8 where b == 59 || b == 124 || b == 47 || b == 40 || b >= 128 { return false }
-        return true
+        !raw.utf8.contains { $0 == 59 || $0 == 124 || $0 == 47 || $0 == 40 || $0 >= 128 }
     }
 
     /// Classifies listening question items according to SPEC Section 5.2 local auto-screening rules.
@@ -125,7 +112,7 @@ public enum ErrorClassifier {
             if item.isCorrect {
                 runLen = 0
                 err = item.isGuessed ? ListeningErrorType.guessedLucky.rawValue : ""
-            } else if isBlankString(item.userAnswer) {
+            } else if DataDomainUtil.isBlank(item.userAnswer) {
                 if runLen > 0 && item.qNum == prevBlankQNum + 1 {
                     runLen += 1
                     if runLen == 2 {
@@ -163,17 +150,15 @@ public enum ErrorClassifier {
 
     private static func classifyNonBlankWrongItem(_ item: ListeningClassificationInput) -> String {
         let normalizedUser = normalizeAnswer(item.userAnswer)
+        let isSpelling: Bool
         if isSimpleSingleVariantASCII(item.correctAnswer) {
-            if isSpellingOrFormError(user: normalizedUser, correct: normalizeAnswer(item.correctAnswer)) {
-                return ListeningErrorType.spellingForm.rawValue
-            }
+            isSpelling = isSpellingOrFormError(user: normalizedUser, correct: normalizeAnswer(item.correctAnswer))
         } else {
             let variants = normalizedAnswerVariants(from: item.correctAnswer)
             let candidates = variants.isEmpty ? [normalizeAnswer(item.correctAnswer)] : variants
-            if candidates.contains(where: { isSpellingOrFormError(user: normalizedUser, correct: $0) }) {
-                return ListeningErrorType.spellingForm.rawValue
-            }
+            isSpelling = candidates.contains { isSpellingOrFormError(user: normalizedUser, correct: $0) }
         }
+        if isSpelling { return ListeningErrorType.spellingForm.rawValue }
         return isDistractorTrap(normalizedUser: normalizedUser, transcriptExcerpt: item.transcriptExcerpt)
             ? ListeningErrorType.distractorTrap.rawValue
             : ListeningErrorType.needsReview.rawValue
@@ -229,8 +214,7 @@ public enum ErrorClassifier {
             let norm = normalizeAnswer(raw)
             return norm.isEmpty ? [] : [norm]
         }
-        let trimmed = DataDomainUtil.trimWS(raw)
-        guard !trimmed.isEmpty else { return [] }
+        guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return [] }
         let parts: [String] = splitVariantsFastASCII(trimmed) ?? {
             let ms = DataDomainUtil.matches(variantSplitRegex, in: trimmed)
             guard !ms.isEmpty else { return [trimmed] }
@@ -264,8 +248,8 @@ public enum ErrorClassifier {
             for i in 0..<count {
                 let b = buf[i]
                 let isSep = (b == 59 || b == 124) || (b == 47
-                    && !(i > 0 && buf[i - 1] >= 48 && buf[i - 1] <= 57)
-                    && !(i + 1 < count && buf[i + 1] >= 48 && buf[i + 1] <= 57))
+                    && !(i > 0 && DataDomainUtil.isASCIIDigit(buf[i - 1]))
+                    && !(i + 1 < count && DataDomainUtil.isASCIIDigit(buf[i + 1])))
                 if isSep {
                     segs.append(String(decoding: UnsafeBufferPointer(rebasing: buf[segStart..<i]), as: UTF8.self))
                     segStart = i + 1
@@ -279,8 +263,7 @@ public enum ErrorClassifier {
 
     public static func answersMatch(userAnswer: String, correctAnswer: String) -> Bool {
         let normUser = normalizeAnswer(userAnswer)
-        guard !normUser.isEmpty else { return false }
-        return normalizedAnswerVariants(from: correctAnswer).contains(normUser)
+        return !normUser.isEmpty && normalizedAnswerVariants(from: correctAnswer).contains(normUser)
     }
 
     private static func expandOptionalParentheticals(_ raw: String) -> [String] {
@@ -292,11 +275,8 @@ public enum ErrorClassifier {
         var variants = [""]
         var cursor = trimmed.startIndex
         for m in ms {
-            guard m.numberOfRanges >= 2, let fullR = Range(m.range, in: trimmed),
-                  let innerR = Range(m.range(at: 1), in: trimmed)
-            else { return [trimmed] }
+            guard let fullR = Range(m.range, in: trimmed), let inner = DataDomainUtil.capture(m, 1, in: trimmed) else { return [trimmed] }
             let prefix = String(trimmed[cursor..<fullR.lowerBound])
-            let inner = String(trimmed[innerR])
             variants = variants.flatMap { [$0 + prefix + inner, $0 + prefix] }
             cursor = fullR.upperBound
         }
@@ -325,38 +305,33 @@ public enum ErrorClassifier {
 
         let diff = abs(cUTF8 - uUTF8)
         if diff > 0 && diff <= 3 {
-            let shorter = cUTF8 > uUTF8 ? user : correct
-            let longer = cUTF8 > uUTF8 ? correct : user
+            let (shorter, longer) = cUTF8 > uUTF8 ? (user, correct) : (correct, user)
             if inflectionSuffixes.contains(where: { $0.utf8.count == diff && longer.hasPrefix(shorter) && longer.hasSuffix($0) }) {
                 return true
             }
         }
 
-        if DataDomainUtil.isPureASCII(user) && DataDomainUtil.isPureASCII(correct) {
-            guard uUTF8 >= 4 && cUTF8 >= 4 && abs(uUTF8 - cUTF8) <= 2 else { return false }
-            var uCopy = user
-            var cCopy = correct
-            return uCopy.withUTF8 { uBuf in
-                cCopy.withUTF8 { cBuf in
-                    let dist = damerauLevenshteinAtMost2ASCII(uBuf, cBuf)
-                    return dist == 1 || (dist == 2 && (uBuf[0] == cBuf[0] || (uBuf[0] == cBuf[1] && uBuf[1] == cBuf[0])))
-                }
-            }
+        @inline(__always)
+        func matchesOSA<C: RandomAccessCollection>(_ a: C, _ b: C) -> Bool where C.Element: Equatable, C.Index == Int {
+            guard a.count >= 4 && b.count >= 4 && abs(a.count - b.count) <= 2 else { return false }
+            let dist = osaDistanceAtMost2(a, b)
+            return dist == 1 || (dist == 2 && (a[0] == b[0] || (a[0] == b[1] && a[1] == b[0])))
         }
 
-        let uc = Array(user)
-        let cc = Array(correct)
-        guard uc.count >= 4 && cc.count >= 4 && abs(uc.count - cc.count) <= 2 else { return false }
-        let dist = osaDistanceChars(uc, cc)
-        return dist == 1 || (dist == 2 && (uc[0] == cc[0] || (uc[0] == cc[1] && uc[1] == cc[0])))
+        if DataDomainUtil.isPureASCII(user) && DataDomainUtil.isPureASCII(correct) {
+            var uCopy = user
+            var cCopy = correct
+            return uCopy.withUTF8 { uBuf in cCopy.withUTF8 { cBuf in matchesOSA(uBuf, cBuf) } }
+        }
+        return matchesOSA(Array(user), Array(correct))
     }
 
-    /// Zero-heap O(m) Ukkonen-banded OSA / Damerau-Levenshtein distance capped at 2 for ASCII buffers.
-    private static func damerauLevenshteinAtMost2ASCII(_ a: UnsafeBufferPointer<UInt8>, _ b: UnsafeBufferPointer<UInt8>) -> Int {
-        var aStart = 0
-        var aEnd = a.count
-        var bStart = 0
-        var bEnd = b.count
+    /// Zero-heap O(m) Ukkonen-banded OSA / Damerau-Levenshtein distance capped at 2.
+    @inline(__always)
+    private static func osaDistanceAtMost2<C: RandomAccessCollection>(
+        _ a: C, _ b: C
+    ) -> Int where C.Element: Equatable, C.Index == Int {
+        var (aStart, aEnd, bStart, bEnd) = (0, a.count, 0, b.count)
         let minLen = min(aEnd, bEnd)
         while aStart < minLen && a[aStart] == b[bStart] {
             aStart += 1
@@ -378,15 +353,12 @@ public enum ErrorClassifier {
             buf[7] = 0
             buf[8] = 1
             buf[9] = 2
-            var ppOff = 0
-            var pOff = 5
-            var cOff = 10
+            var (ppOff, pOff, cOff) = (0, 5, 10)
 
             for i in 1...m {
                 for k in 0..<5 { buf[cOff + k] = 3 }
                 var rowMin = 3
                 let ai = a[aStart + i - 1]
-                let aiPrev: UInt8 = i > 1 ? a[aStart + i - 2] : 0
                 for j in max(0, i - 2)...min(n, i + 2) {
                     let d = (j - i) + 2
                     let val: Int
@@ -399,7 +371,7 @@ public enum ErrorClassifier {
                             (d < 4 ? buf[pOff + d + 1] : 3) + 1,
                             (d > 0 ? buf[cOff + d - 1] : 3) + 1
                         )
-                        if i > 1 && j > 1 && ai == b[bStart + j - 2] && aiPrev == bj {
+                        if i > 1 && j > 1 && ai == b[bStart + j - 2] && a[aStart + i - 2] == bj {
                             best = min(best, buf[ppOff + d] + 1)
                         }
                         val = best
@@ -439,8 +411,7 @@ public enum ErrorClassifier {
                     guard nLen <= tLen else { return false }
                     let firstLo = uBuf[0]
                     let firstHi = (firstLo >= 97 && firstLo <= 122) ? (firstLo &- 32) : firstLo
-                    let limit = tLen - nLen
-                    for i in 0...limit {
+                    for i in 0...(tLen - nLen) {
                         let tb = tBuf[i]
                         if tb >= 128 { return nil }
                         guard (tb == firstLo || tb == firstHi) && (i == 0 || !DataDomainUtil.isASCIIAlnum(tBuf[i - 1])) else {
@@ -469,9 +440,9 @@ public enum ErrorClassifier {
             if let asciiOutcome { return asciiOutcome }
         }
 
-        guard normalizedUser.count >= 3, normalizedUser.count <= maxEditDistanceLength else { return false }
-        let transcript = DataDomainUtil.trimWS(transcriptExcerpt)
-        guard !transcript.isEmpty else { return false }
+        guard normalizedUser.count >= 3, normalizedUser.count <= maxEditDistanceLength,
+              let transcript = DataDomainUtil.nonEmpty(transcriptExcerpt)
+        else { return false }
         var searchStart = transcript.startIndex
         while searchStart < transcript.endIndex,
               let range = transcript.range(of: normalizedUser, options: [.caseInsensitive], range: searchStart..<transcript.endIndex)
@@ -485,51 +456,5 @@ public enum ErrorClassifier {
             searchStart = transcript.index(after: range.lowerBound)
         }
         return false
-    }
-
-    private static func osaDistanceChars(_ a: [Character], _ b: [Character]) -> Int {
-        var aStart = 0
-        var aEnd = a.count
-        var bStart = 0
-        var bEnd = b.count
-        let minLen = min(aEnd, bEnd)
-        while aStart < minLen && a[aStart] == b[bStart] {
-            aStart += 1
-            bStart += 1
-        }
-        while aEnd > aStart && bEnd > bStart && a[aEnd - 1] == b[bEnd - 1] {
-            aEnd -= 1
-            bEnd -= 1
-        }
-        let m = aEnd - aStart
-        let n = bEnd - bStart
-        if m == 0 { return n }
-        if n == 0 { return m }
-
-        if m > maxEditDistanceLength || n > maxEditDistanceLength {
-            var mismatches = abs(m - n)
-            for idx in 0..<min(m, n, maxEditDistanceLength) where a[aStart + idx] != b[bStart + idx] { mismatches += 1 }
-            return max(mismatches, 3)
-        }
-
-        var prevPrev = [Int](repeating: 0, count: n + 1)
-        var prev = [Int](0...n)
-        var curr = [Int](repeating: 0, count: n + 1)
-        for i in 1...m {
-            curr[0] = i
-            let ai = a[aStart + i - 1]
-            let aiPrev = i > 1 ? a[aStart + i - 2] : ai
-            for j in 1...n {
-                let bj = b[bStart + j - 1]
-                var best = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + (ai == bj ? 0 : 1))
-                if i > 1 && j > 1 && ai == b[bStart + j - 2] && aiPrev == bj {
-                    best = min(best, prevPrev[j - 2] + 1)
-                }
-                curr[j] = best
-            }
-            swap(&prevPrev, &prev)
-            swap(&prev, &curr)
-        }
-        return prev[n]
     }
 }

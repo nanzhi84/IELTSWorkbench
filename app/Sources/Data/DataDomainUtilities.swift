@@ -6,21 +6,33 @@ internal enum DataDomainUtil {
         for b in text.utf8 where b >= 0x80 { return false }
         return true
     }
-
-    @inline(__always)
-    static func lowerASCII(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b }
-
-    @inline(__always)
-    static func isASCIIWhitespace(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
-
-    @inline(__always)
-    static func isASCIILetter(_ b: UInt8) -> Bool {
+    @inline(__always) static func lowerASCII(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b }
+    @inline(__always) static func isASCIIDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+    @inline(__always) static func isASCIIWhitespace(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
+    @inline(__always) static func isASCIILetter(_ b: UInt8) -> Bool {
         let lo = b | 0x20
         return lo >= 0x61 && lo <= 0x7A
     }
+    @inline(__always) static func isASCIIAlnum(_ b: UInt8) -> Bool { isASCIIDigit(b) || isASCIILetter(b) }
 
     @inline(__always)
-    static func isASCIIAlnum(_ b: UInt8) -> Bool { (b >= 0x30 && b <= 0x39) || isASCIILetter(b) }
+    static func trimASCIIBounds(_ buf: UnsafeBufferPointer<UInt8>) -> (start: Int, end: Int) {
+        var s = 0
+        var e = buf.count
+        while s < e && isASCIIWhitespace(buf[s]) { s += 1 }
+        while e > s && isASCIIWhitespace(buf[e - 1]) { e -= 1 }
+        return (s, e)
+    }
+
+    @inline(__always)
+    static func isBlank(_ text: String) -> Bool {
+        guard !text.isEmpty else { return true }
+        for b in text.utf8 {
+            if b >= 0x80 { return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            if !isASCIIWhitespace(b) { return false }
+        }
+        return true
+    }
 
     @inline(__always)
     static func trimWS(_ s: String) -> String {
@@ -43,11 +55,8 @@ internal enum DataDomainUtil {
             var needsRewrite = false
             var prevSpace = true
             for b in text.utf8 {
-                if b == 0x20 {
-                    if prevSpace { needsRewrite = true }
-                    prevSpace = true
-                } else if b <= 0x1F {
-                    needsRewrite = true
+                if b <= 0x20 {
+                    if b != 0x20 || prevSpace { needsRewrite = true }
                     prevSpace = true
                 } else {
                     prevSpace = false
@@ -73,22 +82,33 @@ internal enum DataDomainUtil {
         var prev = true
         for scalar in text.unicodeScalars {
             let v = scalar.value
-            if v == 0x20 {
-                if prev { return slowCollapseWhitespace(text) }
+            if v == 0x20 && !prev {
                 prev = true
-            } else if v <= 0x1F || v == 0x00A0 || (v >= 0x2000 && scalar.properties.isWhitespace) {
-                return slowCollapseWhitespace(text)
+            } else if v <= 0x20 || v == 0x00A0 || (v >= 0x2000 && scalar.properties.isWhitespace) {
+                prev = true
+                break
             } else {
                 prev = false
             }
         }
-        return prev ? slowCollapseWhitespace(text) : text
-    }
-
-    private static func slowCollapseWhitespace(_ text: String) -> String {
-        text.replacingOccurrences(of: "\u{00A0}", with: " ")
+        guard prev else { return text }
+        return text.replacingOccurrences(of: "\u{00A0}", with: " ")
             .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
             .joined(separator: " ")
+    }
+
+    static func normalizeLineEndings(_ s: String, replacement: String = "\n") -> String {
+        guard s.utf8.contains(0x0D) || (replacement != "\n" && s.utf8.contains(0x0A)) else { return s }
+        let step = s.replacingOccurrences(of: "\r\n", with: replacement).replacingOccurrences(of: "\r", with: replacement)
+        return replacement == "\n" ? step : step.replacingOccurrences(of: "\n", with: replacement)
+    }
+
+    static func normalizeSmartQuotes(_ s: String, includeDouble: Bool = true, includeDashes: Bool = false) -> String {
+        guard s.utf8.contains(0xE2) else { return s }
+        var out = s.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+        if includeDouble { out = out.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") }
+        if includeDashes { out = out.replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-") }
+        return out
     }
 
     @inline(__always)
@@ -107,7 +127,7 @@ internal enum DataDomainUtil {
         var value = 0
         for idx in start..<(start + length) {
             let b = bytes[idx]
-            guard b >= 0x30 && b <= 0x39 else { return nil }
+            guard isASCIIDigit(b) else { return nil }
             value = value * 10 + Int(b - 0x30)
         }
         return value
@@ -123,44 +143,130 @@ internal enum DataDomainUtil {
         }
         var digits = 0
         var value = 0
-        while i < end && digits < 2 && buf[i] >= 0x30 && buf[i] <= 0x39 {
+        while i < end && digits < 2 && isASCIIDigit(buf[i]) {
             value = value * 10 + Int(buf[i] - 0x30)
             i += 1
             digits += 1
         }
-        if i < end && buf[i] >= 0x30 && buf[i] <= 0x39 { return nil }
+        if i < end && isASCIIDigit(buf[i]) { return nil }
         return digits == 0 ? (zeros > 0 ? 0 : nil) : value
+    }
+
+    @inline(__always)
+    static func hasDigitAfterC(_ text: String) -> Bool {
+        var prevC = false
+        for b in text.utf8 {
+            if prevC && isASCIIDigit(b) { return true }
+            prevC = (b == 0x43 || b == 0x63)
+        }
+        return false
+    }
+
+    struct CompactCTMatch {
+        let book: Int, test: Int, bookRange: Range<Int>, testRange: Range<Int>, task: WritingTaskType?, part: Int?
+    }
+
+    @inline(__always)
+    static func parseCompactCT(_ buf: UnsafeBufferPointer<UInt8>, from start: Int) -> CompactCTMatch? {
+        let n = buf.count
+        var i = start
+        @inline(__always) func skipSeps() { while i < n && (buf[i] == 0x2D || buf[i] == 0x5F || buf[i] == 0x20) { i += 1 } }
+        guard i < n && (buf[i] | 0x20) == 0x63 else { return nil }
+        i += 1
+        let bStart = i
+        guard let book = parse1To2Digits(buf, index: &i) else { return nil }
+        let bRange = bStart..<i
+        skipSeps()
+        guard i < n && (buf[i] | 0x20) == 0x74 else { return nil }
+        i += 1
+        let tStart = i
+        guard let test = parse1To2Digits(buf, index: &i) else { return nil }
+        let tRange = tStart..<i
+        if i == n { return CompactCTMatch(book: book, test: test, bookRange: bRange, testRange: tRange, task: nil, part: nil) }
+        skipSeps()
+        guard i < n else { return nil }
+        let lo = buf[i] | 0x20
+        guard lo == 0x74 || lo == 0x70 else { return nil }
+        let isTask = (lo == 0x74)
+        if matchASCIIWord(buf, at: i, lower: isTask ? "task" : "part") {
+            i += 4
+            while i < n && buf[i] == 0x20 { i += 1 }
+        } else { i += 1 }
+        guard i + 1 == n, buf[i] >= 0x31 && buf[i] <= (isTask ? 0x32 : 0x34) else { return nil }
+        return CompactCTMatch(
+            book: book, test: test, bookRange: bRange, testRange: tRange,
+            task: isTask ? (buf[i] == 0x31 ? .task1 : .task2) : nil,
+            part: isTask ? nil : Int(buf[i] - 0x30)
+        )
+    }
+
+    @inline(__always)
+    static func skipLeadingJianBookPrefix(_ buf: UnsafeBufferPointer<UInt8>) -> Int? {
+        let n = buf.count
+        guard n >= 5 && buf[0] == 0xE5 && buf[1] == 0x89 && buf[2] == 0x91 else { return 0 }
+        var i = 3
+        while i < n && isASCIIDigit(buf[i]) { i += 1 }
+        guard i > 3, i < n, buf[i] == 0x20 else { return nil }
+        return i + 1
     }
 
     static func rx(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: pattern, options: options)
     }
 
-    final class BoundedRegexCache: @unchecked Sendable {
-        private struct Key: Hashable {
-            let pattern: String
-            let optionsRaw: UInt
-        }
+    final class BoundedCache<Key: Hashable, Value>: @unchecked Sendable {
         private let lock = UnfairLock()
-        private var store: [Key: NSRegularExpression] = [:]
-        private let maxEntries: Int
+        private let capacity: Int
+        private var storage: [Key: Value] = [:]
+        private var order: [Key] = []
 
-        init(maxEntries: Int = 256) { self.maxEntries = maxEntries }
+        init(capacity: Int) {
+            self.capacity = max(16, capacity)
+            storage.reserveCapacity(self.capacity)
+            order.reserveCapacity(self.capacity)
+        }
 
-        func regex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
-            let key = Key(pattern: pattern, optionsRaw: options.rawValue)
-            if let hit = lock.withLock({ store[key] }) { return hit }
-            guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
-            return lock.withLock {
-                if let existing = store[key] { return existing }
-                if store.count >= maxEntries { store.removeAll(keepingCapacity: true) }
-                store[key] = compiled
-                return compiled
+        @inline(__always) func get(_ key: Key) -> Value? { lock.withLock { storage.isEmpty ? nil : storage[key] } }
+
+        @inline(__always)
+        func getOrInsert(_ key: Key, compute: () -> Value) -> Value {
+            if let hit = get(key) { return hit }
+            let val = compute()
+            set(key, val)
+            return val
+        }
+
+        func set(_ key: Key, _ value: Value) {
+            lock.withLock {
+                if storage[key] == nil {
+                    if storage.count >= capacity, !order.isEmpty {
+                        let evict = max(1, capacity / 8)
+                        for old in order.prefix(evict) { storage.removeValue(forKey: old) }
+                        order.removeFirst(min(evict, order.count))
+                    }
+                    order.append(key)
+                }
+                storage[key] = value
+            }
+        }
+
+        func removeAll() {
+            lock.withLock {
+                storage.removeAll(keepingCapacity: true)
+                order.removeAll(keepingCapacity: true)
             }
         }
     }
 
-    static let regexCache = BoundedRegexCache(maxEntries: 256)
+    static let regexCache = BoundedCache<String, NSRegularExpression>(capacity: 256)
+
+    static func cachedRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
+        let key = options.isEmpty ? pattern : "\(options.rawValue)\0\(pattern)"
+        if let hit = regexCache.get(key) { return hit }
+        guard let compiled = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+        regexCache.set(key, compiled)
+        return compiled
+    }
 
     @inline(__always)
     static func firstMatch(_ regex: NSRegularExpression?, in text: String) -> NSTextCheckingResult? {
@@ -172,11 +278,25 @@ internal enum DataDomainUtil {
         regex?.matches(in: text, range: NSRange(text.startIndex..., in: text)) ?? []
     }
 
-    static func firstCapture(_ regex: NSRegularExpression?, in text: String, group: Int = 1) -> String? {
-        guard let m = firstMatch(regex, in: text), m.numberOfRanges > group,
-              let r = Range(m.range(at: group), in: text)
+    @inline(__always)
+    static func capture(_ match: NSTextCheckingResult, _ group: Int, in text: String, trimmed: Bool = false) -> String? {
+        guard group < match.numberOfRanges, match.range(at: group).location != NSNotFound,
+              let r = Range(match.range(at: group), in: text)
         else { return nil }
-        return String(text[r])
+        let s = String(text[r])
+        return trimmed ? trimWS(s) : s
+    }
+
+    static func firstCapture(_ regex: NSRegularExpression?, in text: String, group: Int = 1) -> String? {
+        firstMatch(regex, in: text).flatMap { capture($0, group, in: text) }
+    }
+
+    static func firstIntCapture(_ regex: NSRegularExpression?, in text: String) -> Int? {
+        guard let m = firstMatch(regex, in: text) else { return nil }
+        for idx in 1..<m.numberOfRanges {
+            if let raw = capture(m, idx, in: text), let v = Int(raw) { return v }
+        }
+        return nil
     }
 
     static func replaceMatches(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {
@@ -198,25 +318,22 @@ internal enum DataDomainUtil {
         return nil
     }
 
+    static func validateNonOverlappingSlice(
+        _ slice: String, in target: String, claimed: inout [Range<String.Index>],
+        emptyMessage: String, overlapMessage: String, missingMessage: String, into errors: inout [String]
+    ) {
+        if isBlank(slice) {
+            errors.append(emptyMessage)
+        } else if let m = findFirstNonOverlappingRange(of: slice, in: target, excluding: claimed) {
+            claimed.append(m)
+        } else {
+            errors.append(target.range(of: slice) != nil ? overlapMessage : missingMessage)
+        }
+    }
+
     @inline(__always)
     static func clampedBand(_ value: Double?) -> Double? {
         value.flatMap { ($0.isFinite && (0.0...9.0).contains($0)) ? $0 : nil }
-    }
-
-    static func decStr<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, default fallback: String = "") -> String {
-        (try? c.decodeIfPresent(String.self, forKey: key)) ?? fallback
-    }
-
-    static func decOptStr<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) -> String? {
-        try? c.decodeIfPresent(String.self, forKey: key)
-    }
-
-    static func decLossyFallback<T: Decodable, K: CodingKey, L: CodingKey>(
-        _ type: T.Type, _ c: KeyedDecodingContainer<K>, _ key: K, _ decoder: Decoder, fallback: L
-    ) -> [T] {
-        let primary = c.decodeLossyArrayIfPresent(type, forKey: key)
-        if !primary.isEmpty { return primary }
-        return (try? decoder.container(keyedBy: L.self))?.decodeLossyArrayIfPresent(type, forKey: fallback) ?? []
     }
 
     static func decodeNonEmptyPayload<T: Decodable>(_ type: T.Type, from json: String, isValid: (T) -> Bool) -> T? {
@@ -227,14 +344,10 @@ internal enum DataDomainUtil {
         return decoded
     }
 
-    static func encodeSortedJSON<T: Encodable>(_ value: T) -> String {
-        (try? LenientJSON.sortedEncoder.encode(value)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-    }
-
     static func resolveValidatedJSONObject<T: Encodable>(
         payload: T?, isEmpty: (T) -> Bool, rawJSON: String?, fieldName: String
     ) throws -> String? {
-        if let payload { return isEmpty(payload) ? "{}" : encodeSortedJSON(payload) }
+        if let payload { return isEmpty(payload) ? "{}" : LenientJSON.encodeJSON(payload, fallback: "{}") }
         guard let raw = rawJSON else { return nil }
         let trimmed = trimWS(raw)
         let normalized = trimmed.isEmpty ? "{}" : trimmed
@@ -246,6 +359,27 @@ internal enum DataDomainUtil {
     }
 
     static func wordSet(_ spaceSeparated: String) -> Set<String> {
-        Set(spaceSeparated.split(whereSeparator: { $0.isWhitespace }).map(String.init))
+        Set(spaceSeparated.split(whereSeparator: \.isWhitespace).map(String.init))
+    }
+}
+
+internal extension KeyedDecodingContainer {
+    @inline(__always) func decStr(_ key: K, default fallback: String = "") -> String {
+        (try? decodeIfPresent(String.self, forKey: key)) ?? fallback
+    }
+    @inline(__always) func decOptStr(_ key: K) -> String? { try? decodeIfPresent(String.self, forKey: key) }
+    @inline(__always) func decInt(_ key: K) -> Int? { decodeLenientIntIfPresent(forKey: key) }
+    @inline(__always) func decDbl(_ key: K) -> Double? { decodeLenientDoubleIfPresent(forKey: key) }
+    @inline(__always) func decLossy<T: Decodable>(_ type: T.Type, _ key: K) -> [T] { decodeLossyArrayIfPresent(type, forKey: key) }
+    func decTrimmedStrings(_ key: K) -> [String] { decLossy(String.self, key).map(DataDomainUtil.trimWS).filter { !$0.isEmpty } }
+    func decLossyFallback<T: Decodable, L: CodingKey>(_ type: T.Type, _ key: K, _ decoder: Decoder, fallback: L) -> [T] {
+        let primary = decLossy(type, key)
+        return !primary.isEmpty ? primary : ((try? decoder.container(keyedBy: L.self))?.decLossy(type, fallback) ?? [])
+    }
+}
+
+internal extension KeyedEncodingContainer {
+    mutating func encOrNil<T: Encodable>(_ value: T?, forKey key: K) throws {
+        if let value { try encode(value, forKey: key) } else { try encodeNil(forKey: key) }
     }
 }

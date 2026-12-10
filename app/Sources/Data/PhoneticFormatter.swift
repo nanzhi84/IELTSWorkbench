@@ -7,20 +7,15 @@ public enum ClipSpeechAccent: String, Codable, CaseIterable, Identifiable, Hasha
     case australian = "en-AU"
 
     public var id: String { rawValue }
-    public var displayName: String {
+    private var labels: (display: String, menu: String) {
         switch self {
-        case .british: return "英音"
-        case .american: return "美音"
-        case .australian: return "澳音"
+        case .british: return ("英音", "英音 (UK)")
+        case .american: return ("美音", "美音 (US)")
+        case .australian: return ("澳音", "澳音 (AU)")
         }
     }
-    public var menuTitle: String {
-        switch self {
-        case .british: return "英音 (UK)"
-        case .american: return "美音 (US)"
-        case .australian: return "澳音 (AU)"
-        }
-    }
+    public var displayName: String { labels.display }
+    public var menuTitle: String { labels.menu }
 }
 
 /// Pure offline parser and normalizer for pronunciation strings from macOS `DCSCopyTextDefinition`.
@@ -43,7 +38,7 @@ public enum PhoneticFormatter {
     private static let slashPipeTrimSet = CharacterSet(charactersIn: "/|")
     private static let regionPrefixes = ["US ", "UK ", "Brit. ", "N. Amer. ", "also "]
     private static let noadDiacritics: Set<Unicode.Scalar> = ["ā", "ē", "ī", "ō", "ä", "ô"]
-    private static let exclusiveIPAScalars: Set<Unicode.Scalar> = [
+    internal static let exclusiveIPAScalars: Set<Unicode.Scalar> = [
         "ɪ", "ɛ", "æ", "ʌ", "ɒ", "ɔ", "ʊ", "ɑ", "ɜ", "ʃ", "ʒ", "θ", "ð", "ŋ", "ː", "ɡ", "ɾ", "ɫ",
     ]
     private static let noadMarkers = ["SH", "TH", "CH", "ZH", "NG", "T\u{035F}H", "o\u{035E}o", "o\u{035D}o"]
@@ -74,19 +69,15 @@ public enum PhoneticFormatter {
         if let bilingualIPA = extractBilingualSlashIPA(from: header, preferredAccent: preferredAccent) {
             return ParsedPronunciation(ipa: formatAsSlashIPA(bilingualIPA), headword: headword, sourceNotation: "ipa")
         }
-        if !cleanQuery.isEmpty, !headword.isEmpty, cleanQuery != headword.lowercased(),
-           let raw = extractInflectedPipePronunciation(for: cleanQuery, in: header),
-           let formatted = normalizeRawPronunciation(raw)
-        { return ParsedPronunciation(ipa: formatted.ipa, headword: headword, sourceNotation: formatted.notation) }
-        if let raw = extractPrimaryPipePronunciation(from: header) ?? extractFirstSlashIPA(from: header),
+        let inflectedRaw = (!cleanQuery.isEmpty && !headword.isEmpty && cleanQuery != headword.lowercased())
+            ? extractInflectedPipePronunciation(for: cleanQuery, in: header) : nil
+        if let raw = inflectedRaw ?? extractPrimaryPipePronunciation(from: header) ?? extractFirstSlashIPA(from: header),
            let formatted = normalizeRawPronunciation(raw)
         { return ParsedPronunciation(ipa: formatted.ipa, headword: headword, sourceNotation: formatted.notation) }
         return nil
     }
 
-    // MARK: - Internal Shared IPA Helpers (Used by LocalDictionaryFormatter)
-
-    internal static func isAlreadyStandardIPA(_ raw: String) -> Bool {
+    private static func isAlreadyStandardIPA(_ raw: String) -> Bool {
         !noadMarkers.contains(where: raw.contains)
             && !raw.unicodeScalars.contains(where: noadDiacritics.contains)
             && raw.unicodeScalars.contains(where: exclusiveIPAScalars.contains)
@@ -108,16 +99,17 @@ public enum PhoneticFormatter {
         return cut.split(whereSeparator: \.isWhitespace).first.map { String($0).trimmingCharacters(in: headwordTrimSet) } ?? ""
     }
 
+    private static func validatedPronunciation(_ raw: String) -> String? {
+        let cand = extractPrimaryVariant(from: raw)
+        return (!cand.isEmpty && cand.count <= 48 && cand.split(whereSeparator: \.isWhitespace).count <= 3
+            && !cand.contains(where: { $0 == "." || $0 == ":" || $0 == "?" || $0 == "!" })
+            && cand.unicodeScalars.contains(where: CharacterSet.letters.contains)) ? cand : nil
+    }
+
     private static func extractBilingualSlashIPA(from header: String, preferredAccent: ClipSpeechAccent) -> String? {
         guard header.utf8.contains(0x2F), header.contains("BrE") || header.contains("NAmE") else { return nil }
         let ordered = preferredAccent == .american ? [nameSlashIPARegex, breSlashIPARegex] : [breSlashIPARegex, nameSlashIPARegex]
-        for regex in ordered {
-            if let captured = DataDomainUtil.firstCapture(regex, in: header) {
-                let candidate = extractPrimaryVariant(from: captured)
-                if looksLikePronunciation(candidate) { return candidate }
-            }
-        }
-        return nil
+        return ordered.lazy.compactMap { DataDomainUtil.firstCapture($0, in: header).flatMap(validatedPronunciation) }.first
     }
 
     private static func isRegexWordChar(_ ch: Character) -> Bool { ch == "_" || ch.isLetter || ch.isNumber }
@@ -148,10 +140,9 @@ public enum PhoneticFormatter {
                         c = header.index(after: c)
                         count += 1
                     }
-                    if c < header.endIndex && header[c] == "|" && (1...80).contains(count) {
-                        let cand = extractPrimaryVariant(from: String(header[sliceStart..<c]))
-                        if looksLikePronunciation(cand) { return cand }
-                    }
+                    if c < header.endIndex && header[c] == "|" && (1...80).contains(count),
+                       let valid = validatedPronunciation(String(header[sliceStart..<c]))
+                    { return valid }
                 }
             }
             guard r.lowerBound < header.endIndex else { break }
@@ -167,16 +158,12 @@ public enum PhoneticFormatter {
         guard let firstBar = prefix.firstIndex(of: "|") else { return nil }
         let after = prefix.index(after: firstBar)
         guard after < prefix.endIndex, let secondBar = prefix[after...].firstIndex(of: "|") else { return nil }
-        let cand = extractPrimaryVariant(from: String(prefix[after..<secondBar]))
-        return looksLikePronunciation(cand) ? cand : nil
+        return validatedPronunciation(String(prefix[after..<secondBar]))
     }
 
     private static func extractFirstSlashIPA(from header: String) -> String? {
-        guard header.utf8.contains(0x2F),
-              let captured = DataDomainUtil.firstCapture(firstSlashIPARegex, in: String(header.prefix(140)))
-        else { return nil }
-        let cand = extractPrimaryVariant(from: captured)
-        return looksLikePronunciation(cand) ? cand : nil
+        guard header.utf8.contains(0x2F) else { return nil }
+        return DataDomainUtil.firstCapture(firstSlashIPARegex, in: String(header.prefix(140))).flatMap(validatedPronunciation)
     }
 
     private static func extractPrimaryVariant(from raw: String) -> String {
@@ -184,13 +171,6 @@ public enum PhoneticFormatter {
         if let idx = cleaned.firstIndex(where: { $0 == "," || $0 == ";" }) { cleaned = String(cleaned[..<idx]) }
         for p in regionPrefixes where cleaned.hasPrefix(p) { cleaned = String(cleaned.dropFirst(p.count)) }
         return DataDomainUtil.trimWS(cleaned)
-    }
-
-    private static func looksLikePronunciation(_ text: String) -> Bool {
-        let t = DataDomainUtil.trimWS(text)
-        return !t.isEmpty && t.count <= 48 && t.split(whereSeparator: \.isWhitespace).count <= 3
-            && !t.contains(where: { $0 == "." || $0 == ":" || $0 == "?" || $0 == "!" })
-            && t.unicodeScalars.contains(where: CharacterSet.letters.contains)
     }
 
     // MARK: - IPA Normalization & NOAD Conversion
@@ -214,6 +194,15 @@ public enum PhoneticFormatter {
             .map { convertNOADWordToIPA(String($0)) }.joined(separator: " ")
     }
 
+    private static func noadTrigraph(at i: Int, in s: [Unicode.Scalar]) -> (ipa: String, isVowel: Bool)? {
+        guard i + 2 < s.count else { return nil }
+        let (a, b, c) = (s[i], s[i + 1].value, s[i + 2])
+        if a == "T" && b == 0x035F && c == "H" { return ("ð", false) }
+        if a == "o" && c == "o" && b == 0x035E { return ("uː", true) }
+        if a == "o" && c == "o" && b == 0x035D { return ("ʊ", true) }
+        return nil
+    }
+
     private static func convertNOADWordToIPA(_ word: String) -> String {
         let scalars = Array(word.unicodeScalars)
         let count = scalars.count
@@ -228,48 +217,33 @@ public enum PhoneticFormatter {
                 out.unicodeScalars.append(s)
                 stressPending = true
                 i += 1
-                continue
-            }
-            if i + 2 < count, let tri: (String, Bool) = (s == "T" && scalars[i + 1].value == 0x035F && scalars[i + 2] == "H")
-                ? ("ð", false)
-                : (s == "o" && scalars[i + 2] == "o" && scalars[i + 1].value == 0x035E)
-                ? ("uː", true)
-                : (s == "o" && scalars[i + 2] == "o" && scalars[i + 1].value == 0x035D)
-                ? ("ʊ", true) : nil
-            {
-                out += tri.0
-                if tri.1 { stressPending = false }
+            } else if let tri = noadTrigraph(at: i, in: scalars) {
+                out += tri.ipa
+                if tri.isVowel { stressPending = false }
                 i += 3
-                continue
-            }
-            if i + 1 < count {
-                let next = scalars[i + 1]
-                if s == "ə" && next == "r" {
-                    out += stressPending ? "ɜːr" : "ər"
-                    stressPending = false
-                    i += 2
-                    continue
-                }
-                if let m = noadDigraphIPA["\(s)\(next)"] {
-                    out += m.ipa
-                    if m.clearsStress { stressPending = false }
-                    i += 2
-                    continue
-                }
-            }
-            if s == "ē" {
-                out += (!stressPending && i == count - 1) ? "i" : "iː"
+            } else if i + 1 < count, s == "ə" && scalars[i + 1] == "r" {
+                out += stressPending ? "ɜːr" : "ər"
                 stressPending = false
-            } else if s == "ə" {
-                out += stressPending ? "ʌ" : "ə"
-                stressPending = false
-            } else if let m = noadSingleIPA[s] {
+                i += 2
+            } else if i + 1 < count, let m = noadDigraphIPA["\(s)\(scalars[i + 1])"] {
                 out += m.ipa
                 if m.clearsStress { stressPending = false }
+                i += 2
             } else {
-                out.unicodeScalars.append(s)
+                if s == "ē" {
+                    out += (!stressPending && i == count - 1) ? "i" : "iː"
+                    stressPending = false
+                } else if s == "ə" {
+                    out += stressPending ? "ʌ" : "ə"
+                    stressPending = false
+                } else if let m = noadSingleIPA[s] {
+                    out += m.ipa
+                    if m.clearsStress { stressPending = false }
+                } else {
+                    out.unicodeScalars.append(s)
+                }
+                i += 1
             }
-            i += 1
         }
         return out
     }
@@ -277,17 +251,15 @@ public enum PhoneticFormatter {
     private static func countNOADVowelNuclei(_ scalars: [Unicode.Scalar]) -> Int {
         var nuclei = 0
         var i = 0
-        let n = scalars.count
-        while i < n {
-            let s = scalars[i]
-            if i + 2 < n && s == "o" && scalars[i + 2] == "o" && (scalars[i + 1].value == 0x035E || scalars[i + 1].value == 0x035D) {
-                nuclei += 1
+        while i < scalars.count {
+            if let tri = noadTrigraph(at: i, in: scalars) {
+                if tri.isVowel { nuclei += 1 }
                 i += 3
-            } else if i + 1 < n && s == "o" && (scalars[i + 1] == "u" || scalars[i + 1] == "i") {
+            } else if i + 1 < scalars.count && scalars[i] == "o" && (scalars[i + 1] == "u" || scalars[i + 1] == "i") {
                 nuclei += 1
                 i += 2
             } else {
-                if noadVowelScalars.contains(s) { nuclei += 1 }
+                if noadVowelScalars.contains(scalars[i]) { nuclei += 1 }
                 i += 1
             }
         }
