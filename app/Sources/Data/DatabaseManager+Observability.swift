@@ -90,10 +90,53 @@ public struct ObsCaptureRunsSummary: Codable, Hashable, Sendable {
     public let by_outcome: [String: Int]
 }
 
+public struct ObsReviewDrillSkillStat: Codable, Hashable, Sendable {
+    public let skill: String
+    public let attempt_count: Int
+    public let passed_count: Int
+    public let failed_count: Int
+    public let pass_rate: Double
+}
+
+public struct ObsReviewDrillsSummary: Codable, Hashable, Sendable {
+    public let session_total: Int
+    public let session_passed_count: Int
+    public let session_abandoned_count: Int
+    public let session_by_outcome: [String: Int]
+    public let attempt_total: Int
+    public let attempt_passed_count: Int
+    public let attempt_failed_count: Int
+    public let attempt_pass_rate: Double
+    public let attempt_by_skill: [ObsReviewDrillSkillStat]
+    public let attempt_fail_reasons: [String: Int]
+    public let speech_total: Int
+    public let speech_success_count: Int
+    public let speech_failed_count: Int
+    public let speech_permission_denied_count: Int
+    public let speech_no_speech_count: Int
+    public let speech_by_outcome: [String: Int]
+    public let sync_count: Int
+}
+
 public struct ObsSummaryReport: Codable, Hashable, Sendable {
     public let ui_events: ObsUIEventsSummary
     public let audio_play_spans: ObsAudioPlaySummary
     public let capture_runs: ObsCaptureRunsSummary
+    public let review_drills_summary: ObsReviewDrillsSummary?
+
+    public var reviewDrillsSummary: ObsReviewDrillsSummary? { review_drills_summary }
+
+    public init(
+        ui_events: ObsUIEventsSummary,
+        audio_play_spans: ObsAudioPlaySummary,
+        capture_runs: ObsCaptureRunsSummary,
+        review_drills_summary: ObsReviewDrillsSummary? = nil
+    ) {
+        self.ui_events = ui_events
+        self.audio_play_spans = audio_play_spans
+        self.capture_runs = capture_runs
+        self.review_drills_summary = review_drills_summary
+    }
 }
 
 public struct ObsPerfMetricAggregate: Codable, Hashable, Sendable {
@@ -845,6 +888,20 @@ extension DatabaseManager {
             let mStat = timingStats(mediaVals)
             let dStat = timingStats(dbVals)
 
+            // 4. Review Drills & Offline Speech Telemetry (only queried when drill/speech UI events exist)
+            let reviewDrillsSummary: ObsReviewDrillsSummary?
+            let hasDrillTelemetry = (byEventType[ObsUIEventType.drillSession.rawValue, default: 0]
+                + byEventType[ObsUIEventType.drillAttempt.rawValue, default: 0]
+                + byEventType[ObsUIEventType.speechRecognition.rawValue, default: 0]
+                + byEventType[ObsUIEventType.drillSync.rawValue, default: 0]) > 0
+            if hasDrillTelemetry {
+                reviewDrillsSummary = try Self.fetchReviewDrillsSummaryUnlocked(
+                    andPrefix: andPrefix, filterVals: filterVals, on: conn
+                )
+            } else {
+                reviewDrillsSummary = nil
+            }
+
             return ObsSummaryReport(
                 ui_events: ObsUIEventsSummary(
                     total_events: totalUI, session_count: sessionCount, by_event_type: byEventType,
@@ -867,9 +924,177 @@ extension DatabaseManager {
                     avg_media_ms: mStat.avg, p50_media_ms: mStat.p50, p95_media_ms: mStat.p95,
                     avg_db_ms: dStat.avg, p50_db_ms: dStat.p50, p95_db_ms: dStat.p95,
                     by_outcome: byOutcome
-                )
+                ),
+                review_drills_summary: reviewDrillsSummary
             )
         }
+    }
+
+    private static func fetchReviewDrillsSummaryUnlocked(
+        andPrefix: String, filterVals: [String], on conn: SQLiteConnection
+    ) throws -> ObsReviewDrillsSummary {
+        var sessionRawRows = 0
+        var sessionTerminalTotal = 0
+        var sessionPassed = 0
+        var sessionAbandoned = 0
+        var sessionByOutcome: [String: Int] = [:]
+
+        var attemptTotal = 0
+        var attemptPassed = 0
+        var attemptFailed = 0
+        var attemptBySkillRaw: [String: (passed: Int, failed: Int)] = [:]
+        var attemptFailReasons: [String: Int] = [:]
+
+        var speechTotal = 0
+        var speechSuccess = 0
+        var speechFailed = 0
+        var speechPermissionDenied = 0
+        var speechNoSpeech = 0
+        var speechByOutcome: [String: Int] = [:]
+
+        var syncCount = 0
+
+        func decodeMeta(_ raw: String?) -> [String: Any] {
+            guard let text = DataDomainUtil.nonEmpty(raw),
+                  let data = text.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return [:] }
+            return obj
+        }
+
+        func metaString(_ meta: [String: Any], keys: [String]) -> String? {
+            for key in keys {
+                if let s = meta[key] as? String, let nonEmpty = DataDomainUtil.nonEmpty(s) { return nonEmpty }
+                if let n = meta[key] as? NSNumber { return n.stringValue }
+            }
+            return nil
+        }
+
+        func metaBool(_ meta: [String: Any], key: String) -> Bool? {
+            if let b = meta[key] as? Bool { return b }
+            if let n = meta[key] as? NSNumber { return n.intValue != 0 }
+            if let s = meta[key] as? String {
+                switch s.trimmed.lowercased() {
+                case "1", "true", "yes", "passed", "pass": return true
+                case "0", "false", "no", "failed", "fail": return false
+                default: return nil
+                }
+            }
+            return nil
+        }
+
+        let validSkills: Set<String> = ["listening", "reading", "writing", "speaking"]
+        let sql = """
+        SELECT event_type, entity_type, meta_json
+        FROM obs_ui_events
+        \(andPrefix)event_type IN ('drill_session', 'drill_attempt', 'speech_recognition', 'drill_sync');
+        """
+        try conn.forEachRow(sql, filterVals, cacheable: false) { r in
+            let eventType = r.str(0)
+            let entityType = (r.optStr(1) ?? "").trimmed.lowercased()
+            let meta = decodeMeta(r.optStr(2))
+
+            switch eventType {
+            case ObsUIEventType.drillSession.rawValue:
+                sessionRawRows += 1
+                let outcome = (metaString(meta, keys: ["outcome", "status", "action"]) ?? "unknown").lowercased()
+                sessionByOutcome[outcome, default: 0] += 1
+                switch outcome {
+                case "passed", "completed", "cleared":
+                    sessionPassed += 1
+                    sessionTerminalTotal += 1
+                case "abandoned", "cancelled", "canceled", "exited", "quit":
+                    sessionAbandoned += 1
+                    sessionTerminalTotal += 1
+                case "started":
+                    break
+                default:
+                    sessionTerminalTotal += 1
+                }
+
+            case ObsUIEventType.drillAttempt.rawValue:
+                attemptTotal += 1
+                let passed: Bool
+                if let explicit = metaBool(meta, key: "passed") {
+                    passed = explicit
+                } else {
+                    let outcome = (metaString(meta, keys: ["outcome", "result"]) ?? "").lowercased()
+                    passed = (outcome == "passed" || outcome == "pass" || outcome == "correct")
+                }
+                let rawSkill = (metaString(meta, keys: ["skill"]) ?? "").lowercased()
+                let resolvedSkill = validSkills.contains(rawSkill)
+                    ? rawSkill : (validSkills.contains(entityType) ? entityType : (rawSkill.isEmpty ? "unknown" : rawSkill))
+                var bucket = attemptBySkillRaw[resolvedSkill] ?? (0, 0)
+                if passed {
+                    attemptPassed += 1
+                    bucket.passed += 1
+                } else {
+                    attemptFailed += 1
+                    bucket.failed += 1
+                    if let reason = metaString(meta, keys: ["fail_reason", "reason", "error_code"]) {
+                        attemptFailReasons[reason, default: 0] += 1
+                    }
+                }
+                attemptBySkillRaw[resolvedSkill] = bucket
+
+            case ObsUIEventType.speechRecognition.rawValue:
+                speechTotal += 1
+                let outcome = (metaString(meta, keys: ["outcome", "status", "error_code"]) ?? "unknown").lowercased()
+                speechByOutcome[outcome, default: 0] += 1
+                switch outcome {
+                case "success", "ok", "recognized", "finalized":
+                    speechSuccess += 1
+                case "permission_denied", "denied", "restricted", "not_authorized", "unauthorized", "mic_denied", "speech_denied":
+                    speechPermissionDenied += 1
+                case "no_speech", "empty", "silence", "no_audio", "empty_transcript":
+                    speechNoSpeech += 1
+                default:
+                    speechFailed += 1
+                }
+
+            case ObsUIEventType.drillSync.rawValue:
+                syncCount += 1
+
+            default:
+                break
+            }
+        }
+
+        let skillOrder: [String: Int] = ["listening": 0, "reading": 1, "writing": 2, "speaking": 3]
+        let bySkill = attemptBySkillRaw.map { skill, counts -> ObsReviewDrillSkillStat in
+            let total = counts.passed + counts.failed
+            return ObsReviewDrillSkillStat(
+                skill: skill,
+                attempt_count: total,
+                passed_count: counts.passed,
+                failed_count: counts.failed,
+                pass_rate: total > 0 ? Self.roundScale(Double(counts.passed) / Double(total), scale: 10_000) : 0
+            )
+        }.sorted { lhs, rhs in
+            let lr = skillOrder[lhs.skill] ?? 99
+            let rr = skillOrder[rhs.skill] ?? 99
+            return lr != rr ? lr < rr : lhs.skill < rhs.skill
+        }
+
+        return ObsReviewDrillsSummary(
+            session_total: sessionTerminalTotal > 0 ? sessionTerminalTotal : sessionRawRows,
+            session_passed_count: sessionPassed,
+            session_abandoned_count: sessionAbandoned,
+            session_by_outcome: sessionByOutcome,
+            attempt_total: attemptTotal,
+            attempt_passed_count: attemptPassed,
+            attempt_failed_count: attemptFailed,
+            attempt_pass_rate: attemptTotal > 0 ? Self.roundScale(Double(attemptPassed) / Double(attemptTotal), scale: 10_000) : 0,
+            attempt_by_skill: bySkill,
+            attempt_fail_reasons: attemptFailReasons,
+            speech_total: speechTotal,
+            speech_success_count: speechSuccess,
+            speech_failed_count: speechFailed,
+            speech_permission_denied_count: speechPermissionDenied,
+            speech_no_speech_count: speechNoSpeech,
+            speech_by_outcome: speechByOutcome,
+            sync_count: syncCount
+        )
     }
 
     public func fetchPerfReport(

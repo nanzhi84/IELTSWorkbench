@@ -13,6 +13,8 @@ public enum ObsLog {
     public static let ui = logger(category: "UI")
     public static let web = logger(category: "Web")
     public static let lifecycle = logger(category: "Lifecycle")
+    public static let drills = logger(category: "ReviewDrills")
+    public static let speech = logger(category: "OfflineSpeech")
 
     public static func logger(category: String) -> Logger {
         Logger(subsystem: subsystem, category: category)
@@ -297,6 +299,10 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case mediaGate = "media_gate"
     case memoryPurge = "memory_purge"
     case hotkeyAction = "hotkey_action"
+    case drillSession = "drill_session"
+    case drillAttempt = "drill_attempt"
+    case speechRecognition = "speech_recognition"
+    case drillSync = "drill_sync"
 }
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
@@ -351,6 +357,50 @@ public enum ObsPerfMetricName {
     public static let audioLoadMs = "audio_load_ms"
     public static let imageLoadMs = "image_load_ms"
     public static let purgeReclaimedBytes = "purge_reclaimed_bytes"
+    public static let drillEvalMs = "drill_eval_ms"
+    public static let speechStartMs = "speech_start_ms"
+    public static let speechFirstPartialMs = "speech_first_partial_ms"
+    public static let speechFinalizeMs = "speech_finalize_ms"
+
+    public static let reviewDrillMetrics: [String] = [
+        drillEvalMs, speechStartMs, speechFirstPartialMs, speechFinalizeMs,
+    ]
+}
+
+public struct ObsSignpostHandle: @unchecked Sendable {
+    internal let signposter: OSSignposter
+    internal let name: StaticString
+    internal let state: OSSignpostIntervalState
+    public let startUptimeNs: UInt64
+
+    @discardableResult
+    public func end() -> Double {
+        signposter.endInterval(name, state)
+        let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        return Double(endNs >= startUptimeNs ? (endNs - startUptimeNs) : 0) / 1_000_000.0
+    }
+}
+
+public extension ObsSignposter {
+    static let drills = ObsSignposter(category: "ReviewDrills")
+    static let speech = ObsSignposter(category: "OfflineSpeech")
+
+    static func beginDrillsInterval(_ name: StaticString) -> ObsSignpostHandle {
+        beginInterval(category: "ReviewDrills", name: name)
+    }
+
+    static func beginSpeechInterval(_ name: StaticString) -> ObsSignpostHandle {
+        beginInterval(category: "OfflineSpeech", name: name)
+    }
+
+    private static func beginInterval(category: String, name: StaticString) -> ObsSignpostHandle {
+        let sp = OSSignposter(subsystem: ObsLog.subsystem, category: category)
+        let state = sp.beginInterval(name, id: sp.makeSignpostID())
+        return ObsSignpostHandle(
+            signposter: sp, name: name, state: state,
+            startUptimeNs: RuntimePerfSampler.monotonicUptimeNanoseconds()
+        )
+    }
 }
 
 internal protocol ObsTimestampedDraft {

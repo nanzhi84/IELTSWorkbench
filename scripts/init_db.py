@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "8.1"
-USER_VERSION = 801
+SCHEMA_VERSION = "9.0"
+USER_VERSION = 900
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -186,6 +186,37 @@ TABLE_SCHEMAS: dict[str, str] = {
         updated_at           TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         UNIQUE(log_id, part)
     )""",
+    "review_drills": """(
+        id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+        skill                   TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
+        drill_kind              TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_short_answer')),
+        log_id                  INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE,
+        question_item_id        INTEGER REFERENCES question_items(id) ON DELETE CASCADE,
+        writing_submission_id   INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE,
+        speaking_session_id     INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
+        speaking_turn_id        INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
+        sort_order              INTEGER NOT NULL DEFAULT 0,
+        focus_label             TEXT NOT NULL DEFAULT '',
+        payload_json            TEXT NOT NULL DEFAULT '{}',
+        explanation             TEXT NOT NULL DEFAULT '',
+        is_passed               INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
+        passed_at               TEXT,
+        attempt_count           INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at         TEXT,
+        created_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        updated_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        CHECK (
+            (skill IN ('listening','reading') AND drill_kind = 'cloze'
+                AND log_id IS NOT NULL AND writing_submission_id IS NULL
+                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+            OR (skill = 'writing' AND drill_kind = 'cloze'
+                AND writing_submission_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+            OR (skill = 'speaking' AND drill_kind = 'spoken_short_answer'
+                AND speaking_session_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+                AND writing_submission_id IS NULL)
+        )
+    )""",
     "obs_sessions": """(
         session_id     TEXT PRIMARY KEY,
         started_at     TEXT NOT NULL,
@@ -309,6 +340,11 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_obs_perf_samples_kind_metric_ts", "obs_perf_samples(sample_kind, metric_name, ts)", None, False),
     ("idx_obs_perf_samples_ts", "obs_perf_samples(ts)", None, False),
     ("idx_obs_perf_samples_session", "obs_perf_samples(session_id, ts)", None, False),
+    ("idx_review_drills_log", "review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL", "where", False),
+    ("idx_review_drills_writing", "review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL", "where", False),
+    ("idx_review_drills_speaking", "review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL", "where", False),
+    ("idx_review_drills_qitem", "review_drills(question_item_id) WHERE question_item_id IS NOT NULL", "where", False),
+    ("idx_review_drills_sturn", "review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL", "where", False),
 )
 
 def _index_sql(name: str, on_clause: str, unique: bool = False) -> str:
