@@ -23,8 +23,8 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             key: str, dt: str, skill: str, name: str, raw: int, band: float | None, total: int, errs: list[tuple[int, int, str]]
         ) -> None:
             log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, total_questions) "
-                "VALUES (?, ?, 'koolearn', ?, ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
+                "VALUES (?, ?, ?, ?, ?, ?);",
                 (dt, skill, name, raw, band, total),
             ).lastrowid)
             ids[key] = log_id
@@ -61,8 +61,8 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
             "VALUES ('task1', '剑16 Test 1 Task 1', 'Charts prompt', 'Task 1 essay body', 160, 1020, 'graded', 5.0);"
         ).lastrowid)
         ids["w_t1_log"] = int(conn.execute(
-            "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, writing_submission_id) "
-            "VALUES ('2026-12-05', 'writing', 'koolearn', '剑16 Test 1 Task 1', 5.0, ?);",
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id) "
+            "VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 5.0, ?);",
             (ids["w_t1"],),
         ).lastrowid)
         ids["w_t2"] = int(conn.execute(
@@ -72,19 +72,19 @@ def _seed_navigation_db(db_path: Path) -> dict[str, int]:
         ).lastrowid)
 
         ids["s1"] = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
             "lr_score, gra_score, p_score) "
-            "VALUES ('2026-12-05', 'Hometown & Daily Routine', 14, 6.0, 6.0, 5.5, 5.5, 6.0);"
+            "VALUES ('2026-12-05', 'Hometown & Daily Routine', 6.0, 6.0, 5.5, 5.5, 6.0);"
         ).lastrowid)
         ids["s1_log"] = int(conn.execute(
-            "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, speaking_session_id) "
-            "VALUES ('2026-12-05', 'speaking', 'agy_voice', 'Hometown & Daily Routine', 6.0, ?);",
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id) "
+            "VALUES ('2026-12-05', 'speaking', 'Hometown & Daily Routine', 6.0, ?);",
             (ids["s1"],),
         ).lastrowid)
         ids["s2"] = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
             "lr_score, gra_score, p_score) "
-            "VALUES ('2026-12-06', 'Urban Green Spaces', 15, 6.5, 6.5, 6.0, 6.0, 6.5);"
+            "VALUES ('2026-12-06', 'Urban Green Spaces', 6.5, 6.5, 6.0, 6.0, 6.5);"
         ).lastrowid)
         conn.commit()
     return ids

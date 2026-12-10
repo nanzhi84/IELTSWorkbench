@@ -642,7 +642,7 @@ precondition(
 )
 
 let objDraft = CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑18 Test 2 Full Listening", practicedDate: "2026-12-06", durationMin: 30,
+    skill: .listening, testName: "剑18 Test 2 Full Listening", practicedDate: "2026-12-06",
     rawScore: 2, bandScore: nil, partBreakdown: ["p1": 1, "p2": 1],
     items: [
         CapturedQuestionDraft(

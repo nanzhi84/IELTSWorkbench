@@ -329,6 +329,10 @@ class TestSchemaIndexPruningAndQueryPlans:
                 CREATE INDEX idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC);
                 CREATE INDEX idx_clips_test ON study_clips(source_test, skill);
                 CREATE INDEX idx_clips_mastered_skill_date ON study_clips(is_mastered, skill, created_at DESC);
+                CREATE INDEX idx_materials_log ON practice_materials(log_id);
+                CREATE INDEX idx_raw_captures_status ON raw_captures(status);
+                CREATE INDEX idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
+                CREATE INDEX idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
                 PRAGMA user_version = 600;
                 """
             )
@@ -336,13 +340,15 @@ class TestSchemaIndexPruningAndQueryPlans:
         run_cli_json("practice-logs", raw_input="", db_path=db_path)
         run_cli_json(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
             idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
             idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}
             for obsolete in (
                 "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct", "idx_logs_skill_date_id",
                 "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
+                "idx_materials_log", "idx_raw_captures_status",
+                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
             ):
                 assert obsolete not in idx_sql, f"Obsolete index {obsolete} was not pruned"
 
@@ -419,8 +425,9 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_obs_perf_samples_ts",
             ),
             (
-                "SELECT id, ts, metric_name, value FROM obs_perf_samples WHERE session_id = 'sess-1' ORDER BY ts ASC;",
-                "idx_obs_perf_samples_session",
+                "SELECT id, ts, entity_id, duration_ms FROM obs_ui_events "
+                "WHERE event_type = 'question_click' AND ts >= '2026-12-01T00:00:00.000Z' ORDER BY ts ASC;",
+                "idx_obs_ui_events_type_ts",
             ),
             (
                 "SELECT id, run_id, outcome FROM obs_capture_runs WHERE session_id = 'sess-1' ORDER BY ts DESC;",
@@ -446,11 +453,28 @@ class TestSchemaIndexPruningAndQueryPlans:
                     "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
                 ).fetchall()
             }
+            for removed_idx in (
+                "idx_materials_log", "idx_raw_captures_status",
+                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+            ):
+                assert removed_idx not in existing_indexes, f"Pruned v9.1 index still present: {removed_idx}"
             for sql, expected_index in v81_checks:
-                assert expected_index in existing_indexes, f"Missing v8.1 index: {expected_index}"
+                assert expected_index in existing_indexes, f"Missing index: {expected_index}"
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
+            # Verify obs_ui_events entity summary queries hit idx_obs_ui_events_type_ts after idx_obs_ui_events_entity removal
+            for agg_sql in (
+                "SELECT entity_id, COUNT(*) FROM obs_ui_events "
+                "WHERE event_type IN ('test_open', 'test_leave') AND entity_id IS NOT NULL AND entity_id != '' GROUP BY entity_id;",
+                "SELECT entity_id, COUNT(*) FROM obs_ui_events "
+                "WHERE event_type = 'question_click' AND entity_id IS NOT NULL AND entity_id != '' GROUP BY entity_id;",
+                "SELECT entity_id, COUNT(*) FROM obs_ui_events "
+                "WHERE event_type IN ('clip_open', 'clip_recall') AND entity_id IS NOT NULL AND entity_id != '' GROUP BY entity_id;",
+            ):
+                plan = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + agg_sql).fetchall())
+                assert "idx_obs_ui_events_type_ts" in plan, f"obs_ui_events summary did not hit idx_obs_ui_events_type_ts:\n{plan}"
 
     def test_v90_review_drills_partial_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
         db_path = tmp_path / "v90_review_drills_plans.db"

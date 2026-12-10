@@ -144,7 +144,8 @@ class TestUIEventHooks:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
         tab_block = extract_method_body(ctrl_code, r"\bpublic\s+var\s+selectedTab\s*:\s*SidebarTab\s*\{")
         assert ".tabSwitch" in tab_block and "recordRuntimePerfCheckpoint" in tab_block
-        assert '"prev_duration_ms"' in ctrl_raw
+        assert "durationMs: prevDurationMs" in tab_block
+        assert '"prev_duration_ms"' not in ctrl_raw
 
         assert ".windowFocus" in extract_method_body(ctrl_code, r"\bfunc\s+handleWindowVisibilityChanged\b[^{]*\{")
         assert ".windowFocus" in extract_method_body(ctrl_code, r"\bfunc\s+handleAppDidBecomeActive\b[^{]*\{")
@@ -219,8 +220,9 @@ class TestUIEventHooks:
 
         dict_raw, dict_code = _read(VIEWS_DIR / "Shared" / "LocalDictionaryPopover.swift")
         assert ".dictLookup" in dict_code
-        for key in ('"term"', '"found"', '"cache_hit"', '"lookup_ms"', '"opened_dict_app"'):
+        for key in ('"term"', '"found"', '"cache_hit"', '"opened_dict_app"'):
             assert key in dict_raw, f"dict_lookup missing meta key {key}"
+        assert '"lookup_ms"' not in dict_raw
 
 class TestListeningAudioPlaySpans:
     def test_zero_recorder_or_db_writes_inside_5hz_periodic_time_observer(self) -> None:
@@ -431,7 +433,7 @@ class TestGUIRuntimeObservabilitySmoke:
         sess = sessions[0]
         assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
-        assert sess["schema_version"] == "9.0", f"Expected schema_version == '9.0', got {sess['schema_version']!r}"
+        assert sess["schema_version"] == "9.1", f"Expected schema_version == '9.1', got {sess['schema_version']!r}"
 
         launch_by_metric = {
             r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"
@@ -472,16 +474,25 @@ class TestGUIRuntimeObservabilitySmoke:
             if ev["event_type"] == "tab_switch" and json.loads(ev["meta_json"] or "{}").get("to") == "app_terminate"
         ]
         assert len(term_tab_switches) >= 1, f"Missing final tab_switch (to == 'app_terminate') in {ui_rows}"
-        term_meta = json.loads(term_tab_switches[-1]["meta_json"] or "{}")
-        assert term_meta.get("last_tab") and "dwell_ms" in term_meta
+        term_ev = term_tab_switches[-1]
+        assert term_ev["duration_ms"] is not None and term_ev["duration_ms"] >= 0
+        term_meta = json.loads(term_ev["meta_json"] or "{}")
+        assert term_meta.get("from") and term_meta.get("reason") == "app_terminate"
+        for redundant_key in ("prev_duration_ms", "dwell_ms", "last_tab"):
+            assert redundant_key not in term_meta, f"Redundant key {redundant_key!r} leaked into tab_switch meta: {term_meta}"
 
         all_metric_names = {r["metric_name"] for r in perf_rows}
         for required_runtime in ("phys_footprint_bytes", "peak_footprint_bytes", "thread_count", "disk_writes_bytes"):
             assert required_runtime in all_metric_names, (
                 f"Missing runtime perf metric {required_runtime!r}; found {sorted(all_metric_names)}"
             )
-        checkpoints = {json.loads(r["meta_json"] or "{}").get("checkpoint") for r in perf_rows}
-        assert "app_terminate" in checkpoints, f"Expected app_terminate perf checkpoint; found {checkpoints}"
+        routine_metrics = {"phys_footprint_bytes", "peak_footprint_bytes", "thread_count", "db_file_bytes", "db_wal_bytes"}
+        for r in perf_rows:
+            if r["metric_name"] in routine_metrics:
+                assert r["meta_json"] is None, f"Routine perf metric {r['metric_name']} should store NULL meta_json, got {r['meta_json']!r}"
+        for r in perf_rows:
+            if r["meta_json"]:
+                assert "checkpoint" not in json.loads(r["meta_json"]), f"Routine checkpoint noise leaked: {r}"
 
 
 class TestHangObserverDiagnosticsAndExpandedContracts:

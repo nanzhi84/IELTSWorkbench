@@ -111,7 +111,7 @@ class TestConcurrentInitAndAtomicMigrations:
             assert rc == 0, f"Concurrent startup/migration failed: rc={rc}, stderr={stderr}"
 
         with open_conn(db_path) as check:
-            assert check.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert check.execute("PRAGMA user_version;").fetchone() == (901,)
             rows = check.execute(
                 "SELECT id, agy_error_type, agy_diagnosis FROM question_items WHERE log_id = 1 AND q_num = 1;"
             ).fetchall()
@@ -120,12 +120,13 @@ class TestConcurrentInitAndAtomicMigrations:
             indexes = db_indexes(check)
             required = {
                 "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_clips_skill_source",
-                "idx_raw_captures_status", "idx_raw_captures_linked_log", "idx_writing_status_task",
+                "idx_raw_captures_status_created", "idx_raw_captures_linked_log", "idx_writing_status_task",
                 "idx_plans_active_id", "idx_plan_tasks_plan_sort", "idx_logs_writing_sub", "idx_logs_speaking_sess",
                 "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
                 "idx_review_drills_qitem", "idx_review_drills_sturn",
             }
             assert required.issubset(indexes), f"Missing indexes: {required - indexes}"
+            assert "idx_raw_captures_status" not in indexes
 
             with pytest.raises(sqlite3.IntegrityError):
                 check.execute(

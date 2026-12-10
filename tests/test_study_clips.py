@@ -115,10 +115,10 @@ def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
         for log_key in ("listening_log", "reading_log"):
             log = seed[log_key]
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, "
-                "capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
+                "capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
                 (
-                    log["practiced_date"], log["skill"], log["source_site"], log["test_name"], log["raw_score"],
+                    log["practiced_date"], log["skill"], log["test_name"], log["raw_score"],
                     log["band_score"], log.get("capture_fingerprint", "")
                 ),
             ).lastrowid
@@ -138,22 +138,22 @@ def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
             ).lastrowid
             if e["status"] == "graded" and e["band_overall"] is not None:
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
-                    "writing_submission_id) VALUES (?, 'writing', 'koolearn', ?, ?, ?);",
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                    "writing_submission_id) VALUES (?, 'writing', ?, ?, ?);",
                     (e["practiced_date"], e["test_name"], e["band_overall"], sub_id),
                 )
         for s in seed["speaking_sessions"]:
             sid = conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
-                "lr_score, gra_score, p_score, summary_md) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '');",
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
+                "lr_score, gra_score, p_score, summary_md) VALUES (?, ?, ?, ?, ?, ?, ?, '');",
                 (
-                    s["practiced_date"], s["topic_title"], s["duration_min"], s["band_overall"], s["fc_score"], s["lr_score"],
+                    s["practiced_date"], s["topic_title"], s["band_overall"], s["fc_score"], s["lr_score"],
                     s["gra_score"], s["p_score"]
                 ),
             ).lastrowid
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
-                "speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                "speaking_session_id) VALUES (?, 'speaking', ?, ?, ?);",
                 (s["practiced_date"], s["topic_title"], s["band_overall"], sid),
             )
         conn.commit()
@@ -1485,8 +1485,8 @@ class TestDashboardFourSkillDiagnostics:
         )
         with open_conn(db_path) as conn:
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, "
-                "band_score) VALUES ('2026-12-07', 'reading', 'koolearn', '剑18 Test 4', 28, 6.5);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
+                "band_score) VALUES ('2026-12-07', 'reading', '剑18 Test 4', 28, 6.5);"
             ).lastrowid
             conn.executemany(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, "
@@ -1544,9 +1544,9 @@ class TestCaptureFingerprintLookup:
         with open_conn(db_path) as conn:
             conn.execute(
                 """
-                INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, capture_fingerprint)
-                VALUES ('2026-12-03', 'listening', 'koolearn', '剑18 Test 1', 25, 6.0, 'koolearn:result:9981'),
-                       ('2026-12-03', 'reading', 'koolearn', '剑18 Test 2', 30, 7.0, '');
+                INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint)
+                VALUES ('2026-12-03', 'listening', '剑18 Test 1', 25, 6.0, 'koolearn:result:9981'),
+                       ('2026-12-03', 'reading', '剑18 Test 2', 30, 7.0, '');
                 """
             )
             conn.execute(

@@ -231,10 +231,10 @@ struct Wave2RichnessProbe {{
     }}
     static func makeObj(
         fp: String, name: String, url: String, items: [CapturedQuestionDraft],
-        raw: Int, dur: Int, parts: [String: Int], mats: [PracticeMaterialDraft]
+        raw: Int, dur _: Int, parts: [String: Int], mats: [PracticeMaterialDraft]
     ) -> CaptureDraft {{
         .objectiveTest(CapturedObjectiveTestDraft(
-            skill: .listening, testName: name, practicedDate: "2026-12-07", durationMin: dur,
+            skill: .listening, testName: name, practicedDate: "2026-12-07",
             rawScore: raw, bandScore: nil, totalQuestions: items.count, partBreakdown: parts,
             items: items, captureFingerprint: fp, sourceUrl: url, materials: mats
         ))

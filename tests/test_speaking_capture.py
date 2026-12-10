@@ -954,11 +954,9 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let q4Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796780654004.mp3"
 
         let mergedSessionDraft = CapturedSpeakingDraft(
-            sourceSite: "koolearn",
             topicTitle: "剑16 Test 1 Part 1 一起工作/学习的人",
             partScope: "part1",
             practicedDate: "2026-12-08",
-            durationMin: 3,
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
@@ -966,7 +964,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
                     questionAudioLocalPath: "attachments/audio/q1_prompt.mp3",
                     userAudioUrl: q1Url, userAudioLocalPath: "attachments/audio/u1_1207.mp3",
-                    userAudioDurationSec: 30.02, recordedAt: "2026-12-07 23:08:20"
+                    userAudioDurationSec: 30.02
                 ),
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c16_ky_t1_p1__2",
@@ -974,7 +972,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q2.mp3",
                     questionAudioLocalPath: "attachments/audio/q2_prompt.mp3",
                     userAudioUrl: q2Url, userAudioLocalPath: "attachments/audio/u2_1208.mp3",
-                    userAudioDurationSec: 30.04, recordedAt: "2026-12-09T01:41:48.850Z"
+                    userAudioDurationSec: 30.04
                 ),
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 3, sourceQuestionKey: "ielts--c16_ky_t1_p1__3",
@@ -982,7 +980,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q3.mp3",
                     questionAudioLocalPath: "attachments/audio/q3_prompt.mp3",
                     userAudioUrl: q3Url, userAudioLocalPath: "attachments/audio/u3_1208.mp3",
-                    userAudioDurationSec: 29.44, recordedAt: "2026-12-09T01:43:08.184Z"
+                    userAudioDurationSec: 29.44
                 ),
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 4, sourceQuestionKey: "ielts--c16_ky_t1_p1__4",
@@ -990,7 +988,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q4.mp3",
                     questionAudioLocalPath: "attachments/audio/q4_prompt.mp3",
                     userAudioUrl: q4Url, userAudioLocalPath: "attachments/audio/u4_1208.mp3",
-                    userAudioDurationSec: 30.04, recordedAt: "2026-12-09T01:44:14.364Z"
+                    userAudioDurationSec: 30.04
                 ),
             ],
             captureFingerprint: "koolearn:speaking:q:4179:2026-12-08",
@@ -1036,17 +1034,15 @@ struct SpeakingCrossFingerprintDedupHarness {{
 
         // 1. Revisit 4179.html?tab=my on 12-10: only Q1 (12-07 recording) arrives with 12-07 fingerprint
         let staleMyRecordDraft = CapturedSpeakingDraft(
-            sourceSite: "koolearn",
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
             practicedDate: "2026-12-07",
-            durationMin: 1,
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
                     examinerQuestion: "Who do you spend most of your time studying with?",
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
-                    userAudioUrl: q1Url, userAudioDurationSec: 30.04, recordedAt: "2026-12-08T07:08:20Z"
+                    userAudioUrl: q1Url, userAudioDurationSec: 30.04
                 ),
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c16_ky_t1_p1__2",
@@ -1155,18 +1151,16 @@ struct SpeakingCrossFingerprintDedupHarness {{
 
         // 3. Genuine new-day attempt with brand-new recording must create a NEW session & fire toast
         let newDayDraft = CapturedSpeakingDraft(
-            sourceSite: "koolearn",
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
             practicedDate: "2026-12-10",
-            durationMin: 1,
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
                     examinerQuestion: "Who do you spend most of your time studying with?",
                     questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3",
                     userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website//2026/12/10/ieltsRecord_1796959200000.mp3",
-                    userAudioDurationSec: 28.5, recordedAt: "2026-12-10T16:00:00Z"
+                    userAudioDurationSec: 28.5
                 ),
             ],
             captureFingerprint: "koolearn:speaking:q:4179:2026-12-10",
@@ -1197,11 +1191,9 @@ struct SpeakingCrossFingerprintDedupHarness {{
 
         // 4. Mixed draft (old cached Q1 + brand-new Q2) must NOT overwrite graded session 1
         let mixedDraft = CapturedSpeakingDraft(
-            sourceSite: "koolearn",
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
             practicedDate: "2026-12-11",
-            durationMin: 1,
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
@@ -1233,11 +1225,9 @@ struct SpeakingCrossFingerprintDedupHarness {{
         // 5. Missing local cache on matched session allows in-place cache backfill without creating ghost session
         let p2Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796781172639.mp3"
         let uncachedP2 = CapturedSpeakingDraft(
-            sourceSite: "koolearn",
             topicTitle: "剑16 Test 1 Part 2",
             partScope: "part2",
             practicedDate: "2026-12-08",
-            durationMin: 2,
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 2, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p2",
@@ -1285,7 +1275,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let uMultiA = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/01/ieltsRecord_1796100000001.mp3"
         let uMultiB = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/02/ieltsRecord_1796186400002.mp3"
         _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
-            sourceSite: "koolearn", topicTitle: "Multi A", partScope: "part1", practicedDate: "2026-12-01",
+            topicTitle: "Multi A", partScope: "part1", practicedDate: "2026-12-01",
             questions: [CapturedSpeakingQuestionDraft(
                 part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p1__1",
                 examinerQuestion: "Q1?", userAudioUrl: uMultiA, userAudioLocalPath: "attachments/audio/multi_a.mp3"
@@ -1294,7 +1284,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
         ))
         _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
-            sourceSite: "koolearn", topicTitle: "Multi B", partScope: "part1", practicedDate: "2026-12-02",
+            topicTitle: "Multi B", partScope: "part1", practicedDate: "2026-12-02",
             questions: [CapturedSpeakingQuestionDraft(
                 part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c17_ky_t1_p1__2",
                 examinerQuestion: "Q2?", userAudioUrl: uMultiB, userAudioLocalPath: "attachments/audio/multi_b.mp3"
@@ -1303,7 +1293,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
         ))
         let combinedMulti = CapturedSpeakingDraft(
-            sourceSite: "koolearn", topicTitle: "Multi Combined", partScope: "part1", practicedDate: "2026-12-05",
+            topicTitle: "Multi Combined", partScope: "part1", practicedDate: "2026-12-05",
             questions: [
                 CapturedSpeakingQuestionDraft(
                     part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p1__1",
@@ -1342,7 +1332,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
         ))
         _ = await recorder.flushNow()
         let freshAfterHistory = CapturedSpeakingDraft(
-            sourceSite: "koolearn", topicTitle: "Fresh 6001", partScope: "part1", practicedDate: "2026-12-10",
+            topicTitle: "Fresh 6001", partScope: "part1", practicedDate: "2026-12-10",
             questions: [CapturedSpeakingQuestionDraft(
                 part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c18_ky_t1_p1__1",
                 examinerQuestion: "Fresh Q1?",

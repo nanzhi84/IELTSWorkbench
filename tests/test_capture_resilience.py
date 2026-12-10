@@ -1046,7 +1046,6 @@ struct MediaStage3Probe {{
             skill: .listening,
             testName: "Stage3 Media Host Check",
             practicedDate: "2026-12-07",
-            durationMin: 5,
             rawScore: 1,
             bandScore: nil,
             totalQuestions: 1,

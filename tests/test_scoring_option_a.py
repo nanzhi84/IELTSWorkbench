@@ -80,15 +80,15 @@ def _insert_obj(
     if part_breakdown_json is None:
         part_breakdown_json = json.dumps({f"p{p}": c for p, c, _ in part_specs})
 
-    cols = "practiced_date, skill, source_site, test_name, raw_score, band_score, total_questions, part_breakdown_json"
+    cols = "practiced_date, skill, test_name, raw_score, band_score, total_questions, part_breakdown_json"
     vals: tuple[Any, ...] = (practiced_date, skill, test_name, raw_score, band_score, stored_total, part_breakdown_json)
     if created_at is not None:
         log_id = int(conn.execute(
-            f"INSERT INTO practice_logs ({cols}, created_at) VALUES (?, ?, 'koolearn', ?, ?, ?, ?, ?, ?);",
+            f"INSERT INTO practice_logs ({cols}, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
             (*vals, created_at),
         ).lastrowid)
     else:
-        log_id = int(conn.execute(f"INSERT INTO practice_logs ({cols}) VALUES (?, ?, 'koolearn', ?, ?, ?, ?, ?);", vals).lastrowid)
+        log_id = int(conn.execute(f"INSERT INTO practice_logs ({cols}) VALUES (?, ?, ?, ?, ?, ?, ?);", vals).lastrowid)
 
     if create_items:
         rows = []
@@ -389,8 +389,8 @@ class TestAutoAssemblyAndDashboardKPI:
                 created_at="2026-12-07 11:00:00"
             )
             manual_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score) "
-                "VALUES ('2026-12-01', 'reading', 'manual', '剑15 Test 1', 6.0);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
+                "VALUES ('2026-12-01', 'reading', '剑15 Test 1', 6.0);"
             ).lastrowid
             conn.commit()
 

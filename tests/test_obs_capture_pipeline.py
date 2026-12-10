@@ -226,7 +226,6 @@ struct ParserAndMediaHarness {{
         let splitRes = KoolearnCaptureParser.parseWithDiagnostics(payloadData: splitData)
         precondition(
             splitRes.errorCode == nil
-                && splitRes.bridgeTelemetry?.jsRetries == 2
                 && splitRes.bridgeTelemetry?.triggerSource == "incomplete_retry"
         )
         precondition(
@@ -251,7 +250,6 @@ struct ParserAndMediaHarness {{
             skill: .listening,
             testName: "Media Telemetry Test",
             practicedDate: "2026-12-07",
-            durationMin: 10,
             rawScore: 1,
             bandScore: nil,
             totalQuestions: 1,
@@ -440,7 +438,6 @@ struct PipelineE2EHarness {{
             skill: .listening,
             testName: "Cambridge 19 Test 1 Part 1",
             practicedDate: "2026-12-07",
-            durationMin: 8,
             rawScore: 2,
             bandScore: nil,
             totalQuestions: 2,
@@ -449,12 +446,12 @@ struct PipelineE2EHarness {{
                 CapturedQuestionDraft(
                     qNum: 1, part: 1, questionText: "Name of hotel",
                     userAnswer: "Grand", correctAnswer: "Grand", isCorrect: true,
-                    transcriptExcerpt: "The Grand Hotel."
+                    officialExplanation: "The Grand Hotel."
                 ),
                 CapturedQuestionDraft(
                     qNum: 2, part: 1, questionText: "Room rate",
                     userAnswer: "85", correctAnswer: "85", isCorrect: true,
-                    transcriptExcerpt: "Eighty five pounds."
+                    officialExplanation: "Eighty five pounds."
                 ),
             ],
             captureFingerprint: cleanFp,
@@ -484,7 +481,6 @@ struct PipelineE2EHarness {{
                 pageKind: "listening",
                 captureFingerprint: cleanFp,
                 triggerSource: "network:objective_result",
-                jsRetries: 0,
                 completenessTier: 3,
                 parseMs: 4.5,
                 payloadBytes: 1024,
@@ -516,7 +512,6 @@ struct PipelineE2EHarness {{
                 pageKind: "listening",
                 captureFingerprint: cleanFp,
                 triggerSource: "network:question_data",
-                jsRetries: 0,
                 completenessTier: 3,
                 parseMs: 3.1,
                 payloadBytes: 2048
@@ -542,7 +537,6 @@ struct PipelineE2EHarness {{
                 pageKind: "listening",
                 captureFingerprint: cleanFp,
                 triggerSource: "manual_capture",
-                jsRetries: 0,
                 completenessTier: 1,
                 parseMs: 2.0,
                 payloadBytes: 512,
@@ -569,7 +563,6 @@ struct PipelineE2EHarness {{
                 pageKind: "listening",
                 captureFingerprint: "koolearn:listening:result:70009",
                 triggerSource: "network:objective_result",
-                jsRetries: 1,
                 completenessTier: 3,
                 parseMs: 5.0,
                 payloadBytes: 1500,
@@ -892,7 +885,6 @@ struct CoordinatorStateMachineHarness {{
             skill: .reading,
             testName: "剑16 Test 2 Passage \\(passage)",
             practicedDate: "2026-12-08",
-            durationMin: 18,
             rawScore: qCount,
             bandScore: nil,
             totalQuestions: qCount,
@@ -930,7 +922,6 @@ struct CoordinatorStateMachineHarness {{
             pageKind: pageKind,
             captureFingerprint: fp,
             triggerSource: trigger,
-            jsRetries: 0,
             completenessTier: 3,
             parseMs: 4.2,
             payloadBytes: 2048,
@@ -1197,6 +1188,7 @@ struct CoordinatorStateMachineHarness {{
         p2s = by_id["run-c16-p2-suppressed"]
         assert p2s["outcome"] == "skipped_duplicate"
         assert p2s["richness_after"] is None
+        assert p2s["quality_json"] is None
         assert json.loads(p2s["meta_json"])["skip_reason"] == "session_dismissed"
         assert by_id["run-c16-p2-retry"]["outcome"] == "saved"
         assert by_id["run-c16-p2-retry"]["richness_before"] is None
@@ -1603,7 +1595,7 @@ struct ParserV81ObsHarness {{
         ]
         let snapRes = KoolearnCaptureParser.parseWithDiagnostics(payloadData: try JSONSerialization.data(withJSONObject: snapObj))
         precondition(snapRes.parseSource == "snapshot_fallback")
-        precondition(snapRes.parseMeta["parse_source"] == "snapshot_fallback")
+        precondition(snapRes.parseMeta["parse_source"] == nil)
         precondition(!(snapRes.parseMeta["writing_reject"] ?? "").isEmpty)
         precondition(!(snapRes.parseMeta["objective_reject"] ?? "").isEmpty)
         precondition(!(snapRes.parseMeta["speaking_reject"] ?? "").isEmpty)
@@ -1633,7 +1625,6 @@ struct ParserV81ObsHarness {{
             skill: .listening,
             testName: "Media Cache Hit & Reject Test",
             practicedDate: "2026-12-10",
-            durationMin: 10,
             rawScore: 1,
             bandScore: nil,
             totalQuestions: 1,

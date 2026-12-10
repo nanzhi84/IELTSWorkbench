@@ -41,9 +41,9 @@ def _insert_practice_log(
     cur = conn.execute(
         """
         INSERT INTO practice_logs (
-            practiced_date, skill, source_site, test_name, raw_score,
+            practiced_date, skill, test_name, raw_score,
             band_score, total_questions, capture_fingerprint, writing_submission_id, created_at
-        ) VALUES (?, ?, 'koolearn', ?, ?, ?, ?, ?, ?, ?);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
         (practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint, writing_submission_id, created_at),
     )
@@ -101,9 +101,9 @@ def _insert_speaking_session(
     cur = conn.execute(
         """
         INSERT INTO speaking_sessions (
-            practiced_date, topic_title, part_scope, duration_min, status,
+            practiced_date, topic_title, part_scope, status,
             band_overall, fc_score, lr_score, gra_score, p_score, created_at
-        ) VALUES (?, ?, ?, 14, ?, ?, ?, ?, ?, ?, ?);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
         """,
         (practiced_date, topic_title, part_scope, status, band, band, band, band, band, created_at),
     )

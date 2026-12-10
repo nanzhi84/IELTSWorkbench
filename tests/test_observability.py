@@ -11,6 +11,7 @@ from typing import Any, Callable
 import pytest
 
 from conftest import (
+    APP_SOURCES,
     compile_and_run_swift,
     create_attachment,
     db_indexes,
@@ -45,7 +46,6 @@ def _obj_items(
             "user_answer": ans, "correct_answer": ans, "is_correct": True,
         }
         if rich:
-            item["transcript_excerpt"] = f"Excerpt {q}"
             item["official_explanation"] = f"Explanation {q}"
         items.append(item)
     return items
@@ -83,15 +83,17 @@ class TestObservabilitySchemaAndMigration:
             }.issubset(db_tables(conn))
             expected_obs_indexes = {
                 "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
-                "idx_obs_ui_events_entity", "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
+                "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
                 "idx_obs_audio_spans_session",
                 "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
                 "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session",
+                "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert "idx_obs_ui_events_entity" not in indexes
+            assert "idx_obs_perf_samples_session" not in indexes
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs;").fetchone() == (
                 "Cambridge 18 Test 2", 32, 7.5
             )
@@ -226,7 +228,8 @@ class TestCaptureQualityAuditor:
                 "question_groups": [],
             }],
         })
-        assert passage3_res["metrics"]["is_full_test"] is False
+        assert "is_full_test" not in passage3_res["metrics"]
+        assert passage3_res["metrics"].get("is_full_test", False) is False
         assert passage3_res["anomalies"] == []
 
     def test_detects_gaps_missing_fields_missing_media_and_richness_regression(
@@ -259,7 +262,7 @@ class TestCaptureQualityAuditor:
         assert m["missing_question_numbers"] == [20, 40]
         assert m["missing_correct_answer_count"] == 1
         assert m["missing_question_text_count"] == 38
-        assert m["missing_transcript_excerpt_count"] == 38
+        assert "missing_transcript_excerpt_count" not in m
         assert m["missing_official_explanation_count"] == 38
 
         task1_missing = _audit_draft(db_path, {
@@ -753,9 +756,9 @@ class TestTrueReadOnlyCLIContract:
             )
             conn.execute(
                 "INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha, "
-                "os_version, schema_version, process_name) "
+                "os_version, schema_version) "
                 "VALUES ('sess-ro-1', '2026-12-10T01:00:00.000Z', '2026-12-10T01:05:00.000Z', '1.0', '31', 'abc123', "
-                "'macOS', '9.0', 'IELTSWorkbench');"
+                "'macOS', '9.1');"
             )
             conn.execute(
                 "INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json) "
@@ -934,8 +937,8 @@ class TestObsAuditPushdownAndSubcommands:
             conn.executemany(
                 """
                 INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha,
-                    os_version, schema_version, process_name)
-                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '9.0', 'IELTSWorkbench');
+                    os_version, schema_version)
+                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '9.1');
                 """,
                 [
                     ("sess-old", "2020-01-01T00:00:00.000Z", "2020-01-01T00:10:00.000Z"),
@@ -993,7 +996,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 900 and health["schema_version"] == "9.0"
+        assert health["user_version"] == 901 and health["schema_version"] == "9.1"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]
@@ -1206,3 +1209,370 @@ class TestObsAuditPushdownAndSubcommands:
         assert cap["avg_db_ms"] == pytest.approx(6.0, abs=1e-3)
         assert cap["p50_db_ms"] == pytest.approx(4.0, abs=1e-3)
         assert cap["p95_db_ms"] == pytest.approx(8.0, abs=1e-3)
+
+
+class TestSchemaV91PayloadSlimmingGates:
+    def test_obs_perf_samples_routine_checkpoints_store_null_while_diagnostic_metrics_preserve_meta(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v91_perf_meta_gate.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct V91PerfMetaProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-v91-perf", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        let snap1 = RuntimePerfSampler.shared.sample(checkpoint: "tab_switch")
+        for draft in snap1.toPerfSampleDrafts(sessionId: "sess-v91-perf") {{
+            recorder.recordPerfSample(draft)
+        }}
+        usleep(15_000)
+        let snap2 = RuntimePerfSampler.shared.sample(checkpoint: "app_resign_active")
+        for draft in snap2.toPerfSampleDrafts(sessionId: "sess-v91-perf") {{
+            recorder.recordPerfSample(draft)
+        }}
+
+        await recorder.recordPerfSample(
+            kind: .launch, metricName: ObsPerfMetricName.warmResumeMs, value: 42.5, unit: "ms",
+            meta: ["away_sec": "12.0", "db_changed": "1", "tab": "review"]
+        )
+        await recorder.recordPerfSample(
+            kind: .launch, metricName: ObsPerfMetricName.preMainMs, value: 88.0, unit: "ms",
+            meta: ["phase": "launch_cold", "clock_source": "wall_clock_proc_starttime"]
+        )
+        await recorder.recordPerfSample(
+            kind: .fluidity, metricName: ObsPerfMetricName.hangMs, value: 265.0, unit: "ms",
+            meta: ["source": "runloop_observer", "tab": "review", "segment": "listening"]
+        )
+        await recorder.recordPerfSample(
+            kind: .memory, metricName: ObsPerfMetricName.metrickitPeakFootprintBytes, value: 128_000_000.0, unit: "bytes",
+            meta: ["source": "metrickit", "payload_type": "metric", "begin_ts": "2026-12-09T00:00:00.000Z", "end_ts": "2026-12-10T00:00:00.000Z"]
+        )
+        await recorder.recordPerfSample(
+            kind: .disk, metricName: ObsPerfMetricName.metrickitDiskWritesBytes, value: 4_096_000.0, unit: "bytes",
+            meta: ["source": "metrickit", "payload_type": "metric"]
+        )
+        // Empty / whitespace JSON objects on routine metrics must normalize to NULL
+        await recorder.recordPerfSample(
+            kind: .disk, metricName: "db_file_bytes", value: 2_800_000.0, unit: "bytes", metaJSON: "{{}}"
+        )
+        await recorder.recordPerfSample(
+            kind: .disk, metricName: "db_wal_bytes", value: 4096.0, unit: "bytes", metaJSON: "  {{ }}  "
+        )
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "v91_perf_meta_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        )
+        assert out.strip() == "OK"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            rows = [dict(r) for r in conn.execute("SELECT metric_name, meta_json FROM obs_perf_samples ORDER BY id ASC;").fetchall()]
+
+        assert rows, "Expected perf sample rows"
+        by_metric: dict[str, list[str | None]] = {}
+        for r in rows:
+            by_metric.setdefault(r["metric_name"], []).append(r["meta_json"])
+            if r["meta_json"] is not None:
+                parsed = json.loads(r["meta_json"])
+                assert "checkpoint" not in parsed, f"Legacy checkpoint key leaked in {r}"
+
+        for routine_metric in (
+            "phys_footprint_bytes", "peak_footprint_bytes", "thread_count",
+            "db_file_bytes", "db_wal_bytes",
+        ):
+            assert routine_metric in by_metric, f"Missing routine metric {routine_metric}"
+            assert all(m is None for m in by_metric[routine_metric]), (
+                f"Expected NULL meta_json for routine metric {routine_metric}, got {by_metric[routine_metric]}"
+            )
+        for optional_routine in ("compressed_bytes", "disk_writes_delta_bytes", "active_cpu_pct", "idle_wakeups_per_s"):
+            if optional_routine in by_metric:
+                assert all(m is None for m in by_metric[optional_routine]), (
+                    f"Expected NULL meta_json for {optional_routine}, got {by_metric[optional_routine]}"
+                )
+
+        if "thermal_state" in by_metric:
+            for raw_meta in by_metric["thermal_state"]:
+                assert raw_meta is not None
+                t_meta = json.loads(raw_meta)
+                assert "label" in t_meta and "checkpoint" not in t_meta
+
+        warm_meta = json.loads(by_metric["warm_resume_ms"][0] or "{}")
+        assert warm_meta.get("db_changed") == "1"
+        pre_main_meta = json.loads(by_metric["pre_main_ms"][0] or "{}")
+        assert pre_main_meta.get("clock_source") == "wall_clock_proc_starttime"
+        hang_meta = json.loads(by_metric["hang_ms"][0] or "{}")
+        assert hang_meta.get("source") == "runloop_observer" and hang_meta.get("tab") == "review"
+        mk_peak_meta = json.loads(by_metric["metrickit_peak_footprint_bytes"][0] or "{}")
+        assert mk_peak_meta.get("source") == "metrickit" and mk_peak_meta.get("payload_type") == "metric"
+        mk_disk_meta = json.loads(by_metric["metrickit_disk_writes_bytes"][0] or "{}")
+        assert mk_disk_meta.get("source") == "metrickit"
+
+        ctrl_src = (APP_SOURCES / "App" / "WorkbenchController.swift").read_text(encoding="utf-8")
+        app_src = (APP_SOURCES / "App" / "IELTSWorkbenchApp.swift").read_text(encoding="utf-8")
+        assert '"db_changed"' in ctrl_src and '"clock_source"' in ctrl_src
+        assert '"source": "metrickit"' in app_src
+
+    def test_obs_ui_events_strip_redundant_column_keys_and_store_empty_meta_as_null(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v91_ui_meta_gate.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct V91UIMetaProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-v91-ui", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        // 1. Recorder dict path strips redundant column keys and preserves non-redundant fields
+        await recorder.recordUIEvent(
+            type: .tabSwitch, entityType: "tab", entityId: "review", durationMs: 1200,
+            meta: ["from": "dashboard", "to": "review", "prev_duration_ms": "1200", "dwell_ms": "1200", "last_tab": "dashboard"]
+        )
+        await recorder.recordUIEvent(
+            type: .tabSwitch, entityType: "tab", entityId: "clips", durationMs: 800,
+            meta: ["prev_duration_ms": "800", "dwell_ms": "800", "last_tab": "review"]
+        )
+        await recorder.recordUIEvent(
+            type: .clipRecall, entityType: "clip", entityId: "clip:42",
+            meta: ["clip_id": "42", "passed": "1", "mode": "cloze"]
+        )
+        await recorder.recordUIEvent(
+            type: .clipRecall, entityType: "clip", entityId: "clip:43",
+            meta: ["clip_id": "43"]
+        )
+        await recorder.recordUIEvent(
+            type: .dictLookup, entityType: "dictionary", entityId: "resilient", durationMs: 14,
+            meta: ["term": "resilient", "found": "1", "lookup_ms": "14.20"]
+        )
+        await recorder.recordUIEvent(
+            type: .dictLookup, entityType: "dictionary", entityId: "only_ms", durationMs: 5,
+            meta: ["lookup_ms": "5.00"]
+        )
+        await recorder.recordUIEvent(
+            type: .testOpen, entityType: "practice_log", entityId: "log:7",
+            meta: ["record_id": "7", "skill": "listening"]
+        )
+        await recorder.recordUIEvent(
+            type: .testLeave, entityType: "practice_log", entityId: "log:7", durationMs: 9000,
+            meta: ["record_id": "7"]
+        )
+
+        // 2. Raw draft path + direct DB batch path must also strip redundant keys and normalize empty JSON to NULL
+        recorder.recordUIEvent(ObsUIEventDraft(
+            sessionId: "sess-v91-ui", ts: "2026-12-10T10:00:00.000Z",
+            rawEventType: ObsUIEventType.questionClick.rawValue, entityType: "question", entityId: "q:empty_obj",
+            metaJSON: "{{}}"
+        ))
+        recorder.recordUIEvent(ObsUIEventDraft(
+            sessionId: "sess-v91-ui", ts: "2026-12-10T10:00:01.000Z",
+            rawEventType: ObsUIEventType.questionClick.rawValue, entityType: "question", entityId: "q:blank",
+            metaJSON: "   "
+        ))
+        _ = await recorder.flushNow()
+
+        _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [
+            ObsUIEventDraft(
+                sessionId: "sess-v91-ui", ts: "2026-12-10T10:00:02.000Z",
+                rawEventType: ObsUIEventType.tabSwitch.rawValue, entityType: "tab", entityId: "direct_batch",
+                durationMs: 300,
+                metaJSON: "{{\\"from\\":\\"clips\\",\\"prev_duration_ms\\":\\"300\\",\\"dwell_ms\\":\\"300\\",\\"last_tab\\":\\"clips\\"}}"
+            ),
+            ObsUIEventDraft(
+                sessionId: "sess-v91-ui", ts: "2026-12-10T10:00:03.000Z",
+                rawEventType: ObsUIEventType.testLeave.rawValue, entityType: "practice_log", entityId: "direct_null",
+                durationMs: 400,
+                metaJSON: "{{\\"record_id\\":\\"99\\"}}"
+            ),
+        ]))
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "v91_ui_meta_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        )
+        assert out.strip() == "OK"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            by_entity = {
+                (r["event_type"], r["entity_id"]): r["meta_json"]
+                for r in conn.execute("SELECT event_type, entity_id, meta_json FROM obs_ui_events ORDER BY id ASC;").fetchall()
+            }
+
+        assert by_entity[("tab_switch", "review")] == '{"from":"dashboard","to":"review"}'
+        assert by_entity[("tab_switch", "clips")] is None
+        assert by_entity[("clip_recall", "clip:42")] == '{"mode":"cloze","passed":"1"}'
+        assert by_entity[("clip_recall", "clip:43")] is None
+        assert by_entity[("dict_lookup", "resilient")] == '{"found":"1","term":"resilient"}'
+        assert by_entity[("dict_lookup", "only_ms")] is None
+        assert by_entity[("test_open", "log:7")] == '{"skill":"listening"}'
+        assert by_entity[("test_leave", "log:7")] is None
+        assert by_entity[("question_click", "q:empty_obj")] is None
+        assert by_entity[("question_click", "q:blank")] is None
+        assert by_entity[("tab_switch", "direct_batch")] == '{"from":"clips"}'
+        assert by_entity[("test_leave", "direct_null")] is None
+
+    def test_writing_and_speaking_review_json_are_compact_strip_dead_keys_and_preserve_paragraph_index(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v91_review_json_gate.db"
+        init_db(db_path, timeout=15.0)
+
+        essay = (
+            "Public transport is rising very fast in big cities.\n\n"
+            "Governments should invest more money to keep fares affordable for everyone."
+        )
+        with open_conn(db_path) as conn:
+            sub_id = int(
+                conn.execute(
+                    """
+                    INSERT INTO writing_submissions (
+                        task_type, test_name, prompt_text, essay_text, word_count, duration_sec,
+                        status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md
+                    ) VALUES (
+                        'task2', 'C18 T4 W2', 'Should public transport be subsidized?', ?, 20, 1800,
+                        'graded', 6.5, 6.5, 6.5, 6.0, 6.5, ''
+                    );
+                    """,
+                    (essay,),
+                ).lastrowid
+            )
+            sid = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status) "
+                    "VALUES ('2026-12-10', 'C18-T4-P1 Reading', 'part1', 'recorded');"
+                ).lastrowid
+            )
+            conn.execute(
+                "INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_transcript) "
+                "VALUES (?, 1, 1, 'q_sp_1', 'Do you like reading?', 'I very like reading history books.');",
+                (sid,),
+            )
+            conn.commit()
+
+        writing_payload = {
+            "schema_version": 1,
+            "structural_tag": "双段测试",
+            "executive_diagnosis": "论点清晰，但首句口语动词需升档。",
+            "criteria": [
+                {"code": "TR", "score": 6.5, "summary": "扣题明确", "code_tokens": ["subsidized"]},
+                {"code": "CC", "score": 6.5, "summary": "两段衔接自然", "code_tokens": ["two paragraphs"]},
+                {"code": "LR", "score": 6.0, "summary": "动词偏口语", "code_tokens": ["rising very fast -> expanding rapidly"]},
+                {"code": "GRA", "score": 6.5, "summary": "句型较稳定", "code_tokens": ["modal verb"]},
+            ],
+            "sentences": [
+                {
+                    "index": 1, "paragraph_index": 1,
+                    "original": "Public transport is rising very fast in big cities.",
+                    "inline_fixes": [{"original_slice": "rising very fast", "replacement": "expanding rapidly", "category": "lexical"}],
+                    "band7_rewrite": "Urban public transit networks are expanding rapidly across metropolitan areas.",
+                    "rationale": "替换口语化表达。",
+                    "clippable_phrases": [{"phrase": "expanding rapidly", "context": "Urban public transit networks are expanding rapidly across metropolitan areas."}],
+                },
+                {
+                    "index": 2, "paragraph_index": 2,
+                    "original": "Governments should invest more money to keep fares affordable for everyone.",
+                    "inline_fixes": [],
+                    "band7_rewrite": "Municipal authorities should allocate greater funding to maintain affordable fares.",
+                    "rationale": "提升学术动词搭配。",
+                    "clippable_phrases": [],
+                },
+            ],
+            "model_essay": {
+                "title": "Band 7.0 示范",
+                "word_count": 26,
+                "paragraph_count": 2,
+                "paragraphs": [
+                    {"role_label": "引言", "role_kind": "intro", "text": "Urban public transit networks are expanding rapidly across metropolitan areas.", "highlights": ["expanding rapidly"]},
+                    {"role_label": "主体", "role_kind": "body1", "text": "Municipal authorities should allocate greater funding to maintain affordable fares.", "highlights": ["allocate greater funding"]},
+                ],
+            },
+            "next_rules": [{"title": "动词升档", "detail": "避免 very fast，改用 rapidly / markedly。"}],
+        }
+        w_file = tmp_path / "pretty_writing_review.json"
+        w_file.write_text(json.dumps(writing_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        w_res = run_cli_json(
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id), "--review-json-file", str(w_file)],
+            db_path=db_path,
+        )
+        assert w_res["updated"] is True and w_res["alignment_errors"] == []
+
+        sp_res = run_cli_json(
+            ["speaking-review-update", "--db", str(db_path), "--id", str(sid), "--strict"],
+            db_path=db_path,
+            payload={
+                "status": "graded", "band_overall": 6.5, "fc_score": 6.5, "lr_score": 6.0, "gra_score": 6.5, "p_score": 6.5,
+                "summary_md": "Redundant markdown summary should be cleared when structured review exists.",
+                "review": {
+                    "schema_version": 1,
+                    "executive_diagnosis": "流利度良好，需修正中式搭配。",
+                    "criteria": [
+                        {"code": "FC", "score": 6.5, "summary": "流畅度稳定", "code_tokens": ["steady pace"]},
+                        {"code": "LR", "score": 6.0, "summary": "搭配略平", "code_tokens": ["very like -> keen on"]},
+                        {"code": "GRA", "score": 6.5, "summary": "语法基本准确", "code_tokens": ["simple clause"]},
+                        {"code": "P", "score": 6.5, "summary": "重音清晰", "code_tokens": ["clear stress"]},
+                    ],
+                    "next_rules": [{"title": "替换中式表达", "detail": "用 keen on 替代 very like。"}],
+                },
+                "turns": [{
+                    "source_question_key": "q_sp_1",
+                    "user_transcript": "I very like reading history books.",
+                    "turn_feedback": "Redundant markdown feedback should be cleared when structured analysis exists.",
+                    "model_answer_text": "I am really keen on reading history books in my spare time.",
+                    "analysis": {
+                        "schema_version": 1,
+                        "estimated_band": 6.5,
+                        "summary": "表达清晰但存在中式直译。",
+                        "inline_annotations": [
+                            {"original_slice": "very like", "replacement": "am really keen on", "category": "lexical", "note": "地道搭配"}
+                        ],
+                        "model_answer_highlights": ["really keen on"],
+                    },
+                }],
+            },
+        )
+        assert sp_res["updated"] is True and sp_res["alignment_errors"] == []
+
+        with open_conn(db_path) as conn:
+            raw_writing = conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
+            sp_summary, raw_speaking = conn.execute(
+                "SELECT summary_md, review_json FROM speaking_sessions WHERE id = ?;", (sid,)
+            ).fetchone()
+            turn_fb, raw_turn_analysis = conn.execute(
+                "SELECT turn_feedback, analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)
+            ).fetchone()
+
+        # Writing: compact JSON, all 7 dead key groups stripped, sentences[*].paragraph_index strictly preserved
+        assert "\n" not in raw_writing and ": " not in raw_writing
+        w_obj = json.loads(raw_writing)
+        assert raw_writing == json.dumps(w_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        assert "structural_tag" not in w_obj
+        assert all("code_tokens" not in c and "score" not in c for c in w_obj["criteria"])
+        assert not ({"title", "word_count", "paragraph_count"} & set(w_obj["model_essay"].keys()))
+        assert all("role_label" not in p and "role_kind" not in p for p in w_obj["model_essay"]["paragraphs"])
+        assert [s["paragraph_index"] for s in w_obj["sentences"]] == [1, 2]
+
+        # Speaking: compact JSON, code_tokens stripped while score retained, zero double-stored Markdown
+        assert sp_summary == "" and turn_fb == ""
+        assert "\n" not in raw_speaking and ": " not in raw_speaking
+        assert "\n" not in raw_turn_analysis and ": " not in raw_turn_analysis
+        s_obj = json.loads(raw_speaking)
+        assert raw_speaking == json.dumps(s_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        assert all("code_tokens" not in c for c in s_obj["criteria"])
+        assert [c["score"] for c in s_obj["criteria"]] == [6.5, 6.0, 6.5, 6.5]

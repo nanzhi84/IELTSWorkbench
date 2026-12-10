@@ -302,22 +302,18 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
             legacy_id = conn.execute(
                 """
                 INSERT INTO speaking_sessions (
-                    practiced_date, topic_title, duration_min, band_overall,
+                    practiced_date, topic_title, band_overall,
                     fc_score, lr_score, gra_score, p_score, summary_md
                 )
-                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 14, 6.5, 6.5, 6.0, 6.5, 6.5, 'Solid baseline.');
+                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 6.5, 6.5, 6.0, 6.5, 6.5, 'Solid baseline.');
                 """
             ).lastrowid
             conn.execute(
                 """
                 INSERT INTO practice_logs (
-                    practiced_date, skill, source_site, test_name,
-                    duration_min, band_score, criteria_json, speaking_session_id
+                    practiced_date, skill, test_name, band_score, speaking_session_id
                 )
-                VALUES (
-                    '2026-12-05', 'speaking', 'agy_voice', 'Legacy AGY Voice Mock',
-                    14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', ?
-                );
+                VALUES ('2026-12-05', 'speaking', 'Legacy AGY Voice Mock', 6.5, ?);
                 """,
                 (legacy_id,),
             )
@@ -382,6 +378,14 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
         assert isinstance(graded["linked_log_id"], int)
         assert graded["linked_log_id"] > 0
         assert graded["has_review_json"] is True
+        with open_conn(db_path) as conn:
+            sp_summary_md, sp_review_raw = conn.execute(
+                "SELECT summary_md, review_json FROM speaking_sessions WHERE id = ?;", (recorded_id,)
+            ).fetchone()
+        assert sp_summary_md == ""
+        assert "\n" not in sp_review_raw and ": " not in sp_review_raw
+        sp_review_obj = json.loads(sp_review_raw)
+        assert all("code_tokens" not in c and c["score"] == 7.0 for c in sp_review_obj["criteria"])
 
         graded2 = _upd(db_path, recorded_id, {"band_overall": 7.5, "fc_score": 7.5})
         assert graded2["linked_log_id"] == graded["linked_log_id"]

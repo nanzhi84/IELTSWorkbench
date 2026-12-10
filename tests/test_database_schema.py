@@ -26,13 +26,13 @@ from conftest import (
 EXPECTED_TABLES: dict[str, set[str]] = {
     "settings": {"key", "value", "updated_at"},
     "practice_logs": {
-        "id", "practiced_date", "skill", "source_site", "test_name", "duration_min", "raw_score", "band_score",
-        "total_questions", "part_breakdown_json", "criteria_json", "notes", "writing_submission_id",
+        "id", "practiced_date", "skill", "test_name", "raw_score", "band_score",
+        "total_questions", "part_breakdown_json", "notes", "writing_submission_id",
         "speaking_session_id", "capture_fingerprint", "source_url", "created_at",
     },
     "question_items": {
         "id", "log_id", "q_num", "part", "question_type", "question_text", "user_answer", "correct_answer",
-        "is_correct", "is_guessed", "transcript_excerpt", "auto_error_type", "agy_error_type", "agy_diagnosis",
+        "is_correct", "is_guessed", "auto_error_type", "agy_error_type", "agy_diagnosis",
         "group_index", "options_json", "official_explanation", "evidence_anchor_json", "created_at",
     },
     "raw_captures": {"id", "source_url", "page_title", "skill_hint", "payload_json", "status", "linked_log_id", "created_at"},
@@ -42,8 +42,8 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "feedback_md", "review_json", "capture_fingerprint", "source_url", "created_at", "graded_at",
     },
     "speaking_sessions": {
-        "id", "practiced_date", "topic_title", "part_scope", "duration_min", "status", "band_overall",
-        "fc_score", "lr_score", "gra_score", "p_score", "summary_md", "review_json", "source_site",
+        "id", "practiced_date", "topic_title", "part_scope", "status", "band_overall",
+        "fc_score", "lr_score", "gra_score", "p_score", "summary_md", "review_json",
         "capture_fingerprint", "source_url", "graded_at", "created_at", "updated_at",
     },
     "speaking_turns": {
@@ -51,7 +51,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "question_audio_url", "question_audio_local_path", "question_audio_duration_sec",
         "user_audio_url", "user_audio_local_path", "user_audio_duration_sec", "user_transcript",
         "turn_feedback", "analysis_json", "model_answer_text", "model_answer_audio_local_path",
-        "model_answer_audio_duration_sec", "recorded_at", "created_at", "updated_at",
+        "model_answer_audio_duration_sec", "created_at", "updated_at",
     },
     "plans": {"id", "is_active", "speaking_focus_json", "created_at"},
     "plan_tasks": {"id", "plan_id", "sort_order", "skill", "title", "target_path", "is_done", "done_at"},
@@ -61,24 +61,24 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "recall_streak", "last_recalled_at", "created_at", "updated_at",
     },
     "practice_materials": {
-        "id", "log_id", "part", "title", "subtitle", "content_blocks_json", "question_groups_json",
-        "audio_url", "audio_local_path", "audio_duration_sec", "created_at", "updated_at",
+        "id", "log_id", "part", "title", "content_blocks_json", "question_groups_json",
+        "audio_url", "audio_local_path", "created_at", "updated_at",
     },
     "review_drills": {
         "id", "skill", "drill_kind", "log_id", "question_item_id", "writing_submission_id",
-        "speaking_session_id", "speaking_turn_id", "sort_order", "focus_label", "payload_json",
+        "speaking_session_id", "speaking_turn_id", "sort_order", "payload_json",
         "explanation", "is_passed", "passed_at", "attempt_count", "last_attempt_at",
         "created_at", "updated_at",
     },
     "obs_sessions": {
         "session_id", "started_at", "ended_at", "app_version", "build_version",
-        "git_sha", "os_version", "schema_version", "process_name",
+        "git_sha", "os_version", "schema_version",
     },
     "obs_ui_events": {"id", "session_id", "ts", "event_type", "entity_type", "entity_id", "duration_ms", "meta_json"},
     "obs_audio_play_spans": {"id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger"},
     "obs_capture_runs": {
         "id", "run_id", "session_id", "ts", "source_url", "page_kind", "capture_fingerprint", "outcome",
-        "js_retries", "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
+        "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
         "raw_capture_id", "quality_json", "anomalies_json", "richness_before", "richness_after", "meta_json",
         "saved_log_id", "target_table", "attempt_group_id", "parse_source",
     },
@@ -86,25 +86,45 @@ EXPECTED_TABLES: dict[str, set[str]] = {
 }
 
 EXPECTED_INDEXES: set[str] = {
-    "idx_logs_skill_date", "idx_logs_date_id", "idx_question_items_log_qnum", "idx_qitems_log_part_qnum",
-    "idx_qitems_wrong_or_guessed_cover", "idx_writing_created_id", "idx_writing_status_task",
+    "idx_logs_skill_date", "idx_logs_date_id", "idx_logs_capture_fingerprint",
+    "idx_logs_writing_sub", "idx_logs_speaking_sess",
+    "idx_writing_capture_fingerprint", "idx_writing_created_id", "idx_writing_status_task",
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
-    "idx_sturns_session", "idx_sturns_session_qkey", "idx_clips_mastered_date",
-    "idx_clips_mastered_priority_date", "idx_clips_skill_source", "idx_materials_log",
-    "idx_raw_captures_status_created",
+    "idx_sturns_session", "idx_sturns_session_qkey",
+    "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
+    "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_raw_captures_status_created", "idx_raw_captures_linked_log",
+    "idx_plans_active_id", "idx_plan_tasks_plan_sort",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
-    "idx_obs_ui_events_entity", "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
-    "idx_obs_audio_spans_session",
+    "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
-    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session",
+    "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
     "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
     "idx_review_drills_qitem", "idx_review_drills_sturn",
 }
 
 PRUNED_OBSOLETE_INDEXES: set[str] = {
-    "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct", "idx_logs_skill_date_id",
-    "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
+    "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct",
+    "idx_qitems_log_correct_qnum", "idx_qitems_log_error_cover",
+    "idx_logs_skill_date_id", "idx_writing_status_band", "idx_clips_test",
+    "idx_clips_mastered_skill_date", "idx_clips_mastered_updated",
+    "idx_clips_skill_source_updated", "idx_clips_dedup_norm",
+    "idx_clips_dedup_selected", "idx_clips_skill_trim_source",
+    "idx_clips_skill_lower_source_updated",
+    "idx_materials_log", "idx_raw_captures_status",
+    "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+}
+
+PRUNED_V91_COLUMNS: dict[str, set[str]] = {
+    "practice_logs": {"criteria_json", "source_site", "duration_min"},
+    "speaking_sessions": {"source_site", "duration_min"},
+    "practice_materials": {"subtitle", "audio_duration_sec"},
+    "speaking_turns": {"recorded_at"},
+    "question_items": {"transcript_excerpt"},
+    "obs_capture_runs": {"js_retries"},
+    "obs_sessions": {"process_name"},
+    "review_drills": {"focus_label"},
 }
 
 _LEGACY_V7_PLANS_DDL = """
@@ -141,11 +161,11 @@ def _open(db_path: Path) -> sqlite3.Connection:
 def _insert_sample_speaking_session(conn: sqlite3.Connection) -> tuple[int, dict]:
     sample = json.loads((FIXTURES_DIR / "speaking_session_sample.json").read_text(encoding="utf-8"))
     sid = int(conn.execute(
-        "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, lr_score, "
+        "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, "
         "gra_score, p_score, summary_md) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
         tuple(sample[k] for k in (
-            "practiced_date", "topic_title", "duration_min", "band_overall", "fc_score", "lr_score", "gra_score", "p_score",
+            "practiced_date", "topic_title", "band_overall", "fc_score", "lr_score", "gra_score", "p_score",
             "summary_md"
         )),
     ).lastrowid)
@@ -216,16 +236,20 @@ class TestDatabaseInitialization:
         init_db(db_path)
         assert db_path.exists()
         with _open(db_path) as conn:
+            assert len(EXPECTED_TABLES) == 17
+            assert len(EXPECTED_INDEXES) == 42
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             for table_name, expected_cols in EXPECTED_TABLES.items():
                 actual_cols = table_columns(conn, table_name)
                 msg = f"{table_name}: missing={expected_cols - actual_cols}, extra={actual_cols - expected_cols}"
                 assert actual_cols == expected_cols, msg
+                if table_name in PRUNED_V91_COLUMNS:
+                    assert actual_cols.isdisjoint(PRUNED_V91_COLUMNS[table_name])
             indexes = db_indexes(conn)
-            assert EXPECTED_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_INDEXES - indexes}"
+            assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -239,8 +263,8 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('return_date', '2027-03-15');")
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score) "
-                "VALUES ('2026-12-03', 'listening', 'koolearn', 'Cambridge 18 Test 1', 25, 6.0);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-03', 'listening', 'Cambridge 18 Test 1', 25, 6.0);"
             ).lastrowid
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed) "
@@ -344,8 +368,8 @@ class TestDatabaseIntegrityConstraints:
                 ) for t in sample["turns"]],
             )
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
-                "speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                "speaking_session_id) VALUES (?, 'speaking', ?, ?, ?);",
                 (sample["practiced_date"], sample["topic_title"], sample["band_overall"], sid),
             ).lastrowid
             conn.commit()
@@ -365,8 +389,8 @@ class TestDatabaseIntegrityConstraints:
                 "VALUES ('task2', 'C18 T2', 'Public transport prompt', 'Full essay text', 250, 'graded', 6.5);"
             ).lastrowid
             log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, band_score, "
-                "writing_submission_id) VALUES ('2026-12-03', 'writing', 'koolearn', 'C18 T2', 6.5, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                "writing_submission_id) VALUES ('2026-12-03', 'writing', 'C18 T2', 6.5, ?);",
                 (sub_id,),
             ).lastrowid
             conn.commit()
@@ -627,7 +651,7 @@ class TestSchemaV5Migration:
             for tbl, exp_cols in EXPECTED_TABLES.items():
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings["schema_version"] == "9.0" and settings["return_date"] == "2027-04-15"
+            assert settings["schema_version"] == "9.1" and settings["return_date"] == "2027-04-15"
             assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
                 "剑16 Test 1 Passage 2",
                 9,
@@ -670,11 +694,12 @@ class TestSchemaV5Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
             assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
                 "不要和 monument 混淆", "", 0, 0, None
             )
-            assert "idx_materials_log" in db_indexes(conn)
+            assert db_indexes(conn) == EXPECTED_INDEXES
+            assert "idx_materials_log" not in db_indexes(conn)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
 
@@ -717,8 +742,8 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             cols = table_columns(conn, "writing_submissions")
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute(
                 "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
                 "FROM writing_submissions WHERE id = 1;"
@@ -803,12 +828,10 @@ class TestSchemaV7Migration:
                     'good -> pretty solid', '2026-12-06 18:02:00'
                 );
                 INSERT INTO practice_logs (
-                    practiced_date, skill, source_site, test_name,
-                    duration_min, band_score, criteria_json, speaking_session_id
+                    practiced_date, skill, test_name, band_score, speaking_session_id
                 )
                 VALUES (
-                    '2026-12-06', 'speaking', 'agy_voice', 'AGY Voice Mock: Work & Study',
-                    14, 6.5, '{"FC":6.5,"LR":6.0,"GRA":6.5,"P":6.5}', 1
+                    '2026-12-06', 'speaking', 'AGY Voice Mock: Work & Study', 6.5, 1
                 );
                 UPDATE settings SET value = '6.0' WHERE key = 'schema_version';
                 PRAGMA user_version = 600;
@@ -820,16 +843,16 @@ class TestSchemaV7Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
             assert conn.execute(
-                "SELECT topic_title, status, band_overall, fc_score, source_site, "
+                "SELECT topic_title, status, band_overall, fc_score, "
                 "review_json, created_at, updated_at FROM speaking_sessions WHERE id = 1;"
             ).fetchone() == (
-                "AGY Voice Mock: Work & Study", "graded", 6.5, 6.5, "agy_voice", "{}", "2026-12-06 18:00:00", "2026-12-06 18:00:00"
+                "AGY Voice Mock: Work & Study", "graded", 6.5, 6.5, "{}", "2026-12-06 18:00:00", "2026-12-06 18:00:00"
             )
             assert conn.execute(
                 "SELECT examiner_question, user_transcript, turn_feedback, analysis_json, question_audio_local_path, "
@@ -845,9 +868,9 @@ class TestSchemaV7Migration:
 
             recorded_id = conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
-                "fc_score, lr_score, gra_score, p_score, source_site, capture_fingerprint, source_url) "
+                "fc_score, lr_score, gra_score, p_score, capture_fingerprint, source_url) "
                 "VALUES ('2026-12-07', 'C16-T1-P1 一起工作/学习的人', 'part1', 'recorded', NULL, NULL, NULL, NULL, NULL, "
-                "'koolearn', 'koolearn:speaking:q:4179:2026-12-07', "
+                "'koolearn:speaking:q:4179:2026-12-07', "
                 "'https://ielts.koolearn.com/ielts/speak/4179.html');"
             ).lastrowid
             assert recorded_id is not None and recorded_id > 1
@@ -857,14 +880,14 @@ class TestSchemaV7Migration:
                     "VALUES ('2026-12-07', 'Invalid Status', 'draft');"
                 )
             cur_legacy = conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
                 "lr_score, gra_score, p_score, summary_md) "
-                "VALUES ('2026-12-07', 'Legacy SOP3 Insert', 12, 7.0, 7.0, 6.5, 7.0, 7.0, 'Nice work.');"
+                "VALUES ('2026-12-07', 'Legacy SOP3 Insert', 7.0, 7.0, 6.5, 7.0, 7.0, 'Nice work.');"
             )
             assert conn.execute(
-                "SELECT status, source_site FROM speaking_sessions WHERE id = ?;",
+                "SELECT status, band_overall FROM speaking_sessions WHERE id = ?;",
                 (cur_legacy.lastrowid,),
-            ).fetchone() == ("graded", "agy_voice")
+            ).fetchone() == ("graded", 7.0)
             conn.commit()
 
 
@@ -895,8 +918,8 @@ class TestSchemaV8Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             plans_cols, tasks_cols = table_columns(conn, "plans"), table_columns(conn, "plan_tasks")
             assert plans_cols == EXPECTED_TABLES["plans"] and tasks_cols == EXPECTED_TABLES["plan_tasks"]
@@ -942,8 +965,8 @@ class TestSchemaV8Migration:
         stats_res = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         assert stats_res.returncode == 0, f"ielts-cli db-stats failed: {stats_res.stdout}\n{stats_res.stderr}"
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "plans") == EXPECTED_TABLES["plans"]
             assert table_columns(conn, "plan_tasks") == EXPECTED_TABLES["plan_tasks"]
@@ -1005,9 +1028,9 @@ class TestSchemaV9Migration:
         with _open(db_path) as conn:
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
-            assert EXPECTED_INDEXES.issubset(db_indexes(conn))
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert db_indexes(conn) == EXPECTED_INDEXES
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert conn.execute("SELECT test_name, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
                 "剑18 Test 2 Passage 1", 7.0
@@ -1021,6 +1044,208 @@ class TestSchemaV9Migration:
             assert conn.execute("SELECT user_transcript FROM speaking_turns WHERE id = 300;").fetchone() == (
                 "I work as a software engineer.",
             )
+
+
+class TestSchemaV91SlimMigration:
+    @staticmethod
+    def _build_v90_database(db_path: Path) -> None:
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.executescript(
+                """
+                ALTER TABLE practice_logs ADD COLUMN criteria_json TEXT DEFAULT '{}';
+                ALTER TABLE practice_logs ADD COLUMN source_site TEXT NOT NULL DEFAULT 'koolearn';
+                ALTER TABLE practice_logs ADD COLUMN duration_min INTEGER DEFAULT 0;
+                ALTER TABLE speaking_sessions ADD COLUMN source_site TEXT NOT NULL DEFAULT 'agy_voice';
+                ALTER TABLE speaking_sessions ADD COLUMN duration_min INTEGER DEFAULT 0;
+                ALTER TABLE practice_materials ADD COLUMN subtitle TEXT NOT NULL DEFAULT '';
+                ALTER TABLE practice_materials ADD COLUMN audio_duration_sec REAL;
+                ALTER TABLE speaking_turns ADD COLUMN recorded_at TEXT NOT NULL DEFAULT '';
+                ALTER TABLE question_items ADD COLUMN transcript_excerpt TEXT DEFAULT '';
+                ALTER TABLE obs_capture_runs ADD COLUMN js_retries INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE obs_sessions ADD COLUMN process_name TEXT;
+                ALTER TABLE review_drills ADD COLUMN focus_label TEXT NOT NULL DEFAULT '';
+
+                CREATE INDEX idx_materials_log ON practice_materials(log_id);
+                CREATE INDEX idx_raw_captures_status ON raw_captures(status);
+                CREATE INDEX idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
+                CREATE INDEX idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
+
+                INSERT INTO practice_logs (
+                    id, practiced_date, skill, source_site, test_name, duration_min,
+                    raw_score, band_score, total_questions, criteria_json
+                ) VALUES (10, '2026-12-09', 'listening', 'koolearn', '剑18 Test 3 Listening', 30, 31, 7.0, 40, '{}');
+
+                INSERT INTO question_items (
+                    id, log_id, q_num, part, question_text, user_answer, correct_answer, is_correct,
+                    official_explanation, transcript_excerpt
+                ) VALUES
+                    (101, 10, 1, 1, 'Q1 stem', 'wrong', 'museum', 0, '', 'kept text'),
+                    (102, 10, 2, 1, 'Q2 stem', 'wrong', 'library', 0, 'existing official', 'do not overwrite'),
+                    (103, 10, 3, 1, 'Q3 stem', 'wrong', 'harbor', 0, '   ', 'kept whitespace fallback');
+
+                INSERT INTO practice_materials (
+                    id, log_id, part, title, subtitle, content_blocks_json, audio_duration_sec
+                ) VALUES (11, 10, 1, 'Part 1', 'Legacy Subtitle', '[{"id":"b1","label":"1","text":"Audio script"}]', 195.5);
+
+                INSERT INTO writing_submissions (
+                    id, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall
+                ) VALUES (20, 'task2', 'C18 T3 W2', 'Prompt', 'Preserved essay body.', 260, 'graded', 6.5);
+
+                INSERT INTO speaking_sessions (
+                    id, practiced_date, topic_title, part_scope, source_site, duration_min, status, band_overall
+                ) VALUES (30, '2026-12-09', 'C18-T3-P1 Hometown', 'part1', 'koolearn', 12, 'graded', 6.5);
+
+                INSERT INTO speaking_turns (
+                    id, session_id, part, turn_order, examiner_question, user_transcript, recorded_at
+                ) VALUES (301, 30, 1, 1, 'Where is your hometown?', 'I grew up in a coastal city.', '2026-12-09 10:00:00');
+
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, log_id, question_item_id, sort_order, focus_label,
+                    payload_json, explanation, is_passed, passed_at, attempt_count, last_attempt_at
+                ) VALUES (
+                    401, 'listening', 'cloze', 10, 101, 0, '自纠干扰项',
+                    '{"schema_version":1,"template":"Visit the {{1}}.","blanks":[{"index":1,"answer":"museum","accepted_answers":["museum"]}],"stimulus":{"kind":"audio_clip","part":1,"audio_start_sec":10.0,"audio_end_sec":20.0}}',
+                    'Listen for self-correction.', 1, '2026-12-09 12:00:00', 2, '2026-12-09 12:00:00'
+                );
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, writing_submission_id, sort_order, focus_label,
+                    payload_json, explanation, is_passed, attempt_count
+                ) VALUES (
+                    402, 'writing', 'cloze', 20, 0, '学术动词升档',
+                    '{"schema_version":1,"template":"Solar power has {{1}}.","blanks":[{"index":1,"answer":"expanded rapidly","accepted_answers":["expanded rapidly"]}],"stimulus":{"kind":"transfer_prompt"}}',
+                    'Use academic collocation.', 0, 1
+                );
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order, focus_label,
+                    payload_json, explanation, is_passed, passed_at, attempt_count
+                ) VALUES (
+                    403, 'speaking', 'spoken_short_answer', 30, 301, 0, '地道表达',
+                    '{"schema_version":1,"intent_zh":"描述家乡位置","required_groups":[{"label":"海滨","accepted_phrases":["coastal city"]}],"forbidden_patterns":[],"min_word_count":8,"reference_answer":"I grew up in a vibrant coastal city by the bay."}',
+                    'Keep fluency steady.', 1, '2026-12-09 12:30:00', 1
+                );
+
+                INSERT INTO obs_sessions (
+                    session_id, started_at, app_version, schema_version, process_name
+                ) VALUES ('sess-v90', '2026-12-09T09:00:00.000Z', '1.0', '9.0', 'IELTSWorkbench');
+
+                INSERT INTO obs_capture_runs (
+                    run_id, session_id, ts, source_url, page_kind, outcome, js_retries
+                ) VALUES ('run-v90', 'sess-v90', '2026-12-09T09:01:00.000Z', 'https://liuxue.koolearn.com/r/1', 'listening', 'saved', 2);
+
+                UPDATE settings SET value = '9.0' WHERE key = 'schema_version';
+                PRAGMA user_version = 900;
+                """
+            )
+            conn.commit()
+            for tbl, dead_cols in PRUNED_V91_COLUMNS.items():
+                assert dead_cols.issubset(table_columns(conn, tbl)), f"Precondition missing legacy cols on {tbl}"
+            pre_indexes = db_indexes(conn)
+            for removed_idx in (
+                "idx_materials_log", "idx_raw_captures_status",
+                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+            ):
+                assert removed_idx in pre_indexes, f"Precondition missing legacy index {removed_idx}"
+            assert len(pre_indexes) == 46
+
+    @pytest.mark.parametrize("runner", ["python", "swift"])
+    def test_v90_migrates_losslessly_to_v91_dropping_12_dead_columns_and_4_indexes(
+        self, tmp_path: Path, runner: str
+    ) -> None:
+        db_path = tmp_path / f"v90_to_v91_{runner}.db"
+        self._build_v90_database(db_path)
+
+        if runner == "python":
+            init_db(db_path)
+            init_db(db_path)
+        else:
+            res1 = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res1.returncode == 0, f"Swift v9.0->v9.1 migration pass 1 failed: {res1.stdout}\n{res1.stderr}"
+            res2 = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
+            assert res2.returncode == 0, f"Swift v9.0->v9.1 migration pass 2 failed: {res2.stdout}\n{res2.stderr}"
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+
+            assert db_tables(conn) == set(EXPECTED_TABLES.keys())
+            assert len(EXPECTED_TABLES) == 17
+            for tbl, expected_cols in EXPECTED_TABLES.items():
+                actual_cols = table_columns(conn, tbl)
+                assert actual_cols == expected_cols, (
+                    f"{runner} {tbl}: missing={expected_cols - actual_cols}, extra={actual_cols - expected_cols}"
+                )
+                if tbl in PRUNED_V91_COLUMNS:
+                    assert actual_cols.isdisjoint(PRUNED_V91_COLUMNS[tbl])
+
+            indexes = db_indexes(conn)
+            assert indexes == EXPECTED_INDEXES and len(indexes) == 42
+            for removed_idx in (
+                "idx_materials_log", "idx_raw_captures_status",
+                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
+            ):
+                assert removed_idx not in indexes
+
+            # Lossless transcript_excerpt -> official_explanation backfill
+            q_expl = dict(
+                conn.execute("SELECT id, official_explanation FROM question_items WHERE log_id = 10 ORDER BY id;").fetchall()
+            )
+            assert q_expl == {
+                101: "kept text",
+                102: "existing official",
+                103: "kept whitespace fallback",
+            }
+
+            # Existing review_drills rows survive intact after focus_label drop
+            drills = conn.execute(
+                "SELECT id, skill, drill_kind, log_id, question_item_id, writing_submission_id, "
+                "speaking_session_id, speaking_turn_id, explanation, is_passed, passed_at, attempt_count "
+                "FROM review_drills ORDER BY id;"
+            ).fetchall()
+            assert drills == [
+                (401, "listening", "cloze", 10, 101, None, None, None, "Listen for self-correction.", 1, "2026-12-09 12:00:00", 2),
+                (402, "writing", "cloze", None, None, 20, None, None, "Use academic collocation.", 0, None, 1),
+                (403, "speaking", "spoken_short_answer", None, None, None, 30, 301, "Keep fluency steady.", 1, "2026-12-09 12:30:00", 1),
+            ]
+
+            assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
+                "剑18 Test 3 Listening", 31, 7.0
+            )
+            assert conn.execute("SELECT title FROM practice_materials WHERE id = 11;").fetchone() == ("Part 1",)
+            assert conn.execute("SELECT topic_title, band_overall FROM speaking_sessions WHERE id = 30;").fetchone() == (
+                "C18-T3-P1 Hometown", 6.5
+            )
+            assert conn.execute("SELECT user_transcript FROM speaking_turns WHERE id = 301;").fetchone() == (
+                "I grew up in a coastal city.",
+            )
+            assert conn.execute("SELECT session_id FROM obs_sessions WHERE session_id = 'sess-v90';").fetchone() == ("sess-v90",)
+            assert conn.execute("SELECT run_id, outcome FROM obs_capture_runs WHERE run_id = 'run-v90';").fetchone() == (
+                "run-v90", "saved"
+            )
+
+    def test_v90_to_v91_python_and_swift_produce_identical_schema_parity(self, tmp_path: Path) -> None:
+        py_db = tmp_path / "parity_py.db"
+        sw_db = tmp_path / "parity_sw.db"
+        self._build_v90_database(py_db)
+        sw_db.write_bytes(py_db.read_bytes())
+
+        init_db(py_db)
+        res = run_cli_raw("practice-logs", raw_input="", db_path=sw_db)
+        assert res.returncode == 0, f"Swift migration failed: {res.stdout}\n{res.stderr}"
+
+        def snapshot(path: Path) -> tuple[dict[str, set[str]], set[str], int, str]:
+            with _open(path) as conn:
+                tables = sorted(db_tables(conn))
+                return (
+                    {t: table_columns(conn, t) for t in tables},
+                    db_indexes(conn),
+                    int(conn.execute("PRAGMA user_version;").fetchone()[0]),
+                    str(conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0]),
+                )
+
+        assert snapshot(py_db) == snapshot(sw_db)
 
 
 class TestDatabaseConcurrency:

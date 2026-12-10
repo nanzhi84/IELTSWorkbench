@@ -71,9 +71,9 @@ def _seed_listening_log(db_path: Path) -> tuple[int, int]:
             ).lastrowid
         )
         conn.execute(
-            "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, audio_local_path, audio_duration_sec) "
+            "INSERT INTO practice_materials (log_id, part, title, content_blocks_json, audio_local_path) "
             "VALUES (?, 2, 'Part 2', '[{\"id\":\"p2-b1\",\"label\":\"Speaker\",\"text\":\"Actually it opens on Thursday.\"}]', "
-            "'attachments/audio/p2.mp3', 180.0);",
+            "'attachments/audio/p2.mp3');",
             (log_id,),
         )
         conn.commit()
@@ -189,8 +189,8 @@ def _seed_speaking_session(db_path: Path, *, status: str = "recorded") -> tuple[
     with open_conn(db_path) as conn:
         sid = int(
             conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, source_site) "
-                "VALUES ('2026-12-10', 'C18-T1-P1 Daily Routine', 'part1', ?, 'koolearn');",
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status) "
+                "VALUES ('2026-12-10', 'C18-T1-P1 Daily Routine', 'part1', ?);",
                 (status,),
             ).lastrowid
         )
@@ -209,7 +209,6 @@ def _seed_speaking_session(db_path: Path, *, status: str = "recorded") -> tuple[
 def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
-        "focus_label": "自纠干扰项",
         "payload": {
             "schema_version": 1,
             "template": "The renovated gallery actually reopens on {{1}} morning.",
@@ -234,7 +233,6 @@ def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> 
 def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
-        "focus_label": "同义替换定位",
         "payload": {
             "schema_version": 1,
             "template": "Ancient coastal communities depended on {{1}} for {{2}}.",
@@ -259,7 +257,6 @@ def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> di
 def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
     return {
         "sort_order": sort_order,
-        "focus_label": "学术动词升档",
         "payload": {
             "schema_version": 1,
             "template": "Over the past decade, solar adoption across rural provinces has {{1}}.",
@@ -284,7 +281,6 @@ def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
 def _valid_speaking_drill(turn_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
-        "focus_label": "地道偏好表达",
         "payload": {
             "schema_version": 1,
             "intent_zh": "自然说明你更偏好独自学习，因为这样可以避免分心并保持专注",
@@ -446,7 +442,6 @@ struct ListeningValidationProbe {
                 {
                     "question_item_id": qitem_id,
                     "sort_order": 0,
-                    "focus_label": "跨段原词定位",
                     "payload": {
                         "schema_version": 1,
                         "template": "Communities relied on {{1}}, while the {{2}} remained intact.",
@@ -643,7 +638,6 @@ struct ListeningValidationProbe {
             {
                 "speaking_turn_id": tid1,
                 "sort_order": 0,
-                "focus_label": "下界验收",
                 "payload": {
                     "schema_version": 1,
                     "intent_zh": "简短回答偏好",
@@ -656,7 +650,6 @@ struct ListeningValidationProbe {
             {
                 "speaking_turn_id": tid1,
                 "sort_order": 1,
-                "focus_label": "上界验收",
                 "payload": {
                     "schema_version": 1,
                     "intent_zh": "展开理由",
@@ -1066,7 +1059,6 @@ class TestDrillSyncLifecycleAndAtomicBackfill:
         d0 = _valid_listening_drill(qitem_id=qitem_id, sort_order=0)
         d1 = {
             "sort_order": 1,
-            "focus_label": "同义转述数字",
             "payload": {
                 "schema_version": 1,
                 "template": "Entry costs {{1}} pounds for students.",
@@ -1179,9 +1171,9 @@ struct AttemptProbe {{
             rows = conn.execute("SELECT id, is_passed, attempt_count FROM review_drills ORDER BY sort_order;").fetchall()
             assert rows == [(drill0_id, 1, 2), (drill1_id, 0, 1)]
 
-        # Re-sync with identical semantic payload (updated explanation/focus_label) preserves id & is_passed=1
+        # Re-sync with identical semantic payload (updated explanation & legacy ignored focus_label) preserves id & is_passed=1
         d0_meta_updated = json.loads(json.dumps(d0))
-        d0_meta_updated["focus_label"] = "自纠干扰项（润色）"
+        d0_meta_updated["focus_label"] = "已下线字段应被静默忽略"
         d0_meta_updated["explanation"] = "更新后的解析不影响已通关状态。"
         sync2 = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
@@ -1194,6 +1186,7 @@ struct AttemptProbe {{
         assert sync2["drills"][0]["id"] == drill0_id
         assert sync2["drills"][0]["is_passed"] is True
         assert sync2["drills"][0]["attempt_count"] == 2
+        assert all("focus_label" not in drill for drill in sync2["drills"])
 
         # Semantic change on drill #1 resets ONLY drill #1 while preserving unchanged passed drill #0
         d1_changed = json.loads(json.dumps(d1))
@@ -1270,11 +1263,14 @@ struct AttemptProbe {{
         assert res_ok["review_drills_sync"]["total_count"] == 1
         assert res_ok["review_drills_sync"]["inserted_count"] == 1
         with open_conn(db_path) as conn:
-            stored_review = json.loads(
-                conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
-            )
+            raw_review = conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
+            stored_review = json.loads(raw_review)
+            assert "\n" not in raw_review and ": " not in raw_review
             assert "review_drills" not in stored_review
-            assert stored_review["structural_tag"] == "结构完整"
+            assert "structural_tag" not in stored_review
+            assert stored_review["executive_diagnosis"] == "论点清晰但动词搭配与让步衔接偏弱。"
+            assert stored_review["sentences"][0]["paragraph_index"] == 1
+            assert all("score" not in c and "code_tokens" not in c for c in stored_review["criteria"])
             assert conn.execute("SELECT COUNT(*) FROM review_drills WHERE writing_submission_id = ?;", (sub_id,)).fetchone()[0] == 1
         w_sync_evs = run_cli_json(["obs-events", "--db", str(db_path), "--event-type", "drill_sync"], db_path=db_path)
         assert w_sync_evs["count"] == 1

@@ -61,12 +61,16 @@ class TestIsolatedVisualDatabase:
             assert "You should say:" in p2_prompt and "\n- " in p2_prompt
 
             speaking_log = conn.execute(
-                "SELECT skill, band_score, criteria_json, speaking_session_id FROM practice_logs WHERE skill = 'speaking';"
+                "SELECT skill, band_score, speaking_session_id FROM practice_logs WHERE skill = 'speaking';"
             ).fetchone()
             assert speaking_log is not None
             assert speaking_log[:2] == ("speaking", 6.5)
-            assert json.loads(speaking_log[2]) == {"fc": 6.5, "lr": 6.5, "gra": 6.0, "p": 6.5}
-            assert speaking_log[3] == summary["speaking_seed"]["speaking_session_id"]
+            assert speaking_log[2] == summary["speaking_seed"]["speaking_session_id"]
+            speaking_scores = conn.execute(
+                "SELECT fc_score, lr_score, gra_score, p_score FROM speaking_sessions WHERE id = ?;",
+                (speaking_log[2],),
+            ).fetchone()
+            assert speaking_scores == (6.5, 6.5, 6.0, 6.5)
 
         cloned_img = work_dir / "attachments" / "images" / "chart_sample.png"
         assert cloned_img.is_file() and not cloned_img.is_symlink()

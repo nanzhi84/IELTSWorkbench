@@ -285,9 +285,10 @@ class TestCapturePayloadParser:
 
         required_keys = {
             "q_num", "part", "question_type", "question_text",
-            "user_answer", "correct_answer", "is_correct", "transcript_excerpt",
+            "user_answer", "correct_answer", "is_correct", "official_explanation",
         }
         assert all(required_keys.issubset(item.keys()) for item in items)
+        assert all("transcript_excerpt" not in item for item in items)
         assert by_num[1]["is_correct"] is True
         assert by_num[4]["user_answer"] == ""
         assert by_num[4]["correct_answer"] == "suitcases"
@@ -429,9 +430,9 @@ class TestCapturePayloadParser:
         assert by_num[3]["user_answer"] == "TRUE"
         assert by_num[3]["correct_answer"] == "NOT GIVEN"
         assert by_num[3]["is_correct"] is False
-        assert "定位词：keyword 3" in by_num[3]["official_explanation"] and by_num[3]["transcript_excerpt"] == ""
+        assert "定位词：keyword 3" in by_num[3]["official_explanation"] and "transcript_excerpt" not in by_num[3]
         assert by_num[8]["correct_answer"] == "violent"
-        assert "定位词：gap 8" in by_num[8]["official_explanation"] and by_num[8]["transcript_excerpt"] == ""
+        assert "定位词：gap 8" in by_num[8]["official_explanation"] and "transcript_excerpt" not in by_num[8]
 
     def test_single_passage_two_reading_result_infers_part_two(self) -> None:
         nd = _next_data(
@@ -593,7 +594,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
         assert hg["q_start"] == 14
         assert hg["q_end"] == 20
         assert hg["question_type"] == "heading"
-        assert hg["allow_reuse"] is False
+        assert "allow_reuse" not in hg
         assert [o["key"] for o in hg["options"]] == ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix"]
         assert (ng["group_index"], ng["question_type"]) == (1, "gap_fill")
         assert mg["group_index"] == 2
@@ -605,13 +606,13 @@ class TestV5MaterialsGroupsListeningAndMerge:
         by_num = {item["q_num"]: item for item in parsed["items"]}
         assert by_num[14]["question_type"] == "heading"
         assert by_num[14]["group_index"] == 0
-        assert by_num[14]["transcript_excerpt"] == ""
+        assert "transcript_excerpt" not in by_num[14]
         assert "定位词：Paragraph A" in by_num[14]["official_explanation"]
 
         for q in (25, 26):
             assert by_num[q]["question_type"] == "multi_mcq"
             assert [o["key"] for o in by_num[q]["options"]] == list("ABCDE")
-            assert by_num[q]["transcript_excerpt"] == ""
+            assert "transcript_excerpt" not in by_num[q]
         assert "定位词：King Djoser" in by_num[25]["official_explanation"]
         assert by_num[26]["official_explanation"] == ""
 
@@ -774,7 +775,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
         mat = parsed["materials"][0]
         assert mat["part"] == 1
         assert mat["audio_url"] == "https://chuguo-cos.koocdn.com/ielts/c17_t1_p1_dom.mp3"
-        assert mat["audio_duration_sec"] == 300.0
+        assert "audio_duration_sec" not in mat
         blocks = mat["content_blocks"]
         assert len(blocks) == 120
         assert blocks[0]["id"] == "s1"
@@ -852,7 +853,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
             "https://guonei-cos.koocdn.com/ielts/full_p3.mp3",
             "https://bucket.cos.ap-beijing.myqcloud.com/ielts/full_p4.mp3",
         ]
-        assert mats[1]["audio_duration_sec"] == 240.0
+        assert "audio_duration_sec" not in mats[1]
         assert all(item["question_type"] == "gap_fill" for item in parsed["items"])
 
     def test_writing_capture_persists_source_url(self) -> None:
@@ -931,11 +932,11 @@ class TestV5MaterialsGroupsListeningAndMerge:
         with open_conn(db_path) as conn:
             log_id = conn.execute(
                 """INSERT INTO practice_logs (
-                    practiced_date, skill, source_site, test_name, duration_min,
+                    practiced_date, skill, test_name,
                     raw_score, band_score, total_questions, part_breakdown_json,
-                    criteria_json, notes, capture_fingerprint, source_url
-                ) VALUES ('2026-12-01', 'reading', 'koolearn', '剑16 Test 1 Passage 2', 19,
-                          8, NULL, 13, '{"p2":8}', '{}', 'legacy note', 'koolearn:reading:result:90002002', '')"""
+                    notes, capture_fingerprint, source_url
+                ) VALUES ('2026-12-01', 'reading', '剑16 Test 1 Passage 2',
+                          8, NULL, 13, '{"p2":8}', 'legacy note', 'koolearn:reading:result:90002002', '')"""
             ).lastrowid
             anchor_json = json.dumps({
                 "version": 1, "block_id": "A", "block_label": "Paragraph A",
@@ -944,9 +945,9 @@ class TestV5MaterialsGroupsListeningAndMerge:
             conn.executemany(
                 """INSERT INTO question_items (
                     log_id, q_num, part, question_type, question_text, user_answer, correct_answer,
-                    is_correct, is_guessed, transcript_excerpt, auto_error_type, agy_error_type,
+                    is_correct, is_guessed, auto_error_type, agy_error_type,
                     agy_diagnosis, options_json, official_explanation, evidence_anchor_json
-                ) VALUES (?, ?, 2, ?, '', ?, ?, ?, ?, 'legacy excerpt', 'needs_review', ?, ?, '[]', '', ?)""",
+                ) VALUES (?, ?, 2, ?, '', ?, ?, ?, ?, 'needs_review', ?, ?, '[]', '', ?)""",
                 [
                     (log_id, 14, "gap_fill", "LEGACY_USER_Q14", "iv", 0, 0, "paraphrase_miss", "原有AGY诊断Q14", anchor_json),
                     (log_id, 17, "gap_fill", "v", "v", 1, 1, "guessed_lucky", "原有蒙对诊断Q17", "{}"),
@@ -1132,9 +1133,9 @@ class TestV5MaterialsGroupsListeningAndMerge:
             ids: dict[str, int] = {}
             for skill, name, fp in logs_to_insert:
                 ids[name] = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, "
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
                     "total_questions, capture_fingerprint, source_url) "
-                    "VALUES ('2026-12-01', ?, 'koolearn', ?, 8, 10, ?, '')",
+                    "VALUES ('2026-12-01', ?, ?, 8, 10, ?, '')",
                     (skill, name, fp),
                 ).lastrowid)
 
@@ -1232,7 +1233,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
                 "<p>If climate change were to lead to their extinction, this would mean a major loss.</p>"
             ),
         )
-        assert (mat1["title"], mat1["subtitle"]) == ("Why we need to protect polar bears", "")
+        assert mat1["title"] == "Why we need to protect polar bears" and "subtitle" not in mat1
         assert [b["id"] for b in mat1["content_blocks"]] == [f"p{i}" for i in range(1, 9)]
         assert [b["label"] for b in mat1["content_blocks"]] == [str(i) for i in range(1, 9)]
         assert mat1["content_blocks"][0]["text"].startswith("Polar bears are being increasingly threatened")
@@ -1252,7 +1253,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
                 "<p><strong>G</strong> Egyptologist Miroslav Verner writes about its significance.</p>"
             ),
         )
-        assert (mat2["title"], mat2["subtitle"]) == ("The Step Pyramid of Djoser", "")
+        assert mat2["title"] == "The Step Pyramid of Djoser" and "subtitle" not in mat2
         assert [b["id"] for b in mat2["content_blocks"]] == list("ABCDEFG")
         assert [b["label"] for b in mat2["content_blocks"]] == list("ABCDEFG")
         assert mat2["content_blocks"][0]["text"].startswith("The pyramids are the most famous monuments")
@@ -1267,7 +1268,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
             ),
         )
         assert mat2_sub["title"] == "The Step Pyramid of Djoser"
-        assert mat2_sub["subtitle"] == "How ancient builders created Egypt's first stone monument."
+        assert "subtitle" not in mat2_sub
         assert [b["id"] for b in mat2_sub["content_blocks"]] == ["A", "B"]
 
         mat3 = self._parse_single_reading_passage_html(
@@ -1281,7 +1282,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
                 "<p>Another issue is the extent to which the technology controls the workforce.</p>"
             ),
         )
-        assert (mat3["title"], mat3["subtitle"]) == ("The future of work", "")
+        assert mat3["title"] == "The future of work" and "subtitle" not in mat3
         assert [b["id"] for b in mat3["content_blocks"]] == [f"p{i}" for i in range(1, 6)]
         assert [b["label"] for b in mat3["content_blocks"]] == [str(i) for i in range(1, 6)]
         assert mat3["content_blocks"][0]["text"].startswith("According to a leading business consultancy")
@@ -1308,7 +1309,6 @@ import IELTSData
 struct LegacyMatInput: Decodable {
     let part: Int
     let title: String
-    let subtitle: String
     let blocks: [ContentBlock]
 }
 struct Input: Decodable {
@@ -1317,7 +1317,6 @@ struct Input: Decodable {
 struct NormalizedMatOut: Encodable {
     let part: Int
     let title: String
-    let subtitle: String
     let blockIds: [String]
     let blockLabels: [String]
     let firstText: String
@@ -1331,13 +1330,12 @@ struct Output: Encodable {
 
 let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
 let normalizedOut = input.materials.map { m -> NormalizedMatOut in
-    let rawMat = PracticeMaterial(id: 1, logId: 1, part: m.part, title: m.title, subtitle: m.subtitle, contentBlocks: m.blocks)
+    let rawMat = PracticeMaterial(id: 1, logId: 1, part: m.part, title: m.title, contentBlocks: m.blocks)
     let once = LegacyReviewRecovery.normalizeReadingMaterial(rawMat)
     let twice = LegacyReviewRecovery.normalizeReadingMaterial(once)
     return NormalizedMatOut(
         part: once.part,
         title: once.title,
-        subtitle: once.subtitle,
         blockIds: once.contentBlocks.map(\.id),
         blockLabels: once.contentBlocks.map(\.label),
         firstText: once.contentBlocks.first?.text ?? "",
@@ -1348,7 +1346,7 @@ let singleMcqItems = (27...30).map { q in
     QuestionItem(
         id: Int64(q), logId: 4, qNum: q, part: 3, questionType: "mcq",
         questionText: "\(q) Distinct question stem number \(q)?", userAnswer: "A", correctAnswer: "B",
-        isCorrect: false, isGuessed: false, transcriptExcerpt: "", autoErrorType: "", agyErrorType: "",
+        isCorrect: false, isGuessed: false, autoErrorType: "", agyErrorType: "",
         agyDiagnosis: "", createdAt: "", groupIndex: 0
     )
 }
@@ -1375,7 +1373,7 @@ let multiPrompt = "Questions 25-26 Choose TWO letters, A-E. Which TWO points doe
 let multiMcqItems = [25, 26].map { q in
     QuestionItem(
         id: Int64(q), logId: 3, qNum: q, part: 2, questionType: "mcq", questionText: multiPrompt,
-        userAnswer: "A", correctAnswer: "B", isCorrect: false, isGuessed: false, transcriptExcerpt: "",
+        userAnswer: "A", correctAnswer: "B", isCorrect: false, isGuessed: false,
         autoErrorType: "", agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: 0
     )
 }

@@ -155,11 +155,11 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 ),
             ).lastrowid)
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, "
-                "criteria_json, writing_submission_id, capture_fingerprint) "
-                "VALUES (?, 'writing', 'koolearn', ?, 25, ?, ?, ?, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                "writing_submission_id, capture_fingerprint) "
+                "VALUES (?, 'writing', ?, ?, ?, ?);",
                 (
-                    f"2026-10-{idx:02d}", t_name, band, json.dumps({"tr": 6.0, "cc": 6.5, "lr": 6.0, "gra": 6.0}), sub_id,
+                    f"2026-10-{idx:02d}", t_name, band, sub_id,
                     f"stress-writing-{idx}"
                 ),
             )
@@ -167,9 +167,9 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
         for idx in range(1, 11):
             day, band, title = f"2026-10-{10 + idx:02d}", 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
             sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, duration_min, band_overall, fc_score, "
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
                 "lr_score, gra_score, p_score, summary_md) "
-                "VALUES (?, ?, 14, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');",
+                "VALUES (?, ?, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');",
                 (day, title, band, band, band),
             ).lastrowid)
             conn.executemany(
@@ -184,9 +184,9 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
                 ) for p in (1, 2, 3)],
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, band_score, "
-                "criteria_json, speaking_session_id) VALUES (?, 'speaking', 'agy_voice', ?, 14, ?, ?, ?);",
-                (day, title, band, json.dumps({"fc": band, "lr": band, "gra": 6.0, "p": 6.5}), sess_id),
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
+                "speaking_session_id) VALUES (?, 'speaking', ?, ?, ?);",
+                (day, title, band, sess_id),
             )
 
         sample_blocks = json.dumps(
@@ -215,8 +215,8 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             test_name = f"剑{15 + (s_idx % 5)} Test {(s_idx % 4) + 1} {'Part' if skill == 'listening' else 'Passage'} {part_no}"
             practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
             log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, duration_min, raw_score, "
-                "band_score, total_questions, capture_fingerprint) VALUES (?, ?, 'koolearn', ?, 30, ?, ?, 50, ?);",
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
+                "band_score, total_questions, capture_fingerprint) VALUES (?, ?, ?, ?, ?, 50, ?);",
                 (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
             ).lastrowid)
             if idx <= 20:

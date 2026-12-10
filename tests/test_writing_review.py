@@ -238,8 +238,8 @@ class TestWritingReviewMigrationAndRoundTrip:
 
         with open_conn(db_path) as conn:
             assert "review_json" in table_columns(conn, "writing_submissions")
-            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
 
     def test_review_json_update_and_inspect_round_trip_preserves_immutable_fields(
         self, tmp_path: Path
@@ -273,16 +273,34 @@ class TestWritingReviewMigrationAndRoundTrip:
         assert inspected["review_source"] == "structured"
         assert inspected["alignment_errors"] == []
         review = inspected["effective_review"]
-        assert (review["schema_version"], review["structural_tag"]) == (1, "整篇未分段")
+        assert review["schema_version"] == 1
+        assert "structural_tag" not in review
         assert [c["code"] for c in review["criteria"]] == ["TA", "CC", "LR", "GRA"]
+        assert all("score" not in c and "code_tokens" not in c for c in review["criteria"])
         assert len(review["sentences"]) == 3
+        assert all(s["paragraph_index"] == 1 for s in review["sentences"])
         s2_fixes = review["sentences"][1]["inline_fixes"]
         assert s2_fixes[0]["original_slice"] == "repeatedly"
         assert s2_fixes[0]["replacement"] == "steadily"
         assert s2_fixes[1]["category"] == "task_data"
-        assert review["model_essay"]["paragraph_count"] == 4
-        assert review["model_essay"]["word_count"] == 184
+        model = review["model_essay"]
+        assert len(model["paragraphs"]) == 4
+        assert not ({"title", "word_count", "paragraph_count"} & set(model.keys()))
+        assert all("role_label" not in p and "role_kind" not in p for p in model["paragraphs"])
+        assert sum(len(p["text"].split()) for p in model["paragraphs"]) == 198
         assert len(review["next_rules"]) == 3
+
+        with open_conn(db_path) as conn:
+            raw_review_json = conn.execute(
+                "SELECT review_json FROM writing_submissions WHERE id = ?;", (sub1_id,)
+            ).fetchone()[0]
+        assert "\n" not in raw_review_json and ": " not in raw_review_json
+        for dead_key in (
+            '"structural_tag"', '"code_tokens"', '"role_label"', '"role_kind"',
+            '"word_count"', '"paragraph_count"',
+        ):
+            assert dead_key not in raw_review_json
+        assert '"paragraph_index":1' in raw_review_json
 
         inspected2 = _inspect(db_path, sub2_id)
         assert inspected2["submission"]["primary_criterion_code"] == "TR"
@@ -349,16 +367,17 @@ class TestLegacyMarkdownFallback:
         assert inspected["alignment_errors"] == []
         review = inspected["effective_review"]
         assert review is not None
-        assert review["structural_tag"] == "整篇未分段"
+        assert "structural_tag" not in review
         assert "156 词" in review["executive_diagnosis"]
 
         criteria = review["criteria"]
         assert [c["code"] for c in criteria] == ["TA", "CC", "LR", "GRA"]
-        assert all(c["score"] == 5.0 for c in criteria)
-        assert "proprotion → proportion" in next(c["code_tokens"] for c in criteria if c["code"] == "LR")
+        assert all("score" not in c and "code_tokens" not in c for c in criteria)
+        assert "proprotion" in next(c["summary"] for c in criteria if c["code"] == "LR")
 
         sentences = review["sentences"]
         assert len(sentences) == 8
+        assert all(s["paragraph_index"] == 1 for s in sentences)
         originals = [s["original"] for s in sentences]
         assert "Basically" not in originals and "The curve of it" not in originals
         assert all(orig in SAMPLE_ESSAY for orig in originals) and all(s["band7_rewrite"] for s in sentences)
@@ -366,9 +385,10 @@ class TestLegacyMarkdownFallback:
         assert any(f["original_slice"] == "fo" and f["replacement"] == "of" for f in sentences[3]["inline_fixes"])
 
         model = review["model_essay"]
-        assert model["paragraph_count"] == 4
-        assert [p["role_kind"] for p in model["paragraphs"]] == ["intro", "overview", "body1", "body2"]
-        assert model["word_count"] >= 170 and len(review["next_rules"]) == 3
+        assert len(model["paragraphs"]) == 4
+        assert not ({"title", "word_count", "paragraph_count"} & set(model.keys()))
+        assert all("role_kind" not in p and "role_label" not in p for p in model["paragraphs"])
+        assert sum(len(p["text"].split()) for p in model["paragraphs"]) >= 170 and len(review["next_rules"]) == 3
 
     def test_corrupted_review_json_falls_back_to_feedback_md_without_crashing(
         self, tmp_path: Path

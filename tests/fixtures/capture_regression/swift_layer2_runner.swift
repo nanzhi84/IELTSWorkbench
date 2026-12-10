@@ -39,7 +39,6 @@ struct ObjectiveDraftSummary: Encodable {
     let distinctParts: [Int]
     let questionTypes: [String]
     let explanationCount: Int
-    let transcriptExcerptCount: Int
     let materialCount: Int
     let materials: [ObjectiveMaterialSummary]
 }
@@ -283,9 +282,6 @@ struct CaptureBenchmarkLayer2Runner {
                     questionTypes: Set(obj.items.map(\.questionType).filter { !$0.isEmpty }).sorted(),
                     explanationCount: obj.items.filter {
                         !$0.officialExplanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    }.count,
-                    transcriptExcerptCount: obj.items.filter {
-                        !$0.transcriptExcerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     }.count,
                     materialCount: obj.materials.count,
                     materials: obj.materials.map { mat in
