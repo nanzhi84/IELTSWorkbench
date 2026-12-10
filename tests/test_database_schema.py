@@ -64,6 +64,12 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "log_id", "part", "title", "subtitle", "content_blocks_json", "question_groups_json",
         "audio_url", "audio_local_path", "audio_duration_sec", "created_at", "updated_at",
     },
+    "review_drills": {
+        "id", "skill", "drill_kind", "log_id", "question_item_id", "writing_submission_id",
+        "speaking_session_id", "speaking_turn_id", "sort_order", "focus_label", "payload_json",
+        "explanation", "is_passed", "passed_at", "attempt_count", "last_attempt_at",
+        "created_at", "updated_at",
+    },
     "obs_sessions": {
         "session_id", "started_at", "ended_at", "app_version", "build_version",
         "git_sha", "os_version", "schema_version", "process_name",
@@ -92,6 +98,8 @@ EXPECTED_INDEXES: set[str] = {
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
     "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts", "idx_obs_perf_samples_session",
+    "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
+    "idx_review_drills_qitem", "idx_review_drills_sturn",
 }
 
 PRUNED_OBSOLETE_INDEXES: set[str] = {
@@ -216,7 +224,8 @@ class TestDatabaseInitialization:
             indexes = db_indexes(conn)
             assert EXPECTED_INDEXES.issubset(indexes), f"Missing indexes: {EXPECTED_INDEXES - indexes}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -472,6 +481,122 @@ class TestDatabaseIntegrityConstraints:
                 with pytest.raises(sqlite3.IntegrityError):
                     conn.execute("UPDATE study_clips SET priority = ? WHERE id = ?;", (invalid_p, default_id))
 
+    def test_review_drills_check_constraints_and_all_five_foreign_key_cascades(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "review_drills_fk.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            log_id = conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-10', 'listening', '剑18 Test 1 Listening', 32, 7.5);"
+            ).lastrowid
+            qitem_id = conn.execute(
+                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
+                "VALUES (?, 11, 2, 'wrong', 'museum', 0);",
+                (log_id,),
+            ).lastrowid
+            writing_id = conn.execute(
+                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status) "
+                "VALUES ('task2', 'C18 T1 W2', 'Prompt', 'Essay text.', 250, 'graded');"
+            ).lastrowid
+            speaking_id, _ = _insert_sample_speaking_session(conn)
+            turn_id = conn.execute(
+                "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript) "
+                "VALUES (?, 1, 1, 'Where do you live?', 'I live in a small town.');",
+                (speaking_id,),
+            ).lastrowid
+            conn.commit()
+
+            invalid_inserts = [
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, log_id, payload_json) VALUES ('vocab', 'cloze', ?, '{}');",
+                    (log_id,),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, log_id, payload_json) VALUES ('listening', 'spoken_short_answer', ?, '{}');",
+                    (log_id,),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, payload_json) VALUES ('speaking', 'cloze', ?, '{}');",
+                    (speaking_id,),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, log_id, writing_submission_id, payload_json) "
+                    "VALUES ('listening', 'cloze', ?, ?, '{}');",
+                    (log_id, writing_id),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, question_item_id, payload_json) "
+                    "VALUES ('writing', 'cloze', ?, ?, '{}');",
+                    (writing_id, qitem_id),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, log_id, payload_json) "
+                    "VALUES ('speaking', 'spoken_short_answer', ?, ?, '{}');",
+                    (speaking_id, log_id),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, payload_json, is_passed) "
+                    "VALUES ('writing', 'cloze', ?, '{}', 2);",
+                    (writing_id,),
+                ),
+            ]
+            for sql, params in invalid_inserts:
+                with pytest.raises(sqlite3.IntegrityError):
+                    conn.execute(sql, params)
+
+            d_log_only = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, log_id, sort_order, payload_json) "
+                "VALUES ('listening', 'cloze', ?, 0, '{}');",
+                (log_id,),
+            ).lastrowid
+            d_qitem = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, log_id, question_item_id, sort_order, payload_json) "
+                "VALUES ('listening', 'cloze', ?, ?, 1, '{}');",
+                (log_id, qitem_id),
+            ).lastrowid
+            d_writing = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, sort_order, payload_json) "
+                "VALUES ('writing', 'cloze', ?, 0, '{}');",
+                (writing_id,),
+            ).lastrowid
+            d_sess_only = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, sort_order, payload_json) "
+                "VALUES ('speaking', 'spoken_short_answer', ?, 0, '{}');",
+                (speaking_id,),
+            ).lastrowid
+            d_turn = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order, payload_json) "
+                "VALUES ('speaking', 'spoken_short_answer', ?, ?, 1, '{}');",
+                (speaking_id, turn_id),
+            ).lastrowid
+            conn.commit()
+            assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 5
+
+            conn.execute("DELETE FROM question_items WHERE id = ?;", (qitem_id,))
+            conn.commit()
+            remaining_ids = {r[0] for r in conn.execute("SELECT id FROM review_drills;").fetchall()}
+            assert d_qitem not in remaining_ids and d_log_only in remaining_ids
+
+            conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
+            conn.commit()
+            remaining_ids = {r[0] for r in conn.execute("SELECT id FROM review_drills;").fetchall()}
+            assert d_log_only not in remaining_ids
+
+            conn.execute("DELETE FROM writing_submissions WHERE id = ?;", (writing_id,))
+            conn.commit()
+            remaining_ids = {r[0] for r in conn.execute("SELECT id FROM review_drills;").fetchall()}
+            assert d_writing not in remaining_ids
+
+            conn.execute("DELETE FROM speaking_turns WHERE id = ?;", (turn_id,))
+            conn.commit()
+            remaining_ids = {r[0] for r in conn.execute("SELECT id FROM review_drills;").fetchall()}
+            assert d_turn not in remaining_ids and d_sess_only in remaining_ids
+
+            conn.execute("DELETE FROM speaking_sessions WHERE id = ?;", (speaking_id,))
+            conn.commit()
+            assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 0
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+
 
 class TestSchemaV5Migration:
     def test_legacy_v4_0_database_migrates_idempotently_to_v5_0(self, tmp_path: Path) -> None:
@@ -502,7 +627,7 @@ class TestSchemaV5Migration:
             for tbl, exp_cols in EXPECTED_TABLES.items():
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings["schema_version"] == "8.1" and settings["return_date"] == "2027-04-15"
+            assert settings["schema_version"] == "9.0" and settings["return_date"] == "2027-04-15"
             assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
                 "剑16 Test 1 Passage 2",
                 9,
@@ -545,7 +670,7 @@ class TestSchemaV5Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
             assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
                 "不要和 monument 混淆", "", 0, 0, None
             )
@@ -592,8 +717,8 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             cols = table_columns(conn, "writing_submissions")
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute(
                 "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
                 "FROM writing_submissions WHERE id = 1;"
@@ -695,8 +820,8 @@ class TestSchemaV7Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
@@ -770,8 +895,8 @@ class TestSchemaV8Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             plans_cols, tasks_cols = table_columns(conn, "plans"), table_columns(conn, "plan_tasks")
             assert plans_cols == EXPECTED_TABLES["plans"] and tasks_cols == EXPECTED_TABLES["plan_tasks"]
@@ -817,8 +942,8 @@ class TestSchemaV8Migration:
         stats_res = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         assert stats_res.returncode == 0, f"ielts-cli db-stats failed: {stats_res.stdout}\n{stats_res.stderr}"
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "plans") == EXPECTED_TABLES["plans"]
             assert table_columns(conn, "plan_tasks") == EXPECTED_TABLES["plan_tasks"]
@@ -827,6 +952,74 @@ class TestSchemaV8Migration:
                 "复盘 剑16 Test 2 阅读",
                 "review:reading?test=剑16%20Test%202",
                 0,
+            )
+
+
+class TestSchemaV9Migration:
+    @pytest.mark.parametrize(
+        ("source_schema_ver", "source_user_ver", "runner"),
+        [
+            pytest.param("8.0", 800, "python", id="v8_0_to_v9_0_python"),
+            pytest.param("8.1", 801, "python", id="v8_1_to_v9_0_python"),
+            pytest.param("8.0", 800, "swift", id="v8_0_to_v9_0_swift"),
+            pytest.param("8.1", 801, "swift", id="v8_1_to_v9_0_swift"),
+        ],
+    )
+    def test_v8_databases_migrate_idempotently_to_v9_0_preserving_records(
+        self, tmp_path: Path, source_schema_ver: str, source_user_ver: int, runner: str
+    ) -> None:
+        db_path = tmp_path / f"legacy_{source_user_ver}_{runner}.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                f"""
+                DROP TABLE IF EXISTS review_drills;
+                INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score, total_questions)
+                VALUES (10, '2026-12-09', 'reading', '剑18 Test 2 Passage 1', 11, 7.0, 13);
+                INSERT INTO question_items (id, log_id, q_num, part, user_answer, correct_answer, is_correct, agy_diagnosis)
+                VALUES (100, 10, 5, 1, 'FALSE', 'TRUE', 0, 'Existing reading diagnosis');
+                INSERT INTO writing_submissions (id, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall)
+                VALUES (20, 'task2', 'C18 T2 W2', 'Prompt', 'Preserved essay body.', 260, 'graded', 6.5);
+                INSERT INTO speaking_sessions (id, practiced_date, topic_title, status, band_overall)
+                VALUES (30, '2026-12-09', 'Work & Routine', 'graded', 6.5);
+                INSERT INTO speaking_turns (id, session_id, part, turn_order, examiner_question, user_transcript)
+                VALUES (300, 30, 1, 1, 'What do you do?', 'I work as a software engineer.');
+                UPDATE settings SET value = '{source_schema_ver}' WHERE key = 'schema_version';
+                PRAGMA user_version = {source_user_ver};
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.commit()
+            assert "review_drills" not in db_tables(conn)
+
+        if runner == "python":
+            init_db(db_path)
+            init_db(db_path)
+        else:
+            res1 = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res1.returncode == 0, f"Swift migration pass 1 failed: {res1.stdout}\n{res1.stderr}"
+            res2 = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
+            assert res2.returncode == 0, f"Swift migration pass 2 failed: {res2.stdout}\n{res2.stderr}"
+
+        with _open(db_path) as conn:
+            assert db_tables(conn) == set(EXPECTED_TABLES.keys())
+            assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
+            assert EXPECTED_INDEXES.issubset(db_indexes(conn))
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+            assert conn.execute("SELECT test_name, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
+                "剑18 Test 2 Passage 1", 7.0
+            )
+            assert conn.execute("SELECT agy_diagnosis FROM question_items WHERE id = 100;").fetchone() == (
+                "Existing reading diagnosis",
+            )
+            assert conn.execute("SELECT essay_text FROM writing_submissions WHERE id = 20;").fetchone() == (
+                "Preserved essay body.",
+            )
+            assert conn.execute("SELECT user_transcript FROM speaking_turns WHERE id = 300;").fetchone() == (
+                "I work as a software engineer.",
             )
 
 

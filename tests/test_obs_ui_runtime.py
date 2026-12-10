@@ -431,7 +431,7 @@ class TestGUIRuntimeObservabilitySmoke:
         sess = sessions[0]
         assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
-        assert sess["schema_version"] == "8.1", f"Expected schema_version == '8.1', got {sess['schema_version']!r}"
+        assert sess["schema_version"] == "9.0", f"Expected schema_version == '9.0', got {sess['schema_version']!r}"
 
         launch_by_metric = {
             r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"

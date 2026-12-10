@@ -91,7 +91,7 @@ class TestObservabilitySchemaAndMigration:
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs;").fetchone() == (
                 "Cambridge 18 Test 2", 32, 7.5
             )
@@ -755,7 +755,7 @@ class TestTrueReadOnlyCLIContract:
                 "INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha, "
                 "os_version, schema_version, process_name) "
                 "VALUES ('sess-ro-1', '2026-12-10T01:00:00.000Z', '2026-12-10T01:05:00.000Z', '1.0', '31', 'abc123', "
-                "'macOS', '8.1', 'IELTSWorkbench');"
+                "'macOS', '9.0', 'IELTSWorkbench');"
             )
             conn.execute(
                 "INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json) "
@@ -796,6 +796,7 @@ class TestTrueReadOnlyCLIContract:
                 ["obs-runs", "--db", str(db_path)],
                 ["obs-sessions", "--db", str(db_path)],
                 ["obs-raw-capture", "--db", str(db_path), "--id", str(raw_id)],
+                ["review-drills-inspect", "--db", str(db_path)],
             ]
             results: dict[str, Any] = {}
             for cmd in commands:
@@ -813,6 +814,7 @@ class TestTrueReadOnlyCLIContract:
             assert results["obs-sessions"]["count"] == 1
             assert results["obs-raw-capture"]["id"] == raw_id
             assert results["obs-raw-capture"]["related_run_ids"] == ["run-ro-1"]
+            assert results["review-drills-inspect"]["total_count"] == 0
 
             assert sorted(os.listdir(ro_dir)) == entries_before, "Read-only CLI created sidecar/new files!"
             assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sha_before, "Read-only CLI modified DB bytes!"
@@ -831,6 +833,7 @@ class TestTrueReadOnlyCLIContract:
             ["obs-runs", "--db", str(missing_db)],
             ["obs-sessions", "--db", str(missing_db)],
             ["obs-raw-capture", "--db", str(missing_db), "--id", "1"],
+            ["review-drills-inspect", "--db", str(missing_db)],
         ):
             res = run_cli_raw(cmd, raw_input="", db_path=missing_db)
             assert res.returncode != 0, f"{cmd[0]} unexpectedly succeeded on missing DB"
@@ -913,8 +916,10 @@ class TestObsAuditPushdownAndSubcommands:
         for ro_name in (
             "db-health", "db-stats", "obs-audit", "obs-summary", "obs-perf",
             "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture", "obs-crash-reports", "obs-audit-draft",
+            "review-drills-inspect",
         ):
             assert ro_name in cmd_by_name and cmd_by_name[ro_name]["read_only"] is True
+        assert "review-drills-sync" in cmd_by_name and cmd_by_name["review-drills-sync"]["read_only"] is False
         single_help = run_cli_json(["--help", "--command", "db-health"])
         assert single_help["command_count"] == 1 and single_help["commands"][0]["name"] == "db-health"
 
@@ -930,7 +935,7 @@ class TestObsAuditPushdownAndSubcommands:
                 """
                 INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha,
                     os_version, schema_version, process_name)
-                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '8.1', 'IELTSWorkbench');
+                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '9.0', 'IELTSWorkbench');
                 """,
                 [
                     ("sess-old", "2020-01-01T00:00:00.000Z", "2020-01-01T00:10:00.000Z"),
@@ -988,7 +993,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 801 and health["schema_version"] == "8.1"
+        assert health["user_version"] == 900 and health["schema_version"] == "9.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]

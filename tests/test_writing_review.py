@@ -238,8 +238,8 @@ class TestWritingReviewMigrationAndRoundTrip:
 
         with open_conn(db_path) as conn:
             assert "review_json" in table_columns(conn, "writing_submissions")
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.0",)
 
     def test_review_json_update_and_inspect_round_trip_preserves_immutable_fields(
         self, tmp_path: Path

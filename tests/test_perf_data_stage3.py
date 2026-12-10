@@ -336,7 +336,7 @@ class TestSchemaIndexPruningAndQueryPlans:
         run_cli_json("practice-logs", raw_input="", db_path=db_path)
         run_cli_json(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (900,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
             idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
             idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}
@@ -448,6 +448,64 @@ class TestSchemaIndexPruningAndQueryPlans:
             }
             for sql, expected_index in v81_checks:
                 assert expected_index in existing_indexes, f"Missing v8.1 index: {expected_index}"
+                joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+                assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
+                assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
+
+    def test_v90_review_drills_partial_indexes_hit_explain_query_plan(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "v90_review_drills_plans.db"
+        init_db(db_path, timeout=15.0)
+        run_cli_json("practice-logs", raw_input="", db_path=db_path)
+
+        v90_checks = [
+            (
+                "SELECT id, sort_order, is_passed FROM review_drills "
+                "WHERE log_id = 1 ORDER BY sort_order ASC, id ASC;",
+                "idx_review_drills_log",
+            ),
+            (
+                "SELECT log_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "FROM review_drills WHERE log_id IS NOT NULL AND skill = 'listening' GROUP BY log_id;",
+                "idx_review_drills_log",
+            ),
+            (
+                "SELECT id, sort_order, is_passed FROM review_drills "
+                "WHERE writing_submission_id = 1 ORDER BY sort_order ASC, id ASC;",
+                "idx_review_drills_writing",
+            ),
+            (
+                "SELECT writing_submission_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "FROM review_drills WHERE writing_submission_id IS NOT NULL GROUP BY writing_submission_id;",
+                "idx_review_drills_writing",
+            ),
+            (
+                "SELECT id, sort_order, is_passed FROM review_drills "
+                "WHERE speaking_session_id = 1 ORDER BY sort_order ASC, id ASC;",
+                "idx_review_drills_speaking",
+            ),
+            (
+                "SELECT speaking_session_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "FROM review_drills WHERE speaking_session_id IS NOT NULL GROUP BY speaking_session_id;",
+                "idx_review_drills_speaking",
+            ),
+            (
+                "SELECT id FROM review_drills WHERE question_item_id = 10;",
+                "idx_review_drills_qitem",
+            ),
+            (
+                "SELECT id FROM review_drills WHERE speaking_turn_id = 20;",
+                "idx_review_drills_sturn",
+            ),
+        ]
+        with open_conn(db_path) as conn:
+            existing_indexes = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_%';"
+                ).fetchall()
+            }
+            for sql, expected_index in v90_checks:
+                assert expected_index in existing_indexes, f"Missing v9.0 index: {expected_index}"
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
