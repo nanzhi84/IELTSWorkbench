@@ -89,6 +89,7 @@
   const lower = (v) => String(v || "").toLowerCase();
   const strVal = (v) => (typeof v === "string" ? v : "");
   const isEl = (n) => Boolean(n && n.nodeType === 1);
+  const isConnectedEl = (n) => isEl(n) && n.isConnected !== false;
   const upperTag = (el) => String(el?.tagName || "").toUpperCase();
   const tryRun = (fn, fallback) => {
     try { return fn(); } catch (_) { return fallback; }
@@ -147,7 +148,8 @@
     return Boolean(el?.style && (lower(el.style.display) === "none" || lower(el.style.visibility) === "hidden"));
   };
   const safeComputedStyle = (el, requireReal) =>
-    el && (!requireReal || (isEl(el) && isRealDomElement(el))) && typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+    el && (!requireReal || (isEl(el) && isRealDomElement(el))) &&
+    typeof window !== "undefined" && typeof window.getComputedStyle === "function"
       ? tryRun(() => window.getComputedStyle(el), null) : null;
   const indexOfExactOrCI = (hay, needle) => {
     const idx = hay.indexOf(needle);
@@ -173,6 +175,9 @@
   const isWritingSubmitEntry = (entry, lowerUrl) =>
     (lowerUrl || lower(entry?.url)).includes("saveusernote") &&
     isFormalWritingSubmit(resolveUrl(entry.url), entry.request_body, entry.body);
+  const isWritingApiUrl = (u) => isWritingReadUrl(u, true) || u.includes("saveusernote");
+  const isSpeakApiUrl = (u) => u.includes("submitoralanswer") || u.includes("recordingwall/") || u.includes("orderquestionlist");
+  const isSpeakingResultApiUrl = (u) => /submitoralanswer|recordingwall\/(?:getanswerbyresultid|studentlist)/.test(u);
   const isQuestionEndpointUrl = (u, includeNextData) =>
     u.includes("getquestiondata") || u.includes("getquestionbycode") || u.includes("getquestioninfosby") ||
     (includeNextData && u.includes("/_next/data/"));
@@ -534,10 +539,8 @@
     return extractWritingRecordsFromBody(respBody).some(okRec) || (isObj(reqBodyParsed) && okRec(reqBodyParsed));
   };
 
-  const isSpeakingRoute = (rawUrl) => {
-    const normPath = normPathOf(rawUrl);
-    return Boolean(normPath) && !isCatalogPathname(normPath) && /^\/ielts\/speak(?:\/|$)/i.test(normPath);
-  };
+  const isSpeakingPath = (normPath) => Boolean(normPath) && !isCatalogPathname(normPath) && /^\/ielts\/speak(?:\/|$)/i.test(normPath);
+  const isSpeakingRoute = (rawUrl) => isSpeakingPath(normPathOf(rawUrl));
   const isSpeakingQueryParam = (rawUrl, param, expected) => {
     const parsed = resolveUrl(rawUrl || safeHref());
     return Boolean(parsed && isSpeakingRoute(parsed.href) && lower(qParamOf(parsed, [param])) === expected);
@@ -548,10 +551,8 @@
     if (!entry || !routeKey) return false;
     const reqPKey = lower(entry.__requestPassageKey || entry.request_passage_key).trim();
     if (reqPKey && passageKeysConflict(routeKey, reqPKey)) return true;
-    const u = lower(entry.url);
-    const isSpkApi = u.includes("submitoralanswer") || u.includes("recordingwall/") || u.includes("orderquestionlist");
-    const entryPKey = isSpkApi ? lower(entry.__passageKey || entry.passage_key).trim() : "";
-    return Boolean(entryPKey && passageKeysConflict(routeKey, entryPKey));
+    const entryPKeyVal = isSpeakApiUrl(lower(entry.url)) ? entryPKey(entry).trim() : "";
+    return Boolean(entryPKeyVal && passageKeysConflict(routeKey, entryPKeyVal));
   }
 
   function isSpeakingQueryOnlyReplace(prevHref, nextHref) {
@@ -724,7 +725,7 @@
 
   function forEachRoutePinnedEntry(ctx, visitor, opts) {
     if (!pinnedCacheByPassage.size || !ctx || ctx.isCatalog) return false;
-    const isPart23 = opts?.checkPart23 && isSpeakingPart23Route(ctx.href);
+    const isPart23 = Boolean(opts?.checkPart23 && ctx.isSpeakPart23);
     const incR2 = Boolean(opts?.includeResultId2);
     const scanBucket = (bucket, requireMatch) => {
       for (const entry of bucket ? bucket.values() : []) {
@@ -821,8 +822,7 @@
     networkCache.splice(insertAt, 0, entry);
     while (networkCache.length > MAX_CACHE_ENTRIES) {
       const eu = lower(networkCache.shift()?.url);
-      if (eu && (isObjectiveResultUrl(eu) || isWritingReadUrl(eu, false) ||
-        /submitoralanswer|recordingwall\/(?:getanswerbyresultid|studentlist)/.test(eu))) {
+      if (eu && (isObjectiveResultUrl(eu) || isWritingReadUrl(eu, false) || isSpeakingResultApiUrl(eu))) {
         bridgeDiagnostics.evicted_result_api += 1;
       }
     }
@@ -849,8 +849,8 @@
     if (!routeKey) return false;
     if (isSpeakPart23) return entryConflictsWithPart23Route(e, routeKey);
     if (isMockMulti) return false;
-    const entryPKey = lower(e.passage_key || e.__passageKey);
-    return Boolean(entryPKey && passageKeysConflict(routeKey, entryPKey));
+    const pKey = entryPKey(e);
+    return Boolean(pKey && passageKeysConflict(routeKey, pKey));
   }
 
   const getMessageHandler = (name) => tryRun(() => {
@@ -863,8 +863,9 @@
   const isSummaryHubRoute = (rawUrl) => /\/ielts\/(?:mock|newmock|paper)\/result(\/|$)/.test(lowerPathnameOf(rawUrl));
   const isResultRoute = (rawUrl) => /\/(?:result|analysis|write\/report|report)(\/|$)/.test(lowerPathnameOf(rawUrl));
   const isAutoCaptureResultRoute = (rawUrl) => isResultRoute(rawUrl) && !isEndSummaryRoute(rawUrl) && !isSummaryHubRoute(rawUrl);
-  const isMockMultiPartRoute = (rawUrl) =>
-    /\/ielts\/(?:mock|newmock|paper)(?:\/|$)|\/analysis\/(?:listen|read|write|speak)(?:\/|$)/.test(normPathOf(rawUrl));
+  const isMockMultiPath = (p) =>
+    /\/ielts\/(?:mock|newmock|paper)(?:\/|$)|\/analysis\/(?:listen|read|write|speak)(?:\/|$)/.test(p);
+  const isMockMultiPartRoute = (rawUrl) => isMockMultiPath(normPathOf(rawUrl));
 
   function isEligibleForAutoCaptureFailure(rawUrl) {
     const href = rawUrl || safeHref();
@@ -966,6 +967,10 @@
 
   const routeMatchesResultId = (rid, ctx) =>
     Boolean(rid && ((ctx?.resultId && rid === ctx.resultId) || (ctx?.resultId2 && rid === ctx.resultId2)));
+  const hasConflictingResultId = (rid, ctx, skipMockMulti = false) => Boolean(
+    rid && ctx && !ctx.isSpeakPart23 && !(skipMockMulti && ctx.isMockMulti) &&
+    (ctx.resultId || ctx.resultId2) && !routeMatchesResultId(rid, ctx)
+  );
 
   function isExactResultIdMatchedEntry(entry, ctx) {
     if (!entry || !ctx || !isObjectiveResultUrl(lower(entry.url))) return false;
@@ -987,20 +992,15 @@
     const href = safeHref();
     if (isEndSummaryRoute(href) || isSummaryHubRoute(href)) return false;
     const ctx = buildCurrentRouteContext(href);
-    const isMockMulti = isMockMultiPartRoute(href);
-    const isSpeakPart23 = isSpeakingPart23Route(href);
     const allowExact = isAutoCaptureResultRoute(href);
-    const hasConflictRid = (entry) => {
-      if (isSpeakPart23 || isMockMulti || !ctx || (!ctx.resultId && !ctx.resultId2)) return false;
-      const rid = entryRid(entry);
-      return Boolean(rid && !routeMatchesResultId(rid, ctx));
-    };
+    const hasConflictRid = (entry) => hasConflictingResultId(entryRid(entry), ctx, true);
 
     for (let i = networkCache.length - 1; i >= 0; i -= 1) {
       const entry = networkCache[i];
       if (!entry || hasConflictRid(entry)) continue;
       const exactMatch = allowExact && isExactResultIdMatchedEntry(entry, ctx);
-      if (ctx?.key && (!exactMatch || isSpeakPart23) && entryConflictsForPayload(entry, ctx.key, isMockMulti, isSpeakPart23)) continue;
+      if (ctx?.key && (!exactMatch || ctx.isSpeakPart23) &&
+        entryConflictsForPayload(entry, ctx.key, ctx.isMockMulti, ctx.isSpeakPart23)) continue;
       const meta = extractNetworkEntryMetadata(entry.url, entry.body);
       if (meta && ctx && metaConflictsWithCurrentRoute(meta, ctx)) continue;
       if (isEntryResultResponse(entry, threshold, allowExact, ctx)) return true;
@@ -1239,13 +1239,6 @@
     };
   }
 
-  function fastHashString(str) {
-    let h = 2166136261;
-    const s = String(str || "");
-    for (let i = 0; i < s.length; i += 1) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
-    return (h >>> 0).toString(36);
-  }
-
   function computePayloadStructuralHash(fingerprint, payload) {
     if (!isObj(payload)) return "";
     return tryRun(() => {
@@ -1264,7 +1257,7 @@
       const fmt = (list) =>
         list.filter(Boolean).map((e) => `${e.method || ""}:${e.url || ""}:${e.status || ""}:${e.timestamp || ""}`).join("|");
       const excerpt = String(dom.text_excerpt || "");
-      return fastHashString([
+      return fnv1aHex([
         fingerprint, payload.source_url || payload.url || "", payload.skill_hint || "", dom.title || "", dom.score_summary || "",
         excerpt.length, excerpt.slice(0, 64), excerpt.slice(-64),
         rows.length, rows.filter(Boolean).map((r) => `${r.q_num || ""}:${r.user_answer || ""}:${r.correct_answer || ""}`).join("|"),
@@ -1360,7 +1353,7 @@
       if (!isAutoCaptureResultRoute(safeHref())) return stopResultDomObserver(true);
       if (deferOnHidden("resultDom", () => pendingResultMutationNodes.clear()) || !pendingResultMutationNodes.size) return;
       const sawResultNode = Array.from(pendingResultMutationNodes).some((node) =>
-        isEl(node) && node.isConnected !== false && (
+        isConnectedEl(node) && (
           /(?:question|answer|result|lyric|stem|text-box)/.test(lower(node.className)) || node.tagName === "TEXTAREA" ||
           Boolean(node.querySelector?.('.question-item, input[id^="titleNum"], [class*="my-answer"], [class*="stem-question"]'))
         )
@@ -1868,18 +1861,21 @@
     if (typeof result.logged_in === "boolean") {
       postLoginStateToHost(result.logged_in, result.confidence, reason ? `${result.source}:${reason}` : result.source);
       if (!loginRoute.dxPortalOpen && isSettledLoginConfidence(result.confidence)) stopLoginHydrationObserver();
-      else if (result.confidence === "dom_sidebar_logout" && !activeObs.loginHydration) {
-        startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, true);
-      }
-    } else if (result.state === "loading" && !activeObs.loginHydration) startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, true);
+    }
+    if ((result.confidence === "dom_sidebar_logout" || result.state === "loading") && !activeObs.loginHydration) {
+      startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, true);
+    }
     return result;
   }
 
   const checkLoginState = (reason) => checkAndReportLoginState(reason || "manual");
-
-  function armLoginHydrationStopTimer() {
+  const clearLoginStopTimer = () => {
     pendingVis.loginStop = false;
     clearTimer("loginHydrationStop");
+  };
+
+  function armLoginHydrationStopTimer() {
+    clearLoginStopTimer();
     if (!activeObs.loginHydration || deferOnHidden("loginStop")) return;
     const elapsed = loginObserverStartedAt > 0 ? Math.max(0, safePerfNow() - loginObserverStartedAt) : 0;
     setTimer("loginHydrationStop", Math.max(0, loginObserverCapMs - elapsed), () => {
@@ -1888,8 +1884,7 @@
   }
 
   function stopLoginHydrationObserver() {
-    pendingVis.loginStop = false;
-    clearTimer("loginHydrationStop");
+    clearLoginStopTimer();
     stopFlaggedSub("loginHydration", "login_hydration");
   }
 
@@ -1909,10 +1904,10 @@
 
   function attachLoginContainerObservers() {
     if (!canObserveLogin(false)) return;
-    const containers = safeQueryAll(LOGIN_CONTAINER_SELECTOR).filter((c) => isEl(c) && c.isConnected !== false);
+    const containers = safeQueryAll(LOGIN_CONTAINER_SELECTOR).filter(isConnectedEl);
     if (!containers.length) return;
     const existing = containerObserverEntries.get("login_containers");
-    const next = new Set(Array.from(existing?.elements || []).filter((el) => isEl(el) && el.isConnected !== false));
+    const next = new Set(Array.from(existing?.elements || []).filter(isConnectedEl));
     const prevSize = next.size;
     containers.forEach((c) => next.add(c));
     if (existing && next.size === prevSize) return;
@@ -2400,16 +2395,14 @@
     if (!isQuestionEndpointUrl(u, true) && !isObjectiveResultUrl(u) && !isWritingReadUrl(u, false) && !spk) return;
     const ctx = buildCurrentRouteContext(href);
     if (!ctx || ctx.isCatalog) return;
-    const isSpeakRoute = isSpeakingRoute(href);
-    const isSpeakPart23 = isSpeakingPart23Route(href);
-    if (isSpeakPart23 && ctx.key && requestPassageKey && passageKeysConflict(ctx.key, requestPassageKey)) return;
+    if (ctx.isSpeakPart23 && ctx.key && requestPassageKey && passageKeysConflict(ctx.key, requestPassageKey)) return;
     const meta = precomputedMeta !== undefined ? precomputedMeta : extractNetworkEntryMetadata(rawUrl, body);
     if (meta && metaConflictsWithCurrentRoute(meta, ctx)) return;
     const entryEntityId = meta?.entityId || extractPrimaryRouteId(rawUrl) || "";
     const entryResultId = meta?.resultId || extractRouteResultId(rawUrl) || "";
-    if ((!isSpeakPart23 && ctx.entityId && entryEntityId && entryEntityId !== ctx.entityId) ||
+    if ((!ctx.isSpeakPart23 && ctx.entityId && entryEntityId && entryEntityId !== ctx.entityId) ||
       (ctx.resultId && entryResultId && !routeMatchesResultId(entryResultId, ctx))) return;
-    const col = createMediaCollector(isSpeakRoute);
+    const col = createMediaCollector(ctx.isSpeakRoute);
     if (spk) spk.items.forEach((it) => col.addAudio(it.url, true));
     else col.addFromObj(body);
     col.flush();
@@ -2674,8 +2667,6 @@
     const d = doc();
     const headings = Array.from(new Set(safeQueryAll("h1, h2, h3").map((n) => elementText(n)).filter(Boolean))).slice(0, 20);
     const pageTitle = cleanText(d?.title || "");
-    const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]'));
-    const paperTitle = elementText(safeQueryFirst(".paper-title"));
     const transcriptCol = makeUniqueCollector(10);
     const rawTNodes = safeQueryAll(clsSel(["lyric-wrap", "lyric-wrap-read", "transcript"])).filter((n) => !isHiddenOrClutter(n));
     const nodeContains = (p, c) =>
@@ -2688,14 +2679,15 @@
     const nextDataQuestion = extractCurrentNextDataQuestion();
     const nextDataSpeakingList = extractCurrentNextDataSpeakingList();
     const firstSpk = asArr(nextDataSpeakingList)[0] || null;
-    const resolvedDomTitle =
-      inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) ||
-      cleanSourceTestTitle(
+    const resolvedDomTitle = inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) || (() => {
+      const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]'));
+      const paperTitle = elementText(safeQueryFirst(".paper-title"));
+      const areaTitle = elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]'));
+      return cleanSourceTestTitle(
         nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName ||
-        bannerTitle || paperTitle ||
-        elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]')) ||
-        headings[0] || pageTitle
+        bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle
       ) || bannerTitle || paperTitle || headings[0] || pageTitle;
+    })();
     const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null);
     const nd = readRawNextData();
     return {
@@ -2902,7 +2894,7 @@
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const entry = list[i];
       const u = lower(entry?.url);
-      if (!u || !(isQuestionEndpointUrl(u, false) || u.includes("saveusernote") || isWritingReadUrl(u, true))) continue;
+      if (!u || !(isQuestionEndpointUrl(u, false) || isWritingApiUrl(u))) continue;
       const reqBody = isObj(entry.request_body) ? entry.request_body : null;
       const body = isObj(entry.body) ? entry.body : null;
       const data = body
@@ -2959,16 +2951,15 @@
     const parsedPage = resolveUrl(sourceUrl);
     const entries = Array.isArray(cachedResponses) ? cachedResponses : networkCache;
     const routeCtx = buildCurrentRouteContext(sourceUrl);
-    const isMockMulti = isMockMultiPartRoute(sourceUrl);
-    const isSpeakPart23 = isSpeakingPart23Route(sourceUrl);
-    const isMultiEntity = isMockMulti || isSpeakPart23;
+    const { isMockMulti, isSpeakPart23, isMultiEntity } = routeCtx;
     const scopeMockWriting = skillTag === "writing" && Boolean(
-      parsedPage && (isMockMultiPartRoute(parsedPage.href) || qParamOf(parsedPage, ["taskType", "task_type", "task"]))
+      parsedPage && (isMockMulti || qParamOf(parsedPage, ["taskType", "task_type", "task"]))
     );
     const isCrossNsPair = (a, b) => {
       if (!a || !b || a === b) return false;
       const aNum = /^\d+$/.test(a);
-      return aNum !== /^\d+$/.test(b) && ((aNum ? b : a).includes("ielts") || (aNum ? b : a).includes("_"));
+      const other = aNum ? b : a;
+      return aNum !== /^\d+$/.test(b) && (other.includes("ielts") || other.includes("_"));
     };
 
     const compatibleEntries = entries.filter((entry) => {
@@ -2981,23 +2972,22 @@
         const shortSeg = skillTag === "writing" ? "write" : "speak";
         if (lowerEntryUrl.includes("gettestresultinfobyresultid") || lowerEntryUrl.includes("listtestresult")) return false;
         if (meta?.skillSeg && meta.skillSeg !== shortSeg && meta.skillSeg !== skillTag) return false;
-        if (pKey && (skillTag === "writing" ? /^(?:listen|read|speak):/ : /^(?:listen|read|write):/).test(pKey)) return false;
+        if (pKey && /^(?:listen|read|write|speak):/.test(pKey) && !pKey.startsWith(`${shortSeg}:`)) return false;
       } else if ((skillTag === "listening" || skillTag === "reading") &&
-        pKey && routeCtx?.skillSeg && !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) {
+        pKey && routeCtx.skillSeg && !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) {
         return false;
       }
-      if ((meta && routeCtx && metaConflictsWithCurrentRoute(meta, routeCtx)) ||
-        (routeCtx?.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
+      if ((meta && metaConflictsWithCurrentRoute(meta, routeCtx)) ||
+        (routeCtx.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
       const entryEntityId = normalizeEntityToken(entry.__entityId || entry.entity_id || meta?.entityId || "");
-      if (!isMultiEntity && routeCtx?.entityId && entryEntityId && entryEntityId !== routeCtx.entityId &&
+      if (!isMultiEntity && routeCtx.entityId && entryEntityId && entryEntityId !== routeCtx.entityId &&
         !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
       const entryResultId = entryRid(entry) || normalizeEntityToken(meta?.resultId || "");
-      const matchesRouteResult = routeMatchesResultId(entryResultId, routeCtx);
-      if (!isSpeakPart23 && (routeCtx?.resultId || routeCtx?.resultId2) && entryResultId && !matchesRouteResult) return false;
+      if (hasConflictingResultId(entryResultId, routeCtx)) return false;
       if (typeof entry.__seq === "number" && route.enteredSeq > 0 && entry.__seq <= route.enteredSeq) {
         const epk = String(entry.__passageKey || entry.passage_key || "");
-        const keep = (routeCtx?.key && epk === routeCtx.key) ||
-          (routeCtx?.entityId && entryEntityId === routeCtx.entityId) || matchesRouteResult;
+        const keep = (routeCtx.key && epk === routeCtx.key) || (routeCtx.entityId && entryEntityId === routeCtx.entityId) ||
+          routeMatchesResultId(entryResultId, routeCtx);
         if (!keep) return false;
       }
       return true;
@@ -3006,18 +2996,12 @@
     if (skillTag === "speaking") {
       const scope = isSpeakPart23 || compatibleEntries.some((e) => lower(e?.url).includes("orderquestionlist")) ? "part23" : "q";
       const firstSpk = dom?.next_data_speaking_list?.[0];
-      const entityId = (isValidEntity(routeCtx?.entityId) && routeCtx.entityId) ||
+      const entityId = (isValidEntity(routeCtx.entityId) && routeCtx.entityId) ||
         (firstSpk && normalizeEntityToken(firstSpk.id || firstSpk.parentQuestionCode || firstSpk.serialNumber || "")) ||
-        (routeCtx?.serialNumber && normalizeEntityToken(routeCtx.serialNumber)) || `h${fnv1aHex(String(sourceUrl || ""))}`;
-      let latestTimeMs = 0;
-      extractSpeakingRecordingMapFromEntries(compatibleEntries, sourceUrl, routeCtx?.key || "").forEach((rec) => {
-        if (typeof rec?.timeMs === "number" && rec.timeMs > latestTimeMs) latestTimeMs = rec.timeMs;
-      });
-      if (latestTimeMs <= 0) {
-        for (const u of asArr(dom?.speaking?.recorded_audio_urls)) {
-          latestTimeMs = Math.max(latestTimeMs, extractTimestampFromRecordingUrl(u));
-        }
-      }
+        (routeCtx.serialNumber && normalizeEntityToken(routeCtx.serialNumber)) || `h${fnv1aHex(String(sourceUrl || ""))}`;
+      const recMap = extractSpeakingRecordingMapFromEntries(compatibleEntries, sourceUrl, routeCtx.key || "");
+      const latestTimeMs = Math.max(0, ...Array.from(recMap.values(), (r) => (typeof r?.timeMs === "number" ? r.timeMs : 0))) ||
+        Math.max(0, ...asArr(dom?.speaking?.recorded_audio_urls).map(extractTimestampFromRecordingUrl));
       const dateStr = (latestTimeMs > 0 ? formatLocalDateYMD(latestTimeMs) : "") || formatLocalDateYMD(new Date()) || "unknown";
       return `koolearn:speaking:${scope}:${entityId}:${dateStr}`;
     }
@@ -3073,7 +3057,7 @@
               if (cleanText(stem)) rawPrompt = stem;
             }
             const p = lower(cleanText(
-              cleanText(stripHtmlOrDecodeEntities(rawPrompt))
+              stripHtmlOrDecodeEntities(rawPrompt).trim()
                 .replace(/^you\s+should\s+spend\s+about\s+\d+\s+minutes?\s+on\s+this\s+task\.?\s*/i, "")
             ));
             return p ? `prompt:${p.slice(0, 300)}` : lower(cleanSourceTestTitle(dom?.title || ""));
@@ -3711,19 +3695,22 @@
       return fullName || treeName || questionName || serialNumber ? { treeName, fullName, questionName } : null;
     };
 
+    const buildFromPair = (kind, a, b, serialNumber, extra, extraFull) => {
+      const title = pickTitle(a, b, serialNumber, extraFull);
+      return title ? buildMeta(kind, { serialNumber, ...extra, ...title }) : null;
+    };
+
     if (lowerUrl.includes("/_next/data/")) {
       const pp = isObj(body.pageProps) ? body.pageProps : null;
       if (!pp) return null;
       const pri = readPagePropsPrimary(pp);
       const eff = pri?.eff || null;
-      const serialNumber = pri?.serialNumber || "";
-      const title = pickTitle(eff, pp, serialNumber, pp.labelName);
-      return title ? buildMeta("next_data", {
+      return buildFromPair("next_data", eff, pp, pri?.serialNumber || "", {
         targetKey: extractNextDataTargetKey(rawUrl, body),
         entityId: extractPrimaryRouteId(rawUrl) || tokenFromObj(eff, ENTITY_OR_CODE_KEYS),
         labelId: routeLabelId || tokenFromObj(eff, LABEL_ID_KEYS),
-        skillSeg: pri?.firstSpk ? "speak" : inferSkillSegmentFromMetadata(pri?.qObj, rawUrl), serialNumber, ...title,
-      }) : null;
+        skillSeg: pri?.firstSpk ? "speak" : inferSkillSegmentFromMetadata(pri?.qObj, rawUrl),
+      }, pp.labelName);
     }
     if (lowerUrl.includes("orderquestionlist")) {
       const pid = normalizeEntityToken(qParam(["parentLabelId", "labelId", "id"]));
@@ -3744,12 +3731,15 @@
         serialNumber, treeName, questionName,
       });
     }
-    const buildFromPair = (kind, a, b, serialNumber, extra) => {
-      const title = pickTitle(a, b, serialNumber);
-      return title ? buildMeta(kind, { serialNumber, ...extra, ...title }) : null;
-    };
     const pickSerial = (a, b, qKeys) =>
       cleanText(a?.serialNumber || a?.questionCode || b?.serialNumber || b?.questionCode || qParam(qKeys) || "");
+    const buildNamed = (kind, rawName, extra) => {
+      const fullName = cleanSourceTestTitle(rawName || "");
+      return fullName ? buildMeta(kind, {
+        resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
+        skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName, ...extra,
+      }) : null;
+    };
     if (isQuestionEndpointUrl(lowerUrl, false)) {
       const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
       const serial = pickSerial(qInfo, data, ["questionCode"]);
@@ -3762,13 +3752,11 @@
       });
     }
     if (lowerUrl.includes("getmockreport")) {
-      const label = cleanSourceTestTitle(data.labelName || "");
-      return label ? buildMeta("mock_report", {
-        entityId: normalizeEntityToken(qParam(["id", "paperId"])), resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
-        labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS), skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName: label,
-      }) : null;
+      return buildNamed("mock_report", data.labelName, {
+        entityId: normalizeEntityToken(qParam(["id", "paperId"])), labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS),
+      });
     }
-    if (/(?:getusernotelist|getlastusernote|mywriteanswer|saveusernote|getteachermodelessay|writing\/report)/.test(lowerUrl)) {
+    if (isWritingApiUrl(lowerUrl) || lowerUrl.includes("getteachermodelessay")) {
       const records = extractWritingRecordsFromBody(body);
       const bestRec = selectBestWritingRecord(records) || records[0] || data;
       const serial = pickSerial(bestRec, data, ["questionCode", "serialNumber"]);
@@ -3778,22 +3766,24 @@
         resultId: routeResultId || firstToken(RESULT_ID_KEYS, bestRec, data), skillSeg: "write",
       });
     }
-    const paperName = cleanSourceTestTitle(data.paperName || data.paper_name || "");
-    return paperName ? buildMeta("generic", {
-      entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS), resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
-      skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName: paperName,
-    }) : null;
+    return buildNamed("generic", data.paperName || data.paper_name, {
+      entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS),
+    });
   }
 
   function buildCurrentRouteContext(rawHref) {
     const href = rawHref || safeHref();
     const normPath = normPathOf(href);
     const key = syncStickyMetaKey(href);
+    const isMockMulti = isMockMultiPath(normPath);
+    const isSpeakRoute = isSpeakingPath(normPath);
+    const isSpeakPart23 = isSpeakRoute && lower(qParamOf(href, ["type"])) === "part23";
     return {
       href, key, isCatalog: isCatalogPathname(normPath), skillSeg: extractSkillSegmentFromPath(normPath),
       entityId: extractPrimaryRouteId(href), resultId: extractRouteResultId(href),
       resultId2: extractRouteQueryToken(href, ["test2", "resultId2", "testResultId2"]),
       labelId: extractRouteLabelId(href),
+      isMockMulti, isSpeakRoute, isSpeakPart23, isMultiEntity: isMockMulti || isSpeakPart23,
       serialNumber: stickyMetaByKey.get(key)?.serialNumber ||
         readPagePropsPrimary(readRouteMatchedNextDataPageProps())?.serialNumber || "",
     };
@@ -3801,12 +3791,10 @@
 
   function metaConflictsWithCurrentRoute(meta, ctx) {
     if (!meta || !ctx || !skillsCompatible(meta.skillSeg, ctx.skillSeg)) return true;
-    const isSpeakPart23 = isSpeakingPart23Route(ctx.href);
-    const isMultiEntity = isMockMultiPartRoute(ctx.href) || isSpeakPart23;
-    return (!isMultiEntity && meta.entityId && ctx.entityId && meta.entityId !== ctx.entityId) ||
-      (!isSpeakPart23 && meta.resultId && (ctx.resultId || ctx.resultId2) && !routeMatchesResultId(meta.resultId, ctx)) ||
-      (!isSpeakPart23 && meta.labelId && ctx.labelId && meta.labelId !== ctx.labelId) ||
-      Boolean(!isMultiEntity && meta.serialNumber && ctx.serialNumber && lower(meta.serialNumber) !== lower(ctx.serialNumber));
+    return (!ctx.isMultiEntity && meta.entityId && ctx.entityId && meta.entityId !== ctx.entityId) ||
+      hasConflictingResultId(meta.resultId, ctx) ||
+      (!ctx.isSpeakPart23 && meta.labelId && ctx.labelId && meta.labelId !== ctx.labelId) ||
+      Boolean(!ctx.isMultiEntity && meta.serialNumber && ctx.serialNumber && lower(meta.serialNumber) !== lower(ctx.serialNumber));
   }
 
   function updateStickyMetaFromNetworkEntry(rawUrl, body, seq, requestPassageKey) {
@@ -3847,7 +3835,7 @@
       if (owner?.key && ctx.key && owner.key !== ctx.key) return false;
     }
     if (entry.__requestPassageKey && ctx.key && entry.__requestPassageKey !== ctx.key) return false;
-    if (!isMockMultiPartRoute(ctx.href) && entry.__passageKey && ctx.key && passageKeysConflict(ctx.key, entry.__passageKey)) return false;
+    if (!ctx.isMockMulti && entry.__passageKey && ctx.key && passageKeysConflict(ctx.key, entry.__passageKey)) return false;
     return entry.__seq > passageEnteredSeq;
   }
 
@@ -3899,7 +3887,7 @@
     const ctx = buildCurrentRouteContext(safeHref());
     const persist = (title) => {
       if (title && !isCoarseBookOnlyTitle(title) && !isSectionOnlyTitle(title) &&
-        ctx && !ctx.isCatalog && ctx.key?.includes(":") && !isMockMultiPartRoute(ctx.href)) {
+        ctx && !ctx.isCatalog && ctx.key?.includes(":") && !ctx.isMockMulti) {
         mergeStickyMeta(ctx.key, { fullName: title, serialNumber: ctx.serialNumber || "" });
       }
       return title;
@@ -3913,9 +3901,8 @@
     const pp = precomputedNextQ === undefined ? readRouteMatchedNextDataPageProps() : null;
     const pri = pp ? readPagePropsPrimary(pp) : null;
     const nextQ = precomputedNextQ !== undefined ? precomputedNextQ : pri && (pri.qObj || {
-      ieltsName: pri.firstSpk.ieltsName || pp.ieltsName, paperName: pp.paperName,
-      ieltsTreeName: pp.ieltsTreeName, questionName: pp.questionName || pri.firstSpk.questionName,
-      serialNumber: pri.serialNumber,
+      ...pri.firstSpk, paperName: pp.paperName, ieltsTreeName: pp.ieltsTreeName,
+      questionName: pp.questionName || pri.firstSpk.questionName, serialNumber: pri.serialNumber,
     });
     if (nextQ) {
       absorb({
@@ -3955,9 +3942,14 @@
     return persist(tail);
   }
 
-  function getActiveSelectionRange(d) {
+  const getExpandedSelection = (d) => {
     const sel = window.getSelection?.() || d?.getSelection?.() || null;
-    const range = sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel.getRangeAt?.(0) || null : null;
+    return sel && !sel.isCollapsed && sel.rangeCount > 0 ? sel : null;
+  };
+
+  function getActiveSelectionRange(d) {
+    const sel = getExpandedSelection(d);
+    const range = sel ? sel.getRangeAt?.(0) || null : null;
     return range && !range.collapsed ? { sel, range } : null;
   }
 
@@ -4033,7 +4025,7 @@
     }
     const r = isObj(payload.rect) ? payload.rect : {};
     const fullyHl = typeof payload.is_fully_highlighted === "boolean" ? payload.is_fully_highlighted : Boolean(payload.overlaps_highlight);
-    const selHash = fastHashString([
+    const selHash = fnv1aHex([
       payload.selected_text || "", payload.context_sentence || "", payload.highlight_start || 0, payload.highlight_end || 0,
       fullyHl ? "1" : "0", payload.page_highlight_count || 0,
       Math.round(Number(r.x || 0)), Math.round(Number(r.y || 0)), Math.round(Number(r.width || 0)), Math.round(Number(r.height || 0)),
@@ -4050,13 +4042,12 @@
   };
 
   const isCurrentSelectionEditable = () => tryRun(() => {
-    const sel = window.getSelection?.() || null;
-    const hasRange = Boolean(sel && !sel.isCollapsed && sel.rangeCount > 0);
-    const range = hasRange ? tryRun(() => sel.getRangeAt(0), null) : null;
+    const sel = getExpandedSelection();
+    const range = sel ? tryRun(() => sel.getRangeAt(0), null) : null;
     const nodes = [sel?.anchorNode, sel?.focusNode, range?.startContainer, range?.endContainer, range?.commonAncestorContainer];
-    if (hasRange && nodes.some(isEditableElement)) return true;
+    if (sel && nodes.some(isEditableElement)) return true;
     const activeEl = doc()?.activeElement || null;
-    return Boolean(activeEl && isEditableElement(activeEl) && (!hasRange || !range || !cleanText(sel.toString?.() || "")));
+    return Boolean(activeEl && isEditableElement(activeEl) && (!sel || !range || !cleanText(sel.toString?.() || "")));
   }, false);
 
   function emitCurrentSelectionIfValid() {
@@ -4067,10 +4058,7 @@
 
   function scheduleSelectionSync() {
     if (!isPureModeActive() || !getMessageHandler("ieltsWorkbenchSelection")) return;
-    if (!lastSelectionWasActive) {
-      const sel = tryRun(() => window.getSelection?.(), null);
-      if (!sel || sel.isCollapsed || !sel.rangeCount) return clearTimer("selection");
-    }
+    if (!lastSelectionWasActive && !tryRun(() => getExpandedSelection(), null)) return clearTimer("selection");
     setTimer("selection", SELECTION_DEBOUNCE_MS, emitCurrentSelectionIfValid);
   }
 
@@ -4110,8 +4098,7 @@
       onPure(d, "selectionchange", () => {
         if (isPointerSelecting) return;
         tryRun(() => {
-          const sel = window.getSelection?.();
-          if (!sel || sel.isCollapsed || !sel.rangeCount || isCurrentSelectionEditable()) {
+          if (!getExpandedSelection() || isCurrentSelectionEditable()) {
             if (lastSelectionWasActive) clearSelectionNotification();
           } else scheduleSelectionSync();
         });
@@ -4234,8 +4221,8 @@
         `::highlight(${HIGHLIGHT_NAME}) {\n  background-color: rgba(0, 113, 227, 0.12);\n  color: inherit;\n}\n` +
         `@media (prefers-color-scheme: dark) {\n  ::highlight(${HIGHLIGHT_NAME}) {\n` +
         "    background-color: rgba(41, 151, 255, 0.22);\n    color: inherit;\n  }\n}";
-      let styleEl = d.getElementById?.(HIGHLIGHT_STYLE_ID) || null;
-      if (styleEl && styleEl.isConnected !== false) {
+      const styleEl = d.getElementById?.(HIGHLIGHT_STYLE_ID) || null;
+      if (isConnectedEl(styleEl)) {
         if (styleEl.textContent !== cssText) styleEl.textContent = cssText;
         return true;
       }
@@ -4662,13 +4649,19 @@
     clearSelectionNotification();
   };
 
+  function finishHighlightAction(nextItems, action, verify, extra) {
+    if (verify) schedulePostActionHighlightVerify();
+    else if (action === "removed") clearTimer("highlightPostAction");
+    clearSelectionAll(true);
+    return { ok: true, action, ...extra, count: nextItems.length, rendered_count: activeHighlightRanges.length };
+  }
+
   function highlightCurrentSelection(fallbackPayload) {
     const fail = (reason, count, action = "none") => ({ ok: false, action, reason, count });
     try {
-      const sel = window.getSelection?.();
-      const blocked = sel && !sel.isCollapsed && sel.rangeCount > 0 &&
-        isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload;
-      if (blocked) return fail("editable", loadHighlightsFromStorage().length);
+      if (getExpandedSelection() && isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload) {
+        return fail("editable", loadHighlightsFromStorage().length);
+      }
       const textMap = buildNormalizedTextMap();
       const target = resolveTargetSelectionInMap(textMap, fallbackPayload);
       const existing = loadHighlightsFromStorage();
@@ -4676,7 +4669,8 @@
       if (target.text.length > MAX_HIGHLIGHT_SELECTION_CHARS) return fail("too_long", existing.length);
 
       let nextItems = existing.slice();
-      if (textMap.text.length > 0) {
+      const hasDomText = textMap.text.length > 0;
+      if (hasDomText) {
         if (target.start < 0 || target.end <= target.start) return fail("unmappable", existing.length);
         const { resolved, unresolved } = resolveSavedHighlightsInMap(existing, textMap);
         const span = mergeIntervals(resolved.concat({ start: target.start, end: target.end }))
@@ -4693,7 +4687,6 @@
           renderHighlights(textMap);
           return fail("render_failed", existing.length);
         }
-        schedulePostActionHighlightVerify();
       } else {
         if (!existing.some((it) => cleanHighlightText(it.text) === target.text && !it.prefix && !it.suffix)) {
           nextItems.push({ id: newHighlightId(), text: target.text, prefix: "", suffix: "" });
@@ -4701,8 +4694,7 @@
         }
         renderHighlights(textMap);
       }
-      clearSelectionAll(true);
-      return { ok: true, action: "added", count: nextItems.length, rendered_count: activeHighlightRanges.length };
+      return finishHighlightAction(nextItems, "added", hasDomText);
     } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
 
@@ -4746,13 +4738,9 @@
       if (!modified || !nextItems) return fail("no_match", existing.length);
       saveHighlightsToStorage(nextItems);
       renderHighlights(textMap);
-      if (nextItems.length) schedulePostActionHighlightVerify();
-      else clearTimer("highlightPostAction");
-      clearSelectionAll(true);
-      return {
-        ok: true, action: "removed", removed: Math.max(1, existing.length - nextItems.length),
-        count: nextItems.length, rendered_count: activeHighlightRanges.length,
-      };
+      return finishHighlightAction(
+        nextItems, "removed", nextItems.length > 0, { removed: Math.max(1, existing.length - nextItems.length) }
+      );
     } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
 

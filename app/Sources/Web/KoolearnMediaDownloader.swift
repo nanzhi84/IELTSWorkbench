@@ -109,7 +109,8 @@ public enum KoolearnMediaDownloader {
             do { _ = try await resolveOrDownloadSingle(url: job.url, kind: job.kind, context: ctx, mode: .proactivePrefetch) }
             catch is CancellationError { return }
             catch {
-                logger.debug("Proactive clone skipped (\(job.kind.rawValue, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+                let desc = error.localizedDescription
+                logger.debug("Proactive clone skipped (\(job.kind.rawValue, privacy: .public)): \(desc, privacy: .public)")
                 switch error as? DownloadError {
                 case .proactivePaused, .proactiveBudgetExhausted, .cancelled: return
                 case .httpStatus(let code, _) where code == 429 || code == 401: return
@@ -215,8 +216,7 @@ public enum KoolearnMediaDownloader {
             let results = await downloadUnique(uniqueJobs, sourceUrl: sourceUrl, attachmentStore: attachmentStore)
             var batchCached = 0, batchFailed = 0
             for job in jobs {
-                let key = "\(job.kind.rawValue):\(job.url.absoluteString)"
-                switch results[key] ?? .failure(.cancelled) {
+                switch results["\(job.kind.rawValue):\(job.url.absoluteString)"] ?? .failure(.cancelled) {
                 case .success(let path):
                     await onSuccess(job.tag, path)
                     batchCached += 1
@@ -511,12 +511,17 @@ public enum KoolearnMediaDownloader {
             }
         }
 
+        private var hasUserSaveSlot: Bool { (count(.userSave) + count(.proactivePrefetch)) < 2 }
+        private var hasProactiveSlot: Bool {
+            count(.proactivePrefetch) < 1 && count(.userSave) == 0 && (waiters[.userSave]?.isEmpty ?? true)
+        }
+
         private func canAcquireImmediately(mode: DownloadMode, now: Date) throws -> Bool {
             if mode == .proactivePrefetch {
                 if let rejection = proactiveRejectionError(now: now) { throw rejection }
-                return count(.proactivePrefetch) < 1 && count(.userSave) == 0 && (waiters[.userSave]?.isEmpty ?? true)
+                return hasProactiveSlot
             }
-            return (count(.userSave) + count(.proactivePrefetch)) < 2
+            return hasUserSaveSlot
         }
 
         private func grantOrCancel(_ waiter: CancellableWaiter<Void>, mode: DownloadMode) {
@@ -576,14 +581,9 @@ public enum KoolearnMediaDownloader {
         }
 
         private func drainWaiters(now: Date) {
-            while (count(.userSave) + count(.proactivePrefetch)) < 2, let w = popWaiter(for: .userSave) {
-                grantOrCancel(w, mode: .userSave)
-            }
+            while hasUserSaveSlot, let w = popWaiter(for: .userSave) { grantOrCancel(w, mode: .userSave) }
             if let rejection = proactiveRejectionError(now: now) { return abortProactiveWaiters(with: rejection) }
-            while count(.userSave) == 0 && (waiters[.userSave]?.isEmpty ?? true) && count(.proactivePrefetch) < 1,
-                  let w = popWaiter(for: .proactivePrefetch) {
-                grantOrCancel(w, mode: .proactivePrefetch)
-            }
+            while hasProactiveSlot, let w = popWaiter(for: .proactivePrefetch) { grantOrCancel(w, mode: .proactivePrefetch) }
         }
 
         private func popWaiter(for mode: DownloadMode) -> CancellableWaiter<Void>? {
@@ -884,6 +884,7 @@ public enum KoolearnMediaDownloader {
             var continuation: CheckedContinuation<StreamedDownloadResult, Error>?
             var cancelled = false
             var finished = false
+            var isActive: Bool { !cancelled && !finished }
             init(tempFileURL: URL, maxBytes: Int, initialURL: URL?) {
                 self.tempFileURL = tempFileURL
                 self.maxBytes = maxBytes
@@ -981,7 +982,7 @@ public enum KoolearnMediaDownloader {
                 completionHandler(.cancel)
             }
             guard let (maxBytes, tempFileURL) = lock.withLock({ () -> (Int, URL)? in
-                guard let s = states[taskID], !s.cancelled, !s.finished else { return nil }
+                guard let s = states[taskID], s.isActive else { return nil }
                 return (s.maxBytes, s.tempFileURL)
             }) else { return completionHandler(.cancel) }
             guard let http = response as? HTTPURLResponse else { return fail(.network("Non-HTTP response")) }
@@ -995,7 +996,7 @@ public enum KoolearnMediaDownloader {
                   let handle = try? FileHandle(forWritingTo: tempFileURL)
             else { return fail(.storage("Failed to create temporary media file")) }
             let accepted = lock.withLock { () -> Bool in
-                guard let current = states[taskID], !current.cancelled, !current.finished else { return false }
+                guard let current = states[taskID], current.isActive else { return false }
                 current.fileHandle = handle
                 current.contentType = http.value(forHTTPHeaderField: "Content-Type")
                 if let respURL = http.url { current.finalURL = respURL }
@@ -1011,7 +1012,7 @@ public enum KoolearnMediaDownloader {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             let taskID = dataTask.taskIdentifier
             let step = lock.withLock { () -> (cancel: Bool, handle: FileHandle?) in
-                guard let state = states[taskID], !state.cancelled, !state.finished else { return (true, nil) }
+                guard let state = states[taskID], state.isActive else { return (true, nil) }
                 if state.bytesWritten + data.count > state.maxBytes {
                     state.failureError = .payloadTooLarge(state.maxBytes)
                     return (true, nil)
@@ -1043,9 +1044,8 @@ public enum KoolearnMediaDownloader {
             }
             guard let (state, cont, handle) = completed else { return }
             try? handle?.close()
-            let failErr: DownloadError? = state.failureError ?? error.map { err in
-                let ns = err as NSError
-                return (ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled) ? .cancelled : .network(err.localizedDescription)
+            let failErr: DownloadError? = state.failureError ?? error.map {
+                WebSharedJSON.isURLCancelledError($0) ? .cancelled : .network($0.localizedDescription)
             } ?? (state.bytesWritten == 0 ? .invalidMagicBytes : nil)
             if let failErr {
                 try? FileManager.default.removeItem(at: state.tempFileURL)

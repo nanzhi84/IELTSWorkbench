@@ -173,6 +173,7 @@ public final class KoolearnWebController: ObservableObject {
     private static let explicitFingerprintRegex =
         try? NSRegularExpression(pattern: #""source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")"#)
     private static let cachedCaptureBridgeSource: String? = loadCaptureBridgeSourceFromDisk()
+    private static let lateCaptureBridgeScript: String? = cachedCaptureBridgeSource.map { $0 + "\n;\"ok\";" }
     private static let cachedCaptureBridgeUserScript: WKUserScript? = cachedCaptureBridgeSource.map {
         WKUserScript(source: $0, injectionTime: .atDocumentStart, forMainFrameOnly: true)
     }
@@ -333,6 +334,11 @@ public final class KoolearnWebController: ObservableObject {
         loginAuthConfirmedValue = nil
     }
 
+    private func clearFailureCache() {
+        lastAutoCapturePayloadForFailure = nil
+        persistedFailureRawKeys.removeAll()
+    }
+
     private func resetNavigationState(reason: String, resetLoginAuth: Bool = false, clearFailureState: Bool = true) {
         activeSelectionClip = nil
         didCommitCurrentNavigation = false
@@ -340,18 +346,14 @@ public final class KoolearnWebController: ObservableObject {
         injectedGeistFontGeneration = 0
         lastBridgeLoginMessageGeneration = 0
         if resetLoginAuth { clearLoginAuthConfirmation() }
-        if clearFailureState {
-            lastAutoCapturePayloadForFailure = nil
-            persistedFailureRawKeys.removeAll()
-        }
+        if clearFailureState { clearFailureCache() }
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: reason)
     }
 
     private func ensureAndAttachPureModeRuleListIfNeeded(to webView: WKWebView) async {
         guard isPureModeEnabled else { return }
-        let ruleList: WKContentRuleList?
-        if let cached = compiledRuleList { ruleList = cached }
-        else { ruleList = await ensureCompiledRuleList() }
+        var ruleList = compiledRuleList
+        if ruleList == nil { ruleList = await ensureCompiledRuleList() }
         guard !Task.isCancelled, let ruleList, isPureModeEnabled else { return }
         webView.configuration.userContentController.add(ruleList)
     }
@@ -406,15 +408,19 @@ public final class KoolearnWebController: ObservableObject {
         installUserScripts(on: webView.configuration.userContentController, pureModeEnabled: isPureModeEnabled)
     }
 
+    private func recoveryTargetURL(for webView: WKWebView?) -> URL {
+        webView?.url ?? lastLoadedURL ?? currentURL ?? activeTab.url
+    }
+
     public func recoverFromWebProcessTermination() {
         cancelManagedTask(.processRecovery)
         contentProcessCrashTimestamps.removeAll()
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         resetNavigationState(reason: "web_process_manual_recovery", resetLoginAuth: true)
-        guard let webView else { return load(url: lastLoadedURL ?? currentURL ?? activeTab.url) }
+        guard let webView else { return load(url: recoveryTargetURL(for: nil)) }
         prepareWebViewForRecovery(webView)
         attachPureModeRuleListIfNeeded(to: webView)
-        webView.load(URLRequest(url: webView.url ?? lastLoadedURL ?? currentURL ?? activeTab.url))
+        webView.load(URLRequest(url: recoveryTargetURL(for: webView)))
     }
 
     private func setZoom(_ target: Double) {
@@ -624,7 +630,7 @@ public final class KoolearnWebController: ObservableObject {
         guard let webView else { return }
         let script = """
         (() => {
-          if (window.__ieltsWorkbenchBridge && typeof window.__ieltsWorkbenchBridge.retryAutoCapture === "function") {
+          if (typeof window.__ieltsWorkbenchBridge?.retryAutoCapture === "function") {
             window.__ieltsWorkbenchBridge.retryAutoCapture(); return "retried";
           }
           return "unavailable";
@@ -646,8 +652,7 @@ public final class KoolearnWebController: ObservableObject {
         pendingCatalogFocus = nil
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: "teardown")
         cancelProactivePrefetchTasks()
-        lastAutoCapturePayloadForFailure = nil
-        persistedFailureRawKeys.removeAll()
+        clearFailureCache()
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         if let wv = webView {
@@ -659,7 +664,7 @@ public final class KoolearnWebController: ObservableObject {
         onAutoCaptureFailed = nil
         onExplicitReload = nil
         onPresentLocalDictionaryLookup = nil
-        teardownBox.clear(cancellingTasks: true)
+        teardownBox.clearAndCancelTasks()
     }
 
     // MARK: - Local Dictionary Lookup, Highlights & Login Trigger
@@ -872,8 +877,8 @@ public final class KoolearnWebController: ObservableObject {
         var lateErr: String?
         do {
             jsonString = try await evaluateStringResultWithTimeout(webView: webView, script: evalScript)
-            if jsonString == nil, let bridgeSource = Self.cachedCaptureBridgeSource {
-                do { _ = try await evaluateStringResultWithTimeout(webView: webView, script: bridgeSource + "\n;\"ok\";") }
+            if jsonString == nil, let injectScript = Self.lateCaptureBridgeScript {
+                do { _ = try await evaluateStringResultWithTimeout(webView: webView, script: injectScript) }
                 catch {
                     lateErr = error.localizedDescription
                     Self.logger.notice("Late capture bridge injection failed: \(error.localizedDescription, privacy: .public)")
@@ -1066,11 +1071,11 @@ public final class KoolearnWebController: ObservableObject {
                 if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
                 return
             }
-            guard let bridgeSource = Self.cachedCaptureBridgeSource else { return }
+            guard let injectScript = Self.lateCaptureBridgeScript else { return }
             Task { @MainActor [weak this, weak webView] in
                 guard let this, let webView else { return }
                 do {
-                    _ = try await webView.evaluateJavaScript(bridgeSource + "\n;\"ok\";")
+                    _ = try await webView.evaluateJavaScript(injectScript)
                     if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
                 } catch { Self.logger.notice("Deferred capture bridge install failed: \(error.localizedDescription, privacy: .public)") }
             }
@@ -1094,7 +1099,7 @@ public final class KoolearnWebController: ObservableObject {
 
     private static func shouldSyncPageHighlights(for url: URL?) -> Bool {
         guard let url, isAllowedPracticeURL(url) else { return false }
-        let p = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let p = normalizedLowerPath(of: url)
         return p != "ielts/practice" && !p.hasPrefix("ielts/practice/") && !p.hasSuffix("/end") && !p.contains("/end/")
     }
 
@@ -1111,7 +1116,7 @@ public final class KoolearnWebController: ObservableObject {
         }
         contentProcessCrashTimestamps.append(now)
         let backoffNs = Self.processCrashBackoffNanoseconds[attemptIndex]
-        let targetURL = webView.url ?? lastLoadedURL ?? currentURL ?? activeTab.url
+        let targetURL = recoveryTargetURL(for: webView)
         scheduleManagedTask(.processRecovery) { [weak self, weak webView] in
             if backoffNs > 0 { try? await Task.sleep(nanoseconds: backoffNs) }
             guard !Task.isCancelled, let self, let webView else { return }
@@ -1653,16 +1658,15 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private static func normalizedCatalogFocusPath(for url: URL) -> String? {
-        let lower = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let lower = normalizedLowerPath(of: url)
         for kind in ["listen", "read", "write", "speak"]
         where lower == "ielts/practice/\(kind)" || lower.hasPrefix("ielts/practice/\(kind)-") { return "/ielts/practice/\(kind)" }
         return nil
     }
 
     private static func sameNormalizedURL(_ lhs: URL, _ rhs: URL) -> Bool {
-        let trim = CharacterSet(charactersIn: "/")
-        return (lhs.host?.lowercased() ?? "") == (rhs.host?.lowercased() ?? "") && (lhs.query ?? "") == (rhs.query ?? "")
-            && lhs.path.lowercased().trimmingCharacters(in: trim) == rhs.path.lowercased().trimmingCharacters(in: trim)
+        (lhs.host?.lowercased() ?? "") == (rhs.host?.lowercased() ?? "") && (lhs.query ?? "") == (rhs.query ?? "")
+            && normalizedLowerPath(of: lhs) == normalizedLowerPath(of: rhs)
     }
 
     private static func buildCatalogFocusScript(focus: PendingCatalogFocus) -> String {
@@ -1942,17 +1946,20 @@ public final class KoolearnWebController: ObservableObject {
 
     // MARK: - Static URL, Allowlist, Tab & Resource Helpers
 
+    nonisolated private static func normalizedLowerPath(of url: URL) -> String {
+        url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
     nonisolated internal static func isAllowedPracticeHost(_ host: String) -> Bool {
         ["ielts.koolearn.com", "liuxue.koolearn.com"].contains(host.webLowerTrimmed)
     }
 
     nonisolated internal static func isAllowedPracticeURL(_ url: URL) -> Bool {
-        ["https", "http"].contains(url.scheme?.lowercased() ?? "") && url.host.map(isAllowedPracticeHost) == true
+        WebSharedJSON.isHTTPURL(url) && url.host.map(isAllowedPracticeHost) == true
     }
 
     nonisolated public static func isKoolearnLogoutURL(_ url: URL?) -> Bool {
-        guard let url, ["https", "http"].contains(url.scheme?.lowercased() ?? ""),
-              WebSharedJSON.isKoolearnHost(url.host) else { return false }
+        guard let url, WebSharedJSON.isHTTPURL(url), WebSharedJSON.isKoolearnHost(url.host) else { return false }
         return url.path.lowercased().contains("/logout")
     }
 
@@ -1982,7 +1989,7 @@ public final class KoolearnWebController: ObservableObject {
 
     internal static func shouldRedirectMarketingEntry(url: URL?) -> Bool {
         guard let url, let host = url.host?.lowercased() else { return false }
-        let path = url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let path = normalizedLowerPath(of: url)
         if host == "ielts.koolearn.com" { return path.isEmpty || path == "index" || path == "index.html" }
         return host == "liuxue.koolearn.com" && (path == "ielts" || path == "ielts/practice")
     }
@@ -2109,10 +2116,7 @@ private final class WebViewTeardownBox: @unchecked Sendable {
         }
     }
 
-    func clear(cancellingTasks: Bool = false) {
-        let pendingTasks = drainState().0
-        if cancellingTasks { pendingTasks.forEach { $0.cancel() } }
-    }
+    func clearAndCancelTasks() { drainState().0.forEach { $0.cancel() } }
 
     @MainActor
     static func detachHandlers(from wv: WKWebView, messageNames: [String], cookieObserver: WeakCookieStoreObserver?) {
@@ -2245,8 +2249,7 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { controller?.handleWebContentProcessTerminated(in: webView) }
 
     private func handleFail(_ error: Error) {
-        let nsError = error as NSError
-        controller?.handleNavigationFailed(cancelled: nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled)
+        controller?.handleNavigationFailed(cancelled: WebSharedJSON.isURLCancelledError(error))
     }
 
     func webView(
