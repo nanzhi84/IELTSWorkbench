@@ -80,6 +80,7 @@ private struct JSONInput {
     }
 
     private static func isBool(_ n: NSNumber) -> Bool { CFGetTypeID(n) == CFBooleanGetTypeID() }
+    private static func num(_ v: Any?) -> NSNumber? { (v as? NSNumber).flatMap { isBool($0) ? nil : $0 } }
     private func missing(_ k: String) -> CLIError { .invalidArgument("Missing or invalid field '\(k)'") }
     private func req<T>(_ k: String, _ value: T?) throws -> T {
         guard let v = value else { throw missing(k) }
@@ -90,19 +91,16 @@ private struct JSONInput {
     func reqStr(_ k: String) throws -> String { try req(k, str(k)) }
     func bool(_ k: String) -> Bool? { (raw[k] as? NSNumber).flatMap { Self.isBool($0) ? $0.boolValue : nil } }
     func reqBool(_ k: String) throws -> Bool { try req(k, bool(k)) }
-    func dbl(_ k: String) -> Double? { (raw[k] as? NSNumber).flatMap { Self.isBool($0) ? nil : $0.doubleValue } }
+    func dbl(_ k: String) -> Double? { Self.num(raw[k])?.doubleValue }
     func reqDbl(_ k: String) throws -> Double { try req(k, dbl(k)) }
-    func int64(_ k: String) -> Int64? {
-        guard let n = raw[k] as? NSNumber, !Self.isBool(n) else { return nil }
-        return n.doubleValue.rounded() == n.doubleValue ? n.int64Value : nil
-    }
+    func int64(_ k: String) -> Int64? { Self.num(raw[k]).flatMap { $0.doubleValue.rounded() == $0.doubleValue ? $0.int64Value : nil } }
     func reqInt64(_ k: String) throws -> Int64 { try req(k, int64(k)) }
     func int(_ k: String) -> Int? { int64(k).flatMap(Int.init(exactly:)) }
     func reqInt(_ k: String) throws -> Int { try req(k, int(k)) }
     func strings(_ k: String) -> [String] { raw[k] as? [String] ?? [] }
     func doubles(_ k: String) -> [Double]? {
         guard let arr = raw[k] as? [Any] else { return nil }
-        let out = arr.compactMap { ($0 as? NSNumber).flatMap { Self.isBool($0) ? nil : $0.doubleValue } }
+        let out = arr.compactMap { Self.num($0)?.doubleValue }
         return out.count == arr.count ? out : nil
     }
     func reqDoubles(_ k: String) throws -> [Double] { try req(k, doubles(k)) }
@@ -223,6 +221,7 @@ private func writeJSON<T: Encodable>(_ value: T) throws {
     try FileHandle.standardOutput.write(contentsOf: data)
 }
 private func writeObj(_ dict: [String: JSONVal]) throws { try writeJSON(JSONVal.object(dict)) }
+private func writeClip(_ clip: StudyClip) throws { try writeObj(["clip": j(clip)]) }
 
 private func parseEnum<T>(_ raw: String, _ parse: (String) -> T?, label: String) throws -> T {
     guard let v = parse(raw) else { throw CLIError.invalidArgument("Unsupported \(label) '\(raw)'") }
@@ -244,32 +243,6 @@ private func parseOptionalNow(_ raw: String?) throws -> Date {
 }
 private func reviewSource(hasStructured: Bool, hasFallback: Bool) -> String {
     hasStructured ? "structured" : (hasFallback ? "fallback" : "none")
-}
-private func buildClipNavFilter(skill: Skill?, sourceTest: String?, unclassified: Bool) -> ClipNavigationFilter {
-    guard let skill else { return .all }
-    if unclassified { return .unclassified(skill: skill) }
-    if let src = sourceTest.map(trim), !src.isEmpty { return .source(skill: skill, sourceTest: src) }
-    return .skill(skill)
-}
-
-private struct SpeakingAudioSources: Decodable {
-    let questionAudioSourceFile: String?
-    let userAudioSourceFile: String?
-    let modelAnswerAudioSourceFile: String?
-    private enum CodingKeys: String, CodingKey {
-        case questionAudioSourceFile = "question_audio_source_file"
-        case userAudioSourceFile = "user_audio_source_file"
-        case modelAnswerAudioSourceFile = "model_answer_audio_source_file"
-    }
-}
-
-private struct WithAudio<T: Decodable>: Decodable {
-    let item: T
-    let audio: SpeakingAudioSources
-    init(from d: Decoder) throws {
-        item = try T(from: d)
-        audio = try SpeakingAudioSources(from: d)
-    }
 }
 
 // MARK: - Domain JSON Builders
@@ -695,8 +668,10 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
         .init(originalSlice: "congestions", replacement: "congestion", category: .grammar),
     ]
     let sampleSentences: [(String, String)] = (1...12).map { i in (
-        "In modern societies (\(i)), many peoples believe that governement funding for public transports should increase rapidly because urban congestions causes serious environmental damages every year.",
-        "In contemporary societies (\(i)), many citizens argue that government investment in public transit should expand substantially because urban congestion causes severe environmental degradation each year."
+        "In modern societies (\(i)), many peoples believe that governement funding for public transports "
+            + "should increase rapidly because urban congestions causes serious environmental damages every year.",
+        "In contemporary societies (\(i)), many citizens argue that government investment in public transit "
+            + "should expand substantially because urban congestion causes severe environmental degradation each year."
     ) }
     let diffMetric = measureColdHot(reset: { WritingInlineDiffEngine.clearCache() }) {
         for (o, r) in sampleSentences {
@@ -728,48 +703,46 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     let group = DispatchGroup()
     let queue = DispatchQueue(label: "com.ieltsworkbench.bench.stress", qos: .userInitiated, attributes: .concurrent)
 
-    let stressStart = DispatchTime.now().uptimeNanoseconds
-    for rIdx in 0..<readerCount {
+    func spawn(_ count: Int, _ body: @escaping (Int) throws -> Void) {
         group.enter()
         queue.async {
             defer { group.leave() }
-            for op in 0..<max(25, iterations) {
-                do {
-                    switch (rIdx + op) % 4 {
-                    case 0: _ = try stressDB.fetchDashboardSnapshot()
-                    case 1: _ = try stressDB.fetchStudyClips(mastered: .all, filter: .all)
-                    case 2: _ = try stressDB.fetchPracticeLogs(skill: nil)
-                    default: _ = try stressDB.fetchObjectiveSet()
-                    }
-                    stats.recordRead()
-                } catch { stats.recordError(error) }
+            for op in 0..<count {
+                do { try body(op) } catch { stats.recordError(error) }
             }
         }
     }
-    group.enter()
-    queue.async {
-        defer { group.leave() }
-        for op in 0..<max(20, iterations) {
-            do {
-                switch op % 3 {
-                case 0: try stressDB.updateSetting(key: "bench_probe_key", value: "v\(op)")
-                case 1:
-                    let up = try stressDB.upsertStudyClip(
-                        selectedText: "stress_word_\(op)", contextSentence: "Concurrent WAL stress verifies stress_word_\(op) safely.",
-                        note: "iter \(op)", skill: .reading, sourceTest: "Stress Suite"
-                    )
-                    _ = try stressDB.updateStudyClipNote(id: up.id, note: "updated \(op)")
-                default:
-                    let up = try stressDB.upsertStudyClip(
-                        selectedText: "transient_\(op)", contextSentence: "Transient clip transient_\(op) is deleted after toggle.",
-                        skill: .listening, sourceTest: "Stress Suite"
-                    )
-                    _ = try stressDB.toggleStudyClipMastered(id: up.id, isMastered: true)
-                    _ = try stressDB.deleteStudyClip(id: up.id)
-                }
-                stats.recordWrite()
-            } catch { stats.recordError(error) }
+
+    let stressStart = DispatchTime.now().uptimeNanoseconds
+    for rIdx in 0..<readerCount {
+        spawn(max(25, iterations)) { op in
+            switch (rIdx + op) % 4 {
+            case 0: _ = try stressDB.fetchDashboardSnapshot()
+            case 1: _ = try stressDB.fetchStudyClips(mastered: .all, filter: .all)
+            case 2: _ = try stressDB.fetchPracticeLogs(skill: nil)
+            default: _ = try stressDB.fetchObjectiveSet()
+            }
+            stats.recordRead()
         }
+    }
+    spawn(max(20, iterations)) { op in
+        switch op % 3 {
+        case 0: try stressDB.updateSetting(key: "bench_probe_key", value: "v\(op)")
+        case 1:
+            let up = try stressDB.upsertStudyClip(
+                selectedText: "stress_word_\(op)", contextSentence: "Concurrent WAL stress verifies stress_word_\(op) safely.",
+                note: "iter \(op)", skill: .reading, sourceTest: "Stress Suite"
+            )
+            _ = try stressDB.updateStudyClipNote(id: up.id, note: "updated \(op)")
+        default:
+            let up = try stressDB.upsertStudyClip(
+                selectedText: "transient_\(op)", contextSentence: "Transient clip transient_\(op) is deleted after toggle.",
+                skill: .listening, sourceTest: "Stress Suite"
+            )
+            _ = try stressDB.toggleStudyClipMastered(id: up.id, isMastered: true)
+            _ = try stressDB.deleteStudyClip(id: up.id)
+        }
+        stats.recordWrite()
     }
     group.wait()
     let stressEnd = DispatchTime.now().uptimeNanoseconds
@@ -823,7 +796,7 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
     guard let targetId = try flags.int64("id") else { throw CLIError.invalidArgument("speaking-review-update requires --id <id>") }
     let data = try readInputData(file: flags.str("input-file"))
     var domain = try cliJSONDecoder.decode(SpeakingSessionReviewUpdate.self, from: data)
-    let turnItems = try JSONInput.parse(data).decodeArray(WithAudio<SpeakingTurnReviewUpdate>.self, forKey: "turns")
+    let rawTurns = try JSONInput.parse(data).dicts("turns")
     let db = try DatabaseManager(path: flags.str("db"))
     guard let bundle = try db.fetchSpeakingSessionBundle(id: targetId) else {
         throw CLIError.invalidArgument("Speaking session \(targetId) not found")
@@ -848,8 +821,7 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
         preflight.append("Session review_json is not valid SpeakingSessionReviewPayload JSON")
     }
 
-    for (idx, wrap) in turnItems.enumerated() {
-        let u = wrap.item
+    for (idx, u) in domain.turns.enumerated() {
         let key = trim(u.sourceQuestionKey ?? "")
         let matched: SpeakingTurn?
         if let tid = u.turnId {
@@ -858,20 +830,17 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
             }
             matched = found
         } else {
-            matched = (!key.isEmpty ? turnsByKey[key] : nil) ?? u.part.flatMap { part in
-                u.turnOrder.flatMap { order in
-                    existingTurns.first {
-                        let ck = trim($0.sourceQuestionKey)
-                        return $0.part == part && $0.turnOrder == order && (key.isEmpty || ck.isEmpty || ck == key)
-                    }
-                }
+            matched = (!key.isEmpty ? turnsByKey[key] : nil) ?? existingTurns.first {
+                let ck = trim($0.sourceQuestionKey)
+                return $0.part == u.part && $0.turnOrder == u.turnOrder && (key.isEmpty || ck.isEmpty || ck == key)
             }
         }
         if matched == nil && trim(u.examinerQuestion ?? "").isEmpty {
             throw CLIError.invalidArgument("Speaking turn update #\(idx) did not match an existing turn and lacks examiner_question.")
         }
+        let rt = idx < rawTurns.count ? rawTurns[idx] : nil
         try AudioIngestor.validate([
-            wrap.audio.questionAudioSourceFile, wrap.audio.userAudioSourceFile, wrap.audio.modelAnswerAudioSourceFile,
+            rt?.str("question_audio_source_file"), rt?.str("user_audio_source_file"), rt?.str("model_answer_audio_source_file"),
         ])
 
         let label = matched.map { "Turn #\($0.id) (P\($0.part) Q\($0.turnOrder))" } ?? "Turn update[\(idx)]"
@@ -898,12 +867,19 @@ private func handleSpeakingReviewUpdate(args: [String]) throws {
     }
 
     var audio = AudioIngestor(store: db.attachmentStore)
-    domain.turns = try turnItems.map { wrap in
-        var u = wrap.item
-        try audio.ingest(wrap.audio.questionAudioSourceFile, remote: u.questionAudioUrl, dur: &u.questionAudioDurationSec) { u.questionAudioLocalPath = $0 }
-        try audio.ingest(wrap.audio.userAudioSourceFile, remote: u.userAudioUrl, dur: &u.userAudioDurationSec) { u.userAudioLocalPath = $0 }
-        try audio.ingest(wrap.audio.modelAnswerAudioSourceFile, dur: &u.modelAnswerAudioDurationSec) { u.modelAnswerAudioLocalPath = $0 }
-        return u
+    for i in domain.turns.indices where i < rawTurns.count {
+        var u = domain.turns[i]
+        let rt = rawTurns[i]
+        try audio.ingest(rt.str("question_audio_source_file"), remote: u.questionAudioUrl, dur: &u.questionAudioDurationSec) {
+            u.questionAudioLocalPath = $0
+        }
+        try audio.ingest(rt.str("user_audio_source_file"), remote: u.userAudioUrl, dur: &u.userAudioDurationSec) {
+            u.userAudioLocalPath = $0
+        }
+        try audio.ingest(rt.str("model_answer_audio_source_file"), dur: &u.modelAnswerAudioDurationSec) {
+            u.modelAnswerAudioLocalPath = $0
+        }
+        domain.turns[i] = u
     }
     let res = try db.updateSpeakingReview(sessionId: targetId, update: domain)
     let inspected = speakingInspectInfo(session: res.session, turns: res.turns, store: db.attachmentStore)
@@ -964,9 +940,7 @@ private func handleObsRecordBatch(args: [String]) throws {
         var stopped = false, flushed = 0
         var before: ObservabilityRecorderStats?, after: ObservabilityRecorderStats?
     }
-    let state = BatchState()
-    let sem = DispatchSemaphore(value: 0)
-    let group = DispatchGroup()
+    let state = BatchState(), sem = DispatchSemaphore(value: 0), group = DispatchGroup()
     if inp.bool("concurrent_readers") ?? false {
         for _ in 0..<2 {
             group.enter()
@@ -980,8 +954,7 @@ private func handleObsRecordBatch(args: [String]) throws {
             }
         }
     }
-    let waitMs = inp.int("wait_ms_before_flush") ?? 0
-    let skipFlush = inp.bool("skip_explicit_flush") ?? false
+    let waitMs = inp.int("wait_ms_before_flush") ?? 0, skipFlush = inp.bool("skip_explicit_flush") ?? false
     Task.detached(priority: .userInitiated) {
         if waitMs > 0 { try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000) }
         state.before = await recorder.stats()
@@ -1027,10 +1000,32 @@ private func runCLI() throws {
     guard args.count >= 2 else { throw CLIError.missingSubcommand }
     let subcommand = args[1]
 
+    func parseFlags(_ values: Set<String> = [], bools: Set<String> = [], positional: Bool = false) throws -> CLIFlags {
+        try CLIFlags.parse(args: args, subcommand: subcommand, valueFlags: values, boolFlags: bools, allowPositional: positional)
+    }
+    func parseClipQuery(
+        _ values: [String], bools: [String], optionalStdin: Bool = false
+    ) throws -> (f: CLIFlags?, inp: JSONInput?, skill: Skill?, src: String?, unclass: Bool, nav: ClipNavigationFilter) {
+        let f = args.count > 2
+            ? try parseFlags(Set(["db", "skill", "source-test"] + values), bools: Set(["unclassified"] + bools))
+            : nil
+        let inp = f == nil ? (optionalStdin ? try JSONInput.fromOptionalStdin() : try JSONInput.fromStdin()) : nil
+        let skill = try parseOptionalSkill(f?.str("skill") ?? inp?.str("skill"))
+        let src = f?.str("source-test") ?? inp?.str("source_test")
+        let unclass = f?.flag("unclassified") ?? (inp?.bool("unclassified") == true)
+        let nav: ClipNavigationFilter = skill.map { s in
+            if unclass { return .unclassified(skill: s) }
+            if let t = src.map(trim), !t.isEmpty { return .source(skill: s, sourceTest: t) }
+            return .skill(s)
+        } ?? .all
+        return (f, inp, skill, src, unclass, nav)
+    }
+
     switch subcommand {
     case "band":
         let inp = try JSONInput.fromStdin()
-        try writeObj(["band_score": j(try BandCalculator.bandScore(skillName: try inp.reqStr("skill"), rawScore: try inp.reqInt("raw_score")))])
+        let score = try BandCalculator.bandScore(skillName: try inp.reqStr("skill"), rawScore: try inp.reqInt("raw_score"))
+        try writeObj(["band_score": j(score)])
 
     case "overall":
         try writeObj(["overall": j(try BandCalculator.overallBand(scores: try JSONInput.fromStdin().reqDoubles("scores")))])
@@ -1059,58 +1054,58 @@ private func runCLI() throws {
         ))
 
     case "clip-list":
-        let f = args.count > 2 ? try CLIFlags.parse(
-            args: args, subcommand: "clip-list",
-            valueFlags: ["db", "mastered", "skill", "source-test", "priority", "sort"],
-            boolFlags: ["unclassified", "navigation-mode"]
-        ) : nil
-        let inp = f == nil ? try JSONInput.fromStdin() : nil
-        let skill = try parseOptionalSkill(f?.str("skill") ?? inp?.str("skill"))
-        let src = f?.str("source-test") ?? inp?.str("source_test")
-        let unclass = f?.flag("unclassified") ?? (inp?.bool("unclassified") == true)
-        let navMode = f?.flag("navigation-mode") ?? (inp?.bool("navigation_mode") == true)
-        let prio: ClipPriorityFilter = (try f.map {
+        let q = try parseClipQuery(["mastered", "priority", "sort"], bools: ["navigation-mode"])
+        let navMode = q.f?.flag("navigation-mode") ?? (q.inp?.bool("navigation_mode") == true)
+        let prio: ClipPriorityFilter = (try q.f.map {
             try $0.str("priority").map { try parseEnum($0, ClipPriorityFilter.parse, label: "priority") }
-        } ?? (try inp?.priorityFilter("priority"))) ?? .all
-        let mastered: ClipMasteredFilter = try (f?.str("mastered") ?? inp?.str("mastered")).map {
+        } ?? (try q.inp?.priorityFilter("priority"))) ?? .all
+        let mastered: ClipMasteredFilter = try (q.f?.str("mastered") ?? q.inp?.str("mastered")).map {
             try parseEnum(trim($0).lowercased(), ClipMasteredFilter.init(rawValue:), label: "mastered filter")
         } ?? .all
-        let sort: ClipSortOrder = try (f?.str("sort") ?? inp?.str("sort")).map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
+        let sort: ClipSortOrder = try (q.f?.str("sort") ?? q.inp?.str("sort")).map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
             try parseEnum($0, ClipSortOrder.parse, label: "sort order")
         } ?? .recentFirst
-        let db = try DatabaseManager(path: f?.str("db"))
-        let result = (unclass || navMode)
-            ? try db.fetchStudyClips(mastered: mastered, filter: buildClipNavFilter(skill: skill, sourceTest: src, unclassified: unclass), priorityFilter: prio, sortOrder: sort)
-            : try db.fetchStudyClips(mastered: mastered, skill: skill, sourceTest: src, priorityFilter: prio, sortOrder: sort)
+        let db = try DatabaseManager(path: q.f?.str("db"))
+        let result = (q.unclass || navMode)
+            ? try db.fetchStudyClips(mastered: mastered, filter: q.nav, priorityFilter: prio, sortOrder: sort)
+            : try db.fetchStudyClips(mastered: mastered, skill: q.skill, sourceTest: q.src, priorityFilter: prio, sortOrder: sort)
         try writeClipListResultJSON(result)
 
     case "clip-toggle-mastered":
         let inp = try JSONInput.fromStdin()
-        try writeObj(["clip": j(try DatabaseManager().toggleStudyClipMastered(id: try inp.reqInt64("id"), isMastered: try inp.reqBool("is_mastered")))])
+        try writeClip(try DatabaseManager().toggleStudyClipMastered(id: try inp.reqInt64("id"), isMastered: try inp.reqBool("is_mastered")))
 
     case "clip-update-note":
         let inp = try JSONInput.fromStdin()
-        try writeObj(["clip": j(try DatabaseManager().updateStudyClipNote(id: try inp.reqInt64("id"), note: try inp.reqStr("note")))])
+        try writeClip(try DatabaseManager().updateStudyClipNote(id: try inp.reqInt64("id"), note: try inp.reqStr("note")))
 
     case "clip-update-meaning":
         let inp = try JSONInput.fromStdin()
-        try writeObj(["clip": j(try DatabaseManager().updateStudyClipMeaning(id: try inp.reqInt64("id"), meaning: try inp.reqStr("meaning")))])
+        try writeClip(try DatabaseManager().updateStudyClipMeaning(id: try inp.reqInt64("id"), meaning: try inp.reqStr("meaning")))
 
     case "clip-update-priority":
         let ctx = try parseClipEditArgs(args: args, subcommand: "clip-update-priority")
         guard let prio = ctx.priority else {
-            throw CLIError.invalidArgument(ctx.stdin != nil ? "Missing required field 'priority'" : "clip-update-priority requires --priority <0|1|2|3|unrated|low|medium|high>")
+            let msg = ctx.stdin != nil
+                ? "Missing required field 'priority'"
+                : "clip-update-priority requires --priority <0|1|2|3|unrated|low|medium|high>"
+            throw CLIError.invalidArgument(msg)
         }
-        try writeObj(["clip": j(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClipPriority(id: ctx.id, priority: prio))])
+        try writeClip(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClipPriority(id: ctx.id, priority: prio))
 
     case "clip-update":
         let ctx = try parseClipEditArgs(args: args, subcommand: "clip-update", extraFlags: ["note", "meaning"])
         let note = ctx.stdin != nil ? ctx.stdin?.str("note") : ctx.flags.str("note")
         let meaning = ctx.stdin != nil ? ctx.stdin?.str("meaning") : ctx.flags.str("meaning")
         guard note != nil || meaning != nil || ctx.priority != nil else {
-            throw CLIError.invalidArgument(ctx.stdin != nil ? "clip-update payload requires at least one of note, meaning, or priority" : "clip-update requires at least one of --note, --meaning, or --priority")
+            let msg = ctx.stdin != nil
+                ? "clip-update payload requires at least one of note, meaning, or priority"
+                : "clip-update requires at least one of --note, --meaning, or --priority"
+            throw CLIError.invalidArgument(msg)
         }
-        try writeObj(["clip": j(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClip(id: ctx.id, note: note, meaning: meaning, priority: ctx.priority))])
+        try writeClip(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClip(
+            id: ctx.id, note: note, meaning: meaning, priority: ctx.priority
+        ))
 
     case "clip-record-recall":
         let inp = try JSONInput.fromStdin()
@@ -1123,22 +1118,13 @@ private func runCLI() throws {
         try writeObj(["clip": j(outcome.clip), "transition": j(outcome.transition)])
 
     case "clip-sprint-queue":
-        let f = args.count > 2 ? try CLIFlags.parse(
-            args: args, subcommand: "clip-sprint-queue",
-            valueFlags: ["db", "skill", "source-test", "max-count", "now"],
-            boolFlags: ["unclassified", "include-early-cooldown"]
-        ) : nil
-        let inp = f == nil ? try JSONInput.fromOptionalStdin() : nil
-        let navFilter = buildClipNavFilter(
-            skill: try parseOptionalSkill(f?.str("skill") ?? inp?.str("skill")),
-            sourceTest: f?.str("source-test") ?? inp?.str("source_test"),
-            unclassified: f?.flag("unclassified") ?? (inp?.bool("unclassified") == true)
-        )
-        let clips = try DatabaseManager(path: f?.str("db")).fetchClipsForConsolidation(filter: navFilter)
+        let q = try parseClipQuery(["max-count", "now"], bools: ["include-early-cooldown"], optionalStdin: true)
+        let clips = try DatabaseManager(path: q.f?.str("db")).fetchClipsForConsolidation(filter: q.nav)
+        let maxCount = (try q.f?.int("max-count") ?? q.inp?.int("max_count")) ?? StudyClipConsolidationEngine.defaultSprintMaxCount
         try writeJSON(StudyClipConsolidationEngine.buildSprintQueue(
-            clips: clips, maxCount: (try f?.int("max-count") ?? inp?.int("max_count")) ?? StudyClipConsolidationEngine.defaultSprintMaxCount,
-            now: try parseOptionalNow(f?.str("now") ?? inp?.str("now")),
-            includeEarlyCooldown: f?.flag("include-early-cooldown") ?? (inp?.bool("include_early_cooldown") == true)
+            clips: clips, maxCount: maxCount,
+            now: try parseOptionalNow(q.f?.str("now") ?? q.inp?.str("now")),
+            includeEarlyCooldown: q.f?.flag("include-early-cooldown") ?? (q.inp?.bool("include_early_cooldown") == true)
         ))
 
     case "clip-mask-spoiler":
@@ -1265,23 +1251,21 @@ private func runCLI() throws {
     case "backfill-candidates":
         let skillFilter = try parseOptionalSkill(try JSONInput.fromOptionalStdin()?.str("skill"))
         let db = try DatabaseManager()
-        let logs = try db.fetchLogsNeedingMaterialBackfill(skill: skillFilter)
-        var siblingsBySkill: [Skill: [(sourceTest: String, sourceUrl: String)]] = [:]
-        var relatedBySkill: [Skill: [String: String]] = [:]
-        let candidates: [JSONVal] = logs.map { log in
-            if siblingsBySkill[log.skill] == nil {
+        var clipCache: [Skill: (siblings: [(sourceTest: String, sourceUrl: String)], related: [String: String])] = [:]
+        let candidates: [JSONVal] = try db.fetchLogsNeedingMaterialBackfill(skill: skillFilter).map { log in
+            let entry = clipCache[log.skill] ?? {
                 let loaded = (try? db.findRelatedStudyClipSourceUrls(skill: log.skill.rawValue)) ?? []
-                siblingsBySkill[log.skill] = loaded
-                relatedBySkill[log.skill] = Dictionary(
+                let rel = Dictionary(
                     loaded.compactMap { e -> (String, String)? in let k = trim(e.sourceTest).lowercased(); return k.isEmpty ? nil : (k, e.sourceUrl) },
                     uniquingKeysWith: { first, _ in first }
                 )
-            }
+                clipCache[log.skill] = (loaded, rel)
+                return (loaded, rel)
+            }()
             let normTest = trim(log.testName).lowercased()
             let resolved = KoolearnCaptureParser.resolveObjectiveResultURL(
                 skill: log.skill, testName: log.testName, sourceUrl: log.sourceUrl, captureFingerprint: log.captureFingerprint,
-                relatedClipSourceUrl: normTest.isEmpty ? nil : relatedBySkill[log.skill]?[normTest],
-                siblingClipEntries: siblingsBySkill[log.skill] ?? []
+                relatedClipSourceUrl: normTest.isEmpty ? nil : entry.related[normTest], siblingClipEntries: entry.siblings
             )
             return [
                 "id": j(log.id), "skill": j(log.skill.rawValue), "test_name": j(log.testName),
@@ -1376,7 +1360,7 @@ private func runCLI() throws {
         try writeObj(["groups": j(bundle.groups)])
 
     case "writing-review-inspect":
-        let f = try CLIFlags.parse(args: args, subcommand: "writing-review-inspect", valueFlags: ["db", "id"])
+        let f = try parseFlags(["db", "id"])
         let db = try DatabaseManager(path: f.str("db"))
         if let id = try f.int64("id") {
             guard let sub = try db.fetchWritingSubmission(id: id) else { throw CLIError.invalidArgument("Writing submission \(id) not found") }
@@ -1387,7 +1371,7 @@ private func runCLI() throws {
         }
 
     case "writing-review-update":
-        let f = try CLIFlags.parse(args: args, subcommand: "writing-review-update", valueFlags: ["db", "id", "review-json-file"])
+        let f = try parseFlags(["db", "id", "review-json-file"])
         guard let id = try f.int64("id") else { throw CLIError.invalidArgument("writing-review-update requires --id <id>") }
         guard let rawJSON = String(data: try readInputData(file: f.str("review-json-file")), encoding: .utf8) else {
             throw CLIError.invalidArgument("review_json input must be valid UTF-8")
@@ -1404,7 +1388,7 @@ private func runCLI() throws {
         ])
 
     case "speaking-review-inspect":
-        let f = try CLIFlags.parse(args: args, subcommand: "speaking-review-inspect", valueFlags: ["db", "id"], boolFlags: ["pending"])
+        let f = try parseFlags(["db", "id"], bools: ["pending"])
         let db = try DatabaseManager(path: f.str("db"))
         if let id = try f.int64("id") {
             guard let b = try db.fetchSpeakingSessionBundle(id: id) else { throw CLIError.invalidArgument("Speaking session \(id) not found") }
@@ -1423,18 +1407,23 @@ private func runCLI() throws {
         try handleSpeakingReviewUpdate(args: args)
 
     case "speaking-import":
-        let f = try CLIFlags.parse(args: args, subcommand: "speaking-import", valueFlags: ["db", "input-file"])
+        let f = try parseFlags(["db", "input-file"])
         let data = try readInputData(file: f.str("input-file"))
         var draft = try cliJSONDecoder.decode(CapturedSpeakingDraft.self, from: data)
-        let qItems = try JSONInput.parse(data).decodeArray(WithAudio<CapturedSpeakingQuestionDraft>.self, forKey: "questions")
-        for w in qItems { try AudioIngestor.validate([w.audio.questionAudioSourceFile, w.audio.userAudioSourceFile]) }
+        let rawQuestions = try JSONInput.parse(data).dicts("questions")
+        for rq in rawQuestions { try AudioIngestor.validate([rq.str("question_audio_source_file"), rq.str("user_audio_source_file")]) }
         let db = try DatabaseManager(path: f.str("db"))
         var audio = AudioIngestor(store: db.attachmentStore)
-        draft.questions = try qItems.map { w in
-            var q = w.item
-            try audio.ingest(w.audio.questionAudioSourceFile, remote: q.questionAudioUrl, dur: &q.questionAudioDurationSec) { q.questionAudioLocalPath = $0 }
-            try audio.ingest(w.audio.userAudioSourceFile, remote: q.userAudioUrl, dur: &q.userAudioDurationSec) { q.userAudioLocalPath = $0 }
-            return q
+        for i in draft.questions.indices where i < rawQuestions.count {
+            var q = draft.questions[i]
+            let rq = rawQuestions[i]
+            try audio.ingest(rq.str("question_audio_source_file"), remote: q.questionAudioUrl, dur: &q.questionAudioDurationSec) {
+                q.questionAudioLocalPath = $0
+            }
+            try audio.ingest(rq.str("user_audio_source_file"), remote: q.userAudioUrl, dur: &q.userAudioDurationSec) {
+                q.userAudioLocalPath = $0
+            }
+            draft.questions[i] = q
         }
         let sid = try db.saveSpeakingCapture(draft)
         let turns = try db.fetchSpeakingTurns(sessionId: sid)
@@ -1444,7 +1433,7 @@ private func runCLI() throws {
         ])
 
     case "resolve-plan-target":
-        let f = try CLIFlags.parse(args: args, subcommand: "resolve-plan-target", valueFlags: ["db", "target"])
+        let f = try parseFlags(["db", "target"])
         let inp = f.str("target") == nil ? try JSONInput.fromStdin() : nil
         let rawTarget = try f.str("target") ?? (try inp?.reqStr("target") ?? "")
         let dbPath = f.str("db") ?? inp?.str("db")
@@ -1474,7 +1463,7 @@ private func runCLI() throws {
         try writeObj(["raw_target": j(rawTarget), "kind": j(kind), "is_jumpable": j(jumpable), "review": review, "practice": practice])
 
     case "review-switcher-inspect":
-        let f = try CLIFlags.parse(args: args, subcommand: "review-switcher-inspect", valueFlags: ["db", "segment", "selected-id"])
+        let f = try parseFlags(["db", "segment", "selected-id"])
         let seg = trim(f.str("segment") ?? "reading").lowercased()
         let selId = try f.int64("selected-id")
         let db = try DatabaseManager(path: f.str("db"))
@@ -1510,19 +1499,19 @@ private func runCLI() throws {
         try writeObj(obj)
 
     case "obs-audit":
-        let f = try CLIFlags.parse(args: args, subcommand: "obs-audit", valueFlags: ["db", "limit", "since"])
+        let f = try parseFlags(["db", "limit", "since"])
         try writeJSON(try DatabaseManager(path: f.str("db")).fetchCaptureAuditReport(
             limit: try f.int("limit", min: 1) ?? 100, sinceTS: f.str("since")
         ))
 
     case "obs-summary":
-        let f = try CLIFlags.parse(args: args, subcommand: "obs-summary", valueFlags: ["db", "since", "top"])
+        let f = try parseFlags(["db", "since", "top"])
         try writeJSON(try DatabaseManager(path: f.str("db")).fetchObservabilitySummary(
             sinceTS: f.str("since"), topLimit: try f.int("top", min: 1) ?? 10
         ))
 
     case "obs-perf":
-        let f = try CLIFlags.parse(args: args, subcommand: "obs-perf", valueFlags: ["db", "since", "kind"], boolFlags: ["live-sample"])
+        let f = try parseFlags(["db", "since", "kind"], bools: ["live-sample"])
         let live = f.flag("live-sample") ? RuntimePerfSampler.shared.sample(checkpoint: "cli_live_sample") : nil
         try writeJSON(try DatabaseManager(path: f.str("db")).fetchPerfReport(
             sinceTS: f.str("since"), sampleKind: f.str("kind"), liveSample: live
@@ -1581,7 +1570,7 @@ private func runCLI() throws {
         ))
 
     case "obs-prune-raw-captures":
-        let f = try CLIFlags.parse(args: args, subcommand: "obs-prune-raw-captures", valueFlags: ["db", "older-than-days", "keep-latest-clean"])
+        let f = try parseFlags(["db", "older-than-days", "keep-latest-clean"])
         try writeJSON(try DatabaseManager(path: f.str("db")).pruneOldCleanRawCaptures(
             olderThanDays: try f.int("older-than-days", min: 0) ?? 14,
             keepLatestClean: try f.int("keep-latest-clean", min: 0) ?? 20

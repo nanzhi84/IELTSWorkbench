@@ -70,21 +70,12 @@ def _ms(ns: float, ndigits: int = 2) -> float:
 
 
 def _run(
-    cmd: list[str],
-    *,
-    timeout: float = 10.0,
-    cwd: Path | None = None,
-    env: dict[str, str] | None = None,
-    input_text: str | None = None,
+    cmd: list[str], *, timeout: float = 10.0, cwd: Path | None = None,
+    env: dict[str, str] | None = None, input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        cmd,
-        input=input_text,
-        cwd=str(cwd) if cwd is not None else None,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
+        cmd, input=input_text, cwd=str(cwd) if cwd is not None else None,
+        env=env, capture_output=True, text=True, timeout=timeout,
     )
 
 
@@ -129,10 +120,12 @@ class RusageInfoV4(ctypes.Structure):
 class ProcTaskInfo(ctypes.Structure):
     """Exact macOS `<sys/proc_info.h>` `struct proc_taskinfo` layout."""
 
-    _fields_ = [
-        *((n, ctypes.c_uint64) for n in ("pti_virtual_size", "pti_resident_size", "pti_total_user", "pti_total_system", "pti_threads_user", "pti_threads_system")),
-        *((n, ctypes.c_int32) for n in ("pti_policy", "pti_faults", "pti_pageins", "pti_cow_faults", "pti_messages_sent", "pti_messages_received", "pti_syscalls_mach", "pti_syscalls_unix", "pti_csw", "pti_threadnum", "pti_numrunning", "pti_priority")),
-    ]
+    _U64_FIELDS = ("pti_virtual_size", "pti_resident_size", "pti_total_user", "pti_total_system", "pti_threads_user", "pti_threads_system")
+    _I32_FIELDS = (
+        "pti_policy", "pti_faults", "pti_pageins", "pti_cow_faults", "pti_messages_sent", "pti_messages_received",
+        "pti_syscalls_mach", "pti_syscalls_unix", "pti_csw", "pti_threadnum", "pti_numrunning", "pti_priority",
+    )
+    _fields_ = [*((n, ctypes.c_uint64) for n in _U64_FIELDS), *((n, ctypes.c_int32) for n in _I32_FIELDS)]
 
 
 @dataclass
@@ -257,41 +250,29 @@ class DarwinTelemetry:
         if root_pid not in comm_by_pid:
             return []
         visited = {root_pid}
-        queue = [(root_pid, comm_by_pid[root_pid])]
-        ordered: list[tuple[int, str]] = []
-        while queue:
-            cur_pid, cur_comm = queue.pop(0)
-            ordered.append((cur_pid, cur_comm))
+        ordered = [(root_pid, comm_by_pid[root_pid])]
+        for cur_pid, _ in ordered:
             for child_pid, child_comm in children_by_ppid.get(cur_pid, []):
                 if child_pid not in visited:
                     visited.add(child_pid)
-                    queue.append((child_pid, child_comm))
+                    ordered.append((child_pid, child_comm))
         return ordered
 
     def discover_webkit_pids(self) -> dict[int, str]:
         """Return currently running `com.apple.WebKit.*` helper PIDs -> comm."""
-        rows = self._ps_table() or []
-        return {pid: comm for pid, _, comm in rows if "webkit" in comm.lower()}
+        return {pid: comm for pid, _, comm in (self._ps_table() or []) if "webkit" in comm.lower()}
 
     def sample_process_group(
-        self,
-        root_pid: int,
-        *,
-        preexisting_webkit_pids: set[int] | None = None,
+        self, root_pid: int, *, preexisting_webkit_pids: set[int] | None = None,
     ) -> dict[int, tuple[str, ProcessSample]]:
         members = self.discover_process_group(root_pid)
-        seen = {pid for pid, _ in members}
         if preexisting_webkit_pids is not None:
-            for wk_pid, wk_comm in self.discover_webkit_pids().items():
-                if wk_pid not in preexisting_webkit_pids and wk_pid not in seen:
-                    members.append((wk_pid, wk_comm))
-                    seen.add(wk_pid)
-        out: dict[int, tuple[str, ProcessSample]] = {}
-        for pid, comm in members:
-            sample = self.sample_pid(pid)
-            if sample is not None:
-                out[pid] = (comm, sample)
-        return out
+            seen = {pid for pid, _ in members}
+            members.extend(
+                (p, c) for p, c in self.discover_webkit_pids().items()
+                if p not in preexisting_webkit_pids and p not in seen
+            )
+        return {pid: (comm, s) for pid, comm in members if (s := self.sample_pid(pid)) is not None}
 
 
 # ---------------------------------------------------------------------------
@@ -442,44 +423,32 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         "Overall, adoption of refrigerators and vacuum cleaners rose rapidly while domestic chores declined sharply. "
         "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
     )
-    writing_review_json = json.dumps(
-        {
-            "overall_comment": "Clear overview with accurate trend comparisons.",
-            "sentences": [
-                {
-                    "index": i,
-                    "original": f"The percentage of households with appliance {i} is growing so fast.",
-                    "revised": f"The percentage of households owning appliance {i} rose rapidly.",
-                    "upgraded": f"The two line graphs illustrate the proportion of households owning appliance {i}.",
-                    "rationale": "Replace informal phrasing with precise academic collocations.",
-                }
-                for i in range(1, 7)
-            ],
-            "model_paragraphs": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-            "criteria": {
-                "ta": "Covers main trends accurately.",
-                "cc": "Logical paragraph progression.",
-                "lr": "Good range of trend verbs.",
-                "gra": "Mostly accurate complex sentences.",
-            },
-            "next_steps": ["Check subject-verb agreement in complex clauses."],
-        },
-        ensure_ascii=False,
-    )
-    sample_blocks = json.dumps(
-        [
+    writing_review_json = json.dumps({
+        "overall_comment": "Clear overview with accurate trend comparisons.",
+        "sentences": [
             {
-                "id": f"p{b}",
-                "label": chr(64 + b),
-                "text": (
-                    f"Paragraph {chr(64 + b)} examines sustainable urban transit networks, "
-                    "commuter habits, and municipal energy conservation across metropolitan regions."
-                ),
+                "index": i,
+                "original": f"The percentage of households with appliance {i} is growing so fast.",
+                "revised": f"The percentage of households owning appliance {i} rose rapidly.",
+                "upgraded": f"The two line graphs illustrate the proportion of households owning appliance {i}.",
+                "rationale": "Replace informal phrasing with precise academic collocations.",
             }
-            for b in range(1, 6)
+            for i in range(1, 7)
         ],
-        ensure_ascii=False,
-    )
+        "model_paragraphs": ["The two line graphs compare the proportion of households owning three electrical appliances."],
+        "criteria": {
+            "ta": "Covers main trends accurately.", "cc": "Logical paragraph progression.",
+            "lr": "Good range of trend verbs.", "gra": "Mostly accurate complex sentences.",
+        },
+        "next_steps": ["Check subject-verb agreement in complex clauses."],
+    }, ensure_ascii=False)
+    sample_blocks = json.dumps([
+        {
+            "id": f"p{b}", "label": chr(64 + b),
+            "text": f"Paragraph {chr(64 + b)} examines sustainable urban transit networks, commuter habits, and municipal energy conservation across metropolitan regions.",
+        }
+        for b in range(1, 6)
+    ], ensure_ascii=False)
     sample_groups = json.dumps(
         [{"index": 0, "title": "Questions 1–10", "instructions": "Complete the notes below. Write ONE WORD ONLY.", "question_numbers": list(range(1, 11))}],
         ensure_ascii=False,
@@ -525,12 +494,14 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         for idx in range(1, 10 * scale + 1):
             band, topic = 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
             sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, band, band, band)).lastrowid)
-            for part in (1, 2, 3):
-                turn_rows.append((
+            turn_rows.extend(
+                (
                     sess_id, part, f"Part {part} prompt for session {idx}",
                     f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
                     "自然流畅；可将 study notes 升档为 consolidated revision notes。",
-                ))
+                )
+                for part in (1, 2, 3)
+            )
             conn.execute(s_log_sql, (_date(idx), topic, band, json.dumps({"fc": band, "lr": band, "gra": 6.0, "p": 6.5}), sess_id))
         conn.executemany(
             "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
@@ -634,10 +605,7 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
 
 
 def resolve_binaries(
-    *,
-    config: str = "auto",
-    explicit_app: Path | None = None,
-    explicit_cli: Path | None = None,
+    *, config: str = "auto", explicit_app: Path | None = None, explicit_cli: Path | None = None,
 ) -> dict[str, Any]:
     """Locate `IELTSWorkbench` and `ielts-cli` binaries and infer build configuration."""
 
@@ -653,8 +621,7 @@ def resolve_binaries(
                 raise FileNotFoundError(f"{label} binary not found or not executable: {explicit}")
             return found, "explicit"
         for kind, cand in candidates:
-            found = _check_exec(cand)
-            if found is not None:
+            if (found := _check_exec(cand)) is not None:
                 return found, kind
         return None, "missing"
 
@@ -672,21 +639,16 @@ def resolve_binaries(
 
     app_bin, app_kind = _pick(explicit_app, app_cands, "App")
     cli_bin, cli_kind = _pick(explicit_cli, cli_cands, "CLI")
-
-    app_bundle_dir = None
-    if app_bin and app_bin.parent.name == "MacOS" and app_bin.parent.parent.name == "Contents":
-        if app_bin.parent.parent.parent.suffix == ".app":
-            app_bundle_dir = app_bin.parent.parent.parent
-
-    detected = "release" if ("release" in cli_kind or "release" in app_kind) else ("debug" if ("debug" in cli_kind or "debug" in app_kind) else "unknown")
+    app_bundle_dir = (
+        app_bin.parents[2]
+        if app_bin and app_bin.parts[-3:-1] == ("Contents", "MacOS") and app_bin.parents[2].suffix == ".app"
+        else None
+    )
+    detected = next((cfg for cfg in ("release", "debug") if any(cfg in k for k in (cli_kind, app_kind))), "unknown")
     return {
-        "requested_config": config,
-        "detected_config": detected,
-        "app_binary": app_bin,
-        "app_kind": app_kind,
-        "app_bundle_dir": app_bundle_dir,
-        "cli_binary": cli_bin,
-        "cli_kind": cli_kind,
+        "requested_config": config, "detected_config": detected,
+        "app_binary": app_bin, "app_kind": app_kind, "app_bundle_dir": app_bundle_dir,
+        "cli_binary": cli_bin, "cli_kind": cli_kind,
     }
 
 
@@ -776,29 +738,27 @@ def parse_sample_output(sample_text: str) -> dict[str, Any]:
 
     idle_samples = 0
     leaf_counts: dict[str, int] = {}
-    idle_markers = ("mach_msg2_trap", "mach_msg_trap", "__CFRunLoopServiceMachPort", "kevent_id", "__psynch_cvwait", "__ulock_wait", "semaphore_wait_trap")
+    idle_markers = (
+        "mach_msg2_trap", "mach_msg_trap", "__CFRunLoopServiceMachPort",
+        "kevent_id", "__psynch_cvwait", "__ulock_wait", "semaphore_wait_trap",
+    )
     app_hints = ("IELTSWorkbench", "IELTSData", "IELTSViews", "IELTSWeb", "sqlite3_", "CoreText", "NSLayoutManager")
 
     for ln in main_lines[1:]:
-        m = re.match(r"^\s*[+|!: ]*(\d+)\s+(.+)$", ln)
-        if not m:
+        if not (m := re.match(r"^\s*[+|!: ]*(\d+)\s+(.+)$", ln)):
             continue
         cnt, sym = int(m.group(1)), m.group(2).strip()
         if "mach_msg2_trap" in sym or "mach_msg_trap" in sym:
             idle_samples = max(idle_samples, cnt)
-        if any(marker in sym for marker in idle_markers):
-            continue
-        if any(h in sym for h in app_hints):
+        if not any(marker in sym for marker in idle_markers) and any(h in sym for h in app_hints):
             clean_sym = re.sub(r"\s+\(in [^)]+\)\s+.*$", "", sym).strip()
             leaf_counts[clean_sym] = max(leaf_counts.get(clean_sym, 0), cnt)
 
     active_samples = max(0, total_main_samples - idle_samples)
     top_symbols = [{"symbol": sym, "samples": cnt} for sym, cnt in sorted(leaf_counts.items(), key=lambda kv: kv[1], reverse=True)[:10]]
     return {
-        "parsed": True,
-        "total_main_samples": total_main_samples,
-        "idle_samples": idle_samples,
-        "active_samples": active_samples,
+        "parsed": True, "total_main_samples": total_main_samples,
+        "idle_samples": idle_samples, "active_samples": active_samples,
         "main_thread_active_pct": round(100.0 * active_samples / float(total_main_samples), 2),
         "top_active_symbols": top_symbols,
     }
@@ -1004,13 +964,8 @@ def run_static_energy_and_io_audit(app_bundle_dir: Path | None) -> dict[str, Any
 
 
 def _run_cli(
-    cli_bin: Path,
-    args: list[str],
-    *,
-    db_path: Path,
-    stdin_text: str | None = None,
-    extra_env: dict[str, str] | None = None,
-    timeout: float = 90.0,
+    cli_bin: Path, args: list[str], *, db_path: Path,
+    stdin_text: str | None = None, extra_env: dict[str, str] | None = None, timeout: float = 90.0,
 ) -> tuple[subprocess.CompletedProcess[str], float]:
     env = {**os.environ, "IELTS_DB_PATH": str(db_path), **(extra_env or {})}
     t0 = time.perf_counter()
@@ -1019,12 +974,7 @@ def _run_cli(
 
 
 def benchmark_cli_and_data(
-    *,
-    cli_bin: Path,
-    db_path: Path,
-    iterations: int,
-    cli_launch_trials: int,
-    premain_dylib: Path | None = None,
+    *, cli_bin: Path, db_path: Path, iterations: int, cli_launch_trials: int, premain_dylib: Path | None = None,
 ) -> dict[str, Any]:
     """Run real `ielts-cli` cold launch, `bench`, feature workloads, and pre-main probe."""
 
@@ -1110,7 +1060,10 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
         "VALUES (?, ?, 0, ?, ?, ?, ?, ?);"
     )
     with closing(sqlite3.connect(str(write_db), timeout=10.0)) as conn:
-        for pragma in ("PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;", "PRAGMA foreign_keys = ON;", "PRAGMA temp_store = MEMORY;", "PRAGMA cache_size = -4096;", "PRAGMA wal_checkpoint(TRUNCATE);"):
+        for pragma in (
+            "PRAGMA journal_mode = WAL;", "PRAGMA synchronous = NORMAL;", "PRAGMA foreign_keys = ON;",
+            "PRAGMA temp_store = MEMORY;", "PRAGMA cache_size = -4096;", "PRAGMA wal_checkpoint(TRUNCATE);",
+        ):
             conn.execute(pragma)
 
         page_size = int(conn.execute("PRAGMA page_size;").fetchone()[0])
@@ -1163,8 +1116,7 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
 
 
 def _group_deltas(
-    group_t0: dict[int, tuple[str, ProcessSample]],
-    group_t1: dict[int, tuple[str, ProcessSample]],
+    group_t0: dict[int, tuple[str, ProcessSample]], group_t1: dict[int, tuple[str, ProcessSample]],
 ) -> tuple[float, int, int, int, int]:
     """Sum (cpu_ns, pkg_wakeups, energy_nj, logical_writes, physical_writes) deltas across a process group."""
     cpu_ns, wkups, energy_nj, log_w, phys_w = 0.0, 0, 0, 0, 0
@@ -1191,17 +1143,70 @@ def _wait_bg_sampler(proc: subprocess.Popen[Any] | None) -> None:
         terminate_process(proc, timeout=2.0)
 
 
+def _spawn_sample_bg(pid: int, duration_s: int, out_path: Path) -> subprocess.Popen[Any] | None:
+    if not Path("/usr/bin/sample").is_file():
+        return None
+    return subprocess.Popen(
+        ["/usr/bin/sample", str(pid), str(duration_s), "1", "-file", str(out_path)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+
+
+def _sample_idle_window(
+    proc: subprocess.Popen[Any], telemetry: DarwinTelemetry, *,
+    preexisting_webkit_pids: set[int], idle_window_s: float, sample_out_path: Path, capture_sample: bool,
+) -> dict[str, Any]:
+    """Observe a settled idle GUI process over `idle_window_s` and compute canonical idle metrics."""
+    time.sleep(1.5)
+    group_t0 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=preexisting_webkit_pids)
+    main_t0 = telemetry.sample_pid(proc.pid)
+    t_start = time.monotonic()
+    sampler = _spawn_sample_bg(proc.pid, 1, sample_out_path) if capture_sample else None
+    try:
+        time.sleep(idle_window_s)
+    finally:
+        _wait_bg_sampler(sampler)
+
+    dt = max(0.01, time.monotonic() - t_start)
+    group_t1 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=preexisting_webkit_pids)
+    main_t1 = telemetry.sample_pid(proc.pid)
+    if main_t0 is None or main_t1 is None:
+        return {}
+
+    m_cpu, m_pkg, m_energy, _, _ = _group_deltas({proc.pid: ("main", main_t0)}, {proc.pid: ("main", main_t1)})
+    m_int = max(0, main_t1.interrupt_wakeups - main_t0.interrupt_wakeups)
+    agg_cpu, agg_wkups, agg_energy, agg_log_w, agg_phys_w = _group_deltas(group_t0, group_t1)
+    webkit_count = sum(1 for pid, (comm, _) in group_t1.items() if pid != proc.pid and "webkit" in comm.lower())
+    return {
+        "dashboard_idle_main_phys_footprint_mb": _mb(main_t1.phys_footprint_bytes),
+        "dashboard_idle_group_phys_footprint_mb": _mb(sum(s.phys_footprint_bytes for _, s in group_t1.values())),
+        "dashboard_peak_phys_footprint_mb": _mb(main_t1.peak_footprint_bytes),
+        "dashboard_webkit_helper_count": webkit_count,
+        "dashboard_idle_main_cpu_pct": round((m_cpu / 1e9) / dt * 100.0, 3),
+        "dashboard_idle_group_cpu_pct": round((agg_cpu / 1e9) / dt * 100.0, 3),
+        "dashboard_idle_main_threads": main_t1.thread_count,
+        "dashboard_idle_group_threads": sum(s.thread_count for _, s in group_t1.values()),
+        "dashboard_idle_main_wakeups_per_s": round(m_pkg / dt, 3),
+        "dashboard_idle_group_wakeups_per_s": round(agg_wkups / dt, 3),
+        "dashboard_idle_interrupt_wakeups_per_s": round(m_int / dt, 3),
+        "dashboard_idle_main_power_mw": round((m_energy / 1e6) / dt, 3),
+        "dashboard_idle_group_power_mw": round((agg_energy / 1e6) / dt, 3),
+        "dashboard_idle_logical_writes_kb": _kb(agg_log_w),
+        "dashboard_idle_physical_writes_kb": _kb(agg_phys_w),
+        "projected_24h_idle_logical_writes_mb": round((agg_log_w / dt) * 86400.0 / (1024.0**2), 3),
+    }
+
+
+_QOS_FIELDS: tuple[tuple[str, str], ...] = (
+    ("user_interactive_ms", "qos_user_interactive_ns"), ("user_initiated_ms", "qos_user_initiated_ns"),
+    ("default_ms", "qos_default_ns"), ("utility_ms", "qos_utility_ns"),
+    ("background_ms", "qos_background_ns"), ("maintenance_ms", "qos_maintenance_ns"),
+)
+
+
 def benchmark_gui_launch_idle_and_sweep(
-    *,
-    app_bin: Path,
-    db_path: Path,
-    work_dir: Path,
-    telemetry: DarwinTelemetry,
-    window_probe_bin: Path | None,
-    premain_dylib: Path | None,
-    mode: str,
-    skip_practice: bool,
-    skip_leaks: bool,
+    *, app_bin: Path, db_path: Path, work_dir: Path, telemetry: DarwinTelemetry,
+    window_probe_bin: Path | None, premain_dylib: Path | None, mode: str, skip_practice: bool, skip_leaks: bool,
 ) -> dict[str, Any]:
     """Run real `IELTSWorkbench` GUI benchmarks across Launch, Idle, Sweep, Practice, Memory, Energy, Disk."""
     launch_trials = 3 if mode == "full" else 2
@@ -1211,14 +1216,10 @@ def benchmark_gui_launch_idle_and_sweep(
         if mode == "full"
         else ["dashboard", "review-listening", "review-writing", "clips"]
     )
-    has_sample_bin = Path("/usr/bin/sample").is_file()
 
     def _base_app_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-        env = os.environ.copy()
-        for k in _STALE_APP_ENV_KEYS:
-            env.pop(k, None)
-        env.update({"IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": "light", "IELTS_CAPTURE_SIZE": "1280x820", **(extra or {})})
-        return env
+        env = {k: v for k, v in os.environ.items() if k not in _STALE_APP_ENV_KEYS}
+        return {**env, "IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": "light", "IELTS_CAPTURE_SIZE": "1280x820", **(extra or {})}
 
     def _spawn_app(env: dict[str, str], *, capture_output: bool = False) -> subprocess.Popen[Any]:
         stream = subprocess.PIPE if capture_output else subprocess.DEVNULL
@@ -1231,10 +1232,7 @@ def benchmark_gui_launch_idle_and_sweep(
         return _run([str(window_probe_bin), "wait", str(pid), str(timeout_ms)], timeout=timeout_ms / 1000.0 + 3.0).returncode == 0
 
     # --- 1. Cold & Warm First-Window Launch + Idle Observation + Warm Hide/Unhide + Leaks ---
-    first_window_ms_list: list[float] = []
-    launch_cpu_ms_list: list[float] = []
-    warm_resume_ms_list: list[float] = []
-    warm_resume_cpu_ms_list: list[float] = []
+    first_window_ms, launch_cpu_ms, warm_resume_ms, warm_resume_cpu_ms = [], [], [], []
     idle_metrics: dict[str, Any] = {}
     leaks_info: dict[str, Any] = {"checked": False, "leaks_count": None}
 
@@ -1242,70 +1240,20 @@ def benchmark_gui_launch_idle_and_sweep(
         pre_wk_dash = set(telemetry.discover_webkit_pids().keys())
         t_spawn = time.perf_counter()
         proc = _spawn_app(_base_app_env({"IELTS_INITIAL_TAB": "dashboard"}))
-        idle_sample_proc: subprocess.Popen[Any] | None = None
         try:
             win_appeared = _wait_window(proc.pid, 15000) and proc.poll() is None
             if win_appeared and window_probe_bin is not None:
-                first_window_ms_list.append((time.perf_counter() - t_spawn) * 1000.0)
-
+                first_window_ms.append((time.perf_counter() - t_spawn) * 1000.0)
             time.sleep(0.5)
             if (post_launch := telemetry.sample_pid(proc.pid)) is not None:
-                launch_cpu_ms_list.append(_ms(post_launch.total_cpu_ns, 6))
+                launch_cpu_ms.append(_ms(post_launch.total_cpu_ns, 6))
 
             if trial == launch_trials - 1 and win_appeared and proc.poll() is None:
-                time.sleep(1.5)
-                group_t0 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=pre_wk_dash)
-                main_t0 = telemetry.sample_pid(proc.pid)
-                t_idle_start = time.monotonic()
-
-                sample_out_path = work_dir / "dashboard_idle.sample.txt"
-                if mode == "full" and has_sample_bin:
-                    idle_sample_proc = subprocess.Popen(
-                        ["/usr/bin/sample", str(proc.pid), "1", "1", "-file", str(sample_out_path)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
-                time.sleep(idle_window_s)
-                _wait_bg_sampler(idle_sample_proc)
-                idle_sample_proc = None
-
-                dt_idle = max(0.01, time.monotonic() - t_idle_start)
-                group_t1 = telemetry.sample_process_group(proc.pid, preexisting_webkit_pids=pre_wk_dash)
-                main_t1 = telemetry.sample_pid(proc.pid)
-
-                if main_t0 is not None and main_t1 is not None:
-                    m_cpu, m_pkg, m_energy, m_log_w, _ = _group_deltas({proc.pid: ("main", main_t0)}, {proc.pid: ("main", main_t1)})
-                    m_int = max(0, main_t1.interrupt_wakeups - main_t0.interrupt_wakeups)
-                    agg_cpu, agg_wkups, agg_energy, agg_log_w, agg_phys_w = _group_deltas(group_t0, group_t1)
-                    webkit_procs = [
-                        {"pid": pid, "comm": comm, "phys_footprint_mb": _mb(s.phys_footprint_bytes)}
-                        for pid, (comm, s) in group_t1.items()
-                        if pid != proc.pid and "webkit" in comm.lower()
-                    ]
-                    idle_metrics = {
-                        "window_s": round(dt_idle, 3),
-                        "main_phys_footprint_mb": _mb(main_t1.phys_footprint_bytes),
-                        "main_peak_footprint_mb": _mb(main_t1.peak_footprint_bytes),
-                        "group_phys_footprint_mb": _mb(sum(s.phys_footprint_bytes for _, s in group_t1.values())),
-                        "group_peak_footprint_mb": _mb(sum(s.peak_footprint_bytes for _, s in group_t1.values())),
-                        "group_process_count": len(group_t1),
-                        "webkit_helper_count": len(webkit_procs),
-                        "webkit_helpers": webkit_procs,
-                        "main_idle_cpu_pct": round((m_cpu / 1e9) / dt_idle * 100.0, 3),
-                        "group_idle_cpu_pct": round((agg_cpu / 1e9) / dt_idle * 100.0, 3),
-                        "main_thread_count": main_t1.thread_count,
-                        "group_thread_count": sum(s.thread_count for _, s in group_t1.values()),
-                        "main_idle_wakeups_per_s": round(m_pkg / dt_idle, 3),
-                        "main_interrupt_wakeups_per_s": round(m_int / dt_idle, 3),
-                        "group_idle_wakeups_per_s": round(agg_wkups / dt_idle, 3),
-                        "main_idle_power_mw": round((m_energy / 1e6) / dt_idle, 3),
-                        "group_idle_power_mw": round((agg_energy / 1e6) / dt_idle, 3),
-                        "main_idle_logical_writes_kb": _kb(m_log_w),
-                        "group_idle_logical_writes_kb": _kb(agg_log_w),
-                        "group_idle_physical_writes_kb": _kb(agg_phys_w),
-                        "projected_24h_idle_logical_writes_mb": round((agg_log_w / dt_idle) * 86400.0 / (1024.0**2), 3),
-                        "idle_sample_profile": _parse_sample_file(sample_out_path, None),
-                    }
-
+                idle_metrics = _sample_idle_window(
+                    proc, telemetry, preexisting_webkit_pids=pre_wk_dash,
+                    idle_window_s=idle_window_s, sample_out_path=work_dir / "dashboard_idle.sample.txt",
+                    capture_sample=(mode == "full"),
+                )
                 if window_probe_bin is not None and proc.poll() is None:
                     for _ in range(2):
                         if _run([str(window_probe_bin), "hide", str(proc.pid)], timeout=8).returncode != 0:
@@ -1318,11 +1266,11 @@ def benchmark_gui_launch_idle_and_sweep(
                         if u_res.returncode == 0:
                             try:
                                 if "elapsed_ms" in (u_data := json.loads(u_res.stdout.strip())):
-                                    warm_resume_ms_list.append(float(u_data["elapsed_ms"]))
+                                    warm_resume_ms.append(float(u_data["elapsed_ms"]))
                             except Exception:
                                 pass
                             if s_before and s_after:
-                                warm_resume_cpu_ms_list.append(max(0.0, (s_after.total_cpu_ns - s_before.total_cpu_ns) / 1e6))
+                                warm_resume_cpu_ms.append(max(0.0, (s_after.total_cpu_ns - s_before.total_cpu_ns) / 1e6))
 
                 if not skip_leaks and Path("/usr/bin/leaks").is_file() and proc.poll() is None:
                     try:
@@ -1337,8 +1285,6 @@ def benchmark_gui_launch_idle_and_sweep(
                     except Exception as exc:
                         leaks_info = {"checked": False, "leaks_count": None, "note": str(exc)}
         finally:
-            if idle_sample_proc is not None:
-                terminate_process(idle_sample_proc, timeout=2.0)
             terminate_process(proc)
 
     # Dedicated 1-shot pre-main probe on `IELTSWorkbench`
@@ -1361,20 +1307,19 @@ def benchmark_gui_launch_idle_and_sweep(
             pass
 
     # --- 2. Dashboard TTI (Single-Scene Batch Render to First Frame PNG) ---
-    tti_gross_ms_list: list[float] = []
+    tti_gross_ms: list[float] = []
     for t_idx in range(2):
         tti_dir = work_dir / f"tti_run_{t_idx}"
         tti_dir.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
-        res = _run([str(app_bin)], env=_base_app_env({"IELTS_CAPTURE_DIR": str(tti_dir), "IELTS_CAPTURE_SCENES": "dashboard"}), cwd=REPO_ROOT, timeout=30)
-        if res.returncode == 0 and (tti_dir / "dashboard.png").is_file():
-            tti_gross_ms_list.append((time.perf_counter() - t0) * 1000.0)
+        tti_env = _base_app_env({"IELTS_CAPTURE_DIR": str(tti_dir), "IELTS_CAPTURE_SCENES": "dashboard"})
+        if _run([str(app_bin)], env=tti_env, cwd=REPO_ROOT, timeout=30).returncode == 0 and (tti_dir / "dashboard.png").is_file():
+            tti_gross_ms.append((time.perf_counter() - t0) * 1000.0)
     # WorkbenchCaptureCoordinator sleeps 350ms + 400ms + 80ms = 830ms fixed settle in dashboard batch
-    tti_net_ms_list = [max(1.0, v - 830.0) for v in tti_gross_ms_list]
+    tti_net_ms = [max(1.0, v - 830.0) for v in tti_gross_ms]
 
     # --- 3. Active Multi-View Sweep ---
-    sweep_cycles = 2
-    sweep_dir = work_dir / "view_sweep"
+    sweep_cycles, sweep_dir = 2, work_dir / "view_sweep"
     sweep_dir.mkdir(parents=True, exist_ok=True)
     t_sweep_start = time.perf_counter()
     sweep_proc = _spawn_app(_base_app_env({"IELTS_CAPTURE_DIR": str(sweep_dir), "IELTS_CAPTURE_SCENES": ",".join(sweep_scenes * sweep_cycles)}))
@@ -1383,19 +1328,15 @@ def benchmark_gui_launch_idle_and_sweep(
     last_sample: ProcessSample | None = None
     footprint_timeline: list[tuple[float, float]] = []
     try:
-        sample_started = False
-        deadline = time.monotonic() + 90.0
+        sample_started, deadline = False, time.monotonic() + 90.0
         while time.monotonic() < deadline and sweep_proc.poll() is None:
             if (s := telemetry.sample_pid(sweep_proc.pid)) is not None:
                 last_sample = s
                 elapsed = time.perf_counter() - t_sweep_start
                 footprint_timeline.append((elapsed, s.phys_footprint_bytes / (1024**2)))
-                if not sample_started and elapsed >= 0.8 and has_sample_bin:
+                if not sample_started and elapsed >= 0.8:
                     sample_started = True
-                    sweep_sampler = subprocess.Popen(
-                        ["/usr/bin/sample", str(sweep_proc.pid), "2" if mode == "full" else "1", "1", "-file", str(sweep_sample_path)],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    )
+                    sweep_sampler = _spawn_sample_bg(sweep_proc.pid, 2 if mode == "full" else 1, sweep_sample_path)
             time.sleep(0.1)
         sweep_exit_ok = sweep_proc.poll() == 0
     finally:
@@ -1404,18 +1345,7 @@ def benchmark_gui_launch_idle_and_sweep(
 
     sweep_wall_ms = (time.perf_counter() - t_sweep_start) * 1000.0
     sweep_cpu_ms = _ms(last_sample.total_cpu_ns) if last_sample else 0.0
-    sweep_qos_ms = (
-        {
-            "user_interactive_ms": _ms(last_sample.qos_user_interactive_ns),
-            "user_initiated_ms": _ms(last_sample.qos_user_initiated_ns),
-            "default_ms": _ms(last_sample.qos_default_ns),
-            "utility_ms": _ms(last_sample.qos_utility_ns),
-            "background_ms": _ms(last_sample.qos_background_ns),
-            "maintenance_ms": _ms(last_sample.qos_maintenance_ns),
-        }
-        if last_sample
-        else {}
-    )
+    sweep_qos_ms = {k: _ms(getattr(last_sample, attr)) for k, attr in _QOS_FIELDS} if last_sample else {}
     cycle_end_mb = (
         [round(footprint_timeline[len(footprint_timeline) // 2][1], 2), round(footprint_timeline[-1][1], 2)]
         if len(footprint_timeline) >= 4
@@ -1444,36 +1374,29 @@ def benchmark_gui_launch_idle_and_sweep(
                     "main_phys_footprint_mb": _mb(main_s.phys_footprint_bytes) if main_s else None,
                     "group_phys_footprint_mb": _mb(sum(s.phys_footprint_bytes for _, s in pg.values())),
                     "group_peak_footprint_mb": _mb(sum(s.peak_footprint_bytes for _, s in pg.values())),
-                    "group_process_count": len(pg),
-                    "helper_process_count": len(helpers),
-                    "helpers": helpers,
+                    "group_process_count": len(pg), "helper_process_count": len(helpers), "helpers": helpers,
                 }
         finally:
             terminate_process(p_proc)
 
-    cold_first_ms = first_window_ms_list[0] if first_window_ms_list else None
-    warm_launches = first_window_ms_list[1:] if len(first_window_ms_list) > 1 else first_window_ms_list
+    cold_first_ms = first_window_ms[0] if first_window_ms else None
+    warm_launches = first_window_ms[1:] if len(first_window_ms) > 1 else first_window_ms
     return {
         "launch": {
-            "trials": launch_trials,
-            "first_window_ms_samples": [round(x, 2) for x in first_window_ms_list],
             "cold_first_window_ms": round(cold_first_ms, 2) if cold_first_ms is not None else None,
-            "first_window_ms": summarize_samples(first_window_ms_list),
+            "first_window_ms": summarize_samples(first_window_ms),
             "warm_restart_ms": summarize_samples(warm_launches),
-            "launch_cpu_ms": summarize_samples(launch_cpu_ms_list),
+            "launch_cpu_ms": summarize_samples(launch_cpu_ms),
             "dyld_pre_main": dyld_stats,
-            "dashboard_tti_gross_ms": summarize_samples(tti_gross_ms_list),
-            "dashboard_tti_net_ms": summarize_samples(tti_net_ms_list),
-            "warm_resume_hide_unhide_ms": summarize_samples(warm_resume_ms_list),
-            "warm_resume_cpu_burst_ms": summarize_samples(warm_resume_cpu_ms_list),
+            "dashboard_tti_gross_ms": summarize_samples(tti_gross_ms),
+            "dashboard_tti_net_ms": summarize_samples(tti_net_ms),
+            "warm_resume_hide_unhide_ms": summarize_samples(warm_resume_ms),
+            "warm_resume_cpu_burst_ms": summarize_samples(warm_resume_cpu_ms),
         },
         "idle": idle_metrics,
         "sweep": {
-            "scenes_per_cycle": sweep_scenes,
-            "cycles": sweep_cycles,
-            "exit_ok": sweep_exit_ok,
-            "wall_ms": round(sweep_wall_ms, 2),
-            "cpu_ms": sweep_cpu_ms,
+            "scenes_per_cycle": sweep_scenes, "cycles": sweep_cycles, "exit_ok": sweep_exit_ok,
+            "wall_ms": round(sweep_wall_ms, 2), "cpu_ms": sweep_cpu_ms,
             "active_cpu_pct": round((sweep_cpu_ms / max(1.0, sweep_wall_ms)) * 100.0, 2),
             "energy_mj": _ms(last_sample.total_energy_nj) if last_sample else 0.0,
             "peak_phys_footprint_mb": _mb(last_sample.peak_footprint_bytes) if last_sample else 0.0,
@@ -1517,27 +1440,11 @@ def benchmark_stability_stress(*, cli_bin: Path, db_path: Path, iterations: int)
 # ---------------------------------------------------------------------------
 
 
-def _add_metric(
-    registry: dict[str, dict[str, Any]],
-    key: str,
-    value: float | int | None,
-    *,
-    unit: str,
-    direction: str,
-    dimension: str,
-    label: str,
-) -> None:
-    if value is None or (isinstance(value, float) and not math.isfinite(value)):
-        return
-    registry[key] = {"value": round(float(value), 4), "unit": unit, "direction": direction, "dimension": dimension, "label": label}
-
-
 def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Build the canonical flat metric map used by `--compare` and Markdown summary tables."""
     m: dict[str, dict[str, Any]] = {}
     dims = report["dimensions"]
-    launch = dims.get("launch", {})
-    ui = dims.get("ui_responsiveness", {})
+    launch, ui = dims.get("launch", {}), dims.get("ui_responsiveness", {})
     cli_b, fw, sweep = ui.get("cli_benchmarks", {}), ui.get("feature_workloads_ms", {}), ui.get("active_view_sweep") or {}
     ec = cli_b.get("error_classifier_batch") or {}
     mem, cpu, energy = dims.get("memory", {}), dims.get("cpu_concurrency", {}), dims.get("energy_thermal", {})
@@ -1633,8 +1540,9 @@ def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for dim, entries in groups:
         for entry in entries:
             key, val, unit, label = entry[:4]
-            direction = entry[4] if len(entry) > 4 else LOWER_IS_BETTER
-            _add_metric(m, key, val, unit=unit, direction=direction, dimension=dim, label=label)
+            if val is not None and not (isinstance(val, float) and not math.isfinite(val)):
+                direction = entry[4] if len(entry) > 4 else LOWER_IS_BETTER
+                m[key] = {"value": round(float(val), 4), "unit": unit, "direction": direction, "dimension": dim, "label": label}
     return m
 
 
@@ -1664,7 +1572,7 @@ def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str
             status = "FLAT" if abs(diff) <= eps else ("IMPROVED" if improved else "REGRESSED")
         else:
             num, den = (bv, cv) if direction == LOWER_IS_BETTER else (cv, bv)
-            ratio = 1.0 if (num == 0.0 and den == 0.0) else (float("inf") if den == 0.0 else (0.0 if num == 0.0 else num / den))
+            ratio = 1.0 if num == den == 0.0 else (float("inf") if den == 0.0 else num / den)
             if math.isinf(ratio):
                 ratio_str, status = "∞x", "IMPROVED"
             elif ratio >= 1.03:
@@ -1673,17 +1581,12 @@ def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str
                 ratio_str, status = f"{ratio:.2f}x", ("REGRESSED" if ratio <= 0.97 else "FLAT")
 
         rows.append({
-            "key": key,
-            "dimension": c.get("dimension", b.get("dimension", "")),
-            "label": c.get("label", b.get("label", key)),
-            "unit": unit,
-            "direction": direction,
-            "baseline": bv,
-            "current": cv,
+            "key": key, "dimension": c.get("dimension", b.get("dimension", "")),
+            "label": c.get("label", b.get("label", key)), "unit": unit, "direction": direction,
+            "baseline": bv, "current": cv,
             "delta_pct": round(pct_delta, 2) if pct_delta is not None else None,
             "speedup_ratio": None if (ratio is None or math.isinf(ratio)) else round(ratio, 3),
-            "speedup_display": ratio_str,
-            "status": status,
+            "speedup_display": ratio_str, "status": status,
         })
     return rows
 
@@ -1811,24 +1714,49 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
 
         bench_metrics = cli_data["bench"].get("benchmarks", {})
         rw_bench = bench_metrics.get("concurrent_rw_stress", {})
-        gui_launch, gui_idle, gui_sweep = (gui_data or {}).get("launch", {}), (gui_data or {}).get("idle", {}), (gui_data or {}).get("sweep", {})
+        gui_launch = (gui_data or {}).get("launch", {})
+        gui_idle = (gui_data or {}).get("idle", {})
+        gui_sweep = (gui_data or {}).get("sweep", {})
+
+        def _sel(src: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+            return {k: src.get(k) for k in keys}
+
+        launch_gui_keys = (
+            "cold_first_window_ms", "first_window_ms", "warm_restart_ms", "launch_cpu_ms",
+            "dyld_pre_main", "dashboard_tti_gross_ms", "dashboard_tti_net_ms",
+            "warm_resume_hide_unhide_ms", "warm_resume_cpu_burst_ms",
+        )
+        mem_idle_keys = (
+            "dashboard_idle_main_phys_footprint_mb", "dashboard_idle_group_phys_footprint_mb",
+            "dashboard_peak_phys_footprint_mb", "dashboard_webkit_helper_count",
+        )
+        cpu_idle_keys = (
+            "dashboard_idle_main_cpu_pct", "dashboard_idle_group_cpu_pct",
+            "dashboard_idle_main_threads", "dashboard_idle_group_threads",
+        )
+        energy_idle_keys = (
+            "dashboard_idle_main_wakeups_per_s", "dashboard_idle_group_wakeups_per_s",
+            "dashboard_idle_interrupt_wakeups_per_s", "dashboard_idle_main_power_mw", "dashboard_idle_group_power_mw",
+        )
+        energy_audit_keys = (
+            "app_nap_ready", "app_nap_blocker_count", "app_nap_blocker_hits",
+            "repeating_timer_count", "repeating_timer_sources",
+            "mutation_observer_count", "mutation_observer_sources",
+        )
+        disk_idle_keys = ("dashboard_idle_logical_writes_kb", "dashboard_idle_physical_writes_kb", "projected_24h_idle_logical_writes_mb")
+        disk_audit_keys = ("main_thread_sync_io_total_hits", "sync_main_thread_db_mutations", "sync_main_thread_file_io_hits")
 
         report: dict[str, Any] = {
             "metadata": meta,
-            "config": {"mode": args.mode, "scale": args.scale, "iterations": iterations, "fixture_counts": fixture_counts, "darwin_telemetry_available": telemetry.available},
+            "config": {
+                "mode": args.mode, "scale": args.scale, "iterations": iterations,
+                "fixture_counts": fixture_counts, "darwin_telemetry_available": telemetry.available,
+            },
             "dimensions": {
                 "launch": {
                     "cli_cold_invoke_ms": cli_data["cli_cold_invoke"],
                     "cli_dyld_stats": cli_data["cli_dyld_stats"],
-                    "app_cold_first_window_ms": gui_launch.get("cold_first_window_ms"),
-                    "app_first_window_ms": gui_launch.get("first_window_ms"),
-                    "app_warm_restart_ms": gui_launch.get("warm_restart_ms"),
-                    "app_launch_cpu_ms": gui_launch.get("launch_cpu_ms"),
-                    "app_dyld_pre_main": gui_launch.get("dyld_pre_main"),
-                    "app_dashboard_tti_gross_ms": gui_launch.get("dashboard_tti_gross_ms"),
-                    "app_dashboard_tti_net_ms": gui_launch.get("dashboard_tti_net_ms"),
-                    "app_warm_resume_hide_unhide_ms": gui_launch.get("warm_resume_hide_unhide_ms"),
-                    "app_warm_resume_cpu_burst_ms": gui_launch.get("warm_resume_cpu_burst_ms"),
+                    **{f"app_{k}": gui_launch.get(k) for k in launch_gui_keys},
                 },
                 "ui_responsiveness": {
                     "cli_benchmarks": bench_metrics,
@@ -1836,10 +1764,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     "active_view_sweep": gui_sweep if gui_data else None,
                 },
                 "memory": {
-                    "dashboard_idle_main_phys_footprint_mb": gui_idle.get("main_phys_footprint_mb"),
-                    "dashboard_idle_group_phys_footprint_mb": gui_idle.get("group_phys_footprint_mb"),
-                    "dashboard_peak_phys_footprint_mb": gui_idle.get("main_peak_footprint_mb"),
-                    "dashboard_webkit_helper_count": gui_idle.get("webkit_helper_count"),
+                    **_sel(gui_idle, mem_idle_keys),
                     "practice_process_group": (gui_data or {}).get("practice"),
                     "sweep_peak_phys_footprint_mb": gui_sweep.get("peak_phys_footprint_mb"),
                     "sweep_cycle_end_footprint_mb": gui_sweep.get("cycle_end_footprint_mb"),
@@ -1847,10 +1772,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     "leaks": (gui_data or {}).get("leaks"),
                 },
                 "cpu_concurrency": {
-                    "dashboard_idle_main_cpu_pct": gui_idle.get("main_idle_cpu_pct"),
-                    "dashboard_idle_group_cpu_pct": gui_idle.get("group_idle_cpu_pct"),
-                    "dashboard_idle_main_threads": gui_idle.get("main_thread_count"),
-                    "dashboard_idle_group_threads": gui_idle.get("group_thread_count"),
+                    **_sel(gui_idle, cpu_idle_keys),
                     "active_sweep_cpu_ms": gui_sweep.get("cpu_ms"),
                     "active_sweep_cpu_pct": gui_sweep.get("active_cpu_pct"),
                     "active_sweep_qos_breakdown": gui_sweep.get("qos_cpu_breakdown"),
@@ -1859,23 +1781,17 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     "concurrent_rw_total_errors": rw_bench.get("errors"),
                 },
                 "energy_thermal": {
-                    "dashboard_idle_main_wakeups_per_s": gui_idle.get("main_idle_wakeups_per_s"),
-                    "dashboard_idle_group_wakeups_per_s": gui_idle.get("group_idle_wakeups_per_s"),
-                    "dashboard_idle_interrupt_wakeups_per_s": gui_idle.get("main_interrupt_wakeups_per_s"),
-                    "dashboard_idle_main_power_mw": gui_idle.get("main_idle_power_mw"),
-                    "dashboard_idle_group_power_mw": gui_idle.get("group_idle_power_mw"),
+                    **_sel(gui_idle, energy_idle_keys),
                     "active_sweep_energy_mj": gui_sweep.get("energy_mj"),
                     "thermal": thermal,
-                    **{k: static_audit[k] for k in ("app_nap_ready", "app_nap_blocker_count", "app_nap_blocker_hits", "repeating_timer_count", "repeating_timer_sources", "mutation_observer_count", "mutation_observer_sources")},
+                    **_sel(static_audit, energy_audit_keys),
                 },
                 "disk_io_footprint": {
-                    "dashboard_idle_logical_writes_kb": gui_idle.get("group_idle_logical_writes_kb"),
-                    "dashboard_idle_physical_writes_kb": gui_idle.get("group_idle_physical_writes_kb"),
-                    "projected_24h_idle_logical_writes_mb": gui_idle.get("projected_24h_idle_logical_writes_mb"),
+                    **_sel(gui_idle, disk_idle_keys),
                     "active_sweep_logical_writes_kb": gui_sweep.get("logical_writes_kb"),
                     "active_sweep_physical_writes_kb": gui_sweep.get("physical_writes_kb"),
                     "sqlite_wal": sqlite_wal,
-                    **{k: static_audit[k] for k in ("main_thread_sync_io_total_hits", "sync_main_thread_db_mutations", "sync_main_thread_file_io_hits")},
+                    **_sel(static_audit, disk_audit_keys),
                     "app_bundle_size_mb": _mb(bundle_size, 3) if bundle_size > 0 else None,
                     "app_executable_size_mb": _mb(app_bin_size, 3) if app_bin_size > 0 else None,
                     "cli_executable_size_mb": _mb(cli_bin_size, 3) if cli_bin_size > 0 else None,
@@ -1884,10 +1800,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
                     "scaled_db_size_mb": _mb(scaled_db_size, 3),
                 },
                 "stability": {
-                    "stress_loop_iterations": stability_stress["iterations"],
-                    "stress_loop_failures": stability_stress["failures"],
-                    "stress_loop_elapsed_ms": stability_stress["elapsed_ms"],
-                    "stress_loop_crash_hang_free": stability_stress["crash_hang_free"],
+                    **{f"stress_loop_{k}": stability_stress[k] for k in ("iterations", "failures", "elapsed_ms", "crash_hang_free")},
                     "sweep_exit_ok": gui_sweep.get("exit_ok") if gui_data else None,
                     "sqlite_integrity_ok": sqlite_wal["integrity_ok"],
                     "sqlite_fk_ok": sqlite_wal["foreign_key_ok"],
@@ -1937,7 +1850,8 @@ def main(argv: list[str] | None = None) -> int:
         comparison = compute_comparison(base_report, cand_report)
         print_terminal_summary(cand_report, comparison)
         if args.output is not None:
-            _write_text(args.output, json.dumps({"baseline": base_report["metadata"], "current": cand_report["metadata"], "comparison": comparison}, ensure_ascii=False, indent=2))
+            payload = {"baseline": base_report["metadata"], "current": cand_report["metadata"], "comparison": comparison}
+            _write_text(args.output, json.dumps(payload, ensure_ascii=False, indent=2))
         if args.markdown is not None:
             _write_text(args.markdown, render_markdown(cand_report, comparison))
         return 0
@@ -1961,12 +1875,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Markdown report written to: {_write_text(args.markdown, render_markdown(report, comparison))}")
 
     stab = report["dimensions"]["stability"]
-    ok = (
-        stab["stress_loop_failures"] == 0
-        and stab["sqlite_integrity_ok"]
-        and stab["sqlite_fk_ok"]
-        and stab["external_cache_invalidation_ok"]
-        and stab["prod_db_sha256_untouched"]
+    ok = stab["stress_loop_failures"] == 0 and all(
+        stab[k] for k in ("sqlite_integrity_ok", "sqlite_fk_ok", "external_cache_invalidation_ok", "prod_db_sha256_untouched")
     )
     return 0 if ok else 1
 

@@ -208,8 +208,7 @@ def seed_speaking_session(
 ) -> dict[str, Any]:
     """Seed 1 rich Speaking session + turns + linked practice_log into an isolated SQLite DB."""
     sample = json.loads(fixture_path.read_text(encoding="utf-8"))
-    conn = sqlite3.connect(str(db_path), timeout=5.0)
-    try:
+    with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
         conn.execute("PRAGMA foreign_keys = ON;")
         conn.execute("PRAGMA busy_timeout = 5000;")
 
@@ -268,8 +267,6 @@ def seed_speaking_session(
         )
         conn.commit()
         return {"seeded": True, "speaking_session_id": session_id, "practice_log_id": log_id, "turns_inserted": len(turns)}
-    finally:
-        conn.close()
 
 
 def prepare_isolated_visual_db(

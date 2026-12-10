@@ -396,9 +396,7 @@ def _rebuild_table(
     conn: sqlite3.Connection,
     table: str,
     needs_rebuild: Callable[[sqlite3.Connection], bool],
-    columns: tuple[str, ...],
     select_overrides: dict[str, str] | None = None,
-    post_indexes: tuple[str, ...] = (),
 ) -> None:
     """Safely rebuild a legacy table in-place under BEGIN IMMEDIATE with FK & sequence preservation."""
     if not needs_rebuild(conn):
@@ -408,9 +406,12 @@ def _rebuild_table(
     prev_iso = conn.isolation_level
     conn.isolation_level = None
     overrides = select_overrides or {}
-    col_list = ", ".join(columns)
-    sel_list = ", ".join(overrides.get(c, c) for c in columns)
     migrated = f"{table}_migrated"
+    table_indexes = [
+        _index_sql(name, on_clause, unique)
+        for name, on_clause, _, unique in INDEX_DEFINITIONS
+        if on_clause.startswith(f"{table}(")
+    ]
     try:
         conn.execute("PRAGMA foreign_keys = OFF;")
         with _immediate_tx(conn):
@@ -420,10 +421,13 @@ def _rebuild_table(
             previous_seq = _fetch_sqlite_sequence(conn, table)
             conn.execute(f"DROP TABLE IF EXISTS {migrated};")
             conn.execute(f"CREATE TABLE {migrated} {TABLE_SCHEMAS[table]};")
+            columns = [row[1] for row in _table_info(conn, migrated)]
+            col_list = ", ".join(columns)
+            sel_list = ", ".join(overrides.get(c, c) for c in columns)
             conn.execute(f"INSERT INTO {migrated} ({col_list}) SELECT {sel_list} FROM {table};")
             conn.execute(f"DROP TABLE {table};")
             conn.execute(f"ALTER TABLE {migrated} RENAME TO {table};")
-            for idx_sql in post_indexes:
+            for idx_sql in table_indexes:
                 conn.execute(idx_sql)
             if previous_seq is not None:
                 _restore_sqlite_sequence(conn, table, previous_seq)
@@ -437,56 +441,30 @@ def _rebuild_table(
 
 
 def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
-    idx_by_name = {name: _index_sql(name, on_clause, unique) for name, on_clause, _, unique in INDEX_DEFINITIONS}
-    _rebuild_table(
-        conn,
-        "practice_logs",
-        lambda c: any(r[1] == "band_score" and r[3] != 0 for r in _table_info(c, "practice_logs")),
-        (
-            "id", "practiced_date", "skill", "source_site", "test_name", "duration_min",
-            "raw_score", "band_score", "total_questions", "part_breakdown_json", "criteria_json",
-            "notes", "writing_submission_id", "speaking_session_id", "created_at",
-            "capture_fingerprint", "source_url",
-        ),
-        post_indexes=(idx_by_name["idx_logs_skill_date"], idx_by_name["idx_logs_capture_fingerprint"]),
-    )
     score_cols = {"band_overall", "fc_score", "lr_score", "gra_score", "p_score"}
-    _rebuild_table(
-        conn,
-        "speaking_sessions",
-        lambda c: any(r[1] in score_cols and r[3] != 0 for r in _table_info(c, "speaking_sessions")),
+    rebuilds: tuple[tuple[str, Callable[[sqlite3.Connection], bool], dict[str, str] | None], ...] = (
+        ("practice_logs", lambda c: any(r[1] == "band_score" and r[3] != 0 for r in _table_info(c, "practice_logs")), None),
         (
-            "id", "practiced_date", "topic_title", "part_scope", "duration_min", "status",
-            "band_overall", "fc_score", "lr_score", "gra_score", "p_score", "summary_md",
-            "review_json", "source_site", "capture_fingerprint", "source_url",
-            "graded_at", "created_at", "updated_at",
+            "speaking_sessions",
+            lambda c: any(r[1] in score_cols and r[3] != 0 for r in _table_info(c, "speaking_sessions")),
+            {
+                "status": "CASE WHEN status IN ('recorded', 'graded') THEN status ELSE 'graded' END",
+                "updated_at": "CASE WHEN TRIM(updated_at) != '' THEN updated_at ELSE created_at END",
+            },
         ),
-        select_overrides={
-            "status": "CASE WHEN status IN ('recorded', 'graded') THEN status ELSE 'graded' END",
-            "updated_at": "CASE WHEN TRIM(updated_at) != '' THEN updated_at ELSE created_at END",
-        },
-        post_indexes=(
-            idx_by_name["idx_speaking_date_id"],
-            idx_by_name["idx_speaking_capture_fingerprint"],
-            idx_by_name["idx_speaking_status_date_id"],
+        (
+            "plans",
+            lambda c: bool({r[1] for r in _table_info(c, "plans")} & {"diagnosis_summary", "top_weaknesses_json"}),
+            {"speaking_focus_json": "COALESCE(speaking_focus_json, '{}')"},
+        ),
+        (
+            "plan_tasks",
+            lambda c: "detail" in {r[1] for r in _table_info(c, "plan_tasks")},
+            {"target_path": "COALESCE(target_path, '')"},
         ),
     )
-    _rebuild_table(
-        conn,
-        "plans",
-        lambda c: bool({r[1] for r in _table_info(c, "plans")} & {"diagnosis_summary", "top_weaknesses_json"}),
-        ("id", "is_active", "speaking_focus_json", "created_at"),
-        select_overrides={"speaking_focus_json": "COALESCE(speaking_focus_json, '{}')"},
-        post_indexes=(idx_by_name["idx_plans_active_id"],),
-    )
-    _rebuild_table(
-        conn,
-        "plan_tasks",
-        lambda c: "detail" in {r[1] for r in _table_info(c, "plan_tasks")},
-        ("id", "plan_id", "sort_order", "skill", "title", "target_path", "is_done", "done_at"),
-        select_overrides={"target_path": "COALESCE(target_path, '')"},
-        post_indexes=(idx_by_name["idx_plan_tasks_plan_sort"],),
-    )
+    for table, predicate, overrides in rebuilds:
+        _rebuild_table(conn, table, predicate, overrides)
 
 
 def _deduplicate_question_items(conn: sqlite3.Connection) -> None:
