@@ -5,10 +5,6 @@ import SwiftUI
 // MARK: - Dashboard Numeric & Formatting Helpers
 
 public enum DashboardChartStyle {
-    static func safeRoundedInt(_ value: Double, min lower: Int = 0, max upper: Int = 100) -> Int {
-        value.isFinite ? Int(min(max(value, Double(lower)), Double(upper)).rounded()) : lower
-    }
-
     static func safeClampedDouble(_ value: Double, min lower: Double, max upper: Double) -> Double {
         value.isFinite ? min(max(value, lower), upper) : lower
     }
@@ -104,20 +100,18 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
             let i = min(max(Int((Double(idx) * Double(uniqueDates.count - 1) / 4.0).rounded()), 0), uniqueDates.count - 1)
             if acc.last != uniqueDates[i] { acc.append(uniqueDates[i]) }
         }
-        self.dailyPoints = points
-        self.pointsBySkill = bySkill
-        self.mutedPointsBySkill = mutedBySkill
-        self.singlePointSkills = Set(bySkill.compactMap { $0.value.count == 1 ? $0.key : nil })
-        self.lastPointBySkill = lastBySkill
-        self.xAxisTickDates = tickDates
-        self.shortDateByTick = Dictionary(uniqueKeysWithValues: tickDates.map { ($0, shortLabel(for: $0)) })
-        self.singleDateDomain = (uniqueDates.count == 1 ? uniqueDates.first : nil).map { only in
+        (dailyPoints, pointsBySkill, mutedPointsBySkill, lastPointBySkill, xAxisTickDates) = (
+            points, bySkill, mutedBySkill, lastBySkill, tickDates
+        )
+        singlePointSkills = Set(bySkill.compactMap { $0.value.count == 1 ? $0.key : nil })
+        shortDateByTick = Dictionary(uniqueKeysWithValues: tickDates.map { ($0, shortLabel(for: $0)) })
+        singleDateDomain = (uniqueDates.count == 1 ? uniqueDates.first : nil).map { only in
             let lo = calendar.date(byAdding: .day, value: -1, to: only) ?? only.addingTimeInterval(-86_400)
             let hi = calendar.date(byAdding: .day, value: 1, to: only) ?? only.addingTimeInterval(86_400)
             return lo...hi
         }
-        self.yAxisScale = BandCalculator.trendYAxisScale(for: points.map(\.bandScore) + (targetBand.isFinite ? [targetBand] : []))
-        self.clampedTargetBand = DashboardChartStyle.safeClampedDouble(targetBand, min: 0.0, max: 9.0)
+        yAxisScale = BandCalculator.trendYAxisScale(for: points.map(\.bandScore) + (targetBand.isFinite ? [targetBand] : []))
+        clampedTargetBand = DashboardChartStyle.safeClampedDouble(targetBand, min: 0.0, max: 9.0)
     }
 
     func activePoints(for skill: Skill) -> [DashboardDailyTrendPoint] { pointsBySkill[skill] ?? [] }
@@ -127,65 +121,57 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
         let pool = activePoints(for: preferredSkill)
         let candidates = pool.isEmpty ? dailyPoints : pool
         guard !candidates.isEmpty else { return nil }
-        if candidates.count == 1 { return candidates[0] }
         let target = date.timeIntervalSinceReferenceDate
-        var lo = 0
-        var hi = candidates.count
-        while lo < hi {
-            let mid = lo + (hi - lo) / 2
-            if candidates[mid].date.timeIntervalSinceReferenceDate < target { lo = mid + 1 } else { hi = mid }
-        }
+        let lo = candidates.partitionPoint { $0.date.timeIntervalSinceReferenceDate >= target }
         if lo == 0 { return candidates[0] }
         if lo >= candidates.count { return candidates[candidates.count - 1] }
-        let prev = candidates[lo - 1]
-        let next = candidates[lo]
+        let (prev, next) = (candidates[lo - 1], candidates[lo])
         return abs(next.date.timeIntervalSinceReferenceDate - target)
             < abs(prev.date.timeIntervalSinceReferenceDate - target) ? next : prev
     }
 }
 
-public struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
-    public let id: String
-    public let label: String
-    public let fraction: Double
-    public let valueText: String
-    public let isTopItem: Bool
-    public let actionKey: String?
+struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
+    let id: String
+    let label: String
+    let fraction: Double
+    let valueText: String
+    let isTopItem: Bool
+    let actionKey: String?
 }
 
-public struct DashboardPreparedBarChart: Equatable, Sendable {
-    public let rows: [DashboardPreparedBarRow]
-    public let hasData: Bool
-    public let labelWidth: CGFloat
-    public let valueWidth: CGFloat
+struct DashboardPreparedBarChart: Equatable, Sendable {
+    let rows: [DashboardPreparedBarRow]
+    let hasData: Bool
+    let labelWidth: CGFloat
+    let valueWidth: CGFloat
+
+    private typealias BarInput = (id: String, label: String, value: Double?, actionKey: String?)
 
     private static func build(
-        _ items: [(id: String, label: String, value: Double?, actionKey: String?)],
-        isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
+        _ items: [BarInput], isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
     ) -> DashboardPreparedBarChart {
         let maxBound: Double = isPercent ? 100 : 9
-        let clamped: [(id: String, raw: Double, safe: Double)] = items.compactMap {
-            guard let v = $0.value, v.isFinite else { return nil }
-            return ($0.id, v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
+        let safeValues: [(raw: Double, safe: Double)?] = items.map { item in
+            guard let v = item.value, v.isFinite else { return nil }
+            return (v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
         }
-        let topId = clamped.max { $0.raw < $1.raw }?.id
-        let scaleMax = clamped.map(\.safe).max() ?? 0
-        let rows = items.map { item -> DashboardPreparedBarRow in
-            let safeVal = item.value.map { DashboardChartStyle.safeClampedDouble($0, min: 0, max: maxBound) } ?? 0
-            let text: String = item.value.flatMap { v in
-                guard v.isFinite else { return nil }
-                return isPercent ? "\(DashboardChartStyle.safeRoundedInt(safeVal))%" : DashboardChartStyle.formatOneDecimal(safeVal)
-            } ?? ""
-            return .init(
-                id: item.id, label: item.label, fraction: scaleMax > 0 ? (safeVal / scaleMax) : 0,
-                valueText: text, isTopItem: item.id == topId && safeVal > 0, actionKey: item.actionKey
+        let topIdx = safeValues.enumerated().compactMap { i, v in v.map { (i, $0.raw) } }.max { $0.1 < $1.1 }?.0
+        let scaleMax = safeValues.compactMap { $0?.safe }.max() ?? 0
+        let rows = zip(items.enumerated(), safeValues).map { pair, val in
+            let (idx, item) = pair
+            let safe = val?.safe ?? 0
+            let text = val != nil ? (isPercent ? "\(Int(safe.rounded()))%" : DashboardChartStyle.formatOneDecimal(safe)) : ""
+            return DashboardPreparedBarRow(
+                id: item.id, label: item.label, fraction: scaleMax > 0 ? (safe / scaleMax) : 0,
+                valueText: text, isTopItem: idx == topIdx && safe > 0, actionKey: item.actionKey
             )
         }
         return .init(rows: rows, hasData: hasData, labelWidth: labelWidth, valueWidth: valueWidth)
     }
 
     static func fromErrorStats(skill: Skill, stats: [ErrorTypeStat]) -> DashboardPreparedBarChart {
-        let items = stats.prefix(4).map { s -> (String, String, Double?, String?) in
+        let items: [BarInput] = stats.prefix(4).map { s in
             let label = (skill == .reading ? ReadingErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (skill == .listening ? ListeningErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (!s.shortName.isEmpty ? s.shortName : (s.displayName.isEmpty ? s.errorType : s.displayName))
@@ -224,15 +210,9 @@ public struct DashboardPreparedBarChart: Equatable, Sendable {
 }
 
 public struct DashboardPreparedModel: Equatable, Sendable {
-    public let trend: DashboardPreparedTrendData
-    public let listeningErrors: DashboardPreparedBarChart
-    public let listeningParts: DashboardPreparedBarChart
-    public let readingErrors: DashboardPreparedBarChart
-    public let readingPassages: DashboardPreparedBarChart
-    public let writingCriteria: DashboardPreparedBarChart
-    public let writingTasks: DashboardPreparedBarChart
-    public let speakingCriteria: DashboardPreparedBarChart
-    public let recentSpeaking: DashboardPreparedBarChart
+    let trend: DashboardPreparedTrendData
+    let listeningErrors, listeningParts, readingErrors, readingPassages: DashboardPreparedBarChart
+    let writingCriteria, writingTasks, speakingCriteria, recentSpeaking: DashboardPreparedBarChart
 
     public init(snapshot: DashboardSnapshot) {
         let d = snapshot.diagnostics
@@ -259,7 +239,7 @@ private final class TrendChartHoverState: ObservableObject {
 struct DashboardTrendChartView: View, Equatable {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
-    @State private var hoverBox = ClipUnobservedBox(TrendChartHoverState())
+    @State private var hoverBox = ReviewUnobservedBox(TrendChartHoverState())
 
     static func == (lhs: DashboardTrendChartView, rhs: DashboardTrendChartView) -> Bool {
         lhs.prepared == rhs.prepared && lhs.selectedSkill == rhs.selectedSkill
@@ -301,7 +281,7 @@ private struct TrendHoverReadoutLeaf: View {
 
     var body: some View {
         let text = hoverState.hoveredPoint.map {
-            "\($0.shortDateLabel)  \($0.skill.displayName) \(String(format: "%.1f", $0.bandScore))"
+            "\($0.shortDateLabel)  \($0.skill.displayName) \(DashboardChartStyle.formatOneDecimal($0.bandScore))"
         } ?? "00/00  0.0"
         Text(text).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
             .intentReveal(isVisible: hoverState.hoveredPoint != nil)

@@ -2,18 +2,11 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-public struct SpeakingReviewView: View {
-    private struct PaneVersion: Hashable {
-        let sessionId: Int64
-        let dataEpoch: Int
-        let isLoadingInitial: Bool
-        let selectedTurnId: Int64?
-        let status: SpeakingStatus?
-        let topScrollToken: UUID
-        let sessionTitle: String
-        let clippedMatcherId: ObjectIdentifier
-        let isActive: Bool
-    }
+struct SpeakingReviewView: View {
+    private static let autoplayTrackMap: [String: SpeakingAudioTrackKind] = [
+        "user": .userAnswer, "user_answer": .userAnswer, "useranswer": .userAnswer,
+        "model": .modelAnswer, "model_answer": .modelAnswer, "modelanswer": .modelAnswer, "question": .question,
+    ]
 
     private struct SessionReloadSignature: Equatable {
         let id: Int64
@@ -67,7 +60,6 @@ public struct SpeakingReviewView: View {
     @State private var clipState = ReviewClipState()
     @State private var selectedTurnId: Int64?
     @State private var turnTopScrollToken = UUID()
-    @State private var pendingLoadDismissOverlay: Bool?
 
     private var activeRightTabStore: SubjectiveReviewRightTabStore { rightTabStore ?? localRightTabBox.value }
     private var promptMirrorStore: SpeakingPromptMirrorStore { promptMirrorBox.value }
@@ -92,14 +84,15 @@ public struct SpeakingReviewView: View {
     private func paneVersion(
         for activeSession: SpeakingSession, status: SpeakingStatus?, sessionTitle: String, matcherId: ObjectIdentifier
     ) -> AnyHashable {
-        AnyHashable(PaneVersion(
-            sessionId: activeSession.id, dataEpoch: sessionDataEpoch, isLoadingInitial: isInitialLoadPending,
-            selectedTurnId: activeTurn?.id, status: status, topScrollToken: turnTopScrollToken,
-            sessionTitle: sessionTitle, clippedMatcherId: matcherId, isActive: isActive
+        AnyHashable(SubjectivePaneVersion(
+            recordId: activeSession.id, epoch: UInt64(bitPattern: Int64(sessionDataEpoch)),
+            sourceTest: sessionTitle, sourceUrl: "", clippedMatcherId: matcherId, isActive: isActive,
+            isLoading: isInitialLoadPending, statusRaw: status?.rawValue ?? "",
+            selectedItemId: activeTurn?.id, scrollToken: turnTopScrollToken
         ))
     }
 
-    public var body: some View {
+    var body: some View {
         let sessionTitle = session.map(ReviewRecordHierarchy.speakingClipSourceTest(for:)) ?? ""
         let matcherId = ObjectIdentifier(ClippedTextMatcher.shared(for: clipState.texts))
 
@@ -122,19 +115,14 @@ public struct SpeakingReviewView: View {
             resetLoadedSessionState()
         }
         .onChange(of: isActive) { _, active in
-            if active {
-                if let dismissOverlay = pendingLoadDismissOverlay {
-                    pendingLoadDismissOverlay = nil
-                    loadSessionState(dismissOverlay: dismissOverlay)
-                }
-            } else {
-                audioController.base.pause()
-                if loadGate.isRunning {
-                    loadGate.cancel()
-                    pendingLoadDismissOverlay = pendingLoadDismissOverlay ?? false
-                }
-                clipHost.dismissAll()
-            }
+            loadGate.handleActiveChange(
+                isActive: active,
+                onDeactivate: {
+                    audioController.base.pause()
+                    clipHost.dismissAll()
+                },
+                onFlushPending: loadSessionState
+            )
         }
         .onChange(of: refreshToken) { _, _ in requestLoadSessionState(dismissOverlay: false) }
         .onChange(of: sessionReloadSignature) { oldSig, newSig in
@@ -156,22 +144,29 @@ public struct SpeakingReviewView: View {
         }
     }
 
-    private var clipSaveContext: ReviewClipSaveContext {
-        .standard(
-            databaseManager: databaseManager, clipState: $clipState,
-            onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
-        )
-    }
-
     private func clipHostPane<Content: View>(
         pane: ClipPane, sessionTitle: String, @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) -> some View {
         ReviewClipPaneHost(
             coordinator: clipHost, pane: pane,
             clipTargetContext: ReviewClipTargetContext(skill: .speaking, sourceTest: sessionTitle, sourceURL: ""),
-            clippedTexts: clipState.texts, save: clipSaveContext, content: content
+            clippedTexts: clipState.texts,
+            save: .standard(
+                databaseManager: databaseManager, clipState: $clipState,
+                onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
+            ),
+            content: content
         )
         .background(DS.Color.canvas)
+    }
+
+    private func directClipHandler(in pane: ClipPane, title: String) -> (String, String, String, CGRect) -> Void {
+        { phrase, ctx, hint, rect in
+            clipHost.presentDirectPhrase(
+                in: pane, phrase: phrase, contextSentence: ctx, noteHint: hint,
+                skill: .speaking, sourceTest: title, anchorRect: rect
+            )
+        }
     }
 
     private func leftPane(for activeSession: SpeakingSession, sessionTitle: String) -> some View {
@@ -184,12 +179,7 @@ public struct SpeakingReviewView: View {
                 clipContext: clipContext, onSelectTurn: selectTurn,
                 onDismissOverlaysForToggle: { clipHost.dismissAll() },
                 onPromptSlotHeightChanged: { if let id = currentTurn?.id { promptMirrorStore.setHeight($0, for: id) } },
-                onClipDirectPhrase: {
-                    clipHost.presentDirectPhrase(
-                        in: .left, phrase: $0, contextSentence: $1, noteHint: $2,
-                        skill: .speaking, sourceTest: sessionTitle, anchorRect: $3
-                    )
-                },
+                onClipDirectPhrase: directClipHandler(in: .left, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
         }
@@ -207,12 +197,7 @@ public struct SpeakingReviewView: View {
                 topScrollToken: turnTopScrollToken, audioController: audioController,
                 clipContext: clipContext,
                 onClipUpgrade: { presentUpgradeClip(upgrade: $0, sessionTitle: sessionTitle, anchorRect: $1) },
-                onClipDirectPhrase: {
-                    clipHost.presentDirectPhrase(
-                        in: .right, phrase: $0, contextSentence: $1, noteHint: $2,
-                        skill: .speaking, sourceTest: sessionTitle, anchorRect: $3
-                    )
-                },
+                onClipDirectPhrase: directClipHandler(in: .right, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
         }
@@ -238,14 +223,9 @@ public struct SpeakingReviewView: View {
             return true
         }
         guard modifiers.isEmpty else { return false }
-        if event.keyCode == 53 {
-            if clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft {
-                clipHost.dismissAll()
-                return true
-            }
-            return activeTurn.map {
-                expansionStore.collapseAll(in: AnyHashable($0.id), defaultIndex: $0.firstExpandableSentenceIndex)
-            } ?? false
+        if event.keyCode == 53, clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft {
+            clipHost.dismissAll()
+            return true
         }
         guard !blocked else { return false }
         if event.keyCode == 123 || event.keyCode == 124 {
@@ -253,15 +233,12 @@ public struct SpeakingReviewView: View {
             stepTurn(delta: event.keyCode == 124 ? 1 : -1)
             return true
         }
-        guard (event.keyCode == 125 || event.keyCode == 126), let turn = activeTurn else { return false }
-        let expandable = turn.sentenceUnits.filter(\.isExpandable).map(\.index)
-        guard !expandable.isEmpty else { return false }
-        clipHost.dismissAll()
-        expansionStore.step(
-            delta: event.keyCode == 125 ? 1 : -1, expandableIndices: expandable,
-            in: AnyHashable(turn.id), defaultIndex: turn.firstExpandableSentenceIndex
+        guard let turn = activeTurn else { return false }
+        return expansionStore.handleNavigationKey(
+            event.keyCode, scope: AnyHashable(turn.id),
+            expandableIndices: turn.sentenceUnits.filter(\.isExpandable).map(\.index),
+            defaultIndex: turn.firstExpandableSentenceIndex, beforeStep: { clipHost.dismissAll() }
         )
-        return true
     }
 
     private func stepTurn(delta: Int) {
@@ -282,18 +259,11 @@ public struct SpeakingReviewView: View {
     }
 
     private func requestLoadSessionState(dismissOverlay: Bool) {
-        guard isActive else {
-            if dismissOverlay { clipHost.dismissAll() }
-            if session == nil {
-                resetLoadedSessionState()
-                pendingLoadDismissOverlay = nil
-            } else {
-                pendingLoadDismissOverlay = (pendingLoadDismissOverlay ?? false) || dismissOverlay
-            }
-            return
-        }
-        pendingLoadDismissOverlay = nil
-        loadSessionState(dismissOverlay: dismissOverlay)
+        if !isActive && dismissOverlay { clipHost.dismissAll() }
+        loadGate.deferOrRun(
+            isActive: isActive, hasRecord: session != nil, flag: dismissOverlay,
+            onClearEmpty: { resetLoadedSessionState() }, onRun: loadSessionState
+        )
     }
 
     private func loadSessionState(dismissOverlay: Bool) {
@@ -321,11 +291,7 @@ public struct SpeakingReviewView: View {
                 Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
             )
         }) { result in
-            guard session?.id == sessionId else { return }
-            guard isActive else {
-                pendingLoadDismissOverlay = (pendingLoadDismissOverlay ?? false) || dismissOverlay
-                return
-            }
+            guard session?.id == sessionId, !loadGate.deferIfInactive(isActive, flag: dismissOverlay) else { return }
             switch result {
             case .success(let payload):
                 let sessionTurns = payload.0
@@ -339,7 +305,7 @@ public struct SpeakingReviewView: View {
 
                 let env = ProcessInfo.processInfo.environment
                 let persistedTurn = !isFirstLoad ? selectedTurnId.flatMap { id in sessionTurns.turns.first { $0.id == id } } : nil
-                let envTurn = env["IELTS_CAPTURE_SPEAKING_TURN_INDEX"]?.trimmedReviewText.nonEmptyReview.flatMap(Int.init).flatMap {
+                let envTurn = env["IELTS_CAPTURE_SPEAKING_TURN_INDEX"]?.nonEmptyReview.flatMap(Int.init).flatMap {
                     sessionTurns.turns.isEmpty ? nil : sessionTurns.turns[min(max(0, $0), sessionTurns.turns.count - 1)]
                 }
                 let resolvedTurn = persistedTurn ?? envTurn ?? sessionTurns.turns.first
@@ -352,11 +318,9 @@ public struct SpeakingReviewView: View {
                         defaultIndex: turn.firstExpandableSentenceIndex
                     )
                 }
-                let autoplayMap: [String: SpeakingAudioTrackKind] = [
-                    "user": .userAnswer, "user_answer": .userAnswer, "useranswer": .userAnswer,
-                    "model": .modelAnswer, "model_answer": .modelAnswer, "modelanswer": .modelAnswer, "question": .question,
-                ]
-                let autoplayKind = env["IELTS_CAPTURE_SPEAKING_AUTOPLAY"].flatMap { autoplayMap[$0.trimmedReviewText.lowercased()] }
+                let autoplayKind = env["IELTS_CAPTURE_SPEAKING_AUTOPLAY"].flatMap {
+                    Self.autoplayTrackMap[$0.trimmedReviewText.lowercased()]
+                }
                 if let resolvedTurn, isFirstLoad, let autoplayKind, let asset = resolvedTurn.audioAsset(for: autoplayKind) {
                     audioController.playTrack(
                         SpeakingAudioTrackID(turnId: resolvedTurn.id, kind: autoplayKind),

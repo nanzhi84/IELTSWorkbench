@@ -52,12 +52,7 @@ private final class ListeningTranscriptPlaybackSync: ObservableObject {
         if !entriesAreSorted {
             matched = timedEntries.last { $0.startSec <= threshold }?.surfaceId
         } else {
-            var lo = 0
-            var hi = timedEntries.count
-            while lo < hi {
-                let mid = (lo + hi) / 2
-                if timedEntries[mid].startSec <= threshold { lo = mid + 1 } else { hi = mid }
-            }
+            let lo = timedEntries.partitionPoint { $0.startSec > threshold }
             matched = lo > 0 ? timedEntries[lo - 1].surfaceId : nil
         }
         setPlaybackBlock(matched)
@@ -171,10 +166,8 @@ struct ListeningReviewView: View {
             onEnsureValidSelection: ensureValidSelection,
             onPartFocusChanged: { _ = applyPartFocusRequestIfReady($0) },
             onSelectQuestion: { selectQuestion($0, forceScrollTranscript: true, trigger: "card") },
-            onSelectQuestionNumber: { qNum in
-                let target = filteredQuestions.first(where: { $0.qNum == qNum })
-                    ?? renderModel.questions.first(where: { $0.qNum == qNum })
-                if let target { selectQuestion(target, forceScrollTranscript: true, trigger: "number") }
+            onSelectQuestionNumber: {
+                if let target = question(forQNum: $0) { selectQuestion(target, forceScrollTranscript: true, trigger: "number") }
             },
             onPlayAudio: { playQuestionWithLeadIn($0, trigger: "question_replay") },
             onTapParaphrase: hasAnyTranscriptOrLocalAudio ? { focusParaphrase($1, for: $0) } : nil,
@@ -197,17 +190,22 @@ struct ListeningReviewView: View {
         .onChange(of: audio.isReady) { _, _ in playbackSync.handleTimeTick(audioController.currentTime) }
     }
 
+    private func question(forQNum qNum: Int) -> QuestionItem? {
+        filteredQuestions.first(where: { $0.qNum == qNum }) ?? renderModel.questionsByQNum[qNum]
+    }
+
+    private func selectAndScrollToQuestion(_ item: QuestionItem, trigger: String) {
+        selectQuestion(item, forceScrollTranscript: true, trigger: trigger)
+        state.scrollToQuestionToken = UUID()
+    }
+
     @discardableResult
     private func applyPartFocusRequestIfReady(_ request: ReviewPartFocusRequest?, scrollImmediately: Bool = true) -> Bool {
         guard let matched = state.consumePartFocusMatch(request, model: renderModel, filteredQuestions: filteredQuestions) else {
             return false
         }
-        if scrollImmediately {
-            selectQuestion(matched, forceScrollTranscript: true, trigger: "deep_link")
-            state.scrollToQuestionToken = UUID()
-        } else {
-            state.selectedQuestionId = matched.id
-        }
+        if scrollImmediately { selectAndScrollToQuestion(matched, trigger: "deep_link") }
+        else { state.selectedQuestionId = matched.id }
         return true
     }
 
@@ -248,13 +246,8 @@ struct ListeningReviewView: View {
                     controller: audioController, parts: renderModel.audioPartSegments,
                     markers: renderModel.audioMarkers, cleanupOnDisappear: true,
                     onSelectPart: { _ in hosts.surfaceController.resumePlaybackAutoScroll() },
-                    onSelectMarker: { marker in
-                        let matched = filteredQuestions.first(where: { $0.qNum == marker.qNum })
-                            ?? renderModel.questions.first(where: { $0.qNum == marker.qNum })
-                        if let matched {
-                            selectQuestion(matched, forceScrollTranscript: true, trigger: "marker")
-                            state.scrollToQuestionToken = UUID()
-                        }
+                    onSelectMarker: {
+                        if let matched = question(forQNum: $0.qNum) { selectAndScrollToQuestion(matched, trigger: "marker") }
                     }
                 )
             } else if renderModel.hasTranscriptBlocks {
@@ -290,10 +283,7 @@ struct ListeningReviewView: View {
                         let part = entries.first { $0.surfaceId == tappedSurfaceId }?.part ?? audioController.activePart
                         recordClick(tappedSurfaceId, part, "block", ["block_id": tappedSurfaceId])
                         state.handleTapBlock(
-                            matchingQuestion: filteredQuestions.first {
-                                Self.resolveTranscriptEntry(for: $0, anchor: renderModel.anchorsByQId[$0.id], in: entries)?.surfaceId
-                                    == tappedSurfaceId
-                            },
+                            matchingQuestion: filteredQuestions.first { scope.surfaceIdByQId[$0.id] == tappedSurfaceId },
                             hosts: hosts
                         )
                     }
@@ -428,8 +418,7 @@ struct ListeningReviewView: View {
             guard let next = ObjectiveReviewNavigation.nextSelectedQuestion(
                 in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: event.keyCode == 125 ? 1 : -1
             ) else { return false }
-            selectQuestion(next, forceScrollTranscript: true, trigger: "keyboard")
-            state.scrollToQuestionToken = UUID()
+            selectAndScrollToQuestion(next, trigger: "keyboard")
             return true
         default: return false
         }
@@ -480,8 +469,7 @@ struct ListeningReviewView: View {
                         audioController.configure(parts: built.audioPartSegments, initialPart: initialPart, logId: built.logId)
                     }
                     if focusedViaPart, let focusedQuestion = selectedQuestion {
-                        selectQuestion(focusedQuestion, forceScrollTranscript: true, trigger: "deep_link")
-                        state.scrollToQuestionToken = UUID()
+                        selectAndScrollToQuestion(focusedQuestion, trigger: "deep_link")
                     }
                     refreshPlaybackSyncEntries()
                 },
