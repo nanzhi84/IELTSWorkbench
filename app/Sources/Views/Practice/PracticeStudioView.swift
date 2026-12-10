@@ -59,7 +59,7 @@ public struct PracticeStudioView: View {
                 PracticeCaptureRecoveryBar(
                     event: failureEvent, isSavingSnapshot: isSavingDiagnosticSnapshot,
                     onRetry: { handleRetryFailedAutoCapture(failureEvent) },
-                    onSaveDiagnosticSnapshot: { Task { await saveDiagnosticSnapshotFromRecoveryBar() } },
+                    onSaveDiagnosticSnapshot: { Task { await saveDiagnosticSnapshotFromRecoveryBar(for: failureEvent) } },
                     onDismiss: { captureRecoveryEvent = nil }
                 )
             }
@@ -133,6 +133,7 @@ public struct PracticeStudioView: View {
     private func handleAppear() {
         controller.configureDatabaseManager(databaseManager)
         if let observabilityRecorder, controller.observabilityRecorder == nil { controller.observabilityRecorder = observabilityRecorder }
+        if let recorder = resolvedObservabilityRecorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
         let webController = controller
         Task.detached(priority: .utility) {
             let b64 = GeistFontRegistry.variableFontBase64
@@ -146,6 +147,7 @@ public struct PracticeStudioView: View {
     private func captureSheet(for item: PresentedCaptureDraft) -> some View {
         let webController = controller
         let store = databaseManager.attachmentStore
+        let recorder = resolvedObservabilityRecorder
         let dismissIfCurrent: () -> Bool = {
             guard presentedSheetItem?.id == item.id else { return false }
             presentedSheetItem = nil
@@ -154,8 +156,11 @@ public struct PracticeStudioView: View {
         }
         return CaptureSheetView(
             draft: item.draft, databaseManager: databaseManager,
-            observabilityRecorder: resolvedObservabilityRecorder, runContext: item.runContext,
-            prepareDraftForSaveWithOutcome: { await webController.cacheRemoteMediaWithDiagnostics($0, attachmentStore: store) },
+            observabilityRecorder: recorder, runContext: item.runContext,
+            prepareDraftForSaveWithOutcome: {
+                if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
+                return await webController.cacheRemoteMediaWithDiagnostics($0, attachmentStore: store)
+            },
             onMediaWarning: { onShowNotice?($0, .info) },
             onSaveFailed: { autoCapture.markActiveSheetSaveFailed(sheetId: item.id) },
             onSaved: {
@@ -215,7 +220,12 @@ public struct PracticeStudioView: View {
             captureRecoveryEvent = nil
             coordinator.handleAutoCaptureDetected(draft: draft, fingerprint: fp, runContext: ctx)
         }
-        controller.onAutoCaptureFailed = { captureRecoveryEvent = $0 }
+        controller.onAutoCaptureFailed = { event in
+            captureRecoveryEvent = event
+            if controller.observabilityRecorder == nil, let recorder = resolvedObservabilityRecorder {
+                recorder.recordCaptureRun(Self.makeAutoCaptureFailureRunDraft(event))
+            }
+        }
         controller.onExplicitReload = {
             captureRecoveryEvent = nil
             PracticeAutoCaptureSession.shared.clearAllDismissed()
@@ -255,7 +265,7 @@ public struct PracticeStudioView: View {
     }
 
     @MainActor
-    private func saveDiagnosticSnapshotFromRecoveryBar() async {
+    private func saveDiagnosticSnapshotFromRecoveryBar(for failureEvent: AutoCaptureFailureEvent) async {
         await runManualCapture(setBusy: { isSavingDiagnosticSnapshot = $0 }, errorPrefix: "保存诊断快照失败") { draft, ctx in
             guard case .snapshot(let snapshot) = draft else { return presentManualDraft(draft, runContext: ctx) }
             let db = databaseManager
@@ -265,21 +275,105 @@ public struct PracticeStudioView: View {
                 let id = try db.saveRawSnapshot(snapshot)
                 let dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
                 if let recorder {
-                    let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil)
-                    recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
-                        fingerprint: ctx.captureFingerprint, runContext: ctx, outcome: .incomplete,
-                        sourceUrlOverride: snapshot.sourceUrl.isEmpty ? ctx.sourceUrl : snapshot.sourceUrl,
-                        pageKindOverride: ctx.pageKind, dbMs: dbMs, errorCode: "recovery_diagnostic_snapshot",
-                        errorDetail: ctx.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
-                        rawCaptureId: id, qualityJSON: audit.qualityJSON,
-                        anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: ctx.parseDiagnostics),
-                        richnessAfter: audit.richnessScore, metaExtra: ["recovery_bar": "true"]
+                    recorder.recordCaptureRun(Self.makeRecoverySnapshotRunDraft(
+                        snapshot: snapshot, rawCaptureId: id, dbMs: dbMs, runContext: ctx, failureEvent: failureEvent
                     ))
                 }
             }.value
             onCaptureSaved(.listening, nil)
             onShowNotice?("已保存诊断快照，可在 Antigravity 中排查", .info)
         }
+    }
+
+    nonisolated private static func mergedRecentBridgeErrors(
+        primary: [CaptureBridgeRecentError], fallback: [CaptureBridgeRecentError]
+    ) -> [CaptureBridgeRecentError] {
+        if fallback.isEmpty { return primary }
+        if primary.isEmpty { return fallback }
+        var seen = Set(primary)
+        var merged = primary
+        for item in fallback where seen.insert(item).inserted { merged.append(item) }
+        return Array(merged.prefix(8))
+    }
+
+    nonisolated public static func makeAutoCaptureFailureRunDraft(
+        _ event: AutoCaptureFailureEvent, rawCaptureId: Int64? = nil
+    ) -> ObsCaptureRunDraft {
+        let pageKind = event.pageKind.dsNonEmpty ?? "unknown"
+        let trimmedDetail = event.detail.dsTrimmed
+        let suffix = trimmedDetail.isEmpty ? "" : ": \(trimmedDetail)"
+        let anomaly = CaptureQualityAnomaly(
+            code: event.reason, severity: "error",
+            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(suffix)."
+        )
+        var meta: [String: String] = ["failure_reason": event.reason]
+        if let groupID = event.attemptGroupID?.dsNonEmpty { meta["attempt_group_id"] = groupID }
+        if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
+            meta["route_to_dispatch_ms"] = String(format: "%.2f", max(0, routeMs))
+        }
+        if let trigger = event.triggerSource.dsNonEmpty { meta["trigger_source"] = trigger }
+        if !trimmedDetail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(trimmedDetail, maxLength: 160) }
+        if !event.recentErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(event.recentErrors) {
+            meta["recent_bridge_errors"] = encodedErrors
+        }
+        for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
+        return PracticeDraftHelpers.makeCaptureRunDraft(
+            draft: nil, fingerprint: event.fingerprint.dsTrimmed, runContext: nil, outcome: .incomplete,
+            sourceUrlOverride: event.url, pageKindOverride: pageKind, jsRetriesOverride: event.retries,
+            errorCode: event.reason, errorDetail: anomaly.message, rawCaptureId: rawCaptureId,
+            anomaliesJSON: ObsCompactJSON.encode([anomaly]), metaExtra: meta,
+            attemptGroupIDOverride: event.attemptGroupID
+        )
+    }
+
+    nonisolated public static func makeRecoverySnapshotRunDraft(
+        snapshot: RawSnapshotDraft, rawCaptureId: Int64, dbMs: Double,
+        runContext: CaptureRunContext, failureEvent: AutoCaptureFailureEvent?
+    ) -> ObsCaptureRunDraft {
+        let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil, persistedStatus: snapshot.status)
+        let isTerminalParse = PracticeDraftHelpers.isTerminalParseFailure(runContext)
+        let outcome: ObsCaptureOutcome = isTerminalParse ? .parseError : .incomplete
+        let errorCode = isTerminalParse
+            ? (runContext.parseErrorCode ?? "invalid_json")
+            : "recovery_diagnostic_snapshot"
+        var metaExtra: [String: String] = ["recovery_bar": "true"]
+        if let failureEvent {
+            metaExtra["recovery_failure_reason"] = failureEvent.reason
+            if let routeMs = failureEvent.routeToDispatchMs, routeMs.isFinite {
+                let formatted = String(format: "%.2f", max(0, routeMs))
+                if runContext.routeToDispatchMs == nil {
+                    metaExtra["route_to_dispatch_ms"] = formatted
+                } else {
+                    metaExtra["recovery_route_to_dispatch_ms"] = formatted
+                }
+            }
+            let mergedErrors = mergedRecentBridgeErrors(primary: runContext.recentBridgeErrors, fallback: failureEvent.recentErrors)
+            if !mergedErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(mergedErrors) {
+                metaExtra["recent_bridge_errors"] = encodedErrors
+            }
+            if let trigger = failureEvent.triggerSource.dsNonEmpty { metaExtra["recovery_trigger_source"] = trigger }
+            if let detail = failureEvent.detail.dsNonEmpty {
+                metaExtra["recovery_failure_detail"] = ObsSanitizer.sanitizeText(detail, maxLength: 160)
+            }
+            for (k, v) in failureEvent.bridgeDiagnostics where v > 0 && runContext.bridgeDiagnostics[k, default: 0] == 0 {
+                metaExtra["bridge_\(k)"] = "\(v)"
+            }
+        }
+        let resolvedSourceUrl = snapshot.sourceUrl.dsNonEmpty
+            ?? runContext.sourceUrl.dsNonEmpty
+            ?? (failureEvent?.url ?? "")
+        let resolvedPageKind = runContext.pageKind.dsNonEmpty ?? failureEvent?.pageKind.dsNonEmpty ?? "unknown"
+        let resolvedFingerprint = runContext.captureFingerprint.dsNonEmpty ?? (failureEvent?.fingerprint.dsTrimmed ?? "")
+        return PracticeDraftHelpers.makeCaptureRunDraft(
+            draft: .snapshot(snapshot), fingerprint: resolvedFingerprint, runContext: runContext, outcome: outcome,
+            sourceUrlOverride: resolvedSourceUrl, pageKindOverride: resolvedPageKind, dbMs: dbMs,
+            errorCode: errorCode, errorDetail: runContext.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
+            rawCaptureId: rawCaptureId, qualityJSON: audit.qualityJSON,
+            anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: runContext.parseDiagnostics),
+            richnessAfter: audit.richnessScore, metaExtra: metaExtra,
+            savedLogID: rawCaptureId, targetTable: "raw_captures",
+            attemptGroupIDOverride: runContext.attemptGroupID ?? failureEvent?.attemptGroupID
+        )
     }
 
     @MainActor
@@ -351,9 +445,11 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     nonisolated private static let logger = ObsLog.logger(category: "PracticeAutoCaptureCoordinator")
 
     private typealias AutoCaptureItem = (
-        draft: CaptureDraft, fingerprint: String, richness: DraftRichness, runContext: CaptureRunContext?
+        draft: CaptureDraft, fingerprint: String, richness: DraftRichness, runContext: CaptureRunContext?, lookupMs: Double?
     )
-    private typealias RichnessLookupOutcome = (persisted: PersistedCaptureRichness?, error: String?, shouldPresent: Bool)
+    private typealias RichnessLookupOutcome = (
+        persisted: PersistedCaptureRichness?, error: String?, shouldPresent: Bool, lookupMs: Double
+    )
 
     private struct ActiveSheetMeta {
         let id: UUID
@@ -363,6 +459,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let autoFingerprint: String?
         let autoEssayText: String?
         let mode: String
+        let richnessLookupMs: Double?
         var hasTerminalFailure: Bool
     }
 
@@ -422,6 +519,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         self.webController = webController
         self.databaseManager = databaseManager
         self.observabilityRecorder = observabilityRecorder
+        if let recorder = resolvedRecorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
         self.isActive = isActive
         self.isPresentingSheet = isPresentingSheet
         self.dismissalWatchdogNanoseconds = dismissalWatchdogNanoseconds
@@ -524,7 +622,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             )
             return
         }
-        let item: AutoCaptureItem = (draft, fp, CaptureRichnessScore.evaluate(draft), runContext)
+        let item: AutoCaptureItem = (draft, fp, CaptureRichnessScore.evaluate(draft), runContext, nil)
         if case .speaking = draft { return enqueueOrStartSilentSpeakingSave(item) }
         if isSuppressed(item) {
             cancelInFlightLookup(for: fp, reason: "suppressed_by_session_dismiss")
@@ -549,7 +647,11 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let task = runPersistedLookup(db: db, item: item, logPrefix: "Auto-capture") { coord, lookup in
             guard let cur = coord.inFlightLookupsByFingerprint[fp], cur.generation == gen else { return }
             coord.inFlightLookupsByFingerprint.removeValue(forKey: fp)
-            if !coord.skipIfIneligibleAfterLookup(item, lookup: lookup) { coord.deliverOrEnqueue(item) }
+            if !coord.skipIfIneligibleAfterLookup(item, lookup: lookup) {
+                var enriched = item
+                enriched.lookupMs = lookup.lookupMs
+                coord.deliverOrEnqueue(enriched)
+            }
         }
         inFlightLookupsByFingerprint[fp] = (gen, item, task)
     }
@@ -598,6 +700,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     nonisolated private static func lookupPersistedRichness(
         db: DatabaseManager, item: AutoCaptureItem, logPrefix: String
     ) -> RichnessLookupOutcome {
+        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
         var persisted: PersistedCaptureRichness?
         var err: String?
         do { persisted = try db.fetchPersistedCaptureRichness(forFingerprint: item.fingerprint, fallbackDraft: item.draft) }
@@ -608,7 +711,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let shouldPresent = PracticeStudioView.shouldPresentAgainstPersisted(
             persisted, draft: item.draft, incomingRichness: item.richness, attachmentStore: db.attachmentStore
         )
-        return (persisted, err, shouldPresent)
+        let lookupMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+        return (persisted, err, shouldPresent, lookupMs)
     }
 
     private func isSuppressed(_ item: AutoCaptureItem) -> Bool {
@@ -625,14 +729,21 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             : isDuplicateOfActiveSheet(item) ? "active_sheet_duplicate"
             : (!lookup.shouldPresent && !isStrictlyRicherThanSessionSave(item)) ? "already_persisted" : nil
         guard let reason else { return false }
-        skipAndAck(item, richnessBefore: lookup.persisted?.detailScore, skipReason: reason, dbLookupError: lookup.error)
+        skipAndAck(
+            item, richnessBefore: lookup.persisted?.detailScore, skipReason: reason,
+            dbLookupError: lookup.error, richnessLookupMs: lookup.lookupMs
+        )
         return true
     }
 
     private func skipAndAck(
-        _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String, dbLookupError: String? = nil
+        _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String,
+        dbLookupError: String? = nil, richnessLookupMs: Double? = nil
     ) {
-        recordSkippedDuplicateRun(item, richnessBefore: richnessBefore, skipReason: skipReason, dbLookupError: dbLookupError)
+        recordSkippedDuplicateRun(
+            item, richnessBefore: richnessBefore, skipReason: skipReason,
+            dbLookupError: dbLookupError, richnessLookupMs: richnessLookupMs
+        )
         ack(item.fingerprint)
     }
 
@@ -686,17 +797,22 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             coord.queueCheckTask = nil
             if coord.skipIfIneligibleAfterLookup(candidate, lookup: lookup) {
                 coord.presentNextFromQueue()
-            } else if coord.isActive && !coord.isPresentingSheet {
-                coord.presentNow(candidate)
             } else {
-                coord.requeueAtFront(candidate)
+                var enriched = candidate
+                enriched.lookupMs = lookup.lookupMs
+                if coord.isActive && !coord.isPresentingSheet {
+                    coord.presentNow(enriched)
+                } else {
+                    coord.requeueAtFront(enriched)
+                }
             }
         }
     }
 
     private func activateSheet(
         id: UUID, draft: CaptureDraft, autoFingerprint: String?,
-        richness: DraftRichness? = nil, runContext: CaptureRunContext?, mode: String
+        richness: DraftRichness? = nil, runContext: CaptureRunContext?, mode: String,
+        richnessLookupMs: Double? = nil
     ) {
         clearDismissalWatchdog()
         let score = richness ?? CaptureRichnessScore.evaluate(draft)
@@ -707,7 +823,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         activeSheet = ActiveSheetMeta(
             id: id, draft: draft, runContext: runContext, richness: score,
             autoFingerprint: autoFingerprint, autoEssayText: essayText,
-            mode: mode, hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
+            mode: mode, richnessLookupMs: richnessLookupMs,
+            hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
         )
         isPresentingSheet = true
         let fp = autoFingerprint?.dsNonEmpty ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext)
@@ -722,7 +839,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         webController?.clearWebSelection()
         activateSheet(
             id: sheetId, draft: item.draft, autoFingerprint: item.fingerprint,
-            richness: item.richness, runContext: item.runContext, mode: "auto"
+            richness: item.richness, runContext: item.runContext, mode: "auto",
+            richnessLookupMs: item.lookupMs
         )
         onPresentDraft?(sheetId, item.draft, item.runContext)
         ack(item.fingerprint)
@@ -767,12 +885,16 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let resolvedFp = PracticeDraftHelpers.resolvedFingerprint(
             draft: meta.draft, fallback: meta.autoFingerprint, runContext: meta.runContext
         )
+        var metaExtra: [String: String] = [
+            "dismiss_trigger": trigger, "capture_mode": meta.mode,
+            "dismissed_tier": "\(meta.richness.tier)", "dismissed_items": "\(meta.richness.itemCount)",
+        ]
+        if let lookupMs = meta.richnessLookupMs, lookupMs.isFinite {
+            metaExtra["richness_lookup_ms"] = String(format: "%.2f", max(0, lookupMs))
+        }
         recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
             draft: meta.draft, fingerprint: resolvedFp, runContext: meta.runContext,
-            outcome: .userDismissed, anomaliesJSON: "[]", metaExtra: [
-                "dismiss_trigger": trigger, "capture_mode": meta.mode,
-                "dismissed_tier": "\(meta.richness.tier)", "dismissed_items": "\(meta.richness.itemCount)",
-            ]
+            outcome: .userDismissed, anomaliesJSON: "[]", metaExtra: metaExtra
         ))
     }
 
@@ -783,6 +905,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         if let runId = runContext?.runId, !runId.isEmpty { meta["run_id"] = runId }
         if let src = runContext?.triggerSource, !src.isEmpty, src != "unknown" { meta["trigger_source"] = src }
         if let tier = runContext?.completenessTier, tier > 0 { meta["completeness_tier"] = "\(tier)" }
+        if let groupID = runContext?.attemptGroupID, !groupID.isEmpty { meta["attempt_group_id"] = groupID }
+        if let parseSource = runContext?.parseSource, !parseSource.isEmpty { meta["parse_source"] = parseSource }
         return meta
     }
 
@@ -819,10 +943,12 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     private func recordSkippedDuplicateRun(
-        _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String, dbLookupError: String? = nil
+        _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String,
+        dbLookupError: String? = nil, richnessLookupMs: Double? = nil
     ) {
         guard let recorder = resolvedRecorder else { return }
         let store = databaseManager?.attachmentStore
+        let resolvedLookupMs = richnessLookupMs ?? item.lookupMs
         Task.detached(priority: .utility) {
             let audit = CaptureQualityAuditor.audit(
                 draft: item.draft, richnessBefore: richnessBefore, failedMediaDownloads: 0,
@@ -833,16 +959,21 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                     code: "db_richness_lookup_failed", severity: "warning", message: "Persisted richness lookup failed: \($0)"
                 )]
             } ?? []
+            var metaExtra: [String: String] = ["skip_reason": skipReason]
+            if let resolvedLookupMs, resolvedLookupMs.isFinite {
+                metaExtra["richness_lookup_ms"] = String(format: "%.2f", max(0, resolvedLookupMs))
+            }
             recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
                 draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
-                outcome: .skippedDuplicate, sourceUrlOverride: item.runContext?.sourceUrl ?? "",
+                outcome: .skippedDuplicate,
+                sourceUrlOverride: item.runContext?.sourceUrl.dsNonEmpty ?? PracticeDraftHelpers.draftMetadata(of: item.draft).url,
                 qualityJSON: audit.qualityJSON,
                 anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(
                     audit: audit, parseDiagnostics: item.runContext?.parseDiagnostics ?? [], extraAnomalies: extra
                 ),
                 richnessBefore: richnessBefore,
                 richnessAfter: (skipReason == "session_dismissed" && richnessBefore == nil) ? nil : audit.richnessScore,
-                metaExtra: ["skip_reason": skipReason]
+                metaExtra: metaExtra
             ))
         }
     }
@@ -908,11 +1039,13 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             if !lookup.shouldPresent {
                 self.recordSkippedDuplicateRun(
                     item, richnessBefore: lookup.persisted?.detailScore,
-                    skipReason: "already_persisted", dbLookupError: lookup.error
+                    skipReason: "already_persisted", dbLookupError: lookup.error,
+                    richnessLookupMs: lookup.lookupMs
                 )
                 self.advanceSpeakingSaveQueue(for: fp)
                 return
             }
+            if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
             let media = await webCtrl?.cacheRemoteMediaWithDiagnostics(item.draft, attachmentStore: db.attachmentStore)
             let prepared = media?.draft ?? item.draft
             guard !Task.isCancelled else { return }
@@ -922,7 +1055,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 wasUpdatingExisting: lookup.persisted != nil,
                 mediaMs: media?.durationMs ?? 0, mediaCachedCount: media?.cachedCount ?? 0,
                 mediaFailedCount: media?.failedCount ?? 0, mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
-                mediaWarningMessage: media?.diagnosticMessage, runContext: item.runContext, observabilityRecorder: recorder
+                mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
+                richnessLookupMs: lookup.lookupMs,
+                runContext: item.runContext, observabilityRecorder: recorder
             )
             guard !Task.isCancelled else { return }
             switch saveResult {

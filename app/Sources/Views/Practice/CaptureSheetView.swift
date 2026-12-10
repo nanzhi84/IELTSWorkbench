@@ -57,28 +57,60 @@ enum PracticeDraftHelpers {
         return settingTitle(draftMetadata(of: draft).title.dsNonEmpty ?? fallback, on: draft)
     }
 
+    nonisolated static func targetTable(for draft: CaptureDraft) -> String {
+        switch draft {
+        case .objectiveTest: return "practice_logs"
+        case .writing: return "writing_submissions"
+        case .speaking: return "speaking_sessions"
+        case .snapshot: return "raw_captures"
+        }
+    }
+
     nonisolated static func makeCaptureRunDraft(
         draft: CaptureDraft? = nil, fingerprint: String, runContext: CaptureRunContext?, outcome: ObsCaptureOutcome,
-        sourceUrlOverride: String? = nil, pageKindOverride: String? = nil, mediaMs: Double = 0, dbMs: Double = 0,
+        sourceUrlOverride: String? = nil, pageKindOverride: String? = nil, jsRetriesOverride: Int? = nil,
+        mediaMs: Double = 0, dbMs: Double = 0,
         errorCode: String? = nil, errorDetail: String? = nil, rawCaptureId: Int64? = nil,
         qualityJSON: String? = nil, anomaliesJSON: String? = nil,
-        richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaExtra: [String: String]? = nil
+        richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaExtra: [String: String]? = nil,
+        savedLogID: Int64? = nil, targetTable: String? = nil,
+        attemptGroupIDOverride: String? = nil, parseSourceOverride: String? = nil
     ) -> ObsCaptureRunDraft {
         let sourceUrl = sourceUrlOverride ?? draft.flatMap { draftMetadata(of: $0).url.dsNonEmpty } ?? (runContext?.sourceUrl ?? "")
         let pageKind = pageKindOverride ?? draft.map {
             KoolearnCaptureParser.canonicalPageKind(for: $0, fallback: runContext?.pageKind ?? "unknown")
         } ?? (runContext?.pageKind ?? "unknown")
-        let metaJSON = metaExtra.map {
-            runContext?.makeMetaJSON(extra: $0) ?? ObsCompactJSON.encodeDictionary($0)
-        } ?? runContext?.makeMetaJSON()
+        let resolvedAttemptGroupID = attemptGroupIDOverride?.dsNonEmpty ?? runContext?.attemptGroupID
+        let resolvedParseSource = parseSourceOverride?.dsNonEmpty ?? runContext?.parseSource
+        let resolvedTargetTable = targetTable?.dsNonEmpty ?? (savedLogID != nil ? draft.map(Self.targetTable(for:)) : nil)
+        var mergedExtra = metaExtra ?? [:]
+        if let resolvedAttemptGroupID, runContext?.attemptGroupID == nil, mergedExtra["attempt_group_id"] == nil {
+            mergedExtra["attempt_group_id"] = resolvedAttemptGroupID
+        }
+        if let resolvedParseSource, runContext?.parseSource == nil, mergedExtra["parse_source"] == nil {
+            mergedExtra["parse_source"] = resolvedParseSource
+        }
+        if let savedLogID, mergedExtra["saved_log_id"] == nil {
+            mergedExtra["saved_log_id"] = "\(savedLogID)"
+        }
+        if let resolvedTargetTable, mergedExtra["target_table"] == nil {
+            mergedExtra["target_table"] = resolvedTargetTable
+        }
+        let metaJSON: String? = if let runContext {
+            runContext.makeMetaJSON(extra: mergedExtra)
+        } else {
+            ObsCompactJSON.encodeDictionary(mergedExtra)
+        }
         return ObsCaptureRunDraft(
             runId: runContext?.runId ?? UUID().uuidString.lowercased(),
             sourceUrl: sourceUrl, pageKind: pageKind, captureFingerprint: fingerprint.isEmpty ? nil : fingerprint,
-            outcome: outcome, jsRetries: runContext?.jsRetries ?? 0, parseMs: runContext?.parseMs ?? 0,
+            outcome: outcome, jsRetries: jsRetriesOverride ?? runContext?.jsRetries ?? 0, parseMs: runContext?.parseMs ?? 0,
             mediaMs: mediaMs, dbMs: dbMs, payloadBytes: runContext?.payloadBytes ?? 0,
             errorCode: errorCode, errorDetail: errorDetail, rawCaptureId: rawCaptureId,
             qualityJSON: qualityJSON, anomaliesJSON: anomaliesJSON,
-            richnessBefore: richnessBefore, richnessAfter: richnessAfter, metaJSON: metaJSON
+            richnessBefore: richnessBefore, richnessAfter: richnessAfter, metaJSON: metaJSON,
+            savedLogID: savedLogID, targetTable: resolvedTargetTable,
+            attemptGroupID: resolvedAttemptGroupID, parseSource: resolvedParseSource
         )
     }
 }
@@ -537,7 +569,11 @@ public struct CaptureSheetView: View {
             }.value
             guard !Task.isCancelled else { return }
             if let pendingLabel { savingStatusLabel = pendingLabel }
-            let media = Self.needsMediaBinding(for: draftSnapshot) ? await prepareMediaOutcome?(draftSnapshot) : nil
+            let needsMedia = Self.needsMediaBinding(for: draftSnapshot)
+            if needsMedia, let observabilityRecorder {
+                KoolearnMediaDownloader.configureObservabilityRecorder(observabilityRecorder)
+            }
+            let media = needsMedia ? await prepareMediaOutcome?(draftSnapshot) : nil
             guard !Task.isCancelled else { return }
             isCommittingToDatabase = true
             savingStatusLabel = defaultLabel
@@ -547,7 +583,8 @@ public struct CaptureSheetView: View {
                 wasUpdatingExisting: wasUpdating, mediaMs: media?.durationMs ?? 0,
                 mediaCachedCount: media?.cachedCount ?? 0, mediaFailedCount: media?.failedCount ?? 0,
                 mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
-                mediaWarningMessage: media?.diagnosticMessage, runContext: runContext, observabilityRecorder: observabilityRecorder
+                mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
+                runContext: runContext, observabilityRecorder: observabilityRecorder
             )
             switch result {
             case .success:
@@ -565,9 +602,17 @@ public struct CaptureSheetView: View {
         _ finalDraft: CaptureDraft, databaseManager db: DatabaseManager,
         allowClearGuessed: Bool = false, manualErrorOverrides: [Int: String] = [:], wasUpdatingExisting: Bool = false,
         mediaMs: Double = 0, mediaCachedCount: Int = 0, mediaFailedCount: Int = 0, mediaRejectedHostCount: Int = 0,
-        mediaWarningMessage: String? = nil, runContext: CaptureRunContext? = nil, observabilityRecorder: ObservabilityRecorder? = nil
+        mediaWarningMessage: String? = nil, mediaOutcome: KoolearnMediaDownloader.MediaCacheOutcome? = nil,
+        richnessLookupMs: Double? = nil,
+        runContext: CaptureRunContext? = nil, observabilityRecorder: ObservabilityRecorder? = nil
     ) async -> Result<Int64, Error> {
         await Task.detached(priority: .userInitiated) {
+            let resolvedMediaMs = mediaOutcome?.durationMs ?? mediaMs
+            let resolvedMediaCachedCount = mediaOutcome?.cachedCount ?? mediaCachedCount
+            let resolvedMediaFailedCount = mediaOutcome?.failedCount ?? mediaFailedCount
+            let resolvedMediaRejectedHostCount = mediaOutcome?.rejectedHostCount ?? mediaRejectedHostCount
+            let resolvedMediaWarningMessage = mediaOutcome?.diagnosticMessage ?? mediaWarningMessage
+
             let meta = PracticeDraftHelpers.draftMetadata(of: finalDraft)
             let fp = PracticeDraftHelpers.resolvedFingerprint(draft: finalDraft, runContext: runContext)
             let sourceUrl = meta.url.dsNonEmpty ?? (runContext?.sourceUrl ?? "")
@@ -575,12 +620,15 @@ public struct CaptureSheetView: View {
 
             var richnessBefore: Int?
             var richnessLookupError: String?
+            var measuredRichnessLookupMs: Double?
             if !fp.isEmpty {
+                let lookupStart = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 do { richnessBefore = try db.fetchLatestCaptureRichnessScore(forFingerprint: fp) }
                 catch {
                     richnessLookupError = error.localizedDescription
                     logger.notice("Failed to fetch richness_before: \(error.localizedDescription, privacy: .public)")
                 }
+                measuredRichnessLookupMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- lookupStart) / 1_000_000.0
             }
 
             let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -598,11 +646,8 @@ public struct CaptureSheetView: View {
             let dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
 
             if let recorder = observabilityRecorder {
-                let audit = CaptureQualityAuditor.audit(
-                    draft: finalDraft, richnessBefore: richnessBefore, failedMediaDownloads: mediaFailedCount,
-                    attachmentStore: db.attachmentStore, checkLocalMediaCache: true
-                )
                 func saveRaw(_ label: String) -> Int64? {
+                    if let prePersistedId = runContext?.prePersistedRawCaptureID { return prePersistedId }
                     guard let rawData = runContext?.rawPayloadData else { return nil }
                     let snap = RawSnapshotDraft(
                         sourceUrl: sourceUrl, pageTitle: meta.title, skillHint: pageKind,
@@ -615,26 +660,63 @@ public struct CaptureSheetView: View {
                         return nil
                     }
                 }
-                func mergeAnomalies(_ extra: [CaptureQualityAnomaly]) -> String {
+
+                var baseMeta: [String: String] = [:]
+                if let mediaOutcome {
+                    for (k, v) in mediaOutcome.summaryMeta(maxFailures: 10) {
+                        baseMeta[k] = v
+                    }
+                }
+                if resolvedMediaCachedCount > 0 { baseMeta["cached_media_count"] = "\(resolvedMediaCachedCount)" }
+                if resolvedMediaRejectedHostCount > 0 { baseMeta["rejected_host_count"] = "\(resolvedMediaRejectedHostCount)" }
+                let totalRichnessLookupMs: Double? = switch (richnessLookupMs, measuredRichnessLookupMs) {
+                case let (a?, b?): max(0, a) + max(0, b)
+                case let (a?, nil): max(0, a)
+                case let (nil, b?): max(0, b)
+                case (nil, nil): nil
+                }
+                if let totalRichnessLookupMs, totalRichnessLookupMs.isFinite {
+                    baseMeta["richness_lookup_ms"] = String(format: "%.2f", totalRichnessLookupMs)
+                }
+
+                func mergeAnomalies(_ auditResult: CaptureQualityAuditResult, _ extra: [CaptureQualityAnomaly]) -> String {
                     KoolearnCaptureParser.mergeAnomaliesJSON(
-                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
+                        audit: auditResult, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
                     )
                 }
+
+                let audit: CaptureQualityAuditResult
                 let anomaliesJSON: String
-                let resolved: (ObsCaptureOutcome, String?, String?, Int64?, [String: String]?)
+                let resolvedOutcome: ObsCaptureOutcome
+                let resolvedErrorCode: String?
+                let resolvedErrorDetail: String?
+                let resolvedRawId: Int64?
+                let resolvedSavedLogID: Int64?
+                let resolvedTargetTable: String?
+
                 switch saveResult {
                 case .failure(let err):
-                    anomaliesJSON = mergeAnomalies([.init(
+                    let rawId = saveRaw("save error")
+                    if case .snapshot(let snapshot) = finalDraft {
+                        let persistedStatus: RawCaptureStatus? = rawId != nil ? .failed : nil
+                        audit = CaptureQualityAuditor.auditSnapshot(
+                            snapshot, richnessBefore: richnessBefore, persistedStatus: persistedStatus
+                        )
+                    } else {
+                        audit = CaptureQualityAuditor.audit(
+                            draft: finalDraft, richnessBefore: richnessBefore,
+                            failedMediaDownloads: resolvedMediaFailedCount,
+                            attachmentStore: db.attachmentStore, checkLocalMediaCache: true
+                        )
+                    }
+                    var extra: [CaptureQualityAnomaly] = [.init(
                         code: "db_save_failed", severity: "error", message: "Database save failed: \(err.localizedDescription)"
-                    )])
-                    resolved = (.incomplete, "db_save_failed", err.localizedDescription, saveRaw("save error"), nil)
-                case .success(let savedLogId):
-                    var extra: [CaptureQualityAnomaly] = []
-                    if mediaRejectedHostCount > 0 {
+                    )]
+                    if resolvedMediaRejectedHostCount > 0 {
                         extra.append(.init(
                             code: "media_host_rejected", severity: "error",
-                            message: "\(mediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
-                            details: ["rejected_count": "\(mediaRejectedHostCount)"]
+                            message: "\(resolvedMediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
+                            details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
                         ))
                     }
                     if let richnessLookupError {
@@ -643,13 +725,47 @@ public struct CaptureSheetView: View {
                             message: "Failed to read prior richness score before save: \(richnessLookupError)"
                         ))
                     }
-                    anomaliesJSON = mergeAnomalies(extra)
+                    anomaliesJSON = mergeAnomalies(audit, extra)
+                    resolvedOutcome = .incomplete
+                    resolvedErrorCode = "db_save_failed"
+                    resolvedErrorDetail = err.localizedDescription
+                    resolvedRawId = rawId
+                    resolvedSavedLogID = nil
+                    resolvedTargetTable = nil
+
+                case .success(let savedLogId):
+                    if case .snapshot(let snapshot) = finalDraft {
+                        audit = CaptureQualityAuditor.auditSnapshot(
+                            snapshot, richnessBefore: richnessBefore, persistedStatus: snapshot.status
+                        )
+                    } else {
+                        audit = CaptureQualityAuditor.audit(
+                            draft: finalDraft, richnessBefore: richnessBefore,
+                            failedMediaDownloads: resolvedMediaFailedCount,
+                            attachmentStore: db.attachmentStore, checkLocalMediaCache: true
+                        )
+                    }
+                    var extra: [CaptureQualityAnomaly] = []
+                    if resolvedMediaRejectedHostCount > 0 {
+                        extra.append(.init(
+                            code: "media_host_rejected", severity: "error",
+                            message: "\(resolvedMediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
+                            details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
+                        ))
+                    }
+                    if let richnessLookupError {
+                        extra.append(.init(
+                            code: "db_richness_lookup_failed", severity: "warning",
+                            message: "Failed to read prior richness score before save: \(richnessLookupError)"
+                        ))
+                    }
+                    anomaliesJSON = mergeAnomalies(audit, extra)
                     let (outcome, code, detail): (ObsCaptureOutcome, String?, String?) =
-                        if mediaFailedCount > 0 || mediaRejectedHostCount > 0 {
+                        if resolvedMediaFailedCount > 0 || resolvedMediaRejectedHostCount > 0 {
                             (
                                 .mediaFailed,
-                                mediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected",
-                                mediaWarningMessage ?? extra.first?.message
+                                resolvedMediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected",
+                                resolvedMediaWarningMessage ?? extra.first?.message
                             )
                         } else if case .snapshot = finalDraft {
                             (
@@ -663,17 +779,25 @@ public struct CaptureSheetView: View {
                     let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
-                    var metaDict = ["saved_log_id": "\(savedLogId)"]
-                    if mediaCachedCount > 0 { metaDict["cached_media_count"] = "\(mediaCachedCount)" }
-                    if mediaRejectedHostCount > 0 { metaDict["rejected_host_count"] = "\(mediaRejectedHostCount)" }
-                    resolved = (outcome, code, detail, rawId, metaDict)
+                    let targetTable = PracticeDraftHelpers.targetTable(for: finalDraft)
+                    baseMeta["saved_log_id"] = "\(savedLogId)"
+                    baseMeta["target_table"] = targetTable
+                    resolvedOutcome = outcome
+                    resolvedErrorCode = code
+                    resolvedErrorDetail = detail
+                    resolvedRawId = rawId
+                    resolvedSavedLogID = savedLogId
+                    resolvedTargetTable = targetTable
                 }
+
                 recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
-                    draft: finalDraft, fingerprint: fp, runContext: runContext, outcome: resolved.0,
-                    sourceUrlOverride: sourceUrl, pageKindOverride: pageKind, mediaMs: mediaMs, dbMs: dbMs,
-                    errorCode: resolved.1, errorDetail: resolved.2, rawCaptureId: resolved.3,
+                    draft: finalDraft, fingerprint: fp, runContext: runContext, outcome: resolvedOutcome,
+                    sourceUrlOverride: sourceUrl, pageKindOverride: pageKind, mediaMs: resolvedMediaMs, dbMs: dbMs,
+                    errorCode: resolvedErrorCode, errorDetail: resolvedErrorDetail, rawCaptureId: resolvedRawId,
                     qualityJSON: audit.qualityJSON, anomaliesJSON: anomaliesJSON,
-                    richnessBefore: richnessBefore, richnessAfter: audit.richnessScore, metaExtra: resolved.4
+                    richnessBefore: richnessBefore, richnessAfter: audit.richnessScore,
+                    metaExtra: baseMeta.isEmpty ? nil : baseMeta,
+                    savedLogID: resolvedSavedLogID, targetTable: resolvedTargetTable
                 ))
             }
             return saveResult
