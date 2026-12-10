@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from contextlib import closing
 import ctypes
+import fnmatch
 import hashlib
 import json
 import math
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
@@ -34,6 +36,7 @@ FIXTURES_DIR = REPO_ROOT / "tests" / "fixtures"
 SCHEMA_VERSION = "1.0.0"
 LOWER_IS_BETTER = "lower_is_better"
 HIGHER_IS_BETTER = "higher_is_better"
+REGRESSION_EXIT_CODE = 2
 RUSAGE_INFO_V4 = 4
 PROC_PIDTASKINFO = 4
 
@@ -726,6 +729,25 @@ def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
         "pmset_raw": pm_text[:300],
     }
 
+def collect_git_metadata() -> dict[str, Any]:
+    def _git_out(args: list[str]) -> str:
+        try:
+            r = _run(["git", *args], cwd=REPO_ROOT, timeout=5)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    commit = _git_out(["rev-parse", "HEAD"])
+    commit_short = _git_out(["rev-parse", "--short=12", "HEAD"])
+    branch = _git_out(["rev-parse", "--abbrev-ref", "HEAD"])
+    dirty = bool(_git_out(["status", "--porcelain"]))
+    return {
+        "git_branch": branch or "unknown",
+        "git_commit": commit or "unknown",
+        "git_commit_short": commit_short or (commit[:12] if commit else "unknown"),
+        "git_dirty": dirty,
+    }
+
 def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> dict[str, Any]:
     def _cmd_out(cmd: list[str]) -> str:
         try:
@@ -734,15 +756,13 @@ def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> 
         except Exception:
             return ""
 
+    git_meta = collect_git_metadata()
     mem_bytes = _cmd_out(["/usr/sbin/sysctl", "-n", "hw.memsize"])
     ncpu = _cmd_out(["/usr/sbin/sysctl", "-n", "hw.ncpu"])
     return {
         "schema_version": SCHEMA_VERSION,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "git_branch": _cmd_out(["git", "rev-parse", "--abbrev-ref", "HEAD"]),
-        "git_commit": _cmd_out(["git", "rev-parse", "HEAD"]),
-        "git_commit_short": _cmd_out(["git", "rev-parse", "--short", "HEAD"]),
-        "git_dirty": bool(_cmd_out(["git", "status", "--porcelain"])),
+        **git_meta,
         "macos_version": platform.mac_ver()[0],
         "machine": platform.machine(),
         "cpu_brand": _cmd_out(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]),
@@ -1459,6 +1479,213 @@ def compute_comparison(baseline_report: dict[str, Any], current_report: dict[str
         })
     return rows
 
+def _expand_regression_ignores(raw_ignores: list[str] | None) -> list[str]:
+    patterns: list[str] = []
+    for item in raw_ignores or []:
+        for tok in item.split(","):
+            cleaned = tok.strip()
+            if cleaned:
+                patterns.append(cleaned)
+    return list(dict.fromkeys(patterns))
+
+def evaluate_regression_gate(
+    comparison: list[dict[str, Any]],
+    *,
+    enabled: bool = False,
+    ignore_patterns: list[str] | None = None,
+) -> dict[str, Any]:
+    patterns = _expand_regression_ignores(ignore_patterns)
+    regressed = [row for row in comparison if row.get("status") == "REGRESSED"]
+    blocking: list[str] = []
+    ignored: list[str] = []
+    for row in regressed:
+        key = str(row.get("key", ""))
+        if any(key == pat or fnmatch.fnmatchcase(key, pat) for pat in patterns):
+            ignored.append(key)
+        else:
+            blocking.append(key)
+    return {
+        "enabled": bool(enabled),
+        "ignored_patterns": patterns,
+        "total_regressed": len(regressed),
+        "blocking_regressed_count": len(blocking),
+        "ignored_regressed_count": len(ignored),
+        "blocking_regressions": blocking,
+        "ignored_regressions": ignored,
+        "passed": (not enabled) or (len(blocking) == 0),
+    }
+
+_LIVE_OBS_COMPARISON_SPECS: tuple[tuple[str, str, str, float, str | None, float, str, str], ...] = (
+    ("1. Launch", "launch", "pre_main_ms", 1.0, "launch.app_pre_main_ms", 1.0, "ms", "Cold Launch Pre-Main"),
+    ("1. Launch", "launch", "did_finish_launching_ms", 1.0, None, 1.0, "ms", "Cold Launch DidFinishLaunching"),
+    ("1. Launch", "launch", "first_frame_ms", 1.0, "launch.app_first_window_median_ms", 1.0, "ms", "Cold Launch First Frame / 1st Window"),
+    ("1. Launch", "launch", "db_open_ms", 1.0, None, 1.0, "ms", "Cold Launch DB Open"),
+    ("1. Launch", "launch", "initial_query_ms", 1.0, "ui.dashboard_snapshot_cold_us", 1.0 / 1000.0, "ms", "Cold Launch Initial Query vs Dashboard Cold"),
+    ("1. Launch", "launch", "tti_ms", 1.0, "launch.app_dashboard_tti_net_ms", 1.0, "ms", "Cold Launch TTI"),
+    ("1. Launch", "launch", "warm_resume_ms", 1.0, "launch.app_warm_resume_ms", 1.0, "ms", "Warm Resume Latency"),
+    ("3. Memory", "memory", "phys_footprint_bytes", 1.0 / (1024.0**2), "memory.dashboard_idle_main_mb", 1.0, "MB", "Memory Physical Footprint (main)"),
+    ("3. Memory", "memory", "peak_footprint_bytes", 1.0 / (1024.0**2), "memory.dashboard_peak_mb", 1.0, "MB", "Peak Memory Footprint"),
+    ("4. CPU", "cpu", "active_cpu_pct", 1.0, "cpu.dashboard_idle_main_pct", 1.0, "%", "CPU Utilization (main)"),
+    ("4. CPU", "cpu", "thread_count", 1.0, "cpu.dashboard_idle_threads", 1.0, "threads", "Thread Count"),
+    ("5. Energy", "energy", "idle_wakeups_per_s", 1.0, "energy.idle_wakeups_per_s", 1.0, "wkups/s", "Wakeups / sec"),
+    ("6. Disk/IO", "disk", "db_wal_bytes", 1.0 / (1024.0**2), "disk.sqlite_wal_churn_kb", 1.0 / 1024.0, "MB", "SQLite WAL Size vs Lab WAL Churn"),
+    ("6. Disk/IO", "disk", "db_file_bytes", 1.0 / (1024.0**2), "disk.scaled_db_size_mb", 1.0, "MB", "SQLite Main DB File Size"),
+    ("6. Disk/IO", "disk", "disk_writes_bytes", 1.0 / (1024.0**2), "disk.idle_logical_writes_kb", 1.0 / 1024.0, "MB", "Disk Writes vs Lab Idle Writes"),
+    ("7. Fluidity", "fluidity", "hang_ms", 1.0, None, 1.0, "ms", "Main-Thread Hangs"),
+)
+
+def read_live_obs_perf_summary(db_path: Path) -> dict[str, Any]:
+    resolved = db_path.expanduser().resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Live observability SQLite DB not found: {resolved}")
+
+    wal_path = Path(f"{resolved}-wal")
+    db_sha_before = sha256_file(resolved)
+    wal_sha_before = sha256_file(wal_path)
+    ro_uri = f"file:{quote(str(resolved), safe='/')}?mode=ro"
+
+    table_exists = False
+    total_samples = 0
+    sessions: set[str] = set()
+    first_ts: str | None = None
+    last_ts: str | None = None
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+
+    with closing(sqlite3.connect(ro_uri, uri=True, timeout=5.0)) as conn:
+        conn.execute("PRAGMA query_only = ON;")
+        table_exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'obs_perf_samples';"
+        ).fetchone() is not None
+        if table_exists:
+            cursor = conn.execute(
+                "SELECT session_id, ts, sample_kind, metric_name, value, unit "
+                "FROM obs_perf_samples ORDER BY ts ASC, id ASC;"
+            )
+            for session_id, ts, sample_kind, metric_name, raw_val, unit in cursor:
+                try:
+                    val = float(raw_val)
+                except (TypeError, ValueError):
+                    continue
+                if not math.isfinite(val):
+                    continue
+                total_samples += 1
+                if session_id:
+                    sessions.add(str(session_id))
+                ts_str = str(ts or "")
+                if ts_str:
+                    if first_ts is None or ts_str < first_ts:
+                        first_ts = ts_str
+                    if last_ts is None or ts_str > last_ts:
+                        last_ts = ts_str
+                key = (str(sample_kind), str(metric_name))
+                entry = buckets.get(key)
+                if entry is None:
+                    entry = {"unit": str(unit or ""), "values": [], "latest": val, "latest_ts": ts_str}
+                    buckets[key] = entry
+                entry["values"].append(val)
+                entry["latest"] = val
+                if ts_str:
+                    entry["latest_ts"] = ts_str
+                if unit:
+                    entry["unit"] = str(unit)
+
+    db_sha_after = sha256_file(resolved)
+    wal_sha_after = sha256_file(wal_path)
+    by_category: dict[str, dict[str, dict[str, Any]]] = {}
+    for (kind, metric), entry in sorted(buckets.items()):
+        vals = entry["values"]
+        by_category.setdefault(kind, {})[metric] = {
+            "unit": entry["unit"],
+            "count": len(vals),
+            "min": round(min(vals), 3),
+            "p50": round(percentile(vals, 50), 3),
+            "mean": round(statistics.mean(vals), 3),
+            "p95": round(percentile(vals, 95), 3),
+            "max": round(max(vals), 3),
+            "latest": round(entry["latest"], 3),
+            "latest_ts": entry["latest_ts"],
+        }
+
+    return {
+        "db_path": str(resolved),
+        "read_only_uri": ro_uri,
+        "table_exists": table_exists,
+        "db_sha256_before": db_sha_before,
+        "db_sha256_after": db_sha_after,
+        "db_sha256_untouched": db_sha_before == db_sha_after,
+        "wal_sha256_untouched": wal_sha_before == wal_sha_after,
+        "total_samples": total_samples,
+        "session_count": len(sessions),
+        "time_range_utc": {"first_ts": first_ts, "last_ts": last_ts},
+        "by_category": by_category,
+    }
+
+def build_live_obs_comparison(report: dict[str, Any], live_obs: dict[str, Any]) -> dict[str, Any]:
+    metrics = report.get("metrics") or {}
+    by_cat = live_obs.get("by_category") or {}
+    rows: list[dict[str, Any]] = []
+
+    for dim, live_kind, live_metric, live_scale, lab_key, lab_scale, unit, label in _LIVE_OBS_COMPARISON_SPECS:
+        stat = (by_cat.get(live_kind) or {}).get(live_metric)
+        if stat is None:
+            continue
+        lab_entry = metrics.get(lab_key) if lab_key else None
+        lab_val = round(float(lab_entry["value"]) * lab_scale, 3) if (lab_entry and lab_entry.get("value") is not None) else None
+        live_p50 = round(float(stat["p50"]) * live_scale, 3)
+        live_p95 = round(float(stat["p95"]) * live_scale, 3)
+        live_max = round(float(stat["max"]) * live_scale, 3)
+        live_latest = round(float(stat["latest"]) * live_scale, 3)
+        ratio = round(live_p50 / lab_val, 3) if (lab_val is not None and lab_val > 0.0) else None
+        rows.append({
+            "dimension": dim,
+            "label": label,
+            "unit": unit,
+            "lab_metric_key": lab_key,
+            "lab_value": lab_val,
+            "live_sample_kind": live_kind,
+            "live_metric_name": live_metric,
+            "live_count": int(stat["count"]),
+            "live_p50": live_p50,
+            "live_p95": live_p95,
+            "live_max": live_max,
+            "live_latest": live_latest,
+            "live_p50_vs_lab_ratio": ratio,
+        })
+
+    return {
+        "db_path": live_obs["db_path"],
+        "read_only_uri": live_obs["read_only_uri"],
+        "table_exists": live_obs["table_exists"],
+        "db_sha256_untouched": live_obs["db_sha256_untouched"],
+        "wal_sha256_untouched": live_obs["wal_sha256_untouched"],
+        "total_samples": live_obs["total_samples"],
+        "session_count": live_obs["session_count"],
+        "time_range_utc": live_obs["time_range_utc"],
+        "live_summary_by_category": by_cat,
+        "comparison_rows": rows,
+    }
+
+def default_perf_artifact_dir(now: datetime | None = None) -> Path:
+    ts = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return (REPO_ROOT / "artifacts" / f"{ts}-perf-bench").resolve()
+
+def resolve_output_paths(
+    output_arg: Path | None,
+    markdown_arg: Path | None,
+    *,
+    offline_compare: bool = False,
+    now: datetime | None = None,
+) -> tuple[Path | None, Path | None]:
+    if offline_compare:
+        if output_arg is None and markdown_arg is None:
+            base_dir = default_perf_artifact_dir(now)
+            return base_dir / "comparison.json", base_dir / "comparison.md"
+        return output_arg, markdown_arg
+    base_dir = default_perf_artifact_dir(now) if (output_arg is None or markdown_arg is None) else None
+    json_path = output_arg if output_arg is not None else (base_dir / "report.json" if base_dir is not None else None)
+    md_path = markdown_arg if markdown_arg is not None else (base_dir / "report.md" if base_dir is not None else None)
+    return json_path, md_path
+
 def _fmt_val(val: float, unit: str) -> str:
     if unit in ("errs", "fails", "leaks", "hits", "count", "threads"):
         return f"{int(round(val))} {unit}"
@@ -1466,15 +1693,30 @@ def _fmt_val(val: float, unit: str) -> str:
         return f"{val:,.1f} {unit}"
     return f"{val:.2f} {unit}" if abs(val) >= 10 else f"{val:.3f} {unit}"
 
-def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | None = None) -> str:
+def render_markdown(
+    report: dict[str, Any],
+    comparison: list[dict[str, Any]] | None = None,
+    *,
+    regression_gate: dict[str, Any] | None = None,
+    live_obs_comparison: dict[str, Any] | None = None,
+) -> str:
     meta, cfg = report["metadata"], report["config"]
     dims = report["dimensions"]
     energy, disk, stab = dims["energy_thermal"], dims["disk_io_footprint"], dims["stability"]
+    git_branch = meta.get("git_branch") or report.get("git_branch") or "unknown"
+    git_commit = meta.get("git_commit") or report.get("git_commit") or meta.get("git_commit_short") or "unknown"
+    git_commit_short = meta.get("git_commit_short") or (git_commit[:12] if git_commit != "unknown" else "unknown")
+    git_dirty = meta.get("git_dirty") if "git_dirty" in meta else report.get("git_dirty", False)
+    gate = regression_gate if regression_gate is not None else (report.get("comparison_vs_baseline") or {}).get("regression_gate")
+    live_obs = live_obs_comparison if live_obs_comparison is not None else report.get("live_observability_comparison")
+
     lines: list[str] = [
-        f"# IELTS Workbench 7-Dimension Performance Benchmark ({meta.get('label') or meta['git_commit_short']})",
+        f"# IELTS Workbench 7-Dimension Performance Benchmark ({meta.get('label') or git_commit_short})",
         "",
         f"- **Timestamp (UTC)**: `{meta['timestamp_utc']}`",
-        f"- **Git**: `{meta['git_branch']}@{meta['git_commit_short']}` (dirty=`{meta['git_dirty']}`)",
+        f"- **Git Commit**: `{git_commit}` (`{git_commit_short}`)",
+        f"- **Git Branch**: `{git_branch}`",
+        f"- **Git Dirty**: `{git_dirty}`",
         f"- **Host**: `{meta['cpu_brand']}` ({meta['cpu_cores']} cores, {meta['memory_gb']} GB RAM), macOS `{meta['macos_version']}` (`{meta['machine']}`)",
         f"- **Build Config**: `{meta['build_config']}` (`app={meta['app_kind']}`, `cli={meta['cli_kind']}`)",
         f"- **Mode / Scale**: `mode={cfg['mode']}`, `scale={cfg['scale']}x`, `iterations={cfg['iterations']}`",
@@ -1483,7 +1725,20 @@ def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | N
         "",
     ]
     if comparison:
-        lines += ["## Comparison vs Baseline", "", "| Dimension | Metric | Baseline | Current | Delta % | Speedup | Status |", "| --- | --- | ---: | ---: | ---: | ---: | --- |"]
+        lines += ["## Comparison vs Baseline", ""]
+        if gate is not None:
+            gate_status = "PASS" if gate["passed"] else "FAIL"
+            lines.append(
+                f"- **Regression Gate**: `{gate_status}` (enabled=`{gate['enabled']}`, "
+                f"total_regressed=`{gate['total_regressed']}`, blocking=`{gate['blocking_regressed_count']}`, "
+                f"ignored=`{gate['ignored_regressed_count']}`)"
+            )
+            if gate.get("blocking_regressions"):
+                lines.append(f"- **Blocking Regressions**: {', '.join(f'`{k}`' for k in gate['blocking_regressions'])}")
+            if gate.get("ignored_regressions"):
+                lines.append(f"- **Ignored Regressions**: {', '.join(f'`{k}`' for k in gate['ignored_regressions'])}")
+            lines.append("")
+        lines += ["| Dimension | Metric | Baseline | Current | Delta % | Speedup | Status |", "| --- | --- | ---: | ---: | ---: | ---: | --- |"]
         for r in comparison:
             delta_s = f"{r['delta_pct']:+.1f}%" if r["delta_pct"] is not None else "—"
             lines.append(
@@ -1494,6 +1749,34 @@ def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | N
         lines += ["## 7-Dimension Quantitative Summary", "", "| Dimension | Metric | Measured Value |", "| --- | --- | ---: |"]
         for m in report["metrics"].values():
             lines.append(f"| {m['dimension']} | {m['label']} | **{_fmt_val(m['value'], m['unit'])}** |")
+
+    if live_obs is not None:
+        tr = live_obs.get("time_range_utc") or {}
+        lines += [
+            "",
+            "## 实验室基准 vs 真实运行态 (Lab Benchmark vs Live Observability)",
+            "",
+            f"- **Live DB (Read-Only URI)**: `{live_obs['db_path']}` (`db_sha256_untouched={live_obs['db_sha256_untouched']}`, `wal_sha256_untouched={live_obs['wal_sha256_untouched']}`)",
+            f"- **Observed Samples**: `{live_obs['total_samples']}` samples across `{live_obs['session_count']}` sessions (`{tr.get('first_ts') or '—'}` .. `{tr.get('last_ts') or '—'}`)",
+            "",
+        ]
+        live_rows = live_obs.get("comparison_rows") or []
+        if live_rows:
+            lines += [
+                "| Dimension | Metric | Lab Benchmark | Live p50 | Live p95 | Live Max | Live Samples | Live p50 / Lab |",
+                "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+            ]
+            for r in live_rows:
+                lab_s = _fmt_val(r["lab_value"], r["unit"]) if r["lab_value"] is not None else "—"
+                ratio_s = f"{r['live_p50_vs_lab_ratio']:.2f}x" if r["live_p50_vs_lab_ratio"] is not None else "—"
+                lines.append(
+                    f"| {r['dimension']} | {r['label']} | {lab_s} | {_fmt_val(r['live_p50'], r['unit'])} "
+                    f"| {_fmt_val(r['live_p95'], r['unit'])} | {_fmt_val(r['live_max'], r['unit'])} "
+                    f"| {r['live_count']} | {ratio_s} |"
+                )
+        else:
+            note = "Table `obs_perf_samples` does not exist in target DB." if not live_obs.get("table_exists") else "No `obs_perf_samples` rows found in target DB."
+            lines.append(f"_{note}_")
 
     lines += [
         "",
@@ -1510,19 +1793,56 @@ def render_markdown(report: dict[str, Any], comparison: list[dict[str, Any]] | N
         lines += ["### Top Active Main-Thread Symbols (`sample`)", "", *(f"- `{it['samples']}` samples — `{it['symbol']}`" for it in top_syms[:8]), ""]
     return "\n".join(lines)
 
-def print_terminal_summary(report: dict[str, Any], comparison: list[dict[str, Any]] | None = None) -> None:
+def print_terminal_summary(
+    report: dict[str, Any],
+    comparison: list[dict[str, Any]] | None = None,
+    *,
+    regression_gate: dict[str, Any] | None = None,
+    live_obs_comparison: dict[str, Any] | None = None,
+) -> None:
     meta = report["metadata"]
-    print(f"\n=== IELTS Workbench 7-Dim Perf Benchmark [{meta['build_config']} | {meta['git_branch']}@{meta['git_commit_short']} | scale={report['config']['scale']}x] ===")
+    git_short = meta.get("git_commit_short") or (meta.get("git_commit", "")[:12] or "unknown")
+    print(f"\n=== IELTS Workbench 7-Dim Perf Benchmark [{meta['build_config']} | {meta.get('git_branch', 'unknown')}@{git_short} | dirty={meta.get('git_dirty', False)} | scale={report['config']['scale']}x] ===")
     if comparison:
         print(f"{'Dimension':14s} {'Metric':34s} {'Baseline':>15s} {'Current':>15s} {'Speedup':>10s}  {'Status'}")
         print("-" * 102)
         for r in comparison:
             print(f"{r['dimension']:14s} {r['label']:34s} {_fmt_val(r['baseline'], r['unit']):>15s} {_fmt_val(r['current'], r['unit']):>15s} {r['speedup_display']:>10s}  {r['status']}")
+        if regression_gate is not None:
+            gate_lbl = "PASS" if regression_gate["passed"] else "FAIL"
+            print(
+                f"\nRegression gate [{gate_lbl}]: enabled={regression_gate['enabled']}, "
+                f"total_regressed={regression_gate['total_regressed']}, "
+                f"blocking={regression_gate['blocking_regressed_count']}, "
+                f"ignored={regression_gate['ignored_regressed_count']}"
+            )
+            if regression_gate["blocking_regressions"]:
+                print(f"  Blocking regressions: {', '.join(regression_gate['blocking_regressions'])}")
     else:
         print(f"{'Dimension':14s} {'Metric':36s} {'Value':>18s}")
         print("-" * 72)
         for m in report["metrics"].values():
             print(f"{m['dimension']:14s} {m['label']:36s} {_fmt_val(m['value'], m['unit']):>18s}")
+
+    live_obs = live_obs_comparison if live_obs_comparison is not None else report.get("live_observability_comparison")
+    if live_obs is not None:
+        print(
+            f"\n--- Lab Benchmark vs Live Observability "
+            f"(samples={live_obs['total_samples']}, sessions={live_obs['session_count']}, "
+            f"db_untouched={live_obs['db_sha256_untouched']}) ---"
+        )
+        live_rows = live_obs.get("comparison_rows") or []
+        if live_rows:
+            print(f"{'Dimension':12s} {'Metric':42s} {'Lab':>13s} {'Live p50':>13s} {'Live p95':>13s} {'N':>6s}")
+            print("-" * 105)
+            for r in live_rows:
+                lab_s = _fmt_val(r["lab_value"], r["unit"]) if r["lab_value"] is not None else "—"
+                print(
+                    f"{r['dimension']:12s} {r['label']:42s} {lab_s:>13s} "
+                    f"{_fmt_val(r['live_p50'], r['unit']):>13s} {_fmt_val(r['live_p95'], r['unit']):>13s} {r['live_count']:>6d}"
+                )
+        else:
+            print("  (no obs_perf_samples rows available)")
 
 def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     prod_sha_before = sha256_file(PROD_DB_PATH)
@@ -1607,6 +1927,9 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         disk_audit_keys = ("main_thread_sync_io_total_hits", "sync_main_thread_db_mutations", "sync_main_thread_file_io_hits")
 
         report: dict[str, Any] = {
+            "git_commit": meta["git_commit"],
+            "git_branch": meta["git_branch"],
+            "git_dirty": meta["git_dirty"],
             "metadata": meta,
             "config": {
                 "mode": args.mode, "scale": args.scale, "iterations": iterations,
@@ -1687,10 +2010,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--label", default="", help="Optional label stored in report metadata.")
     parser.add_argument("--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle.")
     parser.add_argument("--cli-binary", type=Path, default=None, help="Explicit path to ielts-cli executable.")
-    parser.add_argument("--output", type=Path, default=None, help="Write structured JSON benchmark report to this path.")
-    parser.add_argument("--markdown", type=Path, default=None, help="Write Markdown report (or comparison report) to this path.")
+    parser.add_argument(
+        "--output", "--json-out", dest="output", type=Path, default=None,
+        help="Write structured JSON benchmark report to this path (default: artifacts/<timestamp>-perf-bench/report.json).",
+    )
+    parser.add_argument(
+        "--markdown", "--md-out", dest="markdown", type=Path, default=None,
+        help="Write Markdown report (or comparison report) to this path (default: artifacts/<timestamp>-perf-bench/report.md).",
+    )
     parser.add_argument("--compare", type=Path, default=None, help="Baseline JSON report to compare against.")
     parser.add_argument("--against", type=Path, default=None, help="Candidate JSON report for offline comparison with --compare.")
+    parser.add_argument(
+        "--fail-on-regression", action="store_true", default=False,
+        help="Exit with non-zero code 2 if any non-ignored metric in --compare has status REGRESSED.",
+    )
+    parser.add_argument(
+        "--regression-ignore", action="append", default=[], metavar="METRIC",
+        help="Metric key (or comma-separated keys / glob pattern) to ignore under --fail-on-regression (repeatable).",
+    )
+    parser.add_argument(
+        "--compare-live-obs", type=Path, default=None, metavar="DB_PATH",
+        help="SQLite DB path to compare lab benchmarks against live obs_perf_samples (opened strictly read-only via file:<path>?mode=ro).",
+    )
     parser.add_argument("--skip-practice", action="store_true", help="Skip live Practice WKWebView multi-process memory snapshot.")
     parser.add_argument("--skip-leaks", action="store_true", help="Skip `/usr/bin/leaks` inspection on live app process.")
     parser.add_argument("--keep-temp", action="store_true", help="Keep temporary benchmark directory on exit for debugging.")
@@ -1706,37 +2047,91 @@ def main(argv: list[str] | None = None) -> int:
         base_report = json.loads(args.compare.expanduser().resolve().read_text(encoding="utf-8"))
         cand_report = json.loads(args.against.expanduser().resolve().read_text(encoding="utf-8"))
         comparison = compute_comparison(base_report, cand_report)
-        print_terminal_summary(cand_report, comparison)
-        if args.output is not None:
-            payload = {"baseline": base_report["metadata"], "current": cand_report["metadata"], "comparison": comparison}
-            _write_text(args.output, json.dumps(payload, ensure_ascii=False, indent=2))
-        if args.markdown is not None:
-            _write_text(args.markdown, render_markdown(cand_report, comparison))
-        return 0
+        gate = evaluate_regression_gate(
+            comparison, enabled=args.fail_on_regression, ignore_patterns=args.regression_ignore,
+        )
+        live_obs_comp: dict[str, Any] | None = None
+        if args.compare_live_obs is not None:
+            live_obs = read_live_obs_perf_summary(args.compare_live_obs)
+            live_obs_comp = build_live_obs_comparison(cand_report, live_obs)
+            cand_report["live_observability_comparison"] = live_obs_comp
+
+        print_terminal_summary(cand_report, comparison, regression_gate=gate, live_obs_comparison=live_obs_comp)
+        json_out, md_out = resolve_output_paths(args.output, args.markdown, offline_compare=True)
+        cand_meta = cand_report.get("metadata", {})
+        git_meta = collect_git_metadata()
+        if json_out is not None:
+            payload: dict[str, Any] = {
+                "git_commit": cand_meta.get("git_commit") or cand_report.get("git_commit") or git_meta["git_commit"],
+                "git_branch": cand_meta.get("git_branch") or cand_report.get("git_branch") or git_meta["git_branch"],
+                "git_dirty": bool(cand_meta.get("git_dirty", cand_report.get("git_dirty", git_meta["git_dirty"]))),
+                "baseline": base_report.get("metadata", {}),
+                "current": cand_meta,
+                "regression_gate": gate,
+                "comparison": comparison,
+            }
+            if live_obs_comp is not None:
+                payload["live_observability_comparison"] = live_obs_comp
+            print(f"\nJSON report written to: {_write_text(json_out, json.dumps(payload, ensure_ascii=False, indent=2))}")
+        if md_out is not None:
+            print(
+                f"Markdown report written to: "
+                f"{_write_text(md_out, render_markdown(cand_report, comparison, regression_gate=gate, live_obs_comparison=live_obs_comp))}"
+            )
+        if live_obs_comp is not None and not (live_obs_comp["db_sha256_untouched"] and live_obs_comp["wal_sha256_untouched"]):
+            print("Error: Live observability DB checksum changed unexpectedly.", file=sys.stderr)
+            return 1
+        return 0 if gate["passed"] else REGRESSION_EXIT_CODE
 
     report = run_benchmark(args)
     comparison: list[dict[str, Any]] | None = None
+    gate: dict[str, Any] | None = None
     if args.compare is not None:
         baseline_path = args.compare.expanduser().resolve()
         baseline_report = json.loads(baseline_path.read_text(encoding="utf-8"))
         comparison = compute_comparison(baseline_report, report)
+        gate = evaluate_regression_gate(
+            comparison, enabled=args.fail_on_regression, ignore_patterns=args.regression_ignore,
+        )
         report["comparison_vs_baseline"] = {
             "baseline_path": str(baseline_path),
             "baseline_commit": baseline_report.get("metadata", {}).get("git_commit_short"),
+            "regression_gate": gate,
             "rows": comparison,
         }
+    elif args.fail_on_regression:
+        print("Note: --fail-on-regression requires --compare <baseline.json> to evaluate regressions.", file=sys.stderr)
 
-    print_terminal_summary(report, comparison)
-    if args.output is not None:
-        print(f"\nJSON report written to: {_write_text(args.output, json.dumps(report, ensure_ascii=False, indent=2))}")
-    if args.markdown is not None:
-        print(f"Markdown report written to: {_write_text(args.markdown, render_markdown(report, comparison))}")
+    live_obs_comp = None
+    if args.compare_live_obs is not None:
+        live_obs = read_live_obs_perf_summary(args.compare_live_obs)
+        live_obs_comp = build_live_obs_comparison(report, live_obs)
+        report["live_observability_comparison"] = live_obs_comp
+
+    print_terminal_summary(report, comparison, regression_gate=gate, live_obs_comparison=live_obs_comp)
+    json_out, md_out = resolve_output_paths(args.output, args.markdown, offline_compare=False)
+    if json_out is not None:
+        print(f"\nJSON report written to: {_write_text(json_out, json.dumps(report, ensure_ascii=False, indent=2))}")
+    if md_out is not None:
+        print(
+            f"Markdown report written to: "
+            f"{_write_text(md_out, render_markdown(report, comparison, regression_gate=gate, live_obs_comparison=live_obs_comp))}"
+        )
 
     stab = report["dimensions"]["stability"]
-    ok = stab["stress_loop_failures"] == 0 and all(
+    live_obs_untouched = (
+        True
+        if live_obs_comp is None
+        else bool(live_obs_comp["db_sha256_untouched"] and live_obs_comp["wal_sha256_untouched"])
+    )
+    ok = stab["stress_loop_failures"] == 0 and live_obs_untouched and all(
         stab[k] for k in ("sqlite_integrity_ok", "sqlite_fk_ok", "external_cache_invalidation_ok", "prod_db_sha256_untouched")
     )
-    return 0 if ok else 1
+    if not ok:
+        return 1
+    if gate is not None and not gate["passed"]:
+        return REGRESSION_EXIT_CODE
+    return 0
 
 if __name__ == "__main__":
     sys.exit(main())

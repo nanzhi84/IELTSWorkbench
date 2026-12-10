@@ -22,14 +22,35 @@ APP_NAME="IELTSWorkbench"
 BUNDLE_ID="${BUNDLE_ID:-io.github.nanzhi84.IELTSWorkbench}"
 DISPLAY_NAME="IELTS Workbench"
 APP_BUNDLE="$REPO_ROOT/dist/${APP_NAME}.app"
+DSYM_BUNDLE="$REPO_ROOT/dist/${APP_NAME}.app.dSYM"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
-echo "==> Building ${APP_NAME} (${CONFIG})..."
+resolve_git_metadata() {
+    local sha count
+    if sha="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null)" && [[ -n "$sha" ]]; then
+        if [[ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)" ]]; then
+            GIT_SHA="${sha}-dirty"
+        else
+            GIT_SHA="$sha"
+        fi
+    else
+        GIT_SHA="unknown"
+    fi
+
+    if count="$(git -C "$REPO_ROOT" rev-list --count HEAD 2>/dev/null)" && [[ "$count" =~ ^[0-9]+$ ]] && [[ "$count" -gt 0 ]]; then
+        BUILD_NUMBER="$count"
+    else
+        BUILD_NUMBER="1"
+    fi
+}
+resolve_git_metadata
+
+echo "==> Building ${APP_NAME} (${CONFIG}, build=${BUILD_NUMBER}, git=${GIT_SHA})..."
 SWIFT_BUILD_FLAGS=()
 if [[ "$CONFIG" == "release" ]]; then
-    SWIFT_BUILD_FLAGS+=(-Xswiftc -Osize -Xswiftc -cross-module-optimization -Xlinker -dead_strip)
+    SWIFT_BUILD_FLAGS+=(-Xswiftc -Osize -Xswiftc -cross-module-optimization -Xswiftc -g -Xlinker -dead_strip)
 fi
 swift build -c "$CONFIG" --package-path "$APP_PKG_DIR" --product "$APP_NAME" ${SWIFT_BUILD_FLAGS[@]+"${SWIFT_BUILD_FLAGS[@]}"}
 
@@ -38,11 +59,27 @@ EXECUTABLE_SRC="$BIN_DIR/$APP_NAME"
 [[ -x "$EXECUTABLE_SRC" ]] || { echo "Error: Built executable not found at $EXECUTABLE_SRC" >&2; exit 1; }
 
 echo "==> Assembling ${APP_BUNDLE}..."
-rm -rf "$APP_BUNDLE"
+rm -rf "$APP_BUNDLE" "$DSYM_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$EXECUTABLE_SRC" "$MACOS_DIR/$APP_NAME"
 chmod +x "$MACOS_DIR/$APP_NAME"
 if [[ "$CONFIG" == "release" ]]; then
+    echo "==> Extracting and archiving dSYM to ${DSYM_BUNDLE}..."
+    dsymutil "$MACOS_DIR/$APP_NAME" -o "$DSYM_BUNDLE"
+    DSYM_DWARF="$DSYM_BUNDLE/Contents/Resources/DWARF/$APP_NAME"
+    [[ -s "$DSYM_DWARF" ]] || { echo "Error: dSYM DWARF binary missing or empty at $DSYM_DWARF" >&2; exit 1; }
+    BIN_UUID="$(dwarfdump --uuid "$MACOS_DIR/$APP_NAME" | awk '/UUID:/ && !found {print $2; found=1}')"
+    DSYM_UUID="$(dwarfdump --uuid "$DSYM_BUNDLE" | awk '/UUID:/ && !found {print $2; found=1}')"
+    [[ -n "$BIN_UUID" && "$BIN_UUID" == "$DSYM_UUID" ]] || {
+        echo "Error: dSYM UUID mismatch (binary=${BIN_UUID:-none}, dsym=${DSYM_UUID:-none})" >&2
+        exit 1
+    }
+    CU_COUNT="$(dwarfdump --debug-info --recurse-depth=0 "$DSYM_DWARF" 2>/dev/null | grep -c "DW_TAG_compile_unit" || true)"
+    [[ "${CU_COUNT:-0}" -gt 0 ]] || {
+        echo "Error: dSYM at $DSYM_DWARF contains no DWARF compile units" >&2
+        exit 1
+    }
+    echo "==> Verified dSYM (UUID=${DSYM_UUID}, compile_units=${CU_COUNT})"
     echo "==> Stripping local symbols from Release binary..."
     strip -x "$MACOS_DIR/$APP_NAME"
 fi
@@ -173,7 +210,11 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>1.0.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
+    <key>IELTSGitSHA</key>
+    <string>${GIT_SHA}</string>
+    <key>IELTSBuildConfiguration</key>
+    <string>${CONFIG}</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.education</string>
     <key>LSMinimumSystemVersion</key>
@@ -200,4 +241,9 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Done: ${APP_BUNDLE}"
+echo "    Bundle ID: ${BUNDLE_ID}"
+echo "    Build: ${BUILD_NUMBER} (${CONFIG}, git=${GIT_SHA})"
+if [[ "$CONFIG" == "release" ]]; then
+    echo "    dSYM archive: ${DSYM_BUNDLE}"
+fi
 echo "    Bridge resource: ${BRIDGE_FOUND}"

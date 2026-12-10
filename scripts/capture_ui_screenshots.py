@@ -41,6 +41,10 @@ ALL_SCENES: tuple[str, ...] = (BATCH_SCENES[0], *LIVE_SCENES, *BATCH_SCENES[1:])
 MENU_DEBUG_SCENES: frozenset[str] = frozenset({"menu-debug", "menu-clips-scope", "menu-practice-more"})
 MULTI_WINDOW_SCENES: frozenset[str] = frozenset({"capture-sheet", *MENU_DEBUG_SCENES})
 
+ERR_PERMISSION_DENIED = "permission_denied"
+ERR_WINDOW_NOT_FOUND = "window_not_found"
+ERR_SCREENCAPTURE_FAILED = "screencapture_failed"
+
 _STALE_ENV_KEYS: tuple[str, ...] = (
     "IELTS_CAPTURE_DIR", "IELTS_CAPTURE_SCENES", "IELTS_INITIAL_TAB", "IELTS_INITIAL_REVIEW",
     "IELTS_INITIAL_CLIPS_SPRINT", "IELTS_INITIAL_MENU_DEBUG", "IELTS_DASHBOARD_SKILL",
@@ -80,8 +84,44 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-guard CommandLine.arguments.count >= 2, let targetPID = Int32(CommandLine.arguments[1]) else {
-    fputs("Usage: window_probe <pid> [--activate]\n", stderr)
+func printJSON(_ payload: [String: Any], fallback: String) {
+    if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) {
+        print(text)
+    } else {
+        print(fallback)
+    }
+}
+
+guard CommandLine.arguments.count >= 2 else {
+    fputs("Usage: window_probe (--preflight | <pid> [--activate])\n", stderr)
+    exit(2)
+}
+
+if CommandLine.arguments[1] == "--preflight" {
+    let hasAccess = CGPreflightScreenCaptureAccess()
+    let mainDisplay = CGMainDisplayID()
+    let bounds = CGDisplayBounds(mainDisplay)
+    let hasDisplay = mainDisplay != 0 && bounds.width > 0 && bounds.height > 0
+    let sessionDict = CGSessionCopyCurrentDictionary() as? [String: Any]
+    let guiSession = sessionDict != nil
+    let onConsole = (sessionDict?[kCGSessionOnConsoleKey as String] as? Bool) ?? false
+    let screenLocked = (sessionDict?["CGSSessionScreenIsLocked"] as? Bool) ?? false
+    let onscreenCount = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).count
+    printJSON([
+        "screen_capture_access": hasAccess,
+        "has_display": hasDisplay,
+        "display_width": Int(bounds.width.rounded()),
+        "display_height": Int(bounds.height.rounded()),
+        "gui_session": guiSession,
+        "on_console": onConsole,
+        "screen_locked": screenLocked,
+        "onscreen_window_count": onscreenCount,
+    ], fallback: "{\"screen_capture_access\":false,\"has_display\":false,\"gui_session\":false}")
+    exit(0)
+}
+
+guard let targetPID = Int32(CommandLine.arguments[1]) else {
+    fputs("Usage: window_probe (--preflight | <pid> [--activate])\n", stderr)
     exit(2)
 }
 if CommandLine.arguments.contains("--activate"), let app = NSRunningApplication(processIdentifier: targetPID) {
@@ -108,12 +148,7 @@ for info in (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: 
     ])
 }
 
-let payload: [String: Any] = ["screen_capture_access": hasAccess, "windows": windows]
-if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) {
-    print(text)
-} else {
-    print("{\"screen_capture_access\":false,\"windows\":[]}")
-}
+printJSON(["screen_capture_access": hasAccess, "windows": windows], fallback: "{\"screen_capture_access\":false,\"windows\":[]}")
 """
 
 @dataclass
@@ -129,6 +164,30 @@ class CaptureRecord:
     file_bytes: int = 0
     elapsed_ms: int = 0
     error: str = ""
+    error_category: str = ""
+
+def collect_git_metadata() -> dict[str, Any]:
+    def _git_out(args: list[str]) -> str:
+        try:
+            res = subprocess.run(["git", *args], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=5)
+            return res.stdout.strip() if res.returncode == 0 else ""
+        except Exception:
+            return ""
+
+    commit = _git_out(["rev-parse", "HEAD"])
+    commit_short = _git_out(["rev-parse", "--short=12", "HEAD"])
+    branch = _git_out(["rev-parse", "--abbrev-ref", "HEAD"])
+    dirty = bool(_git_out(["status", "--porcelain"]))
+    return {
+        "git_commit": commit or "unknown",
+        "git_commit_short": commit_short or (commit[:12] if commit else "unknown"),
+        "git_branch": branch or "unknown",
+        "git_dirty": dirty,
+    }
+
+def default_ui_capture_dir(now: datetime | None = None) -> Path:
+    ts = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
+    return (REPO_ROOT / "artifacts" / f"{ts}-ui-capture").resolve()
 
 def parse_size(raw: str) -> tuple[int, int]:
     cleaned = raw.strip().lower()
@@ -334,6 +393,122 @@ def build_live_env(
         env["IELTS_PREVIEW_CAPTURE_FIXTURE"] = str(capture_fixture)
     return env
 
+def _classify_screencapture_failure(stderr_text: str, *, screen_capture_access: bool) -> str:
+    if not screen_capture_access:
+        return ERR_PERMISSION_DENIED
+    lowered = (stderr_text or "").lower()
+    if any(tok in lowered for tok in ("not permitted", "permission denied", "screen recording", "tcc", "authorization", "denied")):
+        return ERR_PERMISSION_DENIED
+    return ERR_SCREENCAPTURE_FAILED
+
+def preflight_live_capture(probe_script: Path, temp_dir: Path) -> dict[str, Any]:
+    result: dict[str, Any] = {
+        "checked": True,
+        "ok": False,
+        "category": "",
+        "reason": "",
+        "screen_capture_access": False,
+        "has_display": False,
+        "gui_session": False,
+        "on_console": False,
+        "screen_locked": False,
+        "onscreen_window_count": 0,
+        "screencapture_probe_ok": False,
+    }
+    screencapture_bin = Path("/usr/sbin/screencapture")
+    if not (screencapture_bin.is_file() and os.access(screencapture_bin, os.X_OK)):
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"macOS screencapture binary not found or not executable: {screencapture_bin}"
+        return result
+
+    try:
+        res = subprocess.run(
+            ["/usr/bin/swift", str(probe_script), "--preflight"],
+            capture_output=True, text=True, timeout=15,
+        )
+    except Exception as exc:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"Live window-probe preflight failed to execute: {exc}"
+        return result
+
+    if res.returncode != 0:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"Live window-probe preflight exited {res.returncode}: {(res.stderr or res.stdout).strip()}"
+        return result
+
+    try:
+        info = json.loads(res.stdout.strip() or "{}")
+    except json.JSONDecodeError:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"Live window-probe preflight returned invalid JSON: {res.stdout.strip()[:200]}"
+        return result
+
+    has_access = bool(info.get("screen_capture_access", False))
+    has_display = bool(info.get("has_display", False))
+    gui_session = bool(info.get("gui_session", False))
+    on_console = bool(info.get("on_console", False))
+    screen_locked = bool(info.get("screen_locked", False))
+    onscreen_count = int(info.get("onscreen_window_count", 0) or 0)
+    result.update({
+        "screen_capture_access": has_access,
+        "has_display": has_display,
+        "gui_session": gui_session,
+        "on_console": on_console,
+        "screen_locked": screen_locked,
+        "onscreen_window_count": onscreen_count,
+    })
+
+    if not has_access:
+        result["category"] = ERR_PERMISSION_DENIED
+        result["reason"] = (
+            "Screen Recording permission is not granted (CGPreflightScreenCaptureAccess() == false). "
+            "Enable Screen Recording for your terminal/IDE in System Settings -> Privacy & Security -> Screen & System Audio Recording."
+        )
+        return result
+
+    if screen_locked:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = "GUI session screen is locked (CGSSessionScreenIsLocked=true); screencapture cannot capture live windows."
+        return result
+
+    if not has_display or not gui_session:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"No active GUI display/window-server session available (has_display={has_display}, gui_session={gui_session})."
+        return result
+
+    probe_png = temp_dir / "preflight_probe.png"
+    probe_png.unlink(missing_ok=True)
+    try:
+        sc = subprocess.run(
+            [str(screencapture_bin), "-x", "-R", "0,0,1,1", str(probe_png)],
+            capture_output=True, text=True, timeout=10,
+        )
+        if sc.returncode != 0 or not probe_png.is_file():
+            err_text = (sc.stderr or sc.stdout or "").strip()
+            cat = _classify_screencapture_failure(err_text, screen_capture_access=has_access)
+            result["category"] = cat
+            result["reason"] = (
+                f"Pre-flight screencapture probe failed (exit={sc.returncode})"
+                + (f": {err_text}" if err_text else ": could not create image from display/rect.")
+            )
+            return result
+        try:
+            parse_png_dimensions(probe_png)
+        except ValueError as exc:
+            result["category"] = ERR_SCREENCAPTURE_FAILED
+            result["reason"] = f"Pre-flight screencapture produced invalid PNG: {exc}"
+            return result
+    except Exception as exc:
+        result["category"] = ERR_SCREENCAPTURE_FAILED
+        result["reason"] = f"Pre-flight screencapture probe error: {exc}"
+        return result
+    finally:
+        probe_png.unlink(missing_ok=True)
+
+    result["ok"] = True
+    result["screencapture_probe_ok"] = True
+    return result
+
 def _probe_windows(probe_script: Path, pid: int, *, activate: bool = False) -> dict[str, Any]:
     cmd = ["/usr/bin/swift", str(probe_script), str(pid), *(["--activate"] if activate else [])]
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -374,7 +549,15 @@ def run_batch_capture(
     capture_fixture: Path,
     timeout_sec: float,
 ) -> list[CaptureRecord]:
+    unsupported = [s for s in scenes if s not in BATCH_SCENES]
+    if unsupported:
+        raise ValueError(
+            f"Live-only scene(s) cannot run in batch mode: {', '.join(unsupported)}. "
+            "Use '--mode live' or '--mode auto'."
+        )
     subdir.mkdir(parents=True, exist_ok=True)
+    for scene in scenes:
+        (subdir / f"{scene}.png").unlink(missing_ok=True)
     env = build_batch_env(
         db_path=db_path, capture_dir=subdir, appearance=appearance, size=size,
         scenes=scenes, capture_fixture=capture_fixture,
@@ -395,7 +578,7 @@ def run_batch_capture(
             f"Batch capture timed out after {timeout_sec:.0f}s "
             "(verify Role B wired `IELTS_CAPTURE_DIR` / `IELTS_CAPTURE_SCENES` to auto-exit)."
         )
-        return [_rec(s, "timeout", elapsed_ms, error=msg) for s in scenes]
+        return [_rec(s, "timeout", elapsed_ms, error=msg, error_category="timeout") for s in scenes]
 
     elapsed_ms = int((time.monotonic() - started) * 1000)
     err_tail = (proc.stderr or proc.stdout or "").strip()[-300:]
@@ -407,10 +590,10 @@ def run_batch_capture(
                 pw, ph = parse_png_dimensions(png_path)
                 records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size))
             except ValueError as exc:
-                records.append(_rec(scene, "error", elapsed_ms, error=str(exc)))
+                records.append(_rec(scene, "error", elapsed_ms, error=str(exc), error_category="invalid_png"))
         else:
             msg = f"Expected PNG not produced by batch run (exit={proc.returncode})." + (f" Output: {err_tail}" if err_tail else "")
-            records.append(_rec(scene, "missing", elapsed_ms, error=msg.strip()))
+            records.append(_rec(scene, "missing", elapsed_ms, error=msg.strip(), error_category="missing"))
     return records
 
 def run_live_scene_capture(
@@ -441,16 +624,39 @@ def run_live_scene_capture(
     try:
         has_access, windows = _wait_for_app_windows(probe_script, proc, timeout_sec=12.0)
         if not windows:
-            return _rec("error", error=f"App window did not appear within 12s (pid={proc.pid}, exit={proc.poll()}).")
+            if not has_access and proc.poll() is None:
+                return _rec(
+                    ERR_PERMISSION_DENIED,
+                    error_category=ERR_PERMISSION_DENIED,
+                    error=f"[{ERR_PERMISSION_DENIED}] Screen Recording permission is not granted (CGPreflightScreenCaptureAccess() == false).",
+                )
+            return _rec(
+                ERR_WINDOW_NOT_FOUND,
+                error_category=ERR_WINDOW_NOT_FOUND,
+                error=f"[{ERR_WINDOW_NOT_FOUND}] App window did not appear within 12s (pid={proc.pid}, exit={proc.poll()}).",
+            )
         if not has_access:
-            return _rec("error", error="Screen Recording permission is not granted (CGPreflightScreenCaptureAccess() == false).")
+            return _rec(
+                ERR_PERMISSION_DENIED,
+                error_category=ERR_PERMISSION_DENIED,
+                error=f"[{ERR_PERMISSION_DENIED}] Screen Recording permission is not granted (CGPreflightScreenCaptureAccess() == false).",
+            )
 
         time.sleep(max(0.2, settle_sec))
         use_rect = scene in MULTI_WINDOW_SCENES
-        live_windows = _probe_windows(probe_script, proc.pid, activate=use_rect).get("windows", []) or windows
+        probe_after = _probe_windows(probe_script, proc.pid, activate=use_rect)
+        live_windows = probe_after.get("windows", []) or windows
         if use_rect:
             time.sleep(0.25)
-            live_windows = _probe_windows(probe_script, proc.pid, activate=False).get("windows", []) or live_windows
+            probe_after = _probe_windows(probe_script, proc.pid, activate=False)
+            live_windows = probe_after.get("windows", []) or live_windows
+
+        if not live_windows:
+            return _rec(
+                ERR_WINDOW_NOT_FOUND,
+                error_category=ERR_WINDOW_NOT_FOUND,
+                error=f"[{ERR_WINDOW_NOT_FOUND}] Target app window disappeared before screencapture (pid={proc.pid}, exit={proc.poll()}).",
+            )
 
         main_win = max(live_windows, key=lambda w: w.get("w", 0) * w.get("h", 0))
         wid = int(main_win["wid"])
@@ -467,10 +673,26 @@ def run_live_scene_capture(
         sc = subprocess.run(sc_cmd, capture_output=True, text=True, timeout=15)
         if sc.returncode != 0 or not out_png.is_file() or out_png.stat().st_size <= 1024:
             fallback = subprocess.run(single_cmd, capture_output=True, text=True, timeout=15)
-            if fallback.returncode != 0 or not out_png.is_file():
-                return _rec("error", error=f"screencapture failed: {sc.stderr.strip()} / {fallback.stderr.strip()}")
+            if fallback.returncode != 0 or not out_png.is_file() or out_png.stat().st_size <= 1024:
+                combined_err = f"{sc.stderr.strip()} / {fallback.stderr.strip()}".strip(" /")
+                cat = _classify_screencapture_failure(
+                    combined_err,
+                    screen_capture_access=bool(probe_after.get("screen_capture_access", has_access)),
+                )
+                return _rec(
+                    cat,
+                    error_category=cat,
+                    error=f"[{cat}] screencapture failed: {combined_err or 'no valid PNG created'}",
+                )
 
-        pw, ph = parse_png_dimensions(out_png)
+        try:
+            pw, ph = parse_png_dimensions(out_png)
+        except ValueError as exc:
+            return _rec(
+                ERR_SCREENCAPTURE_FAILED,
+                error_category=ERR_SCREENCAPTURE_FAILED,
+                error=f"[{ERR_SCREENCAPTURE_FAILED}] screencapture wrote invalid PNG: {exc}",
+            )
         return _rec("ok", pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size)
     finally:
         if proc.poll() is None:
@@ -490,9 +712,32 @@ def _parse_csv_choice(raw: str, allowed: tuple[str, ...], *, allow_all: bool = F
         raise ValueError(f"Unsupported value(s) {invalid}; expected subset of {list(allowed)}")
     return list(dict.fromkeys(tokens))
 
+def resolve_mode_scenes(raw_scenes: str, mode: str) -> tuple[list[str], list[str], list[str]]:
+    tokens = [tok.strip().lower() for tok in raw_scenes.split(",") if tok.strip()]
+    is_all = (not tokens) or (tokens == ["all"])
+    if mode == "batch":
+        if is_all:
+            batch_scenes = list(BATCH_SCENES)
+            return batch_scenes, batch_scenes, []
+        scenes = _parse_csv_choice(raw_scenes, ALL_SCENES, allow_all=False)
+        live_only = [s for s in scenes if s not in BATCH_SCENES]
+        if live_only:
+            raise ValueError(
+                f"Scene(s) {live_only} only support '--mode live' (or '--mode auto'), not '--mode batch'. "
+                f"Supported batch scenes: {', '.join(BATCH_SCENES)}"
+            )
+        return scenes, list(scenes), []
+
+    scenes = _parse_csv_choice(raw_scenes, ALL_SCENES, allow_all=True)
+    if mode == "live":
+        return scenes, [], list(scenes)
+    batch_scenes = [s for s in scenes if s in BATCH_SCENES]
+    live_scenes = [s for s in scenes if s in LIVE_SCENES]
+    return scenes, batch_scenes, live_scenes
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Capture deterministic light/dark visual acceptance screenshots for IELTS Workbench.")
-    parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for PNGs + manifest.json (default: artifacts/visual-qa/<timestamp>)")
+    parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for PNGs + manifest.json (default: artifacts/<timestamp>-ui-capture)")
     parser.add_argument("--sizes", default=",".join(DEFAULT_SIZES), help="Comma-separated window sizes (default: 1280x820,1024x680)")
     parser.add_argument("--appearances", default=",".join(DEFAULT_APPEARANCES), help="Comma-separated appearances: light,dark (default: light,dark)")
     parser.add_argument("--scenes", default="all", help=f"Comma-separated scenes or 'all' (available: {','.join(ALL_SCENES)})")
@@ -511,16 +756,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-partial", action="store_true", help="Exit 0 even if some scenes fail or are missing")
     args = parser.parse_args(argv)
 
-    sizes = [s.strip().lower() for s in args.sizes.split(",") if s.strip()]
-    for s in sizes:
-        parse_size(s)
-    appearances = _parse_csv_choice(args.appearances, DEFAULT_APPEARANCES)
-    scenes = _parse_csv_choice(args.scenes, ALL_SCENES, allow_all=True)
+    try:
+        sizes = [s.strip().lower() for s in args.sizes.split(",") if s.strip()]
+        if not sizes:
+            raise ValueError("At least one window size must be specified via --sizes")
+        for s in sizes:
+            parse_size(s)
+        appearances = _parse_csv_choice(args.appearances, DEFAULT_APPEARANCES)
+        scenes, batch_scenes, live_scenes = resolve_mode_scenes(args.scenes, args.mode)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
 
+    git_meta = collect_git_metadata()
     out_dir = (
         args.out_dir.expanduser().resolve()
         if args.out_dir is not None
-        else (REPO_ROOT / "artifacts" / "visual-qa" / datetime.now().strftime("%Y%m%d_%H%M%S")).resolve()
+        else default_ui_capture_dir()
     )
     temp_root = Path(tempfile.mkdtemp(prefix="ielts_visual_qa_"))
     try:
@@ -538,11 +790,11 @@ def main(argv: list[str] | None = None) -> int:
 
         binary_path = resolve_app_binary(args.binary)
         capture_fixture = args.capture_fixture.expanduser().resolve()
-        batch_scenes = list(scenes) if args.mode == "batch" else ([] if args.mode == "live" else [s for s in scenes if s in BATCH_SCENES])
-        live_scenes = list(scenes) if args.mode == "live" else ([] if args.mode == "batch" else [s for s in scenes if s in LIVE_SCENES])
 
         if args.dry_run:
             plan = {
+                "git_commit": git_meta["git_commit"],
+                "git_dirty": git_meta["git_dirty"],
                 "binary": str(binary_path), "out_dir": str(out_dir), "mode": args.mode,
                 "sizes": sizes, "appearances": appearances,
                 "batch_scenes": batch_scenes, "live_scenes": live_scenes, "isolated_db": db_summary,
@@ -553,6 +805,21 @@ def main(argv: list[str] | None = None) -> int:
         out_dir.mkdir(parents=True, exist_ok=True)
         probe_script = temp_root / "window_probe.swift"
         probe_script.write_text(_WINDOW_PROBE_SWIFT, encoding="utf-8")
+
+        live_preflight: dict[str, Any] | None = None
+        if live_scenes:
+            print("==> Running pre-flight screen capture availability probe for live scenes...")
+            live_preflight = preflight_live_capture(probe_script, temp_root)
+            if live_preflight["ok"]:
+                print(
+                    f"    preflight [ok] screen_capture_access={live_preflight['screen_capture_access']} "
+                    f"onscreen_windows={live_preflight['onscreen_window_count']}"
+                )
+            else:
+                print(
+                    f"    preflight [{live_preflight['category']}] {live_preflight['reason']}",
+                    file=sys.stderr,
+                )
 
         all_records: list[CaptureRecord] = []
         total_start = time.monotonic()
@@ -577,6 +844,23 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     )
                 for live_scene in live_scenes:
+                    if live_preflight is not None and not live_preflight["ok"]:
+                        cat = str(live_preflight.get("category") or ERR_SCREENCAPTURE_FAILED)
+                        reason = str(live_preflight.get("reason") or "Live screen capture pre-flight probe failed.")
+                        _log_records([
+                            CaptureRecord(
+                                scene=live_scene,
+                                appearance=appearance,
+                                size=size,
+                                mode="live",
+                                path=str(subdir / f"{live_scene}.png"),
+                                status=cat,
+                                elapsed_ms=0,
+                                error=f"[{cat}] {reason}",
+                                error_category=cat,
+                            )
+                        ])
+                        continue
                     settle = args.practice_settle if live_scene == "practice" else args.live_settle
                     print(f"    live  ({live_scene}, settle={settle:.1f}s)...")
                     _log_records([
@@ -590,17 +874,37 @@ def main(argv: list[str] | None = None) -> int:
         total_elapsed_ms = int((time.monotonic() - total_start) * 1000)
         ok_count = sum(1 for r in all_records if r.status == "ok")
         failed_count = len(all_records) - ok_count
+        status_counts: dict[str, int] = {}
+        error_category_counts: dict[str, int] = {}
+        for rec in all_records:
+            status_counts[rec.status] = status_counts.get(rec.status, 0) + 1
+            if rec.error_category:
+                error_category_counts[rec.error_category] = error_category_counts.get(rec.error_category, 0) + 1
+
         manifest = {
             "generated_at": datetime.now().isoformat(timespec="seconds"),
+            "git_commit": git_meta["git_commit"],
+            "git_commit_short": git_meta["git_commit_short"],
+            "git_branch": git_meta["git_branch"],
+            "git_dirty": git_meta["git_dirty"],
             "binary": str(binary_path), "mode": args.mode, "sizes": sizes,
             "appearances": appearances, "scenes": scenes, "isolated_db": db_summary,
-            "summary": {"total": len(all_records), "ok": ok_count, "failed": failed_count, "elapsed_ms": total_elapsed_ms},
+            "live_preflight": live_preflight,
+            "summary": {
+                "total": len(all_records), "ok": ok_count, "failed": failed_count,
+                "elapsed_ms": total_elapsed_ms,
+                "by_status": status_counts,
+                "error_categories": error_category_counts,
+            },
             "captures": [asdict(r) for r in all_records],
         }
         manifest_path = out_dir / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
         print(f"\nDone: {ok_count}/{len(all_records)} screenshots captured in {total_elapsed_ms / 1000:.1f}s.")
         print(f"Manifest: {manifest_path}")
+        if not all_records:
+            print("Error: No screenshots were scheduled or captured.", file=sys.stderr)
+            return 1
         return 0 if (failed_count == 0 or args.allow_partial) else 1
     finally:
         if args.keep_temp_db:
