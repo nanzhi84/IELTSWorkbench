@@ -4,10 +4,6 @@ import IELTSData
 import OSLog
 import WebKit
 
-private extension String {
-    var mediaTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-}
-
 /// Downloads remote Koolearn media into local `AttachmentStore` with single-flight dedup,
 /// HTTPS allowlist, streaming byte caps, magic-byte checks, and anti-ban download gating.
 public enum KoolearnMediaDownloader {
@@ -52,7 +48,7 @@ public enum KoolearnMediaDownloader {
     public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host) }
 
     private static func isAllowedHost(_ rawHost: String?) -> Bool {
-        guard var host = rawHost?.mediaTrimmed.lowercased(), !host.isEmpty else { return false }
+        guard var host = rawHost?.webLowerTrimmed, !host.isEmpty else { return false }
         while host.hasSuffix(".") { host.removeLast() }
         return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
     }
@@ -65,7 +61,7 @@ public enum KoolearnMediaDownloader {
         data: Data, kind: AttachmentKind, contentType: String? = nil, url: URL? = nil
     ) -> String? {
         guard data.count >= 4 else { return nil }
-        if let ct = contentType?.mediaTrimmed.lowercased(), !ct.isEmpty {
+        if let ct = contentType?.webLowerTrimmed, !ct.isEmpty {
             let blocked = ["application/json", "application/xml", "application/javascript"]
             if ct.hasPrefix("text/") || blocked.contains(where: { ct.contains($0) }) { return nil }
         }
@@ -113,8 +109,8 @@ public enum KoolearnMediaDownloader {
             do { _ = try await resolveOrDownloadSingle(url: job.url, kind: job.kind, context: ctx, mode: .proactivePrefetch) }
             catch is CancellationError { return }
             catch {
-                let kindRaw = job.kind.rawValue
-                logger.debug("Proactive clone skipped (\(kindRaw, privacy: .public)): \(error.localizedDescription, privacy: .public)")
+                let desc = error.localizedDescription
+                logger.debug("Proactive clone skipped (\(job.kind.rawValue, privacy: .public)): \(desc, privacy: .public)")
                 switch error as? DownloadError {
                 case .proactivePaused, .proactiveBudgetExhausted, .cancelled: return
                 case .httpStatus(let code, _) where code == 429 || code == 401: return
@@ -126,23 +122,23 @@ public enum KoolearnMediaDownloader {
 
     static func prefetchMediaFromDraft(_ draft: CaptureDraft, attachmentStore: AttachmentStore) async {
         var items: [(url: String, kind: AttachmentKind)] = []
-        func add(_ raw: String, _ kind: AttachmentKind) { if !raw.mediaTrimmed.isEmpty { items.append((raw, kind)) } }
+        func add(_ raw: String, _ kind: AttachmentKind) { if !raw.webTrimmed.isEmpty { items.append((raw, kind)) } }
         let sourceUrl: String
         switch draft {
         case .objectiveTest(let obj):
             sourceUrl = obj.sourceUrl
             for mat in obj.materials {
                 if obj.skill == .listening { add(mat.audioUrl, .audio) }
-                for grp in mat.questionGroups { (grp.imageUrls ?? []).forEach { add($0, .image) } }
+                mat.questionGroups.forEach { ($0.imageUrls ?? []).forEach { add($0, .image) } }
             }
         case .writing(let w):
             sourceUrl = w.sourceUrl
             ([w.imageUrl] + w.extraImageUrls).forEach { add($0, .image) }
         case .speaking(let s):
             sourceUrl = s.sourceUrl
-            s.questions.forEach { q in
-                add(q.questionAudioUrl, .audio)
-                add(q.userAudioUrl, .audio)
+            s.questions.forEach {
+                add($0.questionAudioUrl, .audio)
+                add($0.userAudioUrl, .audio)
             }
         case .snapshot: return
         }
@@ -161,32 +157,25 @@ public enum KoolearnMediaDownloader {
         var duration: WritableKeyPath<SpeakingDraftQ, Double?> { self == .user ? \.userAudioDurationSec : \.questionAudioDurationSec }
     }
 
-    private struct CacheCounts {
-        var cached = 0
-        var failed = 0
-        var rejected = 0
-        mutating func add(_ stats: (cached: Int, failed: Int)) {
-            cached += stats.cached
-            failed += stats.failed
-        }
+    private static func isHTTPURLString(_ s: String) -> Bool {
+        let l = s.lowercased()
+        return l.hasPrefix("http://") || l.hasPrefix("https://")
     }
 
     private static func isExistingLocalPath(_ path: String, in store: AttachmentStore, allowAbsoluteFile: Bool = false) -> Bool {
-        guard !path.isEmpty else { return false }
-        let lower = path.lowercased()
-        if allowAbsoluteFile && (lower.hasPrefix("http://") || lower.hasPrefix("https://")) { return false }
+        guard !path.isEmpty, !(allowAbsoluteFile && isHTTPURLString(path)) else { return false }
         return store.existingFileURL(forRelativePath: path) != nil || (allowAbsoluteFile && FileManager.default.fileExists(atPath: path))
     }
 
     public static func cacheMediaIfNeeded(for draft: CaptureDraft, attachmentStore: AttachmentStore) async -> MediaCacheOutcome {
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-        var counts = CacheCounts()
+        var cachedCount = 0, failedCount = 0, rejectedCount = 0
 
         func makeOutcome(_ d: CaptureDraft, diag: String? = nil) -> MediaCacheOutcome {
             MediaCacheOutcome(
-                draft: d, cachedCount: counts.cached, failedCount: counts.failed, diagnosticMessage: diag,
+                draft: d, cachedCount: cachedCount, failedCount: failedCount, diagnosticMessage: diag,
                 durationMs: Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0,
-                rejectedHostCount: counts.rejected
+                rejectedHostCount: rejectedCount
             )
         }
 
@@ -196,18 +185,18 @@ public enum KoolearnMediaDownloader {
             allowAbsoluteFile: Bool = false, rejectNotice: String, jobs: inout [BatchJob<Tag>],
             onCacheHit: (String) -> Void
         ) -> String? {
-            let local = existing.mediaTrimmed
+            let local = existing.webTrimmed
             if isExistingLocalPath(local, in: attachmentStore, allowAbsoluteFile: allowAbsoluteFile) { return local }
-            let trimmedRemote = remote.mediaTrimmed
+            let trimmedRemote = remote.webTrimmed
             guard !trimmedRemote.isEmpty else { return nil }
             guard let url = normalizedDownloadURL(from: trimmedRemote, sourceUrl: sourceUrl) else {
-                counts.rejected += 1
+                rejectedCount += 1
                 logger.notice("\(rejectNotice, privacy: .public)")
                 return nil
             }
             if let cached = attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) {
                 onCacheHit(cached)
-                counts.cached += 1
+                cachedCount += 1
                 return cached
             }
             jobs.append((tag, url, kind))
@@ -225,11 +214,9 @@ public enum KoolearnMediaDownloader {
                 return seenKeys.insert(key).inserted ? (key, job.url, job.kind) : nil
             }
             let results = await downloadUnique(uniqueJobs, sourceUrl: sourceUrl, attachmentStore: attachmentStore)
-            var batchCached = 0
-            var batchFailed = 0
+            var batchCached = 0, batchFailed = 0
             for job in jobs {
-                let key = "\(job.kind.rawValue):\(job.url.absoluteString)"
-                switch results[key] ?? .failure(.cancelled) {
+                switch results["\(job.kind.rawValue):\(job.url.absoluteString)"] ?? .failure(.cancelled) {
                 case .success(let path):
                     await onSuccess(job.tag, path)
                     batchCached += 1
@@ -244,20 +231,10 @@ public enum KoolearnMediaDownloader {
 
         switch draft {
         case .objectiveTest(var objective):
-            struct GroupKey: Hashable, Sendable {
-                let materialIdx: Int
-                let groupIdx: Int
-            }
+            struct GroupKey: Hashable, Sendable { let materialIdx, groupIdx: Int }
             enum ObjJobTag: Sendable { case audio(Int), groupImage(GroupKey, Int) }
-            var audioFailures = 0
-            var imageFailures = 0
+            var audioFailures = 0, imageFailures = 0
             var batchJobs: [BatchJob<ObjJobTag>] = []
-
-            func compactedLocalPaths(slots: [String?], fallback: [String]) -> [String]? {
-                var seen = Set<String>()
-                let result = (slots.compactMap { $0?.mediaTrimmed } + fallback).filter { !$0.isEmpty && seen.insert($0).inserted }
-                return result.isEmpty ? nil : result
-            }
 
             if objective.skill == .listening {
                 for idx in objective.materials.indices {
@@ -274,31 +251,30 @@ public enum KoolearnMediaDownloader {
             for matIdx in objective.materials.indices {
                 for grpIdx in objective.materials[matIdx].questionGroups.indices {
                     let grp = objective.materials[matIdx].questionGroups[grpIdx]
-                    let urls = grp.imageUrls ?? []
-                    guard !urls.isEmpty else { continue }
+                    guard let urls = grp.imageUrls, !urls.isEmpty else { continue }
                     let key = GroupKey(materialIdx: matIdx, groupIdx: grpIdx)
                     let rawExisting = grp.imageLocalPaths ?? []
                     var seenExisting = Set<String>()
-                    let existingValid = rawExisting.map(\.mediaTrimmed).filter {
+                    let existingValid = rawExisting.map(\.webTrimmed).filter {
                         isExistingLocalPath($0, in: attachmentStore) && seenExisting.insert($0).inserted
                     }
                     var slots = Array<String?>(repeating: nil, count: urls.count)
                     for (urlIdx, rawImg) in urls.enumerated() {
-                        let trimmedImg = rawImg.mediaTrimmed
+                        let trimmedImg = rawImg.webTrimmed
                         guard !trimmedImg.isEmpty else { continue }
-                        let posCandidate = rawExisting.count == urls.count ? rawExisting[urlIdx].mediaTrimmed : ""
+                        let posCandidate = rawExisting.count == urls.count ? rawExisting[urlIdx].webTrimmed : ""
                         let positionalLocal = isExistingLocalPath(posCandidate, in: attachmentStore) ? posCandidate : nil
                         guard let url = normalizedDownloadURL(from: trimmedImg, sourceUrl: objective.sourceUrl) else {
                             if let positionalLocal { slots[urlIdx] = positionalLocal }
                             else {
-                                counts.rejected += 1
+                                rejectedCount += 1
                                 logger.notice("Question group image URL rejected by media host allowlist")
                             }
                             continue
                         }
                         if let cached = attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) {
                             slots[urlIdx] = cached
-                            if !seenExisting.contains(cached) { counts.cached += 1 }
+                            if !seenExisting.contains(cached) { cachedCount += 1 }
                         } else if let positionalLocal { slots[urlIdx] = positionalLocal }
                         else { batchJobs.append((.groupImage(key, urlIdx), url, .image)) }
                     }
@@ -306,7 +282,7 @@ public enum KoolearnMediaDownloader {
                 }
             }
 
-            counts.add(await runBatch(batchJobs, sourceUrl: objective.sourceUrl, onSuccess: { tag, path in
+            let objBatch = await runBatch(batchJobs, sourceUrl: objective.sourceUrl, onSuccess: { tag, path in
                 switch tag {
                 case .audio(let idx): objective.materials[idx].audioLocalPath = path
                 case .groupImage(let key, let urlIdx):
@@ -321,14 +297,17 @@ public enum KoolearnMediaDownloader {
                     imageFailures += 1
                     return "Question group image cache skipped: \(err.localizedDescription)"
                 }
-            }))
+            })
+            cachedCount += objBatch.cached
+            failedCount += objBatch.failed
             for (key, state) in groupStates {
-                objective.materials[key.materialIdx].questionGroups[key.groupIdx].imageLocalPaths =
-                    compactedLocalPaths(slots: state.slots, fallback: state.fallback)
+                var seen = Set<String>()
+                let paths = (state.slots.compactMap { $0?.webTrimmed } + state.fallback).filter { !$0.isEmpty && seen.insert($0).inserted }
+                objective.materials[key.materialIdx].questionGroups[key.groupIdx].imageLocalPaths = paths.isEmpty ? nil : paths
             }
-            let diag: String? = counts.failed == 0 ? nil
+            let diag: String? = failedCount == 0 ? nil
                 : audioFailures > 0 && imageFailures > 0
-                    ? "部分听力音频与配图未能本地缓存（共 \(counts.failed) 份），作答记录已完整保留。"
+                    ? "部分听力音频与配图未能本地缓存（共 \(failedCount) 份），作答记录已完整保留。"
                     : audioFailures > 0
                         ? "部分听力音频未能本地缓存（\(audioFailures) 份），作答记录已完整保留。"
                         : "部分题目配图未能本地缓存（\(imageFailures) 份），作答记录已完整保留。"
@@ -336,11 +315,9 @@ public enum KoolearnMediaDownloader {
 
         case .writing(var writing):
             var jobs: [BatchJob<Int>] = []
-            let existingPrimary = writing.imagePath.mediaTrimmed
-            let rawPrimary = writing.imageUrl.mediaTrimmed
-            let lowPrimary = existingPrimary.lowercased()
-            let remotePrimary = !rawPrimary.isEmpty ? rawPrimary
-                : ((lowPrimary.hasPrefix("http://") || lowPrimary.hasPrefix("https://")) ? existingPrimary : "")
+            let existingPrimary = writing.imagePath.webTrimmed
+            let rawPrimary = writing.imageUrl.webTrimmed
+            let remotePrimary = !rawPrimary.isEmpty ? rawPrimary : (isHTTPURLString(existingPrimary) ? existingPrimary : "")
             enqueueSlot(
                 existing: existingPrimary, remote: remotePrimary, sourceUrl: writing.sourceUrl, kind: .image, tag: 0,
                 allowAbsoluteFile: true, rejectNotice: "Writing primary image URL rejected by media host allowlist", jobs: &jobs
@@ -354,13 +331,15 @@ public enum KoolearnMediaDownloader {
                     rejectNotice: "Writing extra image URL rejected by media host allowlist", jobs: &jobs
                 ) { writing.extraImagePaths[extraIdx] = $0 }
             }
-            counts.add(await runBatch(jobs, sourceUrl: writing.sourceUrl, onSuccess: { tag, path in
+            let writeBatch = await runBatch(jobs, sourceUrl: writing.sourceUrl, onSuccess: { tag, path in
                 if tag == 0 { writing.imagePath = path }
                 else if tag - 1 < writing.extraImagePaths.count { writing.extraImagePaths[tag - 1] = path }
-            }, onFailure: { _, err in "Writing chart cache skipped: \(err.localizedDescription)" }))
+            }, onFailure: { _, err in "Writing chart cache skipped: \(err.localizedDescription)" })
+            cachedCount += writeBatch.cached
+            failedCount += writeBatch.failed
             return makeOutcome(
                 .writing(writing),
-                diag: counts.failed == 0 ? nil : "写作图表未能本地缓存（\(counts.failed) 份），作文原文已完整保留。"
+                diag: failedCount == 0 ? nil : "写作图表未能本地缓存（\(failedCount) 份），作文原文已完整保留。"
             )
 
         case .speaking(var speaking):
@@ -380,13 +359,15 @@ public enum KoolearnMediaDownloader {
                     ) { await probeDurationIfNeeded(idx: idx, slot: slot, path: localPath) }
                 }
             }
-            counts.add(await runBatch(jobs, sourceUrl: speaking.sourceUrl, onSuccess: { tag, path in
+            let speakBatch = await runBatch(jobs, sourceUrl: speaking.sourceUrl, onSuccess: { tag, path in
                 speaking.questions[tag.0][keyPath: tag.1.local] = path
                 await probeDurationIfNeeded(idx: tag.0, slot: tag.1, path: path)
-            }, onFailure: { tag, err in "Speaking \(tag.1.role) audio skipped: \(err.localizedDescription)" }))
+            }, onFailure: { tag, err in "Speaking \(tag.1.role) audio skipped: \(err.localizedDescription)" })
+            cachedCount += speakBatch.cached
+            failedCount += speakBatch.failed
             return makeOutcome(
                 .speaking(speaking),
-                diag: counts.failed == 0 ? nil : "部分口语音频未能本地缓存（\(counts.failed) 份），作答记录已完整保留。"
+                diag: failedCount == 0 ? nil : "部分口语音频未能本地缓存（\(failedCount) 份），作答记录已完整保留。"
             )
 
         case .snapshot:
@@ -397,20 +378,19 @@ public enum KoolearnMediaDownloader {
     // MARK: - Reference-Counted Single-Flight & Anti-Ban Global Download Gate
 
     private static func probeLocalAudioDurationSeconds(relativePath: String, attachmentStore: AttachmentStore) async -> Double? {
-        let trimmed = relativePath.mediaTrimmed
+        let trimmed = relativePath.webTrimmed
         guard !trimmed.isEmpty, let fileURL = attachmentStore.existingFileURL(forRelativePath: trimmed),
               let cmDuration = try? await AVURLAsset(url: fileURL).load(.duration) else { return nil }
         let sec = CMTimeGetSeconds(cmDuration)
         return (sec.isFinite && sec > 0 && sec < 86_400) ? ((sec * 100).rounded() / 100) : nil
     }
 
-    private enum DownloadMode: Sendable { case proactivePrefetch, userSave }
+    private enum DownloadMode: Hashable, Sendable { case proactivePrefetch, userSave }
 
     private final class CancellableWaiter<Output: Sendable>: @unchecked Sendable {
         let id = UUID()
         private let lock = NSLock()
-        private var cancelled = false
-        private var resumed = false
+        private var cancelled = false, resumed = false
         private var continuation: CheckedContinuation<Output, Error>?
 
         func attach(_ continuation: CheckedContinuation<Output, Error>) -> Bool {
@@ -435,9 +415,8 @@ public enum KoolearnMediaDownloader {
             lock.withLock {
                 guard !resumed, (!onlyIfActive || !cancelled) else { return nil }
                 resumed = true
-                let c = continuation
-                continuation = nil
-                return c
+                defer { continuation = nil }
+                return continuation
             }
         }
 
@@ -500,15 +479,14 @@ public enum KoolearnMediaDownloader {
     }
 
     private actor MediaDownloadGate {
-        private var activeProactiveCount = 0
-        private var activeSaveCount = 0
+        private var active: [DownloadMode: Int] = [.proactivePrefetch: 0, .userSave: 0]
+        private var waiters: [DownloadMode: [CancellableWaiter<Void>]] = [.proactivePrefetch: [], .userSave: []]
         private var consecutiveForbiddenCount = 0
-        private var saveWaiters: [CancellableWaiter<Void>] = []
-        private var proactiveWaiters: [CancellableWaiter<Void>] = []
         private var proactiveCooldownUntil: Date = .distantPast
         private var lastProactiveFinishedAt: Date = .distantPast
         private var recentProactiveTimestamps: [Date] = []
 
+        private func count(_ mode: DownloadMode) -> Int { active[mode] ?? 0 }
         func shouldSkipProactiveBatch() -> Bool { proactiveRejectionError(now: Date()) != nil }
 
         func withGate<T: Sendable>(mode: DownloadMode, operation: @escaping @Sendable () async throws -> T) async throws -> T {
@@ -533,17 +511,22 @@ public enum KoolearnMediaDownloader {
             }
         }
 
+        private var hasUserSaveSlot: Bool { (count(.userSave) + count(.proactivePrefetch)) < 2 }
+        private var hasProactiveSlot: Bool {
+            count(.proactivePrefetch) < 1 && count(.userSave) == 0 && (waiters[.userSave]?.isEmpty ?? true)
+        }
+
         private func canAcquireImmediately(mode: DownloadMode, now: Date) throws -> Bool {
             if mode == .proactivePrefetch {
                 if let rejection = proactiveRejectionError(now: now) { throw rejection }
-                return activeProactiveCount < 1 && activeSaveCount == 0 && saveWaiters.isEmpty
+                return hasProactiveSlot
             }
-            return (activeSaveCount + activeProactiveCount) < 2
+            return hasUserSaveSlot
         }
 
-        private func grantOrCancel(_ waiter: CancellableWaiter<Void>, onGrant: () -> Void) {
+        private func grantOrCancel(_ waiter: CancellableWaiter<Void>, mode: DownloadMode) {
             if let activeCont = waiter.claim(onlyIfActive: true) {
-                onGrant()
+                active[mode, default: 0] += 1
                 activeCont.resume()
             } else {
                 waiter.finish(with: .failure(DownloadError.cancelled))
@@ -553,7 +536,7 @@ public enum KoolearnMediaDownloader {
         private func acquire(mode: DownloadMode) async throws {
             if Task.isCancelled { throw DownloadError.cancelled }
             if try canAcquireImmediately(mode: mode, now: Date()) {
-                if mode == .proactivePrefetch { activeProactiveCount += 1 } else { activeSaveCount += 1 }
+                active[mode, default: 0] += 1
                 return
             }
             let waiter = CancellableWaiter<Void>()
@@ -561,13 +544,9 @@ public enum KoolearnMediaDownloader {
                 try await withCheckedThrowingContinuation { cont in
                     guard waiter.attach(cont) else { return cont.resume(throwing: DownloadError.cancelled) }
                     do {
-                        if try canAcquireImmediately(mode: mode, now: Date()) {
-                            return grantOrCancel(waiter) {
-                                if mode == .proactivePrefetch { activeProactiveCount += 1 } else { activeSaveCount += 1 }
-                            }
-                        }
+                        if try canAcquireImmediately(mode: mode, now: Date()) { return grantOrCancel(waiter, mode: mode) }
                     } catch { return waiter.finish(with: .failure(error)) }
-                    if mode == .proactivePrefetch { proactiveWaiters.append(waiter) } else { saveWaiters.append(waiter) }
+                    waiters[mode, default: []].append(waiter)
                 }
             } onCancel: {
                 if waiter.markCancelled() { Task(priority: .utility) { await self.cancelWaiter(id: waiter.id, mode: mode) } }
@@ -575,12 +554,8 @@ public enum KoolearnMediaDownloader {
         }
 
         private func cancelWaiter(id: UUID, mode: DownloadMode) {
-            func remove(from list: inout [CancellableWaiter<Void>]) {
-                if let idx = list.firstIndex(where: { $0.id == id }) {
-                    list.remove(at: idx).finish(with: .failure(DownloadError.cancelled))
-                }
-            }
-            if mode == .proactivePrefetch { remove(from: &proactiveWaiters) } else { remove(from: &saveWaiters) }
+            guard let idx = waiters[mode]?.firstIndex(where: { $0.id == id }) else { return }
+            waiters[mode]?.remove(at: idx).finish(with: .failure(DownloadError.cancelled))
         }
 
         private func applyCooldown(seconds: TimeInterval, now: Date) {
@@ -590,12 +565,8 @@ public enum KoolearnMediaDownloader {
 
         private func release(mode: DownloadMode, succeeded: Bool, error: DownloadError? = nil) {
             let now = Date()
-            if mode == .proactivePrefetch {
-                activeProactiveCount = max(0, activeProactiveCount - 1)
-                lastProactiveFinishedAt = now
-            } else {
-                activeSaveCount = max(0, activeSaveCount - 1)
-            }
+            active[mode] = max(0, count(mode) - 1)
+            if mode == .proactivePrefetch { lastProactiveFinishedAt = now }
             if succeeded {
                 consecutiveForbiddenCount = 0
             } else if case .httpStatus(let code, let retryAfter) = error {
@@ -610,20 +581,19 @@ public enum KoolearnMediaDownloader {
         }
 
         private func drainWaiters(now: Date) {
-            func wake(from list: inout [CancellableWaiter<Void>], active: inout Int, canWake: (Int) -> Bool) {
-                while canWake(active) && !list.isEmpty { grantOrCancel(list.removeFirst()) { active += 1 } }
-            }
-            let proactive = activeProactiveCount
-            wake(from: &saveWaiters, active: &activeSaveCount) { ($0 + proactive) < 2 }
+            while hasUserSaveSlot, let w = popWaiter(for: .userSave) { grantOrCancel(w, mode: .userSave) }
             if let rejection = proactiveRejectionError(now: now) { return abortProactiveWaiters(with: rejection) }
-            let save = activeSaveCount
-            let noSaveWaiters = saveWaiters.isEmpty
-            wake(from: &proactiveWaiters, active: &activeProactiveCount) { save == 0 && noSaveWaiters && $0 < 1 }
+            while hasProactiveSlot, let w = popWaiter(for: .proactivePrefetch) { grantOrCancel(w, mode: .proactivePrefetch) }
+        }
+
+        private func popWaiter(for mode: DownloadMode) -> CancellableWaiter<Void>? {
+            guard waiters[mode]?.isEmpty == false else { return nil }
+            return waiters[mode]?.removeFirst()
         }
 
         private func abortProactiveWaiters(with error: DownloadError) {
-            let pending = proactiveWaiters
-            proactiveWaiters.removeAll()
+            let pending = waiters[.proactivePrefetch] ?? []
+            waiters[.proactivePrefetch] = []
             pending.forEach { $0.finish(with: .failure(error)) }
         }
 
@@ -850,7 +820,7 @@ public enum KoolearnMediaDownloader {
         let now = Date()
         return cookies.filter { cookie in
             if let expires = cookie.expiresDate, expires <= now { return false }
-            var domain = cookie.domain.mediaTrimmed.lowercased()
+            var domain = cookie.domain.webLowerTrimmed
             while domain.hasPrefix(".") { domain.removeFirst() }
             guard !domain.isEmpty, rawHost == domain || rawHost.hasSuffix("." + domain) else { return false }
             let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
@@ -860,24 +830,16 @@ public enum KoolearnMediaDownloader {
     }
 
     private static func resolveReferer(from sourceUrl: String) -> String {
-        let trimmed = sourceUrl.mediaTrimmed
+        let trimmed = sourceUrl.webTrimmed
         guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
-              let host = url.host?.lowercased(), host == "koolearn.com" || host.hasSuffix(".koolearn.com")
-        else { return "https://liuxue.koolearn.com/" }
+              WebSharedJSON.isKoolearnHost(url.host) else { return "https://liuxue.koolearn.com/" }
         return url.absoluteString
     }
 
     private static func normalizedHTTPSURL(from raw: String, sourceUrl: String = "") -> URL? {
-        let trimmed = raw.mediaTrimmed
-        guard !trimmed.isEmpty else { return nil }
-        let candidate: String
-        if trimmed.hasPrefix("//") { candidate = "https:\(trimmed)" }
-        else if trimmed.hasPrefix("/") {
-            let origin = WebSharedJSON.resolvedKoolearnOriginURL(from: sourceUrl)
-            guard let resolved = URL(string: trimmed, relativeTo: origin)?.absoluteURL else { return nil }
-            candidate = resolved.absoluteString
-        } else { candidate = trimmed }
-        guard var comps = URLComponents(string: candidate) else { return nil }
+        let trimmed = raw.webTrimmed
+        guard !trimmed.isEmpty, let candidate = WebSharedJSON.resolveCandidateURLString(trimmed, sourceUrl: sourceUrl),
+              var comps = URLComponents(string: candidate) else { return nil }
         if comps.scheme?.lowercased() == "http", isAllowedHost(comps.host) { comps.scheme = "https" }
         return comps.url
     }
@@ -922,6 +884,7 @@ public enum KoolearnMediaDownloader {
             var continuation: CheckedContinuation<StreamedDownloadResult, Error>?
             var cancelled = false
             var finished = false
+            var isActive: Bool { !cancelled && !finished }
             init(tempFileURL: URL, maxBytes: Int, initialURL: URL?) {
                 self.tempFileURL = tempFileURL
                 self.maxBytes = maxBytes
@@ -1019,12 +982,12 @@ public enum KoolearnMediaDownloader {
                 completionHandler(.cancel)
             }
             guard let (maxBytes, tempFileURL) = lock.withLock({ () -> (Int, URL)? in
-                guard let s = states[taskID], !s.cancelled, !s.finished else { return nil }
+                guard let s = states[taskID], s.isActive else { return nil }
                 return (s.maxBytes, s.tempFileURL)
             }) else { return completionHandler(.cancel) }
             guard let http = response as? HTTPURLResponse else { return fail(.network("Non-HTTP response")) }
             if http.statusCode != 200 && http.statusCode != 206 {
-                let rawRetry = http.statusCode == 429 ? http.value(forHTTPHeaderField: "Retry-After")?.mediaTrimmed : nil
+                let rawRetry = http.statusCode == 429 ? http.value(forHTTPHeaderField: "Retry-After")?.webTrimmed : nil
                 let retryAfter = rawRetry.flatMap(Double.init).flatMap { ($0.isFinite && $0 > 0) ? min($0, 3600) : nil }
                 return fail(.httpStatus(http.statusCode, retryAfter: retryAfter))
             }
@@ -1033,7 +996,7 @@ public enum KoolearnMediaDownloader {
                   let handle = try? FileHandle(forWritingTo: tempFileURL)
             else { return fail(.storage("Failed to create temporary media file")) }
             let accepted = lock.withLock { () -> Bool in
-                guard let current = states[taskID], !current.cancelled, !current.finished else { return false }
+                guard let current = states[taskID], current.isActive else { return false }
                 current.fileHandle = handle
                 current.contentType = http.value(forHTTPHeaderField: "Content-Type")
                 if let respURL = http.url { current.finalURL = respURL }
@@ -1049,7 +1012,7 @@ public enum KoolearnMediaDownloader {
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             let taskID = dataTask.taskIdentifier
             let step = lock.withLock { () -> (cancel: Bool, handle: FileHandle?) in
-                guard let state = states[taskID], !state.cancelled, !state.finished else { return (true, nil) }
+                guard let state = states[taskID], state.isActive else { return (true, nil) }
                 if state.bytesWritten + data.count > state.maxBytes {
                     state.failureError = .payloadTooLarge(state.maxBytes)
                     return (true, nil)
@@ -1081,9 +1044,8 @@ public enum KoolearnMediaDownloader {
             }
             guard let (state, cont, handle) = completed else { return }
             try? handle?.close()
-            let failErr: DownloadError? = state.failureError ?? error.map { err in
-                let ns = err as NSError
-                return (ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled) ? .cancelled : .network(err.localizedDescription)
+            let failErr: DownloadError? = state.failureError ?? error.map {
+                WebSharedJSON.isURLCancelledError($0) ? .cancelled : .network($0.localizedDescription)
             } ?? (state.bytesWritten == 0 ? .invalidMagicBytes : nil)
             if let failErr {
                 try? FileManager.default.removeItem(at: state.tempFileURL)
