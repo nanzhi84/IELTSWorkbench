@@ -3,16 +3,16 @@ import SwiftUI
 
 /// Hanging typographic option list for Cambridge IELTS word banks, heading lists, and matching pools.
 public struct SharedOptionPoolView: View, Equatable {
-    public let group: QuestionGroup
-    public var clipContext: ReviewQuestionClipContext? = nil
-    public var topPadding: CGFloat = DS.Space.s6
-    public var bottomPadding: CGFloat = DS.Space.s6
+    let group: QuestionGroup
+    let clipContext: ReviewQuestionClipContext
+    var topPadding: CGFloat = DS.Space.s6
+    var bottomPadding: CGFloat = DS.Space.s6
 
     @State private var isWideEnoughForTwoColumns = false
 
     public static func == (lhs: SharedOptionPoolView, rhs: SharedOptionPoolView) -> Bool {
         lhs.group == rhs.group && lhs.topPadding == rhs.topPadding
-            && lhs.bottomPadding == rhs.bottomPadding && ReviewClipEquality.equal(lhs.clipContext, rhs.clipContext)
+            && lhs.bottomPadding == rhs.bottomPadding && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
     }
 
     private var normalizedType: String { group.questionType.trimmedReviewText.lowercased() }
@@ -21,17 +21,15 @@ public struct SharedOptionPoolView: View, Equatable {
     }
 
     private var poolTitle: String? {
+        if ["heading", "headings", "list_of_headings"].contains(normalizedType) { return "List of Headings" }
+        if let extracted = Self.extractListTitle(from: group.instruction) { return extracted }
         switch normalizedType {
-        case "heading", "headings", "list_of_headings":
-            "List of Headings"
         case "summary_word_bank", "word_bank":
-            Self.extractListTitle(from: group.instruction)
-                ?? (group.instruction.localizedCaseInsensitiveContains("list of words") ? "List of words" : nil)
+            return group.instruction.localizedCaseInsensitiveContains("list of words") ? "List of words" : nil
         case "matching", "match", "feature_matching", "info_matching", "paragraph_matching":
-            Self.extractListTitle(from: group.instruction)
-                ?? (group.instruction.localizedCaseInsensitiveContains("personal meaning") ? "Personal meanings" : nil)
+            return group.instruction.localizedCaseInsensitiveContains("personal meaning") ? "Personal meanings" : nil
         default:
-            Self.extractListTitle(from: group.instruction)
+            return nil
         }
     }
 

@@ -1,17 +1,16 @@
 import AppKit
-import Foundation
 import SwiftUI
 
-public enum ReviewFlatMarkdownStyle: Hashable, Sendable { case structured, flatBody }
+enum ReviewFlatMarkdownStyle: Hashable, Sendable { case structured, flatBody }
 
-public struct ReviewFlatMarkdownRun: Equatable, Hashable, Sendable {
-    public let text: String
-    public let isStrong: Bool
+struct ReviewFlatMarkdownRun: Equatable, Hashable, Sendable {
+    let text: String
+    let isStrong: Bool
 }
 
-public struct ReviewFlatMarkdownLine: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public let runs: [ReviewFlatMarkdownRun]
+struct ReviewFlatMarkdownLine: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let runs: [ReviewFlatMarkdownRun]
 
     @MainActor
     func makeNSAttributedString(style: ReviewFlatMarkdownStyle) -> NSAttributedString {
@@ -29,19 +28,19 @@ public struct ReviewFlatMarkdownLine: Identifiable, Equatable, Hashable, Sendabl
     }
 }
 
-public enum ReviewFlatMarkdownBlock: Equatable, Hashable, Sendable {
-    case heading2([ReviewFlatMarkdownRun])
-    case heading3([ReviewFlatMarkdownRun])
+enum ReviewFlatMarkdownBlock: Equatable, Hashable, Sendable {
+    case heading2(String)
+    case heading3(String)
     case list([ReviewFlatMarkdownLine])
     case paragraph(ReviewFlatMarkdownLine)
 }
 
-public struct ReviewFlatMarkdownEntry: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public let block: ReviewFlatMarkdownBlock
+struct ReviewFlatMarkdownEntry: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    let block: ReviewFlatMarkdownBlock
 }
 
-public enum ReviewFlatMarkdownCache {
+enum ReviewFlatMarkdownCache {
     private struct CacheKey: Hashable {
         let style: ReviewFlatMarkdownStyle
         let markdown: String
@@ -49,11 +48,11 @@ public enum ReviewFlatMarkdownCache {
 
     private static let cache = ReviewBoundedCache<CacheKey, [ReviewFlatMarkdownEntry]>(countLimit: 48)
 
-    public static func cachedEntries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry]? {
+    static func cachedEntries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry]? {
         cache.value(forKey: CacheKey(style: style, markdown: markdown))
     }
 
-    public static func entries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry] {
+    static func entries(for markdown: String, style: ReviewFlatMarkdownStyle = .structured) -> [ReviewFlatMarkdownEntry] {
         cache.getOrInsert(CacheKey(style: style, markdown: markdown)) {
             var parsed: [ReviewFlatMarkdownEntry] = []
             var pendingList: [ReviewFlatMarkdownLine] = []
@@ -65,10 +64,6 @@ public enum ReviewFlatMarkdownCache {
                 parsed.append(.init(id: "md-list-\(listIdx)", block: .list(pendingList)))
                 pendingList.removeAll(keepingCapacity: true)
                 listIdx += 1
-            }
-            func appendParagraph(_ runs: [ReviewFlatMarkdownRun], idx: Int) {
-                let id = "md-para-\(idx)"
-                parsed.append(.init(id: id, block: .paragraph(.init(id: id, runs: runs))))
             }
 
             for rawSlice in markdown.split(whereSeparator: \.isNewline) {
@@ -83,11 +78,13 @@ public enum ReviewFlatMarkdownCache {
                     let runs = parseInlineRuns(headingDrop > 0 ? String(line.dropFirst(headingDrop)) : line)
                     if !runs.isEmpty {
                         if headingDrop == 0 || style == .flatBody {
-                            appendParagraph(runs, idx: lineIdx)
+                            let id = "md-para-\(lineIdx)"
+                            parsed.append(.init(id: id, block: .paragraph(.init(id: id, runs: runs))))
                         } else {
                             let isH3 = headingDrop == 4
+                            let text = runs.map(\.text).joined()
                             parsed.append(.init(
-                                id: "md-\(isH3 ? "h3" : "h2")-\(lineIdx)", block: isH3 ? .heading3(runs) : .heading2(runs)
+                                id: "md-\(isH3 ? "h3" : "h2")-\(lineIdx)", block: isH3 ? .heading3(text) : .heading2(text)
                             ))
                         }
                     }
@@ -99,7 +96,7 @@ public enum ReviewFlatMarkdownCache {
         }
     }
 
-    public static func hasInlineMarkdownSyntax(_ raw: String) -> Bool {
+    static func hasInlineMarkdownSyntax(_ raw: String) -> Bool {
         raw.utf8.contains { [0x2A, 0x5F, 0x5B, 0x5D, 0x5C, 0x7E, 0x3C, 0x26].contains($0) }
     }
 
@@ -125,40 +122,28 @@ public enum ReviewFlatMarkdownCache {
     }
 }
 
-public struct ReviewFlatMarkdownView: View, Equatable {
+struct ReviewFlatMarkdownView: View, Equatable {
     let markdown: String
-    let style: ReviewFlatMarkdownStyle
-    let preparsedEntries: [ReviewFlatMarkdownEntry]?
-    let clip: ClippableTextContext?
-    private let clippedMatcher: ClippedTextMatcher?
+    var style: ReviewFlatMarkdownStyle = .structured
+    var preparsedEntries: [ReviewFlatMarkdownEntry]? = nil
+    let clip: ClippableTextContext
 
-    init(
-        markdown: String, style: ReviewFlatMarkdownStyle = .structured,
-        preparsedEntries: [ReviewFlatMarkdownEntry]? = nil, clip: ClippableTextContext?
-    ) {
-        self.markdown = markdown
-        self.style = style
-        self.preparsedEntries = preparsedEntries
-        self.clip = clip
-        self.clippedMatcher = clip?.clippedMatcher
-    }
+    private var clippedMatcher: ClippedTextMatcher { clip.clippedMatcher }
 
-    public static func == (lhs: ReviewFlatMarkdownView, rhs: ReviewFlatMarkdownView) -> Bool {
+    static func == (lhs: ReviewFlatMarkdownView, rhs: ReviewFlatMarkdownView) -> Bool {
         lhs.markdown == rhs.markdown && lhs.style == rhs.style && lhs.preparsedEntries == rhs.preparsedEntries
-            && lhs.clippedMatcher === rhs.clippedMatcher && ReviewClipEquality.equal(lhs.clip, rhs.clip)
+            && lhs.clippedMatcher === rhs.clippedMatcher && lhs.clip.isStructurallyEqual(to: rhs.clip)
     }
 
-    public var body: some View {
+    var body: some View {
         let entries = preparsedEntries ?? ReviewFlatMarkdownCache.entries(for: markdown, style: style)
         VStack(alignment: .leading, spacing: DS.Space.s3) {
             ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
                 switch entry.block {
-                case .heading3(let runs):
-                    Text(runs.map(\.text).joined()).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink)
-                        .padding(.top, idx == 0 ? 0 : DS.Space.s2)
-                case .heading2(let runs):
-                    Text(runs.map(\.text).joined()).font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                        .padding(.top, idx == 0 ? 0 : DS.Space.s4)
+                case .heading3(let title):
+                    Text(title).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).padding(.top, idx == 0 ? 0 : DS.Space.s2)
+                case .heading2(let title):
+                    Text(title).font(DS.Font.title).foregroundStyle(DS.Color.ink).padding(.top, idx == 0 ? 0 : DS.Space.s4)
                 case .list(let items):
                     VStack(alignment: .leading, spacing: DS.Space.s2) {
                         ForEach(items) { item in lineView(item, wholeUnitMenuTitle: "整条").id(item.id) }
@@ -173,19 +158,12 @@ public struct ReviewFlatMarkdownView: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
     private func lineView(_ line: ReviewFlatMarkdownLine, wholeUnitMenuTitle: String) -> some View {
         let contentKey = AnyHashable(LineKey(id: line.id, style: style, runs: line.runs))
-        if let clip {
-            ReviewClipSelectableText(
-                source: .lazyAttributed(contentKey, { line.makeNSAttributedString(style: style) }),
-                wholeUnitMenuTitle: wholeUnitMenuTitle, clip: clip
-            )
-        } else {
-            ClippableText(
-                attributed: line.makeNSAttributedString(style: style), contentKey: contentKey, menuTitle: wholeUnitMenuTitle, clip: nil
-            )
-        }
+        return ReviewClipSelectableText(
+            source: .lazyAttributed(contentKey, { line.makeNSAttributedString(style: style) }),
+            wholeUnitMenuTitle: wholeUnitMenuTitle, clip: clip
+        )
     }
 
     private struct LineKey: Hashable, Sendable {

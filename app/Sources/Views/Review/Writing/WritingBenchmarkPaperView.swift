@@ -1,4 +1,3 @@
-import AppKit
 import IELTSData
 import SwiftUI
 
@@ -45,11 +44,6 @@ struct WritingBenchmarkPaperView: View {
         ))
     }
 
-    private func clearSelectionAndOverlay() {
-        clipContext.selectionCoordinator.clearSelection()
-        clipContext.onClearSelection()
-    }
-
     var body: some View {
         Group {
             if let review, hasStructuredRightContent { structuredBody(for: review) } else { fallbackBody }
@@ -57,10 +51,7 @@ struct WritingBenchmarkPaperView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.canvas)
         .onChange(of: submission.id) { _, _ in scrollFocusCoordinator.reset() }
-        .onChange(of: rightTabStore.selectedTab) { _, _ in
-            LocalDictionaryPopoverPresenter.shared.dismiss()
-            scrollFocusCoordinator.reset()
-        }
+        .onChange(of: rightTabStore.selectedTab) { _, _ in scrollFocusCoordinator.reset() }
         .onDisappear { scrollFocusCoordinator.reset() }
     }
 
@@ -76,11 +67,9 @@ struct WritingBenchmarkPaperView: View {
         return VStack(alignment: .leading, spacing: 0) {
             ReviewPaneTitleTabs(
                 primaryTitle: "示范作答", secondaryTitle: "整场诊断",
-                showsPrimary: hasModelEssay, showsSecondary: hasDiagnosisOrRules, selection: effectiveTab
-            ) {
-                LocalDictionaryPopoverPresenter.shared.dismiss()
-                rightTabStore.select($0)
-            }
+                showsPrimary: hasModelEssay, showsSecondary: hasDiagnosisOrRules, selection: effectiveTab,
+                onSelect: rightTabStore.select
+            )
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: DS.Space.primaryButtonHeight)
             .reviewProseHeaderFrame()
@@ -106,7 +95,7 @@ struct WritingBenchmarkPaperView: View {
         let prepared = Self.preparedTargets(for: submission.id, review: review)
         return ReviewProseScrollPane(
             coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,
-            topPadding: DS.Space.s6, onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+            topPadding: DS.Space.s6, onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
         ) {
             VStack(alignment: .leading, spacing: DS.Space.s4) {
                 ForEach(Array(review.modelEssay.paragraphs.enumerated()), id: \.offset) { idx, paragraph in
@@ -121,7 +110,7 @@ struct WritingBenchmarkPaperView: View {
     ) -> some View {
         ReviewProseScrollPane(
             coordinateSpaceName: Self.diagnosisScrollViewportSpace, coordinator: scrollFocusCoordinator,
-            topPadding: DS.Space.s6, onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+            topPadding: DS.Space.s6, onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
         ) {
             VStack(alignment: .leading, spacing: 0) {
                 if hasDiagnosis {
@@ -175,7 +164,7 @@ struct WritingBenchmarkPaperView: View {
         } else if !trimmedFeedback.isEmpty {
             ReviewProseScrollPane(
                 coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,
-                onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+                onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
             ) {
                 VStack(alignment: .leading, spacing: DS.Space.s6) {
                     Text("示范作答")

@@ -2,7 +2,7 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-public struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overlay: View>: View {
+struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overlay: View>: View {
     let record: Record?
     let ratioStorageKey: String
     let isActive: Bool
@@ -16,7 +16,7 @@ public struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overla
     @ViewBuilder let right: (Record) -> Right
     @ViewBuilder let overlay: (Record) -> Overlay
 
-    public var body: some View {
+    var body: some View {
         Group {
             if let record {
                 ZStack(alignment: .topLeading) {
@@ -39,46 +39,41 @@ public struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overla
             }
         }
         .environment(\.isIntentRevealActive, isActive)
-        .onAppear {
-            rightTabStore.onBeforeSwitch = {
-                LocalDictionaryPopoverPresenter.shared.dismiss()
-                onBeforeTabSwitch()
-            }
-        }
+        .onAppear { rightTabStore.onBeforeSwitch = onBeforeTabSwitch }
         .onDisappear { rightTabStore.onBeforeSwitch = nil }
     }
 }
 
-public enum SubjectiveReviewRightTab: String, CaseIterable, Identifiable, Hashable, Sendable {
+enum SubjectiveReviewRightTab: String, CaseIterable, Identifiable, Hashable, Sendable {
     case modelAnswer
     case diagnosis
-    public var id: String { rawValue }
+    var id: String { rawValue }
 }
 
 @MainActor
-public final class SubjectiveReviewRightTabStore: ObservableObject {
-    @Published public private(set) var selectedTab: SubjectiveReviewRightTab = .modelAnswer
-    public var onBeforeSwitch: (() -> Void)?
+final class SubjectiveReviewRightTabStore: ObservableObject {
+    @Published private(set) var selectedTab: SubjectiveReviewRightTab = .modelAnswer
+    var onBeforeSwitch: (() -> Void)?
 
-    public func select(_ tab: SubjectiveReviewRightTab) {
+    func select(_ tab: SubjectiveReviewRightTab) {
         guard selectedTab != tab else { return }
         LocalDictionaryPopoverPresenter.shared.dismiss()
         onBeforeSwitch?()
         selectedTab = tab
     }
 
-    public func toggle() { select(selectedTab == .diagnosis ? .modelAnswer : .diagnosis) }
-    public func reset() { select(.modelAnswer) }
+    func toggle() { select(selectedTab == .diagnosis ? .modelAnswer : .diagnosis) }
+    func reset() { select(.modelAnswer) }
 }
 
-public enum SubjectiveTabMotion {
-    public static let duration: Double = 0.22
+enum SubjectiveTabMotion {
+    static let duration: Double = 0.22
 
-    public static func indicatorAnimation(reduceMotion: Bool) -> Animation? {
+    static func indicatorAnimation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .timingCurve(0.22, 1.0, 0.36, 1.0, duration: duration)
     }
 
-    public static func coreAnimationTimingFunction() -> CAMediaTimingFunction {
+    static func coreAnimationTimingFunction() -> CAMediaTimingFunction {
         CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
     }
 }
@@ -130,8 +125,7 @@ public struct ReviewPaneTitleTabs: View {
                 .contentShape(Rectangle())
         }
         .onHover { hovering in
-            let next = hovering ? tab : (hoveredTab == tab ? nil : hoveredTab)
-            if hoveredTab != next { hoveredTab = next }
+            if hovering { hoveredTab = tab } else if hoveredTab == tab { hoveredTab = nil }
         }
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -150,7 +144,7 @@ private struct RetainedTabHostRoot<Content: View>: View {
     var body: some View { content.environment(\.isIntentRevealActive, activity.isActive) }
 }
 
-public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentable {
+struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepresentable {
     let recordIdentity: AnyHashable
     let activeTab: SubjectiveReviewRightTab
     let showsPrimary: Bool
@@ -163,60 +157,67 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
 
     @Environment(\.isIntentRevealActive) private var environmentIsActive
 
-    public func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator() }
 
-    public func makeNSView(context: Context) -> NSView {
+    func makeNSView(context: Context) -> NSView {
         let container = NSView(frame: .zero)
         container.wantsLayer = true
         container.layer?.masksToBounds = true
-        let active = environmentIsActive && context.environment.isIntentRevealActive
-        context.coordinator.sync(container: container, with: self, isSurfaceActive: active, initial: true)
+        context.coordinator.sync(container: container, with: self, isSurfaceActive: environmentIsActive, initial: true)
         return container
     }
 
-    public func updateNSView(_ nsView: NSView, context: Context) {
-        let active = environmentIsActive && context.environment.isIntentRevealActive
-        context.coordinator.sync(container: nsView, with: self, isSurfaceActive: active, initial: false)
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.sync(container: nsView, with: self, isSurfaceActive: environmentIsActive, initial: false)
     }
 
-    public static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.teardown() }
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) { coordinator.teardown() }
 
     @MainActor
-    public final class Coordinator {
+    final class Coordinator {
         @MainActor
         private struct Slot<V: View> {
             var host: NSHostingView<RetainedTabHostRoot<V>>?
             var version: AnyHashable?
-            var isDirty = false
 
-            mutating func teardown() {
+            mutating func teardown(dirty: inout Bool) {
                 host?.layer?.removeAllAnimations()
                 host?.removeFromSuperview()
                 host = nil
                 version = nil
-                isDirty = false
+                dirty = false
             }
 
-            mutating func sync(
-                targetVersion: AnyHashable, activity: RetainedTabActivityState, builder: () -> V, in container: NSView
+            mutating func reconcile(
+                isActive: Bool, shows: Bool, recordChanged: Bool, targetVersion: AnyHashable,
+                dirty: inout Bool, activity: RetainedTabActivityState, builder: () -> V, in container: NSView
             ) -> (coldMounted: Bool, mutated: Bool) {
-                if let existing = host {
-                    guard isDirty || version != targetVersion else { return (false, false) }
-                    existing.rootView = RetainedTabHostRoot(activity: activity, content: builder())
-                    version = targetVersion
-                    isDirty = false
-                    return (false, true)
+                if !shows || (recordChanged && !isActive) {
+                    teardown(dirty: &dirty)
+                    return (false, false)
                 }
-                let created = NSHostingView(rootView: RetainedTabHostRoot(activity: activity, content: builder()))
-                created.frame = container.bounds
-                created.autoresizingMask = [.width, .height]
-                created.wantsLayer = true
-                created.layer?.backgroundColor = NSColor.clear.cgColor
-                container.addSubview(created)
-                host = created
+                guard isActive else {
+                    if host != nil, version != targetVersion { dirty = true }
+                    return (false, false)
+                }
+                let coldMounted: Bool
+                if let existing = host {
+                    guard dirty || version != targetVersion else { return (false, false) }
+                    existing.rootView = RetainedTabHostRoot(activity: activity, content: builder())
+                    coldMounted = false
+                } else {
+                    let created = NSHostingView(rootView: RetainedTabHostRoot(activity: activity, content: builder()))
+                    created.frame = container.bounds
+                    created.autoresizingMask = [.width, .height]
+                    created.wantsLayer = true
+                    created.layer?.backgroundColor = NSColor.clear.cgColor
+                    container.addSubview(created)
+                    host = created
+                    coldMounted = true
+                }
                 version = targetVersion
-                isDirty = false
-                return (true, false)
+                dirty = false
+                return (coldMounted, !coldMounted)
             }
         }
 
@@ -224,14 +225,8 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
         private var isSurfaceActive = true
         private var primary = Slot<Primary>()
         private var secondary = Slot<Secondary>()
-        private var isPrimaryDirty: Bool {
-            get { primary.isDirty }
-            set { primary.isDirty = newValue }
-        }
-        private var isSecondaryDirty: Bool {
-            get { secondary.isDirty }
-            set { secondary.isDirty = newValue }
-        }
+        private var isPrimaryDirty = false
+        private var isSecondaryDirty = false
         private var lastRecordIdentity: AnyHashable?
         private var currentTab: SubjectiveReviewRightTab?
         private var transitionGeneration: UInt64 = 0
@@ -268,16 +263,16 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
             _ = resetTransition()
             evictionToken?.cancel()
             evictionToken = nil
-            primary.teardown()
-            secondary.teardown()
+            primary.teardown(dirty: &isPrimaryDirty)
+            secondary.teardown(dirty: &isSecondaryDirty)
             currentTab = nil
             lastRecordIdentity = nil
         }
 
         private func evictInactiveHost() {
             _ = resetTransition()
-            if currentTab != .modelAnswer { primary.teardown() }
-            if currentTab != .diagnosis { secondary.teardown() }
+            if currentTab != .modelAnswer { primary.teardown(dirty: &isPrimaryDirty) }
+            if currentTab != .diagnosis { secondary.teardown(dirty: &isSecondaryDirty) }
             if let tab = currentTab { Self.withoutImplicitCA { Self.resetLayer(hostView(for: tab), visible: true, alpha: 1.0) } }
         }
 
@@ -300,22 +295,17 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
             let targetTab: SubjectiveReviewRightTab = (parent.showsPrimary && parent.showsSecondary)
                 ? parent.activeTab : (parent.showsPrimary ? .modelAnswer : .diagnosis)
 
-            if !parent.showsPrimary || (recordChanged && targetTab != .modelAnswer) { primary.teardown() }
-            if !parent.showsSecondary || (recordChanged && targetTab != .diagnosis) { secondary.teardown() }
-            if targetTab != .modelAnswer, parent.showsPrimary, primary.host != nil, primary.version != parent.primaryVersion {
-                isPrimaryDirty = true
-            }
-            if targetTab != .diagnosis, parent.showsSecondary, secondary.host != nil, secondary.version != parent.secondaryVersion {
-                isSecondaryDirty = true
-            }
-
-            let slotResult: (coldMounted: Bool, mutated: Bool) = switch targetTab {
-            case .modelAnswer where parent.showsPrimary:
-                primary.sync(targetVersion: parent.primaryVersion, activity: activityState, builder: parent.primary, in: container)
-            case .diagnosis where parent.showsSecondary:
-                secondary.sync(targetVersion: parent.secondaryVersion, activity: activityState, builder: parent.secondary, in: container)
-            default: (false, false)
-            }
+            let primaryRes = primary.reconcile(
+                isActive: targetTab == .modelAnswer, shows: parent.showsPrimary, recordChanged: recordChanged,
+                targetVersion: parent.primaryVersion, dirty: &isPrimaryDirty,
+                activity: activityState, builder: parent.primary, in: container
+            )
+            let secondaryRes = secondary.reconcile(
+                isActive: targetTab == .diagnosis, shows: parent.showsSecondary, recordChanged: recordChanged,
+                targetVersion: parent.secondaryVersion, dirty: &isSecondaryDirty,
+                activity: activityState, builder: parent.secondary, in: container
+            )
+            let slotResult = targetTab == .modelAnswer ? primaryRes : secondaryRes
 
             let previousTab = currentTab
             currentTab = targetTab
@@ -377,28 +367,23 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
             }
 
             let targetOut = CATransform3DMakeTranslation(-startX * 0.75, 0, 0)
-            let fromRest = forceStartFromRest || incoming.isHidden
-            let curOutOp = outLayer.presentation()?.opacity ?? Float(outgoing.alphaValue)
-            let curOutTx = outLayer.presentation()?.transform ?? outLayer.transform
-            let curInOp: Float = fromRest ? 0.0 : (inLayer.presentation()?.opacity ?? Float(incoming.alphaValue))
-            let curInTx = fromRest ? CATransform3DMakeTranslation(startX, 0, 0) : (inLayer.presentation()?.transform ?? inLayer.transform)
+            func layerState(_ view: NSView, _ layer: CALayer, fromRest: Bool) -> (Float, CATransform3D) {
+                fromRest ? (0, CATransform3DMakeTranslation(startX, 0, 0))
+                    : (layer.presentation()?.opacity ?? Float(view.alphaValue), layer.presentation()?.transform ?? layer.transform)
+            }
+            let (curOutOp, curOutTx) = layerState(outgoing, outLayer, fromRest: false)
+            let (curInOp, curInTx) = layerState(incoming, inLayer, fromRest: forceStartFromRest || incoming.isHidden)
             let timing = SubjectiveTabMotion.coreAnimationTimingFunction()
             let duration = SubjectiveTabMotion.duration
-            outgoing.isHidden = false
-            incoming.isHidden = false
+            Self.withoutImplicitCA {
+                Self.resetLayer(outgoing, visible: true, alpha: 0.0)
+                outLayer.transform = targetOut
+                Self.resetLayer(incoming, visible: true, alpha: 1.0)
+            }
             let boundsChanged = incoming.frame != container.bounds
             if boundsChanged { incoming.frame = container.bounds }
             if boundsChanged || incomingNeedsLayout { incoming.layoutSubtreeIfNeeded() }
             container.addSubview(incoming, positioned: .above, relativeTo: outgoing)
-
-            Self.withoutImplicitCA {
-                outLayer.removeAllAnimations()
-                inLayer.removeAllAnimations()
-                outgoing.alphaValue = 0.0
-                outLayer.transform = targetOut
-                incoming.alphaValue = 1.0
-                inLayer.transform = CATransform3DIdentity
-            }
 
             CATransaction.begin()
             CATransaction.setAnimationDuration(duration)
@@ -434,18 +419,18 @@ public struct ReviewRetainedTabStage<Primary: View, Secondary: View>: NSViewRepr
     }
 }
 
-public struct ReviewCriterionDiagnosisItem: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public var score: Double? = nil
-    public let summary: String
+struct ReviewCriterionDiagnosisItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    var score: Double? = nil
+    let summary: String
 }
 
-public struct ReviewCriteriaDiagnosisList: View {
+struct ReviewCriteriaDiagnosisList: View {
     let items: [ReviewCriterionDiagnosisItem]
-    let clip: ClippableTextContext?
+    let clip: ClippableTextContext
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
             ForEach(items) { item in
                 VStack(alignment: .leading, spacing: DS.Space.s1) {
@@ -466,28 +451,34 @@ public struct ReviewCriteriaDiagnosisList: View {
     }
 }
 
-public struct ReviewNextRuleItem: Identifiable, Hashable, Sendable {
-    public let id: String
-    public let title: String
-    public let detail: String
+struct ReviewNextRuleItem: Identifiable, Hashable, Sendable {
+    let id: String
+    let title: String
+    let detail: String
 }
 
-public struct ReviewNextRulesList: View {
-    var title = "下次提分"
+struct ReviewNextRulesList: View {
     let rules: [ReviewNextRuleItem]
-    let clip: ClippableTextContext?
+    let clip: ClippableTextContext
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
-            Text(title).font(DS.Font.title).foregroundStyle(DS.Color.ink)
+            Text("下次提分").font(DS.Font.title).foregroundStyle(DS.Color.ink)
             VStack(alignment: .leading, spacing: DS.Space.s3) {
                 ForEach(Array(rules.enumerated()), id: \.element.id) { idx, rule in
+                    let title = rule.title.trimmedReviewText
+                    let detail = rule.detail.trimmedReviewText
+                    let hasBoth = !title.isEmpty && !detail.isEmpty
                     HStack(alignment: .top, spacing: DS.Space.s2) {
                         Text("\(idx + 1).")
                             .font(DS.Font.bodyStrongTabular).foregroundStyle(DS.Color.inkSecondary)
                             .lineLimit(1).frame(width: DS.Space.s6, alignment: .leading).fixedSize(horizontal: true, vertical: false)
                         ClippableText(
-                            attributed: Self.nsFormattedRuleLine(rule),
+                            attributed: DiagnosisFormatter.nsRunInAttributed(
+                                lead: hasBoth ? "\(title)：" : nil,
+                                rest: hasBoth ? detail : (title.isEmpty ? detail : title),
+                                secondaryRest: false
+                            ),
                             contentKey: AnyHashable("review-next-rule-\(idx)-\(rule.title)-\(rule.detail)"),
                             menuTitle: "整条", clip: clip
                         )
@@ -496,22 +487,5 @@ public struct ReviewNextRulesList: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    @MainActor
-    public static func nsFormattedRuleLine(_ rule: ReviewNextRuleItem) -> NSAttributedString {
-        let title = rule.title.trimmedReviewText
-        let detail = rule.detail.trimmedReviewText
-        let para = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
-        let bodyAttrs: [NSAttributedString.Key: Any] = [.font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInk, .paragraphStyle: para]
-        guard !title.isEmpty, !detail.isEmpty else {
-            return NSAttributedString(string: title.isEmpty ? detail : title, attributes: bodyAttrs)
-        }
-        let result = NSMutableAttributedString(
-            string: "\(title)：",
-            attributes: [.font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: para]
-        )
-        result.append(NSAttributedString(string: detail, attributes: bodyAttrs))
-        return result
     }
 }

@@ -10,16 +10,15 @@ public struct ReviewComparisonRow: Hashable, Identifiable, Sendable {
 public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
     public typealias Row = ReviewComparisonRow
 
-    public let leftHeader: String
-    public let rightHeader: String
-    public let rows: [Row]
-    public let clip: ClippableTextContext?
-    public let leftMenuTitle: String
-    public let rightMenuTitle: String
-    public var showsLeadBar = true
-    public var showsHeader = true
-    public var accessorySlotWidth: CGFloat = DS.Space.iconFlushSlotWidth
-    public let onTapRow: ((Row) -> Void)?
+    let leftHeader: String
+    let rightHeader: String
+    let rows: [Row]
+    let clip: ClippableTextContext
+    let leftMenuTitle: String
+    let rightMenuTitle: String
+    var showsLeadBar = true
+    var showsHeader = true
+    let onTapRow: ((Row) -> Void)?
     @ViewBuilder let accessory: (Row, Bool) -> Accessory
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
@@ -31,14 +30,13 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
         lhs.leftHeader == rhs.leftHeader && lhs.rightHeader == rhs.rightHeader && lhs.rows == rhs.rows
             && lhs.leftMenuTitle == rhs.leftMenuTitle && lhs.rightMenuTitle == rhs.rightMenuTitle
             && lhs.showsLeadBar == rhs.showsLeadBar && lhs.showsHeader == rhs.showsHeader
-            && lhs.accessorySlotWidth == rhs.accessorySlotWidth
-            && (lhs.onTapRow != nil) == (rhs.onTapRow != nil) && ReviewClipEquality.equal(lhs.clip, rhs.clip)
+            && (lhs.onTapRow != nil) == (rhs.onTapRow != nil) && lhs.clip.isStructurallyEqual(to: rhs.clip)
     }
 
     public var body: some View {
         Group {
             if showsLeadBar {
-                ParaphraseLeadBarLayout(barWidth: 2, gap: DS.Space.s3) {
+                ParaphraseLeadBarLayout {
                     Capsule().fill(DS.Color.chartMuted).frame(width: 2) // line primitive
                     tableGrid
                 }
@@ -52,11 +50,10 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
 
     private var tableGrid: some View {
         ParaphraseTableLayout(
-            showsHeader: showsHeader, leftTexts: rows.map(\.left), arrowWidth: DS.Space.s4,
-            columnGap: DS.Space.s4, accessoryGap: DS.Space.s2, stackedGap: DS.Space.s2,
-            maxLeftFraction: 0.44, minLeft: showsHeader ? DS.Space.s12 : DS.Space.s4,
-            rowSpacing: DS.Space.s2, headerSpacing: DS.Space.s1,
-            accessoryWidth: hasAccessory ? accessorySlotWidth : 0, stackedBreakpoint: 320
+            showsHeader: showsHeader, leftTexts: rows.map(\.left),
+            columnGap: DS.Space.s4, accessoryGap: DS.Space.s2,
+            minLeft: showsHeader ? DS.Space.s12 : DS.Space.s4,
+            accessoryWidth: hasAccessory ? DS.Space.iconFlushSlotWidth : 0, stackedBreakpoint: 320
         ) {
             if showsHeader {
                 headerLabel(leftHeader)
@@ -70,7 +67,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
                 let isRowHovered = isSurfaceActive && hoveredRowId == row.id
                 let isAccentActive = onTapRow != nil && isRowHovered
                 let tapAction = onTapRow.map { h in { h(row) } }
-                let rowTooltip: String? = onTapRow != nil ? (clip != nil ? "点击定位同义替换，划词可收入" : "定位同义替换") : nil
+                let rowTooltip: String? = onTapRow != nil ? "点击定位同义替换，划词可收入" : nil
 
                 if let tapAction {
                     Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapAction).dsOptionalHelp(rowTooltip)
@@ -88,7 +85,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
                     menuTitle: rightMenuTitle, tapAction: tapAction, tooltip: rowTooltip
                 )
                 if hasAccessory {
-                    accessory(row, isRowHovered).frame(width: accessorySlotWidth, height: DS.Font.lh20, alignment: .trailing)
+                    accessory(row, isRowHovered).frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .trailing)
                 }
                 ComparisonRowHoverTracker(showsPointingHand: onTapRow != nil, isEnabled: isSurfaceActive) { hovering in
                     if hovering { hoveredRowId = row.id } else if hoveredRowId == row.id { hoveredRowId = nil }
@@ -108,7 +105,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
     ) -> some View {
         let mark: DS.TextMark? = (isStrong && isAccentActive) ? .paraphrase(active: true) : nil
         return Group {
-            if let clip, let tapAction {
+            if let tapAction {
                 let attrs = (mark?.nsAttributes() ?? [:]).merging([
                     .font: isStrong ? DS.Font.nsBodyStrong : DS.Font.nsBody,
                     .foregroundColor: isStrong ? (isAccentActive ? DS.Color.nsAccent : DS.Color.nsInk) : DS.Color.nsInkSecondary,
@@ -123,7 +120,7 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
             } else {
                 ClippableText(
                     text, style: isStrong ? .bodyStrong : .body, tone: isStrong ? (isAccentActive ? .accent : .ink) : .secondary,
-                    mark: mark, menuTitle: menuTitle, clip: clip, onTap: tapAction
+                    mark: mark, menuTitle: menuTitle, clip: clip, onTap: nil
                 )
             }
         }
@@ -168,17 +165,13 @@ private enum ComparisonLeftTextMeasurer {
 struct ParaphraseTableLayout: Layout {
     let showsHeader: Bool
     let leftTexts: [String]
-    let arrowWidth: CGFloat
     let columnGap: CGFloat
     let accessoryGap: CGFloat
-    let stackedGap: CGFloat
-    let maxLeftFraction: CGFloat
     let minLeft: CGFloat
-    let rowSpacing: CGFloat
-    let headerSpacing: CGFloat
     let accessoryWidth: CGFloat
     let stackedBreakpoint: CGFloat
 
+    private let arrowWidth = DS.Space.s4
     private var headerCount: Int { showsHeader ? 3 : 0 }
     private var hasAccessory: Bool { accessoryWidth > 0.5 }
     private var trackerOffset: Int { hasAccessory ? 5 : 4 }
@@ -197,6 +190,7 @@ struct ParaphraseTableLayout: Layout {
         var isStacked = false
         var leftWidth: CGFloat = 0
         var rightWidth: CGFloat = 0
+        var stackedHeaderLeftW: CGFloat = 0
         var headerLeft = CGSize.zero
         var headerRight = CGSize.zero
         var headerHeight: CGFloat = 0
@@ -228,7 +222,7 @@ struct ParaphraseTableLayout: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard subviews.count >= headerCount, bounds.width > 0 else { return }
         ensureMeasured(availableWidth: bounds.width, subviews: subviews, cache: &cache)
-        let dataCount = max(0, (subviews.count - headerCount) / dataStride)
+        let dataCount = cache.rows.count
         let leftX = bounds.minX
         let accX = bounds.maxX - accessoryWidth
         let arrowX = leftX + cache.leftWidth + columnGap
@@ -236,12 +230,12 @@ struct ParaphraseTableLayout: Layout {
 
         if showsHeader {
             if cache.isStacked {
-                let hLeftW = min(cache.leftWidth, cache.headerLeft.width)
-                let hArrowX = leftX + hLeftW + stackedGap
-                let hRightW = max(0, cache.leftWidth - hLeftW - arrowWidth - stackedGap * 2)
+                let hLeftW = cache.stackedHeaderLeftW
+                let hArrowX = leftX + hLeftW + DS.Space.s2
+                let hRightW = max(0, cache.leftWidth - hLeftW - arrowWidth - DS.Space.s2 * 2)
                 Self.place(subviews[0], x: leftX, y: bounds.minY, w: hLeftW, h: cache.headerLeft.height)
                 Self.place(subviews[1], x: hArrowX, y: bounds.minY, w: arrowWidth, h: DS.Font.lh20)
-                Self.place(subviews[2], x: hArrowX + arrowWidth + stackedGap, y: bounds.minY, w: hRightW, h: cache.headerRight.height)
+                Self.place(subviews[2], x: hArrowX + arrowWidth + DS.Space.s2, y: bounds.minY, w: hRightW, h: cache.headerRight.height)
             } else {
                 Self.place(subviews[0], x: leftX, y: bounds.minY, w: cache.leftWidth, h: cache.headerLeft.height)
                 Self.place(subviews[1], x: arrowX, y: bounds.minY, w: 0, h: 0)
@@ -249,7 +243,7 @@ struct ParaphraseTableLayout: Layout {
             }
         }
 
-        var y = bounds.minY + (showsHeader ? (cache.headerHeight + headerSpacing) : 0)
+        var y = bounds.minY + (showsHeader ? (cache.headerHeight + DS.Space.s1) : 0)
         for rowIdx in 0..<dataCount {
             let base = headerCount + rowIdx * dataStride
             let m = cache.rows[rowIdx]
@@ -258,14 +252,14 @@ struct ParaphraseTableLayout: Layout {
             if cache.isStacked {
                 let line2Y = y + m.left.height + 1 + DS.Space.s1
                 Self.place(subviews[base + 2], x: leftX, y: line2Y, w: arrowWidth, h: m.arrow.height)
-                Self.place(subviews[base + 3], x: leftX + arrowWidth + stackedGap, y: line2Y + 1, w: cache.rightWidth, h: m.right.height)
+                Self.place(subviews[base + 3], x: leftX + arrowWidth + DS.Space.s2, y: line2Y + 1, w: cache.rightWidth, h: m.right.height)
             } else {
                 Self.place(subviews[base + 2], x: arrowX, y: y, w: arrowWidth, h: m.arrow.height)
                 Self.place(subviews[base + 3], x: rightX, y: y + 1, w: cache.rightWidth, h: m.right.height)
             }
             if hasAccessory { Self.place(subviews[base + 4], x: accX, y: y, w: accessoryWidth, h: m.acc.height) }
             Self.place(subviews[base + trackerOffset], x: leftX, y: y, w: bounds.width, h: m.height)
-            y += m.height + rowSpacing
+            y += m.height + DS.Space.s2
         }
     }
 
@@ -279,21 +273,22 @@ struct ParaphraseTableLayout: Layout {
 
         var leftWidth: CGFloat
         var rightWidth: CGFloat
+        var stackedHeaderLeftW: CGFloat = 0
         var headerLeft = CGSize.zero
         var headerRight = CGSize.zero
         var premeasuredLeft: [CGSize] = []
 
         if isStacked {
             leftWidth = max(0, availableWidth - accessorySlot)
-            rightWidth = max(0, leftWidth - arrowWidth - stackedGap)
+            rightWidth = max(0, leftWidth - arrowWidth - DS.Space.s2)
             if showsHeader {
-                let hLeftW = min(leftWidth, subviews[0].sizeThatFits(.unspecified).width)
-                headerLeft = Self.measure(subviews[0], hLeftW)
-                headerRight = Self.measure(subviews[2], max(0, leftWidth - hLeftW - arrowWidth - stackedGap * 2))
+                stackedHeaderLeftW = min(leftWidth, subviews[0].sizeThatFits(.unspecified).width)
+                headerLeft = Self.measure(subviews[0], stackedHeaderLeftW)
+                headerRight = Self.measure(subviews[2], max(0, leftWidth - stackedHeaderLeftW - arrowWidth - DS.Space.s2 * 2))
             }
         } else {
             let budget = max(0, availableWidth - arrowWidth - columnGap * 2 - accessorySlot)
-            let maxAllowedLeft = floor(budget * maxLeftFraction)
+            let maxAllowedLeft = floor(budget * 0.44)
             let effectiveMinLeft = min(minLeft, maxAllowedLeft)
             let rawHeaderW = showsHeader ? ceil(subviews[0].sizeThatFits(.unspecified).width) : 0
             let headerNaturalW = rawHeaderW.isFinite ? rawHeaderW : 0
@@ -335,7 +330,7 @@ struct ParaphraseTableLayout: Layout {
         }
 
         let headerHeight = showsHeader ? max(headerLeft.height, DS.Font.lh20, headerRight.height) : 0
-        var y = headerHeight + (showsHeader && dataCount > 0 ? headerSpacing : 0)
+        var y = headerHeight + (showsHeader && dataCount > 0 ? DS.Space.s1 : 0)
         for rowIdx in 0..<dataCount {
             let base = headerCount + rowIdx * dataStride
             let l = isStacked ? Self.measure(subviews[base + 1], leftWidth) : premeasuredLeft[rowIdx]
@@ -345,11 +340,12 @@ struct ParaphraseTableLayout: Layout {
             let pairH = isStacked ? (l.height + 1) + DS.Space.s1 + max(a.height, r.height + 1) : max(l.height + 1, a.height, r.height + 1)
             let rowH = max(pairH, acc.height)
             rows.append(RowMetrics(height: rowH, left: l, arrow: a, right: r, acc: acc))
-            y += rowH + (rowIdx + 1 < dataCount ? rowSpacing : 0)
+            y += rowH + (rowIdx + 1 < dataCount ? DS.Space.s2 : 0)
         }
         cache = Cache(
             width: availableWidth, isStacked: isStacked, leftWidth: leftWidth, rightWidth: rightWidth,
-            headerLeft: headerLeft, headerRight: headerRight, headerHeight: headerHeight, rows: rows, totalHeight: y
+            stackedHeaderLeftW: stackedHeaderLeftW, headerLeft: headerLeft, headerRight: headerRight,
+            headerHeight: headerHeight, rows: rows, totalHeight: y
         )
     }
 }
@@ -444,22 +440,21 @@ private final class ComparisonRowHoverNSView: NSView {
     override func mouseExited(with event: NSEvent) { setPointerInside(false) }
 }
 
-struct ParaphraseLeadBarLayout: Layout {
-    let barWidth: CGFloat
-    let gap: CGFloat
+private struct ParaphraseLeadBarLayout: Layout {
+    private static let offset = 2 + DS.Space.s3
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard subviews.count == 2 else { return .zero }
-        let contentSize = subviews[1].sizeThatFits(.init(width: proposal.width.map { max(0, $0 - barWidth - gap) }, height: nil))
-        return CGSize(width: proposal.width ?? (barWidth + gap + contentSize.width), height: contentSize.height)
+        let contentSize = subviews[1].sizeThatFits(.init(width: proposal.width.map { max(0, $0 - Self.offset) }, height: nil))
+        return CGSize(width: proposal.width ?? (Self.offset + contentSize.width), height: contentSize.height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard subviews.count == 2 else { return }
-        subviews[0].place(at: bounds.origin, proposal: .init(width: barWidth, height: bounds.height))
+        subviews[0].place(at: bounds.origin, proposal: .init(width: 2, height: bounds.height))
         subviews[1].place(
-            at: CGPoint(x: bounds.minX + barWidth + gap, y: bounds.minY),
-            proposal: .init(width: max(0, bounds.width - barWidth - gap), height: bounds.height)
+            at: CGPoint(x: bounds.minX + Self.offset, y: bounds.minY),
+            proposal: .init(width: max(0, bounds.width - Self.offset), height: bounds.height)
         )
     }
 }

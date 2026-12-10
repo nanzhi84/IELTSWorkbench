@@ -1,54 +1,62 @@
 import AppKit
-import Foundation
-import IELTSData
 
 /// Display-only formatting helpers for `ExplanationProse` (raw DB answers/diagnoses are never mutated).
-public enum DiagnosisFormatter {
+enum DiagnosisFormatter {
     private static let maxHeadlineLength = 40
     private static let answerEchoRegex = try? NSRegularExpression(pattern: #"[ \t]*[（(]答案([^）)]*)[）)]"#)
     private static let leadingAnswerEchoRegex = try? NSRegularExpression(pattern: #"^答案[：: \t]*([^。]{1,40})。[ \t]*"#)
 
-    public static func stripAnswerEcho(from diagnosis: String, correctAnswer: String) -> String {
+    private static func captureRanges(_ m: NSTextCheckingResult, in s: String) -> (Range<String.Index>, Range<String.Index>)? {
+        guard m.numberOfRanges >= 2, let full = Range(m.range, in: s), let inner = Range(m.range(at: 1), in: s) else { return nil }
+        return (full, inner)
+    }
+
+    private static func stripAnswerEcho(from diagnosis: String, correctAnswer: String) -> String {
         var result = diagnosis.trimmedReviewText
         let variants = normalizedAnswerVariants(from: correctAnswer)
         guard !result.isEmpty, !variants.isEmpty else { return result }
         if let m = leadingAnswerEchoRegex?.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),
-           m.numberOfRanges >= 2, let full = Range(m.range, in: result), let inner = Range(m.range(at: 1), in: result) {
+           let (full, inner) = captureRanges(m, in: result) {
             let remainder = String(result[full.upperBound...]).trimmedReviewText
             if !remainder.isEmpty && isPureAnswerEcho(String(result[inner]), answerVariants: variants) { result = remainder }
         }
         for m in (answerEchoRegex?.matches(in: result, range: NSRange(result.startIndex..., in: result)) ?? []).reversed() {
-            if m.numberOfRanges >= 2, let full = Range(m.range, in: result), let inner = Range(m.range(at: 1), in: result),
+            if let (full, inner) = captureRanges(m, in: result),
                parentheticalContainsAnswer(String(result[inner]), answerVariants: variants) { result.removeSubrange(full) }
         }
         return result.trimmedReviewText
     }
 
-    public static func splitHeadline(_ text: String) -> (headline: String?, rest: String) {
+    private static func splitHeadline(_ text: String) -> (headline: String?, rest: String) {
         let trimmed = text.trimmedReviewText
-        guard !trimmed.isEmpty else { return (nil, "") }
-        let prefix = trimmed.prefix(maxHeadlineLength)
-        guard let periodIdx = prefix.firstIndex(of: "。") else { return (nil, trimmed) }
+        guard let periodIdx = trimmed.prefix(maxHeadlineLength).firstIndex(of: "。") else { return (nil, trimmed) }
         let rest = String(trimmed[trimmed.index(after: periodIdx)...])
         return rest.trimmedReviewText.isEmpty ? (nil, trimmed) : (String(trimmed[...periodIdx]), rest)
     }
 
-    public static func attributedDiagnosis(
-        diagnosis: String, correctAnswer: String
-    ) -> (attributed: NSAttributedString, displayText: String, hasHeadline: Bool) {
-        let cleaned = stripAnswerEcho(from: diagnosis, correctAnswer: correctAnswer)
+    @MainActor
+    static func nsRunInAttributed(lead: String?, rest: String, secondaryRest: Bool = true) -> NSAttributedString {
         let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
-        let bodyAttrs: [NSAttributedString.Key: Any] = [
+        var bodyAttrs: [NSAttributedString.Key: Any] = [
             .font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInkSecondary, .paragraphStyle: paragraph,
         ]
-        let (headline, rest) = splitHeadline(cleaned)
-        guard let headline else { return (NSAttributedString(string: cleaned, attributes: bodyAttrs), cleaned, false) }
+        if !secondaryRest { bodyAttrs[.foregroundColor] = DS.Color.nsInk }
+        guard let lead, !lead.isEmpty else { return NSAttributedString(string: rest, attributes: bodyAttrs) }
         let mutable = NSMutableAttributedString(
-            string: headline,
+            string: lead,
             attributes: [.font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph]
         )
         mutable.append(NSAttributedString(string: rest, attributes: bodyAttrs))
-        return (mutable, cleaned, true)
+        return mutable
+    }
+
+    @MainActor
+    static func attributedDiagnosis(
+        diagnosis: String, correctAnswer: String
+    ) -> (attributed: NSAttributedString, displayText: String, hasHeadline: Bool) {
+        let cleaned = stripAnswerEcho(from: diagnosis, correctAnswer: correctAnswer)
+        let (headline, rest) = splitHeadline(cleaned)
+        return (nsRunInAttributed(lead: headline, rest: rest), cleaned, headline != nil)
     }
 
     private static func normalizedAnswerVariants(from rawAnswer: String) -> [String] {
@@ -56,8 +64,8 @@ public enum DiagnosisFormatter {
         guard !trimmed.isEmpty else { return [] }
         let parts = trimmed.split(whereSeparator: { "/;；|".contains($0) }).map(String.init)
         var seen = Set<String>()
-        return ([trimmed] + (parts.count > 1 ? parts : [])).compactMap { raw in
-            let norm = normalizeForComparison(raw)
+        return ([trimmed] + (parts.count > 1 ? parts : [])).compactMap {
+            let norm = normalizeForComparison($0)
             return (!norm.isEmpty && seen.insert(norm).inserted) ? norm : nil
         }
     }
@@ -67,8 +75,7 @@ public enum DiagnosisFormatter {
         guard !trimmed.isEmpty, !trimmed.contains(where: { "(（)）".contains($0) }) else { return false }
         let variantSet = Set(answerVariants)
         let norms = trimmed.split(whereSeparator: { "/／;；、|,".contains($0) })
-            .map { normalizeForComparison(String($0)) }
-            .filter { !$0.isEmpty }
+            .map { normalizeForComparison(String($0)) }.filter { !$0.isEmpty }
         return !norms.isEmpty && norms.allSatisfy(variantSet.contains)
     }
 

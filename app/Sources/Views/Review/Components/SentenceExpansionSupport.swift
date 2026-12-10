@@ -1,28 +1,22 @@
-import AppKit
 import SwiftUI
 
-public struct SentenceScrollRequest: Equatable, Hashable {
-    public let scope: AnyHashable
-    public let index: Int
-    public var token = UUID()
+struct SentenceScrollRequest: Equatable, Hashable {
+    let scope: AnyHashable
+    let index: Int
+    var token = UUID()
 }
 
 @MainActor
-public final class ReviewSentenceExpansionStore: ObservableObject {
+final class ReviewSentenceExpansionStore: ObservableObject {
     private var expandedByScope: [AnyHashable: Set<Int>] = [:]
-    private var _scrollRequest: SentenceScrollRequest?
-    public private(set) var lastFocusedIndex: [AnyHashable: Int] = [:]
-    public var scrollRequest: SentenceScrollRequest? { _scrollRequest }
+    private(set) var lastFocusedIndex: [AnyHashable: Int] = [:]
+    private(set) var scrollRequest: SentenceScrollRequest?
 
-    public func expandedIndices(in scope: AnyHashable, defaultIndex: Int?) -> Set<Int> {
+    func expandedIndices(in scope: AnyHashable, defaultIndex: Int?) -> Set<Int> {
         expandedByScope[scope] ?? defaultIndex.map { [$0] } ?? []
     }
 
-    public func expandedCount(in scope: AnyHashable, defaultIndex: Int?) -> Int {
-        expandedIndices(in: scope, defaultIndex: defaultIndex).count
-    }
-
-    public func toggle(_ index: Int, in scope: AnyHashable, defaultIndex: Int?) {
+    func toggle(_ index: Int, in scope: AnyHashable, defaultIndex: Int?) {
         var current = expandedIndices(in: scope, defaultIndex: defaultIndex)
         let didInsert = current.remove(index) == nil
         if didInsert { current.insert(index) }
@@ -36,7 +30,7 @@ public final class ReviewSentenceExpansionStore: ObservableObject {
     }
 
     @discardableResult
-    public func collapseAll(in scope: AnyHashable, defaultIndex: Int?) -> Bool {
+    func collapseAll(in scope: AnyHashable, defaultIndex: Int?) -> Bool {
         guard !expandedIndices(in: scope, defaultIndex: defaultIndex).isEmpty else { return false }
         objectWillChange.send()
         expandedByScope[scope] = []
@@ -45,7 +39,7 @@ public final class ReviewSentenceExpansionStore: ObservableObject {
     }
 
     @discardableResult
-    public func step(delta: Int, expandableIndices: [Int], in scope: AnyHashable, defaultIndex: Int?) -> Int? {
+    func step(delta: Int, expandableIndices: [Int], in scope: AnyHashable, defaultIndex: Int?) -> Int? {
         guard !expandableIndices.isEmpty else { return nil }
         let current = expandedIndices(in: scope, defaultIndex: defaultIndex)
         let anchorPos: Int? = if current.isEmpty { nil }
@@ -55,11 +49,11 @@ public final class ReviewSentenceExpansionStore: ObservableObject {
         objectWillChange.send()
         expandedByScope[scope] = [targetIndex]
         lastFocusedIndex[scope] = targetIndex
-        _scrollRequest = SentenceScrollRequest(scope: scope, index: targetIndex)
+        scrollRequest = SentenceScrollRequest(scope: scope, index: targetIndex)
         return targetIndex
     }
 
-    public func reconcile(in scope: AnyHashable, validExpandableIndices: [Int], defaultIndex: Int?) {
+    func reconcile(in scope: AnyHashable, validExpandableIndices: [Int], defaultIndex: Int?) {
         guard let existing = expandedByScope[scope] else { return }
         let validSet = Set(validExpandableIndices)
         var next = existing.intersection(validSet)
@@ -74,12 +68,12 @@ public final class ReviewSentenceExpansionStore: ObservableObject {
         lastFocusedIndex[scope] = nextFocused
     }
 
-    public func resetAll() {
-        guard !expandedByScope.isEmpty || !lastFocusedIndex.isEmpty || _scrollRequest != nil else { return }
+    func resetAll() {
+        guard !expandedByScope.isEmpty || !lastFocusedIndex.isEmpty || scrollRequest != nil else { return }
         objectWillChange.send()
         expandedByScope.removeAll(keepingCapacity: false)
         lastFocusedIndex.removeAll(keepingCapacity: false)
-        _scrollRequest = nil
+        scrollRequest = nil
     }
 
     private static func nearestIndex(to target: Int, in indices: Set<Int>) -> Int? {
@@ -87,17 +81,17 @@ public final class ReviewSentenceExpansionStore: ObservableObject {
     }
 }
 
-public enum SentenceExpansionMotion {
-    public static func toggleAnimation(reduceMotion: Bool) -> Animation? {
+enum SentenceExpansionMotion {
+    static func toggleAnimation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0)
     }
 
-    public static func scrollAnimation(reduceMotion: Bool) -> Animation? {
+    static func scrollAnimation(reduceMotion: Bool) -> Animation? {
         reduceMotion ? nil : .easeOut(duration: 0.20)
     }
 }
 
-public struct SentenceRevealDrawer<Content: View>: View {
+struct SentenceRevealDrawer<Content: View>: View {
     private let isExpanded: Bool
     private let content: () -> Content
 
@@ -116,7 +110,7 @@ public struct SentenceRevealDrawer<Content: View>: View {
         _targetExpanded = State(initialValue: isExpanded)
     }
 
-    public var body: some View {
+    var body: some View {
         Group {
             if isMounted {
                 let clamped = min(max(revealProgress, 0), 1)

@@ -71,10 +71,7 @@ struct WritingPromptPopoverView: View {
         .padding(DS.Space.s6).frame(width: width)
         .background {
             Color.clear.contentShape(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous))
-                .onTapGesture {
-                    clipContext.selectionCoordinator.clearSelection()
-                    clipContext.onClearSelection()
-                }
+                .onTapGesture(perform: clipContext.clearSelectionAndOverlay)
         }
         .floatingSurface(cornerRadius: DS.Radius.r12)
     }

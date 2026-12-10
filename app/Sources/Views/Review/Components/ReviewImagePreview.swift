@@ -1,18 +1,18 @@
 import AppKit
 import SwiftUI
 
-public struct ReviewZoomedImageItem: Identifiable {
-    public let id = UUID()
-    public let image: NSImage
-    public let title: String
+struct ReviewZoomedImageItem: Identifiable {
+    let id = UUID()
+    let image: NSImage
+    let title: String
 }
 
-public struct DSMediaPlaceholder: View {
-    public var icon: ReiconName = .image3
-    public let message: String
-    public var minHeight: CGFloat = 120
+struct DSMediaPlaceholder: View {
+    var icon: ReiconName = .image3
+    let message: String
+    var minHeight: CGFloat = 120
 
-    public var body: some View {
+    var body: some View {
         VStack(spacing: DS.Space.s2) {
             Reicon(icon, size: .standard, color: DS.Color.inkSecondary)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
@@ -25,51 +25,22 @@ public struct DSMediaPlaceholder: View {
     }
 }
 
-public struct ReviewImageSkeletonPlaceholder: View {
-    public var height: CGFloat = 200
-    public var label = "加载图片"
-
-    public var body: some View {
+struct ReviewImageSkeletonPlaceholder: View {
+    var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.fillHover)
             ProgressView().controlSize(.small)
         }
-        .frame(maxWidth: .infinity).frame(height: height).accessibilityLabel(label)
+        .frame(maxWidth: .infinity).frame(height: 200).accessibilityLabel("加载图片")
     }
 }
 
-public struct ReviewZoomableImageCard: View {
-    public let image: NSImage
-    public var maxImageHeight: CGFloat = 280
-    public var helpText = "放大查看"
-    public var accessibilityLabel: String? = nil
-    public let onTap: () -> Void
-
-    public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
-        IntentRevealContainer(proximityOutset: 24) { isRevealed in
-            ZStack(alignment: .bottomTrailing) {
-                Button(action: onTap) {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .frame(maxWidth: .infinity, maxHeight: maxImageHeight, alignment: .center)
-                        .padding(DS.Space.s3).background(DS.Color.mediaMat).clipShape(shape).contentShape(shape)
-                }
-                .buttonStyle(.plain).help(helpText).accessibilityLabel(accessibilityLabel ?? helpText)
-                DSIconButton(.maximize4, label: helpText, tooltip: "放大", layout: .fixed, iconSize: .body, action: onTap)
-                    .floatingSurface(cornerRadius: DS.Radius.r8).padding(DS.Space.s3).intentReveal(isVisible: isRevealed)
-            }
-            .frame(maxWidth: .infinity)
-        }
-    }
-}
-
-public struct ReviewImageTile: View {
-    public let resolvedPath: String
-    public let title: String
-    public let maxImageHeight: CGFloat
-    public let skeletonHeight: CGFloat
-    public let helpText: String
-    public let onZoom: (NSImage) -> Void
+struct ReviewImageTile: View {
+    let resolvedPath: String
+    let title: String
+    let maxImageHeight: CGFloat
+    let helpText: String
+    let onZoom: (NSImage) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var loadedImage: NSImage?
@@ -79,12 +50,11 @@ public struct ReviewImageTile: View {
 
     init(
         resolvedPath: String, title: String, maxImageHeight: CGFloat = 320,
-        skeletonHeight: CGFloat = 200, helpText: String = "放大题图", onZoom: @escaping (NSImage) -> Void
+        helpText: String = "放大题图", onZoom: @escaping (NSImage) -> Void
     ) {
         self.resolvedPath = resolvedPath
         self.title = title
         self.maxImageHeight = maxImageHeight
-        self.skeletonHeight = skeletonHeight
         self.helpText = helpText
         self.onZoom = onZoom
         let warm = ReviewLocalImageCache.warmCachedImage(forResolvedPath: resolvedPath, maxPixelDimension: Self.tileMaxPx)
@@ -92,18 +62,30 @@ public struct ReviewImageTile: View {
         self._loadedPath = State(initialValue: warm != nil ? resolvedPath : nil)
     }
 
-    public var body: some View {
+    var body: some View {
         let renderState = loadedImage != nil ? 2 : (didAttemptLoad ? 1 : 0)
+        let cardShape = RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous)
         Group {
             if let image = loadedImage {
-                ReviewZoomableImageCard(
-                    image: image, maxImageHeight: maxImageHeight, helpText: helpText,
-                    accessibilityLabel: title.isEmpty ? helpText : "放大 \(title)", onTap: { onZoom(image) }
-                )
+                IntentRevealContainer(proximityOutset: 24) { isRevealed in
+                    ZStack(alignment: .bottomTrailing) {
+                        Button(action: { onZoom(image) }) {
+                            Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                                .frame(maxWidth: .infinity, maxHeight: maxImageHeight, alignment: .center)
+                                .padding(DS.Space.s3).background(DS.Color.mediaMat).clipShape(cardShape).contentShape(cardShape)
+                        }
+                        .buttonStyle(.plain).help(helpText).accessibilityLabel(title.isEmpty ? helpText : "放大 \(title)")
+                        DSIconButton(.maximize4, label: helpText, tooltip: "放大", layout: .fixed, iconSize: .body) {
+                            onZoom(image)
+                        }
+                        .floatingSurface(cornerRadius: DS.Radius.r8).padding(DS.Space.s3).intentReveal(isVisible: isRevealed)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
             } else if !didAttemptLoad {
-                ReviewImageSkeletonPlaceholder(height: skeletonHeight)
+                ReviewImageSkeletonPlaceholder()
             } else {
-                DSMediaPlaceholder(message: "题图暂不可用", minHeight: min(skeletonHeight, 120))
+                DSMediaPlaceholder(message: "题图暂不可用")
             }
         }
         .transition(.opacity)
@@ -125,13 +107,13 @@ public struct ReviewImageTile: View {
     }
 }
 
-public struct ReviewImagePreviewSheet: View {
-    public let image: NSImage
-    public let title: String
+struct ReviewImagePreviewSheet: View {
+    let image: NSImage
+    let title: String
     @Environment(\.dismiss) private var dismiss
     @State private var zoomScale: CGFloat = 1.0
 
-    public var body: some View {
+    var body: some View {
         let iconSlot = DSIconButton.LayoutMode.slot(
             width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh24, hitSize: DS.Space.compactHitSize
         )

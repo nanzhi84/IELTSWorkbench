@@ -1,4 +1,3 @@
-import AppKit
 import IELTSData
 import SwiftUI
 
@@ -65,11 +64,6 @@ struct SpeakingModelAndDiagnosisPaneView: View {
         }
     }
 
-    private func clearSelectionAndOverlay() {
-        clipContext.selectionCoordinator.clearSelection()
-        clipContext.onClearSelection()
-    }
-
     var body: some View {
         Group {
             if let turn = activeTurn {
@@ -128,13 +122,12 @@ struct SpeakingModelAndDiagnosisPaneView: View {
         let modelAsset = turn.audioAsset(for: .modelAnswer)
         let hasModelAudio = modelAsset != nil
         let isUngradedStatus = (session.status == .recorded && !hasSessionDiagnosis) || turn.isRecordedButUngraded
-        let showNoModel = !hasModelText && !hasModelAudio && !isUngradedStatus && !turn.isUnrecorded
-        let hasMainContent = hasModelText || isUngradedStatus || turn.isUnrecorded || showNoModel
+        let hasMainContent = hasModelText || isUngradedStatus || turn.isUnrecorded || !hasModelAudio
 
         return ScrollViewReader { scrollProxy in
             ReviewProseScrollPane(
                 coordinateSpaceName: Self.scrollViewportSpace, coordinator: readingFocusCoordinator,
-                topPadding: 0, onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+                topPadding: 0, onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
             ) {
                 VStack(alignment: .leading, spacing: 0) {
                     Color.clear.frame(height: 0).id(Self.topScrollAnchorId)
@@ -150,11 +143,8 @@ struct SpeakingModelAndDiagnosisPaneView: View {
                         .padding(.top, hasModelText ? DS.Space.s3 : 0)
                     }
                     if hasMainContent {
-                        modelOrStatusBody(
-                            for: turn, hasModelText: hasModelText,
-                            isUngradedStatus: isUngradedStatus, showNoModelPlaceholder: showNoModel
-                        )
-                        .padding(.top, (hasModelAudio || hasModelText) ? DS.Space.s6 : 0)
+                        modelOrStatusBody(for: turn, hasModelText: hasModelText, isUngradedStatus: isUngradedStatus)
+                            .padding(.top, (hasModelAudio || hasModelText) ? DS.Space.s6 : 0)
                     }
                     if !turn.upgradePhrases.isEmpty {
                         upgradeComparisonTable(for: turn)
@@ -172,7 +162,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private var sessionDiagnosisScrollView: some View {
         ReviewProseScrollPane(
             coordinateSpaceName: Self.diagnosisScrollViewportSpace, coordinator: readingFocusCoordinator,
-            topPadding: 0, onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+            topPadding: 0, onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
         ) {
             sessionDiagnosisContent(includeHeader: false).padding(.top, DS.Space.s6)
         }
@@ -198,7 +188,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private var sessionOnlyScrollView: some View {
         ReviewProseScrollPane(
             coordinateSpaceName: Self.diagnosisScrollViewportSpace, coordinator: readingFocusCoordinator,
-            onScrollActivity: onScrollDismissOverlay, onClearSelection: clearSelectionAndOverlay
+            onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
         ) {
             sessionDiagnosisContent(includeHeader: true)
         }
@@ -214,11 +204,9 @@ struct SpeakingModelAndDiagnosisPaneView: View {
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 ReviewPaneTitleTabs(
                     primaryTitle: "示范作答", secondaryTitle: "整场诊断",
-                    showsPrimary: true, showsSecondary: hasDiagnosisOrRules, selection: currentTab
-                ) {
-                    LocalDictionaryPopoverPresenter.shared.dismiss()
-                    rightTabStore.select($0)
-                }
+                    showsPrimary: true, showsSecondary: hasDiagnosisOrRules, selection: currentTab,
+                    onSelect: rightTabStore.select
+                )
                 Spacer(minLength: DS.Space.s4)
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     if !turn.trimmedModelAnswer.isEmpty {
@@ -252,9 +240,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     }
 
     @ViewBuilder
-    private func modelOrStatusBody(
-        for turn: PreparedSpeakingTurn, hasModelText: Bool, isUngradedStatus: Bool, showNoModelPlaceholder: Bool
-    ) -> some View {
+    private func modelOrStatusBody(for turn: PreparedSpeakingTurn, hasModelText: Bool, isUngradedStatus: Bool) -> some View {
         if hasModelText {
             ReviewClipSelectableText(
                 source: .reading(turn.trimmedModelAnswer),
@@ -265,7 +251,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
                 .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
                 .lineSpacing(DS.Font.lineSpacingBodyMultiline)
                 .frame(maxWidth: .infinity, minHeight: DS.Font.lh20, alignment: .topLeading)
-        } else if turn.isUnrecorded || showNoModelPlaceholder {
+        } else {
             Text(turn.isUnrecorded ? "本题未作答" : "本题暂无示范作答")
                 .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 .frame(maxWidth: .infinity, minHeight: DS.Font.lh20, alignment: .topLeading)

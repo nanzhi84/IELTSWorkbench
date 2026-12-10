@@ -1,15 +1,15 @@
 import IELTSData
 import SwiftUI
 
-public struct ErrorTypeTag: View {
-    public let skill: Skill
-    public let errorCode: String
-    public var alignment: DesktopMenuAlignment = .trailing
-    public var flushRail: DSFlushRail = .horizontal
-    public let onUpdateErrorType: (String?) -> Void
-    public var onOpenChanged: ((Bool) -> Void)? = nil
+struct ErrorTypeTag: View {
+    let skill: Skill
+    let errorCode: String
+    var alignment: DesktopMenuAlignment = .trailing
+    var flushRail: DSFlushRail = .horizontal
+    let onUpdateErrorType: (String?) -> Void
+    var onOpenChanged: ((Bool) -> Void)? = nil
 
-    public var body: some View {
+    var body: some View {
         DesktopMenuButton(
             title: ErrorTypeMenuBuilder.shortLabel(skill: skill, code: errorCode),
             chevron: .none, style: .muted, flushRail: flushRail, compactSlot: true,
