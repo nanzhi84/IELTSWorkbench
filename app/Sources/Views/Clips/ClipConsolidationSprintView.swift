@@ -300,7 +300,14 @@ struct ClipConsolidationSprintView: View {
 
         return IntentRevealContainer(isSelectedOrActive: isAnswerFieldFocused || isPlaying) { isStageRevealed in
             VStack(alignment: .leading, spacing: DS.Space.s6) {
-                priorityChip(for: clip)
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    priorityChip(for: clip)
+                    if activeMode == .sentenceRecall {
+                        DSChip(activeMode.displayName, tone: .muted)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("当前模式 \(activeMode.displayName)")
+                    }
+                }
                 switch activeMode {
                 case .audioDictation:
                     circularAudioPromptButton(isPlaying: isPlaying)
@@ -319,9 +326,15 @@ struct ClipConsolidationSprintView: View {
                         progressiveHintView(cache: cache)
                     }
                 case .sentenceRecall:
+                    let showsClozeContext = !cache.metadata.isFullSentence && cache.metadata.hasUsableClozeContext
                     if hasCues { cueLinesView(cache: cache, emphasizePrimary: true) }
-                    else { circularAudioPromptButton(isPlaying: isPlaying) }
-                    if card.hintLevel >= 1 { progressiveHintView(cache: cache) }
+                    else if !showsClozeContext { circularAudioPromptButton(isPlaying: isPlaying) }
+                    if showsClozeContext {
+                        clozeSentencePrompt(cache: cache)
+                        secondaryIPAHint(for: cache.targetText)
+                    } else if card.hintLevel >= 1 {
+                        progressiveHintView(cache: cache)
+                    }
                 }
                 if activeMode.requiresTyping {
                     DSInputField(
@@ -696,8 +709,10 @@ struct ClipConsolidationSprintView: View {
 
     private func autoPlayIfAppropriate() {
         guard !isMuted, isActive, let clip = currentItem?.clip else { return }
+        let cache = renderCache(for: clip)
         let isCueLessSentence = activeMode == .sentenceRecall
-            && clip.meaning.dsTrimmed.isEmpty && clip.note.dsTrimmed.isEmpty
+            && cache.maskedMeaning.isEmpty && cache.maskedNote.isEmpty
+            && (cache.metadata.isFullSentence || !cache.metadata.hasUsableClozeContext)
         if activeMode == .audioDictation || isCueLessSentence { playCurrentAudio(sentence: false) }
     }
 

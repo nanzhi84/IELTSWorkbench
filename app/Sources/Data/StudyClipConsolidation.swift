@@ -362,6 +362,8 @@ public enum StudyClipConsolidationEngine {
     public static let masteryTargetStreak = 3
     public static let longTermSpotCheckDays = 21
     public static let defaultSprintMaxCount = 12
+    public static let maxTypedPhraseWordCount = 6
+    public static let fullSentenceCharThreshold = 50
 
     private static let leadingContextPrefixRegex = DataDomainUtil.rx(#"^(?:\s*(?:[·•\-–—]+|\d{1,2}\.?|[A-H])\s+)"#)
     private static let punctuationAndSymbolTrimSet = CharacterSet.punctuationCharacters.union(.symbols)
@@ -422,9 +424,10 @@ public enum StudyClipConsolidationEngine {
         let (sel, ctx) = (display.selectedText.trimmed, clip.contextSentence.trimmed)
         if !hasDistinctContext {
             let text = sel.isEmpty ? ctx : sel
-            return (sel.isEmpty ? text.split(whereSeparator: \.isWhitespace).count : selectedWordCount) > 3 || text.count >= 50
+            let wc = sel.isEmpty ? text.split(whereSeparator: \.isWhitespace).count : selectedWordCount
+            return wc > maxTypedPhraseWordCount || text.count >= fullSentenceCharThreshold
         }
-        return sel.count >= 50 && Double(sel.count) / Double(max(ctx.count, 1)) >= 0.80
+        return sel.count >= fullSentenceCharThreshold && Double(sel.count) / Double(max(ctx.count, 1)) >= 0.80
     }
 
     private static func selectedWordCount(from display: ResolvedClipDisplay) -> Int {
@@ -495,7 +498,8 @@ public enum StudyClipConsolidationEngine {
     ) -> ConsolidationMode {
         if preference == .sentenceRecall { return .sentenceRecall }
         let s = analyzeShape(for: clip)
-        if s.full || s.wc > 3 { return .sentenceRecall }
+        let selCharCount = s.display.selectedText.trimmed.count
+        if s.full || s.wc > maxTypedPhraseWordCount || selCharCount >= fullSentenceCharThreshold { return .sentenceRecall }
         let hasCue = !DataDomainUtil.isBlank(clip.meaning) || !DataDomainUtil.isBlank(clip.note)
         let order: [ConsolidationMode]
         switch preference {

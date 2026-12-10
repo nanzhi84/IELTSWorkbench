@@ -929,8 +929,10 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             skill="writing", source_test="剑16 Test 1 Task 1"
         )["id"]
         long_phrase_id = _upsert(
-            db_path, "dislodge a piece of meat", "The bear used a tree branch to dislodge a piece of meat hung out of reach.",
-            skill="reading", source_test="剑16 Test 1 Passage 1"
+            db_path,
+            "tombs were rectangular monuments made of dried clay brick",
+            "Prior to Djoser's reign, tombs were rectangular monuments made of dried clay brick, which covered underground passages where the deceased person was buried.",
+            skill="reading", source_test="剑16 Test 1 Passage 2",
         )["id"]
         full_sentence_id = _upsert(
             db_path, "NB You may use any letter more than once.", "NB You may use any letter more than once.", skill="reading",
@@ -1006,6 +1008,100 @@ class TestStudyClipsSkillGroupingAndConsolidation:
         bad_eval = _cmd("clip-eval-answer", {"input": "virtous", "expected": "virtuous"}, db_path)
         assert bad_eval["is_correct"] is False
         assert any(seg["kind"] == "missing" and "u" in seg["text"] for seg in bad_eval["diff_segments"])
+
+    def test_multi_word_phrase_typing_thresholds_and_sentence_recall_ui_contract(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "phrase_thresholds.db"
+        init_db(db_path)
+
+        clip_4w_id = _upsert(
+            db_path,
+            "deliberate and focussed manipulation",
+            "In other studies, such as one by Alison Ames in 2008, polar bears showed deliberate and focussed manipulation.",
+            meaning="有意识且专注的操控/摆弄（deliberate = 有意的；focussed = 专注的；manipulation = 操控）",
+            skill="reading", source_test="剑16 Test 1 Passage 1",
+        )["id"]
+        clip_5w_id = _upsert(
+            db_path,
+            "dislodge a piece of meat",
+            "The bear used a tree branch to dislodge a piece of meat hung out of reach.",
+            meaning="把一块肉弄下来",
+            skill="reading", source_test="剑16 Test 1 Passage 1",
+        )["id"]
+        clip_6w_id = _upsert(
+            db_path,
+            "keen to uncover the historical background",
+            "In several parts of the world, a growing number of residents are keen to uncover the historical background of their homes.",
+            meaning="热衷于发掘……的历史背景",
+            skill="writing", source_test="剑16 Test 1 Task 2",
+        )["id"]
+        standalone_4w_id = _upsert(
+            db_path,
+            "deliberate and focussed manipulation",
+            "deliberate and focussed manipulation",
+            meaning="有意识且专注的操控/摆弄",
+            skill="writing", source_test="剑16 Test 1 Passage 1",
+        )["id"]
+        standalone_6w_id = _upsert(
+            db_path,
+            "fosters a stronger sense of belonging",
+            "fosters a stronger sense of belonging",
+            meaning="增强归属感",
+            skill="writing", source_test="剑16 Test 1 Task 2",
+        )["id"]
+        exact_49c = "deliberate focused manipulation experimentation x"
+        exact_50c = "deliberate focused manipulation experimentation xx"
+        assert len(exact_49c) == 49 and len(exact_50c) == 50
+        clip_49c_id = _upsert(
+            db_path, exact_49c, f"Researchers repeatedly recorded {exact_49c} across multiple trials.",
+            skill="reading", source_test="剑16 Test 1 Passage 1",
+        )["id"]
+        clip_50c_id = _upsert(
+            db_path, exact_50c, f"Researchers repeatedly recorded {exact_50c} across multiple trials.",
+            skill="reading", source_test="剑16 Test 1 Passage 1",
+        )["id"]
+        clip_7w_id = _upsert(
+            db_path,
+            "It can be said without exaggeration that",
+            "Egyptologist Verner writes that It can be said without exaggeration that this complex is a milestone.",
+            meaning="毫不夸张地说……",
+            skill="reading", source_test="剑16 Test 1 Passage 2",
+        )["id"]
+        standalone_7w_id = _upsert(
+            db_path,
+            "It can be said without exaggeration that",
+            "It can be said without exaggeration that",
+            meaning="毫不夸张地说……",
+            skill="reading", source_test="剑16 Test 1 Passage 2",
+        )["id"]
+
+        for req, (exp_mode, exp_typing, exp_full, exp_cloze) in [
+            ({"id": clip_4w_id}, ("context_cloze", True, False, True)),
+            ({"id": clip_4w_id, "preference": "sentence_recall"}, ("sentence_recall", False, False, True)),
+            ({"id": clip_5w_id}, ("context_cloze", True, False, True)),
+            ({"id": clip_6w_id}, ("cue_to_expression", True, False, True)),
+            ({"id": standalone_4w_id}, ("cue_to_expression", True, False, False)),
+            ({"id": standalone_6w_id}, ("cue_to_expression", True, False, False)),
+            ({"id": clip_49c_id}, ("context_cloze", True, False, True)),
+            ({"id": clip_50c_id}, ("sentence_recall", False, False, True)),
+            ({"id": clip_7w_id}, ("sentence_recall", False, False, True)),
+            ({"id": standalone_7w_id}, ("sentence_recall", False, True, False)),
+        ]:
+            res = _cmd("clip-resolve-mode", req, db_path)
+            assert res["mode"] == exp_mode, req
+            assert res["requires_typing"] is exp_typing, req
+            assert res["is_full_sentence"] is exp_full, req
+            assert res["has_usable_cloze_context"] is exp_cloze, req
+
+        sprint_src = (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
+        prompt_body = extract_method_body(sprint_src, r"private func promptingStageBody\b[^{]*\{")
+        assert "if activeMode == .sentenceRecall {" in prompt_body
+        assert "DSChip(activeMode.displayName, tone: .muted)" in prompt_body
+        assert "let showsClozeContext = !cache.metadata.isFullSentence && cache.metadata.hasUsableClozeContext" in prompt_body
+        assert "if showsClozeContext {" in prompt_body
+        assert "} else if card.hintLevel >= 1 {" in prompt_body
+
+        autoplay_body = extract_method_body(sprint_src, r"private func autoPlayIfAppropriate\b[^{]*\{")
+        assert "cache.metadata.isFullSentence || !cache.metadata.hasUsableClozeContext" in autoplay_body
 
     def test_anti_spoiler_masking_covers_word_families_phrases_syllables_ipa_and_preserves_lookalikes(
         self, tmp_path: Path
