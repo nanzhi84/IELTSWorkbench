@@ -233,36 +233,6 @@ public struct AudioPlayerBar<Trailing: View>: View {
     }
 }
 
-extension AudioPlayerBar where Trailing == EmptyView {
-    init(
-        timeState: AudioPlaybackTimeState, wholeSecondState: AudioPlaybackWholeSecondState,
-        isActiveTrack: Bool = true, isPlaying: Bool, isLoading: Bool = false,
-        isPlayEnabled: Bool = true, isScrubEnabled: Bool = true, isSkipEnabled: Bool = true,
-        isSpeedMenuEnabled: Bool = true, isTimeHighlighted: Bool = true,
-        duration: Double, playbackRate: Float, supportedRates: [Float],
-        errorMessage: String? = nil, secondaryControls: SecondaryControlsVisibility = .intentRevealed,
-        accessibilityLabel: String = "音频播放器", playLabel: String = "播放", pauseLabel: String = "暂停",
-        playTooltip: String = "播放", pauseTooltip: String = "暂停",
-        skipBackwardTooltip: String = "快退 5 秒", skipForwardTooltip: String = "快进 5 秒",
-        speedMenuDebugId: String? = nil, onTogglePlayPause: @escaping () -> Void, onSkip: @escaping (Double) -> Void,
-        onSelectPlaybackRate: @escaping (Float) -> Void, onScrubPreview: @escaping (Double) -> Void,
-        onCommitScrub: @escaping (Double) -> Void, onCancelScrub: @escaping () -> Void = {}
-    ) {
-        self.init(
-            timeState: timeState, wholeSecondState: wholeSecondState, isActiveTrack: isActiveTrack,
-            isPlaying: isPlaying, isLoading: isLoading, isPlayEnabled: isPlayEnabled,
-            isScrubEnabled: isScrubEnabled, isSkipEnabled: isSkipEnabled, isSpeedMenuEnabled: isSpeedMenuEnabled,
-            isTimeHighlighted: isTimeHighlighted, duration: duration, playbackRate: playbackRate,
-            supportedRates: supportedRates, errorMessage: errorMessage, secondaryControls: secondaryControls,
-            accessibilityLabel: accessibilityLabel, playLabel: playLabel, pauseLabel: pauseLabel,
-            playTooltip: playTooltip, pauseTooltip: pauseTooltip, skipBackwardTooltip: skipBackwardTooltip,
-            skipForwardTooltip: skipForwardTooltip, speedMenuDebugId: speedMenuDebugId,
-            onTogglePlayPause: onTogglePlayPause, onSkip: onSkip, onSelectPlaybackRate: onSelectPlaybackRate,
-            onScrubPreview: onScrubPreview, onCommitScrub: onCommitScrub, onCancelScrub: onCancelScrub
-        ) { EmptyView() }
-    }
-}
-
 public struct AudioPlayerStatusRow<Trailing: View>: View {
     var icon: ReiconName = .volumeSlash
     var message: String

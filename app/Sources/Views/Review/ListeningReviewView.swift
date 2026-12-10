@@ -76,8 +76,7 @@ struct ListeningReviewView: View {
     var observabilityRecorder: ObservabilityRecorder? = nil
     let onDataMutated: () -> Void
     var onClipSaved: (() -> Void)? = nil
-    var onShowNotice: ((String, Bool) -> Void)? = nil
-    var onShowTypedNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
+    var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     private struct ResolvedTranscriptEntry: Sendable {
         let surfaceId: String
@@ -163,7 +162,6 @@ struct ListeningReviewView: View {
             },
             onKeyDown: handleKeyDown,
             onApplyCaptureScrollToCards: applyCaptureScrollToCards,
-            onEnsureValidSelection: ensureValidSelection,
             onPartFocusChanged: { _ = applyPartFocusRequestIfReady($0) },
             onSelectQuestion: { selectQuestion($0, forceScrollTranscript: true, trigger: "card") },
             onSelectQuestionNumber: {
@@ -172,8 +170,7 @@ struct ListeningReviewView: View {
             onPlayAudio: { playQuestionWithLeadIn($0, trigger: "question_replay") },
             onTapParaphrase: hasAnyTranscriptOrLocalAudio ? { focusParaphrase($1, for: $0) } : nil,
             paraphraseContextCandidatesProvider: paraphraseContextCandidates,
-            onDataMutated: onDataMutated, onClipSaved: onClipSaved,
-            onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice,
+            onDataMutated: onDataMutated, onClipSaved: onClipSaved, onShowNotice: onShowNotice,
             leftPane: audioAndTranscriptPane
         )
         .onDisappear {
@@ -244,7 +241,7 @@ struct ListeningReviewView: View {
             if renderModel.hasLocalAudio {
                 ListeningAudioPlayerView(
                     controller: audioController, parts: renderModel.audioPartSegments,
-                    markers: renderModel.audioMarkers, cleanupOnDisappear: true,
+                    markers: renderModel.audioMarkers,
                     onSelectPart: { _ in hosts.surfaceController.resumePlaybackAutoScroll() },
                     onSelectMarker: {
                         if let matched = question(forQNum: $0.qNum) { selectAndScrollToQuestion(matched, trigger: "marker") }
@@ -298,14 +295,14 @@ struct ListeningReviewView: View {
         idMatch: (E, String) -> Bool, textOf: (E) -> String, filter: (E) -> Bool = { _ in true }
     ) -> E? {
         if let anchor {
-            if let blockId = anchor.blockId.nonEmptyReview,
+            if let blockId = anchor.blockId.dsNonEmpty,
                let hit = pool.first(where: { filter($0) && idMatch($0, blockId) }) { return hit }
-            let quote = anchor.evidenceQuote.trimmedReviewText
+            let quote = anchor.evidenceQuote.dsTrimmed
             if quote.count >= 6, let hit = pool.first(where: { filter($0) && textOf($0).localizedCaseInsensitiveContains(quote) }) {
                 return hit
             }
         }
-        let excerpt = item.transcriptExcerpt.trimmedReviewText
+        let excerpt = item.transcriptExcerpt.dsTrimmed
         if excerpt.count >= 12, !["定位词", "解题思路", "文中对应点"].contains(where: excerpt.hasPrefix) {
             return pool.first(where: { filter($0) && textOf($0).localizedCaseInsensitiveContains(excerpt) })
         }
@@ -365,7 +362,7 @@ struct ListeningReviewView: View {
         if let trigger { recordQuestionClick(item, trigger: trigger) }
         syncPartIfSeparateFile(for: item.part, trigger: trigger == "deep_link" ? "deep_link" : "question")
         guard forceScrollTranscript, let surfaceId = activeScope.surfaceIdByQId[item.id] else { return }
-        let quote = renderModel.anchorsByQId[item.id]?.evidenceQuote.nonEmptyReview
+        let quote = renderModel.anchorsByQId[item.id]?.evidenceQuote.dsNonEmpty
         state.scrollRequest = SourceTextScrollRequest(blockId: surfaceId, quote: quote)
     }
 
@@ -376,7 +373,7 @@ struct ListeningReviewView: View {
     }
 
     private func focusParaphrase(_ sourcePhrase: String, for item: QuestionItem) {
-        let trimmed = sourcePhrase.nonEmptyReview
+        let trimmed = sourcePhrase.dsNonEmpty
         state.selectBase(item, hosts: hosts, dismissSourceOnlyIfDraftActive: false, quoteOverride: trimmed)
         recordQuestionClick(item, trigger: "paraphrase")
         syncPartIfSeparateFile(for: item.part, trigger: "question")
@@ -487,7 +484,7 @@ struct ListeningReviewView: View {
         let anchorsByQId = questionIndex.anchorsByQId
         let audioSegments = materials.map { m in
             AudioPartSegment(
-                part: m.part, title: m.title.nonEmptyReview ?? "Part \(m.part)",
+                part: m.part, title: m.title.dsNonEmpty ?? "Part \(m.part)",
                 startSec: m.contentBlocks.compactMap(\.startSec).filter(\.isFinite).min(),
                 localAudioURL: attachmentStore.existingFileURL(forRelativePath: m.audioLocalPath)
             )
@@ -506,7 +503,7 @@ struct ListeningReviewView: View {
         var allEntries: [ResolvedTranscriptEntry] = []
         for material in materials {
             let partEntries: [ResolvedTranscriptEntry] = material.contentBlocks.enumerated().map { index, block in
-                let baseId = block.id.nonEmptyReview ?? "s\(index + 1)"
+                let baseId = block.id.dsNonEmpty ?? "s\(index + 1)"
                 let surfaceId = isSeparateParts ? baseId : (materials.count > 1 ? "p\(material.part)-\(baseId)" : baseId)
                 let surface = SourceTextBlock(
                     id: surfaceId, label: formatTranscriptGutterLabel(for: block),
@@ -523,7 +520,7 @@ struct ListeningReviewView: View {
         for item in questions {
             if let ts = computeAudioTimestamp(for: item, anchor: anchorsByQId[item.id], materials: materials) {
                 timestampByQId[item.id] = ts
-                if !item.isCorrect { markers.append(.init(qNum: item.qNum, part: item.part, startSec: ts, isWrong: true)) }
+                if !item.isCorrect { markers.append(.init(qNum: item.qNum, part: item.part, startSec: ts)) }
             }
         }
 
@@ -549,12 +546,12 @@ struct ListeningReviewView: View {
 
     private nonisolated static func formatTranscriptGutterLabel(for block: ContentBlock) -> String? {
         if let ts = block.startSec, ts.isFinite { return AudioPlayerFormatting.formatTime(ts) }
-        return block.label.nonEmptyReview.flatMap { $0.count <= 6 ? $0 : nil }
+        return block.label.dsNonEmpty.flatMap { $0.count <= 6 ? $0 : nil }
     }
 
     private nonisolated static func formatTranscriptSpeaker(for block: ContentBlock) -> String? {
-        if let speaker = block.speaker?.nonEmptyReview { return speaker }
-        guard let raw = block.label.nonEmptyReview else { return nil }
+        if let speaker = block.speaker?.dsNonEmpty { return speaker }
+        guard let raw = block.label.dsNonEmpty else { return nil }
         if block.startSec != nil, !raw.contains("["), !raw.contains(":") { return raw }
         return (block.startSec == nil && raw.count > 6) ? raw : nil
     }

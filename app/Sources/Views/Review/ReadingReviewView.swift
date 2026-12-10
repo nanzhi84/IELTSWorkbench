@@ -20,8 +20,7 @@ struct ReadingReviewView: View {
     var observabilityRecorder: ObservabilityRecorder? = nil
     let onDataMutated: () -> Void
     var onClipSaved: (() -> Void)? = nil
-    var onShowNotice: ((String, Bool) -> Void)? = nil
-    var onShowTypedNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
+    var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     private struct PassageScope: Sendable {
         let material: PracticeMaterial
@@ -71,7 +70,6 @@ struct ReadingReviewView: View {
             onLogChanged: { partTracker.reset() },
             onKeyDown: handleKeyDown,
             onApplyCaptureScrollToCards: applyCaptureScrollToCards,
-            onEnsureValidSelection: ensureValidSelection,
             onPartFocusChanged: { _ = applyPartFocusRequestIfReady($0) },
             onSelectQuestion: { selectQuestion($0, forceScrollSource: true, trigger: "card") },
             onSelectQuestionNumber: {
@@ -79,8 +77,7 @@ struct ReadingReviewView: View {
             },
             onTapParaphrase: hasPassageMaterial ? { focusParaphrase($1, for: $0) } : nil,
             paraphraseContextCandidatesProvider: paraphraseContextCandidates,
-            onDataMutated: onDataMutated, onClipSaved: onClipSaved,
-            onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice,
+            onDataMutated: onDataMutated, onClipSaved: onClipSaved, onShowNotice: onShowNotice,
             leftPane: passagePane
         )
         .onDisappear {
@@ -110,7 +107,7 @@ struct ReadingReviewView: View {
         } ?? SourceTextHighlightState(clippedTexts: state.clips.texts)
 
         return ObjectiveReviewSourceClipHost(
-            skill: .reading, log: log, title: passage?.material.title.nonEmptyReview ?? log.testName.nonEmptyReview,
+            skill: .reading, log: log, title: passage?.material.title.dsNonEmpty ?? log.testName.dsNonEmpty,
             topContentInset: DS.Space.splitInset, blocks: passage?.surfaceBlocks ?? [],
             highlightState: highlightState, scrollRequest: state.scrollRequest, hosts: hosts, clipSave: clipSave,
             onTapBlock: { tappedBlockId in
@@ -137,12 +134,12 @@ struct ReadingReviewView: View {
         let blocks = material.contentBlocks
         guard !blocks.isEmpty else { return nil }
         if let anchor {
-            if let targetId = anchor.blockId.nonEmptyReview,
+            if let targetId = anchor.blockId.dsNonEmpty,
                let hit = blocks.first(where: { $0.id.caseInsensitiveCompare(targetId) == .orderedSame }) { return hit }
-            if let targetLabel = anchor.blockLabel.nonEmptyReview, let hit = matchBlock(byParagraphLabel: targetLabel, in: blocks) {
+            if let targetLabel = anchor.blockLabel.dsNonEmpty, let hit = matchBlock(byParagraphLabel: targetLabel, in: blocks) {
                 return hit
             }
-            let quote = anchor.evidenceQuote.trimmedReviewText
+            let quote = anchor.evidenceQuote.dsTrimmed
             if quote.count >= 6, let hit = blocks.first(where: { $0.text.localizedCaseInsensitiveContains(quote) }) { return hit }
         }
         if let label = LegacyReviewRecovery.extractFallbackParagraphLabel(from: cleanStem),
@@ -154,7 +151,7 @@ struct ReadingReviewView: View {
     private nonisolated static func matchBlock(byParagraphLabel rawLabel: String, in blocks: [ContentBlock]) -> ContentBlock? {
         guard let cleaned = ["Paragraph", "Section", "段"].reduce(rawLabel, {
             $0.replacingOccurrences(of: $1, with: "", options: .caseInsensitive)
-        }).nonEmptyReview else { return nil }
+        }).dsNonEmpty else { return nil }
         if let exact = blocks.first(where: {
             $0.id.caseInsensitiveCompare(cleaned) == .orderedSame || $0.label.caseInsensitiveCompare(cleaned) == .orderedSame
         }) { return exact }
@@ -198,12 +195,12 @@ struct ReadingReviewView: View {
             recordPartSwitchIfNeeded(to: item.part, trigger: trigger)
         }
         guard forceScrollSource, let block = renderModel.resolvedBlockByQId[item.id] else { return }
-        let quote = renderModel.anchorsByQId[item.id]?.evidenceQuote.nonEmptyReview
+        let quote = renderModel.anchorsByQId[item.id]?.evidenceQuote.dsNonEmpty
         state.scrollRequest = SourceTextScrollRequest(blockId: block.id, quote: quote)
     }
 
     private func focusParaphrase(_ sourcePhrase: String, for item: QuestionItem) {
-        let trimmed = sourcePhrase.nonEmptyReview
+        let trimmed = sourcePhrase.dsNonEmpty
         state.selectBase(item, hosts: hosts, dismissSourceOnlyIfDraftActive: false, quoteOverride: trimmed)
         recordQuestionClick(item, trigger: "paraphrase")
         recordPartSwitchIfNeeded(to: item.part, trigger: "paraphrase")
@@ -279,7 +276,7 @@ struct ReadingReviewView: View {
         let passages = materials.filter(\.hasContentBlocks).sorted { $0.part < $1.part }.map { m in
             PassageScope(
                 material: m,
-                surfaceBlocks: m.contentBlocks.map { SourceTextBlock(id: $0.id, label: $0.label.nonEmptyReview, text: $0.text) }
+                surfaceBlocks: m.contentBlocks.map { SourceTextBlock(id: $0.id, label: $0.label.dsNonEmpty, text: $0.text) }
             )
         }
         let recoveryBundle = preRecoveredBundle ?? LegacyReviewRecovery.recoverGroups(for: questions, existingMaterials: materials)

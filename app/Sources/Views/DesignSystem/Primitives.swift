@@ -257,26 +257,6 @@ extension DSIconButton {
     }
 }
 
-public struct DSCheckboxButton: View {
-    var isChecked: Bool
-    var label: String
-    var slotWidth: CGFloat = DS.Space.iconFlushSlotWidth
-    var slotHeight: CGFloat = DS.Font.lh20
-    var hitSize: CGFloat = DS.Space.iconHitSize
-    var iconSize: Reicon.OpticalSize = .body
-    var showsHoverFill: Bool = true
-    var action: () -> Void
-
-    public var body: some View {
-        DSIconButton(
-            isChecked ? .tickCircle : .circleEmpty, label: label,
-            layout: .slot(width: slotWidth, height: slotHeight, hitSize: hitSize),
-            iconSize: iconSize, showsHoverFill: showsHoverFill, action: action
-        )
-        .accessibilityAddTraits(isChecked ? .isSelected : [])
-    }
-}
-
 private struct DSFilledButton: View {
     let isPrimary: Bool
     let title: String

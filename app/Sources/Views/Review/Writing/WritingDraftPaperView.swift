@@ -188,7 +188,7 @@ private enum WritingDraftSentenceCache {
         let sentences: [WritingSentenceReview]
     }
 
-    private static let cache = ReviewBoundedCache<CacheKey, PreparedData>(countLimit: 4)
+    private static let cache = BoundedValueCache<CacheKey, PreparedData>(countLimit: 4)
 
     static func prepared(for submissionId: Int64, review: WritingReviewPayload?) -> PreparedData {
         guard let review, !review.sentences.isEmpty else { return .empty }
@@ -196,10 +196,10 @@ private enum WritingDraftSentenceCache {
             let rows = Dictionary(uniqueKeysWithValues: review.sentences.map { sentence -> (Int, PreparedSentenceRow) in
                 let diff = ReviewInlineDiffBuilder.nsInlineDiff(original: sentence.original, fixes: sentence.inlineFixes)
                 let targets = sentence.clippablePhrases.compactMap { item -> ReviewClippableTarget? in
-                    item.phrase.nonEmptyReview.map {
+                    item.phrase.dsNonEmpty.map {
                         .init(
-                            phrase: $0, context: item.context.nonEmptyReview ?? sentence.band7Rewrite,
-                            meaningHint: item.meaningHint.trimmedReviewText
+                            phrase: $0, context: item.context.dsNonEmpty ?? sentence.band7Rewrite,
+                            meaningHint: item.meaningHint.dsTrimmed
                         )
                     }
                 }
@@ -220,7 +220,7 @@ private enum WritingDraftSentenceCache {
                     ))
                 }
                 let detailedInlineFixes = sentence.detailedInlineFixes
-                let trimmedRationale = sentence.rationale.trimmedReviewText
+                let trimmedRationale = sentence.rationale.dsTrimmed
                 let isExpandable = sentence.hasRewrite || !trimmedRationale.isEmpty || !detailedInlineFixes.isEmpty
                 let key = WritingSentenceDiffContentKey(index: sentence.index, original: sentence.original, fixes: sentence.inlineFixes)
                 let candidates = hasCorrected ? [corrected, sentence.original] : [sentence.original]
@@ -296,9 +296,9 @@ private struct WritingSentenceRow: View, Equatable {
                     VStack(alignment: .leading, spacing: DS.Space.s3) {
                         if sentence.hasRewrite {
                             HStack(alignment: .top, spacing: DS.Space.s2) {
-                                ReviewClipSelectableText(
-                                    source: .reading(sentence.band7Rewrite), clippableTargets: preparedRow.clippableTargets,
-                                    wholeUnitMenuTitle: "升档句", sentenceMenuTitle: "升档句", clip: clipContext
+                                ClippableText(
+                                    sentence.band7Rewrite, style: .reading, clippableTargets: preparedRow.clippableTargets,
+                                    menuTitle: "升档句", sentenceMenuTitle: "升档句", clip: clipContext
                                 )
                                 DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .flushSlot) {
                                     triggerUpgradeClip(
@@ -326,11 +326,11 @@ private struct WritingSentenceRow: View, Equatable {
         let rawSel = primary?.phrase ?? sentence.band7Rewrite
         let rawCtx = primary?.context ?? sentence.band7Rewrite
         let rawHint = primary?.meaningHint ?? sentence.rationale
-        guard let cleanSel = rawSel.nonEmptyReview, let cleanCtx = rawCtx.nonEmptyReview else { return }
+        guard let cleanSel = rawSel.dsNonEmpty, let cleanCtx = rawCtx.dsNonEmpty else { return }
         let range = StudyClip.resolveHighlightRange(selectedText: cleanSel, contextSentence: cleanCtx, start: 0, end: cleanSel.count)
         clipContext.onClipSelection(.init(
             selectedText: cleanSel, contextSentence: cleanCtx, highlightStart: range.start,
-            highlightEnd: range.end, noteHint: rawHint.trimmedReviewText, anchorRect: anchorRect
+            highlightEnd: range.end, noteHint: rawHint.dsTrimmed, anchorRect: anchorRect
         ))
     }
 }
@@ -344,7 +344,7 @@ private struct WritingSentenceInlineFixesContent: View {
             items: fixes.enumerated().map { offset, fix in
                 ReviewSentenceFixItem(
                     id: "\(offset)|\(fix.id)", category: fix.category.displayName,
-                    original: fix.originalSlice.trimmedReviewText, replacement: fix.replacement.trimmedReviewText,
+                    original: fix.originalSlice.dsTrimmed, replacement: fix.replacement.dsTrimmed,
                     note: fix.note.trimmingCharacters(in: .whitespacesAndNewlines)
                 )
             },

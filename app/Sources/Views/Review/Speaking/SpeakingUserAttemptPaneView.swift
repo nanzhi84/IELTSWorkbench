@@ -223,9 +223,8 @@ struct SpeakingUserAttemptPaneView: View {
             let contentKey = AnyHashable(SpeakingTranscriptContentKey(
                 turnId: turn.id, transcript: turn.trimmedTranscript, spans: turn.transcriptHighlightSpans
             ))
-            ReviewClipSelectableText(
-                source: .lazyAttributed(contentKey, { Self.makeLegacyTranscriptAttributedString(for: turn) }),
-                wholeUnitMenuTitle: "整段", clip: clipContext
+            ClippableText(
+                contentKey: contentKey, lazyAttributed: { Self.makeLegacyTranscriptAttributedString(for: turn) }, clip: clipContext
             )
         } else if turn.audioAsset(for: .userAnswer) != nil || turn.turn.hasUserAudio {
             Text("原始录音已就绪，等待在 Antigravity 中转录与批改")
@@ -357,13 +356,13 @@ private struct SpeakingSentenceAnnotationsContent: View {
 
     var body: some View {
         let items = unit.detailedAnnotations.enumerated().map { offset, ann in
-            let orig = ann.originalSlice.trimmedReviewText
-            let repl = ann.replacement.trimmedReviewText
+            let orig = ann.originalSlice.dsTrimmed
+            let repl = ann.replacement.dsTrimmed
             let clippablePhrase = repl.isEmpty ? orig : repl
             return ReviewSentenceFixItem(
                 id: "\(offset)|\(ann.id)", category: SpeakingDisplayFormatting.categoryDisplayName(for: ann.category),
                 original: orig, replacement: repl, isHighlightOnly: repl.isEmpty && ann.category == .pronunciation,
-                tip: ann.ipaOrTip.trimmedReviewText, note: ann.note.trimmedReviewText,
+                tip: ann.ipaOrTip.dsTrimmed, note: ann.note.dsTrimmed,
                 canClip: clippablePhrase.count >= 2
             )
         }

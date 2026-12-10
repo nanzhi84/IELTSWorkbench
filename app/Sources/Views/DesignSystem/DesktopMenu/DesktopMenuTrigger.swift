@@ -120,21 +120,6 @@ public struct DesktopMenuButton: View {
     }
 }
 
-extension DesktopMenuButton {
-    init(
-        title: String, trailingChevron: Bool, style: Style = .standard, flushRail: DSFlushRail = .none,
-        compactSlot: Bool = false, maxWidth: CGFloat? = nil, debugId: String? = nil,
-        alignment: DesktopMenuAlignment = .leading, tooltip: String? = nil,
-        onOpenChanged: ((Bool) -> Void)? = nil, nodes: @escaping () -> [DesktopMenuNode]
-    ) {
-        self.init(
-            title: title, chevron: trailingChevron ? .persistent : .none, style: style, flushRail: flushRail,
-            compactSlot: compactSlot, maxWidth: maxWidth, debugId: debugId, alignment: alignment,
-            tooltip: tooltip, onOpenChanged: onOpenChanged, nodes: nodes
-        )
-    }
-}
-
 public struct DesktopMenuIconButton: View {
     private let icon: ReiconName
     private let label: String

@@ -62,9 +62,8 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
             ReviewInlineDiffBuilder.sanitizeClipPayload($0, diffResult: prepared.diffResult)
         }
         return ReviewSelectableTextView(
-            attributedText: prepared.diffResult.attributed, contentKey: prepared.contentKey,
-            clippableTargets: [], clippedTexts: clip.clippedTexts,
-            contextMode: .preferredSentences(prepared.contextCandidates),
+            contentSource: .attributed(prepared.diffResult.attributed), contentKey: prepared.contentKey,
+            clippedTexts: clip.clippedTexts, contextMode: .preferredSentences(prepared.contextCandidates),
             wholeUnitMenuTitle: "原句", sentenceMenuTitle: "所在原句", menuExtras: prepared.menuExtras,
             overlayAnchorRef: clip.overlayAnchorRef, selectionCoordinator: clip.selectionCoordinator,
             onTap: prepared.isExpandable ? onToggle : nil,

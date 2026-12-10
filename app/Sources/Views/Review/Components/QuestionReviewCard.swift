@@ -53,7 +53,7 @@ private struct QuestionReviewRowBody: View, Equatable {
     @State private var isErrorMenuOpen = false
 
     private var item: QuestionItem { card.item }
-    private var trimmedDiagnosis: String { item.agyDiagnosis.trimmedReviewText }
+    private var trimmedDiagnosis: String { item.agyDiagnosis.dsTrimmed }
 
     private var shouldShowErrorPicker: Bool {
         if !item.isCorrect { return true }
@@ -64,10 +64,10 @@ private struct QuestionReviewRowBody: View, Equatable {
     var body: some View {
         let anchor = card.predecodedAnchor ?? item.decodedEvidenceAnchor
         let pairs = (anchor?.paraphrasePairs ?? []).filter {
-            !$0.question.trimmedReviewText.isEmpty && !$0.source.trimmedReviewText.isEmpty
+            !$0.question.dsTrimmed.isEmpty && !$0.source.dsTrimmed.isEmpty
         }
         let hasProse = !trimmedDiagnosis.isEmpty
-        let normalizedCorrect = LegacyReviewRecovery.normalizeAnswerDisplay(item.correctAnswer).nonEmptyReview ?? item.correctAnswer
+        let normalizedCorrect = LegacyReviewRecovery.normalizeAnswerDisplay(item.correctAnswer).dsNonEmpty ?? item.correctAnswer
         let rowKey = AnyHashable(item.id)
         let ctx = card.context
         let selectSelf = { ctx.onSelectQuestion(item) }
@@ -123,7 +123,7 @@ private struct QuestionReviewRowBody: View, Equatable {
             pairs.indices.contains(row.id) ? pairs[row.id] : ParaphrasePair(question: row.left, source: row.right)
         }
         let rows = pairs.enumerated().map {
-            ReviewComparisonRow(id: $0, left: $1.question.trimmedReviewText, right: $1.source.trimmedReviewText)
+            ReviewComparisonRow(id: $0, left: $1.question.dsTrimmed, right: $1.source.dsTrimmed)
         }
         let ctx = card.context
         let isListening = ctx.skill == .listening

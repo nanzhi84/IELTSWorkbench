@@ -113,7 +113,6 @@ public struct PracticeStudioView: View {
             else if !autoCapture.isAwaitingSheetDismissal { autoCapture.finalizeExternalClear() }
         }
         .onDisappear {
-            controller.onAutoCaptureDetected = nil
             controller.onAutoCaptureDetectedWithContext = nil
             controller.onAutoCaptureFailed = nil
             controller.onExplicitReload = nil
@@ -215,12 +214,10 @@ public struct PracticeStudioView: View {
         )
 
         let coordinator = autoCapture
-        let onDetected: (CaptureDraft, String, CaptureRunContext?) -> Void = { draft, fp, ctx in
+        controller.onAutoCaptureDetectedWithContext = { draft, fp, ctx in
             captureRecoveryEvent = nil
             coordinator.handleAutoCaptureDetected(draft: draft, fingerprint: fp, runContext: ctx)
         }
-        controller.onAutoCaptureDetectedWithContext = onDetected
-        controller.onAutoCaptureDetected = { onDetected($0, $1, nil) }
         controller.onAutoCaptureFailed = { captureRecoveryEvent = $0 }
         controller.onExplicitReload = {
             captureRecoveryEvent = nil

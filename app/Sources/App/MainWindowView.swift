@@ -211,8 +211,7 @@ private struct ReviewTabHost: View {
             observabilityRecorder: controller.observabilityRecorder,
             onDataMutated: { controller.notifyDomainMutated(affectsDashboard: true) },
             onClipSaved: { controller.notifyExternalClipSaved() },
-            onShowNotice: { controller.showNotice($0, kind: $1 ? .error : .info) },
-            onShowTypedNotice: { controller.showNotice($0, kind: $1) }
+            onShowNotice: { controller.showNotice($0, kind: $1) }
         )
     }
 }

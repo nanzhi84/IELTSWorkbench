@@ -6,12 +6,12 @@ public typealias ClippableTextContext = ReviewQuestionClipContext
 public struct ClippableText: View {
     public enum Style: Hashable, Sendable {
         case body, bodyStrong, reading, readingStrong
-        var fonts: (swiftUI: Font, ns: NSFont, lineSpacing: CGFloat) {
+        var fonts: (ns: NSFont, lineSpacing: CGFloat) {
             switch self {
-            case .body: (DS.Font.body, DS.Font.nsBody, DS.Font.lineSpacingBodyMultiline)
-            case .bodyStrong: (DS.Font.bodyStrong, DS.Font.nsBodyStrong, DS.Font.lineSpacingBodyMultiline)
-            case .reading: (DS.Font.reading, DS.Font.nsReading, DS.Font.lineSpacingReading)
-            case .readingStrong: (DS.Font.readingStrong, DS.Font.nsReadingStrong, DS.Font.lineSpacingReading)
+            case .body: (DS.Font.nsBody, DS.Font.lineSpacingBodyMultiline)
+            case .bodyStrong: (DS.Font.nsBodyStrong, DS.Font.lineSpacingBodyMultiline)
+            case .reading: (DS.Font.nsReading, DS.Font.lineSpacingReading)
+            case .readingStrong: (DS.Font.nsReadingStrong, DS.Font.lineSpacingReading)
             }
         }
     }
@@ -30,21 +30,19 @@ public struct ClippableText: View {
     private enum Content {
         case plain(String, Style, Tone, DS.TextMark?)
         case attributed(NSAttributedString, AnyHashable)
+        case lazyAttributed(AnyHashable, () -> NSAttributedString)
     }
 
     private let content: Content
     private let maxLines: Int?
+    private let clippableTargets: [ReviewClippableTarget]
     private let menuTitle: String
+    private let sentenceMenuTitle: String
     private let fillsWidth: Bool
-    private let clip: ClippableTextContext?
+    private let clip: ClippableTextContext
     private let onTap: (() -> Void)?
 
     public var body: some View {
-        if let clip { selectableBody(clip: clip) } else { fallbackBody }
-    }
-
-    @ViewBuilder
-    private func selectableBody(clip: ClippableTextContext) -> some View {
         let (source, key): (ReviewSelectableTextView.ContentSource, AnyHashable) = {
             switch content {
             case .plain(let text, let style, let tone, let mark):
@@ -55,59 +53,53 @@ public struct ClippableText: View {
                 return (.plain(spec), AnyHashable(spec))
             case .attributed(let attributed, let contentKey):
                 return (.attributed(attributed), contentKey)
+            case .lazyAttributed(let contentKey, let builder):
+                return (.lazyAttributed(builder), contentKey)
             }
         }()
         let selectable = ReviewSelectableTextView(
-            contentSource: source, contentKey: key, maximumNumberOfLines: maxLines, clippedTexts: clip.clippedTexts,
-            wholeUnitMenuTitle: menuTitle, fillsProposedWidth: fillsWidth, overlayAnchorRef: clip.overlayAnchorRef,
+            contentSource: source, contentKey: key, maximumNumberOfLines: maxLines,
+            clippableTargets: clippableTargets, clippedTexts: clip.clippedTexts,
+            wholeUnitMenuTitle: menuTitle, sentenceMenuTitle: sentenceMenuTitle,
+            fillsProposedWidth: fillsWidth, overlayAnchorRef: clip.overlayAnchorRef,
             selectionCoordinator: clip.selectionCoordinator, onTap: onTap, onClipSelection: clip.onClipSelection,
             onQuickClip: clip.onQuickClip, onClearSelection: clip.onClearSelection, onLookUp: clip.onLookUp
         )
         if fillsWidth { selectable.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) } else { selectable }
-    }
-
-    @ViewBuilder
-    private var fallbackBody: some View {
-        let (textView, lineSpacing): (Text, CGFloat) = {
-            switch content {
-            case .plain(let text, let style, let tone, let mark):
-                let base = Text(text).font(style.fonts.swiftUI).foregroundStyle(tone.colors.swiftUI)
-                return (mark.map { base.textMark($0) } ?? base, style.fonts.lineSpacing)
-            case .attributed(let attributed, _):
-                let swiftUIAttr = (try? AttributedString(attributed, including: \.appKit)) ?? AttributedString(attributed.string)
-                let para = attributed.length > 0
-                    ? attributed.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle : nil
-                return (Text(swiftUIAttr), para?.lineSpacing ?? DS.Font.lineSpacingBodyMultiline)
-            }
-        }()
-        let formatted = textView.lineSpacing(lineSpacing).multilineTextAlignment(.leading)
-            .lineLimit(maxLines).truncationMode(.tail).textSelection(.enabled)
-        let vSized = Group { if maxLines == nil { formatted.fixedSize(horizontal: false, vertical: true) } else { formatted } }
-        let wFramed = Group { if fillsWidth { vSized.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading) } else { vSized } }
-        if let onTap { wFramed.contentShape(Rectangle()).onTapGesture(perform: onTap) } else { wFramed }
     }
 }
 
 extension ClippableText {
     init(
         _ text: String, style: Style = .body, tone: Tone = .ink, mark: DS.TextMark? = nil,
-        maxLines: Int? = nil, menuTitle: String = "整段", fillsWidth: Bool = true,
-        clip: ClippableTextContext?, onTap: (() -> Void)? = nil
+        maxLines: Int? = nil, clippableTargets: [ReviewClippableTarget] = [], menuTitle: String = "整段",
+        sentenceMenuTitle: String = "所在原句", fillsWidth: Bool = true,
+        clip: ClippableTextContext, onTap: (() -> Void)? = nil
     ) {
         self.init(
-            content: .plain(text, style, tone, mark), maxLines: maxLines,
-            menuTitle: menuTitle, fillsWidth: fillsWidth, clip: clip, onTap: onTap
+            content: .plain(text, style, tone, mark), maxLines: maxLines, clippableTargets: clippableTargets,
+            menuTitle: menuTitle, sentenceMenuTitle: sentenceMenuTitle, fillsWidth: fillsWidth, clip: clip, onTap: onTap
         )
     }
 
     init(
         attributed: NSAttributedString, contentKey: AnyHashable, maxLines: Int? = nil,
         menuTitle: String = "整段", fillsWidth: Bool = true,
-        clip: ClippableTextContext?, onTap: (() -> Void)? = nil
+        clip: ClippableTextContext, onTap: (() -> Void)? = nil
     ) {
         self.init(
-            content: .attributed(attributed, contentKey), maxLines: maxLines,
-            menuTitle: menuTitle, fillsWidth: fillsWidth, clip: clip, onTap: onTap
+            content: .attributed(attributed, contentKey), maxLines: maxLines, clippableTargets: [],
+            menuTitle: menuTitle, sentenceMenuTitle: "所在原句", fillsWidth: fillsWidth, clip: clip, onTap: onTap
+        )
+    }
+
+    init(
+        contentKey: AnyHashable, lazyAttributed: @escaping () -> NSAttributedString,
+        menuTitle: String = "整段", sentenceMenuTitle: String = "所在原句", clip: ClippableTextContext
+    ) {
+        self.init(
+            content: .lazyAttributed(contentKey, lazyAttributed), maxLines: nil, clippableTargets: [],
+            menuTitle: menuTitle, sentenceMenuTitle: sentenceMenuTitle, fillsWidth: true, clip: clip, onTap: nil
         )
     }
 }

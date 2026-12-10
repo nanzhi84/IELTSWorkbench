@@ -1,6 +1,10 @@
 import AVFoundation
 import Foundation
 
+extension Double {
+    var positiveFiniteDuration: Double? { (isFinite && self > 0) ? self : nil }
+}
+
 public enum LocalAudioFileValidation: Equatable, Sendable {
     case valid(URL), missing
     case emptyOrDirectory(message: String)
@@ -58,7 +62,7 @@ public final class LocalAudioPlaybackEngine {
         durationLoadTask?.cancel()
         scrubSeekTask?.cancel()
         let box = cleanupBox
-        let run: @Sendable () -> Void = {
+        dsRunOnMain {
             box.cleanupOnMain()
             MainActor.assumeIsolated {
                 let cb = box.onMainDeinit
@@ -66,7 +70,6 @@ public final class LocalAudioPlaybackEngine {
                 cb?()
             }
         }
-        if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 
     private static func cmTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
@@ -106,7 +109,7 @@ public final class LocalAudioPlaybackEngine {
     }
 
     public func resolveItemDuration(from targetPlayer: AVPlayer? = nil) -> Double? {
-        (targetPlayer ?? player)?.currentItem.map { CMTimeGetSeconds($0.duration) }.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        (targetPlayer ?? player)?.currentItem.flatMap { CMTimeGetSeconds($0.duration).positiveFiniteDuration }
     }
 
     public func resolvedPlaybackPositionSeconds(duration: Double) -> Double {
@@ -136,8 +139,7 @@ public final class LocalAudioPlaybackEngine {
             guard !Task.isCancelled, let self, self.playerGeneration == session.generation, isStillCurrent() else { return }
             guard let (isPlayable, cmDuration) = loaded else { return onDecodeError("本地音频无法解码") }
             guard isPlayable else { return onUnplayable("本地音频格式不受支持或已损坏") }
-            let secs = CMTimeGetSeconds(cmDuration)
-            if secs.isFinite && secs > 0 { onDurationLoaded(secs) }
+            if let secs = CMTimeGetSeconds(cmDuration).positiveFiniteDuration { onDurationLoaded(secs) }
         }
     }
 

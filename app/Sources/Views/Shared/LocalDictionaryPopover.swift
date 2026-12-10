@@ -28,7 +28,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         }
     }
 
-    deinit { SharedEventMonitorTokenBox.removeSafely(escapeKeyMonitor) }
+    deinit { WindowKeyDownMonitor.removeMonitorSafely(escapeKeyMonitor) }
 
     public func clearCache() { cache.removeAll() }
 

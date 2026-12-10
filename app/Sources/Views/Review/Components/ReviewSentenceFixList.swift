@@ -33,10 +33,10 @@ public struct ReviewSentenceFixList: View {
     }
 
     private func fixRow(_ item: ReviewSentenceFixItem) -> some View {
-        let cleanOriginal = item.original.trimmedReviewText
-        let cleanReplacement = item.replacement.trimmedReviewText
-        let cleanTip = item.tip.trimmedReviewText
-        let cleanNote = item.note.trimmedReviewText
+        let cleanOriginal = item.original.dsTrimmed
+        let cleanReplacement = item.replacement.dsTrimmed
+        let cleanTip = item.tip.dsTrimmed
+        let cleanNote = item.note.dsTrimmed
         let hasDiffHeader = !cleanOriginal.isEmpty || !cleanReplacement.isEmpty
         let showsClip = item.canClip && onClipItem != nil
         let isRowHovered = isSurfaceActive && hoveredItemId == item.id

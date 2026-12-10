@@ -2,10 +2,9 @@ import SwiftUI
 
 public struct InlineAudioTrigger: View {
     public enum Size: Hashable, Sendable { case regular, compact }
-    public enum Label: Equatable, Sendable { case timestamp(Double) }
 
     private enum LabelSource {
-        case staticLabel(Label)
+        case timestamp(Double)
         case liveClock(AudioPlaybackWholeSecondState, Double?)
     }
 
@@ -21,8 +20,8 @@ public struct InlineAudioTrigger: View {
 
     private var staticDisplayText: String? {
         switch labelSource {
-        case .staticLabel(.timestamp(let s)): AudioPlayerFormatting.formatTime(s)
-        case .liveClock(_, let tot): tot.flatMap { ($0.isFinite && $0 > 0) ? AudioPlayerFormatting.formatTime($0) : nil }
+        case .timestamp(let s): AudioPlayerFormatting.formatTime(s)
+        case .liveClock(_, let tot): tot?.positiveFiniteDuration.map(AudioPlayerFormatting.formatTime)
         }
     }
 
@@ -64,11 +63,11 @@ public struct InlineAudioTrigger: View {
 
 extension InlineAudioTrigger {
     init(
-        label: Label, size: Size = .regular, icon: ReiconName = .play3,
+        timestamp: Double, size: Size = .regular, icon: ReiconName = .play3,
         isReady: Bool, isPlaying: Bool = false, help: String, action: @escaping () -> Void
     ) {
         self.init(
-            labelSource: .staticLabel(label), size: size, icon: icon,
+            labelSource: .timestamp(timestamp), size: size, icon: icon,
             isReady: isReady, isPlaying: isPlaying, help: help, action: action
         )
     }

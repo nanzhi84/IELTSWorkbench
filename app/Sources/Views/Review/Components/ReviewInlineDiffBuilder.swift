@@ -34,7 +34,7 @@ enum ReviewInlineDiffBuilder {
         let hasAppliedFixes: Bool
     }
 
-    private static let cache = ReviewBoundedCache<CacheKey, NSInlineDiffResult>(countLimit: 192)
+    private static let cache = BoundedValueCache<CacheKey, NSInlineDiffResult>(countLimit: 192)
 
     private static func plainFallback(for original: String) -> NSInlineDiffResult {
         let attr = original.isEmpty ? NSAttributedString() : ReviewSelectableTextView.makePlainAttributedString(
@@ -55,7 +55,7 @@ enum ReviewInlineDiffBuilder {
         nsInlineDiff(original: original, edits: annotations.map {
             Edit(
                 originalSlice: $0.originalSlice, replacement: $0.replacement,
-                mode: ($0.replacement.trimmedReviewText.isEmpty && $0.category == .pronunciation) ? .highlight : .replace
+                mode: ($0.replacement.dsTrimmed.isEmpty && $0.category == .pronunciation) ? .highlight : .replace
             )
         })
     }
@@ -75,9 +75,9 @@ enum ReviewInlineDiffBuilder {
                 noteHint: payload.noteHint, anchorRect: payload.anchorRect
             )
         }
-        func norm(_ s: String) -> String { ReviewSentenceExtractor.normalizeSpaces(s).trimmedReviewText }
+        func norm(_ s: String) -> String { ReviewSentenceExtractor.normalizeSpaces(s).dsTrimmed }
         let renderedSpaces = ReviewSentenceExtractor.normalizeSpaces(diffResult.renderedText)
-        let (renderedNorm, contextNorm) = (renderedSpaces.trimmedReviewText, norm(payload.contextSentence))
+        let (renderedNorm, contextNorm) = (renderedSpaces.dsTrimmed, norm(payload.contextSentence))
         let (correctedNorm, originalNorm) = (norm(diffResult.correctedSentence), norm(diffResult.original))
         let fellBack = renderedNorm != correctedNorm && renderedNorm != originalNorm
             && (contextNorm == renderedNorm || (!contextNorm.isEmpty && renderedNorm.contains(contextNorm)
@@ -115,7 +115,7 @@ enum ReviewInlineDiffBuilder {
                         return .init(contextSentence: targetFull, highlightStart: r.start, highlightEnd: r.end)
                     }()
                     return rebuild(
-                        cleanSelected, context: ext.contextSentence.nonEmptyReview ?? targetFull,
+                        cleanSelected, context: ext.contextSentence.dsNonEmpty ?? targetFull,
                         start: ext.highlightStart, end: ext.highlightEnd
                     )
                 }
@@ -125,7 +125,13 @@ enum ReviewInlineDiffBuilder {
            payload.highlightStart >= 0, payload.highlightEnd > payload.highlightStart, payload.highlightEnd <= correctedNorm.count {
             let matched = correctedNorm.index(correctedNorm.startIndex, offsetBy: payload.highlightStart)
                 ..< correctedNorm.index(correctedNorm.startIndex, offsetBy: payload.highlightEnd)
-            if !isWordBoundarySafe(matched, in: correctedNorm, checkEndpoints: true),
+            let sel = correctedNorm[matched]
+            let isSafe = ReviewTextSpanSearch.isWordBoundarySafe(
+                matched, in: correctedNorm,
+                checkLeading: sel.first.map(ReviewTextSpanSearch.isASCIIAlnum) ?? false,
+                checkTrailing: sel.last.map(ReviewTextSpanSearch.isASCIIAlnum) ?? false
+            )
+            if !isSafe,
                let m = ReviewTextSpanSearch.findWordBoundedRange(of: payload.selectedText, in: originalNorm, options: [])
                    ?? ReviewTextSpanSearch.findWordBoundedRange(
                        of: payload.selectedText, in: originalNorm, options: [.caseInsensitive, .diacriticInsensitive]
@@ -144,23 +150,14 @@ enum ReviewInlineDiffBuilder {
         let passes: [(String.CompareOptions, Bool)] = needle.allSatisfy(ReviewTextSpanSearch.isASCIIAlnum)
             ? [([], true), ([.caseInsensitive], true), ([], false), ([.caseInsensitive], false)]
             : [([], false), ([.caseInsensitive], false)]
-        for (options, requireBoundary) in passes {
-            var searchStart = haystack.startIndex
-            while searchStart < haystack.endIndex,
-                  let found = haystack.range(of: needle, options: options, range: searchStart..<haystack.endIndex) {
-                if !existing.contains(where: { $0.overlaps(found) })
-                    && (!requireBoundary || isWordBoundarySafe(found, in: haystack, checkEndpoints: false)) { return found }
-                searchStart = found.upperBound
-            }
-        }
-        return nil
+        return ReviewTextSpanSearch.findRange(of: needle, in: haystack, passes: passes, occupied: existing, checkEndpoints: false)
     }
 
     private static func computeNSInlineDiff(original: String, edits: [Edit]) -> NSInlineDiffResult {
         guard !edits.isEmpty else { return plainFallback(for: original) }
         var matches: [(range: Range<String.Index>, edit: Edit)] = []
         for edit in edits {
-            if let needle = edit.originalSlice.nonEmptyReview,
+            if let needle = edit.originalSlice.dsNonEmpty,
                let found = findNonOverlapping(needle: needle, in: original, existing: matches.map(\.range)) {
                 matches.append((found, edit))
             }
@@ -195,7 +192,7 @@ enum ReviewInlineDiffBuilder {
                 append(String(original[cursor..<range.lowerBound]), kind: .unchanged, attrs: baseAttrs, keepInCorrected: true)
             }
             let slice = String(original[range])
-            let repl = edit.replacement.trimmedReviewText
+            let repl = edit.replacement.dsTrimmed
             if edit.mode == .highlight {
                 append(slice, kind: .highlighted, attrs: highlightedAttrs, keepInCorrected: true)
             } else {
@@ -220,16 +217,6 @@ enum ReviewInlineDiffBuilder {
         var cleaned = ReviewSentenceExtractor.normalizeSpaces(raw)
         while cleaned.contains("  ") { cleaned = cleaned.replacingOccurrences(of: "  ", with: " ") }
         for punct in [".", ",", ";", ":", "?", "!"] { cleaned = cleaned.replacingOccurrences(of: " \(punct)", with: punct) }
-        return cleaned.trimmedReviewText
-    }
-
-    private static func isWordBoundarySafe(_ range: Range<String.Index>, in text: String, checkEndpoints: Bool) -> Bool {
-        let selected = text[range]
-        let isAlnum = ReviewTextSpanSearch.isASCIIAlnum
-        let checkLeading = !checkEndpoints || (selected.first.map(isAlnum) ?? false)
-        let checkTrailing = !checkEndpoints || (selected.last.map(isAlnum) ?? false)
-        if checkLeading && range.lowerBound > text.startIndex && isAlnum(text[text.index(before: range.lowerBound)]) { return false }
-        if checkTrailing && range.upperBound < text.endIndex && isAlnum(text[range.upperBound]) { return false }
-        return true
+        return cleaned.dsTrimmed
     }
 }

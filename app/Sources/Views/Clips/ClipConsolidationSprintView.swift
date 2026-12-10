@@ -191,9 +191,8 @@ struct ClipConsolidationSprintView: View {
         case .loading:
             DSLoadingState().transition(.opacity)
         case .loadError(let message):
-            let trimmed = ClipsHelpers.trimmed(message)
             unifiedStateStage(
-                title: "加载失败", subtitle: trimmed.isEmpty ? nil : trimmed, metrics: [],
+                title: "加载失败", subtitle: message.dsNonEmpty, metrics: [],
                 secondary: ("词句", exitSprint), primary: ("重试", { startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown) })
             )
         case .emptyNoClips:
@@ -229,7 +228,7 @@ struct ClipConsolidationSprintView: View {
         let queueCue = queueInfo.highPriorityCount > 0 ? "高频优先 \(queueInfo.highPriorityCount) 题" : "按权重优先"
         let showProgress = (phase == .active || phase == .summary)
         return IntentRevealContainer(isSelectedOrActive: isSettingsMenuOpen) { isToolbarRevealed in
-            DSPageToolbar(progress: showProgress ? .determinate(progressFraction) : .none) {
+            DSPageToolbar(progress: showProgress ? progressFraction : nil) {
                 DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句 Esc", action: exitSprint)
             } center: {
                 if showProgress && initialUniqueCount > 0 {
@@ -398,7 +397,7 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func promptingActionRow(isPlaying: Bool, isRevealed: Bool) -> some View {
-        let hasTyped = !ClipsHelpers.trimmed(card.typedInput).isEmpty
+        let hasTyped = !card.typedInput.dsTrimmed.isEmpty
         return HStack(alignment: .center, spacing: DS.Space.s2) {
             HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
                 DSIconButton(
@@ -428,7 +427,7 @@ struct ClipConsolidationSprintView: View {
 
     private func revealedStageBody(clip: StudyClip, cache: SprintCardRenderCache) -> some View {
         let isFull = cache.metadata.isFullSentence
-        let trimmedNote = ClipsHelpers.trimmed(clip.note)
+        let trimmedNote = clip.note.dsTrimmed
         let isPlayingPrompt = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
         let isPlayingSentence = speechPlayer.isPlaying(key: "sprint-sentence:\(clip.id)")
         return IntentRevealContainer(
@@ -592,7 +591,7 @@ struct ClipConsolidationSprintView: View {
     // MARK: - Sprint Lifecycle & State Transitions
 
     private func animate(_ duration: Double = 0.14, _ body: () -> Void) {
-        if reduceMotion { body() } else { withAnimation(.easeOut(duration: duration), body) }
+        dsWithMotion(reduceMotion: reduceMotion, duration: duration, body)
     }
 
     private func cancelPendingTasks(load: Bool = true) {
@@ -709,7 +708,7 @@ struct ClipConsolidationSprintView: View {
     private func autoPlayIfAppropriate() {
         guard !isMuted, isActive, let clip = currentItem?.clip else { return }
         let isCueLessSentence = activeMode == .sentenceRecall
-            && ClipsHelpers.trimmed(clip.meaning).isEmpty && ClipsHelpers.trimmed(clip.note).isEmpty
+            && clip.meaning.dsTrimmed.isEmpty && clip.note.dsTrimmed.isEmpty
         if activeMode == .audioDictation || isCueLessSentence { playCurrentAudio(sentence: false) }
     }
 
@@ -742,7 +741,7 @@ struct ClipConsolidationSprintView: View {
 
     private func submitTypedAnswerIfNonEmpty() {
         guard phase == .active, !card.isRevealed, activeMode.requiresTyping, let item = currentItem,
-              !ClipsHelpers.trimmed(card.typedInput).isEmpty
+              !card.typedInput.dsTrimmed.isEmpty
         else { return }
         let eval = StudyClipConsolidationEngine.evaluateTypedAnswer(
             input: card.typedInput, expected: renderCache(for: item.clip).targetText
@@ -897,8 +896,8 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func commitQuickNoteEdit() {
-        let trimmed = ClipsHelpers.trimmed(card.quickNoteDraft)
-        guard let clip = displayedClip, trimmed != ClipsHelpers.trimmed(clip.note) else {
+        let trimmed = card.quickNoteDraft.dsTrimmed
+        guard let clip = displayedClip, trimmed != clip.note.dsTrimmed else {
             closeQuickNoteEditor()
             return
         }
@@ -969,7 +968,7 @@ struct ClipConsolidationSprintView: View {
             if event.keyCode == 49 && mods == .option { return ClipsHelpers.consume(skipTypingAndReveal) }
             if !(isAnswerFieldFocused || isTextInputFocused), isReturn && mods.isEmpty {
                 return ClipsHelpers.consume {
-                    if !ClipsHelpers.trimmed(card.typedInput).isEmpty { submitTypedAnswerIfNonEmpty() }
+                    if !card.typedInput.dsTrimmed.isEmpty { submitTypedAnswerIfNonEmpty() }
                     else { isAnswerFieldFocused = true }
                 }
             }
@@ -1009,9 +1008,9 @@ private struct SprintCardRenderCache {
 
     static func build(from clip: StudyClip, colorScheme: ColorScheme = .light) -> SprintCardRenderCache {
         let metadata = ClipPreparedMetadataCache.shared.metadata(for: clip)
-        let trimmedContext = ClipsHelpers.trimmed(clip.contextSentence)
+        let trimmedContext = clip.contextSentence.dsTrimmed
         let targetText = ClipsHelpers.headword(for: clip, metadata: metadata)
-        let trimmedMeaning = ClipsHelpers.trimmed(clip.meaning)
+        let trimmedMeaning = clip.meaning.dsTrimmed
         let hints = [1, 2].map { StudyClipConsolidationEngine.progressiveHint(for: targetText, level: $0) }
         let blank0 = String(repeating: "_", count: min(max(metadata.cloze.blankLength, 4), 12))
         let highlighted = (!metadata.isFullSentence && metadata.hasDistinctContextSentence)
@@ -1033,7 +1032,7 @@ private struct SprintCardRenderCache {
             clipId: clip.id, isDarkMode: colorScheme == .dark, metadata: metadata, targetText: targetText,
             trimmedContextSentence: trimmedContext, trimmedMeaning: trimmedMeaning,
             maskedMeaning: StudyClipConsolidationEngine.maskSpoiler(in: trimmedMeaning, target: targetText),
-            maskedNote: StudyClipConsolidationEngine.maskSpoiler(in: ClipsHelpers.trimmed(clip.note), target: targetText),
+            maskedNote: StudyClipConsolidationEngine.maskSpoiler(in: clip.note.dsTrimmed, target: targetText),
             speakablePrimaryText: ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata),
             clozeByLevel: clozeByLevel, progressiveHints: hints, highlightedSentence: highlighted
         )

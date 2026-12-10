@@ -242,9 +242,9 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     @ViewBuilder
     private func modelOrStatusBody(for turn: PreparedSpeakingTurn, hasModelText: Bool, isUngradedStatus: Bool) -> some View {
         if hasModelText {
-            ReviewClipSelectableText(
-                source: .reading(turn.trimmedModelAnswer),
-                clippableTargets: turn.modelAnswerClippableTargets, wholeUnitMenuTitle: "整段示范", clip: clipContext
+            ClippableText(
+                turn.trimmedModelAnswer, style: .reading,
+                clippableTargets: turn.modelAnswerClippableTargets, menuTitle: "整段示范", clip: clipContext
             )
         } else if isUngradedStatus {
             Text("已录制 \(recordedTurnCount) / \(totalTurnCount) 题，打开 Antigravity 生成逐题批改、示范作答与整场诊断")
@@ -261,7 +261,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private var sessionDiagnosisBody: some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
         if let review = structuredReview, !review.isEmpty {
-            if let diag = review.executiveDiagnosis.nonEmptyReview { ClippableText(diag, clip: clipContext) }
+            if let diag = review.executiveDiagnosis.dsNonEmpty { ClippableText(diag, clip: clipContext) }
             if !review.criteria.isEmpty {
                 ReviewCriteriaDiagnosisList(
                     items: review.criteria.map {
@@ -284,7 +284,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private func upgradeComparisonTable(for turn: PreparedSpeakingTurn) -> some View {
         let phrases = turn.upgradePhrases
         let rows = phrases.enumerated().map {
-            ReviewComparisonRow(id: $0, left: $1.original.nonEmptyReview ?? "—", right: $1.upgraded)
+            ReviewComparisonRow(id: $0, left: $1.original.dsNonEmpty ?? "—", right: $1.upgraded)
         }
         return ReviewComparisonTable(
             leftHeader: "原表达", rightHeader: "升档表达", rows: rows,
@@ -292,7 +292,7 @@ struct SpeakingModelAndDiagnosisPaneView: View {
         ) { row, isRowHovered in
             if phrases.indices.contains(row.id) {
                 let phrase = phrases[row.id]
-                let hint = phrase.noteHint.trimmedReviewText
+                let hint = phrase.noteHint.dsTrimmed
                 DSIconButton(.frame5, label: "收入", tooltip: hint.isEmpty ? "收入" : "收入：\(hint)", layout: .flushSlot) {
                     let rect = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
                     onClipUpgrade(phrase, rect)
@@ -317,17 +317,17 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private static func enrichUpgradeClipPayload(
         _ payload: ReviewClipSelectionPayload, phrases: [SpeakingUpgradePhrase]
     ) -> ReviewClipSelectionPayload {
-        let cleanContext = payload.contextSentence.trimmedReviewText
-        let existingNote = payload.noteHint.trimmedReviewText
+        let cleanContext = payload.contextSentence.dsTrimmed
+        let existingNote = payload.noteHint.dsTrimmed
         let matchSpec: (context: String, fallbackNote: String)? =
-            phrases.first(where: { $0.upgraded.trimmedReviewText == cleanContext }).map { m in
-                let hint = m.noteHint.trimmedReviewText
-                let orig = m.original.trimmedReviewText
-                return (m.upgradedContextSentence.trimmedReviewText, !hint.isEmpty ? hint : (orig.isEmpty ? "" : "原表达：\(orig)"))
+            phrases.first(where: { $0.upgraded.dsTrimmed == cleanContext }).map { m in
+                let hint = m.noteHint.dsTrimmed
+                let orig = m.original.dsTrimmed
+                return (m.upgradedContextSentence.dsTrimmed, !hint.isEmpty ? hint : (orig.isEmpty ? "" : "原表达：\(orig)"))
             }
-            ?? phrases.first(where: { !$0.original.trimmedReviewText.isEmpty && $0.original.trimmedReviewText == cleanContext }).map { m in
-                let upg = m.upgraded.trimmedReviewText
-                return (m.originalContextSentence.trimmedReviewText, upg.isEmpty ? "" : "升档表达：\(upg)")
+            ?? phrases.first(where: { !$0.original.dsTrimmed.isEmpty && $0.original.dsTrimmed == cleanContext }).map { m in
+                let upg = m.upgraded.dsTrimmed
+                return (m.originalContextSentence.dsTrimmed, upg.isEmpty ? "" : "升档表达：\(upg)")
             }
         guard let matchSpec else { return payload }
         let finalContext = matchSpec.context.isEmpty ? payload.contextSentence : matchSpec.context

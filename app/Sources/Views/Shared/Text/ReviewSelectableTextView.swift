@@ -727,43 +727,6 @@ public struct ReviewSelectableTextView: NSViewRepresentable {
 }
 
 extension ReviewSelectableTextView {
-    init(
-        attributedText: NSAttributedString, contentKey: AnyHashable? = nil,
-        clippableTargets: [ReviewClippableTarget] = [], clippedTexts: [String] = [],
-        contextMode: ReviewSelectionContextMode = .defaultSentence, wholeUnitMenuTitle: String = "整段",
-        sentenceMenuTitle: String = "所在原句", menuExtras: ReviewSelectableContextMenuExtras? = nil,
-        overlayAnchorRef: ReviewOverlayAnchorRef, selectionCoordinator: ReviewTextSelectionCoordinator,
-        onTap: (() -> Void)? = nil, onClipSelection: @escaping (ReviewClipSelectionPayload) -> Void,
-        onQuickClip: ((ReviewClipSelectionPayload) -> Void)? = nil,
-        onClearSelection: @escaping () -> Void, onLookUp: @escaping (String, CGPoint) -> Void
-    ) {
-        self.init(
-            contentSource: .attributed(attributedText), contentKey: contentKey ?? AnyHashable(attributedText),
-            clippableTargets: clippableTargets, clippedTexts: clippedTexts, contextMode: contextMode,
-            wholeUnitMenuTitle: wholeUnitMenuTitle, sentenceMenuTitle: sentenceMenuTitle, menuExtras: menuExtras,
-            overlayAnchorRef: overlayAnchorRef, selectionCoordinator: selectionCoordinator, onTap: onTap,
-            onClipSelection: onClipSelection, onQuickClip: onQuickClip, onClearSelection: onClearSelection, onLookUp: onLookUp
-        )
-    }
-
-    init(
-        contentKey: AnyHashable, attributedTextBuilder: @escaping () -> NSAttributedString,
-        clippedTexts: [String] = [], contextMode: ReviewSelectionContextMode = .defaultSentence,
-        wholeUnitMenuTitle: String = "整段", sentenceMenuTitle: String = "所在原句",
-        overlayAnchorRef: ReviewOverlayAnchorRef, selectionCoordinator: ReviewTextSelectionCoordinator,
-        onTap: (() -> Void)? = nil, onClipSelection: @escaping (ReviewClipSelectionPayload) -> Void,
-        onQuickClip: ((ReviewClipSelectionPayload) -> Void)? = nil,
-        onClearSelection: @escaping () -> Void, onLookUp: @escaping (String, CGPoint) -> Void
-    ) {
-        self.init(
-            contentSource: .lazyAttributed(attributedTextBuilder), contentKey: contentKey,
-            clippedTexts: clippedTexts, contextMode: contextMode, wholeUnitMenuTitle: wholeUnitMenuTitle,
-            sentenceMenuTitle: sentenceMenuTitle, overlayAnchorRef: overlayAnchorRef,
-            selectionCoordinator: selectionCoordinator, onTap: onTap, onClipSelection: onClipSelection,
-            onQuickClip: onQuickClip, onClearSelection: onClearSelection, onLookUp: onLookUp
-        )
-    }
-
     public init(
         plainText: String, font: NSFont = DS.Font.nsBody, color: NSColor = DS.Color.nsInk,
         lineSpacing: CGFloat = DS.Font.lineSpacingBodyMultiline, mark: DS.TextMark? = nil,

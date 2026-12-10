@@ -38,7 +38,7 @@ enum ClipsScopeMenuBuilder {
         let forceBookHierarchy: Bool
     }
 
-    private static let planCache = ReviewBoundedCache<PlanCacheKey, ClipsScopeMenuPlan>(countLimit: 16)
+    private static let planCache = BoundedValueCache<PlanCacheKey, ClipsScopeMenuPlan>(countLimit: 16)
 
     static func preparePlan(
         totalCount: Int, skillGroups: [ClipSkillSourceGroup], forceBookHierarchy: Bool = false
@@ -146,14 +146,13 @@ enum ClipsScopeMenuBuilder {
     }
 
     private static func extractBookTitle(from displayName: String) -> (String, String)? {
-        let trimmed = ClipsHelpers.trimmed(displayName)
+        let trimmed = displayName.dsTrimmed
         guard !trimmed.isEmpty else { return nil }
         let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
         func leafTitle(_ match: NSTextCheckingResult, group: Int) -> String {
             let r = match.range(at: group)
             guard r.location != NSNotFound, let sr = Range(r, in: trimmed) else { return trimmed }
-            let leaf = ClipsHelpers.trimmed(String(trimmed[sr]))
-            return leaf.isEmpty ? trimmed : leaf
+            return String(trimmed[sr]).dsNonEmpty ?? trimmed
         }
         if let m = cambridgeBookRegex?.firstMatch(in: trimmed, range: fullRange) {
             let nr = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)

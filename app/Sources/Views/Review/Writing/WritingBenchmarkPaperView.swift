@@ -16,7 +16,7 @@ struct WritingBenchmarkPaperView: View {
         let review: WritingReviewPayload
     }
 
-    private static let benchmarkCache = ReviewBoundedCache<CacheKey, [[ReviewClippableTarget]]>(countLimit: 4)
+    private static let benchmarkCache = BoundedValueCache<CacheKey, [[ReviewClippableTarget]]>(countLimit: 4)
 
     let submission: WritingSubmission
     let dataEpoch: UInt64
@@ -34,7 +34,7 @@ struct WritingBenchmarkPaperView: View {
     private var hasStructuredRightContent: Bool {
         guard let review else { return false }
         return !review.modelEssay.isEmpty || !review.criteria.isEmpty
-            || !review.nextRules.isEmpty || !review.executiveDiagnosis.trimmedReviewText.isEmpty
+            || !review.nextRules.isEmpty || !review.executiveDiagnosis.dsTrimmed.isEmpty
     }
 
     private func contentVersion(taskType: WritingTaskType?) -> AnyHashable {
@@ -150,15 +150,12 @@ struct WritingBenchmarkPaperView: View {
     // MARK: - Model Essay Paragraph Row (Zero Role Pills)
 
     private func modelParagraphRow(_ paragraph: WritingModelParagraph, targets: [ReviewClippableTarget]) -> some View {
-        ReviewClipSelectableText(
-            source: .reading(paragraph.text),
-            clippableTargets: targets, wholeUnitMenuTitle: "整段", sentenceMenuTitle: "所在原句", clip: clipContext
-        )
+        ClippableText(paragraph.text, style: .reading, clippableTargets: targets, clip: clipContext)
     }
 
     @ViewBuilder
     private var fallbackBody: some View {
-        let trimmedFeedback = submission.feedbackMd.trimmedReviewText
+        let trimmedFeedback = submission.feedbackMd.dsTrimmed
         if submission.status == .submitted && trimmedFeedback.isEmpty {
             DSEmptyState("待批改")
         } else if !trimmedFeedback.isEmpty {
@@ -179,7 +176,7 @@ struct WritingBenchmarkPaperView: View {
     }
 
     private static func criterionDisplayTitle(for criterion: WritingCriterionFeedback, taskType: WritingTaskType) -> String {
-        switch criterion.code.trimmedReviewText.uppercased() {
+        switch criterion.code.dsTrimmed.uppercased() {
         case "TA", "TR": taskType == .task1 ? "任务完成" : "任务回应"
         case "CC": "连贯衔接"
         case "LR": "词汇资源"
@@ -192,12 +189,12 @@ struct WritingBenchmarkPaperView: View {
         benchmarkCache.getOrInsert(CacheKey(submissionId: submissionId, review: review)) {
             var hintsMap: [String: String] = [:]
             for item in review.sentences.flatMap(\.clippablePhrases) {
-                let key = item.phrase.trimmedReviewText.lowercased()
-                if let hint = item.meaningHint.nonEmptyReview, !key.isEmpty, hintsMap[key] == nil { hintsMap[key] = hint }
+                let key = item.phrase.dsTrimmed.lowercased()
+                if let hint = item.meaningHint.dsNonEmpty, !key.isEmpty, hintsMap[key] == nil { hintsMap[key] = hint }
             }
             return review.modelEssay.paragraphs.map { paragraph in
                 ReviewTextSpanSearch.buildClippableTargets(in: paragraph.text, items: paragraph.highlights.map { raw in
-                    let lower = raw.trimmedReviewText.lowercased()
+                    let lower = raw.dsTrimmed.lowercased()
                     let fuzzy = lower.count >= 8
                         ? hintsMap.first { $0.key.contains(lower) || ($0.key.count >= 8 && lower.contains($0.key)) }?.value : nil
                     return (raw, paragraph.text, hintsMap[lower] ?? fuzzy ?? "")

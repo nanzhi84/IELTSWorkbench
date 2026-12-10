@@ -2,8 +2,12 @@ import AppKit
 import SwiftUI
 
 internal final class UncheckedSendableBox<Value>: @unchecked Sendable {
-    let value: Value
+    var value: Value
     init(_ value: Value) { self.value = value }
+}
+
+internal func dsRunOnMain(_ work: @escaping @Sendable () -> Void) {
+    if Thread.isMainThread { work() } else { DispatchQueue.main.async(execute: work) }
 }
 
 @MainActor
@@ -15,9 +19,10 @@ internal final class UnobservedBox<Value>: ObservableObject {
 internal final class BoundedValueCache<Key: Hashable, Value>: @unchecked Sendable {
     private final class KeyBox: NSObject {
         let key: Key
-        init(_ key: Key) { self.key = key }
-        override var hash: Int { key.hashValue }
-        override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox)?.key == key }
+        private let cachedHash: Int
+        init(_ key: Key) { (self.key, cachedHash) = (key, key.hashValue) }
+        override var hash: Int { cachedHash }
+        override func isEqual(_ object: Any?) -> Bool { (object as? KeyBox).map { cachedHash == $0.cachedHash && key == $0.key } ?? false }
     }
     private final class ValueBox: NSObject {
         let value: Value
@@ -26,7 +31,7 @@ internal final class BoundedValueCache<Key: Hashable, Value>: @unchecked Sendabl
     private let cache = NSCache<KeyBox, ValueBox>()
 
     init(countLimit: Int, registerMemoryPurge: Bool = true) {
-        cache.countLimit = countLimit
+        cache.countLimit = max(1, countLimit)
         if registerMemoryPurge {
             ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in self?.cache.removeAllObjects() }
         }
@@ -45,18 +50,12 @@ internal final class BoundedValueCache<Key: Hashable, Value>: @unchecked Sendabl
     }
 }
 
-internal enum SharedEventMonitorTokenBox {
-    static func removeSafely(_ monitor: Any?) {
-        guard let monitor else { return }
-        if Thread.isMainThread { NSEvent.removeMonitor(monitor) }
-        else {
-            let boxed = UncheckedSendableBox(monitor)
-            DispatchQueue.main.async { NSEvent.removeMonitor(boxed.value) }
-        }
-    }
-}
-
 public struct WindowKeyDownMonitor: NSViewRepresentable {
+    nonisolated static func removeMonitorSafely(_ monitor: Any?) {
+        guard let monitor else { return }
+        let boxed = UncheckedSendableBox(monitor)
+        dsRunOnMain { NSEvent.removeMonitor(boxed.value) }
+    }
     var isActive: Bool
     var ignoreWhenTextInputFocused = false
     var handler: (NSEvent) -> Bool
@@ -103,7 +102,7 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
             NSEvent.removeMonitor(monitor)
         }
 
-        deinit { SharedEventMonitorTokenBox.removeSafely(monitor) }
+        deinit { WindowKeyDownMonitor.removeMonitorSafely(monitor) }
     }
 
     public func makeCoordinator() -> Coordinator { Coordinator() }

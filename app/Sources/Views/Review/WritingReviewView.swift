@@ -15,7 +15,7 @@ struct WritingReviewView: View {
 
     private enum ClipPane: Hashable { case left, right, prompt }
 
-    private static let initPayloadCache = ReviewBoundedCache<
+    private static let initPayloadCache = BoundedValueCache<
         SubmissionCacheSignature, (review: WritingReviewPayload?, blocks: [SourceTextBlock])
     >(countLimit: 4)
 
@@ -23,16 +23,15 @@ struct WritingReviewView: View {
     let databaseManager: DatabaseManager
     var refreshToken = 0
     var isActive = true
-    var rightTabStore: SubjectiveReviewRightTabStore? = nil
+    let rightTabStore: SubjectiveReviewRightTabStore
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
-    var onShowNotice: ((String, Bool) -> Void)? = nil
+    var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
-    @StateObject private var promptPopoverBox = ReviewUnobservedBox(WritingPromptPopoverStore())
-    @StateObject private var localRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
-    @StateObject private var expansionBox = ReviewUnobservedBox(ReviewSentenceExpansionStore())
+    @StateObject private var promptPopoverBox = UnobservedBox(WritingPromptPopoverStore())
+    @StateObject private var expansionBox = UnobservedBox(ReviewSentenceExpansionStore())
     @StateObject private var fallbackSurfaceController = SourceTextSurfaceController()
-    @StateObject private var fallbackClearGuard = ReviewUnobservedBox(false)
+    @StateObject private var fallbackClearGuard = UnobservedBox(false)
     @StateObject private var clipHost = ReviewMultiPaneClipCoordinator<ClipPane>(paneBoxes: [
         (.left, SelectionClipHostBox()), (.right, SelectionClipHostBox()), (.prompt, SelectionClipHostBox()),
     ])
@@ -42,7 +41,6 @@ struct WritingReviewView: View {
     @State private var derivedDataEpoch: UInt64 = 1
     @State private var clipState = ReviewClipState()
 
-    private var activeRightTabStore: SubjectiveReviewRightTabStore { rightTabStore ?? localRightTabBox.value }
     private var promptPopoverStore: WritingPromptPopoverStore { promptPopoverBox.value }
     private var expansionStore: ReviewSentenceExpansionStore { expansionBox.value }
     private var isPromptPresented: Bool { promptPopoverStore.isPromptPresented }
@@ -90,7 +88,7 @@ struct WritingReviewView: View {
         let currentSignature = submission.map(SubmissionCacheSignature.init)
         let resolved = submission.map(Self.resolvePayload(for:))
         let sourceTest = submission.map(ReviewRecordHierarchy.writingClipSourceTest(for:)) ?? ""
-        let hasPromptOrChart = submission.map { !$0.promptText.trimmedReviewText.isEmpty || !$0.allImagePaths.isEmpty } ?? false
+        let hasPromptOrChart = submission.map { !$0.promptText.dsTrimmed.isEmpty || !$0.allImagePaths.isEmpty } ?? false
         let matcherId = ObjectIdentifier(ClippedTextMatcher.shared(for: clipState.texts))
 
         SubjectiveReviewSplitShell(
@@ -98,7 +96,7 @@ struct WritingReviewView: View {
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
             leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
-            rightTabStore: activeRightTabStore, onBeforeTabSwitch: dismissAllOverlaysAndSelections, onKeyDown: handleSentenceKeyDown
+            rightTabStore: rightTabStore, onBeforeTabSwitch: dismissAllOverlaysAndSelections, onKeyDown: handleSentenceKeyDown
         ) { sub in
             leftPane(
                 for: sub, resolved: resolved ?? Self.resolvePayload(for: sub),
@@ -131,7 +129,7 @@ struct WritingReviewView: View {
             LocalDictionaryPopoverPresenter.shared.dismiss()
             clipHost.clearAllLookups()
             clipState.reset()
-            activeRightTabStore.reset()
+            rightTabStore.reset()
             requestAuxiliaryReload(resetSelection: true)
         }
         .onChange(of: submission?.testName) { _, _ in requestAuxiliaryReload(resetSelection: false) }
@@ -227,7 +225,7 @@ struct WritingReviewView: View {
     private func rightPane(for sub: WritingSubmission, review: WritingReviewPayload?, sourceTest: String) -> some View {
         paneClipHost(pane: .right, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
             WritingBenchmarkPaperView(
-                submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: activeRightTabStore,
+                submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
         }
@@ -344,7 +342,7 @@ struct WritingReviewView: View {
     }
 
     private nonisolated static func resolveLocalChartPath(_ rawPath: String, databaseManager: DatabaseManager) -> String? {
-        guard let trimmed = rawPath.nonEmptyReview else { return nil }
+        guard let trimmed = rawPath.dsNonEmpty else { return nil }
         let lower = trimmed.lowercased()
         guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return nil }
         if let url = databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed) { return url.standardizedFileURL.path }

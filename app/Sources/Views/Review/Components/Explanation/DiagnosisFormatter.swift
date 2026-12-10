@@ -12,26 +12,26 @@ enum DiagnosisFormatter {
     }
 
     private static func stripAnswerEcho(from diagnosis: String, correctAnswer: String) -> String {
-        var result = diagnosis.trimmedReviewText
+        var result = diagnosis.dsTrimmed
         let variants = normalizedAnswerVariants(from: correctAnswer)
         guard !result.isEmpty, !variants.isEmpty else { return result }
         if let m = leadingAnswerEchoRegex?.firstMatch(in: result, range: NSRange(result.startIndex..., in: result)),
            let (full, inner) = captureRanges(m, in: result) {
-            let remainder = String(result[full.upperBound...]).trimmedReviewText
+            let remainder = String(result[full.upperBound...]).dsTrimmed
             if !remainder.isEmpty && isPureAnswerEcho(String(result[inner]), answerVariants: variants) { result = remainder }
         }
         for m in (answerEchoRegex?.matches(in: result, range: NSRange(result.startIndex..., in: result)) ?? []).reversed() {
             if let (full, inner) = captureRanges(m, in: result),
                parentheticalContainsAnswer(String(result[inner]), answerVariants: variants) { result.removeSubrange(full) }
         }
-        return result.trimmedReviewText
+        return result.dsTrimmed
     }
 
     private static func splitHeadline(_ text: String) -> (headline: String?, rest: String) {
-        let trimmed = text.trimmedReviewText
+        let trimmed = text.dsTrimmed
         guard let periodIdx = trimmed.prefix(maxHeadlineLength).firstIndex(of: "。") else { return (nil, trimmed) }
         let rest = String(trimmed[trimmed.index(after: periodIdx)...])
-        return rest.trimmedReviewText.isEmpty ? (nil, trimmed) : (String(trimmed[...periodIdx]), rest)
+        return rest.dsTrimmed.isEmpty ? (nil, trimmed) : (String(trimmed[...periodIdx]), rest)
     }
 
     @MainActor
@@ -60,7 +60,7 @@ enum DiagnosisFormatter {
     }
 
     private static func normalizedAnswerVariants(from rawAnswer: String) -> [String] {
-        let trimmed = rawAnswer.trimmedReviewText
+        let trimmed = rawAnswer.dsTrimmed
         guard !trimmed.isEmpty else { return [] }
         let parts = trimmed.split(whereSeparator: { "/;；|".contains($0) }).map(String.init)
         var seen = Set<String>()
@@ -71,7 +71,7 @@ enum DiagnosisFormatter {
     }
 
     private static func isPureAnswerEcho(_ inner: String, answerVariants: [String]) -> Bool {
-        let trimmed = inner.trimmedReviewText
+        let trimmed = inner.dsTrimmed
         guard !trimmed.isEmpty, !trimmed.contains(where: { "(（)）".contains($0) }) else { return false }
         let variantSet = Set(answerVariants)
         let norms = trimmed.split(whereSeparator: { "/／;；、|,".contains($0) })

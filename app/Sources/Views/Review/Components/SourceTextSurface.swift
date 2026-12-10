@@ -266,7 +266,7 @@ struct SourceTextSurface: NSViewRepresentable {
 
         func scrollToTarget(blockId: String, quote: String?, animated: Bool) {
             guard let textView, let scrollView, let record = record(forBlockId: blockId) else { return }
-            let targetRange = quote?.nonEmptyReview.flatMap { Self.findSubstringRange($0, inside: record) } ?? record.fullRange
+            let targetRange = quote?.dsNonEmpty.flatMap { Self.findSubstringRange($0, inside: record) } ?? record.fullRange
             guard let rect = GlyphHighlightGeometry.boundingRect(forCharacterRange: targetRange, in: textView) else { return }
             let clipView = scrollView.contentView
             let visibleH = clipView.bounds.height
@@ -316,7 +316,7 @@ struct SourceTextSurface: NSViewRepresentable {
                 document.append(NSAttributedString(string: str, attributes: attrs))
             }
 
-            if let rawTitle = parent.title?.nonEmptyReview {
+            if let rawTitle = parent.title?.dsNonEmpty {
                 let titlePara = NSMutableParagraphStyle()
                 titlePara.lineSpacing = DS.Font.lineSpacingTitle
                 titlePara.paragraphSpacing = DS.Space.s6
@@ -325,7 +325,7 @@ struct SourceTextSurface: NSViewRepresentable {
 
             let timestampFont = DS.Font.nsBody(tabular: true)
             let gutterWidth = DS.Space.hangingGutter
-            let hasAnyGutter = parent.blocks.contains { $0.label?.nonEmptyReview != nil }
+            let hasAnyGutter = parent.blocks.contains { $0.label?.dsNonEmpty != nil }
             textView.hasHangingGutter = hasAnyGutter
             let styles = [(true, false), (false, false), (true, true), (false, true)].map { hasLabel, isLast -> NSParagraphStyle in
                 let style = NSMutableParagraphStyle()
@@ -342,7 +342,7 @@ struct SourceTextSurface: NSViewRepresentable {
             for (idx, block) in parent.blocks.enumerated() {
                 let isLast = idx == parent.blocks.count - 1
                 let fullStart = document.length
-                let trimmedLabel = hasAnyGutter ? block.label?.nonEmptyReview : nil
+                let trimmedLabel = hasAnyGutter ? block.label?.dsNonEmpty : nil
                 let para = styles[(isLast ? 2 : 0) + (trimmedLabel != nil ? 0 : 1)]
 
                 var labelRange: NSRange?
@@ -361,7 +361,7 @@ struct SourceTextSurface: NSViewRepresentable {
                 }
 
                 let contentStart = document.length
-                if let speaker = block.speaker?.nonEmptyReview {
+                if let speaker = block.speaker?.dsNonEmpty {
                     let prefix = speaker.hasSuffix(":") ? "\(speaker) " : "\(speaker): "
                     append(prefix, font: DS.Font.nsReadingStrong, color: DS.Color.nsInk, para: para)
                 }
@@ -463,7 +463,7 @@ struct SourceTextSurface: NSViewRepresentable {
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL, url.scheme == Self.timestampLinkScheme else { return false }
             let queryId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "id" })?.value?.nonEmptyReview
+                .queryItems?.first(where: { $0.name == "id" })?.value?.dsNonEmpty
             guard let blockId = queryId ?? url.host?.removingPercentEncoding,
                   let sec = record(forBlockId: blockId)?.timestampSec
             else { return false }
@@ -474,9 +474,9 @@ struct SourceTextSurface: NSViewRepresentable {
         fileprivate func didFinishSelection(in textView: SourceNSTextView) {
             parent.onSelectionChanged?(buildCurrentSelection(from: textView))
         }
-        fileprivate func blockText(at charIndex: Int) -> String? { recordContaining(charIndex: charIndex)?.text.nonEmptyReview }
+        fileprivate func blockText(at charIndex: Int) -> String? { recordContaining(charIndex: charIndex)?.text.dsNonEmpty }
         fileprivate func contextSentence(from textView: SourceNSTextView) -> String? {
-            buildCurrentSelection(from: textView)?.contextSentence.nonEmptyReview
+            buildCurrentSelection(from: textView)?.contextSentence.dsNonEmpty
         }
 
         fileprivate func didClickCharacterIndex(_ charIndex: Int) {
@@ -487,7 +487,7 @@ struct SourceTextSurface: NSViewRepresentable {
         fileprivate func triggerQuickClip(from textView: SourceNSTextView, wholeSentence: Bool = false) {
             guard let sel = buildCurrentSelection(from: textView) else { return }
             if wholeSentence {
-                guard let sentence = sel.contextSentence.nonEmptyReview else { return }
+                guard let sentence = sel.contextSentence.dsNonEmpty else { return }
                 parent.onQuickClipShortcut?(SourceTextSelection(
                     selectedText: sentence, contextSentence: sentence, highlightStart: 0, highlightEnd: sentence.count,
                     blockId: sel.blockId, anchorRect: sel.anchorRect
@@ -502,7 +502,7 @@ struct SourceTextSurface: NSViewRepresentable {
             let selRange = textView.selectedRange()
             let nsString = textView.string as NSString
             guard selRange.length > 0, isValid(selRange, inLength: nsString.length),
-                  let trimmedSelected = ReviewSentenceExtractor.normalizeSpaces(nsString.substring(with: selRange)).nonEmptyReview
+                  let trimmedSelected = ReviewSentenceExtractor.normalizeSpaces(nsString.substring(with: selRange)).dsNonEmpty
             else { return nil }
 
             let trimmedRange = GlyphHighlightGeometry.trimmedWhitespaceRange(selRange, in: nsString) ?? selRange
@@ -534,21 +534,12 @@ struct SourceTextSurface: NSViewRepresentable {
         }
 
         private func recordContaining(charIndex: Int) -> BlockRangeRecord? {
-            var lo = 0
-            var hi = blockRecords.count - 1
-            while lo <= hi {
-                let mid = (lo + hi) / 2
-                let record = blockRecords[mid]
-                let start = record.fullRange.location
-                if charIndex < start { hi = mid - 1 }
-                else if charIndex > start + record.fullRange.length { lo = mid + 1 }
-                else { return record }
-            }
-            return nil
+            let idx = blockRecords.partitionPoint { $0.fullRange.location + $0.fullRange.length >= charIndex }
+            return (idx < blockRecords.count && charIndex >= blockRecords[idx].fullRange.location) ? blockRecords[idx] : nil
         }
 
         private func findBestSubstringRange(_ query: String, preferredBlockId: String?) -> NSRange? {
-            guard let trimmed = query.nonEmptyReview else { return nil }
+            guard let trimmed = query.dsNonEmpty else { return nil }
             if let preferred = record(forBlockId: preferredBlockId),
                let hit = Self.findSubstringRange(trimmed, inside: preferred) { return hit }
             return blockRecords.lazy.compactMap { Self.findSubstringRange(trimmed, inside: $0) }.first
@@ -557,11 +548,9 @@ struct SourceTextSurface: NSViewRepresentable {
         private static func matchesWordBoundaries(
             _ range: Range<String.Index>, in haystack: String, entry: ClippedTextMatcher.CompiledNeedle
         ) -> Bool {
-            let leadingOK = !entry.checkLeading || range.lowerBound == haystack.startIndex
-                || !ReviewSelectableTextView.isASCIIWordChar(haystack[haystack.index(before: range.lowerBound)])
-            let trailingOK = !entry.checkTrailing || range.upperBound == haystack.endIndex
-                || !ReviewSelectableTextView.isASCIIWordChar(haystack[range.upperBound])
-            return leadingOK && trailingOK
+            ReviewTextSpanSearch.isWordBoundarySafe(
+                range, in: haystack, checkLeading: entry.checkLeading, checkTrailing: entry.checkTrailing, allowUnderscore: true
+            )
         }
 
         private func findAllClippedRanges(
@@ -617,7 +606,7 @@ private struct BlockRangeRecord {
 }
 
 private enum SourceTextRegexCache {
-    private static let cache = ReviewBoundedCache<String, NSRegularExpression?>(countLimit: 128)
+    private static let cache = BoundedValueCache<String, NSRegularExpression?>(countLimit: 128)
 
     static func flexibleWhitespaceRegex(for trimmed: String) -> NSRegularExpression? {
         guard !trimmed.isEmpty, trimmed.count <= 400 else { return nil }

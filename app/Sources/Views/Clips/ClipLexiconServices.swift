@@ -17,12 +17,12 @@ final class LocalDictionaryPhonetics {
 
     private static let edgeTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’()[].,;:"))
     private static let lookupQueue = DispatchQueue(label: "ielts.workbench.clips.dictionary-phonetics", qos: .utility)
-    private let cache = ReviewBoundedCache<CacheKey, PhoneticFormatter.ParsedPronunciation?>(countLimit: 128)
+    private let cache = BoundedValueCache<CacheKey, PhoneticFormatter.ParsedPronunciation?>(countLimit: 128)
     private var inFlightTasks: [CacheKey: Task<PhoneticFormatter.ParsedPronunciation?, Never>] = [:]
     private init() {}
 
     static func lookupKey(for term: String, accent: ClipSpeechAccent) -> String {
-        let cleaned = ClipsHelpers.trimmed(term)
+        let cleaned = term.dsTrimmed
         return cleaned.isEmpty ? "" : "\(cleaned.lowercased())|\(accent.rawValue)"
     }
 
@@ -32,13 +32,13 @@ final class LocalDictionaryPhonetics {
         let key = Self.lookupKey(for: term, accent: accent)
         if !key.isEmpty && resolvedKey == key { return resolved }
         guard let cleaned = Self.normalizeLookupTerm(term) else { return nil }
-        return cache.value(forKey: CacheKey(term: cleaned.lowercased(), accent: accent)) ?? nil
+        return cache.value(for: CacheKey(term: cleaned.lowercased(), accent: accent)) ?? nil
     }
 
     func resolvePronunciation(for term: String, preferredAccent: ClipSpeechAccent) async -> PhoneticFormatter.ParsedPronunciation? {
         guard let cleaned = Self.normalizeLookupTerm(term) else { return nil }
         let key = CacheKey(term: cleaned.lowercased(), accent: preferredAccent)
-        if let hit = cache.value(forKey: key) { return hit }
+        if let hit = cache.value(for: key) { return hit }
         if let existing = inFlightTasks[key] { return await existing.value }
 
         let task = Task<PhoneticFormatter.ParsedPronunciation?, Never> {
@@ -56,7 +56,7 @@ final class LocalDictionaryPhonetics {
         inFlightTasks[key] = task
         let resolved = await task.value
         if inFlightTasks[key] == task { inFlightTasks.removeValue(forKey: key) }
-        cache.set(resolved, forKey: key)
+        cache.set(resolved, for: key)
         return resolved
     }
 
@@ -115,14 +115,10 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
         pendingSpeakTask?.cancel()
         guard let synth = synthesizer else { return }
         synth.delegate = nil
-        let stopSynth = { (s: AVSpeechSynthesizer) in
-            s.delegate = nil
-            if s.isSpeaking || s.isPaused { s.stopSpeaking(at: .immediate) }
-        }
-        if Thread.isMainThread { stopSynth(synth) }
-        else {
-            let boxed = ClipUncheckedSendableBox(value: synth)
-            DispatchQueue.main.async { stopSynth(boxed.value) }
+        let boxed = UncheckedSendableBox(synth)
+        dsRunOnMain {
+            boxed.value.delegate = nil
+            if boxed.value.isSpeaking || boxed.value.isPaused { boxed.value.stopSpeaking(at: .immediate) }
         }
     }
 
@@ -150,7 +146,7 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     }
 
     func play(key: String, text: String, isSentence: Bool, toggleIfActive: Bool = false) {
-        let trimmed = ClipsHelpers.trimmed(text)
+        let trimmed = text.dsTrimmed
         guard !trimmed.isEmpty else { return }
         if toggleIfActive && activePlaybackKey == key {
             stop()

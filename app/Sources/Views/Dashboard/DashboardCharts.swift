@@ -239,7 +239,7 @@ private final class TrendChartHoverState: ObservableObject {
 struct DashboardTrendChartView: View, Equatable {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
-    @State private var hoverBox = ReviewUnobservedBox(TrendChartHoverState())
+    @State private var hoverBox = UnobservedBox(TrendChartHoverState())
 
     static func == (lhs: DashboardTrendChartView, rhs: DashboardTrendChartView) -> Bool {
         lhs.prepared == rhs.prepared && lhs.selectedSkill == rhs.selectedSkill

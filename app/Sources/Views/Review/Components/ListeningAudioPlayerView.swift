@@ -17,16 +17,11 @@ struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
         return "\(part)-\(qNum)-\(safeTenths)"
     }
 
-    let qNum: Int
-    let part: Int
+    let qNum, part: Int
     let startSec: Double
-    let isWrong: Bool
 
-    init(qNum: Int, part: Int, startSec: Double, isWrong: Bool) {
-        self.qNum = qNum
-        self.part = part
-        self.startSec = startSec.isFinite ? max(0, startSec) : 0
-        self.isWrong = isWrong
+    init(qNum: Int, part: Int, startSec: Double) {
+        (self.qNum, self.part, self.startSec) = (qNum, part, LocalAudioPlaybackEngine.finiteNonNegative(startSec))
     }
 }
 
@@ -310,7 +305,7 @@ final class ListeningAudioController: ObservableObject {
     }
 
     private func setCurrentTime(_ seconds: Double, forceNotify: Bool = true) {
-        let safe = seconds.isFinite ? max(0, seconds) : 0
+        let safe = LocalAudioPlaybackEngine.finiteNonNegative(seconds)
         let timeDeltaChanged = engine.updateClocks(safe)
         if forceNotify || timeDeltaChanged { onCurrentTimeChanged?(safe) }
     }
@@ -378,7 +373,7 @@ final class ListeningAudioController: ObservableObject {
     }
 
     private func resolvedPlaybackPositionSeconds() -> Double { engine.resolvedPlaybackPositionSeconds(duration: duration) }
-    private func clamped(_ seconds: Double) -> Double { engine.clampTime(seconds, duration: duration.isFinite ? duration : 0) }
+    private func clamped(_ seconds: Double) -> Double { engine.clampTime(seconds, duration: duration) }
 
     private func openActiveSpan(at startSec: Double, trigger: String) {
         guard let logId = activeLogId, startSec.isFinite else {
@@ -434,7 +429,6 @@ struct ListeningAudioPlayerView: View {
     @ObservedObject var controller: ListeningAudioController
     var parts: [AudioPartSegment] = []
     var markers: [AudioQuestionMarker] = []
-    var cleanupOnDisappear = true
     var onSelectPart: ((Int) -> Void)? = nil
     var onSelectMarker: ((AudioQuestionMarker) -> Void)? = nil
 
@@ -459,9 +453,8 @@ struct ListeningAudioPlayerView: View {
 
     var body: some View {
         let ready = controller.isReady
-        let visible = markers.filter(\.isWrong)
         let currentMarkers = (controller.usesCombinedSingleFile || parts.count <= 1)
-            ? visible : visible.filter { $0.part == controller.activePart }
+            ? markers : markers.filter { $0.part == controller.activePart }
         let scrubberMarkers = currentMarkers.map {
             AudioScrubberMarker(
                 id: $0.id, seconds: $0.startSec,
@@ -493,6 +486,6 @@ struct ListeningAudioPlayerView: View {
         }
         .padding(.top, DS.Space.splitInset).padding(.horizontal, DS.Space.splitInset)
         .padding(.bottom, DS.Space.s4).background(DS.Color.canvas)
-        .onDisappear { if cleanupOnDisappear { controller.cleanup() } else { controller.cancelPendingScrub() } }
+        .onDisappear { controller.cleanup() }
     }
 }

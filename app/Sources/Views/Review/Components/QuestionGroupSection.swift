@@ -77,8 +77,8 @@ private enum QuestionGroupSheetCache {
         let validQuestionNumbers: [Int]
     }
 
-    private static let sheetCache = ReviewBoundedCache<SheetKey, CachedGroupSheetModel>(countLimit: 48)
-    private static let itemMetaCache = ReviewBoundedCache<ItemMetaKey, CachedQuestionSheetItem>(countLimit: 192)
+    private static let sheetCache = BoundedValueCache<SheetKey, CachedGroupSheetModel>(countLimit: 48)
+    private static let itemMetaCache = BoundedValueCache<ItemMetaKey, CachedQuestionSheetItem>(countLimit: 192)
 
     static func model(
         effectiveGroupType: String, rawInstruction: String, trimmedSharedStem: String,
@@ -166,13 +166,13 @@ public struct QuestionGroupSection: View, Equatable {
             && lhs.context == rhs.context && lhs.dataEpoch == rhs.dataEpoch
     }
 
-    private var trimmedSharedStem: String { group.sharedStem.trimmedReviewText }
+    private var trimmedSharedStem: String { group.sharedStem.dsTrimmed }
     private var qStart: Int { group.qStart > 0 ? group.qStart : (allGroupQuestions.first?.qNum ?? 0) }
     private var qEnd: Int { group.qEnd > 0 ? group.qEnd : (allGroupQuestions.last?.qNum ?? qStart) }
     private var selectedQNumInGroup: Int? { selectedQuestionId.flatMap { id in allGroupQuestions.first { $0.id == id }?.qNum } }
 
     private var effectiveGroupType: String {
-        let raw = group.questionType.trimmedReviewText.lowercased()
+        let raw = group.questionType.dsTrimmed.lowercased()
         if raw == "multi_mcq" || raw == "multiple_selection" {
             let lower = group.instruction.lowercased()
             let explicitlyMulti = ["choose two", "choose three", "which two", "which three"].contains(where: lower.contains)
@@ -504,7 +504,7 @@ public struct QuestionGroupSection: View, Equatable {
     }
 
     private func resolvedQuestionStem(for item: QuestionItem) -> String {
-        recoveryBundle.cleanStemByQNum[item.qNum]?.nonEmptyReview
+        recoveryBundle.cleanStemByQNum[item.qNum]?.dsNonEmpty
             ?? QuestionPromptClue.extract(qNum: item.qNum, questionText: item.questionText)
     }
 

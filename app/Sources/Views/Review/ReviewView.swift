@@ -71,34 +71,31 @@ private struct SegmentRecordStore<Record: Identifiable> where Record.ID == Int64
 
 @MainActor
 private final class ReviewDwellTracker {
-    private final class TokenBox: @unchecked Sendable { var token: UInt64? }
-
     private weak var recorder: ObservabilityRecorder?
     private var currentRecord: ActiveReviewRecord?
     private var accumulatedActiveSec: TimeInterval = 0
     private var activeResumeUptime: TimeInterval?
     private var isAppActive = true
     private var isWindowVisible = true
-    private let tokenBox = TokenBox()
+    private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
     private var isForegroundCounting: Bool { isAppActive && isWindowVisible }
 
     deinit {
         let box = tokenBox
-        if Thread.isMainThread { MainActor.assumeIsolated { Self.unregister(box) } }
-        else { DispatchQueue.main.async { MainActor.assumeIsolated { Self.unregister(box) } } }
+        dsRunOnMain { MainActor.assumeIsolated { Self.unregister(box) } }
     }
 
-    private static func unregister(_ box: TokenBox) {
-        guard let token = box.token else { return }
-        box.token = nil
+    private static func unregister(_ box: UncheckedSendableBox<UInt64?>) {
+        guard let token = box.value else { return }
+        box.value = nil
         ObservabilityLifecycleBridge.shared.unregister(token)
     }
 
     func attach(recorder: ObservabilityRecorder?) {
         self.recorder = recorder
         isAppActive = NSApp?.isActive ?? true
-        guard tokenBox.token == nil else { return }
-        tokenBox.token = ObservabilityLifecycleBridge.shared.register(
+        guard tokenBox.value == nil else { return }
+        tokenBox.value = ObservabilityLifecycleBridge.shared.register(
             onResignActive: { [weak self] in self?.pauseForAppResign() },
             onBecomeActive: { [weak self] in self?.resumeForAppActive() },
             onVisibilityChanged: { [weak self] in self?.setWindowVisibility(isVisible: $0) },
@@ -169,31 +166,28 @@ public struct ReviewView: View {
     @Binding private var selectedSegment: ReviewSegment
     @Binding private var listeningErrorFilter: String?
     @Binding private var readingErrorFilter: String?
-    private let usesExternalReadingErrorFilter: Bool
     private let refreshToken: Int
     private let isActive: Bool
     private let navigationRequest: ReviewNavigationRequest?
     private let observabilityRecorder: ObservabilityRecorder?
     private let onDataMutated: () -> Void
     private let onClipSaved: (() -> Void)?
-    private let onShowNotice: ((_ message: String, _ isError: Bool) -> Void)?
-    private let onShowTypedNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
+    private let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var segmentTabNamespace
 
     @State private var listeningOnlyWrong = true
     @State private var readingOnlyWrong = true
-    @State private var localReadingErrorFilter: String?
 
     @State private var listeningStore = SegmentRecordStore<PracticeLog>()
     @State private var readingStore = SegmentRecordStore<PracticeLog>()
     @State private var writingStore = SegmentRecordStore<WritingSubmission>()
     @State private var speakingStore = SegmentRecordStore<SpeakingSession>()
 
-    @StateObject private var writingRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
-    @StateObject private var speakingRightTabBox = ReviewUnobservedBox(SubjectiveReviewRightTabStore())
-    @StateObject private var memoryEvictionBox = ReviewUnobservedBox<ViewsMemoryEvictionToken?>(nil)
+    @StateObject private var writingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
+    @StateObject private var speakingRightTabBox = UnobservedBox(SubjectiveReviewRightTabStore())
+    @StateObject private var memoryEvictionBox = UnobservedBox<ViewsMemoryEvictionToken?>(nil)
 
     @State private var mountedSegments: Set<ReviewSegment>
     @State private var loadedSegments: Set<ReviewSegment> = []
@@ -209,17 +203,15 @@ public struct ReviewView: View {
 
     public init(
         databaseManager: DatabaseManager, selectedSegment: Binding<ReviewSegment>,
-        listeningErrorFilter: Binding<String?>, readingErrorFilter: Binding<String?>? = nil,
+        listeningErrorFilter: Binding<String?>, readingErrorFilter: Binding<String?>,
         refreshToken: Int, isActive: Bool = true, navigationRequest: ReviewNavigationRequest? = nil,
         observabilityRecorder: ObservabilityRecorder? = nil, onDataMutated: @escaping () -> Void,
-        onClipSaved: (() -> Void)? = nil, onShowNotice: ((_ message: String, _ isError: Bool) -> Void)? = nil,
-        onShowTypedNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
+        onClipSaved: (() -> Void)? = nil, onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
     ) {
         self.databaseManager = databaseManager
         _selectedSegment = selectedSegment
         _listeningErrorFilter = listeningErrorFilter
-        _readingErrorFilter = readingErrorFilter ?? .constant(nil)
-        usesExternalReadingErrorFilter = readingErrorFilter != nil
+        _readingErrorFilter = readingErrorFilter
         self.refreshToken = refreshToken
         self.isActive = isActive
         self.navigationRequest = navigationRequest
@@ -227,12 +219,7 @@ public struct ReviewView: View {
         self.onDataMutated = onDataMutated
         self.onClipSaved = onClipSaved
         self.onShowNotice = onShowNotice
-        self.onShowTypedNotice = onShowTypedNotice
         _mountedSegments = State(initialValue: [selectedSegment.wrappedValue])
-    }
-
-    private var activeReadingErrorFilter: Binding<String?> {
-        usesExternalReadingErrorFilter ? $readingErrorFilter : $localReadingErrorFilter
     }
 
     private var activeRecordKey: ActiveReviewRecord? {
@@ -337,7 +324,7 @@ public struct ReviewView: View {
         .onChange(of: speakingStore.selectedId) { _, _ in speakingRightTabBox.value.reset() }
         .onChange(of: listeningErrorFilter) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: true) }
         .onChange(of: listeningOnlyWrong) { _, _ in handleFilterFocus(.listening, reloadIfUnloaded: false) }
-        .onChange(of: activeReadingErrorFilter.wrappedValue) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
+        .onChange(of: readingErrorFilter) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: true) }
         .onChange(of: readingOnlyWrong) { _, _ in handleFilterFocus(.reading, reloadIfUnloaded: false) }
     }
 
@@ -359,7 +346,7 @@ public struct ReviewView: View {
 
     private func handleFilterFocus(_ skill: Skill, reloadIfUnloaded: Bool) {
         let segment: ReviewSegment = skill == .reading ? .reading : .listening
-        let code = skill == .reading ? activeReadingErrorFilter.wrappedValue : listeningErrorFilter
+        let code = skill == .reading ? readingErrorFilter : listeningErrorFilter
         guard let code, !code.isEmpty else { return }
         if reloadIfUnloaded && isExplicitNavigationActive(for: segment) { return }
         guard isActive else {
@@ -487,14 +474,14 @@ public struct ReviewView: View {
     }
 
     private static func hasSubjectiveDiagnosis(reviewJSON: String, fallbackMd: String) -> Bool {
-        let trimmed = reviewJSON.trimmedReviewText
-        return (!trimmed.isEmpty && trimmed != "{}") || !fallbackMd.trimmedReviewText.isEmpty
+        let trimmed = reviewJSON.dsTrimmed
+        return (!trimmed.isEmpty && trimmed != "{}") || !fallbackMd.dsTrimmed.isEmpty
     }
 
     private var objectiveFilterSpec: (skill: Skill, onlyWrong: Binding<Bool>, errorFilter: Binding<String?>)? {
         switch selectedSegment {
         case .listening: (.listening, $listeningOnlyWrong, $listeningErrorFilter)
-        case .reading: (.reading, $readingOnlyWrong, activeReadingErrorFilter)
+        case .reading: (.reading, $readingOnlyWrong, $readingErrorFilter)
         case .writing, .speaking: nil
         }
     }
@@ -546,18 +533,16 @@ public struct ReviewView: View {
                     onlyWrong: $listeningOnlyWrong, selectedErrorType: $listeningErrorFilter,
                     refreshToken: childRefreshToken, isActive: segActive,
                     partFocusRequest: partFocusRequests[.listening], observabilityRecorder: observabilityRecorder,
-                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved,
-                    onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
                 )
             }
             mountedSegment(.reading, in: mounted) { segActive in
                 ReadingReviewView(
                     log: readingStore.selected, databaseManager: databaseManager,
-                    onlyWrong: $readingOnlyWrong, selectedErrorType: activeReadingErrorFilter,
+                    onlyWrong: $readingOnlyWrong, selectedErrorType: $readingErrorFilter,
                     refreshToken: childRefreshToken, isActive: segActive,
                     partFocusRequest: partFocusRequests[.reading], observabilityRecorder: observabilityRecorder,
-                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved,
-                    onShowNotice: onShowNotice, onShowTypedNotice: onShowTypedNotice
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
                 )
             }
             mountedSegment(.writing, in: mounted) { segActive in
@@ -654,7 +639,7 @@ public struct ReviewView: View {
         switch segment {
         case .listening, .reading:
             let skill: Skill = segment == .listening ? .listening : .reading
-            let filterCode = segment == .listening ? listeningErrorFilter : activeReadingErrorFilter.wrappedValue
+            let filterCode = segment == .listening ? listeningErrorFilter : readingErrorFilter
             startSegmentLoad(segment, fetch: { try db.fetchPracticeLogs(skill: skill) }) { fetched in
                 let autoFocus: (Skill, String?)? = autoFocusErrorFilter ? (skill, filterCode) : nil
                 let setFocus: (ReviewPartFocusRequest) -> Void = { partFocusRequests[skill] = $0 }
@@ -697,7 +682,7 @@ public struct ReviewView: View {
                 apply(fetched)
             case .failure(let error):
                 if !loadedSegments.contains(segment) { failedSegments.insert(segment) }
-                onShowNotice?("加载\(label)记录列表失败：\(error.localizedDescription)", true)
+                onShowNotice?("加载\(label)记录列表失败：\(error.localizedDescription)", .error)
             }
         }
     }
@@ -720,7 +705,7 @@ public struct ReviewView: View {
     }
 
     private func focusFirstLogMatchingAsync(skill: Skill, errorCode: String) {
-        guard let trimmed = errorCode.nonEmptyReview else { return }
+        guard let trimmed = errorCode.dsNonEmpty else { return }
         let onlyWrong = skill == .reading ? readingOnlyWrong : listeningOnlyWrong
         let preferredId = skill == .reading ? readingStore.selectedId : listeningStore.selectedId
         let db = databaseManager
@@ -732,7 +717,7 @@ public struct ReviewView: View {
                 guard let matchedId else { return }
                 if skill == .reading { readingStore.selectedId = matchedId } else { listeningStore.selectedId = matchedId }
             case .failure(let error):
-                onShowNotice?("定位错因记录失败：\(error.localizedDescription)", true)
+                onShowNotice?("定位错因记录失败：\(error.localizedDescription)", .error)
             }
         }
     }
