@@ -5,12 +5,12 @@ import SwiftUI
 
 /// Bounded-cache AppKit `NSAttributedString` inline diff builder & clip payload sanitizer
 /// shared by `WritingDraftPaperView` and `SpeakingUserAttemptPaneView`.
-public enum ReviewInlineDiffBuilder {
-    public struct Edit: Hashable, Sendable {
-        public enum Mode: Hashable, Sendable { case replace, highlight }
-        public let originalSlice: String
-        public let replacement: String
-        public var mode: Mode = .replace
+enum ReviewInlineDiffBuilder {
+    struct Edit: Hashable, Sendable {
+        enum Mode: Hashable, Sendable { case replace, highlight }
+        let originalSlice: String
+        let replacement: String
+        var mode: Mode = .replace
     }
 
     private struct CacheKey: Hashable, Sendable {
@@ -18,28 +18,27 @@ public enum ReviewInlineDiffBuilder {
         let edits: [Edit]
     }
 
-    public struct DiffSegment: Equatable, Sendable {
-        public enum Kind: Equatable, Sendable { case unchanged, highlighted, removed, separator, added }
-        public let kind: Kind
-        public let text: String
-        public let charStart: Int
-        public let charEnd: Int
+    struct DiffSegment: Equatable, Sendable {
+        enum Kind: Equatable, Sendable { case unchanged, highlighted, removed, separator, added }
+        let kind: Kind
+        let text: String
+        let charStart: Int
+        let charEnd: Int
     }
 
-    public struct NSInlineDiffResult: @unchecked Sendable {
-        public let original: String
-        public let attributed: NSAttributedString
-        public let renderedText: String
-        public let correctedSentence: String
-        public let segments: [DiffSegment]
-        public let hasAppliedFixes: Bool
-        public var correctedTranscript: String { correctedSentence }
+    struct NSInlineDiffResult: @unchecked Sendable {
+        let original: String
+        let attributed: NSAttributedString
+        let renderedText: String
+        let correctedSentence: String
+        let segments: [DiffSegment]
+        let hasAppliedFixes: Bool
     }
 
     private static let cache = ReviewBoundedCache<CacheKey, NSInlineDiffResult>(countLimit: 192)
 
-    public static func plainFallback(for original: String) -> NSInlineDiffResult {
-        let attr = ReviewSelectableTextView.makePlainAttributedString(
+    private static func plainFallback(for original: String) -> NSInlineDiffResult {
+        let attr = original.isEmpty ? NSAttributedString() : ReviewSelectableTextView.makePlainAttributedString(
             original, font: DS.Font.nsReading, color: DS.Color.nsInk, lineSpacing: DS.Font.lineSpacingReading
         )
         let segs = original.isEmpty ? [] : [DiffSegment(kind: .unchanged, text: original, charStart: 0, charEnd: original.count)]
@@ -49,11 +48,11 @@ public enum ReviewInlineDiffBuilder {
         )
     }
 
-    public static func nsInlineDiff(original: String, fixes: [WritingInlineFix]) -> NSInlineDiffResult {
+    static func nsInlineDiff(original: String, fixes: [WritingInlineFix]) -> NSInlineDiffResult {
         nsInlineDiff(original: original, edits: fixes.map { Edit(originalSlice: $0.originalSlice, replacement: $0.replacement) })
     }
 
-    public static func nsInlineDiff(original: String, annotations: [SpeakingInlineAnnotation]) -> NSInlineDiffResult {
+    static func nsInlineDiff(original: String, annotations: [SpeakingInlineAnnotation]) -> NSInlineDiffResult {
         nsInlineDiff(original: original, edits: annotations.map {
             Edit(
                 originalSlice: $0.originalSlice, replacement: $0.replacement,
@@ -62,20 +61,21 @@ public enum ReviewInlineDiffBuilder {
         })
     }
 
-    public static func nsInlineDiff(original: String, edits: [Edit]) -> NSInlineDiffResult {
-        guard !original.isEmpty else {
-            return NSInlineDiffResult(
-                original: "", attributed: NSAttributedString(), renderedText: "",
-                correctedSentence: "", segments: [], hasAppliedFixes: false
-            )
-        }
+    static func nsInlineDiff(original: String, edits: [Edit]) -> NSInlineDiffResult {
+        guard !original.isEmpty else { return plainFallback(for: "") }
         return cache.getOrInsert(CacheKey(original: original, edits: edits)) { computeNSInlineDiff(original: original, edits: edits) }
     }
 
-    public static func sanitizeClipPayload(
+    static func sanitizeClipPayload(
         _ payload: ReviewClipSelectionPayload, diffResult: NSInlineDiffResult
     ) -> ReviewClipSelectionPayload {
         guard diffResult.hasAppliedFixes else { return payload }
+        func rebuild(_ selected: String, context: String, start: Int, end: Int) -> ReviewClipSelectionPayload {
+            .init(
+                selectedText: selected, contextSentence: context, highlightStart: start, highlightEnd: end,
+                noteHint: payload.noteHint, anchorRect: payload.anchorRect
+            )
+        }
         let renderedSpaces = ReviewSentenceExtractor.normalizeSpaces(diffResult.renderedText)
         let renderedNorm = renderedSpaces.trimmedReviewText
         let contextNorm = ReviewSentenceExtractor.normalizeSpaces(payload.contextSentence).trimmedReviewText
@@ -116,10 +116,9 @@ public enum ReviewInlineDiffBuilder {
                         )
                         return .init(contextSentence: targetFull, highlightStart: r.start, highlightEnd: r.end)
                     }()
-                    return .init(
-                        selectedText: cleanSelected, contextSentence: ext.contextSentence.nonEmptyReview ?? targetFull,
-                        highlightStart: ext.highlightStart, highlightEnd: ext.highlightEnd,
-                        noteHint: payload.noteHint, anchorRect: payload.anchorRect
+                    return rebuild(
+                        cleanSelected, context: ext.contextSentence.nonEmptyReview ?? targetFull,
+                        start: ext.highlightStart, end: ext.highlightEnd
                     )
                 }
             }
@@ -135,16 +134,13 @@ public enum ReviewInlineDiffBuilder {
                    ) {
                 let start = max(0, originalNorm.distance(from: originalNorm.startIndex, to: m.lowerBound))
                 let end = max(start, originalNorm.distance(from: originalNorm.startIndex, to: m.upperBound))
-                return .init(
-                    selectedText: payload.selectedText, contextSentence: originalNorm, highlightStart: start, highlightEnd: end,
-                    noteHint: payload.noteHint, anchorRect: payload.anchorRect
-                )
+                return rebuild(payload.selectedText, context: originalNorm, start: start, end: end)
             }
         }
         return payload
     }
 
-    public static func findNonOverlapping(
+    static func findNonOverlapping(
         needle: String, in haystack: String, existing: [Range<String.Index>]
     ) -> Range<String.Index>? {
         let passes: [(String.CompareOptions, Bool)] = needle.allSatisfy(ReviewTextSpanSearch.isASCIIAlnum)

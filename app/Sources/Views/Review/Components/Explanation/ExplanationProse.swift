@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
 
-public struct ExplanationProse: View {
-    public let diagnosis: String
-    public let correctAnswer: String
-    public var clip: ClippableTextContext? = nil
-    public var onTap: (() -> Void)? = nil
+struct ExplanationProse: View {
+    let diagnosis: String
+    let correctAnswer: String
+    let clip: ClippableTextContext
+    let onTap: () -> Void
 
-    public var body: some View {
+    var body: some View {
         let trimmed = diagnosis.trimmedReviewText
         if !trimmed.isEmpty {
             let formatted = DiagnosisFormatter.attributedDiagnosis(diagnosis: trimmed, correctAnswer: correctAnswer)

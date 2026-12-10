@@ -2,61 +2,60 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-public struct SourceTextBlock: Identifiable, Equatable, Hashable, Sendable {
-    public let id: String
-    public var label: String? = nil
-    public var speaker: String? = nil
-    public let text: String
-    public var timestampSec: Double? = nil
+struct SourceTextBlock: Identifiable, Equatable, Hashable, Sendable {
+    let id: String
+    var label: String? = nil
+    var speaker: String? = nil
+    let text: String
+    var timestampSec: Double? = nil
 }
 
-public struct SourceTextHighlightState: Equatable, Sendable {
-    public var activeBlockId: String? = nil
-    public var evidenceQuote: String? = nil
-    public var secondaryQuotes: [String] = []
-    public var paraphraseSources: [String] = []
-    public var playbackBlockId: String? = nil
-    public var clippedTexts: [String] = []
+struct SourceTextHighlightState: Equatable, Sendable {
+    var activeBlockId: String? = nil
+    var evidenceQuote: String? = nil
+    var secondaryQuotes: [String] = []
+    var paraphraseSources: [String] = []
+    var clippedTexts: [String] = []
 }
 
-public typealias SourceTextSelection = ReviewClipSelectionPayload
+typealias SourceTextSelection = ReviewClipSelectionPayload
 
-public struct SourceTextScrollRequest: Equatable, Sendable {
-    public var token = UUID()
-    public let blockId: String
-    public var quote: String? = nil
+struct SourceTextScrollRequest: Equatable, Sendable {
+    var token = UUID()
+    let blockId: String
+    var quote: String? = nil
 }
 
 @MainActor
-public final class SourceTextSurfaceController: ObservableObject {
+final class SourceTextSurfaceController: ObservableObject {
     fileprivate weak var coordinator: SourceTextSurface.Coordinator?
     fileprivate var latestPlaybackBlockId: String?
 
-    public func clearSelection() { coordinator?.clearSelection() }
-    public func lookUpCurrentSelection(fallbackText: String? = nil) { coordinator?.lookUpCurrentSelection(fallbackText: fallbackText) }
-    public func resumePlaybackAutoScroll() { coordinator?.resumePlaybackAutoScroll() }
+    func clearSelection() { coordinator?.clearSelection() }
+    func lookUpCurrentSelection(fallbackText: String? = nil) { coordinator?.lookUpCurrentSelection(fallbackText: fallbackText) }
+    func resumePlaybackAutoScroll() { coordinator?.resumePlaybackAutoScroll() }
 
-    public func setPlaybackBlockId(_ blockId: String?) {
+    func setPlaybackBlockId(_ blockId: String?) {
         latestPlaybackBlockId = blockId
         coordinator?.setImperativePlaybackBlockId(blockId)
     }
 }
 
-public struct SourceTextSurface: NSViewRepresentable {
-    public var title: String? = nil
-    public let blocks: [SourceTextBlock]
-    public var highlightState = SourceTextHighlightState()
-    public var scrollRequest: SourceTextScrollRequest? = nil
-    public var controller: SourceTextSurfaceController? = nil
-    public var topContentInset: CGFloat = DS.Space.splitInset
-    public var onTapTimestamp: ((Double) -> Void)? = nil
-    public var onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil
-    public var onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil
-    public var onTapBlock: ((String) -> Void)? = nil
+struct SourceTextSurface: NSViewRepresentable {
+    var title: String? = nil
+    let blocks: [SourceTextBlock]
+    var highlightState = SourceTextHighlightState()
+    var scrollRequest: SourceTextScrollRequest? = nil
+    var controller: SourceTextSurfaceController? = nil
+    var topContentInset: CGFloat = DS.Space.splitInset
+    var onTapTimestamp: ((Double) -> Void)? = nil
+    var onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil
+    var onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil
+    var onTapBlock: ((String) -> Void)? = nil
 
-    public func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    public func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -84,12 +83,12 @@ public struct SourceTextSurface: NSViewRepresentable {
         return scrollView
     }
 
-    public func updateNSView(_ nsView: NSScrollView, context: Context) {
+    func updateNSView(_ nsView: NSScrollView, context: Context) {
         bindController(context.coordinator)
         context.coordinator.sync(with: self, isInitial: false)
     }
 
-    public static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
+    static func dismantleNSView(_ nsView: NSScrollView, coordinator: Coordinator) {
         coordinator.teardown(scrollView: nsView)
     }
 
@@ -100,7 +99,7 @@ public struct SourceTextSurface: NSViewRepresentable {
     }
 
     @MainActor
-    public final class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate {
         private var parent: SourceTextSurface
         private weak var scrollView: NSScrollView?
         private weak var textView: SourceNSTextView?
@@ -108,6 +107,7 @@ public struct SourceTextSurface: NSViewRepresentable {
         private var renderedTopInset: CGFloat = DS.Space.splitInset
         private var renderedBlocks: [SourceTextBlock] = []
         private var appliedHighlightState = SourceTextHighlightState()
+        private var appliedPlaybackBlockId: String?
         private var imperativePlaybackBlockId: String?
         private var lastHandledScrollToken: UUID?
         private var blockRecords: [BlockRangeRecord] = []
@@ -139,6 +139,17 @@ public struct SourceTextSurface: NSViewRepresentable {
 
         deinit { if let observer = liveScrollObserver { NotificationCenter.default.removeObserver(observer) } }
 
+        private func removeScrollObserver() {
+            if let observer = liveScrollObserver {
+                NotificationCenter.default.removeObserver(observer)
+                liveScrollObserver = nil
+            }
+        }
+
+        private func record(forBlockId blockId: String?) -> BlockRangeRecord? {
+            blockId.flatMap { blockIndexById[$0] }.map { blockRecords[$0] }
+        }
+
         private func resetDocumentCaches() {
             blockRecords = []
             blockIndexById = [:]
@@ -151,10 +162,7 @@ public struct SourceTextSurface: NSViewRepresentable {
         fileprivate func teardown(scrollView: NSScrollView) {
             documentGeneration &+= 1
             activeProgrammaticScrolls = 0
-            if let observer = liveScrollObserver {
-                NotificationCenter.default.removeObserver(observer)
-                liveScrollObserver = nil
-            }
+            removeScrollObserver()
             if let tv = textView ?? (scrollView.documentView as? SourceNSTextView) {
                 if tv.window?.firstResponder === tv { tv.window?.makeFirstResponder(nil) }
                 tv.delegate = nil
@@ -170,28 +178,20 @@ public struct SourceTextSurface: NSViewRepresentable {
             self.scrollView = nil
         }
 
-        private func effectiveHighlightState(from state: SourceTextHighlightState) -> SourceTextHighlightState {
-            var resolved = state
-            if resolved.playbackBlockId == nil, let imperativePlaybackBlockId { resolved.playbackBlockId = imperativePlaybackBlockId }
-            return resolved
-        }
-
         fileprivate func seedImperativePlaybackBlockId(_ blockId: String?) { imperativePlaybackBlockId = blockId }
 
         fileprivate func setImperativePlaybackBlockId(_ blockId: String?) {
             guard imperativePlaybackBlockId != blockId else { return }
             imperativePlaybackBlockId = blockId
-            guard parent.highlightState.playbackBlockId == nil else { return }
-            let nextState = effectiveHighlightState(from: parent.highlightState)
-            guard nextState.playbackBlockId != appliedHighlightState.playbackBlockId else { return }
-            applyHighlights(targetState: nextState, forceFullReapply: false)
+            guard appliedPlaybackBlockId != blockId else { return }
+            applyHighlights(targetState: parent.highlightState, playbackBlockId: blockId, forceFullReapply: false)
             if let blockId, !blockId.isEmpty { autoFollowPlaybackBlockIfPermitted(blockId) }
         }
 
         fileprivate func attach(scrollView: NSScrollView, textView: SourceNSTextView) {
             self.scrollView = scrollView
             self.textView = textView
-            if let existing = liveScrollObserver { NotificationCenter.default.removeObserver(existing) }
+            removeScrollObserver()
             liveScrollObserver = NotificationCenter.default.addObserver(
                 forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: .main
             ) { [weak self] _ in
@@ -212,15 +212,15 @@ public struct SourceTextSurface: NSViewRepresentable {
                 textView?.textContainerInset = NSSize(width: DS.Space.splitInset, height: newParent.topContentInset)
                 textView?.invalidateHighlightGeometryCache()
             }
-            let nextHighlight = effectiveHighlightState(from: newParent.highlightState)
+            let nextHighlight = newParent.highlightState
             let scrollTokenChanged = newParent.scrollRequest != nil && newParent.scrollRequest?.token != lastHandledScrollToken
             parent = newParent
 
             if contentChanged {
                 rebuildDocument()
-                applyHighlights(targetState: nextHighlight, forceFullReapply: true)
-            } else if isInitial || previousHighlight != nextHighlight {
-                applyHighlights(targetState: nextHighlight, forceFullReapply: false)
+                applyHighlights(targetState: nextHighlight, playbackBlockId: imperativePlaybackBlockId, forceFullReapply: true)
+            } else if previousHighlight != nextHighlight || appliedPlaybackBlockId != imperativePlaybackBlockId {
+                applyHighlights(targetState: nextHighlight, playbackBlockId: imperativePlaybackBlockId, forceFullReapply: false)
             }
 
             if scrollTokenChanged, let req = newParent.scrollRequest {
@@ -236,9 +236,6 @@ public struct SourceTextSurface: NSViewRepresentable {
                         || previousHighlight.evidenceQuote != nextHighlight.evidenceQuote,
                       let activeId = nextHighlight.activeBlockId, !activeId.isEmpty {
                 scrollToTarget(blockId: activeId, quote: nextHighlight.evidenceQuote, animated: true)
-            } else if previousHighlight.playbackBlockId != nextHighlight.playbackBlockId,
-                      let playbackId = nextHighlight.playbackBlockId, !playbackId.isEmpty {
-                autoFollowPlaybackBlockIfPermitted(playbackId)
             }
         }
 
@@ -258,14 +255,13 @@ public struct SourceTextSurface: NSViewRepresentable {
 
         func resumePlaybackAutoScroll() {
             lastManualScrollDate = .distantPast
-            if let playbackId = appliedHighlightState.playbackBlockId, !playbackId.isEmpty {
+            if let playbackId = appliedPlaybackBlockId, !playbackId.isEmpty {
                 scrollToTarget(blockId: playbackId, quote: nil, animated: true)
             }
         }
 
         func scrollToTarget(blockId: String, quote: String?, animated: Bool) {
-            guard let textView, let scrollView, let recordIndex = blockIndexById[blockId] else { return }
-            let record = blockRecords[recordIndex]
+            guard let textView, let scrollView, let record = record(forBlockId: blockId) else { return }
             let targetRange = quote?.nonEmptyReview.flatMap { findSubstringRange($0, inside: record) } ?? record.fullRange
             guard let rect = GlyphHighlightGeometry.boundingRect(forCharacterRange: targetRange, in: textView) else { return }
             let clipView = scrollView.contentView
@@ -345,10 +341,10 @@ public struct SourceTextSurface: NSViewRepresentable {
                 var labelRange: NSRange?
                 if let trimmedLabel {
                     let labelStart = document.length
-                    let link: URL? = block.timestampSec != nil ? {
+                    let link = block.timestampSec.flatMap { _ -> URL? in
                         let enc = block.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? block.id
                         return URL(string: "\(Self.timestampLinkScheme)://block?id=\(enc)")
-                    }() : nil
+                    }
                     append(
                         trimmedLabel, font: link != nil ? timestampFont : DS.Font.nsBodyStrong,
                         color: DS.Color.nsInkSecondary, para: para, link: link
@@ -379,29 +375,30 @@ public struct SourceTextSurface: NSViewRepresentable {
             textView.setSelectedRange(NSRange(location: 0, length: 0))
         }
 
-        private func applyHighlights(targetState next: SourceTextHighlightState, forceFullReapply: Bool) {
+        private func applyHighlights(
+            targetState next: SourceTextHighlightState, playbackBlockId nextPlayback: String?, forceFullReapply: Bool
+        ) {
             guard let textView, let textStorage = textView.textStorage else { return }
             let previous = appliedHighlightState
+            let previousPlayback = appliedPlaybackBlockId
             appliedHighlightState = next
+            appliedPlaybackBlockId = nextPlayback
             let savedSelection = textView.selectedRange()
             let docLength = textStorage.length
 
-            let onlyPlaybackChanged = !forceFullReapply
-                && previous.activeBlockId == next.activeBlockId && previous.evidenceQuote == next.evidenceQuote
-                && previous.secondaryQuotes == next.secondaryQuotes && previous.paraphraseSources == next.paraphraseSources
-                && previous.clippedTexts == next.clippedTexts && previous.playbackBlockId != next.playbackBlockId
+            let onlyPlaybackChanged = !forceFullReapply && previous == next && previousPlayback != nextPlayback
 
             textStorage.beginEditing()
             if onlyPlaybackChanged {
-                updateLabelTint(forBlockId: previous.playbackBlockId, in: textStorage)
-                updateLabelTint(forBlockId: next.playbackBlockId, in: textStorage)
+                updateLabelTint(forBlockId: previousPlayback, in: textStorage)
+                updateLabelTint(forBlockId: nextPlayback, in: textStorage)
             } else {
                 for range in appliedDecoratedRanges where GlyphHighlightGeometry.isValidRange(range, inLength: docLength) {
                     textStorage.removeAttribute(.backgroundColor, range: range)
                     DS.TextMark.clearUnderlineAttributes(in: textStorage, range: range)
                 }
                 appliedDecoratedRanges.removeAll(keepingCapacity: true)
-                for id in [previous.activeBlockId, previous.playbackBlockId, next.activeBlockId, next.playbackBlockId] {
+                for id in [previous.activeBlockId, previousPlayback, next.activeBlockId, nextPlayback] {
                     updateLabelTint(forBlockId: id, in: textStorage)
                 }
 
@@ -427,15 +424,12 @@ public struct SourceTextSurface: NSViewRepresentable {
             }
             textStorage.endEditing()
 
-            let blockIds: [(String?, Bool)] = [(next.activeBlockId, true)]
-                + (next.playbackBlockId != next.activeBlockId ? [(next.playbackBlockId, false)] : [])
-            let visuals: [SourceVisualHighlight] = blockIds.compactMap { id, primary in
-                guard let id, let idx = blockIndexById[id] else { return nil }
-                let range = blockRecords[idx].contentRange
-                return (GlyphHighlightGeometry.isValidRange(range, inLength: docLength) && range.length > 0)
-                    ? .init(range: range, isPrimary: primary) : nil
+            let blockRanges: [NSRange] = [next.activeBlockId, nextPlayback != next.activeBlockId ? nextPlayback : nil].compactMap { id in
+                guard let range = record(forBlockId: id)?.contentRange,
+                      GlyphHighlightGeometry.isValidRange(range, inLength: docLength), range.length > 0 else { return nil }
+                return range
             }
-            if textView.blockHighlights != visuals { textView.blockHighlights = visuals }
+            if textView.blockHighlights != blockRanges { textView.blockHighlights = blockRanges }
             textView.setNeedsDisplay(textView.visibleRect)
 
             if GlyphHighlightGeometry.isValidRange(savedSelection, inLength: textStorage.length),
@@ -445,17 +439,17 @@ public struct SourceTextSurface: NSViewRepresentable {
         }
 
         private func updateLabelTint(forBlockId blockId: String?, in textStorage: NSTextStorage) {
-            guard let blockId, let idx = blockIndexById[blockId], let labelRange = blockRecords[idx].labelRange,
+            guard let blockId, let labelRange = record(forBlockId: blockId)?.labelRange,
                   GlyphHighlightGeometry.isValidRange(labelRange, inLength: textStorage.length)
             else { return }
-            let isActive = blockId == appliedHighlightState.activeBlockId || blockId == appliedHighlightState.playbackBlockId
+            let isActive = blockId == appliedHighlightState.activeBlockId || blockId == appliedPlaybackBlockId
             textStorage.addAttribute(.foregroundColor, value: isActive ? DS.Color.nsAccent : DS.Color.nsInkSecondary, range: labelRange)
         }
 
         private func autoFollowPlaybackBlockIfPermitted(_ blockId: String) {
             guard Date().timeIntervalSince(lastManualScrollDate) >= 3.0, let textView, let scrollView,
-                  let idx = blockIndexById[blockId],
-                  let rect = GlyphHighlightGeometry.boundingRect(forCharacterRange: blockRecords[idx].fullRange, in: textView)
+                  let record = record(forBlockId: blockId),
+                  let rect = GlyphHighlightGeometry.boundingRect(forCharacterRange: record.fullRange, in: textView)
             else { return }
             let visible = scrollView.contentView.bounds
             if rect.minY < visible.minY + visible.height * 0.18 || rect.maxY > visible.minY + visible.height * 0.75 {
@@ -463,12 +457,12 @@ public struct SourceTextSurface: NSViewRepresentable {
             }
         }
 
-        public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
             guard let url = link as? URL, url.scheme == Self.timestampLinkScheme else { return false }
             let queryId = URLComponents(url: url, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "id" })?.value?.nonEmptyReview
             guard let blockId = queryId ?? url.host?.removingPercentEncoding,
-                  let idx = blockIndexById[blockId], let sec = blockRecords[idx].timestampSec
+                  let sec = record(forBlockId: blockId)?.timestampSec
             else { return false }
             parent.onTapTimestamp?(sec)
             return true
@@ -558,8 +552,8 @@ public struct SourceTextSurface: NSViewRepresentable {
 
         private func findBestSubstringRange(_ query: String, preferredBlockId: String?) -> NSRange? {
             guard let trimmed = query.nonEmptyReview else { return nil }
-            if let preferredBlockId, let idx = blockIndexById[preferredBlockId],
-               let hit = findSubstringRange(trimmed, inside: blockRecords[idx]) { return hit }
+            if let preferred = record(forBlockId: preferredBlockId),
+               let hit = findSubstringRange(trimmed, inside: preferred) { return hit }
             for record in blockRecords {
                 if let hit = findSubstringRange(trimmed, inside: record) { return hit }
             }
@@ -583,19 +577,19 @@ public struct SourceTextSurface: NSViewRepresentable {
                     })
                     continue
                 }
-                if entry.hasWhitespace, let regex = SourceTextRegexCache.shared.flexibleWhitespaceRegex(for: entry.rawTrimmed) {
+                if entry.hasWhitespace, let regex = SourceTextRegexCache.flexibleWhitespaceRegex(for: entry.rawTrimmed) {
                     let haystack = record.text
-                for match in regex.matches(in: haystack, range: NSRange(haystack.startIndex..<haystack.endIndex, in: haystack))
-                    where hits.count < maxMatches {
-                    guard match.range.location != NSNotFound, let range = Range(match.range, in: haystack) else { continue }
-                    let leadingOK = !entry.checkLeading || range.lowerBound == haystack.startIndex
-                        || !ReviewSelectableTextView.isASCIIWordChar(haystack[haystack.index(before: range.lowerBound)])
-                    let trailingOK = !entry.checkTrailing || range.upperBound == haystack.endIndex
-                        || !ReviewSelectableTextView.isASCIIWordChar(haystack[range.upperBound])
-                    if leadingOK && trailingOK {
-                        hits.append(NSRange(location: record.textRange.location + match.range.location, length: match.range.length))
+                    for match in regex.matches(in: haystack, range: NSRange(haystack.startIndex..<haystack.endIndex, in: haystack))
+                        where hits.count < maxMatches {
+                        guard match.range.location != NSNotFound, let range = Range(match.range, in: haystack) else { continue }
+                        let leadingOK = !entry.checkLeading || range.lowerBound == haystack.startIndex
+                            || !ReviewSelectableTextView.isASCIIWordChar(haystack[haystack.index(before: range.lowerBound)])
+                        let trailingOK = !entry.checkTrailing || range.upperBound == haystack.endIndex
+                            || !ReviewSelectableTextView.isASCIIWordChar(haystack[range.upperBound])
+                        if leadingOK && trailingOK {
+                            hits.append(NSRange(location: record.textRange.location + match.range.location, length: match.range.length))
+                        }
                     }
-                }
                 }
             }
             return hits
@@ -608,7 +602,7 @@ public struct SourceTextSurface: NSViewRepresentable {
                 let ns = NSRange(range, in: haystack)
                 return NSRange(location: record.textRange.location + ns.location, length: ns.length)
             }
-            guard let regex = SourceTextRegexCache.shared.flexibleWhitespaceRegex(for: trimmed),
+            guard let regex = SourceTextRegexCache.flexibleWhitespaceRegex(for: trimmed),
                   let match = regex.firstMatch(in: haystack, range: NSRange(haystack.startIndex..<haystack.endIndex, in: haystack)),
                   match.range.location != NSNotFound
             else { return nil }
@@ -628,26 +622,22 @@ private struct BlockRangeRecord {
     let textRange: NSRange
 }
 
-private final class SourceTextRegexCache: @unchecked Sendable {
-    static let shared = SourceTextRegexCache()
-    private let cache = ReviewBoundedCache<String, NSRegularExpression>(countLimit: 128)
+private enum SourceTextRegexCache {
+    private static let cache = ReviewBoundedCache<String, NSRegularExpression?>(countLimit: 128)
 
-    func flexibleWhitespaceRegex(for trimmed: String) -> NSRegularExpression? {
+    static func flexibleWhitespaceRegex(for trimmed: String) -> NSRegularExpression? {
         guard !trimmed.isEmpty, trimmed.count <= 400 else { return nil }
-        let key = trimmed.lowercased()
-        if let cached = cache.value(forKey: key) { return cached }
-        let tokens = trimmed
-            .replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
-            .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
-            .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
-            .map {
-                NSRegularExpression.escapedPattern(for: String($0))
-                    .replacingOccurrences(of: "'", with: "['’‘]").replacingOccurrences(of: "\"", with: "[\"“”]")
-            }
-        guard !tokens.isEmpty,
-              let compiled = try? NSRegularExpression(pattern: tokens.joined(separator: "\\s+"), options: [.caseInsensitive])
-        else { return nil }
-        return cache.getOrInsert(key) { compiled }
+        return cache.getOrInsert(trimmed.lowercased()) {
+            let tokens = trimmed
+                .replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
+                .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
+                .split(whereSeparator: { $0.isWhitespace || $0.isNewline })
+                .map {
+                    NSRegularExpression.escapedPattern(for: String($0))
+                        .replacingOccurrences(of: "'", with: "['’‘]").replacingOccurrences(of: "\"", with: "[\"“”]")
+                }
+            return tokens.isEmpty ? nil : try? NSRegularExpression(pattern: tokens.joined(separator: "\\s+"), options: [.caseInsensitive])
+        }
     }
 }
 
@@ -670,12 +660,12 @@ fileprivate final class SourceNSTextView: NSTextView {
     weak var coordinator: SourceTextSurface.Coordinator?
     var documentGeneration = 0 { didSet { if oldValue != documentGeneration { invalidateHighlightGeometryCache() } } }
     var hasHangingGutter = false { didSet { if oldValue != hasHangingGutter { invalidateHighlightGeometryCache() } } }
-    var blockHighlights: [SourceVisualHighlight] = [] { didSet { bumpHighlightsIfChanged(oldValue != blockHighlights) } }
+    var blockHighlights: [NSRange] = [] { didSet { bumpHighlightsIfChanged(oldValue != blockHighlights) } }
     var inlineHighlights: [SourceVisualHighlight] = [] { didSet { bumpHighlightsIfChanged(oldValue != inlineHighlights) } }
 
     private var highlightVersion: UInt64 = 0
     private var cachedGeometryKey: GeometryKey?
-    private var cachedBlocks: [(rect: NSRect, path: NSBezierPath, color: NSColor)] = []
+    private var cachedBlocks: [(rect: NSRect, path: NSBezierPath)] = []
     private var cachedInlines: [(rect: NSRect, color: NSColor)] = []
     private var contextMenuCharIndex = 0
 
@@ -717,9 +707,9 @@ fileprivate final class SourceNSTextView: NSTextView {
         super.drawBackground(in: rect)
         guard !blockHighlights.isEmpty || !inlineHighlights.isEmpty else { return }
         ensureCachedHighlightGeometry()
-        for block in cachedBlocks where block.rect.intersects(rect) {
-            block.color.setFill()
-            block.path.fill()
+        if !cachedBlocks.isEmpty {
+            DS.Color.nsAccentTint.setFill()
+            for block in cachedBlocks where block.rect.intersects(rect) { block.path.fill() }
         }
         for inline in cachedInlines where inline.rect.intersects(rect) {
             inline.color.setFill()
@@ -746,11 +736,11 @@ fileprivate final class SourceNSTextView: NSTextView {
             gutter: hasHangingGutter, appearance: effectiveAppearance.name
         )
         guard cachedGeometryKey != key else { return }
-        cachedBlocks = blockHighlights.compactMap { visual in
+        cachedBlocks = blockHighlights.compactMap { range in
             GlyphHighlightGeometry.blockHighlightRect(
-                forCharacterRange: visual.range, in: self, horizontalBounds: bounds,
+                forCharacterRange: range, in: self, horizontalBounds: bounds,
                 topPadding: DS.Space.s1, bottomPadding: DS.Space.s1, fallbackFont: DS.Font.nsReading
-            ).map { ($0, NSBezierPath(roundedRect: $0, xRadius: DS.Radius.r8, yRadius: DS.Radius.r8), DS.Color.nsAccentTint) }
+            ).map { ($0, NSBezierPath(roundedRect: $0, xRadius: DS.Radius.r8, yRadius: DS.Radius.r8)) }
         }
         cachedInlines = inlineHighlights.flatMap { visual in
             let color = visual.isPrimary ? DS.Color.nsFillSelected : DS.Color.nsFillHover

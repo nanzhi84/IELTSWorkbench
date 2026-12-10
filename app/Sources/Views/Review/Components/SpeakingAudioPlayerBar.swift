@@ -33,16 +33,18 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         activeTrackId == trackId && base.loadedURL == localURL
     }
 
+    private static func positiveDuration(_ value: Double?) -> Double? { value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } }
+
     func effectiveDuration(for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double?) -> Double? {
-        if isActiveTrack(trackId, localURL: localURL), base.duration.isFinite, base.duration > 0 { return base.duration }
-        return knownDuration.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        if isActiveTrack(trackId, localURL: localURL), let active = Self.positiveDuration(base.duration) { return active }
+        return Self.positiveDuration(knownDuration)
     }
 
     private func isCurrentTrack(_ trackId: SpeakingAudioTrackID, localURL: URL) -> Bool {
         isActiveTrack(trackId, localURL: localURL) && base.loadErrorMessage == nil && (base.isReady || base.isLoading)
     }
 
-    func togglePlayPause(trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+    func togglePlayPause(trackId: SpeakingAudioTrackID, localURL: URL) {
         if isCurrentTrack(trackId, localURL: localURL) { base.togglePlayPause() }
         else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: nil) }
     }
@@ -56,12 +58,12 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         if isCurrentTrack(trackId, localURL: localURL) {
             base.seek(to: base.currentTime + delta, autoPlay: nil)
         } else if delta > 0 {
-            let upper = knownDuration.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? delta
+            let upper = Self.positiveDuration(knownDuration) ?? delta
             loadAndPlay(trackId: trackId, localURL: localURL, seekTo: min(delta, upper))
         }
     }
 
-    func commitScrub(to seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+    func commitScrub(to seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL) {
         base.cancelPendingScrub()
         seekOrLoad(trackId: trackId, localURL: localURL, seconds: seconds, autoPlay: nil)
     }
@@ -110,7 +112,7 @@ struct SpeakingAudioPlayerBar: View {
             playLabel: "播放\(label)", pauseLabel: "暂停\(label)", playTooltip: "播放\(label)", pauseTooltip: "暂停\(label)",
             skipBackwardTooltip: "快退 5 秒", skipForwardTooltip: "快进 5 秒",
             speedMenuDebugId: "speaking-speed-\(trackId.turnId)-\(trackId.kind.rawValue)",
-            onTogglePlayPause: { controller.togglePlayPause(trackId: trackId, localURL: localURL, knownDuration: knownDuration) },
+            onTogglePlayPause: { controller.togglePlayPause(trackId: trackId, localURL: localURL) },
             onSkip: { controller.skip(by: $0, for: trackId, localURL: localURL, knownDuration: knownDuration) },
             onSelectPlaybackRate: { base.setPlaybackRate($0) },
             onScrubPreview: {
@@ -120,9 +122,7 @@ struct SpeakingAudioPlayerBar: View {
             onCommitScrub: { seconds in
                 let shouldCommit = scrubbingTrackId == nil || scrubbingTrackId == trackId
                 scrubbingTrackId = nil
-                if shouldCommit {
-                    controller.commitScrub(to: seconds, for: trackId, localURL: localURL, knownDuration: knownDuration)
-                }
+                if shouldCommit { controller.commitScrub(to: seconds, for: trackId, localURL: localURL) }
             },
             onCancelScrub: {
                 scrubbingTrackId = nil

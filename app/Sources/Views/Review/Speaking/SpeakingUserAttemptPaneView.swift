@@ -93,7 +93,7 @@ struct SpeakingUserAttemptPaneView: View {
         let scope = AnyHashable(turn.id)
         let defaultIndex = turn.firstExpandableSentenceIndex
         let hasExpandable = defaultIndex != nil
-        let expandedCount = expansionStore.expandedCount(in: scope, defaultIndex: defaultIndex)
+        let expandedCount = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex).count
         let showCollapseAll = expandedCount > 0 && !readingFocusCoordinator.isScrolling && (isPaneHovered || expandedCount > 1)
 
         func variant(_ title: String, _ gap: CGFloat, _ style: SpeakingTurnSwitcher.LayoutStyle) -> some View {
@@ -254,10 +254,8 @@ struct SpeakingUserAttemptPaneView: View {
     }
 
     private static func cleanCueBulletLine(_ rawLine: String) -> String {
-        for prefix in ["- ", "• ", "* ", "· "] where rawLine.hasPrefix(prefix) {
-            return String(rawLine.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
-        }
-        return rawLine
+        ["- ", "• ", "* ", "· "].first(where: rawLine.hasPrefix)
+            .map { String(rawLine.dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? rawLine
     }
 
     private static func makeLegacyTranscriptAttributedString(for turn: PreparedSpeakingTurn) -> NSAttributedString {
@@ -301,7 +299,7 @@ private struct SpeakingTurnSwitcher: View {
 
     private var selectedItemBinding: Binding<SpeakingTurnNavItem> {
         let fallback = currentItem ?? SpeakingTurnNavItem(
-            id: selectedTurnId, part: 1, globalIndex: 0, displayLabel: "",
+            id: selectedTurnId, part: 1, displayLabel: "",
             questionPreview: "", tooltipText: "", isUnrecorded: false, isRecordedButUngraded: false
         )
         return Binding(get: { currentItem ?? fallback }, set: { onSelectTurn($0.id) })
@@ -322,11 +320,13 @@ private struct SpeakingTurnSwitcher: View {
     }
 
     private var compactStepper: some View {
-        HStack(alignment: .center, spacing: DS.Space.s2) {
-            DSIconButton(
-                .arrowLeft5, label: "上一题", tooltip: "上一题 ←",
-                layout: .compactSlot, iconSize: .inline, isDisabled: currentIndex <= 0
-            ) { if items.indices.contains(currentIndex - 1) { onSelectTurn(items[currentIndex - 1].id) } }
+        func stepButton(_ icon: ReiconName, label: String, tooltip: String, delta: Int, disabled: Bool) -> some View {
+            DSIconButton(icon, label: label, tooltip: tooltip, layout: .compactSlot, iconSize: .inline, isDisabled: disabled) {
+                if items.indices.contains(currentIndex + delta) { onSelectTurn(items[currentIndex + delta].id) }
+            }
+        }
+        return HStack(alignment: .center, spacing: DS.Space.s2) {
+            stepButton(.arrowLeft5, label: "上一题", tooltip: "上一题 ←", delta: -1, disabled: currentIndex <= 0)
             if let current = currentItem {
                 DesktopMenuButton(
                     title: "\(current.displayLabel) / \(items.count)", chevron: .persistent, compactSlot: true,
@@ -345,10 +345,7 @@ private struct SpeakingTurnSwitcher: View {
                 }
                 .fixedSize()
             }
-            DSIconButton(
-                .arrowRight5, label: "下一题", tooltip: "下一题 →",
-                layout: .compactSlot, iconSize: .inline, isDisabled: currentIndex >= items.count - 1
-            ) { if items.indices.contains(currentIndex + 1) { onSelectTurn(items[currentIndex + 1].id) } }
+            stepButton(.arrowRight5, label: "下一题", tooltip: "下一题 →", delta: 1, disabled: currentIndex >= items.count - 1)
         }
         .fixedSize()
     }
@@ -360,41 +357,29 @@ private struct SpeakingSentenceAnnotationsContent: View {
     let focusCoordinator: ScrollReadingFocusCoordinator
     let onClipDirectPhrase: (String, String, String, CGRect) -> Void
 
-    private struct Entry {
-        let item: ReviewSentenceFixItem
-        let phrase: String
-        let useCorrected: Bool
-        let noteHint: String
-    }
-
     var body: some View {
-        let entries: [Entry] = unit.detailedAnnotations.enumerated().map { offset, ann in
+        let items = unit.detailedAnnotations.enumerated().map { offset, ann in
             let orig = ann.originalSlice.trimmedReviewText
             let repl = ann.replacement.trimmedReviewText
-            let ipa = ann.ipaOrTip.trimmedReviewText
-            let note = ann.note.trimmedReviewText
-            let clippablePhrase = !repl.isEmpty ? repl : orig
-            let parts = [ipa, note].filter { !$0.isEmpty }
-            let hint = !parts.isEmpty ? parts.joined(separator: "；") : ((!orig.isEmpty && !repl.isEmpty) ? "原表达：\(orig)" : "")
-            return Entry(
-                item: ReviewSentenceFixItem(
-                    id: "\(offset)|\(ann.id)", category: SpeakingDisplayFormatting.categoryDisplayName(for: ann.category),
-                    original: orig, replacement: repl, isHighlightOnly: repl.isEmpty && ann.category == .pronunciation,
-                    tip: ipa, note: note, canClip: clippablePhrase.count >= 2
-                ),
-                phrase: clippablePhrase, useCorrected: !repl.isEmpty, noteHint: hint
+            let clippablePhrase = repl.isEmpty ? orig : repl
+            return ReviewSentenceFixItem(
+                id: "\(offset)|\(ann.id)", category: SpeakingDisplayFormatting.categoryDisplayName(for: ann.category),
+                original: orig, replacement: repl, isHighlightOnly: repl.isEmpty && ann.category == .pronunciation,
+                tip: ann.ipaOrTip.trimmedReviewText, note: ann.note.trimmedReviewText,
+                canClip: clippablePhrase.count >= 2
             )
         }
-        let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.item.id, $0) })
-
-        ReviewSentenceFixList(items: entries.map(\.item), clipContext: clipContext, focusCoordinator: focusCoordinator) { item in
-            guard let entry = byId[item.id], !entry.phrase.isEmpty else { return }
-            let source = entry.useCorrected ? unit.diffResult.correctedTranscript : unit.text
-            let context = SpeakingUpgradePhrase.findTranscriptRange(of: entry.phrase, in: source)
+        ReviewSentenceFixList(items: items, clipContext: clipContext, focusCoordinator: focusCoordinator) { item in
+            let phrase = item.replacement.isEmpty ? item.original : item.replacement
+            guard !phrase.isEmpty else { return }
+            let parts = [item.tip, item.note].filter { !$0.isEmpty }
+            let hint = !parts.isEmpty ? parts.joined(separator: "；")
+                : ((!item.original.isEmpty && !item.replacement.isEmpty) ? "原表达：\(item.original)" : "")
+            let source = item.replacement.isEmpty ? unit.text : unit.diffResult.correctedSentence
+            let context = SpeakingUpgradePhrase.findTranscriptRange(of: phrase, in: source)
                 .map { ReviewTextSpanSearch.enclosingSentence(for: $0, in: source, fallback: source) }
-                ?? (source.isEmpty ? entry.phrase : source)
-            let anchor = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
-            onClipDirectPhrase(entry.phrase, context, entry.noteHint, anchor)
+                ?? (source.isEmpty ? phrase : source)
+            onClipDirectPhrase(phrase, context, hint, ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef))
         }
     }
 }
@@ -412,7 +397,7 @@ private struct SpeakingPromptInlineAudioTrigger: View {
             totalDuration: controller.effectiveDuration(for: trackId, localURL: localURL, knownDuration: knownDuration),
             size: .compact, icon: .volumeHigh, isReady: true, isPlaying: isPlaying,
             help: isPlaying ? "暂停题目原音" : "播放题目原音",
-            action: { controller.togglePlayPause(trackId: trackId, localURL: localURL, knownDuration: knownDuration) }
+            action: { controller.togglePlayPause(trackId: trackId, localURL: localURL) }
         )
     }
 }

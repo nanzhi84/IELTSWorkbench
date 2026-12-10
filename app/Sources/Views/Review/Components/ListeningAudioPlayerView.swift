@@ -4,24 +4,24 @@ import Foundation
 import IELTSData
 import SwiftUI
 
-public struct AudioPartSegment: Identifiable, Hashable, Equatable, Sendable {
-    public var id: Int { part }
-    public let part: Int
-    public let title: String
-    public var startSec: Double? = nil
-    public var localAudioURL: URL? = nil
+struct AudioPartSegment: Identifiable, Hashable, Equatable, Sendable {
+    var id: Int { part }
+    let part: Int
+    let title: String
+    var startSec: Double? = nil
+    var localAudioURL: URL? = nil
 }
 
-public struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
-    public var id: String {
+struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
+    var id: String {
         let safeTenths = startSec.isFinite ? Int((min(max(startSec, 0), 86_400) * 10).rounded()) : -1
         return "\(part)-\(qNum)-\(safeTenths)"
     }
 
-    public let qNum: Int
-    public let part: Int
-    public let startSec: Double
-    public let isWrong: Bool
+    let qNum: Int
+    let part: Int
+    let startSec: Double
+    let isWrong: Bool
 
     init(qNum: Int, part: Int, startSec: Double, isWrong: Bool) {
         self.qNum = qNum
@@ -31,32 +31,29 @@ public struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
     }
 }
 
-public typealias ListeningAudioTimeState = AudioPlaybackTimeState
-typealias ListeningAudioWholeSecondState = AudioPlaybackWholeSecondState
-
 @MainActor
-public final class ListeningAudioController: ObservableObject {
-    public static let supportedRates: [Float] = [0.75, 1.0, 1.25, 1.5]
+final class ListeningAudioController: ObservableObject {
+    nonisolated static let supportedRates: [Float] = [0.75, 1.0, 1.25, 1.5]
     private let allowedRates: [Float]
     private let rateDefaultsKey: String
     private let missingFileErrorMessage: String?
 
     private let engine = LocalAudioPlaybackEngine()
 
-    public var timeState: ListeningAudioTimeState { engine.timeState }
-    var wholeSecondState: ListeningAudioWholeSecondState { engine.wholeSecondState }
-    public var currentTime: Double { engine.currentTime }
-    public var onCurrentTimeChanged: ((Double) -> Void)?
-    public var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)?
-    public var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
+    var timeState: AudioPlaybackTimeState { engine.timeState }
+    var wholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
+    var currentTime: Double { engine.currentTime }
+    var onCurrentTimeChanged: ((Double) -> Void)?
+    var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)?
+    var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
 
-    @Published public private(set) var duration: Double = 0
-    @Published public private(set) var isPlaying = false
-    @Published public private(set) var isReady = false
-    @Published public private(set) var isLoading = false
-    @Published public private(set) var loadErrorMessage: String?
-    @Published public private(set) var activePart = 1
-    @Published public private(set) var loadedURL: URL?
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isReady = false
+    @Published private(set) var isLoading = false
+    @Published private(set) var loadErrorMessage: String?
+    @Published private(set) var activePart = 1
+    @Published private(set) var loadedURL: URL?
     @Published public var playbackRate: Float {
         didSet {
             let normalized = LocalAudioPlaybackEngine.closestRate(playbackRate, in: allowedRates)
@@ -93,24 +90,24 @@ public final class ListeningAudioController: ObservableObject {
     private var activeSpan: ActiveAudioSpan?
     private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
     private var lastAppliedRate: Float = 1.0
-    public private(set) var configuredParts: [AudioPartSegment] = [] {
+    private(set) var configuredParts: [AudioPartSegment] = [] {
         didSet {
-            cachedUsesCombinedSingleFile = configuredParts.count > 1 && Set(configuredParts.compactMap(\.localAudioURL)).count <= 1
+            usesCombinedSingleFile = configuredParts.count > 1 && Set(configuredParts.compactMap(\.localAudioURL)).count <= 1
             cachedTimedParts = configuredParts.compactMap { seg in
                 seg.startSec.flatMap { $0.isFinite ? (seg.part, $0) : nil }
             }
         }
     }
-    private var cachedUsesCombinedSingleFile = false
+    private(set) var usesCombinedSingleFile = false
     private var cachedTimedParts: [(Int, Double)] = []
     private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String)?
     private var pendingPlayAfterReady = false
 
-    public convenience init() {
-        self.init(supportedRates: Self.supportedRates, rateDefaultsKey: "ielts.review.listeningPlaybackRate", missingFileError: nil)
-    }
-
-    init(supportedRates: [Float], rateDefaultsKey: String, missingFileError: String?) {
+    init(
+        supportedRates: [Float] = ListeningAudioController.supportedRates,
+        rateDefaultsKey: String = "ielts.review.listeningPlaybackRate",
+        missingFileError: String? = nil
+    ) {
         allowedRates = supportedRates
         self.rateDefaultsKey = rateDefaultsKey
         missingFileErrorMessage = missingFileError
@@ -127,7 +124,7 @@ public final class ListeningAudioController: ObservableObject {
         segment.localAudioURL ?? configuredParts.compactMap(\.localAudioURL).first
     }
 
-    public func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
+    func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
         if activeLogId != logId {
             flushActiveSpan()
             activeLogId = logId
@@ -142,19 +139,15 @@ public final class ListeningAudioController: ObservableObject {
         load(localURL: targetAudioURL(for: chosen), part: chosen.part)
     }
 
-    public func load(localURL: URL?, part: Int = 1) {
+    func load(localURL: URL?, part: Int = 1) {
         if activePart != part { activePart = part }
         let url: URL
         switch LocalAudioPlaybackEngine.validateLocalFile(localURL) {
         case .valid(let validated): url = validated
         case .missing:
-            teardownPlayer()
-            resetPlaybackState(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
-            return
+            return failLoad(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
         case .emptyOrDirectory(let message), .unreadable(let message):
-            teardownPlayer()
-            resetPlaybackState(loadedURL: localURL, errorMessage: message)
-            return
+            return failLoad(loadedURL: localURL, errorMessage: message)
         }
         if loadedURL == url, player != nil, (isReady || isLoading), loadErrorMessage == nil { return }
 
@@ -177,17 +170,19 @@ public final class ListeningAudioController: ObservableObject {
         )
     }
 
-    public func selectPart(_ part: Int, autoPlay: Bool = false, trigger: String = "tab") {
+    private func failLoad(loadedURL: URL?, errorMessage: String?) {
+        teardownPlayer()
+        resetPlaybackState(loadedURL: loadedURL, errorMessage: errorMessage)
+    }
+
+    func selectPart(_ part: Int, autoPlay: Bool = false, trigger: String = "tab") {
         flushActiveSpan()
         let previousPart = activePart
         activePart = part
-        guard let segment = configuredParts.first(where: { $0.part == part }) else {
-            if previousPart != part { onPartSwitched?(previousPart, part, trigger) }
-            return
-        }
+        if previousPart != part { onPartSwitched?(previousPart, part, trigger) }
+        guard let segment = configuredParts.first(where: { $0.part == part }) else { return }
         let targetURL = targetAudioURL(for: segment)
         let isSameFile = targetURL != nil && targetURL == loadedURL && player != nil && loadErrorMessage == nil
-        if previousPart != part { onPartSwitched?(previousPart, part, trigger) }
         if !isSameFile { load(localURL: targetURL, part: part) }
         if let start = segment.startSec, start.isFinite, (isSameFile || start > 0) {
             seek(to: start, autoPlay: autoPlay, trigger: trigger)
@@ -196,7 +191,7 @@ public final class ListeningAudioController: ObservableObject {
         }
     }
 
-    public func play(trigger: String = ObsAudioTrigger.playButton.rawValue) {
+    func play(trigger: String = ObsAudioTrigger.playButton.rawValue) {
         if isLoading && !isReady && player != nil {
             pendingPlayAfterReady = true
             pendingPlayTrigger = trigger
@@ -216,7 +211,7 @@ public final class ListeningAudioController: ObservableObject {
         openActiveSpan(at: currentTime, trigger: trigger)
     }
 
-    public func pause() {
+    func pause() {
         flushActiveSpan()
         cancelPendingScrub()
         engine.cancelPendingSeek()
@@ -226,27 +221,27 @@ public final class ListeningAudioController: ObservableObject {
         isPlaying = false
     }
 
-    public func togglePlayPause(trigger: String = ObsAudioTrigger.playButton.rawValue) {
+    func togglePlayPause(trigger: String = ObsAudioTrigger.playButton.rawValue) {
         if isPlaying { pause() } else { play(trigger: trigger) }
     }
 
-    public func scrubPreview(to seconds: Double) {
+    func scrubPreview(to seconds: Double) {
         guard isReady, seconds.isFinite, player != nil else { return }
         if engine.pendingScrubTargetSeconds == nil { flushActiveSpan() }
-        let clamped = engine.clampTime(seconds, duration: duration)
+        let clamped = clamped(seconds)
         setCurrentTime(clamped)
         syncActivePartForCurrentTime(clamped, fromPlaybackTick: false)
         engine.scheduleThrottledScrubSeek(to: clamped, toleranceSeconds: 0.15)
     }
 
-    public func commitScrub(to seconds: Double) {
+    func commitScrub(to seconds: Double) {
         cancelPendingScrub()
         seek(to: seconds, autoPlay: nil, trigger: "scrub")
     }
 
-    public func cancelPendingScrub() { engine.cancelPendingScrub() }
+    func cancelPendingScrub() { engine.cancelPendingScrub() }
 
-    public func seek(to seconds: Double, autoPlay: Bool? = nil, trigger: String = ObsAudioTrigger.seek.rawValue) {
+    func seek(to seconds: Double, autoPlay: Bool? = nil, trigger: String = ObsAudioTrigger.seek.rawValue) {
         flushActiveSpan()
         cancelPendingScrub()
         guard seconds.isFinite else { return }
@@ -258,7 +253,7 @@ public final class ListeningAudioController: ObservableObject {
             return
         }
         guard isReady, player != nil else { return }
-        let clamped = engine.clampTime(seconds, duration: duration)
+        let clamped = clamped(seconds)
         setCurrentTime(clamped)
         syncActivePartForCurrentTime(clamped, fromPlaybackTick: false)
         engine.performExactSeek(to: clamped) { [weak self] in
@@ -271,16 +266,11 @@ public final class ListeningAudioController: ObservableObject {
         }
     }
 
-    public func skip(by delta: Double, trigger: String = "skip") {
+    func skip(by delta: Double, trigger: String = "skip") {
         if delta.isFinite { seek(to: currentTime + delta, autoPlay: nil, trigger: trigger) }
     }
 
-    public func playFrom(seconds: Double, leadIn: Double = 3.0, trigger: String = ObsAudioTrigger.replay.rawValue) {
-        guard seconds.isFinite else { return }
-        seek(to: max(0, seconds - (leadIn.isFinite ? max(0, leadIn) : 3.0)), autoPlay: true, trigger: trigger)
-    }
-
-    public func playFrom(part: Int, seconds: Double, leadIn: Double = 3.0, trigger: String = ObsAudioTrigger.replay.rawValue) {
+    func playFrom(part: Int, seconds: Double, leadIn: Double = 3.0, trigger: String = ObsAudioTrigger.replay.rawValue) {
         guard seconds.isFinite else { return }
         flushActiveSpan()
         let previousPart = activePart
@@ -291,14 +281,13 @@ public final class ListeningAudioController: ObservableObject {
             activePart = part
         }
         if previousPart != part { onPartSwitched?(previousPart, part, trigger == "marker_tick" ? "marker" : "question") }
-        playFrom(seconds: seconds, leadIn: leadIn, trigger: trigger)
+        seek(to: max(0, seconds - (leadIn.isFinite ? max(0, leadIn) : 3.0)), autoPlay: true, trigger: trigger)
     }
 
-    public func flushActiveSpanForTermination() { flushActiveSpan() }
-    public func setPlaybackRate(_ rate: Float) { playbackRate = LocalAudioPlaybackEngine.closestRate(rate, in: allowedRates) }
-    var usesCombinedSingleFile: Bool { cachedUsesCombinedSingleFile }
+    func flushActiveSpanForTermination() { flushActiveSpan() }
+    func setPlaybackRate(_ rate: Float) { playbackRate = LocalAudioPlaybackEngine.closestRate(rate, in: allowedRates) }
 
-    public func cleanup() {
+    func cleanup() {
         teardownPlayer()
         activeLogId = nil
         configuredParts = []
@@ -390,10 +379,7 @@ public final class ListeningAudioController: ObservableObject {
     }
 
     private func resolvedPlaybackPositionSeconds() -> Double { engine.resolvedPlaybackPositionSeconds(duration: duration) }
-
-    private func clampToDuration(_ seconds: Double) -> Double {
-        max(0, (duration > 0 && duration.isFinite) ? min(seconds, duration) : seconds)
-    }
+    private func clamped(_ seconds: Double) -> Double { engine.clampTime(seconds, duration: duration.isFinite ? duration : 0) }
 
     private func openActiveSpan(at startSec: Double, trigger: String) {
         guard let logId = activeLogId, startSec.isFinite else {
@@ -401,7 +387,7 @@ public final class ListeningAudioController: ObservableObject {
             return
         }
         activeSpan = ActiveAudioSpan(
-            logId: logId, partIndex: activePart, startSec: clampToDuration(startSec),
+            logId: logId, partIndex: activePart, startSec: clamped(startSec),
             playbackRate: Double(playbackRate), trigger: trigger
         )
     }
@@ -411,7 +397,7 @@ public final class ListeningAudioController: ObservableObject {
         activeSpan = nil
         let resolvedEnd = explicitEnd ?? resolvedPlaybackPositionSeconds()
         guard resolvedEnd.isFinite else { return }
-        let safeEnd = clampToDuration(resolvedEnd)
+        let safeEnd = clamped(resolvedEnd)
         guard safeEnd - span.startSec >= ObsAudioPlaySpanDraft.minimumPersistedDurationSec else { return }
         onAudioPlaySpanCompleted?(ObsAudioPlaySpanDraft(
             logId: span.logId, partIndex: span.partIndex, startSec: span.startSec,
@@ -429,7 +415,7 @@ public final class ListeningAudioController: ObservableObject {
     }
 
     private func syncActivePartForCurrentTime(_ seconds: Double, fromPlaybackTick: Bool) {
-        guard cachedUsesCombinedSingleFile, seconds.isFinite, !cachedTimedParts.isEmpty else { return }
+        guard usesCombinedSingleFile, seconds.isFinite, !cachedTimedParts.isEmpty else { return }
         var resolved = cachedTimedParts[0].0
         for (part, start) in cachedTimedParts where seconds + 0.15 >= start { resolved = part }
         guard activePart != resolved else { return }
@@ -445,13 +431,13 @@ public final class ListeningAudioController: ObservableObject {
     }
 }
 
-public struct ListeningAudioPlayerView: View {
-    @ObservedObject public var controller: ListeningAudioController
-    public var parts: [AudioPartSegment] = []
-    public var markers: [AudioQuestionMarker] = []
-    public var cleanupOnDisappear = true
-    public var onSelectPart: ((Int) -> Void)? = nil
-    public var onSelectMarker: ((AudioQuestionMarker) -> Void)? = nil
+struct ListeningAudioPlayerView: View {
+    @ObservedObject var controller: ListeningAudioController
+    var parts: [AudioPartSegment] = []
+    var markers: [AudioQuestionMarker] = []
+    var cleanupOnDisappear = true
+    var onSelectPart: ((Int) -> Void)? = nil
+    var onSelectMarker: ((AudioQuestionMarker) -> Void)? = nil
 
     private var scrubberDividers: [AudioScrubberDivider] {
         guard controller.usesCombinedSingleFile else { return [] }
@@ -472,8 +458,9 @@ public struct ListeningAudioPlayerView: View {
         )
     }
 
-    public var body: some View {
-        let visible = markers.filter { $0.isWrong && $0.startSec.isFinite && $0.startSec >= 0 }
+    var body: some View {
+        let ready = controller.isReady
+        let visible = markers.filter(\.isWrong)
         let currentMarkers = (controller.usesCombinedSingleFile || parts.count <= 1)
             ? visible : visible.filter { $0.part == controller.activePart }
         let scrubberMarkers = currentMarkers.map {
@@ -486,9 +473,8 @@ public struct ListeningAudioPlayerView: View {
         AudioPlayerBar(
             timeState: controller.timeState, wholeSecondState: controller.wholeSecondState,
             isActiveTrack: true, isPlaying: controller.isPlaying, isLoading: controller.isLoading,
-            isPlayEnabled: controller.isReady, isScrubEnabled: controller.isReady,
-            isSkipEnabled: controller.isReady, isSpeedMenuEnabled: controller.isReady,
-            isTimeHighlighted: controller.isReady, duration: controller.duration,
+            isPlayEnabled: ready, isScrubEnabled: ready, isSkipEnabled: ready,
+            isSpeedMenuEnabled: ready, isTimeHighlighted: ready, duration: controller.duration,
             playbackRate: controller.playbackRate, supportedRates: ListeningAudioController.supportedRates,
             errorMessage: controller.loadErrorMessage, secondaryControls: .intentRevealed,
             accessibilityLabel: "听力音频", playLabel: "播放", pauseLabel: "暂停",

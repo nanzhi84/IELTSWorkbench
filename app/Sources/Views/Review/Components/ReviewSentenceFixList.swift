@@ -42,7 +42,7 @@ public struct ReviewSentenceFixList: View {
         let showsClip = item.canClip && onClipItem != nil
         let isRowHovered = isSurfaceActive && hoveredItemId == item.id
 
-        return ReviewFixRowLayout(railWidth: railWidth, columnGap: DS.Space.s3, stackedGap: DS.Space.s1, stackedBreakpoint: 320) {
+        return ReviewFixRowLayout(railWidth: railWidth) {
             Text(item.category).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: DS.Space.s2) {
@@ -136,9 +136,6 @@ private struct ReviewFixDiffHeader: View {
 
 private struct ReviewFixRowLayout: Layout {
     let railWidth: CGFloat
-    let columnGap: CGFloat
-    let stackedGap: CGFloat
-    let stackedBreakpoint: CGFloat
 
     struct Cache {
         var measuredWidth: CGFloat = -1
@@ -164,20 +161,20 @@ private struct ReviewFixRowLayout: Layout {
         guard subviews.count >= 2, bounds.width > 0 else { return }
         ensureMeasured(width: bounds.width, subviews: subviews, cache: &cache)
         let labelW = cache.isStacked ? bounds.width : railWidth
-        let bodyW = cache.isStacked ? bounds.width : max(0, bounds.width - railWidth - columnGap)
+        let bodyW = cache.isStacked ? bounds.width : max(0, bounds.width - railWidth - DS.Space.s3)
         let bodyOrigin = cache.isStacked
-            ? CGPoint(x: bounds.minX, y: bounds.minY + cache.labelSize.height + stackedGap)
-            : CGPoint(x: bounds.minX + railWidth + columnGap, y: bounds.minY)
+            ? CGPoint(x: bounds.minX, y: bounds.minY + cache.labelSize.height + DS.Space.s1)
+            : CGPoint(x: bounds.minX + railWidth + DS.Space.s3, y: bounds.minY)
         subviews[0].place(at: bounds.origin, anchor: .topLeading, proposal: .init(width: labelW, height: cache.labelSize.height))
         subviews[1].place(at: bodyOrigin, anchor: .topLeading, proposal: .init(width: bodyW, height: cache.bodySize.height))
     }
 
     private func ensureMeasured(width: CGFloat, subviews: Subviews, cache: inout Cache) {
         guard abs(cache.measuredWidth - width) >= 0.01 else { return }
-        let isStacked = width < stackedBreakpoint
+        let isStacked = width < 320
         let labelSize = subviews[0].sizeThatFits(.init(width: isStacked ? width : railWidth, height: nil))
-        let bodySize = subviews[1].sizeThatFits(.init(width: isStacked ? width : max(0, width - railWidth - columnGap), height: nil))
-        let totalH = isStacked ? (labelSize.height + stackedGap + bodySize.height) : max(labelSize.height, bodySize.height)
+        let bodySize = subviews[1].sizeThatFits(.init(width: isStacked ? width : max(0, width - railWidth - DS.Space.s3), height: nil))
+        let totalH = isStacked ? (labelSize.height + DS.Space.s1 + bodySize.height) : max(labelSize.height, bodySize.height)
         cache = Cache(
             measuredWidth: width, isStacked: isStacked, labelSize: labelSize,
             bodySize: bodySize, totalSize: CGSize(width: width, height: totalH)

@@ -1,18 +1,17 @@
 import SwiftUI
 
 /// Shared trailing toolbar score strip for Writing (`TA/TR · CC · LR · GRA`) and Speaking (`FC · LR · GRA · P`).
-public struct ReviewScoreStrip: View {
+struct ReviewScoreStrip: View {
     let overall: Double?
     let criteria: [(label: String, score: Double?)]
     let ungradedTitle: String
     var isDiagnosisActive = false
     var onTap: (() -> Void)? = nil
-    var tapTooltip: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
 
-    public var body: some View {
+    var body: some View {
         if let overall, overall.isFinite {
             let content = HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
                 Text(ReviewFormatting.band(overall)).font(DS.Font.focalTabular).foregroundStyle(DS.Color.accent).fixedSize()
@@ -28,7 +27,7 @@ public struct ReviewScoreStrip: View {
             }
 
             if let onTap {
-                let tooltip = (tapTooltip?.isEmpty == false) ? (tapTooltip ?? "") : (isDiagnosisActive ? "返回示范作答" : "查看整场诊断")
+                let tooltip = isDiagnosisActive ? "返回示范作答" : "查看整场诊断"
                 let hoverAnim = DS.Motion.hoverAnimation(reduceMotion: reduceMotion)
                 DSPressableButton(action: onTap) { isPressed in
                     let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: isDiagnosisActive, isHovered: isHovered)

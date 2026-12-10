@@ -2,7 +2,7 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-struct ObjectiveReviewGroupRenderModel: Identifiable {
+struct ObjectiveReviewGroupRenderModel: Identifiable, Equatable {
     var id: Int { group.groupIndex }
     let orderIndex: Int
     let partNumber: Int
@@ -30,27 +30,26 @@ struct ObjectiveReviewDerivedListState {
                 && (selectedErrorType.flatMap { $0.isEmpty ? nil : (item.effectiveErrorType == $0) } ?? true)
         }
         let filteredIds = Set(filtered.map(\.id))
-        var groupPairs: [(QuestionGroup, [QuestionItem], [String])] = model.recoveryBundle.groups.map {
-            ($0, idx.groupAllQuestionsByIndex[$0.groupIndex] ?? [], model.groupImagePathsByIndex[$0.groupIndex] ?? [])
-        }
-        if !idx.ungroupedAllQuestions.isEmpty {
-            let fallback = QuestionGroup(
-                groupIndex: (model.recoveryBundle.groups.map(\.groupIndex).max() ?? 0) + 1,
-                qStart: idx.ungroupedAllQuestions.first?.qNum ?? 1, qEnd: idx.ungroupedAllQuestions.last?.qNum ?? 1,
-                questionType: idx.ungroupedAllQuestions.first?.questionType ?? ""
-            )
-            groupPairs.append((fallback, idx.ungroupedAllQuestions, []))
-        }
         var models: [ObjectiveReviewGroupRenderModel] = []
-        models.reserveCapacity(groupPairs.count)
-        for (group, all, images) in groupPairs {
+        models.reserveCapacity(model.recoveryBundle.groups.count + (idx.ungroupedAllQuestions.isEmpty ? 0 : 1))
+        func append(_ group: QuestionGroup, _ all: [QuestionItem], _ images: [String] = []) {
             let visible = all.filter { filteredIds.contains($0.id) }
-            guard !visible.isEmpty else { continue }
+            guard !visible.isEmpty else { return }
             models.append(.init(
                 orderIndex: models.count, partNumber: all.first?.part ?? 1, group: group,
                 allGroupQuestions: all, allGroupQuestionIds: Set(all.map(\.id)),
-                visibleQuestions: visible, groupImagePaths: images
+                visibleQuestions: visible, groupImagePaths: ObjectiveReviewNavigation.collectUniqueTexts([images])
             ))
+        }
+        for g in model.recoveryBundle.groups {
+            append(g, idx.groupAllQuestionsByIndex[g.groupIndex] ?? [], model.groupImagePathsByIndex[g.groupIndex] ?? [])
+        }
+        if let first = idx.ungroupedAllQuestions.first {
+            let fallback = QuestionGroup(
+                groupIndex: (model.recoveryBundle.groups.map(\.groupIndex).max() ?? 0) + 1,
+                qStart: first.qNum, qEnd: idx.ungroupedAllQuestions.last?.qNum ?? first.qNum, questionType: first.questionType
+            )
+            append(fallback, idx.ungroupedAllQuestions)
         }
         return .init(onlyWrong: onlyWrong, selectedErrorType: selectedErrorType, filteredQuestions: filtered, groupModels: models)
     }
@@ -281,7 +280,6 @@ final class ObjectiveReviewPaneControllers: ObservableObject {
 
     var sourceClipController: SelectionClipHostController { clips.clipController(for: .source) }
     var questionClipController: SelectionClipHostController { clips.clipController(for: .question) }
-    var questionSelectionCoordinator: ReviewTextSelectionCoordinator { clips.selectionCoordinator }
     var hasActiveBlockingInput: Bool { clips.hasActiveDraft || clips.selectionCoordinator.hasActiveSelection }
 
     func dismissQuestionOverlays() {
@@ -333,7 +331,8 @@ enum ObjectiveReviewNavigation {
     ) -> SelectionClipDraft? {
         guard let right = pair.source.nonEmptyReview else { return nil }
         let left = pair.question.trimmedReviewText
-        let resolved: ReviewSentenceExtractor.Result = firstMatch(for: right, in: sourceCandidateTexts + [evidenceQuote ?? ""])
+        let resolved: ReviewSentenceExtractor.Result = (sourceCandidateTexts + [evidenceQuote ?? ""])
+            .lazy.compactMap { extractSentenceContaining(right, in: $0) }.first
             ?? diagnosis.nonEmptyReview.flatMap { extractSentenceContaining(right, in: $0) }.flatMap {
                 $0.contextSentence.count <= 240 ? $0 : nil
             } ?? {
@@ -348,11 +347,6 @@ enum ObjectiveReviewNavigation {
             skill: skill, sourceTest: sourceTest, sourceURL: sourceURL,
             anchorX: 0, anchorY: 0, anchorWidth: 0, anchorHeight: 0, overlapsHighlight: false, pageHighlightCount: 0
         )
-    }
-
-    private static func firstMatch(for needle: String, in candidates: [String]) -> ReviewSentenceExtractor.Result? {
-        for c in candidates { if let hit = extractSentenceContaining(needle, in: c) { return hit } }
-        return nil
     }
 
     private static func extractSentenceContaining(_ needle: String, in rawText: String) -> ReviewSentenceExtractor.Result? {
@@ -379,7 +373,7 @@ enum ObjectiveReviewNavigation {
             evidenceQuote: focusedQuoteOverride?.nonEmptyReview ?? anchor?.evidenceQuote.nonEmptyReview,
             secondaryQuotes: anchor?.secondaryQuotes ?? [],
             paraphraseSources: (anchor?.paraphrasePairs ?? []).compactMap(\.source.nonEmptyReview),
-            playbackBlockId: nil, clippedTexts: clippedTexts
+            clippedTexts: clippedTexts
         )
     }
 }
@@ -489,7 +483,6 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     private var scrollSpaceName: String {
         skill == .listening ? "listeningReviewQuestionsViewport" : "readingReviewQuestionsViewport"
     }
-    private var paraphraseSourceHeader: String { skill == .listening ? "原音同义替换" : "原文同义替换" }
 
     private func requestLoad(resetSelection: Bool, extraFlag: Bool) {
         if !isActive {
@@ -649,9 +642,6 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         ) { clipContext in
             GeometryReader { viewportProxy in
                 let viewportH = viewportProxy.size.height.isFinite ? viewportProxy.size.height : 0
-                let viewportW = viewportProxy.size.width.isFinite ? viewportProxy.size.width : 0
-                let contentW = maxContentWidth.map { min($0, max(0, viewportW - DS.Space.pageInset * 2)) }
-                    ?? max(0, viewportW - DS.Space.splitInset * 2)
 
                 ScrollViewReader { proxy in
                     ScrollView(.vertical) {
@@ -659,8 +649,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                             ReviewScrollActivitySentinel(coordinateSpaceName: scrollSpaceName, coordinator: hosts.focusCoordinator) {
                                 hosts.questionClipController.dismiss()
                             }
-                            let inner = questionsContent(for: log, viewportH: viewportH, contentW: contentW, clipContext: clipContext)
-                            inner
+                            questionsContent(for: log, viewportH: viewportH, clipContext: clipContext)
                                 .frame(minWidth: 0, maxWidth: maxContentWidth ?? .infinity, alignment: .leading)
                                 .padding(maxContentWidth != nil ? DS.Space.pageInset : DS.Space.splitInset)
                                 .frame(maxWidth: .infinity, alignment: maxContentWidth != nil ? .center : .leading)
@@ -676,8 +665,9 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     .coordinateSpace(name: scrollSpaceName)
                     .onChange(of: state.scrollToQuestionToken) { _, _ in
                         guard let targetId = state.selectedQuestionId else { return }
-                        if reduceMotion { proxy.scrollTo("question-\(targetId)", anchor: .center) }
-                        else { withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo("question-\(targetId)", anchor: .center) } }
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                            proxy.scrollTo("question-\(targetId)", anchor: .center)
+                        }
                     }
                     .onChange(of: state.scrollToCardsTopToken) { _, _ in
                         if let id = state.selectedQuestionId { proxy.scrollTo("question-\(id)", anchor: UnitPoint(x: 0.5, y: 0.12)) }
@@ -689,7 +679,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     }
 
     private func questionsContent(
-        for log: PracticeLog, viewportH: CGFloat, contentW: CGFloat, clipContext: ReviewQuestionClipContext
+        for log: PracticeLog, viewportH: CGFloat, clipContext: ReviewQuestionClipContext
     ) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.s6) {
             if let trimmedNotes = log.notes.nonEmptyReview {
@@ -702,14 +692,10 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     ForEach(derivedListState.groupModels) { groupModel in
                         let scopedSelectedId = activeSelectedQuestionId.flatMap { groupModel.allGroupQuestionIds.contains($0) ? $0 : nil }
                         QuestionGroupSection(
-                            displayOrderIndex: groupModel.orderIndex, partNumber: groupModel.partNumber,
-                            skill: skill, showPartPrefix: model.multipleParts,
-                            group: groupModel.group, allGroupQuestions: groupModel.allGroupQuestions,
-                            visibleQuestions: groupModel.visibleQuestions, recoveryBundle: model.recoveryBundle,
-                            groupImagePaths: groupModel.groupImagePaths, predecodedAnchorsByQId: model.anchorsByQId,
+                            groupModel: groupModel, skill: skill, showPartPrefix: model.multipleParts,
+                            recoveryBundle: model.recoveryBundle, predecodedAnchorsByQId: model.anchorsByQId,
                             selectedQuestionId: scopedSelectedId, isAudioReady: isAudioReady, focusCoordinator: hosts.focusCoordinator,
                             scrollSpaceName: scrollSpaceName, viewportHeight: viewportH,
-                            contentWidth: contentW, paraphraseSourceHeader: paraphraseSourceHeader,
                             dataEpoch: dataEpoch, clipContext: clipContext,
                             audioTimestampProvider: audioTimestampProvider,
                             onSelectQuestion: onSelectQuestion, onSelectQuestionNumber: onSelectQuestionNumber,

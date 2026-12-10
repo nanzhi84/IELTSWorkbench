@@ -32,26 +32,23 @@ struct WritingDraftPaperView: View {
                 structuredSentenceStream
             } else if !fallbackEssayBlocks.isEmpty {
                 fallbackEssaySurface.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else if hasPromptOrChart {
+            } else {
                 VStack(alignment: .leading, spacing: 0) {
-                    draftHeaderRow(showCollapseAllSlot: false).reviewProseHeaderFrame()
+                    if hasPromptOrChart { draftHeaderRow(showCollapseAllSlot: false).reviewProseHeaderFrame() }
                     DSEmptyState("暂无正文")
                 }
-            } else {
-                DSEmptyState("暂无正文")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.canvas)
         .reviewPaneHover(isSurfaceActive: isSurfaceActive, isHovered: $isPaneHovered)
-        .onChange(of: submission.id) { _, _ in
-            hasUserScrolled = false
-            readingFocusCoordinator.reset()
-        }
-        .onDisappear {
-            readingFocusCoordinator.reset()
-            hasUserScrolled = false
-        }
+        .onChange(of: submission.id) { _, _ in resetScrollFocus() }
+        .onDisappear { resetScrollFocus() }
+    }
+
+    private func resetScrollFocus() {
+        hasUserScrolled = false
+        readingFocusCoordinator.reset()
     }
 
     private var structuredSentenceStream: some View {
@@ -179,7 +176,7 @@ private enum WritingDraftSentenceCache {
         let clippableTargets: [ReviewClippableTarget]
         let detailedInlineFixes: [WritingInlineFix]
         let trimmedRationale: String
-        let isExpandable: Bool
+        var isExpandable: Bool { display.isExpandable }
     }
 
     struct PreparedData {
@@ -237,7 +234,7 @@ private enum WritingDraftSentenceCache {
         let isExpandable = sentence.hasRewrite || !trimmedRationale.isEmpty || !detailedInlineFixes.isEmpty
         let contentKey = WritingSentenceDiffContentKey(index: sentence.index, original: sentence.original, fixes: sentence.inlineFixes)
         let display = PreparedSentenceDisplay(
-            rowId: AnyHashable(sentence.index), index: sentence.index, isExpandable: isExpandable, diffResult: diffResult,
+            rowId: AnyHashable(sentence.index), isExpandable: isExpandable, diffResult: diffResult,
             contentKey: AnyHashable(contentKey), contextCandidates: hasCorrected ? [corrected, sentence.original] : [sentence.original],
             menuExtras: ReviewSelectableContextMenuExtras(
                 clipItems: clipItems,
@@ -247,7 +244,7 @@ private enum WritingDraftSentenceCache {
         )
         return PreparedSentenceRow(
             sentence: sentence, display: display, clippableTargets: clippableTargets,
-            detailedInlineFixes: detailedInlineFixes, trimmedRationale: trimmedRationale, isExpandable: isExpandable
+            detailedInlineFixes: detailedInlineFixes, trimmedRationale: trimmedRationale
         )
     }
 }
