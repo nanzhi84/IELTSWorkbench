@@ -12,7 +12,6 @@ public struct InlineAudioTrigger: View {
     private let labelSource: LabelSource
     private let size: Size
     private let icon: ReiconName
-    private let flushRail: DSFlushRail
     private let isReady: Bool
     private let isPlaying: Bool
     private let help: String
@@ -22,15 +21,16 @@ public struct InlineAudioTrigger: View {
 
     private var staticDisplayText: String? {
         switch labelSource {
-        case .staticLabel(.timestamp(let s)): return AudioPlayerFormatting.formatTime(s)
-        case .liveClock(_, let tot): return tot.flatMap { ($0.isFinite && $0 > 0) ? AudioPlayerFormatting.formatTime($0) : nil }
+        case .staticLabel(.timestamp(let s)): AudioPlayerFormatting.formatTime(s)
+        case .liveClock(_, let tot): tot.flatMap { ($0.isFinite && $0 > 0) ? AudioPlayerFormatting.formatTime($0) : nil }
         }
     }
 
     public var body: some View {
-        let isLive: Bool = { if case .liveClock = labelSource { return isPlaying } else { return false } }()
+        let isCompact = size == .compact
+        let isLive: Bool = if case .liveClock = labelSource { isPlaying } else { false }
         let inset = (staticDisplayText != nil || isLive) ? DS.Space.s2 : DS.Space.s1
-        let vOutset: CGFloat = size == .compact ? DS.Space.s1 : 0
+        let hOutset: CGFloat = isCompact ? inset : 0
 
         DSPressableButton(action: action) { isPressed in
             let fg: Color = !isReady
@@ -46,12 +46,11 @@ public struct InlineAudioTrigger: View {
                     Text(text).font(DS.Font.bodyTabular).foregroundStyle(fg).lineLimit(1)
                 }
             }
-            .padding(.leading, flushRail.isLeadingFlush ? 0 : inset)
-            .padding(.trailing, flushRail.isTrailingFlush ? 0 : inset)
-            .frame(height: size == .compact ? DS.Font.lh20 : DS.Space.buttonHeight)
+            .padding(.horizontal, isCompact ? 0 : inset)
+            .frame(height: isCompact ? DS.Font.lh20 : DS.Space.buttonHeight)
             .dsFlushRailPill(
-                fill: fill, leadingOutset: flushRail.isLeadingFlush ? inset : 0,
-                trailingOutset: flushRail.isTrailingFlush ? inset : 0, verticalOutset: vOutset
+                fill: fill, leadingOutset: hOutset, trailingOutset: hOutset,
+                verticalOutset: isCompact ? DS.Space.s1 : 0
             )
             .dsHoverOpacity(isDisabled: !isReady, isHovered: isHovered, reduceMotion: reduceMotion)
         }
@@ -65,24 +64,21 @@ public struct InlineAudioTrigger: View {
 
 extension InlineAudioTrigger {
     init(
-        label: Label, size: Size = .regular, icon: ReiconName = .play3, flushRail: DSFlushRail? = nil,
+        label: Label, size: Size = .regular, icon: ReiconName = .play3,
         isReady: Bool, isPlaying: Bool = false, help: String, action: @escaping () -> Void
     ) {
         self.init(
             labelSource: .staticLabel(label), size: size, icon: icon,
-            flushRail: flushRail ?? (size == .compact ? .horizontal : .none),
             isReady: isReady, isPlaying: isPlaying, help: help, action: action
         )
     }
 
     init(
         wholeSecondState: AudioPlaybackWholeSecondState, totalDuration: Double?, size: Size = .compact,
-        icon: ReiconName = .volumeHigh, flushRail: DSFlushRail? = nil, isReady: Bool,
-        isPlaying: Bool = false, help: String, action: @escaping () -> Void
+        icon: ReiconName = .volumeHigh, isReady: Bool, isPlaying: Bool = false, help: String, action: @escaping () -> Void
     ) {
         self.init(
-            labelSource: .liveClock(wholeSecondState, totalDuration),
-            size: size, icon: icon, flushRail: flushRail ?? (size == .compact ? .horizontal : .none),
+            labelSource: .liveClock(wholeSecondState, totalDuration), size: size, icon: icon,
             isReady: isReady, isPlaying: isPlaying, help: help, action: action
         )
     }

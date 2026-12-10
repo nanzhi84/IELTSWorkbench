@@ -22,6 +22,12 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
         if let recorder, !flushed.isEmpty { recorder.recordPerfSamples(flushed) }
     }
 
+    private func makeSample(
+        _ ts: String, _ kind: ObsPerfSampleKind, _ name: String, _ value: Double, _ unit: String, _ meta: String?
+    ) -> ObsPerfSampleDraft {
+        ObsPerfSampleDraft(ts: ts, sampleKind: kind, metricName: name, value: value, unit: unit, metaJSON: meta)
+    }
+
     func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
@@ -36,24 +42,17 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 (.disk, ObsPerfMetricName.diskWritesBytes,
                  payload.diskIOMetrics?.cumulativeLogicalWrites.converted(to: .bytes).value, "bytes"),
             ]
-            for (k, n, v, u) in samples {
-                if let v { drafts.append(.init(ts: end, sampleKind: k, metricName: n, value: v, unit: u, metaJSON: meta)) }
-            }
+            for (k, n, v, u) in samples { if let v { drafts.append(makeSample(end, k, n, v, u, meta)) } }
             if let fg = payload.applicationExitMetrics?.foregroundExitData {
                 let abnormal = fg.cumulativeAbnormalExitCount + fg.cumulativeBadAccessExitCount + fg.cumulativeAppWatchdogExitCount
                 let exitMeta = makeMeta("metric", payload.timeStampBegin, end, [
                     "normal_exits": "\(fg.cumulativeNormalAppExitCount)", "abnormal_exits": "\(fg.cumulativeAbnormalExitCount)",
                     "bad_access_exits": "\(fg.cumulativeBadAccessExitCount)", "watchdog_exits": "\(fg.cumulativeAppWatchdogExitCount)",
                 ])
-                drafts.append(.init(
-                    ts: end, sampleKind: .stability, metricName: ObsPerfMetricName.abnormalExitCount,
-                    value: Double(abnormal), unit: "count", metaJSON: exitMeta
-                ))
+                drafts.append(makeSample(end, .stability, ObsPerfMetricName.abnormalExitCount, Double(abnormal), "count", exitMeta))
             }
             if drafts.count == before {
-                drafts.append(.init(
-                    ts: end, sampleKind: .stability, metricName: "metrickit_metric_payload_count", value: 1, unit: "count", metaJSON: meta
-                ))
+                drafts.append(makeSample(end, .stability, "metrickit_metric_payload_count", 1, "count", meta))
             }
         }
         enqueueOrDeliver(drafts)
@@ -75,13 +74,11 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 (ObsPerfMetricName.crashCount, crashes), (ObsPerfMetricName.hangCount, hangs.count),
                 ("metrickit_cpu_exception_count", cpuExc), ("metrickit_disk_exception_count", diskExc),
             ] where count > 0 {
-                drafts.append(.init(ts: end, sampleKind: .stability, metricName: name, value: Double(count), unit: "count", metaJSON: meta))
+                drafts.append(makeSample(end, .stability, name, Double(count), "count", meta))
             }
             for hang in hangs {
-                drafts.append(.init(
-                    ts: end, sampleKind: .fluidity, metricName: ObsPerfMetricName.hangMs,
-                    value: hang.hangDuration.converted(to: .milliseconds).value, unit: "ms", metaJSON: meta
-                ))
+                let ms = hang.hangDuration.converted(to: .milliseconds).value
+                drafts.append(makeSample(end, .fluidity, ObsPerfMetricName.hangMs, ms, "ms", meta))
             }
         }
         enqueueOrDeliver(drafts)
@@ -209,10 +206,10 @@ struct IELTSWorkbenchApp: App {
         .defaultSize(width: initialSize.width, height: initialSize.height)
         .commands {
             CommandMenu("导航") {
-                Button("总览") { controller.selectedTab = .dashboard }.keyboardShortcut("1", modifiers: .command)
-                Button("刷题") { controller.selectedTab = .practice }.keyboardShortcut("2", modifiers: .command)
-                Button("复盘") { controller.selectedTab = .review }.keyboardShortcut("3", modifiers: .command)
-                Button("词句") { controller.selectedTab = .clips }.keyboardShortcut("4", modifiers: .command)
+                ForEach(Array(SidebarTab.allCases.enumerated()), id: \.element) { idx, tab in
+                    Button(tab.title) { controller.selectedTab = tab }
+                        .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
+                }
                 Divider()
                 Button("刷新") { controller.refreshActiveSurface() }.keyboardShortcut("r", modifiers: .command)
             }
@@ -238,7 +235,7 @@ final class WorkbenchCaptureCoordinator {
         guard controller.captureWindowSize != nil || controller.forcedAppearance != nil
             || controller.captureOutputDir != nil || controller.initialClipsSprint || controller.initialMenuDebug
         else { return }
-        if let size = controller.captureWindowSize { applyExactWindowSize(size, to: window) }
+        applyExactWindowSize(controller.captureWindowSize, to: window)
         if let forced = controller.forcedAppearance, appliedAppearanceWindowNumber != window.windowNumber {
             appliedAppearanceWindowNumber = window.windowNumber
             window.appearance = NSAppearance(named: forced.nsAppearanceName)
@@ -337,14 +334,13 @@ final class WorkbenchCaptureCoordinator {
             controller.selectedReviewSegment = (scene == "review-writing") ? .writing : .speaking
             controller.selectedTab = .review
             await sleepMs(500)
-        case "clips":
+        case "clips", "clips-hover":
             resetClipsTab(controller)
-            await sleepMs(500)
-        case "clips-hover":
-            resetClipsTab(controller)
-            await sleepMs(450)
-            post(Self.clipsHoverNotification, true)
-            await sleepMs(300)
+            await sleepMs(scene == "clips" ? 500 : 450)
+            if scene == "clips-hover" {
+                post(Self.clipsHoverNotification, true)
+                await sleepMs(300)
+            }
         case "clips-sprint", "clips-sprint-revealed":
             let revealed = scene == "clips-sprint-revealed"
             controller.selectedTab = .clips

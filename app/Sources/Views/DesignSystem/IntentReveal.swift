@@ -31,7 +31,7 @@ private struct IntentRevealModifier: ViewModifier {
     }
 
     private func setOpacity(_ target: Double, duration: Double?) {
-        if let duration, !reduceMotion { withAnimation(.easeOut(duration: duration)) { displayedOpacity = target } }
+        if let duration { dsWithMotion(reduceMotion: reduceMotion, duration: duration) { displayedOpacity = target } }
         else if abs(displayedOpacity - target) > 0.001 { displayedOpacity = target }
     }
 
@@ -93,7 +93,7 @@ private struct ObservedScrollSuppressedIntentReveal<Content: View>: View {
 
 private struct PointerProximityMonitor: NSViewRepresentable {
     var proximityOutset: CGFloat = 48
-    var isEnabled: Bool = true
+    var isEnabled = true
     var onProximityChanged: (Bool) -> Void
 
     func makeNSView(context: Context) -> ProximityTrackingNSView {
@@ -119,7 +119,7 @@ private struct PointerProximityMonitor: NSViewRepresentable {
         private var trackedRect: CGRect?
         private var isPointerInside = false
 
-        deinit { if let existing = trackingArea { removeTrackingArea(existing) } }
+        deinit { trackingArea.map(removeTrackingArea) }
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func mouseEntered(with event: NSEvent) { if isTrackingEnabled { setInside(true) } }
         override func mouseExited(with event: NSEvent) { setInside(false) }
@@ -127,6 +127,7 @@ private struct PointerProximityMonitor: NSViewRepresentable {
             super.updateTrackingAreas()
             refreshTrackingArea()
         }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { teardown() } else { refreshTrackingArea() }
@@ -141,7 +142,7 @@ private struct PointerProximityMonitor: NSViewRepresentable {
         }
 
         func teardown(notify: Bool = true) {
-            if let existing = trackingArea { removeTrackingArea(existing) }
+            trackingArea.map(removeTrackingArea)
             trackingArea = nil
             trackedRect = nil
             setInside(false, notify: notify)
@@ -151,7 +152,7 @@ private struct PointerProximityMonitor: NSViewRepresentable {
             guard isTrackingEnabled, window != nil else { return teardown(notify: notifyOnDisable) }
             let expanded = bounds.insetBy(dx: -proximityOutset, dy: -proximityOutset)
             guard trackingArea == nil || trackedRect != expanded else { return }
-            if let existing = trackingArea { removeTrackingArea(existing) }
+            trackingArea.map(removeTrackingArea)
             let area = NSTrackingArea(
                 rect: expanded, options: [.mouseEnteredAndExited, .activeInKeyWindow, .assumeInside], owner: self, userInfo: nil
             )
@@ -169,8 +170,8 @@ private struct PointerProximityMonitor: NSViewRepresentable {
 }
 
 public struct IntentRevealContainer<Content: View>: View {
-    var isSelectedOrActive: Bool = false
-    var isSuppressed: Bool = false
+    var isSelectedOrActive = false
+    var isSuppressed = false
     var proximityOutset: CGFloat = 48
     @ViewBuilder var content: (Bool) -> Content
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
@@ -241,15 +242,15 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
     }
 
     public func reportRowFrame(id: AnyHashable, frame: CGRect, viewportHeight: CGFloat) {
-        if let existing = rowFrames[id], abs(self.viewportHeight - viewportHeight) < 0.5,
-           abs(existing.minY - frame.minY) < 0.5, abs(existing.height - frame.height) < 0.5 { return }
+        if let prev = rowFrames[id], abs(self.viewportHeight - viewportHeight) < 0.5,
+           abs(prev.minY - frame.minY) < 0.5, abs(prev.height - frame.height) < 0.5 { return }
         self.viewportHeight = viewportHeight
         rowFrames[id] = frame
         guard !isScrolling, !recomputeScheduled else { return }
         recomputeScheduled = true
-        let expectedGen = recomputeGeneration
+        let gen = recomputeGeneration
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.recomputeGeneration == expectedGen else { return }
+            guard let self, self.recomputeGeneration == gen else { return }
             self.recomputeScheduled = false
             if !self.isScrolling { self.update(&self.readingFocusRowId, to: self.computeReadingFocusRow()) }
         }
@@ -283,7 +284,6 @@ public final class ScrollReadingFocusCoordinator: ObservableObject {
         let targetY = viewportHeight / 3.0
         let visible = rowFrames.filter { $0.value.maxY > 0 && $0.value.minY < viewportHeight }
         let intersecting = visible.filter { $0.value.minY <= targetY && $0.value.maxY >= targetY }
-        let pool = intersecting.isEmpty ? visible : intersecting
-        return pool.min { abs($0.value.midY - targetY) < abs($1.value.midY - targetY) }?.key
+        return (intersecting.isEmpty ? visible : intersecting).min { abs($0.value.midY - targetY) < abs($1.value.midY - targetY) }?.key
     }
 }

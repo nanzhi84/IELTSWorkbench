@@ -90,7 +90,7 @@ struct MainWindowView: View {
     private var persistentTabsContainer: some View {
         let active = controller.selectedTab
         return ZStack {
-            DashboardTabHost(dashboardStore: controller.dashboardStore, controller: controller, isActive: active == .dashboard)
+            DashboardTabHost(dashboardStore: controller.dashboardStore, controller: controller)
                 .tabSurface(isActive: active == .dashboard)
             if let db = controller.databaseManager {
                 if isMounted(.practice) {
@@ -162,7 +162,6 @@ private struct PracticeSidebarIndicatorDot: View {
 private struct DashboardTabHost: View {
     @ObservedObject var dashboardStore: WorkbenchDashboardStore
     let controller: WorkbenchController
-    let isActive: Bool
 
     var body: some View {
         DashboardView(
@@ -174,7 +173,6 @@ private struct DashboardTabHost: View {
             onSelectSkillReview: { controller.openSkillReviewDrilldown(skill: $0, errorCode: nil) },
             onNavigateTaskTarget: { controller.handleNavigateTaskTarget($0) }
         )
-        .intentRevealActive(isActive)
     }
 }
 

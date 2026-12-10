@@ -8,10 +8,10 @@ public struct ClippableText: View {
         case body, bodyStrong, reading, readingStrong
         var fonts: (swiftUI: Font, ns: NSFont, lineSpacing: CGFloat) {
             switch self {
-            case .body: return (DS.Font.body, DS.Font.nsBody, DS.Font.lineSpacingBodyMultiline)
-            case .bodyStrong: return (DS.Font.bodyStrong, DS.Font.nsBodyStrong, DS.Font.lineSpacingBodyMultiline)
-            case .reading: return (DS.Font.reading, DS.Font.nsReading, DS.Font.lineSpacingReading)
-            case .readingStrong: return (DS.Font.readingStrong, DS.Font.nsReadingStrong, DS.Font.lineSpacingReading)
+            case .body: (DS.Font.body, DS.Font.nsBody, DS.Font.lineSpacingBodyMultiline)
+            case .bodyStrong: (DS.Font.bodyStrong, DS.Font.nsBodyStrong, DS.Font.lineSpacingBodyMultiline)
+            case .reading: (DS.Font.reading, DS.Font.nsReading, DS.Font.lineSpacingReading)
+            case .readingStrong: (DS.Font.readingStrong, DS.Font.nsReadingStrong, DS.Font.lineSpacingReading)
             }
         }
     }
@@ -20,9 +20,9 @@ public struct ClippableText: View {
         case ink, secondary, accent
         var colors: (swiftUI: Color, ns: NSColor) {
             switch self {
-            case .ink: return (DS.Color.ink, DS.Color.nsInk)
-            case .secondary: return (DS.Color.inkSecondary, DS.Color.nsInkSecondary)
-            case .accent: return (DS.Color.accent, DS.Color.nsAccent)
+            case .ink: (DS.Color.ink, DS.Color.nsInk)
+            case .secondary: (DS.Color.inkSecondary, DS.Color.nsInkSecondary)
+            case .accent: (DS.Color.accent, DS.Color.nsAccent)
             }
         }
     }

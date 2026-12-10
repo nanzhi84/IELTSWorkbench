@@ -27,13 +27,6 @@ public final class LocalAudioPlayerCleanupBox: @unchecked Sendable {
         player?.replaceCurrentItem(with: nil)
         player = nil
     }
-
-    @MainActor
-    func runMainDeinitCleanup() {
-        let cb = onMainDeinit
-        onMainDeinit = nil
-        cb?()
-    }
 }
 
 public struct LocalAudioPlaybackSession {
@@ -53,10 +46,10 @@ public final class LocalAudioPlaybackEngine {
 
     public private(set) var player: AVPlayer?
     public private(set) var playerGeneration: UInt64 = 0
-    public private(set) var seekGeneration: UInt64 = 0
     public private(set) var isSeeking = false
     public private(set) var pendingScrubTargetSeconds: Double?
 
+    private var seekGeneration: UInt64 = 0
     private var durationLoadTask: Task<Void, Never>?
     private var scrubSeekTask: Task<Void, Never>?
     private var lastLiveScrubSeekUptime: TimeInterval = 0
@@ -67,12 +60,17 @@ public final class LocalAudioPlaybackEngine {
         let box = cleanupBox
         let run: @Sendable () -> Void = {
             box.cleanupOnMain()
-            MainActor.assumeIsolated { box.runMainDeinitCleanup() }
+            MainActor.assumeIsolated {
+                let cb = box.onMainDeinit
+                box.onMainDeinit = nil
+                cb?()
+            }
         }
         if Thread.isMainThread { run() } else { DispatchQueue.main.async(execute: run) }
     }
 
     private static func cmTime(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 600) }
+    nonisolated static func finiteNonNegative(_ seconds: Double) -> Double { seconds.isFinite ? max(0, seconds) : 0 }
 
     public nonisolated static func validateLocalFile(_ url: URL?) -> LocalAudioFileValidation {
         guard let url, url.isFileURL, FileManager.default.fileExists(atPath: url.path) else { return .missing }
@@ -97,13 +95,14 @@ public final class LocalAudioPlaybackEngine {
 
     @discardableResult
     public func updateClocks(_ seconds: Double) -> Bool {
-        let safe = seconds.isFinite ? max(0, seconds) : 0
+        let safe = Self.finiteNonNegative(seconds)
         wholeSecondState.update(seconds: safe)
         return timeState.update(safe)
     }
 
     public func clampTime(_ seconds: Double, duration: Double) -> Double {
-        min(max(0, seconds), duration > 0 ? duration : max(seconds, 0))
+        let safe = Self.finiteNonNegative(seconds)
+        return (duration > 0 && duration.isFinite) ? min(safe, duration) : safe
     }
 
     public func resolveItemDuration(from targetPlayer: AVPlayer? = nil) -> Double? {
@@ -112,8 +111,7 @@ public final class LocalAudioPlaybackEngine {
 
     public func resolvedPlaybackPositionSeconds(duration: Double) -> Double {
         let raw = player.map { CMTimeGetSeconds($0.currentTime()) }.flatMap { $0.isFinite ? $0 : nil } ?? currentTime
-        let low = max(0, raw.isFinite ? raw : 0)
-        return (duration > 0 && duration.isFinite) ? min(low, duration) : low
+        return clampTime(raw, duration: duration)
     }
 
     public func preparePlayer(for url: URL) -> LocalAudioPlaybackSession {
@@ -154,23 +152,6 @@ public final class LocalAudioPlaybackEngine {
             Task { @MainActor [weak self] in
                 guard let self, self.playerGeneration == generation else { return }
                 if status == .readyToPlay { onReady() } else if status == .failed { onFailed(err ?? "本地音频无法解码") }
-            }
-        }
-    }
-
-    public func observePeriodicTime(
-        on targetPlayer: AVPlayer, generation: UInt64,
-        onTick: @escaping @MainActor @Sendable (Double, AVPlayer) -> Void
-    ) {
-        cleanupBox.timeObserverToken = targetPlayer.addPeriodicTimeObserver(
-            forInterval: Self.periodicObserverInterval, queue: .main
-        ) { [weak self, weak targetPlayer] time in
-            let secs = CMTimeGetSeconds(time)
-            guard secs.isFinite else { return }
-            MainActor.assumeIsolated {
-                guard let self, self.playerGeneration == generation,
-                      let observed = targetPlayer, self.player === observed, !self.isSeeking else { return }
-                onTick(max(0, secs), observed)
             }
         }
     }
@@ -258,10 +239,4 @@ public final class LocalAudioPlaybackEngine {
     }
 
     public func clearPlayerReference() { player = nil }
-
-    public func teardown() {
-        resetGenerationsAndTasks()
-        cleanupBox.cleanupOnMain()
-        player = nil
-    }
 }

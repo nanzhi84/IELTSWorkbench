@@ -122,9 +122,11 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     deinit {
         pendingPersistWorkItem?.cancel()
-        if !config.lockRatio, let ratio = pendingPersistRatio, !config.ratioStorageKey.isEmpty, ratio.isFinite {
-            UserDefaults.standard.set(ratio, forKey: config.ratioStorageKey)
-        }
+        if let ratio = pendingPersistRatio { Self.writeRatio(ratio, config: config) }
+    }
+
+    private nonisolated static func writeRatio(_ ratio: Double, config: SplitLayoutConfig) {
+        if !config.lockRatio, !config.ratioStorageKey.isEmpty, ratio.isFinite { UserDefaults.standard.set(ratio, forKey: config.ratioStorageKey) }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -245,9 +247,9 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         guard ratio.isFinite else { return }
         pendingPersistRatio = ratio
         pendingPersistWorkItem?.cancel()
-        let key = config.ratioStorageKey
+        let snapshot = config
         let work = DispatchWorkItem { [weak self] in
-            UserDefaults.standard.set(ratio, forKey: key)
+            Self.writeRatio(ratio, config: snapshot)
             if self?.pendingPersistRatio == ratio { self?.pendingPersistRatio = nil }
         }
         pendingPersistWorkItem = work
@@ -256,9 +258,7 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     func cancelPendingPersist(flush: Bool = false) {
         pendingPersistWorkItem?.cancel()
-        if flush, let ratio = pendingPersistRatio, !config.ratioStorageKey.isEmpty, ratio.isFinite {
-            UserDefaults.standard.set(ratio, forKey: config.ratioStorageKey)
-        }
+        if flush, let ratio = pendingPersistRatio { Self.writeRatio(ratio, config: config) }
         pendingPersistWorkItem = nil
         pendingPersistRatio = nil
     }
@@ -298,7 +298,7 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         cancelPendingPersist()
         suspendedDragRatio = nil
         hasUserDragged = false
-        if !config.lockRatio, !config.ratioStorageKey.isEmpty { UserDefaults.standard.set(Double(safe), forKey: config.ratioStorageKey) }
+        Self.writeRatio(Double(safe), config: config)
 
         let total = splitView.bounds.width - splitView.dividerThickness
         let target = clampPosition(total * safe, total: total)

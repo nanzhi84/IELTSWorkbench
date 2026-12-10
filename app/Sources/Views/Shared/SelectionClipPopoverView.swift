@@ -21,8 +21,7 @@ struct SelectionPopoverPlacement: Equatable {
     static func estimatedHeight(for draft: SelectionClipDraft) -> CGFloat {
         let w = defaultWidth - DS.Space.s4 * 2
         let titleH = lineHeight(draft.selectedText, maxLines: 3, asciiWeight: 0.54, contentWidth: w)
-        let trimmed = draft.meaning.trimmingCharacters(in: .whitespacesAndNewlines)
-        let meaningH = trimmed.isEmpty ? 0 : DS.Space.s1 + lineHeight(trimmed, maxLines: 4, asciiWeight: 0.52, contentWidth: w)
+        let meaningH = draft.meaning.dsNonEmpty.map { DS.Space.s1 + lineHeight($0, maxLines: 4, asciiWeight: 0.52, contentWidth: w) } ?? 0
         return DS.Space.s4 * 2 + titleH + meaningH + DS.Space.s3 + DS.Space.buttonHeight
     }
 
@@ -33,8 +32,8 @@ struct SelectionPopoverPlacement: Equatable {
         let vh = max(viewportSize.height.isFinite ? viewportSize.height : 0, 240)
         let width = min(defaultWidth, max(240, vw - pad * 2))
         let height = (popoverHeight.isFinite && popoverHeight > 40 && popoverHeight < 2000) ? popoverHeight : fallbackHeight
-        let hasAnchor = [draft.anchorX, draft.anchorY, draft.anchorWidth, draft.anchorHeight].allSatisfy(\.isFinite)
-            && [draft.anchorX, draft.anchorY, draft.anchorWidth, draft.anchorHeight].contains { $0 > 0.5 }
+        let anchors = [draft.anchorX, draft.anchorY, draft.anchorWidth, draft.anchorHeight]
+        let hasAnchor = anchors.allSatisfy(\.isFinite) && anchors.contains { $0 > 0.5 }
         let selLeft = hasAnchor ? CGFloat(draft.anchorX) : (vw - 148) / 2
         let selTop = hasAnchor ? CGFloat(draft.anchorY) : vh * 0.36
         let selBottom = selTop + (hasAnchor ? max(CGFloat(draft.anchorHeight), 18) : 20)
@@ -65,8 +64,8 @@ struct SelectionClipPopoverView: View {
     @FocusState private var isNoteFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var trimmedMeaning: String { draft.meaning.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var hasPendingNote: Bool { !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var trimmedMeaning: String { draft.meaning.dsTrimmed }
+    private var hasPendingNote: Bool { note.dsNonEmpty != nil }
     private var draftIdentity: String { "\(draft.selectedText)\u{0}\(draft.contextSentence)" }
 
     var body: some View {
@@ -99,16 +98,17 @@ struct SelectionClipPopoverView: View {
                     )
                 }
                 Spacer(minLength: DS.Space.s2)
-                if isAlreadyClipped && !hasPendingNote {
-                    DSSecondaryButton("已收入", icon: .check, compact: true, tooltip: "已收入词句 · 可添加备注后更新", action: onSave)
-                        .keyboardShortcut("s", modifiers: .command)
-                } else {
-                    DSPrimaryButton(
-                        isAlreadyClipped ? "更新备注" : "收入词句", compact: true,
-                        tooltip: isAlreadyClipped ? "更新备注 ⌘S" : "收入词句 ⌘S", action: onSave
-                    )
-                    .keyboardShortcut("s", modifiers: .command)
+                Group {
+                    if isAlreadyClipped && !hasPendingNote {
+                        DSSecondaryButton("已收入", icon: .check, compact: true, tooltip: "已收入词句 · 可添加备注后更新", action: onSave)
+                    } else {
+                        DSPrimaryButton(
+                            isAlreadyClipped ? "更新备注" : "收入词句", compact: true,
+                            tooltip: isAlreadyClipped ? "更新备注 ⌘S" : "收入词句 ⌘S", action: onSave
+                        )
+                    }
                 }
+                .keyboardShortcut("s", modifiers: .command)
             }
 
             if isNoteExpanded {
@@ -144,7 +144,7 @@ struct SelectionClipPopoverView: View {
     private func toggleNoteEditor() {
         let next = !isNoteExpanded
         if next { onPinInteraction?() }
-        if reduceMotion { isNoteExpanded = next } else { withAnimation(.easeOut(duration: DS.Motion.select)) { isNoteExpanded = next } }
+        dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.select) { isNoteExpanded = next }
         if next { DispatchQueue.main.async { isNoteFocused = true } } else { isNoteFocused = false }
     }
 }

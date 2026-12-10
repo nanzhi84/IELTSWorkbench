@@ -90,41 +90,34 @@ internal struct DesktopMenuLevelModel {
     init(nodes: [DesktopMenuNode]) {
         var builtGroups: [[DesktopMenuRowModel]] = []
         var flat: [DesktopMenuRowModel] = []
+        var offsets: [CGFloat] = []
         var anyCheck = false
+        var y = Self.outerPadding
 
         for groupNodes in Self.normalizeToGroups(nodes) {
             var rows: [DesktopMenuRowModel] = []
             for node in groupNodes {
-                let s: (String, String, String?, Bool, Bool, DesktopMenuRowModel.Kind)
+                let row: DesktopMenuRowModel
                 switch node {
-                case .item(let id, let title, let tr, let sel, let dis, let act): s = (id, title, tr, sel, dis, .action(act))
+                case .item(let id, let title, let tr, let sel, let dis, let act):
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: dis, kind: .action(act))
                 case .toggle(let id, let title, let on, let tr, let dis, let act):
                     anyCheck = true
-                    s = (id, title, tr, on, dis, .action(act))
-                case .submenu(let id, let title, let tr, let sel, _, let ch): s = (id, title, tr, sel, false, .submenu(ch))
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: on, isDisabled: dis, kind: .action(act))
+                case .submenu(let id, let title, let tr, let sel, _, let ch):
+                    row = .init(id: id, title: title, flatIndex: flat.count, trailingText: tr, isChecked: sel, isDisabled: false, kind: .submenu(ch))
                 case .group: continue
                 }
-                anyCheck = anyCheck || s.3
-                let row = DesktopMenuRowModel(
-                    id: s.0, title: s.1, flatIndex: flat.count, trailingText: s.2,
-                    isChecked: s.3, isDisabled: s.4, kind: s.5
-                )
+                if rows.isEmpty && !builtGroups.isEmpty { y += Self.groupGap }
+                anyCheck = anyCheck || row.isChecked
                 rows.append(row)
                 flat.append(row)
+                offsets.append(y)
+                y += Self.rowHeight
             }
             if !rows.isEmpty { builtGroups.append(rows) }
         }
 
-        var offsets: [CGFloat] = []
-        offsets.reserveCapacity(flat.count)
-        var y = Self.outerPadding
-        for (gIdx, group) in builtGroups.enumerated() {
-            if gIdx > 0 { y += Self.groupGap }
-            for _ in group {
-                offsets.append(y)
-                y += Self.rowHeight
-            }
-        }
         let totalHeight = max(Self.outerPadding * 2 + Self.rowHeight, y + Self.outerPadding)
         self.groups = builtGroups
         self.flatRows = flat

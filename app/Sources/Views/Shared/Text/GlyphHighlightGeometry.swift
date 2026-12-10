@@ -146,7 +146,7 @@ public enum GlyphHighlightGeometry {
         if requireVisibleRect && (storage.length == 0 || textView.visibleRect.isEmpty) { return nil }
         let sel = textView.selectedRange()
         let nsString = storage.string as NSString
-        let fallback = fallbackText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let fallback = fallbackText?.dsTrimmed ?? ""
         let validSel = sel.length > 0 && isValidRange(sel, inLength: nsString.length)
         let raw = validSel ? ReviewSentenceExtractor.clean(nsString.substring(with: sel)) : ""
         let term = raw.isEmpty ? fallback : raw
@@ -163,13 +163,13 @@ public enum GlyphHighlightGeometry {
         guard [localRect.minX, localRect.minY, localRect.width, localRect.height, b.width, b.height].allSatisfy(\.isFinite),
               b.width > 0, b.height > 0 else { return .zero }
         let topDownY = containerView.isFlipped ? localRect.minY : (b.height - localRect.maxY)
-        let x0 = min(max(localRect.minX, 0), b.width)
-        let y0 = min(max(topDownY, 0), b.height)
-        let w = min(max(min(max(localRect.maxX, x0), b.width) - x0, minimumSize.width), max(minimumSize.width, b.width - x0))
-        let h = min(
-            max(min(max(topDownY + localRect.height, y0), b.height) - y0, minimumSize.height),
-            max(minimumSize.height, b.height - y0)
-        )
+        func clampAxis(_ lo: CGFloat, _ hi: CGFloat, _ limit: CGFloat, _ minSpan: CGFloat) -> (CGFloat, CGFloat) {
+            let a = min(max(lo, 0), limit)
+            let span = min(max(min(max(hi, a), limit) - a, minSpan), max(minSpan, limit - a))
+            return (a, span)
+        }
+        let (x0, w) = clampAxis(localRect.minX, localRect.maxX, b.width, minimumSize.width)
+        let (y0, h) = clampAxis(topDownY, topDownY + localRect.height, b.height, minimumSize.height)
         return CGRect(x: x0, y: y0, width: w, height: h)
     }
 

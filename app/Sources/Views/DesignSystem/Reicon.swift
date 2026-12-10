@@ -8,10 +8,10 @@ public struct Reicon: View, Equatable {
 
         var metrics: (frame: CGFloat, glyph: CGFloat) {
             switch self {
-            case .chevron: return (DS.Space.s3, 11.5)
-            case .inline: return (DS.Space.s4, 14)
-            case .body: return (DS.Space.iconSlotSize, 15)
-            case .standard: return (DS.Space.iconFrameSize, 18)
+            case .chevron: (DS.Space.s3, 11.5)
+            case .inline: (DS.Space.s4, 14)
+            case .body: (DS.Space.iconSlotSize, 15)
+            case .standard: (DS.Space.iconFrameSize, 18)
             }
         }
         public var frameSize: CGFloat { metrics.frame }
@@ -60,45 +60,32 @@ private final class ReiconPathCache: @unchecked Sendable {
 
     private struct ScaledPathKey: Hashable {
         let name: ReiconName
-        let glyphSizeTenths: Int
-        let centerXTenths: Int
-        let centerYTenths: Int
+        let glyphTenths: Int
+        let cxTenths: Int
+        let cyTenths: Int
     }
 
-    private let lock = NSLock()
-    private var baseCache: [ReiconName: CGPath] = [:]
-    private var scaledCache: [ScaledPathKey: Path] = [:]
-
-    private init() {
-        ViewsMemoryCacheRegistry.shared.registerPurgeHandler { [weak self] in
-            self?.lock.withLock { self?.scaledCache.removeAll(keepingCapacity: false) }
-        }
-    }
+    private let baseCache = BoundedValueCache<ReiconName, CGPath>(countLimit: 64, registerMemoryPurge: false)
+    private let scaledCache = BoundedValueCache<ScaledPathKey, Path>(countLimit: 256)
 
     func scaledPath(for name: ReiconName, glyphSize: CGFloat, center: CGPoint) -> Path {
         let g = glyphSize.isFinite ? glyphSize : 18
         let x = center.x.isFinite ? center.x : 12
         let y = center.y.isFinite ? center.y : 12
         let key = ScaledPathKey(
-            name: name, glyphSizeTenths: Int((g * 10).rounded()),
-            centerXTenths: Int((x * 10).rounded()), centerYTenths: Int((y * 10).rounded())
+            name: name, glyphTenths: Int((g * 10).rounded()),
+            cxTenths: Int((x * 10).rounded()), cyTenths: Int((y * 10).rounded())
         )
-        if let existing = lock.withLock({ scaledCache[key] }) { return existing }
-        let base: CGPath = lock.withLock { baseCache[name] } ?? {
-            let m = CGMutablePath()
-            SVGPathParser.append(pathData: name.rawValue, to: m)
-            let p = m.copy() ?? m
-            lock.withLock { baseCache[name] = p }
-            return p
-        }()
-        let scale = g / 20.0
-        var t = CGAffineTransform.identity.translatedBy(x: x, y: y).scaledBy(x: scale, y: scale).translatedBy(x: -12, y: -12)
-        let path = Path(base.copy(using: &t) ?? base)
-        lock.withLock {
-            if scaledCache.count >= 256 { scaledCache.removeAll(keepingCapacity: true) }
-            scaledCache[key] = path
+        return scaledCache.getOrInsert(key) {
+            let base = baseCache.getOrInsert(name) {
+                let m = CGMutablePath()
+                SVGPathParser.append(pathData: name.rawValue, to: m)
+                return m.copy() ?? m
+            }
+            let scale = g / 20.0
+            var t = CGAffineTransform.identity.translatedBy(x: x, y: y).scaledBy(x: scale, y: scale).translatedBy(x: -12, y: -12)
+            return Path(base.copy(using: &t) ?? base)
         }
-        return path
     }
 }
 
@@ -113,7 +100,11 @@ private enum SVGPathParser {
             var lastCubic: CGPoint?
             var activeCmd: UInt8 = 0
 
-            func skip() { while i < n, bytes[i] == 32 || bytes[i] == 44 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13 { i += 1 } }
+            func skip() {
+                while i < n, bytes[i] == 32 || bytes[i] == 44 || bytes[i] == 9 || bytes[i] == 10 || bytes[i] == 13 {
+                    i += 1
+                }
+            }
 
             func num() -> CGFloat? {
                 skip()
@@ -131,7 +122,11 @@ private enum SVGPathParser {
                         digits = true
                         val = val * 10 + Double(b - 48)
                         if frac { div *= 10 }
-                    } else if b == 46 && !frac { frac = true } else { break }
+                    } else if b == 46 && !frac {
+                        frac = true
+                    } else {
+                        break
+                    }
                     i += 1
                 }
                 guard digits else {
@@ -157,9 +152,12 @@ private enum SVGPathParser {
                     i += 1
                 } else if activeCmd != 0 {
                     cmd = activeCmd == 77 ? 76 : (activeCmd == 109 ? 108 : activeCmd)
-                } else { break }
+                } else {
+                    break
+                }
                 let rel = cmd >= 97
-                switch cmd & 0xDF {
+                let upper = cmd & 0xDF
+                switch upper {
                 case 77:
                     guard let p = pt(rel) else { return }
                     path.move(to: p)
@@ -167,18 +165,17 @@ private enum SVGPathParser {
                     start = p
                     lastCubic = nil
                 case 76, 72, 86:
-                    let next: CGPoint?
-                    switch cmd & 0xDF {
-                    case 76: next = pt(rel)
-                    case 72: next = num().map { CGPoint(x: rel ? cur.x + $0 : $0, y: cur.y) }
-                    default: next = num().map { CGPoint(x: cur.x, y: rel ? cur.y + $0 : $0) }
+                    let next: CGPoint? = switch upper {
+                    case 76: pt(rel)
+                    case 72: num().map { CGPoint(x: rel ? cur.x + $0 : $0, y: cur.y) }
+                    default: num().map { CGPoint(x: cur.x, y: rel ? cur.y + $0 : $0) }
                     }
                     guard let p = next else { return }
                     path.addLine(to: p)
                     cur = p
                     lastCubic = nil
                 case 67, 83:
-                    guard let c1 = (cmd & 0xDF) == 67
+                    guard let c1 = upper == 67
                         ? pt(rel)
                         : (lastCubic.map { CGPoint(x: 2 * cur.x - $0.x, y: 2 * cur.y - $0.y) } ?? cur),
                           let c2 = pt(rel), let end = pt(rel) else { return }

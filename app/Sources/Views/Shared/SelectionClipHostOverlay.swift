@@ -77,10 +77,8 @@ public final class SelectionClipHostController: ObservableObject {
         let key = Self.clipKey(draft)
         let matchesActive = activeDraft.map { Self.clipKey($0) == key } ?? false
         let resolvedNote = overrideNote ?? (matchesActive ? note : draft.note)
-        let incoming = draft.meaning.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fallback = matchesActive ? (activeDraft?.meaning.trimmingCharacters(in: .whitespacesAndNewlines) ?? "") : ""
-        let resolvedMeaning = incoming.isEmpty ? fallback : incoming
-        guard !draft.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let resolvedMeaning = draft.meaning.dsNonEmpty ?? (matchesActive ? (activeDraft?.meaning.dsTrimmed ?? "") : "")
+        guard draft.selectedText.dsNonEmpty != nil else { return false }
 
         let wasSaved = sessionSavedKeys.contains(key)
         let selectedText = draft.selectedText
@@ -137,8 +135,7 @@ public final class SelectionClipHostController: ObservableObject {
     }
 
     private func showFeedback(_ message: String, isError: Bool, durationNs: UInt64) {
-        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard let trimmed = message.dsNonEmpty else { return }
         statusDismissTask?.cancel()
         if isStatusError != isError { isStatusError = isError }
         if statusMessage != trimmed { statusMessage = trimmed }
@@ -239,9 +236,7 @@ public final class SelectionClipHostController: ObservableObject {
     }
 
     private static func clipKey(_ draft: SelectionClipDraft) -> String {
-        let sel = draft.selectedText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let ctx = draft.contextSentence.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return "\(sel)\u{0}\(ctx)"
+        "\(draft.selectedText.dsTrimmed.lowercased())\u{0}\(draft.contextSentence.dsTrimmed.lowercased())"
     }
 }
 

@@ -2,10 +2,6 @@ import AppKit
 import IELTSData
 import SwiftUI
 
-fileprivate extension String {
-    var rsTrimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
-}
-
 // MARK: - Abbreviation-Safe Context Sentence Extractor
 
 enum ReviewSentenceExtractor {
@@ -73,7 +69,7 @@ enum ReviewSentenceExtractor {
         (!raw.utf8.allSatisfy { $0 < 0x80 } && raw.contains("\u{00A0}")) ? raw.replacingOccurrences(of: "\u{00A0}", with: " ") : raw
     }
 
-    static func clean(_ raw: String) -> String { normalizeSpaces(raw).rsTrimmed }
+    static func clean(_ raw: String) -> String { normalizeSpaces(raw).dsTrimmed }
 
     static func normalizeForMatching(_ raw: String) -> String {
         guard !raw.utf8.allSatisfy({ $0 < 0x80 }),
@@ -133,22 +129,18 @@ public final class ReviewOverlayAnchorRef: ObservableObject {
 }
 
 internal struct ReviewOverlayCoordinateAnchor: NSViewRepresentable {
-    final class FlippedAnchorNSView: NSView {
-        override var isFlipped: Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    }
-
     var anchorRef: ReviewOverlayAnchorRef
     var hoverSink: (any ReviewClipHoverSink)? = nil
     var clipTargetContext: ReviewClipTargetContext? = nil
 
-    func makeNSView(context: Context) -> FlippedAnchorNSView {
-        let view = FlippedAnchorNSView(frame: .zero)
+    func makeNSView(context: Context) -> DSPassiveNSView {
+        let view = DSPassiveNSView()
+        view.usesFlippedCoordinates = true
         updateNSView(view, context: context)
         return view
     }
 
-    func updateNSView(_ nsView: FlippedAnchorNSView, context: Context) {
+    func updateNSView(_ nsView: DSPassiveNSView, context: Context) {
         anchorRef.anchorView = nsView
         if let hoverSink { anchorRef.hoverSink = hoverSink }
         if let clipTargetContext { anchorRef.clipTargetContext = clipTargetContext }
@@ -204,7 +196,7 @@ public struct ReviewClipSelectionPayload: Equatable, Sendable {
         SelectionClipDraft(
             selectedText: selectedText, contextSentence: contextSentence,
             highlightStart: highlightStart, highlightEnd: highlightEnd,
-            note: "", meaning: noteHint.rsTrimmed,
+            note: "", meaning: noteHint.dsTrimmed,
             skill: skill, sourceTest: sourceTest, sourceURL: sourceURL,
             anchorX: Double(anchorRect.minX), anchorY: Double(anchorRect.minY),
             anchorWidth: Double(anchorRect.width), anchorHeight: Double(anchorRect.height),
@@ -232,26 +224,15 @@ public struct ReviewSelectableContextMenuExtras: Equatable, Sendable {
 }
 
 internal enum ReviewParagraphStyleCache {
-    private static let lock = NSLock()
-    private static var cache: [Int: NSParagraphStyle] = [:]
-
-    private static let registerPurgeOnce: Void = {
-        ViewsMemoryCacheRegistry.shared.registerPurgeHandler { lock.withLock { cache.removeAll(keepingCapacity: false) } }
-    }()
+    private static let cache = BoundedValueCache<Int, NSParagraphStyle>(countLimit: 32)
 
     static func style(lineSpacing: CGFloat) -> NSParagraphStyle {
         let safe = lineSpacing.isFinite ? lineSpacing : 0
-        let key = Int((safe * 10).rounded())
-        if let existing = lock.withLock({ cache[key] }) { return existing }
-        let mutable = NSMutableParagraphStyle()
-        mutable.lineSpacing = safe
-        let immutable = (mutable.copy() as? NSParagraphStyle) ?? mutable
-        _ = registerPurgeOnce
-        lock.withLock {
-            if cache.count >= 32 { cache.removeAll(keepingCapacity: true) }
-            cache[key] = immutable
+        return cache.getOrInsert(Int((safe * 10).rounded())) {
+            let mutable = NSMutableParagraphStyle()
+            mutable.lineSpacing = safe
+            return (mutable.copy() as? NSParagraphStyle) ?? mutable
         }
-        return immutable
     }
 }
 
@@ -307,7 +288,7 @@ public final class ClippedTextMatcher: @unchecked Sendable {
         var anyUnicode = false
 
         for raw in clippedTexts {
-            let trimmed = raw.rsTrimmed
+            let trimmed = raw.dsTrimmed
             guard !trimmed.isEmpty else { continue }
             let normalized = ReviewSentenceExtractor.normalizeForMatching(trimmed)
             guard normalized.count >= 2 else { continue }
@@ -679,7 +660,7 @@ public struct ReviewSelectableTextView: NSViewRepresentable {
             let normalizedFull = ReviewSentenceExtractor.normalizeForMatching(base.string)
             var occupied: [NSRange] = []
             for (index, target) in clippableTargets.enumerated() {
-                let needle = ReviewSentenceExtractor.normalizeForMatching(target.phrase.rsTrimmed)
+                let needle = ReviewSentenceExtractor.normalizeForMatching(target.phrase.dsTrimmed)
                 guard !needle.isEmpty,
                       let sr = findNonOverlappingRange(of: needle, in: normalizedFull, occupiedNSRanges: occupied) else { continue }
                 let nsRange = NSRange(sr, in: normalizedFull)
@@ -1203,7 +1184,7 @@ public final class ReviewSelectableNSTextView: NSTextView {
                 self.selectionCoordinator?.clearSelection()
                 self.props?.onClipSelection(ReviewClipSelectionPayload(
                     selectedText: text, contextSentence: ctx, highlightStart: hl.start, highlightEnd: hl.end,
-                    noteHint: extra.noteHint.rsTrimmed, anchorRect: self.overlayRect(forCharacterRange: anchor)
+                    noteHint: extra.noteHint.dsTrimmed, anchorRect: self.overlayRect(forCharacterRange: anchor)
                 ))
             }
         }
@@ -1305,12 +1286,12 @@ public final class ReviewSelectableNSTextView: NSTextView {
         var selected = ReviewSentenceExtractor.clean(String(sourceText[sr]))
         guard !selected.isEmpty else { return nil }
         let matchedTarget = explicitTarget ?? clippableTargets.first {
-            ReviewSentenceExtractor.normalizeForMatching($0.phrase.rsTrimmed)
+            ReviewSentenceExtractor.normalizeForMatching($0.phrase.dsTrimmed)
                 .caseInsensitiveCompare(ReviewSentenceExtractor.normalizeForMatching(selected)) == .orderedSame
         }
 
         let resolved: ReviewSentenceExtractor.Result = {
-            if let targetCtx = matchedTarget?.context.rsTrimmed, !targetCtx.isEmpty {
+            if let targetCtx = matchedTarget?.context.dsNonEmpty {
                 let cleanCtx = ReviewSentenceExtractor.normalizeSpaces(targetCtx)
                 let hl = StudyClip.resolveHighlightRange(selectedText: selected, contextSentence: cleanCtx, start: 0, end: selected.count)
                 if hl.end > hl.start { return .init(contextSentence: cleanCtx, highlightStart: hl.start, highlightEnd: hl.end) }
@@ -1329,7 +1310,7 @@ public final class ReviewSelectableNSTextView: NSTextView {
         return ReviewClipSelectionPayload(
             selectedText: selected, contextSentence: resolved.contextSentence,
             highlightStart: resolved.highlightStart, highlightEnd: resolved.highlightEnd,
-            noteHint: matchedTarget?.meaningHint.rsTrimmed ?? "",
+            noteHint: matchedTarget?.meaningHint.dsTrimmed ?? "",
             anchorRect: anchorRectOverride ?? overlayRect(forCharacterRange: range)
         )
     }
@@ -1348,12 +1329,11 @@ public final class ReviewSelectableNSTextView: NSTextView {
         }
         guard hasStrike && hasPlain else { return nil }
         let spaced = ReviewSentenceExtractor.normalizeSpaces(kept).split { $0 == " " || $0 == "\t" }.joined(separator: " ")
-        let collapsed = [".", ",", ";", ":", "?", "!"].reduce(spaced) { $0.replacingOccurrences(of: " \($1)", with: $1) }.rsTrimmed
-        return collapsed.isEmpty ? nil : collapsed
+        return [".", ",", ";", ":", "?", "!"].reduce(spaced) { $0.replacingOccurrences(of: " \($1)", with: $1) }.dsNonEmpty
     }
 
     private static func matchPreferredSentence(selectedText: String, candidates: [String]) -> ReviewSentenceExtractor.Result? {
-        let needle = ReviewSentenceExtractor.normalizeForMatching(selectedText.rsTrimmed)
+        let needle = ReviewSentenceExtractor.normalizeForMatching(selectedText.dsTrimmed)
         let cleaned = candidates.compactMap { raw -> (clean: String, norm: String)? in
             let clean = ReviewSentenceExtractor.clean(raw)
             return clean.isEmpty ? nil : (clean, ReviewSentenceExtractor.normalizeForMatching(clean))

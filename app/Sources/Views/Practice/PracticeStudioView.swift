@@ -51,6 +51,7 @@ public struct PracticeStudioView: View {
     }
 
     private var resolvedObservabilityRecorder: ObservabilityRecorder? { observabilityRecorder ?? controller.observabilityRecorder }
+    private var hasPresentedSheet: Bool { presentedSheetItem != nil || presentedDraft != nil }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -69,7 +70,7 @@ public struct PracticeStudioView: View {
                 PracticeLoadingProgressBar(loadProgress: controller.loadProgress).zIndex(2)
                 PracticeSelectionClipHost(
                     controller: controller, selectionState: controller.selectionState, databaseManager: databaseManager,
-                    isCaptureSheetPresented: presentedSheetItem != nil || presentedDraft != nil,
+                    isCaptureSheetPresented: hasPresentedSheet,
                     onClipSaved: onClipSaved, onError: emitErrorNotice
                 )
                 .zIndex(1)
@@ -94,7 +95,7 @@ public struct PracticeStudioView: View {
         .onChange(of: isActive) { oldActive, newActive in
             autoCapture.isActive = newActive
             if newActive {
-                autoCapture.reconcileSheetPresentationState(hasPresentedSheet: presentedSheetItem != nil || presentedDraft != nil)
+                autoCapture.reconcileSheetPresentationState(hasPresentedSheet: hasPresentedSheet)
                 autoCapture.drainNextQueuedIfReady(delayNanoseconds: 0)
             } else {
                 LocalDictionaryPopoverPresenter.shared.dismiss()
@@ -197,16 +198,16 @@ public struct PracticeStudioView: View {
         autoCapture.configure(
             webController: controller, databaseManager: databaseManager,
             observabilityRecorder: resolvedObservabilityRecorder,
-            isActive: isActive, isPresentingSheet: presentedSheetItem != nil || presentedDraft != nil,
+            isActive: isActive, isPresentingSheet: hasPresentedSheet,
             onPresentDraft: { sheetId, draft, runContext in
                 presentedSheetItem = PresentedCaptureDraft(id: sheetId, draft: draft, runContext: runContext)
                 presentedDraft = draft
             },
             onSpeakingAutoSaved: { topicTitle, recorded, total, savedFp, mediaWarning in
-                let title = PracticeDraftHelpers.nonEmpty(topicTitle) ?? "口语练习"
+                let title = topicTitle.dsNonEmpty ?? "口语练习"
                 let suffix = total > 0 ? "（已录 \(recorded)/\(total) 题）" : ""
                 showInlineNotice("已自动保存口语录音：\(title)\(suffix)", kind: .success, dismissible: false, durationNs: 3_200_000_000)
-                if let warning = PracticeDraftHelpers.nonEmpty(mediaWarning) { onShowNotice?(warning, .info) }
+                if let warning = mediaWarning?.dsNonEmpty { onShowNotice?(warning, .info) }
                 onCaptureSaved(.speaking, savedFp)
             },
             onSpeakingAutoSaveFailed: { onShowNotice?($0, .error) },
@@ -228,42 +229,42 @@ public struct PracticeStudioView: View {
     }
 
     @MainActor
-    private func triggerCapture() async {
+    private func runManualCapture(
+        setBusy: (Bool) -> Void, errorPrefix: String,
+        onCaptured: (CaptureDraft, CaptureRunContext) async throws -> Void
+    ) async {
         guard !isCapturing && !isSavingDiagnosticSnapshot else { return }
-        isCapturing = true
-        defer { isCapturing = false }
+        setBusy(true)
+        defer { setBusy(false) }
         do {
             let captured = try await controller.captureCurrentPageWithContext()
             captureRecoveryEvent = nil
-            presentManualDraft(captured.draft, runContext: captured.context)
+            try await onCaptured(captured.draft, captured.context)
         } catch {
-            emitErrorNotice("抓取失败：\(error.localizedDescription)")
+            emitErrorNotice("\(errorPrefix)：\(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    private func triggerCapture() async {
+        await runManualCapture(setBusy: { isCapturing = $0 }, errorPrefix: "抓取失败") {
+            presentManualDraft($0, runContext: $1)
         }
     }
 
     @MainActor
     private func handleRetryFailedAutoCapture(_ event: AutoCaptureFailureEvent) {
         captureRecoveryEvent = nil
-        let fp = PracticeDraftHelpers.trimmed(event.fingerprint)
-        if fp.isEmpty { PracticeAutoCaptureSession.shared.clearAllDismissed() }
-        else { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
+        if let fp = event.fingerprint.dsNonEmpty { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
+        else { PracticeAutoCaptureSession.shared.clearAllDismissed() }
         controller.retryAutoCapture()
     }
 
     @MainActor
     private func saveDiagnosticSnapshotFromRecoveryBar() async {
-        guard !isCapturing && !isSavingDiagnosticSnapshot else { return }
-        isSavingDiagnosticSnapshot = true
-        defer { isSavingDiagnosticSnapshot = false }
-        do {
-            let captured = try await controller.captureCurrentPageWithContext()
-            captureRecoveryEvent = nil
-            guard case .snapshot(let snapshot) = captured.draft else {
-                presentManualDraft(captured.draft, runContext: captured.context)
-                return
-            }
+        await runManualCapture(setBusy: { isSavingDiagnosticSnapshot = $0 }, errorPrefix: "保存诊断快照失败") { draft, ctx in
+            guard case .snapshot(let snapshot) = draft else { return presentManualDraft(draft, runContext: ctx) }
             let db = databaseManager
-            let ctx = captured.context
             let recorder = resolvedObservabilityRecorder
             try await Task.detached(priority: .userInitiated) {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -284,8 +285,6 @@ public struct PracticeStudioView: View {
             }.value
             onCaptureSaved(.listening, nil)
             onShowNotice?("已保存诊断快照，可在 Antigravity 中排查", .info)
-        } catch {
-            emitErrorNotice("保存诊断快照失败：\(error.localizedDescription)")
         }
     }
 
@@ -298,14 +297,14 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func emitErrorNotice(_ message: String) {
-        guard let trimmed = PracticeDraftHelpers.nonEmpty(message) else { return }
+        guard let trimmed = message.dsNonEmpty else { return }
         if let onShowNotice { onShowNotice(trimmed, .error) }
         else { showInlineNotice(trimmed, kind: .error, dismissible: true, durationNs: 6_000_000_000) }
     }
 
     @MainActor
     private func showInlineNotice(_ message: String, kind: DSStatusPill.Kind, dismissible: Bool, durationNs: UInt64) {
-        guard let trimmed = PracticeDraftHelpers.nonEmpty(message) else { return }
+        guard let trimmed = message.dsNonEmpty else { return }
         inlineNoticeTask?.cancel()
         inlineNotice = InlineNotice(message: trimmed, kind: kind, dismissible: dismissible)
         inlineNoticeTask = Task { @MainActor in
@@ -318,11 +317,9 @@ public struct PracticeStudioView: View {
 
     private static func normalizedRouteKey(_ url: URL?) -> String {
         guard let url else { return "" }
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return PracticeDraftHelpers.trimmed(url.absoluteString)
-        }
+        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString.dsTrimmed }
         comps.fragment = nil
-        return PracticeDraftHelpers.trimmed(comps.string ?? url.absoluteString)
+        return (comps.string ?? url.absoluteString).dsTrimmed
     }
 
     nonisolated public static func shouldPresentAgainstPersisted(
@@ -367,7 +364,6 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     public var isActive = true
     public var isPresentingSheet = false
-    public var activeSheetId: UUID? { activeSheet?.id }
     public private(set) var awaitingSheetDismissalId: UUID?
     public var isAwaitingSheetDismissal: Bool { awaitingSheetDismissalId != nil }
     public var pendingQueueCount: Int { queue.count }
@@ -465,11 +461,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         activateSheet(id: sheetId, draft: draft, autoFingerprint: nil, runContext: nil, mode: "external")
     }
 
-    func finalizeExternalClear() {
-        finalizeActiveSheetDismissal(trigger: "external_clear")
-        isPresentingSheet = false
-        drainNextQueuedIfReady(delayNanoseconds: 180_000_000)
-    }
+    func finalizeExternalClear() { completeSheetDismissal(trigger: "external_clear", drainDelayNs: 180_000_000) }
 
     public func markActiveSheetSaveFailed(sheetId: UUID) {
         if activeSheet?.id == sheetId { activeSheet?.hasTerminalFailure = true }
@@ -478,8 +470,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     public func handleSheetSaved(sheetId: UUID, draft: CaptureDraft, fingerprint: String, expectDismissCallback: Bool = true) {
         let isMatching = (activeSheet == nil || activeSheet?.id == sheetId)
         if isMatching, let fp = activeSheet?.autoFingerprint { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
-        let normalized = PracticeDraftHelpers.trimmed(fingerprint)
-        if !normalized.isEmpty {
+        if let normalized = fingerprint.dsNonEmpty {
             PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: normalized)
             recordSavedDraft(draft, fingerprint: normalized)
         }
@@ -496,10 +487,14 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     public func handleSheetDidFinishDismissing(trigger: String = "sheet_dismiss") {
+        completeSheetDismissal(trigger: trigger, drainDelayNs: postDismissDrainDelayNanoseconds)
+    }
+
+    private func completeSheetDismissal(trigger: String, drainDelayNs: UInt64) {
         clearDismissalWatchdog()
         finalizeActiveSheetDismissal(trigger: trigger)
         isPresentingSheet = false
-        drainNextQueuedIfReady(delayNanoseconds: postDismissDrainDelayNanoseconds)
+        drainNextQueuedIfReady(delayNanoseconds: drainDelayNs)
     }
 
     public func reconcileSheetPresentationState(hasPresentedSheet: Bool) {
@@ -512,15 +507,13 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     public func recordSavedDraft(_ draft: CaptureDraft, fingerprint: String) {
-        let fp = PracticeDraftHelpers.trimmed(fingerprint)
-        guard !fp.isEmpty else { return }
+        guard let fp = fingerprint.dsNonEmpty else { return }
         let evaluated = CaptureRichnessScore.evaluate(draft)
         if lastSavedRichnessByFingerprint[fp].map({ evaluated > $0 }) ?? true { lastSavedRichnessByFingerprint[fp] = evaluated }
     }
 
     public func handleAutoCaptureDetected(draft: CaptureDraft, fingerprint: String, runContext: CaptureRunContext? = nil) {
-        let fp = PracticeDraftHelpers.trimmed(fingerprint)
-        guard !fp.isEmpty else {
+        guard let fp = fingerprint.dsNonEmpty else {
             recordCaptureRun(
                 draft: draft, fingerprint: "", runContext: runContext, outcome: .incomplete,
                 errorCode: "empty_fingerprint", errorDetail: "Auto-capture draft reached coordinator with an empty fingerprint."
@@ -588,12 +581,16 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
+    private func ack(_ fingerprint: String, status: String = "accepted") {
+        webController?.notifyAutoCaptureResult(fingerprint: fingerprint, status: status)
+    }
+
     private func reportUnconfigured(_ item: AutoCaptureItem, detail: String) {
         recordCaptureRun(
             draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
             outcome: .incomplete, errorCode: "coordinator_unconfigured", errorDetail: detail
         )
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "incomplete")
+        ack(item.fingerprint, status: "incomplete")
     }
 
     nonisolated private static func lookupPersistedRichness(
@@ -634,7 +631,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         _ item: AutoCaptureItem, richnessBefore: Int?, skipReason: String, dbLookupError: String? = nil
     ) {
         recordSkippedDuplicateRun(item, richnessBefore: richnessBefore, skipReason: skipReason, dbLookupError: dbLookupError)
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+        ack(item.fingerprint)
     }
 
     private func deliverOrEnqueue(_ item: AutoCaptureItem) {
@@ -646,7 +643,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             presentNow(item)
         } else {
             enqueue(item)
-            webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+            ack(item.fingerprint)
         }
     }
 
@@ -702,7 +699,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         clearDismissalWatchdog()
         let score = richness ?? CaptureRichnessScore.evaluate(draft)
         let essayText: String? = (autoFingerprint != nil) ? {
-            if case .writing(let w) = draft { return PracticeDraftHelpers.nonEmpty(w.essayText) }
+            if case .writing(let w) = draft { return w.essayText.dsNonEmpty }
             return nil
         }() : nil
         activeSheet = ActiveSheetMeta(
@@ -711,11 +708,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             mode: mode, hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
         )
         isPresentingSheet = true
-        let fp = autoFingerprint
-            ?? PracticeDraftHelpers.nonEmpty(PracticeDraftHelpers.draftMetadata(of: draft).fp)
-            ?? (runContext?.captureFingerprint ?? "")
+        let fp = autoFingerprint?.dsNonEmpty ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext)
         resolvedRecorder?.recordUIEvent(
-            type: .captureSheetOpen, entityType: "capture", entityId: PracticeDraftHelpers.nonEmpty(fp),
+            type: .captureSheetOpen, entityType: "capture", entityId: fp.dsNonEmpty,
             meta: baseCaptureUIMeta(draft: draft, runContext: runContext, extra: ["mode": mode])
         )
     }
@@ -728,7 +723,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             richness: item.richness, runContext: item.runContext, mode: "auto"
         )
         onPresentDraft?(sheetId, item.draft, item.runContext)
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
+        ack(item.fingerprint)
     }
 
     private func clearDismissalWatchdog() {
@@ -767,8 +762,9 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         guard !meta.hasTerminalFailure && !PracticeDraftHelpers.isTerminalParseFailure(meta.runContext),
               let recorder = resolvedRecorder
         else { return }
-        let resolvedFp = PracticeDraftHelpers.nonEmpty(PracticeDraftHelpers.draftMetadata(of: meta.draft).fp)
-            ?? PracticeDraftHelpers.nonEmpty(meta.autoFingerprint) ?? (meta.runContext?.captureFingerprint ?? "")
+        let resolvedFp = PracticeDraftHelpers.resolvedFingerprint(
+            draft: meta.draft, fallback: meta.autoFingerprint, runContext: meta.runContext
+        )
         recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
             draft: meta.draft, fingerprint: resolvedFp, runContext: meta.runContext,
             outcome: .userDismissed, anomaliesJSON: "[]", metaExtra: [
@@ -870,18 +866,15 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func enqueueOrStartSilentSpeakingSave(_ item: AutoCaptureItem) {
         guard databaseManager != nil else {
-            reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture arrived.")
-            return
+            return reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture arrived.")
         }
-        webController?.notifyAutoCaptureResult(fingerprint: item.fingerprint, status: "accepted")
-        var fifo = speakingQueueByFingerprint[item.fingerprint] ?? []
+        ack(item.fingerprint)
+        let fifo = speakingQueueByFingerprint[item.fingerprint] ?? []
         if !fifo.isEmpty {
             if fifo.count > 1, let last = fifo.last, last.draft == item.draft {
-                recordSkippedDuplicateRun(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
-                return
+                return recordSkippedDuplicateRun(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
             }
-            fifo.append(item)
-            speakingQueueByFingerprint[item.fingerprint] = fifo
+            speakingQueueByFingerprint[item.fingerprint] = fifo + [item]
             return
         }
         speakingQueueByFingerprint[item.fingerprint] = [item]
@@ -1118,7 +1111,7 @@ private struct PracticeSelectionClipHost: View {
     @State private var previewSelectionClip: SelectionClipDraft? = Self.makePreviewSelectionClip()
 
     private static func makePreviewSelectionClip() -> SelectionClipDraft? {
-        let raw = PracticeDraftHelpers.trimmed(ProcessInfo.processInfo.environment["IELTS_PREVIEW_CLIP_POPOVER"] ?? "").lowercased()
+        let raw = (ProcessInfo.processInfo.environment["IELTS_PREVIEW_CLIP_POPOVER"] ?? "").dsTrimmed.lowercased()
         guard raw == "1" || raw == "true" || raw == "yes" else { return nil }
         return SelectionClipDraft(
             selectedText: "mitigate storm surges",
@@ -1186,15 +1179,14 @@ public final class PracticeAutoCaptureSession {
     private var dismissedEssayTextByFingerprint: [String: String] = [:]
 
     public func recordDismissed(fingerprint: String, richness: DraftRichness, essayText: String? = nil) {
-        let fp = PracticeDraftHelpers.trimmed(fingerprint)
-        guard !fp.isEmpty else { return }
+        guard let fp = fingerprint.dsNonEmpty else { return }
         if dismissedRichnessByFingerprint[fp].map({ richness > $0 }) ?? true { dismissedRichnessByFingerprint[fp] = richness }
-        if let text = PracticeDraftHelpers.nonEmpty(essayText) { dismissedEssayTextByFingerprint[fp] = text }
+        if let text = essayText?.dsNonEmpty { dismissedEssayTextByFingerprint[fp] = text }
     }
 
     public func shouldSuppress(fingerprint: String, incomingRichness: DraftRichness, draft: CaptureDraft? = nil) -> Bool {
         if case .speaking = draft { return false }
-        let fp = PracticeDraftHelpers.trimmed(fingerprint)
+        let fp = fingerprint.dsTrimmed
         guard let dismissed = dismissedRichnessByFingerprint[fp] else { return false }
         let diffEssay = dismissedEssayTextByFingerprint[fp].flatMap { essay in
             draft.map { PracticeDraftHelpers.hasDifferentWritingEssay($0, than: essay) }
@@ -1203,8 +1195,7 @@ public final class PracticeAutoCaptureSession {
     }
 
     public func clearDismissed(fingerprint: String) {
-        let fp = PracticeDraftHelpers.trimmed(fingerprint)
-        guard !fp.isEmpty else { return }
+        guard let fp = fingerprint.dsNonEmpty else { return }
         dismissedRichnessByFingerprint.removeValue(forKey: fp)
         dismissedEssayTextByFingerprint.removeValue(forKey: fp)
     }

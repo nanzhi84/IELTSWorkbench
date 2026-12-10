@@ -21,12 +21,14 @@ public struct DSInputField: View {
         let regular = size == .regular
         let shape = RoundedRectangle(cornerRadius: regular ? DS.Radius.r8 : DS.Radius.r12, style: .continuous)
         let borderColor: Color = isFocused ? (showsFocusRing ? DS.Color.accent : DS.Color.hairline) : .clear
+        let field = TextField(placeholder, text: $text).textFieldStyle(.plain)
+            .font(regular ? DS.Font.body : DS.Font.reading).foregroundStyle(DS.Color.ink).focused($isFocused)
 
         HStack(alignment: .center, spacing: DS.Space.s2) {
             if let icon {
                 Reicon(icon, size: regular ? .body : .standard, color: isFocused ? DS.Color.ink : DS.Color.inkSecondary)
             }
-            inputControl
+            if let onSubmit { field.onSubmit(onSubmit) } else { field }
             if showsClearButton && !text.isEmpty {
                 DSIconButton(.xmark, label: "清除输入", tooltip: clearTooltip, layout: .inlineSlot, iconSize: .inline) {
                     if let onClear { onClear() } else { text = "" }
@@ -39,12 +41,5 @@ public struct DSInputField: View {
         .overlay(shape.strokeBorder(borderColor, lineWidth: (isFocused && showsFocusRing) ? 1.5 : 1.0))
         .dsTrackHover($isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-    }
-
-    @ViewBuilder
-    private var inputControl: some View {
-        let field = TextField(placeholder, text: $text).textFieldStyle(.plain)
-            .font(size == .regular ? DS.Font.body : DS.Font.reading).foregroundStyle(DS.Color.ink).focused($isFocused)
-        if let onSubmit { field.onSubmit(onSubmit) } else { field }
     }
 }

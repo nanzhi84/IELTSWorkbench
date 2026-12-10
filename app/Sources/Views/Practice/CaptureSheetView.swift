@@ -2,22 +2,40 @@ import AppKit
 import Foundation
 import IELTSData
 import IELTSWeb
-import ImageIO
 import OSLog
 import SwiftUI
 
 // MARK: - Domain-Scoped Practice Draft & Observability Helpers (Zero Extensions on IELTSData)
 
 enum PracticeDraftHelpers {
-    nonisolated static func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-    nonisolated static func nonEmpty(_ text: String?) -> String? { text.map(trimmed).flatMap { $0.isEmpty ? nil : $0 } }
-
     nonisolated static func draftMetadata(of draft: CaptureDraft) -> (fp: String, url: String, title: String, skill: Skill) {
         switch draft {
-        case .objectiveTest(let o): (trimmed(o.captureFingerprint), trimmed(o.sourceUrl), o.testName, o.skill)
-        case .writing(let w): (trimmed(w.captureFingerprint), trimmed(w.sourceUrl), w.testName, .writing)
-        case .speaking(let s): (trimmed(s.captureFingerprint), trimmed(s.sourceUrl), s.topicTitle, .speaking)
-        case .snapshot(let s): ("", trimmed(s.sourceUrl), s.pageTitle, Skill(rawValue: trimmed(s.skillHint).lowercased()) ?? .reading)
+        case .objectiveTest(let o): (o.captureFingerprint.dsTrimmed, o.sourceUrl.dsTrimmed, o.testName, o.skill)
+        case .writing(let w): (w.captureFingerprint.dsTrimmed, w.sourceUrl.dsTrimmed, w.testName, .writing)
+        case .speaking(let s): (s.captureFingerprint.dsTrimmed, s.sourceUrl.dsTrimmed, s.topicTitle, .speaking)
+        case .snapshot(let s): ("", s.sourceUrl.dsTrimmed, s.pageTitle, Skill(rawValue: s.skillHint.dsTrimmed.lowercased()) ?? .reading)
+        }
+    }
+
+    nonisolated static func resolvedFingerprint(
+        draft: CaptureDraft, fallback: String? = nil, runContext: CaptureRunContext?
+    ) -> String {
+        draftMetadata(of: draft).fp.dsNonEmpty ?? fallback?.dsNonEmpty ?? (runContext?.captureFingerprint ?? "")
+    }
+
+    nonisolated static func settingTitle(_ title: String, on draft: CaptureDraft) -> CaptureDraft {
+        switch draft {
+        case .objectiveTest(var o):
+            o.testName = title
+            return .objectiveTest(o)
+        case .writing(var w):
+            w.testName = title
+            return .writing(w)
+        case .speaking(var s):
+            s.topicTitle = title
+            return .speaking(s)
+        case .snapshot:
+            return draft
         }
     }
 
@@ -32,19 +50,14 @@ enum PracticeDraftHelpers {
     }
 
     nonisolated static func withSanitizedTitle(_ draft: CaptureDraft) -> CaptureDraft {
-        switch draft {
-        case .objectiveTest(var o):
-            o.testName = nonEmpty(o.testName) ?? (o.skill == .listening ? "IELTS Listening" : "IELTS Reading")
-            return .objectiveTest(o)
-        case .writing(var w):
-            w.testName = nonEmpty(w.testName) ?? "IELTS Writing"
-            return .writing(w)
-        case .speaking(var s):
-            s.topicTitle = nonEmpty(s.topicTitle) ?? "IELTS Speaking"
-            return .speaking(s)
-        case .snapshot:
-            return draft
+        let fallback: String = switch draft {
+        case .objectiveTest(let o): o.skill == .listening ? "IELTS Listening" : "IELTS Reading"
+        case .writing: "IELTS Writing"
+        case .speaking: "IELTS Speaking"
+        case .snapshot: ""
         }
+        guard !fallback.isEmpty else { return draft }
+        return settingTitle(draftMetadata(of: draft).title.dsNonEmpty ?? fallback, on: draft)
     }
 
     nonisolated static func makeCaptureRunDraft(
@@ -54,7 +67,7 @@ enum PracticeDraftHelpers {
         qualityJSON: String? = nil, anomaliesJSON: String? = nil,
         richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaExtra: [String: String]? = nil
     ) -> ObsCaptureRunDraft {
-        let sourceUrl = sourceUrlOverride ?? draft.flatMap { nonEmpty(draftMetadata(of: $0).url) } ?? (runContext?.sourceUrl ?? "")
+        let sourceUrl = sourceUrlOverride ?? draft.flatMap { draftMetadata(of: $0).url.dsNonEmpty } ?? (runContext?.sourceUrl ?? "")
         let pageKind = pageKindOverride ?? draft.map {
             KoolearnCaptureParser.canonicalPageKind(for: $0, fallback: runContext?.pageKind ?? "unknown")
         } ?? (runContext?.pageKind ?? "unknown")
@@ -81,10 +94,6 @@ public struct CaptureSheetView: View {
 
     private enum MediaRefKind: Hashable { case chart, audio, image }
     private typealias MediaRef = (kind: MediaRefKind, localPath: String, remoteURL: String)
-    private struct DecodedPreviewBitmap: @unchecked Sendable {
-        let cgImage: CGImage
-        let logicalSize: CGSize
-    }
 
     private let databaseManager: DatabaseManager
     private let observabilityRecorder: ObservabilityRecorder?
@@ -121,10 +130,7 @@ public struct CaptureSheetView: View {
         onSaved: @escaping () -> Void, onCancel: @escaping () -> Void
     ) {
         self._draft = State(initialValue: draft)
-        let needsHydration: Bool = {
-            if case .objectiveTest = draft { return !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty }
-            return false
-        }()
+        let needsHydration = if case .objectiveTest = draft { !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty } else { false }
         self._isHydratingInitialState = State(initialValue: needsHydration)
         self._hasHydratedInitialState = State(initialValue: !needsHydration)
         self.databaseManager = databaseManager
@@ -245,14 +251,18 @@ public struct CaptureSheetView: View {
         }
     }
 
+    private static func setGuessed(_ isGuessed: Bool, on item: inout CapturedQuestionDraft, skill: Skill) {
+        item.isGuessed = isGuessed
+        item.autoErrorType = isGuessed
+            ? (skill == .listening ? ListeningErrorType.guessedLucky.rawValue : ReadingErrorType.guessedLucky.rawValue) : ""
+    }
+
     private func applyHydratedGuessedMap(_ existingGuessed: [Int: Bool]) {
         guard case .objectiveTest(var current) = draft else { return }
-        let guessedCode = current.skill == .listening ? ListeningErrorType.guessedLucky.rawValue : ReadingErrorType.guessedLucky.rawValue
         for idx in current.items.indices where current.items[idx].isCorrect {
             let qNum = current.items[idx].qNum
             guard !manuallyToggledGuessedQNums.contains(qNum), let wasGuessed = existingGuessed[qNum] else { continue }
-            current.items[idx].isGuessed = wasGuessed
-            current.items[idx].autoErrorType = wasGuessed ? guessedCode : ""
+            Self.setGuessed(wasGuessed, on: &current.items[idx], skill: current.skill)
         }
         draft = .objectiveTest(current)
     }
@@ -261,21 +271,8 @@ public struct CaptureSheetView: View {
 
     private func draftTitleBinding(fallback: String) -> Binding<String> {
         Binding(
-            get: { PracticeDraftHelpers.nonEmpty(PracticeDraftHelpers.draftMetadata(of: draft).title) ?? fallback },
-            set: { newValue in
-                switch draft {
-                case .objectiveTest(var o):
-                    o.testName = newValue
-                    draft = .objectiveTest(o)
-                case .writing(var w):
-                    w.testName = newValue
-                    draft = .writing(w)
-                case .speaking(var s):
-                    s.topicTitle = newValue
-                    draft = .speaking(s)
-                case .snapshot: break
-                }
-            }
+            get: { PracticeDraftHelpers.draftMetadata(of: draft).title.dsNonEmpty ?? fallback },
+            set: { draft = PracticeDraftHelpers.settingTitle($0, on: draft) }
         )
     }
 
@@ -357,7 +354,7 @@ public struct CaptureSheetView: View {
         guard case .objectiveTest(var current) = draft,
               current.items.indices.contains(index), !current.items[index].isCorrect
         else { return }
-        let normalized = PracticeDraftHelpers.trimmed(errorCode)
+        let normalized = errorCode.dsTrimmed
         current.items[index].autoErrorType = normalized
         manuallySelectedErrorTypesByQNum[current.items[index].qNum] = normalized
         draft = .objectiveTest(current)
@@ -368,10 +365,7 @@ public struct CaptureSheetView: View {
               current.items.indices.contains(index), current.items[index].isCorrect
         else { return }
         manuallyToggledGuessedQNums.insert(current.items[index].qNum)
-        let nextGuessed = !current.items[index].isGuessed
-        current.items[index].isGuessed = nextGuessed
-        let guessedCode = current.skill == .listening ? ListeningErrorType.guessedLucky.rawValue : ReadingErrorType.guessedLucky.rawValue
-        current.items[index].autoErrorType = nextGuessed ? guessedCode : ""
+        Self.setGuessed(!current.items[index].isGuessed, on: &current.items[index], skill: current.skill)
         draft = .objectiveTest(current)
     }
 
@@ -442,7 +436,7 @@ public struct CaptureSheetView: View {
     private func speakingQuestionPreviewRow(_ question: CapturedSpeakingQuestionDraft, fallbackIndex: Int) -> some View {
         let key = question.normalizedMergeKey
         let hasUser = question.hasUserAudio
-        let prompt = PracticeDraftHelpers.trimmed(question.examinerQuestion)
+        let prompt = question.examinerQuestion.dsTrimmed
         let dur = question.userAudioDurationSec.flatMap { ($0.isFinite && $0 > 0) ? " \(AudioPlayerFormatting.formatTime($0))" : nil } ?? ""
         let userAudioLabel = hasUser ? ((speakingLocalUserAudioKeys.contains(key) ? "已缓存录音" : "已录待缓存") + dur) : "未录音"
 
@@ -476,10 +470,10 @@ public struct CaptureSheetView: View {
     }
 
     private func snapshotContent(_ snapshot: RawSnapshotDraft) -> some View {
-        let skillLabel = Skill(rawValue: PracticeDraftHelpers.trimmed(snapshot.skillHint).lowercased())?.displayName ?? ""
+        let skillLabel = Skill(rawValue: snapshot.skillHint.dsTrimmed.lowercased())?.displayName ?? ""
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
-                Text(PracticeDraftHelpers.nonEmpty(snapshot.pageTitle) ?? "页面快照")
+                Text(snapshot.pageTitle.dsNonEmpty ?? "页面快照")
                     .font(DS.Font.title).foregroundStyle(DS.Color.ink).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: DS.Space.s4)
                 if !skillLabel.isEmpty { Text(skillLabel).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).fixedSize() }
@@ -553,7 +547,7 @@ public struct CaptureSheetView: View {
             )
             switch result {
             case .success:
-                if let warning = PracticeDraftHelpers.nonEmpty(media?.diagnosticMessage) { onMediaWarning?(warning) }
+                if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
                 onSaved()
             case .failure(let error):
                 saveErrorMessage = error.localizedDescription
@@ -571,8 +565,8 @@ public struct CaptureSheetView: View {
     ) async -> Result<Int64, Error> {
         await Task.detached(priority: .userInitiated) {
             let meta = PracticeDraftHelpers.draftMetadata(of: finalDraft)
-            let fp = PracticeDraftHelpers.nonEmpty(meta.fp) ?? (runContext?.captureFingerprint ?? "")
-            let sourceUrl = PracticeDraftHelpers.nonEmpty(meta.url) ?? (runContext?.sourceUrl ?? "")
+            let fp = PracticeDraftHelpers.resolvedFingerprint(draft: finalDraft, runContext: runContext)
+            let sourceUrl = meta.url.dsNonEmpty ?? (runContext?.sourceUrl ?? "")
             let pageKind = KoolearnCaptureParser.canonicalPageKind(for: finalDraft, fallback: runContext?.pageKind ?? "unknown")
 
             var richnessBefore: Int?
@@ -617,16 +611,18 @@ public struct CaptureSheetView: View {
                         return nil
                     }
                 }
+                func mergeAnomalies(_ extra: [CaptureQualityAnomaly]) -> String {
+                    KoolearnCaptureParser.mergeAnomaliesJSON(
+                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
+                    )
+                }
                 let anomaliesJSON: String
                 let resolved: (ObsCaptureOutcome, String?, String?, Int64?, [String: String]?)
                 switch saveResult {
                 case .failure(let err):
-                    let extra = [CaptureQualityAnomaly(
+                    anomaliesJSON = mergeAnomalies([.init(
                         code: "db_save_failed", severity: "error", message: "Database save failed: \(err.localizedDescription)"
-                    )]
-                    anomaliesJSON = KoolearnCaptureParser.mergeAnomaliesJSON(
-                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
-                    )
+                    )])
                     resolved = (.incomplete, "db_save_failed", err.localizedDescription, saveRaw("save error"), nil)
                 case .success(let savedLogId):
                     var extra: [CaptureQualityAnomaly] = []
@@ -643,25 +639,23 @@ public struct CaptureSheetView: View {
                             message: "Failed to read prior richness score before save: \(richnessLookupError)"
                         ))
                     }
-                    anomaliesJSON = KoolearnCaptureParser.mergeAnomaliesJSON(
-                        audit: audit, parseDiagnostics: runContext?.parseDiagnostics ?? [], extraAnomalies: extra
-                    )
-                    let outcome: ObsCaptureOutcome
-                    let code: String?
-                    let detail: String?
-                    if mediaFailedCount > 0 || mediaRejectedHostCount > 0 {
-                        outcome = .mediaFailed
-                        code = mediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected"
-                        detail = mediaWarningMessage ?? extra.first?.message
-                    } else if case .snapshot = finalDraft {
-                        outcome = PracticeDraftHelpers.isTerminalParseFailure(runContext) ? .parseError : .incomplete
-                        code = runContext?.parseErrorCode ?? "snapshot_fallback"
-                        detail = runContext?.parseErrorDetail
-                    } else {
-                        outcome = (richnessBefore != nil || wasUpdatingExisting) ? .upgraded : .saved
-                        code = nil
-                        detail = nil
-                    }
+                    anomaliesJSON = mergeAnomalies(extra)
+                    let (outcome, code, detail): (ObsCaptureOutcome, String?, String?) =
+                        if mediaFailedCount > 0 || mediaRejectedHostCount > 0 {
+                            (
+                                .mediaFailed,
+                                mediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected",
+                                mediaWarningMessage ?? extra.first?.message
+                            )
+                        } else if case .snapshot = finalDraft {
+                            (
+                                PracticeDraftHelpers.isTerminalParseFailure(runContext) ? .parseError : .incomplete,
+                                runContext?.parseErrorCode ?? "snapshot_fallback",
+                                runContext?.parseErrorDetail
+                            )
+                        } else {
+                            ((richnessBefore != nil || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
+                        }
                     let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
@@ -685,20 +679,24 @@ public struct CaptureSheetView: View {
     // MARK: - Unified Media Cache Resolution & Writing Image Decode
 
     nonisolated private static func isRemoteURLString(_ raw: String) -> Bool {
-        let lower = PracticeDraftHelpers.trimmed(raw).lowercased()
+        let lower = raw.dsTrimmed.lowercased()
         return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
+    }
+
+    nonisolated private static func zipMediaRefs(kind: MediaRefKind, remotes: [String], locals: [String]) -> [MediaRef] {
+        remotes.compactMap(\.dsNonEmpty).enumerated().map { idx, remote in
+            (kind, idx < locals.count ? locals[idx] : "", remote)
+        }
     }
 
     nonisolated private static func resolvedCachedMediaURL(
         localPath: String, remoteURL: String, sourceUrl: String, attachmentStore: AttachmentStore
     ) -> URL? {
-        let local = PracticeDraftHelpers.trimmed(localPath)
-        if !local.isEmpty && !isRemoteURLString(local) {
+        if let local = localPath.dsNonEmpty, !isRemoteURLString(local) {
             if let url = attachmentStore.existingFileURL(forRelativePath: local) { return url }
             if FileManager.default.fileExists(atPath: local) { return URL(fileURLWithPath: local) }
         }
-        let remote = PracticeDraftHelpers.trimmed(remoteURL)
-        guard !remote.isEmpty else { return nil }
+        guard let remote = remoteURL.dsNonEmpty else { return nil }
         let normalized = KoolearnMediaDownloader.normalizedDownloadURL(from: remote, sourceUrl: sourceUrl)?.absoluteString ?? remote
         guard let rel = attachmentStore.cachedRelativePath(forRemoteURL: normalized)
             ?? (normalized != remote ? attachmentStore.cachedRelativePath(forRemoteURL: remote) : nil)
@@ -708,15 +706,13 @@ public struct CaptureSheetView: View {
 
     nonisolated private static func writingImageRefs(for writing: CapturedWritingDraft) -> [MediaRef] {
         var refs: [MediaRef] = []
-        let pLocal = PracticeDraftHelpers.trimmed(writing.imagePath)
-        let pRemote = PracticeDraftHelpers.trimmed(writing.imageUrl)
+        let pLocal = writing.imagePath.dsTrimmed
+        let pRemote = writing.imageUrl.dsTrimmed
         if !pLocal.isEmpty || !pRemote.isEmpty {
             refs.append((.chart, pLocal, !pRemote.isEmpty ? pRemote : (isRemoteURLString(pLocal) ? pLocal : "")))
         }
-        let extraLocals = writing.extraImagePaths.map(PracticeDraftHelpers.trimmed)
-        for (idx, remote) in writing.extraImageUrls.map(PracticeDraftHelpers.trimmed).filter({ !$0.isEmpty }).enumerated() {
-            refs.append((.chart, idx < extraLocals.count ? extraLocals[idx] : "", remote))
-        }
+        let extraLocals = writing.extraImagePaths.map(\.dsTrimmed)
+        refs.append(contentsOf: zipMediaRefs(kind: .chart, remotes: writing.extraImageUrls, locals: extraLocals))
         for local in extraLocals where !local.isEmpty {
             if isRemoteURLString(local) { refs.append((.chart, local, local)) }
             else if !refs.contains(where: { $0.localPath == local }) { refs.append((.chart, local, "")) }
@@ -726,38 +722,15 @@ public struct CaptureSheetView: View {
 
     nonisolated private static func loadWritingChartBitmaps(
         for writing: CapturedWritingDraft, attachmentStore: AttachmentStore
-    ) -> [DecodedPreviewBitmap] {
+    ) -> [ReviewDecodedBitmap] {
         var seen = Set<String>()
         return writingImageRefs(for: writing).compactMap { ref in
             guard let url = resolvedCachedMediaURL(
                 localPath: ref.localPath, remoteURL: ref.remoteURL,
                 sourceUrl: writing.sourceUrl, attachmentStore: attachmentStore
             ), seen.insert(url.standardizedFileURL.path).inserted else { return nil }
-            return decodeBitmap(from: url)
+            return ReviewLocalImageCache.decodeBitmap(fromPath: url.path, maxPixelDimension: 1200)
         }
-    }
-
-    nonisolated private static func decodeBitmap(from url: URL) -> DecodedPreviewBitmap? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        var logicalSize: CGSize?
-        var maxPx: CGFloat = 0
-        if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let pw = props[kCGImagePropertyPixelWidth] as? CGFloat,
-           let ph = props[kCGImagePropertyPixelHeight] as? CGFloat, pw > 0, ph > 0
-        {
-            maxPx = max(pw, ph)
-            let dpiX = (props[kCGImagePropertyDPIWidth] as? CGFloat).flatMap { $0 > 0 ? $0 : nil } ?? 72
-            let dpiY = (props[kCGImagePropertyDPIHeight] as? CGFloat).flatMap { $0 > 0 ? $0 : nil } ?? 72
-            logicalSize = CGSize(width: pw / (dpiX / 72.0), height: ph / (dpiY / 72.0))
-        }
-        let decodeOpts = [kCGImageSourceShouldCache: true, kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-        let thumbOpts = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: CGFloat(1200),
-        ] as CFDictionary
-        let cgImage = (maxPx > 1200 ? CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOpts) : nil)
-            ?? CGImageSourceCreateImageAtIndex(source, 0, decodeOpts)
-        return cgImage.map { .init(cgImage: $0, logicalSize: logicalSize ?? CGSize(width: $0.width, height: $0.height)) }
     }
 
     nonisolated private static func draftMediaRefs(for draft: CaptureDraft) -> [MediaRef] {
@@ -765,13 +738,9 @@ public struct CaptureSheetView: View {
         case .objectiveTest(let objective):
             return objective.materials.flatMap { m -> [MediaRef] in
                 var list: [MediaRef] = []
-                let audio = PracticeDraftHelpers.trimmed(m.audioUrl)
-                if objective.skill == .listening, !audio.isEmpty { list.append((.audio, m.audioLocalPath, audio)) }
+                if objective.skill == .listening, let audio = m.audioUrl.dsNonEmpty { list.append((.audio, m.audioLocalPath, audio)) }
                 for g in m.questionGroups {
-                    let locals = g.imageLocalPaths ?? []
-                    for (idx, remote) in (g.imageUrls ?? []).map(PracticeDraftHelpers.trimmed).filter({ !$0.isEmpty }).enumerated() {
-                        list.append((.image, idx < locals.count ? locals[idx] : "", remote))
-                    }
+                    list.append(contentsOf: zipMediaRefs(kind: .image, remotes: g.imageUrls ?? [], locals: g.imageLocalPaths ?? []))
                 }
                 return list
             }
@@ -779,8 +748,7 @@ public struct CaptureSheetView: View {
         case .speaking(let speaking):
             return speaking.questions.flatMap { q in
                 [(q.questionAudioLocalPath, q.questionAudioUrl), (q.userAudioLocalPath, q.userAudioUrl)].compactMap { local, remote in
-                    let r = PracticeDraftHelpers.trimmed(remote)
-                    return r.isEmpty ? nil : (.audio, local, r)
+                    remote.dsNonEmpty.map { (.audio, local, $0) }
                 }
             }
         case .snapshot: return []
@@ -788,7 +756,7 @@ public struct CaptureSheetView: View {
     }
 
     nonisolated private static func needsMediaBinding(for draft: CaptureDraft) -> Bool {
-        draftMediaRefs(for: draft).contains { PracticeDraftHelpers.trimmed($0.localPath).isEmpty || isRemoteURLString($0.localPath) }
+        draftMediaRefs(for: draft).contains { $0.localPath.dsNonEmpty == nil || isRemoteURLString($0.localPath) }
     }
 
     nonisolated private static func pendingRemoteMediaStatusLabel(for draft: CaptureDraft, attachmentStore: AttachmentStore) -> String? {
@@ -823,7 +791,7 @@ private struct ObjectiveQuestionCaptureRow: View, Equatable {
 
     private var normalizedErrorCode: String {
         if item.isCorrect { return item.isGuessed ? ListeningErrorType.guessedLucky.rawValue : "" }
-        return PracticeDraftHelpers.nonEmpty(item.autoErrorType) ?? ListeningErrorType.needsReview.rawValue
+        return item.autoErrorType.dsNonEmpty ?? ListeningErrorType.needsReview.rawValue
     }
 
     private var errorDisplayLabel: String {
@@ -831,16 +799,14 @@ private struct ObjectiveQuestionCaptureRow: View, Equatable {
     }
 
     var body: some View {
-        let anim = reduceMotion ? nil : Animation.easeOut(duration: DS.Motion.select)
         HStack(alignment: .top, spacing: DS.Space.s3) {
             Text("Q\(item.qNum)").font(DS.Font.bodyStrongTabular).foregroundStyle(DS.Color.ink)
                 .frame(width: 48, height: DS.Font.lh20, alignment: .leading)
-            answerComparison.frame(maxWidth: .infinity, alignment: .leading).animation(anim, value: item.isGuessed)
-            errorTypeCell.frame(width: 160, height: DS.Font.lh20, alignment: .leading).animation(anim, value: item.isGuessed)
-            guessedCell
-                .frame(width: DS.Space.compactHitSize, height: DS.Font.lh20, alignment: .center)
-                .animation(anim, value: item.isGuessed)
+            answerComparison.frame(maxWidth: .infinity, alignment: .leading)
+            errorTypeCell.frame(width: 160, height: DS.Font.lh20, alignment: .leading)
+            guessedCell.frame(width: DS.Space.compactHitSize, height: DS.Font.lh20, alignment: .center)
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: item.isGuessed)
         .padding(.vertical, DS.Space.s2)
         .frame(minHeight: DS.Space.listRowMinHeight, alignment: .leading)
         .contentShape(Rectangle())
@@ -908,7 +874,7 @@ private struct CaptureInlineEditableTitle: View {
     @State private var isHovered = false
 
     var body: some View {
-        let isEmpty = PracticeDraftHelpers.trimmed(text).isEmpty
+        let isEmpty = text.dsTrimmed.isEmpty
         let displayText = isEmpty ? placeholder : text
         if isEditing {
             DSInputField(text: $text, placeholder: placeholder, size: .regular, showsFocusRing: true, onSubmit: { isEditing = false })

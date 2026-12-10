@@ -49,19 +49,16 @@ public struct ClipHostContainer<Content: View>: View {
     var host: SelectionClipHostController
     var databaseManager: DatabaseManager
     var lookupStore: DictionaryLookupStore
-    var isSuppressed: Bool = false
+    var isSuppressed = false
     var selectionCoordinator: ReviewTextSelectionCoordinator? = nil
     var clipTargetContext: ReviewClipTargetContext? = nil
     var onLookUp: ((SelectionClipDraft) -> Bool)? = nil
-    var onToggleHighlight: ((SelectionClipDraft) -> Void)? = nil
     var onClearSelection: (() -> Void)? = nil
     var onClipSaved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
     var onOptimisticSave: ((String) -> Void)? = nil
     var onSaveRollback: ((String) -> Void)? = nil
     @ViewBuilder var content: () -> Content
-
-    public static func lookupPoint(for draft: SelectionClipDraft) -> CGPoint { DictionaryLookupRequest.lookupPoint(for: draft) }
 
     public var body: some View {
         ZStack(alignment: .topLeading) {
@@ -75,7 +72,6 @@ public struct ClipHostContainer<Content: View>: View {
                        selectionCoordinator.lookUpCurrentSelection(fallbackText: draft.selectedText) { return }
                     lookupStore.trigger(draft: draft)
                 },
-                onToggleHighlight: onToggleHighlight,
                 onClearSelection: {
                     selectionCoordinator?.clearSelection()
                     onClearSelection?()
@@ -99,7 +95,7 @@ private struct DictionaryLookupStoreAnchorHost: View {
     var body: some View {
         let active = isSurfaceActive ? store.request : nil
         let point = active?.point ?? DictionaryLookupRequest.fallbackPoint
-        DictionaryLookupRequestAnchor(request: active)
+        DictionaryLookupAnchorRepresentable(term: active?.term, token: active?.id, initialToken: nil)
             .frame(width: 1, height: 1).offset(x: point.x, y: point.y).allowsHitTesting(false)
             .onChange(of: isSurfaceActive) { _, isActive in
                 guard !isActive else { return }
@@ -109,10 +105,17 @@ private struct DictionaryLookupStoreAnchorHost: View {
     }
 }
 
-private struct DictionaryLookupRequestAnchor: NSViewRepresentable {
-    let request: DictionaryLookupRequest?
-    final class Coordinator { var lastHandledId: UUID? }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+internal struct DictionaryLookupAnchorRepresentable<Token: Equatable>: NSViewRepresentable {
+    let term: String?
+    let token: Token
+    let initialToken: Token
+
+    final class Coordinator {
+        var lastHandledToken: Token
+        init(_ initial: Token) { self.lastHandledToken = initial }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(initialToken) }
     func makeNSView(context: Context) -> NSView {
         let view = NSView(frame: .zero)
         view.wantsLayer = false
@@ -120,10 +123,9 @@ private struct DictionaryLookupRequestAnchor: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        guard let request, request.id != context.coordinator.lastHandledId else { return }
-        context.coordinator.lastHandledId = request.id
-        let cleaned = request.term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleaned.isEmpty else { return }
+        guard token != context.coordinator.lastHandledToken else { return }
+        context.coordinator.lastHandledToken = token
+        guard let cleaned = term?.dsNonEmpty else { return }
         DispatchQueue.main.async { [weak nsView] in
             guard let view = nsView, view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return }
             LocalDictionaryPopoverPresenter.shared.present(term: cleaned, relativeTo: view.bounds, of: view)
