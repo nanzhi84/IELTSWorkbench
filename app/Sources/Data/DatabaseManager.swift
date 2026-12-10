@@ -1019,16 +1019,43 @@ public final class DatabaseManager: @unchecked Sendable {
         return opened
     }
 
+    private func canUseImmutableReadOnlyFallback(for error: Error) -> Bool {
+        guard isReadOnly, !isInMemoryDatabase,
+              let dbError = error as? DatabaseError,
+              let extCode = dbError.sqliteExtendedCode
+        else { return false }
+        let primary = extCode & 0xFF
+        guard primary == SQLITE_CANTOPEN || primary == SQLITE_READONLY else { return false }
+        var walStat = Darwin.stat()
+        let hasNonEmptyWAL = (stat(databasePath + "-wal", &walStat) == 0 && walStat.st_size > 0)
+        return !hasNonEmptyWAL
+    }
+
+    private func immutableReadOnlyURI() -> String {
+        URL(fileURLWithPath: databasePath).standardizedFileURL.absoluteString + "?mode=ro&immutable=1"
+    }
+
     private func openReadOnlyConnection(pragmasSQL: String) throws -> SQLiteConnection {
-        let flags = SQLITE_OPEN_READONLY | (isReadOnly ? SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_NOMUTEX)
-        let handle = try openSQLiteHandle(flags: flags)
-        let conn = SQLiteConnection(handle: handle, isReadOnly: true, databasePath: databasePath, owner: self)
+        let baseFlags = SQLITE_OPEN_READONLY | (isReadOnly ? SQLITE_OPEN_FULLMUTEX : SQLITE_OPEN_NOMUTEX)
+        func openAndInit(flags: Int32, pathOverride: String? = nil) throws -> SQLiteConnection {
+            let handle = try openSQLiteHandle(flags: flags, pathOverride: pathOverride)
+            let conn = SQLiteConnection(handle: handle, isReadOnly: true, databasePath: databasePath, owner: self)
+            do {
+                try executeRaw(pragmasSQL, on: conn)
+                if isReadOnly {
+                    _ = try conn.queryInt64("SELECT 1 FROM sqlite_master LIMIT 1;", cacheable: false)
+                }
+                return conn
+            } catch {
+                conn.close()
+                throw error
+            }
+        }
         do {
-            try executeRaw(pragmasSQL, on: conn)
-            return conn
+            return try openAndInit(flags: baseFlags)
         } catch {
-            conn.close()
-            throw error
+            guard canUseImmutableReadOnlyFallback(for: error) else { throw error }
+            return try openAndInit(flags: baseFlags | SQLITE_OPEN_URI, pathOverride: immutableReadOnlyURI())
         }
     }
 

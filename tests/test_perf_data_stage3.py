@@ -333,7 +333,8 @@ class TestSchemaIndexPruningAndQueryPlans:
                 """
             )
 
-        run_cli_json(["db-stats", "--db", str(db_path)], db_path=db_path)
+        run_cli_json("practice-logs", raw_input="", db_path=db_path)
+        run_cli_json(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         with open_conn(db_path) as conn:
             assert conn.execute("PRAGMA user_version;").fetchone() == (801,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)

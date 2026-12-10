@@ -812,8 +812,10 @@ class TestSchemaV8Migration:
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.commit()
 
-        res = run_cli_raw(["db-stats", "--db", str(db_path)], db_path=db_path)
-        assert res.returncode == 0, f"ielts-cli db-stats failed: {res.stdout}\n{res.stderr}"
+        res = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+        assert res.returncode == 0, f"ielts-cli practice-logs migration failed: {res.stdout}\n{res.stderr}"
+        stats_res = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
+        assert stats_res.returncode == 0, f"ielts-cli db-stats failed: {stats_res.stdout}\n{stats_res.stderr}"
         with _open(db_path) as conn:
             assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("8.1",)
             assert conn.execute("PRAGMA user_version;").fetchone() == (801,)

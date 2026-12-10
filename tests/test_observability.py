@@ -61,6 +61,7 @@ class TestObservabilitySchemaAndMigration:
             )
             conn.commit()
 
+        run_cli_json("practice-logs", raw_input="", db_path=db_path)
         audit = _obs("obs-audit", db_path)
         assert (audit["total_runs_scanned"], audit["issue_count"]) == (0, 0)
 
