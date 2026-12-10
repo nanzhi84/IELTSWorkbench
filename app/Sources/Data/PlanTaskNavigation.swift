@@ -41,28 +41,27 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
 
     public var isJumpable: Bool { self != .none }
 
+    private static func hasScheme(_ lower: String, _ name: String) -> Bool {
+        lower == name || lower.hasPrefix("\(name):") || lower.hasPrefix("\(name)?")
+    }
+
     public static func parse(_ rawPath: String, allowedExternalHostCheck: ((String) -> Bool)? = nil) -> PlanTaskTarget {
-        let trimmed = DataDomainUtil.trimWS(rawPath)
-        guard !trimmed.isEmpty else { return .none }
+        guard let trimmed = DataDomainUtil.nonEmpty(rawPath) else { return .none }
         let lower = trimmed.lowercased()
-        if lower == "none" || lower == "agy" || lower.hasPrefix("agy:") || lower.hasPrefix("agy?") { return .none }
-        if lower == "clips" || lower.hasPrefix("clips:") || lower.hasPrefix("clips?") { return .clips }
+        if lower == "none" || hasScheme(lower, "agy") { return .none }
+        if hasScheme(lower, "clips") { return .clips }
         if lower.hasPrefix("review:") { return parseReview(remainder: String(trimmed.dropFirst(7))) }
         if lower.hasPrefix("practice:") {
             return parsePractice(remainder: String(trimmed.dropFirst(9)), allowedExternalHostCheck: allowedExternalHostCheck)
         }
-        if lower.hasPrefix("/ielts/") || lower == "/ielts" {
-            let inferred = inferEntryAndSkill(fromPath: lower)
-            return .practice(PlanTaskPracticeTarget(skill: inferred.skill, entry: inferred.entry, explicitPath: trimmed))
-        }
-        if lower.hasPrefix("https://") || lower.hasPrefix("http://"),
-           isAllowedPracticeDestination(trimmed, allowedExternalHostCheck: allowedExternalHostCheck),
-           let url = URL(string: trimmed)
-        {
-            let inferred = inferEntryAndSkill(fromPath: url.path.lowercased())
-            return .practice(PlanTaskPracticeTarget(skill: inferred.skill, entry: inferred.entry, explicitPath: trimmed))
-        }
-        return .none
+        let resolvedPath: String? =
+            (lower.hasPrefix("/ielts/") || lower == "/ielts") ? lower
+            : ((lower.hasPrefix("https://") || lower.hasPrefix("http://"))
+                && isAllowedPracticeDestination(trimmed, allowedExternalHostCheck: allowedExternalHostCheck)
+                ? URL(string: trimmed)?.path.lowercased() : nil)
+        guard let path = resolvedPath else { return .none }
+        let inferred = inferEntryAndSkill(fromPath: path)
+        return .practice(PlanTaskPracticeTarget(skill: inferred.skill, entry: inferred.entry, explicitPath: trimmed))
     }
 
     private static func parseReview(remainder: String) -> PlanTaskTarget {
@@ -70,19 +69,15 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
         guard let skill = parseSkillAlias(rawHead) else { return .none }
         let testName = DataDomainUtil.nonEmpty(params["test"])
         let topic = DataDomainUtil.nonEmpty(params["topic"])
-        let rawPart: Int? = parsePositive(params["part"])
-        let validPart: Int? = switch skill {
-        case .listening: rawPart.flatMap { (1...4).contains($0) ? $0 : nil }
-        case .reading: rawPart.flatMap { (1...3).contains($0) ? $0 : nil }
-        case .writing, .speaking: nil
-        }
+        let maxPart = skill == .listening ? 4 : (skill == .reading ? 3 : 0)
+        let validPart: Int? = maxPart > 0 ? parsePositive(params["part"]).flatMap { (1...maxPart).contains($0) ? $0 : nil } : nil
         return .review(PlanTaskReviewTarget(
             skill: skill, logId: parsePositive(params["log_id"]),
             submissionId: parsePositive(params["submission_id"]), sessionId: parsePositive(params["session_id"]),
             testName: testName, part: validPart,
             taskType: skill == .writing ? parseWritingTaskType(params["task"]) : nil,
             topic: skill == .speaking ? (topic ?? testName) : topic,
-            errorCode: (skill == .listening || skill == .reading) ? DataDomainUtil.nonEmpty(params["error"]) : nil
+            errorCode: maxPart > 0 ? DataDomainUtil.nonEmpty(params["error"]) : nil
         ))
     }
 
@@ -105,7 +100,7 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
             return .none
         }
         let task: Int? = parseWritingTaskType(params["task"]).map { $0 == .task1 ? 1 : 2 }
-            ?? DataDomainUtil.nonEmpty(params["task"]).flatMap(Int.init).flatMap { ($0 == 1 || $0 == 2) ? $0 : nil }
+            ?? parsePositive(params["task"]).flatMap { ($0 == 1 || $0 == 2) ? $0 : nil }
         return .practice(PlanTaskPracticeTarget(
             skill: skill, entry: resolvedEntry, book: parsePositive(params["book"]),
             test: parsePositive(params["test"]), task: task, explicitPath: explicitURL
@@ -119,8 +114,7 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
         var params: [String: String] = [:]
         for pair in parts[1].split(separator: "&", omittingEmptySubsequences: true) {
             let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            let key = DataDomainUtil.trimWS(String(kv[0])).lowercased()
-            guard !key.isEmpty else { continue }
+            guard let key = DataDomainUtil.nonEmpty(String(kv[0]))?.lowercased() else { continue }
             let rawVal = kv.count == 2 ? String(kv[1]) : ""
             params[key] = DataDomainUtil.trimWS(rawVal.removingPercentEncoding ?? rawVal)
         }
@@ -137,9 +131,8 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
         }
     }
 
-    internal static func parseWritingTaskType(_ raw: String?) -> WritingTaskType? {
-        guard let trimmed = DataDomainUtil.nonEmpty(raw)?.lowercased() else { return nil }
-        switch trimmed {
+    fileprivate static func parseWritingTaskType(_ raw: String?) -> WritingTaskType? {
+        switch DataDomainUtil.nonEmpty(raw)?.lowercased() {
         case "1", "task1", "task 1", "t1": return .task1
         case "2", "task2", "task 2", "t2": return .task2
         default: return nil
@@ -171,8 +164,7 @@ public enum PlanTaskTarget: Equatable, Hashable, Sendable {
     }
 
     private static func parsePositive<T: FixedWidthInteger>(_ raw: String?) -> T? {
-        guard let text = DataDomainUtil.nonEmpty(raw), let val = T(text), val > 0 else { return nil }
-        return val
+        DataDomainUtil.nonEmpty(raw).flatMap(T.init).flatMap { $0 > 0 ? $0 : nil }
     }
 }
 
@@ -205,12 +197,11 @@ public enum PlanTaskTestNameMatcher {
     public static func canonicalWritingIdentity(_ raw: String) -> (testKey: String?, bookKey: String?, inlineTask: WritingTaskType?) {
         let collapsed = DataDomainUtil.collapseWhitespace(raw)
         guard !collapsed.isEmpty else { return (nil, nil, nil) }
-        if let m = DataDomainUtil.firstMatch(cambridgeInlineCodeRegex, in: collapsed), m.numberOfRanges >= 3,
-           let br = Range(m.range(at: 1), in: collapsed), let tr = Range(m.range(at: 2), in: collapsed),
-           let bookNum = Int(collapsed[br]), let testNum = Int(collapsed[tr])
+        if let m = DataDomainUtil.firstMatch(cambridgeInlineCodeRegex, in: collapsed),
+           let bookNum = DataDomainUtil.capture(m, 1, in: collapsed).flatMap(Int.init),
+           let testNum = DataDomainUtil.capture(m, 2, in: collapsed).flatMap(Int.init)
         {
-            let taskType: WritingTaskType? = (m.numberOfRanges >= 4 && m.range(at: 3).location != NSNotFound)
-                ? Range(m.range(at: 3), in: collapsed).flatMap { PlanTaskTarget.parseWritingTaskType(String(collapsed[$0])) } : nil
+            let taskType = PlanTaskTarget.parseWritingTaskType(DataDomainUtil.capture(m, 3, in: collapsed))
             return ("cambridge\(bookNum) test \(testNum)", "cambridge\(bookNum)", taskType)
         }
         var working = collapsed
@@ -219,8 +210,7 @@ public enum PlanTaskTestNameMatcher {
             let suffix = working[r].lowercased()
             if suffix.contains("1") || suffix.contains("小作文") { inlineTask = .task1 }
             else if suffix.contains("2") || suffix.contains("大作文") { inlineTask = .task2 }
-            let prefix = DataDomainUtil.trimWS(String(working[..<r.lowerBound]))
-            if !prefix.isEmpty { working = prefix }
+            if let prefix = DataDomainUtil.nonEmpty(String(working[..<r.lowerBound])) { working = prefix }
         }
         if let parentKey = ObjectiveSetAssembler.parseTestName(working, skill: .reading).parentKey {
             let canonical = canonicalizeCambridgePrefix(parentKey)
@@ -230,13 +220,11 @@ public enum PlanTaskTestNameMatcher {
     }
 
     private static func canonicalizeCambridgePrefix(_ key: String) -> String {
-        let trimmed = DataDomainUtil.collapseWhitespace(key.lowercased())
-        return DataDomainUtil.collapseWhitespace(DataDomainUtil.replaceMatches(cambridgePrefixRegex, in: trimmed, with: "cambridge$1"))
+        DataDomainUtil.collapseWhitespace(DataDomainUtil.replaceMatches(cambridgePrefixRegex, in: normalizedPlainText(key), with: "cambridge$1"))
     }
 
     private static func extractBookKey(from text: String) -> String? {
-        let trimmed = DataDomainUtil.collapseWhitespace(text.lowercased())
-        return DataDomainUtil.firstCapture(cambridgePrefixRegex, in: trimmed).flatMap(Int.init).map { "cambridge\($0)" }
+        DataDomainUtil.firstCapture(cambridgePrefixRegex, in: normalizedPlainText(text)).flatMap(Int.init).map { "cambridge\($0)" }
     }
 
     public static func normalizedPlainText(_ raw: String) -> String { DataDomainUtil.collapseWhitespace(raw).lowercased() }

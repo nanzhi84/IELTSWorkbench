@@ -98,6 +98,8 @@ public struct CaptureQualityAuditResult: Codable, Equatable, Hashable, Sendable 
 /// Evaluates structural completeness, field coverage, media integrity, and overwrite richness
 /// regressions on parsed captures. Usable from both `IELTSData` and `IELTSWeb`.
 public enum CaptureQualityAuditor {
+    private static let visualDiagramTypes: Set<String> = ["map", "map_labeling", "diagram", "diagram_labeling"]
+
     private struct AuditCollector {
         var anomalies: [CaptureQualityAnomaly] = []
 
@@ -156,28 +158,25 @@ public enum CaptureQualityAuditor {
         }
     }
 
-    public static func auditObjective(
-        _ draft: CapturedObjectiveTestDraft, richnessBefore: Int? = nil, failedMediaDownloads: Int = 0,
-        attachmentStore: AttachmentStore? = nil, checkLocalMediaCache: Bool = true
+    private static func auditObjective(
+        _ draft: CapturedObjectiveTestDraft, richnessBefore: Int?, failedMediaDownloads: Int,
+        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
     ) -> CaptureQualityAuditResult {
         var col = AuditCollector()
         let items = draft.items
         let materials = draft.materials
         let distinctParts = Set(items.map(\.part)).filter { $0 > 0 }.sorted()
 
-        var seenCounts: [Int: Int] = [:]
-        seenCounts.reserveCapacity(items.count)
+        var seenCounts = [Int: Int](minimumCapacity: items.count)
         for item in items { seenCounts[item.qNum, default: 0] += 1 }
         let duplicateQNums = seenCounts.filter { $0.value > 1 }.map(\.key).sorted()
         let uniqueQNums = Set(seenCounts.keys).filter { $0 > 0 }
-        let minQ = uniqueQNums.min()
-        let maxQ = uniqueQNums.max()
+        let (minQ, maxQ) = (uniqueQNums.min(), uniqueQNums.max())
 
         let isFullTest = draft.totalQuestions >= BandCalculator.fullTestMinimumQuestions
             || distinctParts.count >= (draft.skill == .listening ? 4 : 3)
             || (minQ == 1 && (maxQ ?? 0) >= BandCalculator.fullTestMinimumQuestions)
         let expectedRange: ClosedRange<Int>? = isFullTest ? 1...40 : minQ.flatMap { lo in maxQ.flatMap { $0 >= lo ? lo...$0 : nil } }
-        let expectedQuestions = expectedRange?.count
         let missingQNums = expectedRange.map { $0.filter { !uniqueQNums.contains($0) } } ?? []
 
         if items.isEmpty { col.add("empty_items", "error", "Objective capture produced zero question items.") }
@@ -214,11 +213,7 @@ public enum CaptureQualityAuditor {
             }
         }
 
-        var missingCorrect = 0
-        var missingQText = 0
-        var missingUncoveredQText = 0
-        var missingExcerpt = 0
-        var missingExplanation = 0
+        var (missingCorrect, missingQText, missingUncoveredQText, missingExcerpt, missingExplanation) = (0, 0, 0, 0, 0)
         for item in items {
             if isBlank(item.correctAnswer) { missingCorrect += 1 }
             if isBlank(item.questionText) {
@@ -256,15 +251,11 @@ public enum CaptureQualityAuditor {
             }
         }
 
-        var audioUrlCount = 0
-        var audioLocalCachedCount = 0
-        var audioRichnessCount = 0
-        var expectedAudioParts = 0
+        var (audioUrlCount, audioLocalCachedCount, audioRichnessCount, expectedAudioParts) = (0, 0, 0, 0)
         if draft.skill == .listening {
             let listeningParts = Set(distinctParts).union(materials.map(\.part).filter { $0 > 0 }).sorted()
             expectedAudioParts = listeningParts.count
-            var missingAudio: [Int] = []
-            var uncachedAudio: [Int] = []
+            var (missingAudio, uncachedAudio) = ([Int](), [Int]())
             for part in listeningParts {
                 let mats = materialsByPart[part] ?? []
                 let hasUrl = mats.contains { !isBlank($0.audioUrl) }
@@ -292,24 +283,20 @@ public enum CaptureQualityAuditor {
             }
         }
 
-        var expectedImageCount = 0
-        var imageLocalCachedCount = 0
-        var imageRichnessCount = 0
-        var missingDiagramGroups = 0
-        var uncachedImageGroups = 0
+        var (expectedImageCount, imageLocalCachedCount, imageRichnessCount, missingDiagramGroups, uncachedImageGroups) = (0, 0, 0, 0, 0)
         for m in materials {
             for g in m.questionGroups {
-                let urls = (g.imageUrls ?? []).map(DataDomainUtil.trimWS).filter { !$0.isEmpty }
-                let locals = (g.imageLocalPaths ?? []).map(DataDomainUtil.trimWS).filter { !$0.isEmpty }
-                let cached = locals.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }
+                let urls = (g.imageUrls ?? []).compactMap(DataDomainUtil.nonEmpty)
+                let locals = (g.imageLocalPaths ?? []).compactMap(DataDomainUtil.nonEmpty)
+                let cachedCount = locals.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }.count
                 let total = max(urls.count, locals.count)
                 imageRichnessCount += total
                 expectedImageCount += total
-                imageLocalCachedCount += cached.count
-                if isVisualDiagramQuestionType(g.questionType) && total == 0 {
+                imageLocalCachedCount += cachedCount
+                if visualDiagramTypes.contains(DataDomainUtil.trimWS(g.questionType).lowercased()) && total == 0 {
                     missingDiagramGroups += 1
                     expectedImageCount += 1
-                } else if total > 0 && cached.count < total {
+                } else if total > 0 && cachedCount < total {
                     uncachedImageGroups += 1
                 }
             }
@@ -331,7 +318,7 @@ public enum CaptureQualityAuditor {
         let richnessTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : (items.isEmpty ? 0 : 1))
         let richnessScore = items.count + blockCount * 4 + groupCount * 8 + audioRichnessCount * 20 + imageRichnessCount * 20
         return col.finish(metrics: CaptureQualityMetrics(
-            kind: draft.skill.rawValue, isFullTest: isFullTest, expectedQuestions: expectedQuestions,
+            kind: draft.skill.rawValue, isFullTest: isFullTest, expectedQuestions: expectedRange?.count,
             questionCount: items.count, partCount: distinctParts.count, distinctParts: distinctParts,
             missingQuestionNumbers: missingQNums, duplicateQuestionNumbers: duplicateQNums,
             missingCorrectAnswerCount: missingCorrect, missingQuestionTextCount: missingQText,
@@ -344,9 +331,9 @@ public enum CaptureQualityAuditor {
         ))
     }
 
-    public static func auditWriting(
-        _ draft: CapturedWritingDraft, richnessBefore: Int? = nil, failedMediaDownloads: Int = 0,
-        attachmentStore: AttachmentStore? = nil, checkLocalMediaCache: Bool = true
+    private static func auditWriting(
+        _ draft: CapturedWritingDraft, richnessBefore: Int?, failedMediaDownloads: Int,
+        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
     ) -> CaptureQualityAuditResult {
         var col = AuditCollector()
         let hasPrompt = !isBlank(draft.promptText)
@@ -360,18 +347,18 @@ public enum CaptureQualityAuditor {
             col.add("zero_word_count", "warning", "Writing capture has non-empty essay_text but word_count == 0.")
         }
 
-        let remoteUrls = deduplicatedNonEmpty([draft.imageUrl] + draft.extraImageUrls)
-        let localPaths = deduplicatedNonEmpty([draft.imagePath] + draft.extraImagePaths)
-        let cachedLocals = localPaths.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }
+        let remoteUrls = LenientJSON.dedupTrimmedStrings([draft.imageUrl] + draft.extraImageUrls)
+        let localPaths = LenientJSON.dedupTrimmedStrings([draft.imagePath] + draft.extraImagePaths)
+        let cachedCount = localPaths.filter { isLocalCachedPath($0, attachmentStore: attachmentStore) }.count
         let imageCount = max(remoteUrls.count, localPaths.count)
         let expectedImageCount = draft.taskType == .task1 ? max(1, imageCount) : imageCount
 
         if draft.taskType == .task1 && imageCount == 0 {
             col.add("missing_task1_chart_image", "error", "Academic Writing Task 1 capture missing chart/diagram image.")
-        } else if checkLocalMediaCache && imageCount > 0 && cachedLocals.count < imageCount {
+        } else if checkLocalMediaCache && imageCount > 0 && cachedCount < imageCount {
             col.add(
                 "uncached_writing_image", "warning", "Writing chart image(s) not cached locally.",
-                ["expected": "\(imageCount)", "cached": "\(cachedLocals.count)"]
+                ["expected": "\(imageCount)", "cached": "\(cachedCount)"]
             )
         }
         col.addMediaFailures(failedMediaDownloads, context: "writing capture")
@@ -382,28 +369,22 @@ public enum CaptureQualityAuditor {
             || ((richnessBefore ?? 0) >= 100 && richnessScore < ((richnessBefore ?? 0) / 2))
         return col.finish(metrics: CaptureQualityMetrics(
             kind: "writing_\(draft.taskType.rawValue)", failedMediaDownloads: failedMediaDownloads,
-            expectedImageCount: expectedImageCount, imageLocalCachedCount: cachedLocals.count,
+            expectedImageCount: expectedImageCount, imageLocalCachedCount: cachedCount,
             wordCount: wordCount, hasPromptText: hasPrompt, hasEssayText: hasEssay,
             richnessTier: richnessTier, richnessScore: richnessScore, richnessBefore: richnessBefore, richnessAfter: richnessScore
         ), checkRegression: checkReg)
     }
 
-    public static func auditSpeaking(
-        _ draft: CapturedSpeakingDraft, richnessBefore: Int? = nil, failedMediaDownloads: Int = 0,
-        attachmentStore: AttachmentStore? = nil, checkLocalMediaCache: Bool = true
+    private static func auditSpeaking(
+        _ draft: CapturedSpeakingDraft, richnessBefore: Int?, failedMediaDownloads: Int,
+        attachmentStore: AttachmentStore?, checkLocalMediaCache: Bool
     ) -> CaptureQualityAuditResult {
         var col = AuditCollector()
         let questions = draft.questions
         let distinctParts = Set(questions.map(\.part)).filter { (1...3).contains($0) }.sorted()
 
-        var missingQText = 0
-        var recordedUserAudio = 0
-        var uncachedUserAudio = 0
-        var questionAudio = 0
-        var uncachedQAudio = 0
-        var audioUrlCount = 0
-        var audioLocalCachedCount = 0
-
+        var (missingQText, recordedUserAudio, uncachedUserAudio, questionAudio) = (0, 0, 0, 0)
+        var (uncachedQAudio, audioUrlCount, audioLocalCachedCount) = (0, 0, 0)
         func tallyAudio(url: String, local: String, presentCount: inout Int, uncachedCount: inout Int) {
             let hasUrl = !isBlank(url)
             if hasUrl { audioUrlCount += 1 }
@@ -415,14 +396,8 @@ public enum CaptureQualityAuditor {
         }
         for q in questions {
             if isBlank(q.examinerQuestion) { missingQText += 1 }
-            tallyAudio(
-                url: q.questionAudioUrl, local: q.questionAudioLocalPath,
-                presentCount: &questionAudio, uncachedCount: &uncachedQAudio
-            )
-            tallyAudio(
-                url: q.userAudioUrl, local: q.userAudioLocalPath,
-                presentCount: &recordedUserAudio, uncachedCount: &uncachedUserAudio
-            )
+            tallyAudio(url: q.questionAudioUrl, local: q.questionAudioLocalPath, presentCount: &questionAudio, uncachedCount: &uncachedQAudio)
+            tallyAudio(url: q.userAudioUrl, local: q.userAudioLocalPath, presentCount: &recordedUserAudio, uncachedCount: &uncachedUserAudio)
         }
 
         if questions.isEmpty {
@@ -475,27 +450,13 @@ public enum CaptureQualityAuditor {
         ))
     }
 
-    // MARK: - Helpers
-
-    @inline(__always) private static func isBlank(_ value: String) -> Bool { DataDomainUtil.trimWS(value).isEmpty }
+    @inline(__always) private static func isBlank(_ value: String) -> Bool { DataDomainUtil.isBlank(value) }
     private static func joinInts(_ values: [Int]) -> String { values.map(String.init).joined(separator: ",") }
 
     private static func isLocalCachedPath(_ value: String, attachmentStore: AttachmentStore?) -> Bool {
-        let trimmed = DataDomainUtil.trimWS(value)
+        guard let trimmed = DataDomainUtil.nonEmpty(value) else { return false }
         let lower = trimmed.lowercased()
-        guard !trimmed.isEmpty, !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return false }
+        guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return false }
         return attachmentStore.map { $0.existingFileURL(forRelativePath: trimmed) != nil } ?? true
-    }
-
-    private static func isVisualDiagramQuestionType(_ rawType: String) -> Bool {
-        switch DataDomainUtil.trimWS(rawType).lowercased() {
-        case "map", "map_labeling", "diagram", "diagram_labeling": return true
-        default: return false
-        }
-    }
-
-    private static func deduplicatedNonEmpty(_ values: [String]) -> [String] {
-        var seen = Set<String>()
-        return values.map(DataDomainUtil.trimWS).filter { !$0.isEmpty && seen.insert($0).inserted }
     }
 }

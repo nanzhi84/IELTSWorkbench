@@ -14,8 +14,8 @@ private func bsdFlock(_ fd: Int32, _ operation: Int32) -> Int32
 
 public enum AttachmentKind: String, Codable, CaseIterable, Hashable, Sendable {
     case audio, image
-    internal var subdirectoryName: String { self == .audio ? "audio" : "images" }
-    internal var defaultExtension: String { self == .audio ? "mp3" : "png" }
+    fileprivate var subdirectoryName: String { self == .audio ? "audio" : "images" }
+    fileprivate var defaultExtension: String { self == .audio ? "mp3" : "png" }
 }
 
 public enum AttachmentStoreError: Error, LocalizedError, Sendable {
@@ -31,6 +31,14 @@ public enum AttachmentStoreError: Error, LocalizedError, Sendable {
         }
     }
 }
+
+#if canImport(AppKit)
+public struct DecodedAttachmentBitmap: @unchecked Sendable {
+    public let cgImage: CGImage
+    public let logicalSize: CGSize
+    public let byteCost: Int
+}
+#endif
 
 /// Content-addressed local attachment storage rooted beside SQLite:
 /// `<dbDir>/attachments/{audio,images}/<sha256_16>.<ext>`.
@@ -101,8 +109,8 @@ public struct AttachmentStore: Sendable {
         return (!cleaned.isEmpty && cleaned.count <= 8) ? cleaned : fallback
     }
 
-    public func relativePath(for kind: AttachmentKind, sha256Prefix16: String, fileExtension: String) -> String {
-        "attachments/\(kind.subdirectoryName)/\(sha256Prefix16).\(Self.sanitizeExtension(fileExtension, fallback: kind.defaultExtension))"
+    private static func stripDataPrefix(_ path: String) -> String {
+        path.hasPrefix("data/attachments/") ? String(path.dropFirst(5)) : path
     }
 
     private func requireRemoteKey(_ url: String) throws -> String {
@@ -177,7 +185,9 @@ public struct AttachmentStore: Sendable {
         catch { throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription) }
 
         func touchAndRecordUnlocked() throws {
-            if Darwin.utimes(targetURL.path, nil) != 0 { try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: targetURL.path) }
+            if Darwin.utimes(targetURL.path, nil) != 0 {
+                try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: targetURL.path)
+            }
             if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath) }
         }
 
@@ -197,7 +207,7 @@ public struct AttachmentStore: Sendable {
         do {
             try stageTempFile(tempURL)
             try withMediaIndexLock(createDirectory: true) {
-                try finalizeTempFile(tempURL, to: targetURL, expectedSize: expectedSize, fileManager: fm)
+                try Self.moveOrReplace(tempURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
                 try touchAndRecordUnlocked()
             }
             invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
@@ -226,7 +236,9 @@ public struct AttachmentStore: Sendable {
         }
     }
 
-    private func finalizeTempFile(_ tempURL: URL, to targetURL: URL, expectedSize: Int64, fileManager fm: FileManager) throws {
+    private static func moveOrReplace(
+        _ tempURL: URL, to targetURL: URL, reuseIfSizeMatches expectedSize: Int64? = nil, fileManager fm: FileManager
+    ) throws {
         do {
             try fm.moveItem(at: tempURL, to: targetURL)
         } catch let nsError as NSError
@@ -234,7 +246,7 @@ public struct AttachmentStore: Sendable {
                 || (nsError.domain == NSPOSIXErrorDomain && nsError.code == Int(EEXIST))
                 || fm.fileExists(atPath: targetURL.path)
         {
-            if Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
+            if let expectedSize, statStamp(forPath: targetURL.path)?.size == expectedSize {
                 try? fm.removeItem(at: tempURL)
                 return
             }
@@ -332,22 +344,16 @@ public struct AttachmentStore: Sendable {
 
     private func saveMediaIndexUnlocked(_ index: [String: String]) throws {
         let fm = FileManager.default
+        let tempURL = attachmentsDirectoryURL.appendingPathComponent(".media_url_index-\(UUID().uuidString).tmp", isDirectory: false)
         do {
             try fm.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
-            let data = try LenientJSON.sortedEncoder.encode(index)
-            let tempURL = attachmentsDirectoryURL.appendingPathComponent(".media_url_index-\(UUID().uuidString).tmp", isDirectory: false)
-            do {
-                try data.write(to: tempURL, options: [.atomic])
-                if fm.fileExists(atPath: mediaIndexURL.path) { _ = try fm.replaceItemAt(mediaIndexURL, withItemAt: tempURL) }
-                else { try fm.moveItem(at: tempURL, to: mediaIndexURL) }
-            } catch {
-                try? fm.removeItem(at: tempURL)
-                throw error
-            }
+            try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
+            try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
             if let stamp = Self.statStamp(forPath: path) { Self.storeCachedMediaIndex(index, stamp: stamp, path: path) }
             else { Self.mediaIndexCache.removeValue(forKey: path) }
         } catch {
+            try? fm.removeItem(at: tempURL)
             throw AttachmentStoreError.writeFailed(path: mediaIndexURL.path, underlying: error.localizedDescription)
         }
     }
@@ -374,9 +380,7 @@ public struct AttachmentStore: Sendable {
         if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
         let candidate = normalized.hasPrefix("/")
             ? URL(fileURLWithPath: (normalized as NSString).expandingTildeInPath).standardizedFileURL
-            : baseDirectoryURL.appendingPathComponent(
-                normalized.hasPrefix("data/attachments/") ? String(normalized.dropFirst(5)) : normalized
-            ).standardizedFileURL
+            : baseDirectoryURL.appendingPathComponent(Self.stripDataPrefix(normalized)).standardizedFileURL
         let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
         let candidatePath = Self.canonicalResolvedPath(candidate)
         if candidatePath == rootPrefix { return (candidatePath, nil) }
@@ -402,8 +406,8 @@ public struct AttachmentStore: Sendable {
         now: Date = Date(), shouldContinue: () -> Bool = { true }
     ) -> Int {
         guard shouldContinue() else { return 0 }
-        var canonicalReferenced = protectedRelativePaths()
         let rootPrefix = Self.canonicalResolvedPath(attachmentsDirectoryURL)
+        var canonicalReferenced = protectedRelativePaths()
         for raw in referencedPaths {
             if let c = resolveCanonical(for: raw, resolvedRootPrefix: rootPrefix)?.canonicalRelative { canonicalReferenced.insert(c) }
         }
@@ -419,11 +423,10 @@ public struct AttachmentStore: Sendable {
 
         for kind in AttachmentKind.allCases {
             guard shouldContinue() else { return deletedCount }
-            guard let entries = try? fm.contentsOfDirectory(at: directoryURL(for: kind), includingPropertiesForKeys: keys) else { continue }
-            for fileURL in entries {
-                let name = fileURL.lastPathComponent
+            for fileURL in (try? fm.contentsOfDirectory(at: directoryURL(for: kind), includingPropertiesForKeys: keys)) ?? [] {
                 let rv = try? fileURL.resourceValues(forKeys: keySet)
                 guard rv?.isRegularFile == true else { continue }
+                let name = fileURL.lastPathComponent
                 if name.hasPrefix(".") || name.hasSuffix(".tmp") {
                     if name.hasSuffix(".tmp") { removeIfStaleTemp(fileURL, mtime: rv?.contentModificationDate) }
                     continue
@@ -436,8 +439,7 @@ public struct AttachmentStore: Sendable {
                 let didDelete = withMediaIndexLock { () -> Bool in
                     if protectedRelativePathsUnlocked().contains(rel) { return false }
                     if let st = Self.statStamp(forPath: fileURL.path) {
-                        let age = now.timeIntervalSince1970
-                            - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
+                        let age = now.timeIntervalSince1970 - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
                         if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) { return false }
                     }
                     return (try? fm.removeItem(at: fileURL)) != nil
@@ -487,9 +489,12 @@ public struct AttachmentStore: Sendable {
     }
 
     #if canImport(AppKit)
-    @inline(__always)
-    private static func pixelSizeSuffix(for maxPixelSize: CGFloat?) -> String {
-        (maxPixelSize.flatMap { ($0.isFinite && $0 > 0) ? "px\(Int($0.rounded()))" : nil }) ?? "full"
+    @inline(__always) private static func positive(_ value: CGFloat?) -> CGFloat? {
+        value.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+    }
+
+    @inline(__always) private static func pixelSizeSuffix(for maxPixelSize: CGFloat?) -> String {
+        positive(maxPixelSize).map { "px\(Int($0.rounded()))" } ?? "full"
     }
 
     private static func setBoundedVersion(_ value: String, forKey key: String, into dict: inout [String: String]) {
@@ -511,77 +516,86 @@ public struct AttachmentStore: Sendable {
         return prefix
     }
 
-    private static func lookupVersionPrefixInMemory(forPath rawPath: String) -> String? {
-        imageKeyLock.withLock {
+    /// O(1) pure in-memory cache lookup with ZERO `stat()`/`access()`/`realpath()` syscalls.
+    public static func cachedImage(atPath rawPath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
+        let prefix = imageKeyLock.withLock {
             pathVersionCache[rawPath]
                 ?? ((rawPath.hasPrefix("/var/") || rawPath.hasPrefix("/tmp/")) ? pathVersionCache["/private" + rawPath] : nil)
         }
+        return prefix.flatMap { imageCache.object(forKey: "\($0)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString) }
     }
 
-    /// O(1) pure in-memory cache lookup with ZERO `stat()`/`access()`/`realpath()` syscalls.
     public func cachedImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         let suffix = Self.pixelSizeSuffix(for: maxPixelSize)
         func lookupRel(_ rel: String) -> NSImage? {
             let key = "\(baseDirectoryURL.path)|\(rel)"
-            guard let prefix = Self.imageKeyLock.withLock({ Self.relativeVersionCache[key] }) else { return nil }
-            return Self.imageCache.object(forKey: "\(prefix)|\(suffix)" as NSString)
+            return Self.imageKeyLock.withLock({ Self.relativeVersionCache[key] })
+                .flatMap { Self.imageCache.object(forKey: "\($0)|\(suffix)" as NSString) }
         }
         if let hit = lookupRel(relativePath) { return hit }
         guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
         if trimmed != relativePath, let hit = lookupRel(trimmed) { return hit }
-        let expanded = trimmed.hasPrefix("/")
-            ? trimmed
-            : "\(baseDirectoryURL.path)/\(trimmed.hasPrefix("data/attachments/") ? String(trimmed.dropFirst(5)) : trimmed)"
-        guard let prefix = Self.lookupVersionPrefixInMemory(forPath: expanded) else { return nil }
-        return Self.imageCache.object(forKey: "\(prefix)|\(suffix)" as NSString)
+        let expanded = trimmed.hasPrefix("/") ? trimmed : "\(baseDirectoryURL.path)/\(Self.stripDataPrefix(trimmed))"
+        return Self.cachedImage(atPath: expanded, maxPixelSize: maxPixelSize)
     }
 
     public func cachedImage(at fileURL: URL, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        guard let prefix = Self.lookupVersionPrefixInMemory(forPath: fileURL.path) else { return nil }
-        return Self.imageCache.object(forKey: "\(prefix)|\(Self.pixelSizeSuffix(for: maxPixelSize))" as NSString)
+        Self.cachedImage(atPath: fileURL.path, maxPixelSize: maxPixelSize)
     }
 
     public func loadImage(forRelativePath relativePath: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
         existingFileURL(forRelativePath: relativePath).flatMap {
-            loadImageInternal(at: $0, maxPixelSize: maxPixelSize, relativeLookupKey: "\(baseDirectoryURL.path)|\(relativePath)")
+            Self.loadImageInternal(at: $0, maxPixelSize: maxPixelSize, relativeLookupKey: "\(baseDirectoryURL.path)|\(relativePath)")
         }
     }
 
-    public func loadImage(at fileURL: URL, maxPixelSize: CGFloat? = nil) -> NSImage? {
-        loadImageInternal(at: fileURL, maxPixelSize: maxPixelSize, relativeLookupKey: nil)
+    public static func loadImage(atPath path: String, maxPixelSize: CGFloat? = nil) -> NSImage? {
+        loadImageInternal(at: URL(fileURLWithPath: path), maxPixelSize: maxPixelSize, relativeLookupKey: nil)
     }
 
-    private func loadImageInternal(at fileURL: URL, maxPixelSize: CGFloat?, relativeLookupKey: String?) -> NSImage? {
-        let prefix = Self.computeAndRecordVersionPrefix(for: fileURL, relativeLookupKey: relativeLookupKey)
-        let key = "\(prefix)|\(Self.pixelSizeSuffix(for: maxPixelSize))" as NSString
-        if let cached = Self.imageCache.object(forKey: key) { return cached }
-        guard let (image, byteCost) = Self.decodeImageFromDisk(at: fileURL, maxPixelSize: maxPixelSize) else { return nil }
-        Self.imageCache.setObject(image, forKey: key, cost: byteCost)
+    private static func loadImageInternal(at fileURL: URL, maxPixelSize: CGFloat?, relativeLookupKey: String?) -> NSImage? {
+        let prefix = computeAndRecordVersionPrefix(for: fileURL, relativeLookupKey: relativeLookupKey)
+        let key = "\(prefix)|\(pixelSizeSuffix(for: maxPixelSize))" as NSString
+        if let cached = imageCache.object(forKey: key) { return cached }
+        guard let bitmap = decodeBitmap(atPath: fileURL.path, maxPixelSize: maxPixelSize) else { return nil }
+        let image = NSImage(cgImage: bitmap.cgImage, size: bitmap.logicalSize)
+        imageCache.setObject(image, forKey: key, cost: bitmap.byteCost)
         return image
     }
 
-    private static func decodeImageFromDisk(at fileURL: URL, maxPixelSize: CGFloat?) -> (image: NSImage, byteCost: Int)? {
+    public static func decodeBitmap(atPath path: String, maxPixelSize: CGFloat? = nil) -> DecodedAttachmentBitmap? {
+        let fileURL = URL(fileURLWithPath: path)
+        let cap = positive(maxPixelSize)
+        func make(_ cg: CGImage, size: CGSize? = nil) -> DecodedAttachmentBitmap {
+            DecodedAttachmentBitmap(
+                cgImage: cg, logicalSize: size ?? CGSize(width: cg.width, height: cg.height),
+                byteCost: max(1, cg.bytesPerRow * cg.height)
+            )
+        }
         #if canImport(ImageIO)
         if let source = CGImageSourceCreateWithURL(fileURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary) {
-            let cgImage: CGImage?
-            if let maxPixelSize, maxPixelSize.isFinite && maxPixelSize > 0 {
-                cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+            let prop: (CFString) -> CGFloat? = { positive(props?[$0] as? CGFloat) }
+            let (pw, ph) = (prop(kCGImagePropertyPixelWidth) ?? 0, prop(kCGImagePropertyPixelHeight) ?? 0)
+            let (dpiW, dpiH) = (prop(kCGImagePropertyDPIWidth) ?? 72, prop(kCGImagePropertyDPIHeight) ?? 72)
+            let downsample = cap.map { (pw == 0 && ph == 0) || max(pw, ph) > $0 } ?? false
+            let cgImage: CGImage? = (downsample ? cap : nil).flatMap {
+                CGImageSourceCreateThumbnailAtIndex(source, 0, [
                     kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceShouldCacheImmediately: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: max(1, Int(maxPixelSize.rounded())),
+                    kCGImageSourceThumbnailMaxPixelSize: max(1, Int($0.rounded())),
                 ] as CFDictionary)
-            } else {
-                cgImage = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
-            }
+            } ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
             if let cgImage {
-                return (NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
-                        max(1, cgImage.bytesPerRow * cgImage.height))
+                let logical = (!downsample && pw > 0 && ph > 0) ? CGSize(width: pw / (dpiW / 72), height: ph / (dpiH / 72)) : nil
+                return make(cgImage, size: logical)
             }
         }
         #endif
-        guard let fallback = NSImage(contentsOf: fileURL) else { return nil }
-        let rep = fallback.representations.first
-        return (fallback, max(1, rep?.pixelsWide ?? Int(fallback.size.width)) * max(1, rep?.pixelsHigh ?? Int(fallback.size.height)) * 4)
+        guard let fallback = NSImage(contentsOf: fileURL),
+              let cgImage = fallback.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        let logical = (positive(fallback.size.width) != nil && positive(fallback.size.height) != nil) ? fallback.size : nil
+        return make(cgImage, size: logical)
     }
     #endif
 }

@@ -10,24 +10,19 @@ public enum StudyClipSourceOrganizer {
     private static let suiteAndSectionRegex = DataDomainUtil.rx(#"(?i)^(.*?)(?:^|\s+)(Part|Passage|Section|Task)\s*(\d+)\s*$"#)
 
     public static func formatDisplayName(for rawSourceTest: String) -> String {
-        let trimmed = DataDomainUtil.trimWS(rawSourceTest)
-        guard !trimmed.isEmpty else { return unclassifiedDisplayName }
-        var prevC = false
-        guard trimmed.utf8.contains(where: { b in
-            let hit = prevC && b >= 0x30 && b <= 0x39
-            prevC = (b == 67 || b == 99)
-            return hit
-        }) else { return trimmed }
+        guard let trimmed = DataDomainUtil.nonEmpty(rawSourceTest) else { return unclassifiedDisplayName }
+        guard DataDomainUtil.hasDigitAfterC(trimmed) else { return trimmed }
         if let fast = fastFormatCambridgeWritingCode(trimmed) { return fast }
         let matches = DataDomainUtil.matches(cambridgeWritingCodeRegex, in: trimmed)
         guard !matches.isEmpty else { return trimmed }
         var result = trimmed
         for m in matches.reversed() {
-            guard m.numberOfRanges >= 5,
-                  let wholeR = Range(m.range(at: 0), in: result), let bookR = Range(m.range(at: 2), in: result),
-                  let testR = Range(m.range(at: 3), in: result), let taskR = Range(m.range(at: 4), in: result)
+            guard let wholeR = Range(m.range(at: 0), in: result),
+                  let book = DataDomainUtil.capture(m, 2, in: result),
+                  let test = DataDomainUtil.capture(m, 3, in: result),
+                  let task = DataDomainUtil.capture(m, 4, in: result)
             else { continue }
-            result.replaceSubrange(wholeR, with: "剑\(result[bookR]) Test \(result[testR]) Task \(result[taskR])")
+            result.replaceSubrange(wholeR, with: "剑\(book) Test \(test) Task \(task)")
         }
         return result.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
@@ -35,38 +30,14 @@ public enum StudyClipSourceOrganizer {
     private static func fastFormatCambridgeWritingCode(_ trimmed: String) -> String? {
         var copy = trimmed
         return copy.withUTF8 { buf -> String? in
-            let n = buf.count
-            var i = 0
-            if n >= 5 && buf[0] == 0xE5 && buf[1] == 0x89 && buf[2] == 0x91 {
-                i = 3
-                let d0 = i
-                while i < n && buf[i] >= 0x30 && buf[i] <= 0x39 { i += 1 }
-                guard i > d0, i < n, buf[i] == 0x20 else { return nil }
-                i += 1
-            }
-            @inline(__always) func digits() -> Range<Int>? {
-                let s = i
-                while i < n && buf[i] >= 0x30 && buf[i] <= 0x39 { i += 1 }
-                return (1...2).contains(i - s) ? s..<i : nil
-            }
-            @inline(__always) func seps() { while i < n && (buf[i] == 0x2D || buf[i] == 0x5F || buf[i] == 0x20) { i += 1 } }
-            guard i < n && (buf[i] == 67 || buf[i] == 99) else { return nil }
-            i += 1
-            guard let bR = digits() else { return nil }
-            seps()
-            guard i < n && (buf[i] == 84 || buf[i] == 116) else { return nil }
-            i += 1
-            guard let tR = digits() else { return nil }
-            seps()
-            guard i < n && (buf[i] == 84 || buf[i] == 116) else { return nil }
-            if DataDomainUtil.matchASCIIWord(buf, at: i, lower: "task") {
-                i += 4
-                while i < n && buf[i] == 0x20 { i += 1 }
-            } else { i += 1 }
-            guard i + 1 == n && (buf[i] == 0x31 || buf[i] == 0x32) else { return nil }
-            let book = String(decoding: UnsafeBufferPointer(rebasing: buf[bR]), as: UTF8.self)
-            let test = String(decoding: UnsafeBufferPointer(rebasing: buf[tR]), as: UTF8.self)
-            return "剑\(book) Test \(test) Task \(buf[i] == 0x31 ? "1" : "2")"
+            guard let start = DataDomainUtil.skipLeadingJianBookPrefix(buf),
+                  let parsed = DataDomainUtil.parseCompactCT(buf, from: start),
+                  let task = parsed.task,
+                  parsed.bookRange.count <= 2, parsed.testRange.count <= 2
+            else { return nil }
+            let book = String(decoding: UnsafeBufferPointer(rebasing: buf[parsed.bookRange]), as: UTF8.self)
+            let test = String(decoding: UnsafeBufferPointer(rebasing: buf[parsed.testRange]), as: UTF8.self)
+            return "剑\(book) Test \(test) Task \(task == .task1 ? "1" : "2")"
         }
     }
 
@@ -83,7 +54,7 @@ public enum StudyClipSourceOrganizer {
         var classified: [ClipSourceBucket] = []
         var unclassified: [ClipSourceBucket] = []
         for b in rawBuckets {
-            if b.isUnclassified || DataDomainUtil.trimWS(b.sourceTest).isEmpty { unclassified.append(b) } else { classified.append(b) }
+            if b.isUnclassified || DataDomainUtil.isBlank(b.sourceTest) { unclassified.append(b) } else { classified.append(b) }
         }
         var suiteBuckets: [String: [(bucket: ClipSourceBucket, rank: Int?, num: Int?)]] = [:]
         var suiteLatest: [String: String] = [:]
@@ -93,8 +64,7 @@ public enum StudyClipSourceOrganizer {
             if b.latestCreatedAt > (suiteLatest[meta.suiteKey] ?? "") { suiteLatest[meta.suiteKey] = b.latestCreatedAt }
         }
         let sortedKeys = suiteBuckets.keys.sorted { l, r in
-            let ll = suiteLatest[l] ?? ""
-            let rl = suiteLatest[r] ?? ""
+            let (ll, rl) = (suiteLatest[l] ?? "", suiteLatest[r] ?? "")
             return ll != rl ? ll > rl : fastNaturalLessThan(l, r)
         }
         var ordered: [ClipSourceBucket] = []
@@ -118,12 +88,11 @@ public enum StudyClipSourceOrganizer {
     }
 
     private static func fastNaturalLessThan(_ lhs: String, _ rhs: String) -> Bool {
-        var lCopy = lhs
-        var rCopy = rhs
+        var (lCopy, rCopy) = (lhs, rhs)
         @inline(__always) func readNum(_ buf: UnsafeBufferPointer<UInt8>, _ idx: inout Int) -> (UInt64, Int)? {
             var val: UInt64 = 0
             let start = idx
-            while idx < buf.count && buf[idx] >= 0x30 && buf[idx] <= 0x39 {
+            while idx < buf.count && DataDomainUtil.isASCIIDigit(buf[idx]) {
                 if idx - start > 18 { return nil }
                 val = val * 10 + UInt64(buf[idx] - 0x30)
                 idx += 1
@@ -132,15 +101,11 @@ public enum StudyClipSourceOrganizer {
         }
         let res: Int8? = lCopy.withUTF8 { lBuf in
             rCopy.withUTF8 { rBuf in
-                let ln = lBuf.count
-                let rn = rBuf.count
-                var i = 0
-                var j = 0
+                let (ln, rn) = (lBuf.count, rBuf.count)
+                var (i, j) = (0, 0)
                 while i < ln && j < rn {
-                    let a = lBuf[i]
-                    let b = rBuf[j]
-                    let aDig = a >= 0x30 && a <= 0x39
-                    let bDig = b >= 0x30 && b <= 0x39
+                    let (a, b) = (lBuf[i], rBuf[j])
+                    let (aDig, bDig) = (DataDomainUtil.isASCIIDigit(a), DataDomainUtil.isASCIIDigit(b))
                     if a == b && !aDig {
                         i += 1
                         j += 1
@@ -153,8 +118,7 @@ public enum StudyClipSourceOrganizer {
                         continue
                     }
                     guard a < 0x80 && b < 0x80 else { return nil }
-                    let la = DataDomainUtil.lowerASCII(a)
-                    let lb = DataDomainUtil.lowerASCII(b)
+                    let (la, lb) = (DataDomainUtil.lowerASCII(a), DataDomainUtil.lowerASCII(b))
                     guard (DataDomainUtil.isASCIIAlnum(la) || la == 0x20) && (DataDomainUtil.isASCIIAlnum(lb) || lb == 0x20) else {
                         return nil
                     }
@@ -169,6 +133,11 @@ public enum StudyClipSourceOrganizer {
         return res.map { $0 < 0 } ?? (lhs.localizedStandardCompare(rhs) == .orderedAscending)
     }
 
+    private static let sectionKindSpecs: [(word: StaticString, key: String, rank: Int, bare: String)] = [
+        ("part", "part", 1, "__bare_part__"), ("passage", "passage", 2, "__bare_passage__"),
+        ("section", "section", 3, "__bare_section__"), ("task", "task", 4, "__bare_task__"),
+    ]
+
     private static func parseSuiteAndSection(from displayName: String) -> (suiteKey: String, rank: Int?, num: Int?) {
         let trimmed = DataDomainUtil.trimWS(displayName)
         if let fast = fastParseSuiteAndSection(trimmed) { return fast }
@@ -177,14 +146,14 @@ public enum StudyClipSourceOrganizer {
             return (0x30...0x39).contains(v)
                 || (v >= 0x0660 && !(0x4E00...0x9FFF).contains(v) && !(0x3000...0x303F).contains(v) && !(0xFF00...0xFF0F).contains(v))
         } ?? false
-        if mayEndDigit, let m = DataDomainUtil.firstMatch(suiteAndSectionRegex, in: trimmed), m.numberOfRanges >= 4,
-           let pR = Range(m.range(at: 1), in: trimmed), let kR = Range(m.range(at: 2), in: trimmed),
-           let nR = Range(m.range(at: 3), in: trimmed), let num = Int(trimmed[nR])
+        if mayEndDigit, let m = DataDomainUtil.firstMatch(suiteAndSectionRegex, in: trimmed),
+           let prefix = DataDomainUtil.capture(m, 1, in: trimmed, trimmed: true),
+           let kindRaw = DataDomainUtil.capture(m, 2, in: trimmed),
+           let num = DataDomainUtil.capture(m, 3, in: trimmed).flatMap(Int.init)
         {
-            let prefix = DataDomainUtil.trimWS(String(trimmed[pR]))
-            let kind = trimmed[kR].lowercased()
-            return (prefix.isEmpty ? "__bare_\(kind)__" : prefix.lowercased(),
-                    ["part": 1, "passage": 2, "section": 3, "task": 4][kind] ?? 9, num)
+            let kind = kindRaw.lowercased()
+            let spec = sectionKindSpecs.first { $0.key == kind }
+            return (prefix.isEmpty ? (spec?.bare ?? "__bare_\(kind)__") : prefix.lowercased(), spec?.rank ?? 9, num)
         }
         return ("topic::\(trimmed.lowercased())", nil, nil)
     }
@@ -196,26 +165,22 @@ public enum StudyClipSourceOrganizer {
             let n = buf.count
             guard n >= 5 else { return nil }
             var i = n - 1
-            guard buf[i] >= 0x30 && buf[i] <= 0x39 else { return nil }
-            while i >= 0 && buf[i] >= 0x30 && buf[i] <= 0x39 { i -= 1 }
+            guard DataDomainUtil.isASCIIDigit(buf[i]) else { return nil }
+            while i >= 0 && DataDomainUtil.isASCIIDigit(buf[i]) { i -= 1 }
             let numStart = i + 1
             guard n - numStart <= 9, let num = DataDomainUtil.parseASCIIInt(buf, start: numStart, length: n - numStart) else { return nil }
             while i >= 0 && (buf[i] == 0x20 || buf[i] == 0x09) { i -= 1 }
             guard i >= 3 else { return nil }
             let wordEnd = i + 1
-            let specs: [(StaticString, Int, String)] = [
-                ("part", 1, "__bare_part__"), ("task", 4, "__bare_task__"),
-                ("passage", 2, "__bare_passage__"), ("section", 3, "__bare_section__"),
-            ]
-            guard let m = specs.first(where: {
-                wordEnd >= $0.0.utf8CodeUnitCount && DataDomainUtil.matchASCIIWord(buf, at: wordEnd - $0.0.utf8CodeUnitCount, lower: $0.0)
+            guard let m = sectionKindSpecs.first(where: {
+                wordEnd >= $0.word.utf8CodeUnitCount && DataDomainUtil.matchASCIIWord(buf, at: wordEnd - $0.word.utf8CodeUnitCount, lower: $0.word)
             }) else { return nil }
-            let wordStart = wordEnd - m.0.utf8CodeUnitCount
-            if wordStart == 0 { return (0, m.1, m.2, num) }
+            let wordStart = wordEnd - m.word.utf8CodeUnitCount
+            if wordStart == 0 { return (0, m.rank, m.bare, num) }
             guard DataDomainUtil.isASCIIWhitespace(buf[wordStart - 1]) else { return nil }
             var pEnd = wordStart - 1
             while pEnd > 0 && (buf[pEnd - 1] == 0x20 || buf[pEnd - 1] == 0x09) { pEnd -= 1 }
-            return (pEnd, m.1, m.2, num)
+            return (pEnd, m.rank, m.bare, num)
         }
         guard let p = parsed else { return nil }
         if p.prefixEnd == 0 { return (p.bare, p.rank, p.num) }
@@ -347,8 +312,7 @@ public struct ConsolidationSprintQueue: Codable, Hashable, Sendable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(items, forKey: .items)
         try c.encode(coolingDownCount, forKey: .coolingDownCount)
-        if let d = earliestNextReadyDays { try c.encode(d, forKey: .earliestNextReadyDays) }
-        else { try c.encodeNil(forKey: .earliestNextReadyDays) }
+        try c.encOrNil(earliestNextReadyDays, forKey: .earliestNextReadyDays)
         try c.encode(eligibleSpotCheckCount, forKey: .eligibleSpotCheckCount)
         try c.encode(readyUnmasteredCount, forKey: .readyUnmasteredCount)
     }
@@ -357,9 +321,9 @@ public struct ConsolidationSprintQueue: Codable, Hashable, Sendable {
 public struct RecallTransitionResult: Codable, Hashable, Sendable {
     public let recallStreak: Int
     public let lastRecalledAt: String?
-    public let isMastered: Bool
-    public let masteredAt: String?
-    public let shouldRequeueInSprint: Bool
+    public internal(set) var isMastered: Bool = false
+    public internal(set) var masteredAt: String? = nil
+    public internal(set) var shouldRequeueInSprint: Bool = false
     public internal(set) var newlyPromotedToMastered: Bool = false
     public internal(set) var demotedFromMastered: Bool = false
     public internal(set) var keptCooldownUnchanged: Bool = false
@@ -378,9 +342,9 @@ public struct RecallTransitionResult: Codable, Hashable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(recallStreak, forKey: .recallStreak)
-        if let v = lastRecalledAt { try c.encode(v, forKey: .lastRecalledAt) } else { try c.encodeNil(forKey: .lastRecalledAt) }
+        try c.encOrNil(lastRecalledAt, forKey: .lastRecalledAt)
         try c.encode(isMastered, forKey: .isMastered)
-        if let v = masteredAt { try c.encode(v, forKey: .masteredAt) } else { try c.encodeNil(forKey: .masteredAt) }
+        try c.encOrNil(masteredAt, forKey: .masteredAt)
         try c.encode(shouldRequeueInSprint, forKey: .shouldRequeueInSprint)
         try c.encode(newlyPromotedToMastered, forKey: .newlyPromotedToMastered)
         try c.encode(demotedFromMastered, forKey: .demotedFromMastered)
@@ -392,10 +356,6 @@ public struct PreparedClipConsolidationMetadata: Hashable, Sendable {
     public let display: ResolvedClipDisplay
     public let isFullSentence: Bool
     public let hasDistinctContextSentence: Bool
-    public let selectedWordCount: Int
-    public let cleanedSentence: String
-    public let cleanedHighlightStart: Int
-    public let cleanedHighlightEnd: Int
     public let surroundingWordCount: Int
     public let hasUsableClozeContext: Bool
     public let cloze: ClozePrompt
@@ -426,27 +386,33 @@ public enum StudyClipConsolidationEngine {
 
     // MARK: - Clip Shape & Smart Routing
 
-    public static func prepareMetadata(for clip: StudyClip) -> PreparedClipConsolidationMetadata {
+    private static func analyzeShape(for clip: StudyClip) -> (
+        display: ResolvedClipDisplay, wc: Int, distinct: Bool, full: Bool,
+        cleaned: (sentence: String, highlightStart: Int, highlightEnd: Int),
+        surrounding: Int, hasUsableCloze: Bool
+    ) {
         let display = clip.resolvedDisplaySelection
         let wc = selectedWordCount(from: display)
         let distinct = hasDistinctContextSentence(clip, display: display)
         let full = isFullSentenceClip(clip, display: display, selectedWordCount: wc, hasDistinctContext: distinct)
         let cleaned = cleanedDisplayContext(for: clip, display: display)
         let surrounding = surroundingContextWordCount(cleaned: cleaned)
+        return (display, wc, distinct, full, cleaned, surrounding, surrounding >= 3 && !isOptionBankContext(clip.contextSentence))
+    }
+
+    public static func prepareMetadata(for clip: StudyClip) -> PreparedClipConsolidationMetadata {
+        let s = analyzeShape(for: clip)
         return PreparedClipConsolidationMetadata(
-            display: display, isFullSentence: full, hasDistinctContextSentence: distinct, selectedWordCount: wc,
-            cleanedSentence: cleaned.sentence, cleanedHighlightStart: cleaned.highlightStart, cleanedHighlightEnd: cleaned.highlightEnd,
-            surroundingWordCount: surrounding, hasUsableClozeContext: surrounding >= 3 && !isOptionBankContext(clip.contextSentence),
-            cloze: buildClozePrompt(cleaned: cleaned, display: display)
+            display: s.display, isFullSentence: s.full, hasDistinctContextSentence: s.distinct,
+            surroundingWordCount: s.surrounding, hasUsableClozeContext: s.hasUsableCloze,
+            cloze: buildClozePrompt(cleaned: s.cleaned, display: s.display)
         )
     }
 
     public static func hasDistinctContextSentence(_ clip: StudyClip, display: ResolvedClipDisplay) -> Bool {
-        let sel = DataDomainUtil.trimWS(display.selectedText)
-        let ctx = DataDomainUtil.trimWS(clip.contextSentence)
+        let (sel, ctx) = (DataDomainUtil.trimWS(display.selectedText), DataDomainUtil.trimWS(clip.contextSentence))
         guard !ctx.isEmpty, !sel.isEmpty, sel.caseInsensitiveCompare(ctx) != .orderedSame else { return false }
-        let ns = normalizeTypedAnswer(sel)
-        let nc = normalizeTypedAnswer(ctx)
+        let (ns, nc) = (normalizeTypedAnswer(sel), normalizeTypedAnswer(ctx))
         return !(ns.isEmpty && nc.isEmpty) && ns != nc
     }
 
@@ -460,8 +426,7 @@ public enum StudyClipConsolidationEngine {
     private static func isFullSentenceClip(
         _ clip: StudyClip, display: ResolvedClipDisplay, selectedWordCount: Int, hasDistinctContext: Bool
     ) -> Bool {
-        let sel = DataDomainUtil.trimWS(display.selectedText)
-        let ctx = DataDomainUtil.trimWS(clip.contextSentence)
+        let (sel, ctx) = (DataDomainUtil.trimWS(display.selectedText), DataDomainUtil.trimWS(clip.contextSentence))
         if !hasDistinctContext {
             let text = sel.isEmpty ? ctx : sel
             return (sel.isEmpty ? text.split(whereSeparator: \.isWhitespace).count : selectedWordCount) > 3 || text.count >= 50
@@ -503,7 +468,7 @@ public enum StudyClipConsolidationEngine {
         let e = min(max(s, cleaned.highlightEnd), chars.count)
         return "\(String(chars[0..<s])) \(String(chars[e..<chars.count]))".split(whereSeparator: \.isWhitespace).reduce(into: 0) { c, sub in
             let t = String(sub).trimmingCharacters(in: punctuationAndSymbolTrimSet)
-            if !t.isEmpty && t.unicodeScalars.contains(where: { CharacterSet.letters.contains($0) }) { c += 1 }
+            if !t.isEmpty && t.unicodeScalars.contains(where: CharacterSet.letters.contains) { c += 1 }
         }
     }
 
@@ -518,9 +483,7 @@ public enum StudyClipConsolidationEngine {
             }
             return Int(f.value - 65)
         }
-        var best = 0
-        var cur = 0
-        var lastIdx = -1
+        var (best, cur, lastIdx) = (0, 0, -1)
         var lastOrd: Int? = nil
         for i in 0..<(tokens.count - 1) {
             guard let o = ord(tokens[i]), ord(tokens[i + 1]) == nil else { continue }
@@ -538,11 +501,9 @@ public enum StudyClipConsolidationEngine {
         for clip: StudyClip, preference: ConsolidationModePreference = .smart, isMuted: Bool = false
     ) -> ConsolidationMode {
         if preference == .sentenceRecall { return .sentenceRecall }
-        let display = clip.resolvedDisplaySelection
-        if isFullSentenceClip(clip, display: display) || selectedWordCount(from: display) > 3 { return .sentenceRecall }
-        let hasCloze = surroundingContextWordCount(cleaned: cleanedDisplayContext(for: clip, display: display)) >= 3
-            && !isOptionBankContext(clip.contextSentence)
-        let hasCue = !DataDomainUtil.trimWS(clip.meaning).isEmpty || !DataDomainUtil.trimWS(clip.note).isEmpty
+        let s = analyzeShape(for: clip)
+        if s.full || s.wc > 3 { return .sentenceRecall }
+        let hasCue = !DataDomainUtil.isBlank(clip.meaning) || !DataDomainUtil.isBlank(clip.note)
         let order: [ConsolidationMode]
         switch preference {
         case .audioDictation: order = [.audioDictation, .contextCloze, .cueToExpression]
@@ -556,7 +517,7 @@ public enum StudyClipConsolidationEngine {
             }
         }
         return order.first {
-            ($0 == .audioDictation && !isMuted) || ($0 == .contextCloze && hasCloze) || ($0 == .cueToExpression && hasCue)
+            ($0 == .audioDictation && !isMuted) || ($0 == .contextCloze && s.hasUsableCloze) || ($0 == .cueToExpression && hasCue)
         } ?? .sentenceRecall
     }
 
@@ -583,9 +544,7 @@ public enum StudyClipConsolidationEngine {
     private static let spoilerLatinTokenRegex = DataDomainUtil.rx(#"[A-Za-z]+(?:-[A-Za-z]+)*"#)
     private static let spoilerAlphaWordRegex = DataDomainUtil.rx(#"[A-Za-z]+"#)
     private static let spoilerIPATokenRegex = DataDomainUtil.rx(#"/[^/\s\n]{1,48}/"#)
-    private static let spoilerIPAExclusiveScalars: Set<Unicode.Scalar> = [
-        "ˈ", "ˌ", "ə", "ɪ", "ɛ", "æ", "ʌ", "ɒ", "ɔ", "ʊ", "ɑ", "ɜ", "ʃ", "ʒ", "θ", "ð", "ŋ", "ː", "ɡ", "ɾ", "ɫ",
-    ]
+    private static let spoilerIPAExclusiveScalars = PhoneticFormatter.exclusiveIPAScalars.union(["ˈ", "ˌ", "ə"])
     private static let spoilerStopwords = DataDomainUtil.wordSet("""
         a an the of in on at to for from by with into onto out up down off over under about as is am are was were be been being
         do does did have has had can could may might will would shall should must and or but nor not so that this these those
@@ -647,8 +606,7 @@ public enum StudyClipConsolidationEngine {
             receive reception receptive|deceive deception deceptive|perceive perception perceptive|conceive conception conceptual|\
             habit habitat habitats inhabitant inhabitants inhabited inhabiting inhabit inhabits uninhabited habitable uninhabitable
             """
-        var map: [String: String] = [:]
-        map.reserveCapacity(340)
+        var map = [String: String](minimumCapacity: 340)
         for family in raw.split(separator: "|") {
             let parts = family.split(whereSeparator: \.isWhitespace)
             guard let first = parts.first else { continue }
@@ -692,8 +650,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func maskSpoilerInternal(in text: String, target: String, maskIPA: Bool) -> String {
-        let trimmedTarget = DataDomainUtil.trimWS(target)
-        guard !text.isEmpty, !trimmedTarget.isEmpty else { return text }
+        guard !text.isEmpty, let trimmedTarget = DataDomainUtil.nonEmpty(target) else { return text }
         var result = maskExactPhrase(in: text, target: trimmedTarget)
         if maskIPA && result.utf8.contains(0x2F) {
             result = transformMatches(in: result, regex: spoilerIPATokenRegex) { sub in
@@ -707,17 +664,19 @@ public enum StudyClipConsolidationEngine {
         let targetStems = content.reduce(into: Set<String>()) { $0.formUnion(extractMorphologicalStems(of: $1)) }
         guard !targetStems.isEmpty else { return result }
         let isMulti = alphaWords.count > 1
+        func hitsTarget(_ lower: String, skipStopword: Bool) -> Bool {
+            lower.count >= 3 && !(skipStopword && spoilerStopwords.contains(lower))
+                && !extractMorphologicalStems(of: lower).isDisjoint(with: targetStems)
+        }
         return transformMatches(in: result, regex: spoilerLatinTokenRegex) { sub in
             let token = String(sub)
             let lower = token.lowercased()
             if lower.utf8.contains(0x2D) {
-                let joined = lower.replacingOccurrences(of: "-", with: "")
-                if joined.count >= 3, !extractMorphologicalStems(of: joined).isDisjoint(with: targetStems) { return "___" }
+                if hitsTarget(lower.replacingOccurrences(of: "-", with: ""), skipStopword: false) { return "___" }
                 var changed = false
                 let rebuilt = token.split(separator: "-", omittingEmptySubsequences: false).map { partSub -> String in
                     let p = String(partSub)
-                    let pl = p.lowercased()
-                    if pl.count >= 3, !spoilerStopwords.contains(pl), !extractMorphologicalStems(of: pl).isDisjoint(with: targetStems) {
+                    if hitsTarget(p.lowercased(), skipStopword: true) {
                         changed = true
                         return "___"
                     }
@@ -725,10 +684,7 @@ public enum StudyClipConsolidationEngine {
                 }
                 return changed ? rebuilt.joined(separator: "-") : nil
             }
-            if lower.count >= 3, !(isMulti && spoilerStopwords.contains(lower)),
-               !extractMorphologicalStems(of: lower).isDisjoint(with: targetStems)
-            { return "___" }
-            return nil
+            return hitsTarget(lower, skipStopword: isMulti) ? "___" : nil
         }
     }
 
@@ -736,7 +692,7 @@ public enum StudyClipConsolidationEngine {
         let words = target.split(whereSeparator: \.isWhitespace).map { NSRegularExpression.escapedPattern(for: String($0)) }
         guard !words.isEmpty else { return text }
         let pat = "(?i)(?<![A-Za-z0-9])\(words.joined(separator: #"\s+"#))(?![A-Za-z0-9])"
-        return DataDomainUtil.replaceMatches(DataDomainUtil.regexCache.regex(pat), in: text, with: "___")
+        return DataDomainUtil.replaceMatches(DataDomainUtil.cachedRegex(pat), in: text, with: "___")
     }
 
     private static func transformMatches(in text: String, regex: NSRegularExpression?, transform: (Substring) -> String?) -> String {
@@ -867,8 +823,7 @@ public enum StudyClipConsolidationEngine {
     }
 
     public static func progressiveHint(for target: String, level: Int) -> String {
-        let t = DataDomainUtil.trimWS(target)
-        guard !t.isEmpty, level > 0 else { return "" }
+        guard level > 0, let t = DataDomainUtil.nonEmpty(target) else { return "" }
         return t.split(whereSeparator: \.isWhitespace).map { word in
             let chars = Array(word)
             let rev = (level >= 2 && chars.count >= 4) ? 2 : 1
@@ -877,33 +832,20 @@ public enum StudyClipConsolidationEngine {
     }
 
     private static func normalizeTypedAnswer(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "‘", with: "'")
-            .replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"")
-            .replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-")
+        DataDomainUtil.normalizeSmartQuotes(raw, includeDouble: true, includeDashes: true)
             .trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: typedAnswerEdgeTrimSet)
             .trimmingCharacters(in: .whitespacesAndNewlines).split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 
     public static func evaluateTypedAnswer(input: String, expected: String) -> TypedAnswerEvaluation {
-        let ni = normalizeTypedAnswer(input)
-        let ne = normalizeTypedAnswer(expected)
-        if ni == ne {
-            return TypedAnswerEvaluation(
-                isCorrect: true, normalizedInput: ni, normalizedExpected: ne,
-                diffSegments: ne.isEmpty ? [] : [.init(text: ne, kind: .matched)]
-            )
-        }
-        return TypedAnswerEvaluation(
-            isCorrect: false, normalizedInput: ni, normalizedExpected: ne,
-            diffSegments: buildCharacterDiff(input: ni, expected: ne)
-        )
+        let (ni, ne) = (normalizeTypedAnswer(input), normalizeTypedAnswer(expected))
+        let segs = (ni == ne) ? (ne.isEmpty ? [] : [AnswerDiffSegment(text: ne, kind: .matched)]) : buildCharacterDiff(input: ni, expected: ne)
+        return TypedAnswerEvaluation(isCorrect: ni == ne, normalizedInput: ni, normalizedExpected: ne, diffSegments: segs)
     }
 
     private static func buildCharacterDiff(input: String, expected: String) -> [AnswerDiffSegment] {
-        let a = Array(input)
-        let b = Array(expected)
-        let m = a.count
-        let n = b.count
+        let (a, b) = (Array(input), Array(expected))
+        let (m, n) = (a.count, b.count)
         if m == 0 { return n == 0 ? [] : [.init(text: expected, kind: .missing)] }
         if n == 0 { return [.init(text: input, kind: .extra)] }
         let minL = min(m, n)
@@ -911,8 +853,7 @@ public enum StudyClipConsolidationEngine {
         while pre < minL && a[pre] == b[pre] { pre += 1 }
         var suf = 0
         while suf < (minL - pre) && a[m - 1 - suf] == b[n - 1 - suf] { suf += 1 }
-        let mm = m - pre - suf
-        let nn = n - pre - suf
+        let (mm, nn) = (m - pre - suf, n - pre - suf)
 
         var segs: [AnswerDiffSegment] = []
         func push(_ text: String, _ kind: DiffSegmentKind) {
@@ -932,9 +873,7 @@ public enum StudyClipConsolidationEngine {
             for i in 0...mm { dp[i * stride] = Int32(i) }
             for j in 0...nn { dp[j] = Int32(j) }
             for i in 1...mm {
-                let row = i * stride
-                let prev = (i - 1) * stride
-                let chA = a[pre + i - 1]
+                let (row, prev, chA) = (i * stride, (i - 1) * stride, a[pre + i - 1])
                 for j in 1...nn {
                     dp[row + j] = (chA == b[pre + j - 1])
                         ? dp[prev + j - 1] : min(dp[prev + j - 1], min(dp[prev + j], dp[row + j - 1])) + 1
@@ -942,8 +881,7 @@ public enum StudyClipConsolidationEngine {
             }
             var ops: [(Character, DiffSegmentKind)] = []
             ops.reserveCapacity(mm + nn)
-            var i = mm
-            var j = nn
+            var (i, j) = (mm, nn)
             while i > 0 || j > 0 {
                 let cur = dp[i * stride + j]
                 let diag = i > 0 && j > 0 ? dp[(i - 1) * stride + j - 1] : -1
@@ -981,10 +919,7 @@ public enum StudyClipConsolidationEngine {
         guard let raw else { return .invalid }
         var copy = raw
         return copy.withUTF8 { buf in
-            var s = 0
-            var e = buf.count
-            while s < e && DataDomainUtil.isASCIIWhitespace(buf[s]) { s += 1 }
-            while e > s && DataDomainUtil.isASCIIWhitespace(buf[e - 1]) { e -= 1 }
+            let (s, e) = DataDomainUtil.trimASCIIBounds(buf)
             let len = e - s
             guard len >= 10 else { return .invalid }
             if len > 19 {
@@ -1012,7 +947,7 @@ public enum StudyClipConsolidationEngine {
                 var scale = 100_000_000
                 for fi in (s + 20)..<e {
                     let b = buf[fi]
-                    guard b >= 48 && b <= 57 else { return .invalid }
+                    guard DataDomainUtil.isASCIIDigit(b) else { return .invalid }
                     if scale > 0 {
                         ns += Int(b - 48) * scale
                         scale /= 10
@@ -1060,49 +995,50 @@ public enum StudyClipConsolidationEngine {
 
     private static func formatLocalTimestamp(_ date: Date, calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
-        let y = c.year ?? 1970
-        let mo = c.month ?? 1
-        let d = c.day ?? 1
-        let h = c.hour ?? 0
-        let mi = c.minute ?? 0
-        let s = c.second ?? 0
-        guard (0...9999).contains(y), [mo, d, h, mi, s].allSatisfy({ (0...99).contains($0) })
-        else { return String(format: "%04d-%02d-%02d %02d:%02d:%02d", y, mo, d, h, mi, s) }
+        let (h, mi, s) = (c.hour ?? 0, c.minute ?? 0, c.second ?? 0)
+        let ymd = DateFormatting.formatYMD(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1)
+        guard (0...99).contains(h), (0...99).contains(mi), (0...99).contains(s) else {
+            return "\(ymd) \(String(format: "%02d:%02d:%02d", h, mi, s))"
+        }
         @inline(__always) func dg(_ v: Int) -> UInt8 { UInt8(48 + v % 10) }
-        return String(decoding: [
-            dg(y / 1000), dg(y / 100), dg(y / 10), dg(y), 45, dg(mo / 10), dg(mo), 45,
-            dg(d / 10), dg(d), 32, dg(h / 10), dg(h), 58, dg(mi / 10), dg(mi), 58, dg(s / 10), dg(s),
-        ], as: UTF8.self)
+        return ymd + String(decoding: [32, dg(h / 10), dg(h), 58, dg(mi / 10), dg(mi), 58, dg(s / 10), dg(s)], as: UTF8.self)
     }
 
-    private static func remainingCooldownDays(
-        anchor: String, streak: Int, nowDay: Int?, startNow: Date?, calendar: Calendar
-    ) -> Int {
-        let required = streak <= 0 ? 0 : (streak == 1 ? 2 : 7)
-        guard required > 0 else { return 0 }
-        if let nowDay {
-            return parseGregorianCivilDay(anchor, calendar: calendar).map { max(0, required - max(0, nowDay - $0)) } ?? 0
+    private struct DayClock {
+        let nowDay: Int?
+        let startNow: Date?
+        let calendar: Calendar
+
+        init(now: Date, calendar: Calendar) {
+            self.calendar = calendar
+            let day = StudyClipConsolidationEngine.gregorianCivilDay(for: now, calendar: calendar)
+            self.nowDay = day
+            self.startNow = day == nil ? calendar.startOfDay(for: now) : nil
         }
-        if let startNow, let anchorDate = parseLocalTimestamp(anchor, calendar: calendar) {
-            let elapsed = calendar.dateComponents([.day], from: calendar.startOfDay(for: anchorDate), to: startNow).day ?? 0
-            return max(0, required - max(0, elapsed))
+
+        func elapsedDays(from raw: String?) -> Int? {
+            guard let raw else { return nil }
+            if let nowDay { return StudyClipConsolidationEngine.parseGregorianCivilDay(raw, calendar: calendar).map { max(0, nowDay - $0) } }
+            guard let startNow, let parsed = StudyClipConsolidationEngine.parseLocalTimestamp(raw, calendar: calendar) else { return nil }
+            return max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: parsed), to: startNow).day ?? 0)
         }
-        return 0
+
+        func remainingCooldownDays(for clip: StudyClip) -> Int {
+            let required = clip.recallStreak <= 0 ? 0 : (clip.recallStreak == 1 ? 2 : 7)
+            guard required > 0, let elapsed = elapsedDays(from: clip.lastRecalledAt ?? clip.updatedAt) else { return 0 }
+            return max(0, required - elapsed)
+        }
+
+        func daysSinceVerification(for clip: StudyClip) -> Int? {
+            for raw in [clip.lastRecalledAt, clip.masteredAt, clip.updatedAt] {
+                if let elapsed = elapsedDays(from: raw) { return elapsed }
+            }
+            return nil
+        }
     }
 
     public static func daysSinceLastVerification(for clip: StudyClip, now: Date = Date(), calendar: Calendar = .current) -> Int? {
-        daysSinceLastVerification(for: clip, nowDay: gregorianCivilDay(for: now, calendar: calendar), now: now, calendar: calendar)
-    }
-
-    private static func daysSinceLastVerification(for clip: StudyClip, nowDay: Int?, now: Date, calendar: Calendar) -> Int? {
-        let startNow = nowDay == nil ? calendar.startOfDay(for: now) : nil
-        for raw in [clip.lastRecalledAt, clip.masteredAt, clip.updatedAt] {
-            if let nowDay, let raw, let day = parseGregorianCivilDay(raw, calendar: calendar) { return max(0, nowDay - day) }
-            if let startNow, let parsed = parseLocalTimestamp(raw, calendar: calendar) {
-                return max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: parsed), to: startNow).day ?? 0)
-            }
-        }
-        return nil
+        DayClock(now: now, calendar: calendar).daysSinceVerification(for: clip)
     }
 
     public static func buildSprintQueue(
@@ -1110,8 +1046,7 @@ public enum StudyClipConsolidationEngine {
         includeEarlyCooldown: Bool = false, calendar: Calendar = .current
     ) -> ConsolidationSprintQueue {
         guard maxCount > 0 else { return ConsolidationSprintQueue(items: [], coolingDownCount: 0, earliestNextReadyDays: nil) }
-        let nowDay = gregorianCivilDay(for: now, calendar: calendar)
-        let startNow = nowDay == nil ? calendar.startOfDay(for: now) : nil
+        let clock = DayClock(now: now, calendar: calendar)
         var spotChecks: [StudyClip] = []
         var ready: [(clip: StudyClip, tier: Int)] = []
         var cooling: [(clip: StudyClip, rem: Int)] = []
@@ -1119,16 +1054,11 @@ public enum StudyClipConsolidationEngine {
 
         for clip in clips {
             if clip.isMastered {
-                if let el = daysSinceLastVerification(for: clip, nowDay: nowDay, now: now, calendar: calendar),
-                   el >= longTermSpotCheckDays
-                { spotChecks.append(clip) }
+                if let el = clock.daysSinceVerification(for: clip), el >= longTermSpotCheckDays { spotChecks.append(clip) }
             } else if clip.recallStreak <= 0 {
                 ready.append((clip, 0))
             } else {
-                let rem = remainingCooldownDays(
-                    anchor: clip.lastRecalledAt ?? clip.updatedAt, streak: clip.recallStreak,
-                    nowDay: nowDay, startNow: startNow, calendar: calendar
-                )
+                let rem = clock.remainingCooldownDays(for: clip)
                 if rem == 0 {
                     ready.append((clip, clip.recallStreak >= 2 ? 2 : 1))
                 } else {
@@ -1165,14 +1095,12 @@ public enum StudyClipConsolidationEngine {
         }
 
         let projected = min(maxCount, ready.count + (includeEarlyCooldown ? cooling.count : 0) + min(2, spotChecks.count))
-        var items: [SprintQueueItem] = []
-        items.reserveCapacity(min(maxCount, projected))
-        for c in spotChecks.prefix(projected < 6 ? 1 : 2) where items.count < maxCount {
-            items.append(.init(clip: c, isLongTermSpotCheck: true))
+        var items: [SprintQueueItem] = spotChecks.prefix(min(maxCount, projected < 6 ? 1 : 2)).map {
+            .init(clip: $0, isLongTermSpotCheck: true)
         }
-        for e in ready where items.count < maxCount { items.append(.init(clip: e.clip)) }
+        items.append(contentsOf: ready.prefix(maxCount - items.count).map { .init(clip: $0.clip) })
         if includeEarlyCooldown {
-            for e in cooling where items.count < maxCount { items.append(.init(clip: e.clip, isEarlyCooldownPractice: true)) }
+            items.append(contentsOf: cooling.prefix(maxCount - items.count).map { .init(clip: $0.clip, isEarlyCooldownPractice: true) })
         }
         return ConsolidationSprintQueue(
             items: items, coolingDownCount: cooling.count, earliestNextReadyDays: earliest,
@@ -1185,32 +1113,22 @@ public enum StudyClipConsolidationEngine {
         isEarlyCooldownPractice: Bool = false, now: Date = Date(), calendar: Calendar = .current
     ) -> RecallTransitionResult {
         let nowStamp = formatLocalTimestamp(now, calendar: calendar)
-        func make(
-            _ streak: Int, _ last: String?, mastered: Bool = false, masteredAt: String? = nil, requeue: Bool = false,
-            promoted: Bool = false, demoted: Bool = false, kept: Bool = false
-        ) -> RecallTransitionResult {
-            .init(
-                recallStreak: streak, lastRecalledAt: last, isMastered: mastered, masteredAt: masteredAt,
-                shouldRequeueInSprint: requeue, newlyPromotedToMastered: promoted, demotedFromMastered: demoted,
-                keptCooldownUnchanged: kept
-            )
-        }
         if clip.isMastered {
             return passed
-                ? make(masteryTargetStreak, nowStamp, mastered: true, masteredAt: clip.masteredAt ?? nowStamp)
-                : make(0, nowStamp, requeue: true, demoted: true)
+                ? .init(recallStreak: masteryTargetStreak, lastRecalledAt: nowStamp, isMastered: true, masteredAt: clip.masteredAt ?? nowStamp)
+                : .init(recallStreak: 0, lastRecalledAt: nowStamp, shouldRequeueInSprint: true, demotedFromMastered: true)
         }
-        if !passed { return make(0, nowStamp, requeue: true) }
-        if hadMissedEarlierInSprint { return make(1, nowStamp) }
-        let nowDay = gregorianCivilDay(for: now, calendar: calendar)
-        let remDays = clip.recallStreak > 0 ? remainingCooldownDays(
-            anchor: clip.lastRecalledAt ?? clip.updatedAt, streak: clip.recallStreak,
-            nowDay: nowDay, startNow: nowDay == nil ? calendar.startOfDay(for: now) : nil, calendar: calendar
-        ) : 0
-        if isEarlyCooldownPractice || remDays > 0 { return make(clip.recallStreak, clip.lastRecalledAt, kept: true) }
+        if !passed { return .init(recallStreak: 0, lastRecalledAt: nowStamp, shouldRequeueInSprint: true) }
+        if hadMissedEarlierInSprint { return .init(recallStreak: 1, lastRecalledAt: nowStamp) }
+        if isEarlyCooldownPractice || DayClock(now: now, calendar: calendar).remainingCooldownDays(for: clip) > 0 {
+            return .init(recallStreak: clip.recallStreak, lastRecalledAt: clip.lastRecalledAt, keptCooldownUnchanged: true)
+        }
         let next = min(masteryTargetStreak, max(0, clip.recallStreak) + 1)
         return next >= masteryTargetStreak
-            ? make(masteryTargetStreak, nowStamp, mastered: true, masteredAt: nowStamp, promoted: true)
-            : make(next, nowStamp)
+            ? .init(
+                recallStreak: masteryTargetStreak, lastRecalledAt: nowStamp,
+                isMastered: true, masteredAt: nowStamp, newlyPromotedToMastered: true
+            )
+            : .init(recallStreak: next, lastRecalledAt: nowStamp)
     }
 }

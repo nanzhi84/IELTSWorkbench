@@ -17,9 +17,7 @@ internal struct CompactPartCounts: Sendable {
     @inline(__always) var totalQuestionsSum: Int { Int(p1Total) + Int(p2Total) + Int(p3Total) + Int(p4Total) + Int(otherTotal) }
 
     @inline(__always)
-    private static func addSlot(
-        _ c: inout Int32, _ t: inout Int32, _ mask: inout UInt8, _ bit: UInt8, _ correct: Int, _ total: Int
-    ) {
+    private static func addSlot(_ c: inout Int32, _ t: inout Int32, _ mask: inout UInt8, _ bit: UInt8, _ correct: Int, _ total: Int) {
         c &+= Int32(correct)
         t &+= Int32(total)
         mask |= bit
@@ -56,8 +54,7 @@ internal struct CompactItemPartsTable: Sendable {
     static let empty = CompactItemPartsTable()
 
     init(maxLogId: Int64 = 0) {
-        self.dense = (maxLogId > 0 && maxLogId <= 65_536)
-            ? Array(repeating: CompactPartCounts(), count: Int(maxLogId) + 1) : []
+        self.dense = (maxLogId > 0 && maxLogId <= 65_536) ? Array(repeating: CompactPartCounts(), count: Int(maxLogId) + 1) : []
     }
 
     @inline(__always)
@@ -81,10 +78,10 @@ public struct ParsedObjectiveTestName: Equatable, Hashable, Sendable {
     public let sectionPart: Int?
 }
 
-public struct PartPerformance: Equatable, Hashable, Sendable {
-    public let part: Int
-    public let correctCount: Int
-    public let totalCount: Int
+internal struct PartPerformance: Equatable, Hashable, Sendable {
+    let part: Int
+    let correctCount: Int
+    let totalCount: Int
 }
 
 public struct OfficialBandRecord: Equatable, Hashable, Sendable {
@@ -121,9 +118,7 @@ public enum ObjectiveSetAssembler {
 
         @inline(__always)
         private static func updateSlot(_ slot: inout PartCandidate?, with candidate: PartCandidate) {
-            if slot.map({ ObjectiveSetAssembler.isLaterAttempt(candidate.log, than: $0.log) }) ?? true {
-                slot = candidate
-            }
+            if slot.map({ ObjectiveSetAssembler.isLaterAttempt(candidate.log, than: $0.log) }) ?? true { slot = candidate }
         }
 
         @inline(__always)
@@ -209,7 +204,6 @@ public enum ObjectiveSetAssembler {
         }
         let cacheKey = ParseCacheKey(raw: raw, skill: skill)
         if let cached = parseCacheLock.withLock({ parseCache[cacheKey] }) { return cached }
-
         let parsed = computeParsedTestName(raw, skill: skill)
         parseCacheLock.withLock {
             if parseCache.count >= maxParseCacheEntries { parseCache.removeAll(keepingCapacity: true) }
@@ -257,8 +251,7 @@ public enum ObjectiveSetAssembler {
             let num = Int(rawTestNum).map(String.init) ?? rawTestNum
             return ParsedObjectiveTestName(
                 parentKey: "\(normalizeKeySegment(cleanPrefix)) test \(num)",
-                parentDisplayName: "\(cleanPrefix) Test \(num)",
-                sectionPart: parsedPart
+                parentDisplayName: "\(cleanPrefix) Test \(num)", sectionPart: parsedPart
             )
         }
 
@@ -289,7 +282,7 @@ public enum ObjectiveSetAssembler {
             @inline(__always) func readUpTo3Digits() -> (value: Int, start: Int)? {
                 let start = i
                 var value = 0
-                while i < end && bytes[i] >= 0x30 && bytes[i] <= 0x39 {
+                while i < end && DataDomainUtil.isASCIIDigit(bytes[i]) {
                     value = value * 10 + Int(bytes[i] - 0x30)
                     i += 1
                     if i - start > 3 { return nil }
@@ -344,42 +337,20 @@ public enum ObjectiveSetAssembler {
             let cleanPrefix = String(decoding: UnsafeBufferPointer(rebasing: bytes[prefixStart..<prefixEnd]), as: UTF8.self)
             return ParsedObjectiveTestName(
                 parentKey: "\(prefixTag)\(book.value) test \(test.value)",
-                parentDisplayName: "\(cleanPrefix) Test \(test.value)",
-                sectionPart: sectionPart
+                parentDisplayName: "\(cleanPrefix) Test \(test.value)", sectionPart: sectionPart
             )
         }
     }
 
-    public static func resolveOfficialRecords(
-        logs: [PracticeLog],
-        itemPartsByLogId: [Int64: [Int: PartPerformance]]
-    ) throws -> [OfficialBandRecord] {
-        guard !itemPartsByLogId.isEmpty else {
-            return try resolveOfficialRecords(logs: logs, compactItemParts: .empty)
-        }
-        var table = CompactItemPartsTable(maxLogId: itemPartsByLogId.keys.max() ?? 0)
-        for (logId, partMap) in itemPartsByLogId {
-            var counts = CompactPartCounts()
-            for perf in partMap.values where (1...4).contains(perf.part) && perf.totalCount > 0 {
-                counts.add(part: perf.part, correct: perf.correctCount, total: perf.totalCount)
-            }
-            if !counts.isEmpty { table.set(counts, forLogId: logId) }
-        }
-        return try resolveOfficialRecords(logs: logs, compactItemParts: table)
-    }
-
     /// Zero-Dictionary internal overload used by `DatabaseManager` hot paths.
     internal static func resolveOfficialRecords(
-        logs: [PracticeLog],
-        compactItemParts: CompactItemPartsTable
+        logs: [PracticeLog], compactItemParts: CompactItemPartsTable
     ) throws -> [OfficialBandRecord] {
         var directRecords: [OfficialBandRecord] = []
         directRecords.reserveCapacity(logs.count)
         var fullObjectiveLogs: [(skill: Skill, testName: String, practicedDate: String)] = []
-        var groupedParts: [GroupKey: PartSlotGroup] = [:]
-        groupedParts.reserveCapacity(min(logs.count, 64))
-        var localParseCache: [ParseCacheKey: ParsedObjectiveTestName] = [:]
-        localParseCache.reserveCapacity(min(logs.count, 128))
+        var groupedParts = [GroupKey: PartSlotGroup](minimumCapacity: min(logs.count, 64))
+        var localParseCache = [ParseCacheKey: ParsedObjectiveTestName](minimumCapacity: min(logs.count, 128))
         var newlyParsed: [(ParseCacheKey, ParsedObjectiveTestName)] = []
 
         @inline(__always)
@@ -412,7 +383,6 @@ public enum ObjectiveSetAssembler {
 
             let parsedName = resolveName(log.testName, skill: log.skill)
             guard let parentKey = parsedName.parentKey, let parentDisplayName = parsedName.parentDisplayName else { continue }
-
             let groupKey = GroupKey(skill: log.skill, parentKey: parentKey)
             let maxPart = log.skill == .listening ? 4 : 3
             @inline(__always) func recordPart(_ perf: PartPerformance) {
@@ -436,9 +406,9 @@ public enum ObjectiveSetAssembler {
 
         var fullTestMaxDateByGroup: [GroupKey: String] = [:]
         var fullTestMapBuilt = false
-        var assembledRecords: [OfficialBandRecord] = []
+        var combined = directRecords
         if !groupedParts.isEmpty {
-            assembledRecords.reserveCapacity(groupedParts.count)
+            combined.reserveCapacity(directRecords.count + groupedParts.count)
             for (groupKey, slots) in groupedParts {
                 guard let completed = slots.complete(for: groupKey.skill),
                       completed.total >= BandCalculator.fullTestMinimumQuestions
@@ -459,7 +429,7 @@ public enum ObjectiveSetAssembler {
                 guard let band = try BandCalculator.fullTestBandScore(
                     skill: groupKey.skill, rawScore: completed.raw, totalQuestions: completed.total
                 ) else { continue }
-                assembledRecords.append(OfficialBandRecord(
+                combined.append(OfficialBandRecord(
                     logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
                     createdAt: completed.latest.log.createdAt, skill: groupKey.skill, bandScore: band,
                     testName: completed.latest.displayParent, isAssembled: true
@@ -474,14 +444,11 @@ public enum ObjectiveSetAssembler {
             }
         }
 
-        var combined = directRecords
-        if !assembledRecords.isEmpty { combined.append(contentsOf: assembledRecords) }
-
         @inline(__always) func isBefore(_ lhs: OfficialBandRecord, _ rhs: OfficialBandRecord) -> Bool {
             lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate < rhs.practicedDate
                 : (lhs.createdAt != rhs.createdAt ? lhs.createdAt < rhs.createdAt : lhs.logId < rhs.logId)
         }
-        if (1..<max(combined.count, 1)).contains(where: { isBefore(combined[$0], combined[$0 - 1]) }) {
+        if combined.count > 1, (1..<combined.count).contains(where: { isBefore(combined[$0], combined[$0 - 1]) }) {
             combined.sort(by: isBefore)
         }
         return combined
@@ -526,23 +493,21 @@ public enum ObjectiveSetAssembler {
         guard let match = DataDomainUtil.firstMatch(regex, in: text), let fullRange = Range(match.range, in: text) else { return nil }
         let cnMap = ["一": 1, "二": 2, "三": 3, "四": 4]
         for idx in 1..<match.numberOfRanges {
-            let gr = match.range(at: idx)
-            if gr.location != NSNotFound, let r = Range(gr, in: text) {
-                let tok = DataDomainUtil.trimWS(String(text[r]))
-                if let part = cnMap[tok] ?? Int(tok), validRange.contains(part) { return (String(text[..<fullRange.lowerBound]), part) }
-            }
+            if let tok = DataDomainUtil.capture(match, idx, in: text, trimmed: true),
+               let part = cnMap[tok] ?? Int(tok), validRange.contains(part)
+            { return (String(text[..<fullRange.lowerBound]), part) }
         }
         return nil
     }
 
     private static func extractPrefixedTest(from text: String) -> (String, String)? {
-        guard let lastByte = text.utf8.last, lastByte >= 48 && lastByte <= 57,
+        guard let lastByte = text.utf8.last, DataDomainUtil.isASCIIDigit(lastByte),
               text.utf8.contains(where: { $0 == 116 || $0 == 84 })
         else { return nil }
         for regex in [prefixedTestRegex, compactCambridgeTestRegex] {
-            if let m = DataDomainUtil.firstMatch(regex, in: text), m.numberOfRanges >= 3,
-               let r1 = Range(m.range(at: 1), in: text), let r2 = Range(m.range(at: 2), in: text)
-            { return (String(text[r1]), String(text[r2])) }
+            if let m = DataDomainUtil.firstMatch(regex, in: text),
+               let p1 = DataDomainUtil.capture(m, 1, in: text), let p2 = DataDomainUtil.capture(m, 2, in: text)
+            { return (p1, p2) }
         }
         return nil
     }
@@ -568,7 +533,7 @@ public enum ObjectiveSetAssembler {
         if let first = collapsed.unicodeScalars.first?.value, first == 99 || first == 0x5251 {
             collapsed = DataDomainUtil.replaceMatches(compactPrefixNumberRegex, in: collapsed, with: "$1$2")
         }
-        if let lastByte = collapsed.utf8.last, lastByte >= 48 && lastByte <= 57 {
+        if let lastByte = collapsed.utf8.last, DataDomainUtil.isASCIIDigit(lastByte) {
             collapsed = DataDomainUtil.replaceMatches(trailingNumberedSetKeyRegex, in: collapsed, with: "$1 $2")
         }
         if collapsed.unicodeScalars.last?.value == 0x5957 {
