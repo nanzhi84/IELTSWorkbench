@@ -1,22 +1,10 @@
 import Foundation
 import WebKit
 
-public enum AdBlockRulesError: Error, LocalizedError, Sendable {
-    case storeUnavailable
-    case compilationReturnedNil
-
-    public var errorDescription: String? {
-        switch self {
-        case .storeUnavailable: return "WKContentRuleListStore.default() is unavailable."
-        case .compilationReturnedNil: return "WKContentRuleListStore compiled without returning a rule list."
-        }
-    }
-}
-
 /// Validated WebKit Content Blocker rule set for Koolearn Practice Studio.
 /// Avoids regex disjunctions (`|`), which WebKit `WKContentRuleListStore` rejects.
-public enum AdBlockRules {
-    public static let identifier = "com.ieltsworkbench.koolearn.adblock.v3"
+internal enum AdBlockRules {
+    private static let identifier = "com.ieltsworkbench.koolearn.adblock.v3"
 
     private static let blockSpecs: [String] = [
         #"*.meiqia\.com/"#, #"*.meiqiacloud\.com/"#, #"*.easemob\.com/"#, #"*.googletagmanager\.com/"#,
@@ -41,7 +29,7 @@ public enum AdBlockRules {
 
     private static let postAllowBlockSpecs: [String] = [#"rumlol\.staff\.xdf\.cn/"#]
 
-    public static let rulesJSON: String = {
+    private static let rulesJSON: String = {
         func urlFilter(_ spec: String) -> String {
             spec.hasPrefix("*.") ? #"^https?://([^/]+\.)?"# + spec.dropFirst(2) : "^https?://" + spec
         }
@@ -56,52 +44,33 @@ public enum AdBlockRules {
         return String(decoding: data, as: UTF8.self)
     }()
 
-    @MainActor private static var cachedDefaultRuleList: WKContentRuleList?
-    @MainActor private static var inFlightDefaultRuleListTask: Task<WKContentRuleList, Error>?
+    @MainActor private static var cachedRuleList: WKContentRuleList?
+    @MainActor private static var inFlightTask: Task<WKContentRuleList?, Never>?
 
     @MainActor
-    public static func compileRuleList(store: WKContentRuleListStore? = nil) async throws -> WKContentRuleList {
-        guard let targetStore = store ?? WKContentRuleListStore.default() else {
-            throw AdBlockRulesError.storeUnavailable
-        }
-        let compiled: WKContentRuleList = try await withCheckedThrowingContinuation { continuation in
-            targetStore.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rulesJSON) { list, error in
-                if let error { continuation.resume(throwing: error) }
-                else if let list { continuation.resume(returning: list) }
-                else { continuation.resume(throwing: AdBlockRulesError.compilationReturnedNil) }
+    static func loadOrCompileRuleList() async -> WKContentRuleList? {
+        if let cachedRuleList { return cachedRuleList }
+        if let inFlightTask { return await inFlightTask.value }
+        guard let store = WKContentRuleListStore.default() else { return nil }
+        let task = Task<WKContentRuleList?, Never> { @MainActor in
+            let stored = await withCheckedContinuation { cont in
+                store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in cont.resume(returning: list) }
             }
-        }
-        if store == nil { cachedDefaultRuleList = compiled }
-        return compiled
-    }
-
-    @MainActor
-    public static func loadOrCompileRuleList(store: WKContentRuleListStore? = nil) async throws -> WKContentRuleList {
-        if let targetStore = store {
-            if let cached = await lookUpRuleList(in: targetStore) { return cached }
-            return try await compileRuleList(store: targetStore)
-        }
-        if let cached = cachedDefaultRuleList { return cached }
-        if let inFlight = inFlightDefaultRuleListTask { return try await inFlight.value }
-        guard let targetStore = WKContentRuleListStore.default() else {
-            throw AdBlockRulesError.storeUnavailable
-        }
-        let task = Task<WKContentRuleList, Error> { @MainActor in
-            if let stored = await lookUpRuleList(in: targetStore) {
-                cachedDefaultRuleList = stored
-                return stored
+            let resolved: WKContentRuleList?
+            if let stored {
+                resolved = stored
+            } else {
+                resolved = await withCheckedContinuation { cont in
+                    store.compileContentRuleList(forIdentifier: identifier, encodedContentRuleList: rulesJSON) { list, _ in
+                        cont.resume(returning: list)
+                    }
+                }
             }
-            return try await compileRuleList(store: nil)
+            if let resolved { cachedRuleList = resolved }
+            return resolved
         }
-        inFlightDefaultRuleListTask = task
-        defer { inFlightDefaultRuleListTask = nil }
-        return try await task.value
-    }
-
-    @MainActor
-    private static func lookUpRuleList(in store: WKContentRuleListStore) async -> WKContentRuleList? {
-        await withCheckedContinuation { continuation in
-            store.lookUpContentRuleList(forIdentifier: identifier) { list, _ in continuation.resume(returning: list) }
-        }
+        inFlightTask = task
+        defer { inFlightTask = nil }
+        return await task.value
     }
 }

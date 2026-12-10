@@ -67,6 +67,7 @@
   ]);
 
   const RESULT_ID_KEYS = ["testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id"];
+  const ROUTE_RESULT_ID_KEYS = ["testResultId", "resultId", "test", "reportId"];
   const REQ_RESULT_ID_KEYS = ["testResultId", "test_result_id", "resultId", "result_id", "test", "reportId", "report_id"];
   const ENTITY_ID_KEYS = ["id", "paperId", "questionId"];
   const ENTITY_OR_CODE_KEYS = ["id", "paperId", "questionId", "questionCode"];
@@ -137,6 +138,21 @@
       el.getAttribute("hidden") !== null ||
       lower(el.getAttribute("aria-hidden")) === "true"
     );
+  const hasHiddenInlineStyle = (el, checkAttr, checkOpacity) => {
+    if (checkAttr && typeof el?.getAttribute === "function") {
+      const attr = lower(el.getAttribute("style"));
+      if (/(?:^|[\s;])(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(attr) ||
+        (checkOpacity && /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/.test(attr))) return true;
+    }
+    return Boolean(el?.style && (lower(el.style.display) === "none" || lower(el.style.visibility) === "hidden"));
+  };
+  const safeComputedStyle = (el, requireReal) =>
+    el && (!requireReal || (isEl(el) && isRealDomElement(el))) && typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+      ? tryRun(() => window.getComputedStyle(el), null) : null;
+  const indexOfExactOrCI = (hay, needle) => {
+    const idx = hay.indexOf(needle);
+    return idx >= 0 ? idx : lower(hay).indexOf(lower(needle));
+  };
   function makeUniqueCollector(cap) {
     const items = [];
     const seen = new Set();
@@ -875,6 +891,9 @@
     return key ? `${key}::` : "";
   };
 
+  const hasEmittedFailureForPrefix = (prefix) =>
+    Boolean(prefix) && Array.from(autoCaptureFailureEmittedKeys).some((k) => k.startsWith(prefix));
+
   function clearAutoCaptureFailureKeysForRoute(rawUrl, fingerprints) {
     const prefix = routeFailurePrefix(rawUrl);
     const fps = Array.from(fingerprints || []);
@@ -893,7 +912,7 @@
     const prefix = routeFailurePrefix(currentUrl);
     const dedupKey = `${prefix}${fp}`;
     if (autoCaptureFailureEmittedKeys.has(dedupKey) ||
-      (fp ? autoCaptureFailureEmittedKeys.has(prefix) : Array.from(autoCaptureFailureEmittedKeys).some((k) => k.startsWith(prefix)))) {
+      (fp ? autoCaptureFailureEmittedKeys.has(prefix) : hasEmittedFailureForPrefix(prefix))) {
       return false;
     }
     autoCaptureFailureEmittedKeys.add(dedupKey);
@@ -928,10 +947,11 @@
     }
   }
 
-  function emitBridgeExceptionIfEligible(err, fallbackRetries) {
+  function reportBridgeException(err, fallbackRetries = 0) {
+    recordBridgeError();
     if (!isEligibleForAutoCaptureFailure(safeHref())) return;
     const fp = route.dispatchedFp || "";
-    const retries = fallbackRetries !== undefined && !fp ? fallbackRetries : (fp ? incompleteRetryCountByFp.get(fp) || 0 : 0);
+    const retries = fp ? incompleteRetryCountByFp.get(fp) || 0 : fallbackRetries;
     emitAutoCaptureFailed("bridge_exception", fp, retries, err);
   }
 
@@ -1458,9 +1478,8 @@
       }
       settleObs(nextTier);
     } catch (err) {
-      recordBridgeError();
       clearTimer("autoCapture");
-      emitBridgeExceptionIfEligible(err, retryIdx);
+      reportBridgeException(err, retryIdx);
     }
   }
 
@@ -1588,8 +1607,7 @@
       if (after !== before) safeRun(flushPendingAutoCaptureBeforeLeave);
       lastObservedHref = after;
       safeRun(() => {
-        clearSelectionSnapshot();
-        clearSelectionNotification();
+        clearSelectionAll(false);
         clearTimer("highlightPostAction");
       });
       if (after !== before) {
@@ -1616,8 +1634,7 @@
       }
       safeRun(() => isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery"));
     } catch (err) {
-      recordBridgeError();
-      emitBridgeExceptionIfEligible(err, 0);
+      reportBridgeException(err);
     }
   }
 
@@ -1632,18 +1649,15 @@
       };
       if (!targetHref || (explicitHref && liveHref && routeNorm(liveHref) !== routeNorm(targetHref))) return false;
       const routeChanged = routeNorm(lastObservedHref) !== routeNorm(targetHref);
-      const prefix = routeFailurePrefix(targetHref);
-      const hasFail = Boolean(prefix) && Array.from(autoCaptureFailureEmittedKeys).some((k) => k.startsWith(prefix));
       const needsUnsettledSync = isAutoCaptureResultRoute(targetHref) && !(
-        route.accepted || Boolean(route.dispatchedFp) || hasTimer("autoCapture") ||
-        activeObs.resultDom || hasTimer("resultDomStop") || pendingVis.resultDom || hasFail
+        route.accepted || Boolean(route.dispatchedFp) || hasTimer("autoCapture") || activeObs.resultDom ||
+        hasTimer("resultDomStop") || pendingVis.resultDom || hasEmittedFailureForPrefix(routeFailurePrefix(targetHref))
       );
       if (!routeChanged && !needsUnsettledSync) return false;
       handleRouteChange(lastObservedHref, targetHref, "host_route_sync");
       return true;
     } catch (err) {
-      recordBridgeError();
-      emitBridgeExceptionIfEligible(err, 0);
+      reportBridgeException(err);
       return false;
     }
   }
@@ -1797,15 +1811,9 @@
     const insidePurifier = walkAncestors(el.parentElement, 10, isPurifierCont);
     for (let cur = el, d = 0; isDomLike(cur) && d < 10; d += 1, cur = cur.parentElement) {
       if (cur !== el && isPurifierCont(cur)) break;
-      if (cur.hidden === true || hasHiddenDomAttr(cur, false)) return true;
-      const styleAttr = typeof cur.getAttribute === "function" ? lower(cur.getAttribute("style")) : "";
-      if (/(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b|(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/.test(styleAttr)) {
-        return true;
-      }
-      if (cur.style && (lower(cur.style.display) === "none" || lower(cur.style.visibility) === "hidden")) return true;
+      if (cur.hidden === true || hasHiddenDomAttr(cur, false) || hasHiddenInlineStyle(cur, true, true)) return true;
       if (typeof cur.className === "string" && SITE_HIDE_CLASS_RE.test(cur.className)) return true;
-      const cs = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
-        ? tryRun(() => window.getComputedStyle(cur), null) : null;
+      const cs = safeComputedStyle(cur, false);
       if (cs && (cs.display === "none" || (!insidePurifier && cs.visibility === "hidden"))) return true;
     }
     return false;
@@ -2032,6 +2040,10 @@
     if (authJson !== null) inspectAuthJsonBody(authParsedUrl, authKind, status, authJson);
   }
 
+  const makeInterceptInfo = (method, reqBody, reqKey, authUrl, authKind, prefetch = false) => ({
+    method, reqBody, seq: (nextSequence += 1), ts: new Date().toISOString(), reqKey, authUrl, authKind, prefetch,
+  });
+
   function commitInterceptedResponse(parsedUrl, status, jsonBody, info) {
     if (jsonBody === null) return;
     if (info.authKind) inspectAuthJsonBody(info.authUrl, info.authKind, status, jsonBody);
@@ -2097,7 +2109,7 @@
           (parsedUrl, authUrl, authKind) => {
             const cloned = response.clone();
             if (typeof cloned?.text !== "function") return;
-            const info = { method: reqMethod, seq: (nextSequence += 1), ts: new Date().toISOString(), reqKey, authUrl, authKind, prefetch };
+            const info = makeInterceptInfo(reqMethod, null, reqKey, authUrl, authKind, prefetch);
             const finish = (text, finalReq) =>
               commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text), { ...info, reqBody: finalReq });
             (reqBodyPromise !== null
@@ -2154,11 +2166,11 @@
                   if (respType === "json" && isObj(this.response)) {
                     try { jsonBody = cloneResponseShallow(this.response); } catch (_) { recordBridgeError(); }
                   } else if (respType === "" || respType === "text") jsonBody = tryParseJson(this.responseText || "");
-                  commitInterceptedResponse(parsedUrl, this.status, jsonBody, {
-                    method: this.__ieltsWbMethod || "GET", reqBody: this.__ieltsWbRequestBody || null,
-                    seq: (nextSequence += 1), ts: new Date().toISOString(),
-                    reqKey: this.__ieltsWbRequestPassageKey || "", authUrl, authKind, prefetch: false,
-                  });
+                  commitInterceptedResponse(
+                    parsedUrl, this.status, jsonBody,
+                    makeInterceptInfo(this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null,
+                      this.__ieltsWbRequestPassageKey || "", authUrl, authKind)
+                  );
                 }
               );
             });
@@ -2186,21 +2198,16 @@
   };
   const cleanText = (raw) => String(raw || "").replace(/\u00A0/g, " ").replace(/\s+/g, " ").trim();
 
-  function isNodeDirectlyHidden(node, checkInlineStyleAttr) {
-    if (HIDDEN_TAG_NAMES.has(upperTag(node)) || hasHiddenDomAttr(node, true)) return true;
-    if (checkInlineStyleAttr && typeof node.getAttribute === "function") {
-      if (/(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/.test(lower(node.getAttribute("style")))) return true;
-    }
-    return Boolean(node.style && (node.style.display === "none" || node.style.visibility === "hidden"));
-  }
+  const isNodeDirectlyHidden = (node, checkInlineStyleAttr) =>
+    HIDDEN_TAG_NAMES.has(upperTag(node)) || hasHiddenDomAttr(node, true) || hasHiddenInlineStyle(node, checkInlineStyleAttr, false);
 
   function isHiddenOrClutter(el) {
     if (!isEl(el)) return false;
     const d = doc();
     for (let cur = el, depth = 1; isEl(cur) && depth <= 12; depth += 1, cur = cur.parentElement) {
       if (isNodeDirectlyHidden(cur, true)) return true;
-      if (depth === 1 && cur !== d?.body && cur !== d?.documentElement && isRealDomElement(cur)) {
-        const cs = typeof window.getComputedStyle === "function" ? tryRun(() => window.getComputedStyle(cur), null) : null;
+      if (depth === 1 && cur !== d?.body && cur !== d?.documentElement) {
+        const cs = safeComputedStyle(cur, true);
         if (cs && (cs.display === "none" || cs.visibility === "hidden")) return true;
       }
     }
@@ -2273,20 +2280,24 @@
     return nw > 0 && nh > 0 && nw < 48 && nh < 48;
   }
 
+  const CONTENT_IMG_ATTR_RES = ["data-(?:src|original)", "src"].map(
+    (a) => new RegExp(`(?:[\\s/"'])${a}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|((?:[^\\s"'\`<>/]|/(?!>))+))`, "i")
+  );
+  const addValidImageUrl = (col, raw) => {
+    const n = normalizeMediaUrl(raw);
+    if (!n || isJunkImageUrl(n)) return false;
+    col.add(n);
+    return true;
+  };
+
   function extractContentImageUrlsFromHtml(htmlStr) {
     if (typeof htmlStr !== "string" || !htmlStr) return [];
     const col = makeUniqueCollector(0);
-    const valPat = `(?:"([^"]+)"|'([^']+)'|((?:[^\\s"'\`<>/]|/(?!>))+))`;
-    const attrRes = ["data-(?:src|original)", "src"].map((a) => new RegExp(`(?:[\\s/"'])${a}\\s*=\\s*${valPat}`, "i"));
     for (let m, tagRe = /<\s*img\b[^>]*>/gi; (m = tagRe.exec(htmlStr)) !== null; ) {
       if (/\balt\s*=\s*["'][^"']*(?:vip|会员|二维码|扫码|icon|logo)[^"']*["']/i.test(m[0])) continue;
-      for (const re of attrRes) {
+      for (const re of CONTENT_IMG_ATTR_RES) {
         const match = re.exec(m[0]);
-        const norm = match ? normalizeMediaUrl(String(match[1] || match[2] || match[3] || "").replace(/&amp;/gi, "&")) : "";
-        if (norm && !isJunkImageUrl(norm)) {
-          col.add(norm);
-          break;
-        }
+        if (match && addValidImageUrl(col, String(match[1] || match[2] || match[3] || "").replace(/&amp;/gi, "&"))) break;
       }
     }
     return col.items;
@@ -2313,10 +2324,7 @@
 
   function collectContentImageUrlsFromObject(rootObj) {
     const col = makeUniqueCollector(30);
-    const addUrl = (raw) => {
-      const n = normalizeMediaUrl(raw);
-      if (n && !isJunkImageUrl(n)) col.add(n);
-    };
+    const addUrl = (raw) => addValidImageUrl(col, raw);
     const directKeys = ["imageUrl", "image_url", "imgUrl", "img_url", "picUrl", "pic_url", "chartUrl"];
     const htmlKeys = ["stem", "content", "questionStem", "topic", "prompt", "description", "describe", "materialStem"];
     walkMediaTree(rootObj, 7, 60, MEDIA_WALK_NESTED_KEYS, (node) => {
@@ -2597,10 +2605,7 @@
   function extractWritingDom() {
     return tryRun(() => {
       const images = makeUniqueCollector(0);
-      const addChart = (raw) => {
-        const n = normalizeMediaUrl(raw);
-        if (n && !isJunkImageUrl(n)) images.add(n);
-      };
+      const addChart = (raw) => addValidImageUrl(images, raw);
       const promptNode = firstVisible(['[class*="stem-question"]', '[class*="write"] [class*="stem"]', ".writing-prompt"]);
       const promptText = promptNode ? extractWritingBlockText(promptNode) : "";
       if (promptNode) {
@@ -3024,7 +3029,7 @@
     };
 
     if (parsedPage) {
-      const urlId = qParamOf(parsedPage, ["testResultId", "resultId", "test", "reportId"]);
+      const urlId = qParamOf(parsedPage, ROUTE_RESULT_ID_KEYS);
       if (urlId) return scopeWriting(`koolearn:${skillTag}:result:${urlId}`);
       const reportMatch = String(parsedPage.pathname || "").match(/\/write\/report\/([a-zA-Z0-9_-]+)/i);
       if (reportMatch?.[1]) return scopeWriting(`koolearn:${skillTag}:report:${reportMatch[1]}`);
@@ -3246,8 +3251,7 @@
       highlightEnd = Math.min(sentence.length, highlightStart + sel.length);
     }
     if (sentence.slice(highlightStart, highlightEnd) !== sel) {
-      const idx = sentence.indexOf(sel);
-      const foundIdx = idx >= 0 ? idx : lower(sentence).indexOf(lower(sel));
+      const foundIdx = indexOfExactOrCI(sentence, sel);
       if (foundIdx >= 0) {
         highlightStart = foundIdx;
         highlightEnd = foundIdx + sel.length;
@@ -3298,7 +3302,7 @@
   }
 
   const extractRouteQueryToken = (rawUrl, keys) => normalizeEntityToken(qParamOf(rawUrl || safeHref(), keys));
-  const extractRouteResultId = (rawUrl) => extractRouteQueryToken(rawUrl, ["testResultId", "resultId", "test", "reportId"]);
+  const extractRouteResultId = (rawUrl) => extractRouteQueryToken(rawUrl, ROUTE_RESULT_ID_KEYS);
   const extractRouteLabelId = (rawUrl) => extractRouteQueryToken(rawUrl, LABEL_ID_KEYS);
 
   function extractPathEntity(normPath) {
@@ -3473,7 +3477,7 @@
     const ppQ = extractPagePropsQuestionObject(nd.props?.pageProps);
     const mismatch = (rVal, nVal) => Boolean(rVal && nVal && nVal !== rVal);
     return !mismatch(extractPrimaryRouteId(parsed.href), firstToken(ENTITY_OR_CODE_KEYS, q, ppQ)) &&
-      !mismatch(extractRouteResultId(parsed.href), tokenFromObj(q, ["testResultId", "resultId", "test", "reportId"])) &&
+      !mismatch(extractRouteResultId(parsed.href), tokenFromObj(q, ROUTE_RESULT_ID_KEYS)) &&
       !mismatch(extractRouteLabelId(parsed.href), firstToken(LABEL_ID_KEYS, q, ppQ));
   }
 
@@ -3498,27 +3502,6 @@
         const arr = val.slice(0, 12).filter((u) => typeof u === "string" && u.trim());
         if (arr.length) onArr(k, arr);
       }
-    }
-  }
-
-  function copyAudioFields(src, dst) {
-    if (!isObj(src) || !dst) return;
-    forEachAudioScalar(src, (k, v) => { dst[k] = v; }, (k, a) => { dst[k] = a; });
-    copyNonEmptyProps(src, dst, ["duration", "audioDuration", "audio_duration", "audioDurationSec", "audio_duration_sec"]);
-    if (isObj(src.audioInfo)) {
-      const ai = {};
-      copyNonEmptyProps(src.audioInfo, ai, AUDIO_INFO_KEYS);
-      if (Object.keys(ai).length) dst.audioInfo = ai;
-    } else if (typeof src.audioInfo === "string" && src.audioInfo.trim()) dst.audioInfo = src.audioInfo;
-    if (isObj(src.material)) {
-      const mat = {};
-      copyAudioFields(src.material, mat);
-      const m = src.material;
-      for (const k of ["url", "title", "subtitle"]) if (typeof m[k] === "string" && m[k].trim()) mat[k] = m[k];
-      if (typeof m.stem === "string" && m.stem.length) mat.stem = m.stem.slice(0, MAX_STEM_HTML_CHARS);
-      const ml = m.lyric !== undefined ? compactLyricField(m.lyric) : undefined;
-      if (ml !== undefined) mat.lyric = ml;
-      if (Object.keys(mat).length) dst.material = mat;
     }
   }
 
@@ -3559,27 +3542,44 @@
     return out;
   }) : typeof raw === "string" ? raw.slice(0, MAX_LYRIC_STRING_CHARS) : undefined;
 
+  function copyQuestionMediaFields(src, dst, allowEmptyStem = false) {
+    if (!isObj(src) || !dst) return;
+    forEachAudioScalar(src, (k, v) => { dst[k] = v; }, (k, a) => { dst[k] = a; });
+    copyNonEmptyProps(src, dst, ["duration", "audioDuration", "audio_duration", "audioDurationSec", "audio_duration_sec"]);
+    if (isObj(src.audioInfo)) {
+      const ai = {};
+      copyNonEmptyProps(src.audioInfo, ai, AUDIO_INFO_KEYS);
+      if (Object.keys(ai).length) dst.audioInfo = ai;
+    } else if (typeof src.audioInfo === "string" && src.audioInfo.trim()) dst.audioInfo = src.audioInfo;
+    if (typeof src.stem === "string" && (allowEmptyStem || src.stem.length)) {
+      dst.stem = src.stem.slice(0, MAX_STEM_HTML_CHARS);
+    }
+    const lyric = compactLyricField(src.lyric);
+    if (lyric !== undefined) dst.lyric = lyric;
+    if (isObj(src.material)) {
+      const mat = {};
+      const m = src.material;
+      copyQuestionMediaFields(m, mat, false);
+      for (const k of ["url", "title", "subtitle"]) if (typeof m[k] === "string" && m[k].trim()) mat[k] = m[k];
+      if (Object.keys(mat).length) dst.material = mat;
+    }
+  }
+
   function compactNextDataQuestion(raw, depth = 0) {
     if (!isObj(raw)) return null;
     const out = {};
-    const copyCommon = (src, dst) => {
-      copyAudioFields(src, dst);
-      if (typeof src.stem === "string") dst.stem = src.stem.slice(0, MAX_STEM_HTML_CHARS);
-      const lyr = compactLyricField(src.lyric);
-      if (lyr !== undefined) dst.lyric = lyr;
-    };
     for (const k of [
       "id", "type", "ieltsName", "ieltsTreeName", "paperName", "category", "labelId", "questionName",
       "serialNumber", "questionType", "childQuestionCount", "title", "subtitle", "subTitle", "part", "section",
     ]) if (raw[k] != null) out[k] = raw[k];
-    copyCommon(raw, out);
+    copyQuestionMediaFields(raw, out, true);
     if (Array.isArray(raw.questionIndex)) out.questionIndex = raw.questionIndex.slice(0, MAX_CHILDREN_ITEMS);
     if (isObj(raw.question)) {
       const q = raw.question;
       const qOut = {};
       if (q.type !== undefined) qOut.type = q.type;
       for (const k of ["title", "subtitle", "subTitle"]) if (typeof q[k] === "string") qOut[k] = q[k];
-      copyCommon(q, qOut);
+      copyQuestionMediaFields(q, qOut, true);
       if (Array.isArray(q.children)) qOut.children = q.children.slice(0, MAX_CHILDREN_ITEMS);
       out.question = qOut;
     } else if (Array.isArray(raw.children)) out.children = raw.children.slice(0, MAX_CHILDREN_ITEMS);
@@ -3749,7 +3749,7 @@
       return title ? buildMeta(kind, { serialNumber, ...extra, ...title }) : null;
     };
     const pickSerial = (a, b, qKeys) =>
-      cleanText(a?.serialNumber || b?.serialNumber || a?.questionCode || b?.questionCode || qParam(qKeys) || "");
+      cleanText(a?.serialNumber || a?.questionCode || b?.serialNumber || b?.questionCode || qParam(qKeys) || "");
     if (isQuestionEndpointUrl(lowerUrl, false)) {
       const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
       const serial = pickSerial(qInfo, data, ["questionCode"]);
@@ -3771,10 +3771,7 @@
     if (/(?:getusernotelist|getlastusernote|mywriteanswer|saveusernote|getteachermodelessay|writing\/report)/.test(lowerUrl)) {
       const records = extractWritingRecordsFromBody(body);
       const bestRec = selectBestWritingRecord(records) || records[0] || data;
-      const serial = cleanText(
-        bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode ||
-        qParam(["questionCode", "serialNumber"]) || ""
-      );
+      const serial = pickSerial(bestRec, data, ["questionCode", "serialNumber"]);
       const entityId = queryEntityId || firstToken(["questionId", "question_id"], bestRec, data);
       return buildFromPair("writing_api", bestRec, data, serial, {
         targetKey: entityId ? `write:${entityId}` : "", entityId,
@@ -4084,10 +4081,6 @@
       if (!getMessageHandler("ieltsWorkbenchSelection") && !getMessageHandler("ieltsWorkbenchQuickSaveSelection")) return;
       const on = (t, ev, fn, opts = { capture: true, passive: true }) => t?.addEventListener?.(ev, fn, opts);
       const onPure = (t, ev, fn, opts) => on(t, ev, (e) => { if (isPureModeActive()) fn(e); }, opts);
-      const clearSelAll = () => {
-        clearSelectionSnapshot();
-        clearSelectionNotification();
-      };
       const clearEditable = (evt) => {
         if (!evt?.target || !isEditableElement(evt.target) || !isCurrentSelectionEditable()) return false;
         if (lastSelectionWasActive) clearSelectionNotification();
@@ -4101,7 +4094,7 @@
       on(d, "mouseup", onMouseUp(false));
       on(window, "mouseup", onMouseUp(true));
       on(window, "blur", () => { isPointerSelecting = false; }, { passive: true });
-      onPure(d, "keyup", (evt) => (evt?.key === "Escape" ? clearSelAll() : !clearEditable(evt) && scheduleSelectionSync()));
+      onPure(d, "keyup", (evt) => (evt?.key === "Escape" ? clearSelectionAll(false) : !clearEditable(evt) && scheduleSelectionSync()));
       onPure(d, "mousedown", (evt) => {
         if (evt?.button === 2) {
           recordContextHighlightAtPoint(evt.clientX, evt.clientY);
@@ -4112,7 +4105,7 @@
           return;
         }
         isPointerSelecting = true;
-        clearSelAll();
+        clearSelectionAll(false);
       });
       onPure(d, "selectionchange", () => {
         if (isPointerSelecting) return;
@@ -4125,7 +4118,7 @@
       }, { passive: true });
       onPure(d, "keydown", (evt) => {
         if (!evt || (!evt.metaKey && evt.key !== "Escape")) return;
-        if (evt.key === "Escape") return clearSelAll();
+        if (evt.key === "Escape") return clearSelectionAll(false);
         if (!evt.metaKey || evt.ctrlKey || evt.altKey || isCurrentSelectionEditable()) return;
         const k = lower(evt.key);
         const consume = () => {
@@ -4253,9 +4246,6 @@
     }, false);
   }
 
-  const getElementComputedStyleSafe = (el) =>
-    isEl(el) && isRealDomElement(el) && typeof window?.getComputedStyle === "function"
-      ? tryRun(() => window.getComputedStyle(el), null) : null;
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
 
   function buildNormalizedTextMap() {
@@ -4294,7 +4284,7 @@
             stack.pop();
             continue;
           }
-          const cs = isEl(cur) ? getElementComputedStyleSafe(cur) : null;
+          const cs = isEl(cur) ? safeComputedStyle(cur, true) : null;
           const tag = isEl(cur) ? upperTag(cur) : "";
           const skipped = !tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) ||
             hasHiddenDomAttr(cur, true) || cur.style?.display === "none" || cs?.display === "none";
@@ -4580,8 +4570,7 @@
       const rE = Number(fallbackPayload.highlight_end);
       const exact = Number.isFinite(rS) && Number.isFinite(rE) && rS >= 0 && rE > rS && rE <= ctx.length &&
         lower(cleanHighlightText(ctx.slice(rS, rE))) === lower(needle);
-      const found = exact ? rS : ctx.indexOf(needle);
-      const sIdx = found >= 0 ? found : lower(ctx).indexOf(lower(needle));
+      const sIdx = exact ? rS : indexOfExactOrCI(ctx, needle);
       const eIdx = exact ? rE : (sIdx >= 0 ? sIdx + needle.length : -1);
       if (sIdx >= 0 && eIdx > sIdx) {
         prefix = ctx.slice(Math.max(0, sIdx - HIGHLIGHT_CONTEXT_WINDOW_CHARS), sIdx);
@@ -4667,9 +4656,9 @@
     };
   }
 
-  const clearSelectionAfterHighlightAction = () => {
+  const clearSelectionAll = (clearDomRange) => {
     clearSelectionSnapshot();
-    tryRun(() => window.getSelection?.()?.removeAllRanges?.());
+    if (clearDomRange) tryRun(() => window.getSelection?.()?.removeAllRanges?.());
     clearSelectionNotification();
   };
 
@@ -4712,7 +4701,7 @@
         }
         renderHighlights(textMap);
       }
-      clearSelectionAfterHighlightAction();
+      clearSelectionAll(true);
       return { ok: true, action: "added", count: nextItems.length, rendered_count: activeHighlightRanges.length };
     } catch (_) { return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
@@ -4759,7 +4748,7 @@
       renderHighlights(textMap);
       if (nextItems.length) schedulePostActionHighlightVerify();
       else clearTimer("highlightPostAction");
-      clearSelectionAfterHighlightAction();
+      clearSelectionAll(true);
       return {
         ok: true, action: "removed", removed: Math.max(1, existing.length - nextItems.length),
         count: nextItems.length, rendered_count: activeHighlightRanges.length,
@@ -4772,8 +4761,7 @@
     clearTimer("highlightPostAction");
     saveHighlightsToStorage([]);
     clearRenderedHighlights();
-    clearSelectionSnapshot();
-    clearSelectionNotification();
+    clearSelectionAll(false);
     return { ok: true, action: "cleared", count: 0 };
   }, { ok: false, action: "error", count: 0 });
 
@@ -4852,10 +4840,6 @@
   }
 
   const getPinnedResponses = (excludeSeqs) => getPinnedEntriesRaw(excludeSeqs).map(serializeCacheEntry);
-  const clearCache = () => {
-    networkCache.length = 0;
-    pinnedCacheByPassage.clear();
-  };
 
   function capture() {
     const sourceUrl = safeHref();
@@ -4881,7 +4865,6 @@
           url: `${origin}/__next_data__/${path}${routeCtx.resultId ? `?${queryKey}=${encodeURIComponent(routeCtx.resultId)}` : ""}`,
           method: "SSR", status: 200, timestamp: new Date().toISOString(), body: { code: 0, data },
         };
-        pinnedRaw.push(ssrEntry);
         pinnedResponses.push(serializeCacheEntry(ssrEntry));
         allRawForFp.push(ssrEntry);
       }
@@ -4907,13 +4890,13 @@
 
   window.__ieltsWorkbenchBridge = {
     __installed: true,
-    getCachedResponses, getPinnedResponses, getCacheStats, pruneMemoryCaches, clearCache,
+    getCachedResponses, getPinnedResponses, getCacheStats, pruneMemoryCaches,
     capture,
     syncRouteFromHost,
     notifyAutoCaptureResult, resetFingerprint, retryAutoCapture,
     extractSelectionClip, extractSelectionFromDOM,
     highlightCurrentSelection, removeHighlightsInCurrentSelection, clearPageHighlights,
-    getPageHighlightState, isSelectionFullyHighlighted, renderHighlights,
+    getPageHighlightState, renderHighlights,
     detectLoginState, checkLoginState, armLoginWatch,
   };
 })();
