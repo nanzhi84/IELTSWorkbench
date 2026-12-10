@@ -263,8 +263,7 @@ private final class NoteEditorNSTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         guard allowsFocus else { return }
         if !hasMarkedText() {
-            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            if event.keyCode == 53 && mods.isEmpty {
+            if WorkbenchPreferencesStore.shared.matchesCancel(event, isTextInputFocused: true) {
                 onCancelShortcut?()
                 return
             }

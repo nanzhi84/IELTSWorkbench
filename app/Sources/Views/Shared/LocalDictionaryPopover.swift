@@ -44,8 +44,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         let normalized = LocalDictionaryFormatter.normalizeQuery(term)
         guard !normalized.isEmpty, positioningView.window != nil, !positioningView.isHiddenOrHasHiddenAncestor else { return }
 
-        let storedAccent = UserDefaults.standard.string(forKey: "ielts.workbench.clips.speechAccent") ?? ""
-        let accent = ClipSpeechAccent(rawValue: storedAccent) ?? .british
+        let accent = WorkbenchPreferencesStore.shared.speechAccent
         let cacheKey = CacheKey(term: normalized.lowercased(), accent: accent)
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         requestGeneration &+= 1
@@ -124,9 +123,13 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
 
         if escapeKeyMonitor == nil {
             escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard Thread.isMainThread, event.keyCode == 53 else { return event }
+                guard Thread.isMainThread else { return event }
                 let handled = MainActor.assumeIsolated {
-                    guard let self, let popover = self.activePopover, popover.isShown else { return false }
+                    guard let self, let popover = self.activePopover, popover.isShown,
+                          WorkbenchPreferencesStore.shared.matchesCancel(
+                              event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)
+                          )
+                    else { return false }
                     self.dismiss()
                     return true
                 }

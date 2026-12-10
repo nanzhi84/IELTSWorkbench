@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import Combine
 import CoreServices
 import IELTSData
 import SwiftUI
@@ -87,13 +88,19 @@ struct ClipResolvedPhonetic {
 
 @MainActor
 final class ClipSpeechPlayer: NSObject, ObservableObject {
-    private static let accentDefaultsKey = "ielts.workbench.clips.speechAccent"
     private static var cachedVoicesByAccent: [ClipSpeechAccent: AVSpeechSynthesisVoice]?
     private static var voicePreloadTask: Task<Void, Never>?
     private static var loggedMissingVoiceAccents: Set<ClipSpeechAccent> = []
 
+    private let preferences: WorkbenchPreferencesStore
+    private var accentCancellable: AnyCancellable?
+
     @Published var accent: ClipSpeechAccent {
-        didSet { if oldValue != accent { UserDefaults.standard.set(accent.rawValue, forKey: Self.accentDefaultsKey) } }
+        didSet {
+            if oldValue != accent, preferences.speechAccent != accent {
+                preferences.speechAccent = accent
+            }
+        }
     }
     @Published private(set) var activePlaybackKey: String?
 
@@ -103,9 +110,17 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     private var pendingSpeakTask: Task<Void, Never>?
     private var isTornDown = false
 
-    override init() {
-        self.accent = ClipSpeechAccent(rawValue: UserDefaults.standard.string(forKey: Self.accentDefaultsKey) ?? "") ?? .british
+    init(preferences: WorkbenchPreferencesStore? = nil) {
+        let resolvedPreferences = preferences ?? .shared
+        self.preferences = resolvedPreferences
+        self.accent = resolvedPreferences.speechAccent
         super.init()
+        self.accentCancellable = resolvedPreferences.$speechAccent
+            .removeDuplicates()
+            .sink { [weak self] next in
+                guard let self, self.accent != next else { return }
+                self.accent = next
+            }
     }
 
     deinit {

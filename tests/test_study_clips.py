@@ -1305,14 +1305,14 @@ class TestStudyClipsSkillGroupingAndConsolidation:
             assert forbidden not in sprint_src, f"ClipConsolidationSprintView must not retain {forbidden!r}"
 
         toolbar_body = extract_method_body(sprint_src, r"private var sprintToolbar\s*:\s*some\s+View\s*\{")
-        assert "DesktopMenuButton(" in toolbar_body
-        assert 'debugId: "clips-sprint-accent-menu"' in toolbar_body
-        assert "ClipsScopeMenuBuilder.accentOptionItems(" in toolbar_body
+        assert 'debugId: "clips-sprint-accent-menu"' not in toolbar_body
+        assert "DesktopMenuButton(" not in toolbar_body
         assert "DesktopMenuIconButton(" not in toolbar_body
         assert "accentMenuGroup(" not in toolbar_body
 
         menu_builders_src = (VIEWS_DIR / "Clips" / "ClipsMenuBuilders.swift").read_text(encoding="utf-8")
-        assert "static func accentOptionItems(" in menu_builders_src
+        assert "static func accentOptionItems(" not in menu_builders_src
+        assert "static func accentMenuGroup(" not in menu_builders_src
 
         menu_model_src = (VIEWS_DIR / "DesignSystem" / "DesktopMenu" / "DesktopMenuModel.swift").read_text(encoding="utf-8")
         init_body = extract_method_body(menu_model_src, r"init\s*\(\s*nodes\s*:\s*\[DesktopMenuNode\]\s*\)\s*\{")

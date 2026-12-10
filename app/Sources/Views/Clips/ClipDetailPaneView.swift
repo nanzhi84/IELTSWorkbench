@@ -240,7 +240,7 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     private var termAudioLabel: String { isPlayingTerm ? "停止朗读" : "朗读" }
-    private var termAudioTooltip: String { "\(termAudioLabel) ⌘R" }
+    private var termAudioTooltip: String { termAudioLabel }
     private var isHeaderActive: Bool { isPlayingTerm || isMoreMenuOpen || forceHeaderReveal }
 
     private func headerRow(metadata: PreparedClipConsolidationMetadata, selectedTerm: String) -> some View {
@@ -249,7 +249,7 @@ struct ClipDetailPaneView: View, Equatable {
             ClipHeadwordBlock(
                 headword: selectedTerm, phoneticIPA: phonetic.ipa(for: selectedTerm, accent: speechAccent),
                 dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingTerm,
-                audioLabel: termAudioLabel, audioTooltip: termAudioTooltip, lookupTooltip: "查词 ⌘D",
+                audioLabel: termAudioLabel, audioTooltip: termAudioTooltip, lookupTooltip: "查词",
                 isControlsRevealed: isRevealed, actionsPlacement: .inline,
                 onPlayAudio: { onPlayTerm(primarySpeakable, false) },
                 extraActions: {
@@ -310,7 +310,7 @@ struct ClipDetailPaneView: View, Equatable {
                 highlightedSentence: highlighted, showsAudioButton: !trimmedContextSentence.isEmpty,
                 isPlayingAudio: isPlayingSentence,
                 audioLabel: isPlayingSentence ? "停止朗读原句" : "朗读原句",
-                audioTooltip: isPlayingSentence ? "停止朗读 ⇧⌘R" : "朗读原句 ⇧⌘R",
+                audioTooltip: isPlayingSentence ? "停止朗读" : "朗读原句",
                 isAudioRevealed: isRevealed, onPlayAudio: { onPlaySentence(trimmedContextSentence) }
             )
         }

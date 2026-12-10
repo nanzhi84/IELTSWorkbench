@@ -99,7 +99,7 @@ struct SpeakingUserAttemptPaneView: View {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     Text("我的作答").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
                     if hasExpandable {
-                        DSTextButton(title, muted: true, tooltip: "收起全部 Esc") {
+                        DSTextButton(title, muted: true, tooltip: "收起全部") {
                             onDismissOverlaysForToggle()
                             expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex)
                         }
@@ -323,7 +323,7 @@ private struct SpeakingTurnSwitcher: View {
             }
         }
         return HStack(alignment: .center, spacing: DS.Space.s2) {
-            stepButton(.arrowLeft5, label: "上一题", tooltip: "上一题 ←", delta: -1, disabled: currentIndex <= 0)
+            stepButton(.arrowLeft5, label: "上一题", tooltip: "上一题", delta: -1, disabled: currentIndex <= 0)
             if let current = currentItem {
                 DesktopMenuButton(
                     title: "\(current.displayLabel) / \(items.count)", chevron: .persistent, compactSlot: true,
@@ -342,7 +342,7 @@ private struct SpeakingTurnSwitcher: View {
                 }
                 .fixedSize()
             }
-            stepButton(.arrowRight5, label: "下一题", tooltip: "下一题 →", delta: 1, disabled: currentIndex >= items.count - 1)
+            stepButton(.arrowRight5, label: "下一题", tooltip: "下一题", delta: 1, disabled: currentIndex >= items.count - 1)
         }
         .fixedSize()
     }

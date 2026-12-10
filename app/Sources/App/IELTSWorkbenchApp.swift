@@ -284,8 +284,12 @@ struct IELTSWorkbenchApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: initialSize.width, height: initialSize.height)
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("设置…") { controller.selectedTab = .settings }
+                    .keyboardShortcut(",", modifiers: .command)
+            }
             CommandMenu("导航") {
-                ForEach(Array(SidebarTab.allCases.enumerated()), id: \.element) { idx, tab in
+                ForEach(Array(SidebarTab.primaryTabs.enumerated()), id: \.element) { idx, tab in
                     Button(tab.title) { controller.selectedTab = tab }
                         .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
                 }
@@ -401,6 +405,9 @@ final class WorkbenchCaptureCoordinator {
         case "dashboard":
             controller.selectedTab = .dashboard
             await sleepMs(400)
+        case "settings":
+            controller.selectedTab = .settings
+            await sleepMs(350)
         case "review-listening", "review-listening-cards", "review-reading", "review-reading-cards":
             controller.selectedReviewSegment = scene.hasPrefix("review-listening") ? .listening : .reading
             controller.selectedTab = .review

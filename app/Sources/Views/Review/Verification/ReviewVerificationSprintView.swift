@@ -11,6 +11,7 @@ struct ReviewVerificationSprintView: View {
     @FocusState private var focusedBlankIndex: Int?
     @State private var focusTask: Task<Void, Never>?
     @State private var isHoldingSpace = false
+    @State private var heldSpeakKeyCode: UInt16?
 
     init(
         databaseManager: DatabaseManager,
@@ -69,29 +70,29 @@ struct ReviewVerificationSprintView: View {
         .onDisappear {
             focusTask?.cancel()
             focusTask = nil
-            isHoldingSpace = false
+            clearHoldToSpeakState()
             session.teardown(exitReason: "view_disappear")
         }
         .onChange(of: isActive) { _, active in
             session.setTabActive(active)
             if !active {
-                isHoldingSpace = false
+                clearHoldToSpeakState()
                 clearBlankFocus()
             } else {
                 syncClozeFocusIfNeeded()
             }
         }
         .onChange(of: session.phase) { _, _ in
-            isHoldingSpace = false
+            clearHoldToSpeakState()
             syncClozeFocusIfNeeded()
         }
         .onChange(of: session.currentEntry?.id) { _, _ in
-            isHoldingSpace = false
+            clearHoldToSpeakState()
             syncClozeFocusIfNeeded()
         }
         .onChange(of: session.stepEvaluation) { _, nextEval in
             if nextEval != nil {
-                isHoldingSpace = false
+                clearHoldToSpeakState()
                 clearBlankFocus()
             } else {
                 syncClozeFocusIfNeeded()
@@ -103,7 +104,7 @@ struct ReviewVerificationSprintView: View {
         let showProgress = (session.phase == .active || session.phase == .summary) && session.initialUniqueCount > 0
 
         return DSPageToolbar(progress: showProgress ? session.progressFraction : nil) {
-            DSTextButton("复盘", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回复盘 Esc", action: exitVerification)
+            DSTextButton("复盘", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回复盘", action: exitVerification)
         } center: {
             if showProgress {
                 Text("\(session.progressDisplayStep) / \(session.initialUniqueCount)")
@@ -201,7 +202,7 @@ struct ReviewVerificationSprintView: View {
                                     onToggleModelAudio: { session.toggleSpeakingModelAudio() },
                                     onToggleRecordingClick: handleSpokenRecordButtonClick,
                                     onCancelRecording: {
-                                        isHoldingSpace = false
+                                        clearHoldToSpeakState()
                                         session.cancelSpokenRecording()
                                     },
                                     onAdvance: { session.advanceToNext() }
@@ -313,9 +314,14 @@ struct ReviewVerificationSprintView: View {
         session.submitCloze()
     }
 
+    private func clearHoldToSpeakState() {
+        isHoldingSpace = false
+        heldSpeakKeyCode = nil
+    }
+
     private func handleSpokenRecordButtonClick() {
         guard let recognizer = session.speechRecognizer else { return }
-        isHoldingSpace = false
+        clearHoldToSpeakState()
         if recognizer.isRecording {
             session.finishSpokenRecording()
         } else if recognizer.state.canStartRecording {
@@ -325,7 +331,7 @@ struct ReviewVerificationSprintView: View {
 
     private func exitVerification() {
         clearBlankFocus()
-        isHoldingSpace = false
+        clearHoldToSpeakState()
         session.teardown(exitReason: "user_exit")
         onExit()
     }
@@ -372,16 +378,12 @@ struct ReviewVerificationSprintView: View {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
         if WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
 
-        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
-        let isReturn = (event.keyCode == 36 || event.keyCode == 76)
-        let isEsc = (event.keyCode == 53 && mods.isEmpty)
-        let isSpace = (event.keyCode == 49 && mods.isEmpty)
+        let prefs = WorkbenchPreferencesStore.shared
         let isTextFocused = WindowKeyDownMonitor.isTextInputFocused(in: event.window)
 
-        if isEsc {
+        if prefs.matchesCancel(event, isTextInputFocused: isTextFocused) {
             if session.speechRecognizer?.isRecording == true {
-                isHoldingSpace = false
+                clearHoldToSpeakState()
                 session.cancelSpokenRecording()
                 return true
             }
@@ -390,7 +392,7 @@ struct ReviewVerificationSprintView: View {
         }
 
         if session.phase == .summary {
-            if isReturn && mods.isEmpty {
+            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
                 exitVerification()
                 return true
             }
@@ -400,19 +402,20 @@ struct ReviewVerificationSprintView: View {
         guard session.phase == .active, let entry = session.currentEntry else { return false }
 
         if let cloze = entry.drill.clozePayload {
-            if mods == .command && key == "r" && cloze.stimulus.kind == .audioClip {
+            if cloze.stimulus.kind == .audioClip
+                && prefs.matchesReplayAudio(event, isTextInputFocused: isTextFocused)
+            {
                 session.replayListeningSlice()
                 return true
             }
 
             if session.stepEvaluation == nil {
-                let isTab = (event.keyCode == 48 && (mods.isEmpty || mods == .shift))
-                let isBackTab = (event.keyCode == 25 && (mods.isEmpty || mods == .shift))
-                if (isTab || isBackTab) && cloze.blanks.count > 1 {
-                    cycleClozeBlankFocus(backward: isBackTab || mods == .shift)
+                let blankSwitch = prefs.matchesBlankSwitch(event, isTextInputFocused: isTextFocused)
+                if blankSwitch.matched && cloze.blanks.count > 1 {
+                    cycleClozeBlankFocus(backward: blankSwitch.backward)
                     return true
                 }
-                if isReturn && mods.isEmpty {
+                if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
                     if session.canSubmitCloze {
                         submitCloze()
                     } else if focusedBlankIndex == nil {
@@ -420,35 +423,31 @@ struct ReviewVerificationSprintView: View {
                     }
                     return true
                 }
-                if mods.isEmpty && key == "r" && !isTextFocused && cloze.stimulus.kind == .audioClip {
-                    session.replayListeningSlice()
-                    return true
-                }
                 return false
             }
 
-            guard mods.isEmpty else { return false }
-            if isReturn || isSpace {
+            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
+                || prefs.matchesSecondarySpaceAdvance(event, in: .verificationCloze)
+            {
                 if !event.isARepeat { session.advanceToNext() }
-                return true
-            }
-            if key == "r" && cloze.stimulus.kind == .audioClip {
-                session.replayListeningSlice()
                 return true
             }
             return false
         }
 
         if entry.drill.spokenPayload != nil {
-            guard !isTextFocused, mods.isEmpty else { return false }
-            if key == "r" && entry.drill.questionAudioURL != nil {
+            guard !isTextFocused else { return false }
+            if entry.drill.questionAudioURL != nil
+                && prefs.matchesReplayAudio(event, isTextInputFocused: false)
+            {
                 if !event.isARepeat { session.toggleSpeakingQuestionAudio() }
                 return true
             }
             if session.stepEvaluation == nil {
-                if isSpace {
+                if prefs.matches(.holdToSpeak, event: event) {
                     if event.isARepeat { return true }
                     if session.speechRecognizer?.state.canStartRecording == true {
+                        heldSpeakKeyCode = WorkbenchPreferencesStore.normalizedKeyCode(from: event)
                         isHoldingSpace = true
                         session.beginSpokenRecording(autoStartAfterPermission: false)
                     }
@@ -456,7 +455,9 @@ struct ReviewVerificationSprintView: View {
                 }
                 return false
             }
-            if isReturn || isSpace {
+            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
+                || prefs.matchesSecondarySpaceAdvance(event, in: .verificationSpoken)
+            {
                 if !event.isARepeat { session.advanceToNext() }
                 return true
             }
@@ -465,8 +466,11 @@ struct ReviewVerificationSprintView: View {
     }
 
     private func handleKeyUp(_ event: NSEvent) -> Bool {
-        guard isHoldingSpace, event.keyCode == 49 else { return false }
-        isHoldingSpace = false
+        guard isHoldingSpace,
+              let expectedCode = heldSpeakKeyCode,
+              WorkbenchPreferencesStore.normalizedKeyCode(from: event) == expectedCode
+        else { return false }
+        clearHoldToSpeakState()
         if session.speechRecognizer?.isRecording == true {
             session.finishSpokenRecording()
         }

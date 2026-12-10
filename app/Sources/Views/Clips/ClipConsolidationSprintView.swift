@@ -348,7 +348,7 @@ struct ClipConsolidationSprintView: View {
     private var sprintToolbar: some View {
         let showProgress = (phase == .active || phase == .summary)
         return DSPageToolbar(progress: showProgress ? progressFraction : nil) {
-            DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句 Esc", action: exitSprint)
+            DSTextButton("词句", icon: .arrowLeft5, flushRail: .leading, tooltip: "返回词句", action: exitSprint)
         } center: {
             if showProgress && initialUniqueCount > 0 {
                 Text("\(phase == .summary ? initialUniqueCount : progressStepNumber) / \(initialUniqueCount)")
@@ -356,14 +356,7 @@ struct ClipConsolidationSprintView: View {
                     .foregroundStyle(DS.Color.ink)
             }
         } trailing: {
-            DesktopMenuButton(
-                title: speechPlayer.accent.displayName, style: .muted, flushRail: .trailing,
-                debugId: "clips-sprint-accent-menu", alignment: .trailing, tooltip: "朗读口音"
-            ) {
-                ClipsScopeMenuBuilder.accentOptionItems(prefix: "m7", currentAccent: speechPlayer.accent) {
-                    speechPlayer.accent = $0
-                }
-            }
+            EmptyView()
         }
     }
 
@@ -467,7 +460,7 @@ struct ClipConsolidationSprintView: View {
                 .dsHoverOpacity(isDisabled: false, isHovered: isAudioPromptHovered, reduceMotion: reduceMotion)
         }
         .dsTrackHover($isAudioPromptHovered)
-        .help(activeMode.requiresTyping ? "重播 ⌘R" : "重播 R")
+        .help("重播发音")
         .accessibilityLabel(isPlaying ? "正在播放发音" : "播放发音")
     }
 
@@ -508,18 +501,18 @@ struct ClipConsolidationSprintView: View {
         return HStack(alignment: .center, spacing: DS.Space.s2) {
             HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
                 DSIconButton(
-                    .lampOn, label: "提示", tooltip: activeMode.requiresTyping ? "提示 Tab" : "提示 H",
+                    .lampOn, label: "提示", tooltip: "提示",
                     layout: .compactSlot, iconSize: .body, action: advanceHint
                 )
                 DSIconButton(
-                    .volumeHigh, label: "朗读", tooltip: activeMode.requiresTyping ? "朗读 ⌘R" : "朗读 R",
+                    .volumeHigh, label: "朗读", tooltip: "朗读",
                     layout: .compactSlot, iconSize: .body, isAccented: isPlaying
                 ) { playCurrentAudio(sentence: false) }
             }
             .intentReveal(isVisible: isRevealed)
             Spacer(minLength: DS.Space.s4)
             DSPrimaryButton(
-                "揭晓", tooltip: activeMode.requiresTyping ? (hasTyped ? "校验 Enter" : "揭晓 ⌥Space") : "揭晓 Space"
+                "揭晓", tooltip: activeMode.requiresTyping && hasTyped ? "校验" : "揭晓"
             ) {
                 if activeMode.requiresTyping {
                     if hasTyped { submitTypedAnswerIfNonEmpty() } else { skipTypingAndReveal() }
@@ -558,7 +551,7 @@ struct ClipConsolidationSprintView: View {
                     ClipHeadwordBlock(
                         headword: cache.targetText, phoneticIPA: phonetic.ipa(for: cache.targetText, accent: speechPlayer.accent),
                         dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingPrompt,
-                        audioLabel: "朗读", audioTooltip: "朗读 R", lookupTooltip: "查词",
+                        audioLabel: "朗读", audioTooltip: "朗读", lookupTooltip: "查词",
                         isControlsRevealed: isStageRevealed, actionsPlacement: .trailing,
                         onPlayAudio: { playCurrentAudio(sentence: false) },
                         extraActions: { EmptyView() }, trailing: { EmptyView() }
@@ -598,10 +591,10 @@ struct ClipConsolidationSprintView: View {
                 )
                 HStack(spacing: DS.Space.s2) {
                     Spacer(minLength: DS.Space.s2)
-                    DSTextButton("取消", muted: true, slotHeight: DS.Font.lh20, tooltip: "取消 Esc") {
+                    DSTextButton("取消", muted: true, slotHeight: DS.Font.lh20, tooltip: "取消") {
                         closeQuickNoteEditor(restoreDraft: true)
                     }
-                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存 ⌘↩", action: commitQuickNoteEdit)
+                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存", action: commitQuickNoteEdit)
                 }
             }
         } else {
@@ -633,13 +626,17 @@ struct ClipConsolidationSprintView: View {
             }
             Spacer(minLength: DS.Space.s4)
             if !card.hasJudged {
-                DSSecondaryButton("没想起", tooltip: "没想起 1") { judgeAndAdvance(passed: false, isOverride: false) }
-                DSPrimaryButton("记住了", tooltip: "记住了 2") { judgeAndAdvance(passed: true, isOverride: false) }
+                DSSecondaryButton("没想起", tooltip: "没想起") { judgeAndAdvance(passed: false, isOverride: false) }
+                DSPrimaryButton("记住了", tooltip: "记住了") { judgeAndAdvance(passed: true, isOverride: false) }
             } else {
                 if card.passed {
-                    DSSecondaryButton("没想起", tooltip: "本轮重练 1") { judgeAndAdvance(passed: false, isOverride: true) }
+                    DSSecondaryButton("没想起", tooltip: "本轮重练") { judgeAndAdvance(passed: false, isOverride: true) }
                 }
-                DSPrimaryButton(currentIndex >= queueItems.count - 1 ? "完成" : "下一题", tooltip: "下一题 Enter", action: advanceToNextCard)
+                DSPrimaryButton(
+                    currentIndex >= queueItems.count - 1 ? "完成" : "下一题",
+                    tooltip: currentIndex >= queueItems.count - 1 ? "完成" : "下一题",
+                    action: advanceToNextCard
+                )
             }
         }
     }
@@ -1067,45 +1064,71 @@ struct ClipConsolidationSprintView: View {
     @MainActor
     private func handleSprintKeyDown(_ event: NSEvent, _ isTextInputFocused: Bool) -> Bool {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
+        let prefs = WorkbenchPreferencesStore.shared
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         let isReturn = (event.keyCode == 36 || event.keyCode == 76)
-        let isEsc = (event.keyCode == 53 && mods.isEmpty)
 
         if card.isEditingQuickNote {
             if isQuickNoteFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
-            if isEsc { return ClipsHelpers.consume { closeQuickNoteEditor(restoreDraft: true) } }
+            if prefs.matchesCancel(event, isTextInputFocused: isQuickNoteFocused || isTextInputFocused) {
+                return ClipsHelpers.consume { closeQuickNoteEditor(restoreDraft: true) }
+            }
             return (isReturn && mods == .command) ? ClipsHelpers.consume(commitQuickNoteEdit) : false
         }
-        if phase != .active { return isEsc ? ClipsHelpers.consume(exitSprint) : false }
+        if phase != .active {
+            return prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) ? ClipsHelpers.consume(exitSprint) : false
+        }
         let isTypingPrompt = !card.isRevealed && activeMode.requiresTyping
         if isTypingPrompt && isTextInputFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
-        if isEsc { return ClipsHelpers.consume(exitSprint) }
-        if mods == .command && key == "r" { return ClipsHelpers.consume { playCurrentAudio(sentence: false) } }
+        if prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) { return ClipsHelpers.consume(exitSprint) }
+        if prefs.matchesReplayAudio(event, isTextInputFocused: isTypingPrompt && isTextInputFocused) {
+            return ClipsHelpers.consume { playCurrentAudio(sentence: false) }
+        }
 
         if isTypingPrompt {
-            if event.keyCode == 48 && mods.isEmpty { return ClipsHelpers.consume(advanceHint) }
-            if event.keyCode == 49 && mods == .option { return ClipsHelpers.consume(skipTypingAndReveal) }
-            if !(isAnswerFieldFocused || isTextInputFocused), isReturn && mods.isEmpty {
-                return ClipsHelpers.consume {
-                    if !card.typedInput.dsTrimmed.isEmpty { submitTypedAnswerIfNonEmpty() }
-                    else { isAnswerFieldFocused = true }
+            if prefs.matchesShowHint(event, isTextInputFocused: isTextInputFocused) {
+                return ClipsHelpers.consume(advanceHint)
+            }
+            if prefs.matchesRevealAnswer(event, isTypingPrompt: true) {
+                return ClipsHelpers.consume(skipTypingAndReveal)
+            }
+            let isFocused = isAnswerFieldFocused || isTextInputFocused
+            let confirmBinding = prefs.binding(for: .confirmOrAdvance)
+            let usesDefaultReturn = (confirmBinding == WorkbenchShortcutAction.confirmOrAdvance.defaultBinding)
+            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isFocused) {
+                if !isFocused || !usesDefaultReturn {
+                    return ClipsHelpers.consume {
+                        if !card.typedInput.dsTrimmed.isEmpty { submitTypedAnswerIfNonEmpty() }
+                        else { isAnswerFieldFocused = true }
+                    }
                 }
             }
             return false
         }
 
-        guard mods.isEmpty else { return false }
-        if key == "r" { return ClipsHelpers.consume { playCurrentAudio(sentence: false) } }
         if !card.isRevealed {
-            if event.keyCode == 49 { return ClipsHelpers.consume { revealCard() } }
-            return key == "h" ? ClipsHelpers.consume(advanceHint) : false
+            if prefs.matchesRevealAnswer(event, isTypingPrompt: false) { return ClipsHelpers.consume { revealCard() } }
+            if prefs.matchesShowHint(event, isTextInputFocused: false) { return ClipsHelpers.consume(advanceHint) }
+            return false
         }
         if !card.hasJudged {
-            return (key == "1" || key == "2") ? ClipsHelpers.consume { judgeAndAdvance(passed: key == "2", isOverride: false) } : false
+            if prefs.matches(.recallMissed, event: event) {
+                return ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: false) }
+            }
+            if prefs.matches(.recallPassed, event: event) {
+                return ClipsHelpers.consume { judgeAndAdvance(passed: true, isOverride: false) }
+            }
+            return false
         }
-        if event.keyCode == 49 || isReturn { return ClipsHelpers.consume(advanceToNextCard) }
-        return (key == "1" && card.passed) ? ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: true) } : false
+        if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
+            || prefs.matchesSecondarySpaceAdvance(event, in: .clipsSprint)
+        {
+            return ClipsHelpers.consume(advanceToNextCard)
+        }
+        if card.passed && prefs.matches(.recallMissed, event: event) {
+            return ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: true) }
+        }
+        return false
     }
 }
 

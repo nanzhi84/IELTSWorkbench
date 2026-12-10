@@ -441,14 +441,26 @@ struct SubjectivePaneVersion: Hashable {
 }
 
 extension ReviewSentenceExpansionStore {
-    func handleNavigationKey(
-        _ keyCode: UInt16, scope: AnyHashable, expandableIndices: [Int], defaultIndex: Int?, beforeStep: () -> Void
+    @MainActor
+    func handleNavigationEvent(
+        _ event: NSEvent, scope: AnyHashable, expandableIndices: [Int], defaultIndex: Int?, beforeStep: () -> Void
     ) -> Bool {
-        if keyCode == 53 { return collapseAll(in: scope, defaultIndex: defaultIndex) }
-        guard (keyCode == 125 || keyCode == 126), !expandableIndices.isEmpty else { return false }
-        beforeStep()
-        step(delta: keyCode == 125 ? 1 : -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
-        return true
+        let prefs = WorkbenchPreferencesStore.shared
+        if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)) {
+            return collapseAll(in: scope, defaultIndex: defaultIndex)
+        }
+        guard !expandableIndices.isEmpty else { return false }
+        if prefs.matches(.nextItem, event: event) {
+            beforeStep()
+            step(delta: 1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            return true
+        }
+        if prefs.matches(.previousItem, event: event) {
+            beforeStep()
+            step(delta: -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            return true
+        }
+        return false
     }
 }
 

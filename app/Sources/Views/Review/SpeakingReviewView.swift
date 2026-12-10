@@ -245,29 +245,32 @@ struct SpeakingReviewView: View {
 
     private func handleSpeakingKeyDown(_ event: NSEvent) -> Bool {
         if WindowKeyDownMonitor.hasMarkedText() { return false }
+        let prefs = WorkbenchPreferencesStore.shared
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let blocked = clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasPinnedDraft
-        if modifiers == .command {
-            let chars = event.charactersIgnoringModifiers ?? ""
-            let delta = (event.keyCode == 33 || chars == "[") ? -1 : ((event.keyCode == 30 || chars == "]") ? 1 : 0)
-            guard !blocked, delta != 0 else { return false }
-            stepTurn(delta: delta)
-            return true
-        }
-        guard modifiers.isEmpty else { return false }
-        if event.keyCode == 53, clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft {
+        if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)),
+           clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft
+        {
             clipHost.dismissAll()
             return true
         }
         guard !blocked else { return false }
-        if event.keyCode == 123 || event.keyCode == 124 {
+        if prefs.matches(.previousTurn, event: event) || prefs.matches(.nextTurn, event: event) {
             guard loaded.turns.turns.count > 1 else { return false }
-            stepTurn(delta: event.keyCode == 124 ? 1 : -1)
+            stepTurn(delta: prefs.matches(.nextTurn, event: event) ? 1 : -1)
             return true
         }
+        if modifiers == .command {
+            let chars = event.charactersIgnoringModifiers ?? ""
+            let delta = (event.keyCode == 33 || chars == "[") ? -1 : ((event.keyCode == 30 || chars == "]") ? 1 : 0)
+            if delta != 0 {
+                stepTurn(delta: delta)
+                return true
+            }
+        }
         guard let turn = activeTurn else { return false }
-        return expansionStore.handleNavigationKey(
-            event.keyCode, scope: AnyHashable(turn.id),
+        return expansionStore.handleNavigationEvent(
+            event, scope: AnyHashable(turn.id),
             expandableIndices: turn.sentenceUnits.filter(\.isExpandable).map(\.index),
             defaultIndex: turn.firstExpandableSentenceIndex, beforeStep: { clipHost.dismissAll() }
         )

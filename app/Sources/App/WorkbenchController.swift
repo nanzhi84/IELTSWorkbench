@@ -27,13 +27,26 @@ enum WorkbenchLaunchClock {
 }
 
 public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
-    case dashboard, practice, review, clips
+    case dashboard, practice, review, clips, settings
+    public static let primaryTabs: [SidebarTab] = [.dashboard, .practice, .review, .clips]
     public var id: String { rawValue }
     var title: String {
-        switch self { case .dashboard: "总览" case .practice: "刷题" case .review: "复盘" case .clips: "词句" }
+        switch self {
+        case .dashboard: "总览"
+        case .practice: "刷题"
+        case .review: "复盘"
+        case .clips: "词句"
+        case .settings: "设置"
+        }
     }
     var icon: ReiconName {
-        switch self { case .dashboard: .category case .practice: .edit case .review: .clock2 case .clips: .frame5 }
+        switch self {
+        case .dashboard: .category
+        case .practice: .edit
+        case .review: .clock2
+        case .clips: .frame5
+        case .settings: .setting2
+        }
     }
 }
 
@@ -950,7 +963,7 @@ public final class WorkbenchController: ObservableObject {
             if needsDashboardRefreshOnActivation, let db = databaseManager { refreshDashboardSnapshotOnly(using: db) }
         case .review: reviewStore.flushIfNeeded()
         case .clips: clipsStore.flushIfNeeded()
-        case .practice: break
+        case .practice, .settings: break
         }
     }
 

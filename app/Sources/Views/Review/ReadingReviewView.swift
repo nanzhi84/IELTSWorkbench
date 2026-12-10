@@ -220,13 +220,19 @@ struct ReadingReviewView: View {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
-        guard !hosts.hasActiveBlockingInput,
-              event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-              event.keyCode == 125 || event.keyCode == 126,
-              let next = ObjectiveReviewNavigation.nextSelectedQuestion(
-                  in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: event.keyCode == 125 ? 1 : -1
-              )
-        else { return false }
+        guard !hosts.hasActiveBlockingInput else { return false }
+        let prefs = WorkbenchPreferencesStore.shared
+        let delta: Int
+        if prefs.matches(.nextItem, event: event) {
+            delta = 1
+        } else if prefs.matches(.previousItem, event: event) {
+            delta = -1
+        } else {
+            return false
+        }
+        guard let next = ObjectiveReviewNavigation.nextSelectedQuestion(
+            in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: delta
+        ) else { return false }
         selectQuestion(next, forceScrollSource: true, trigger: "keyboard")
         state.scrollToQuestionToken = UUID()
         return true

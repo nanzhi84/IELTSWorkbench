@@ -49,7 +49,7 @@ struct MainWindowView: View {
 
     private var sidebarView: some View {
         VStack(alignment: .leading, spacing: DS.Space.s1) {
-            ForEach(SidebarTab.allCases) { tab in
+            ForEach(SidebarTab.primaryTabs) { tab in
                 SidebarRowButton(
                     tab: tab, isSelected: controller.selectedTab == tab, indicatorNamespace: sidebarNamespace,
                     captureBadgeStore: tab == .practice ? controller.captureBadgeStore : nil,
@@ -57,9 +57,15 @@ struct MainWindowView: View {
                 )
             }
             Spacer(minLength: 0)
+            SidebarRowButton(
+                tab: .settings, isSelected: controller.selectedTab == .settings, indicatorNamespace: sidebarNamespace,
+                captureBadgeStore: nil,
+                action: { controller.selectedTab = .settings }
+            )
         }
         .padding(.horizontal, DS.Space.s3)
         .padding(.top, DS.Space.sidebarTopInset)
+        .padding(.bottom, DS.Space.s3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.surface)
         .animation(DS.Motion.tabIndicatorAnimation(reduceMotion: reduceMotion), value: controller.selectedTab)
@@ -94,6 +100,10 @@ struct MainWindowView: View {
         return ZStack {
             DashboardTabHost(dashboardStore: controller.dashboardStore, controller: controller)
                 .tabSurface(isActive: active == .dashboard)
+            if isMounted(.settings) {
+                SettingsView(isActive: active == .settings)
+                    .tabSurface(isActive: active == .settings)
+            }
             if let db = controller.databaseManager {
                 if isMounted(.practice) {
                     PracticeTabHost(
@@ -112,7 +122,7 @@ struct MainWindowView: View {
                     ClipsTabHost(controller: controller, clipsStore: controller.clipsStore, databaseManager: db, isActive: active == .clips)
                         .tabSurface(isActive: active == .clips)
                 }
-            } else if active != .dashboard {
+            } else if active != .dashboard && active != .settings {
                 DSLoadingState().background(DS.Color.canvas).zIndex(1)
             }
         }

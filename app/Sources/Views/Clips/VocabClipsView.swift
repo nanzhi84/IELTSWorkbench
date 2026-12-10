@@ -281,8 +281,7 @@ public struct VocabClipsView: View {
                         )
                         : data.scopeMenuPlan
                     return ClipsScopeMenuBuilder.buildNodes(
-                        from: plan, selectedFilter: navigationFilter, currentAccent: speechPlayer.accent,
-                        onSelectFilter: selectNavigationFilter, onSelectAccent: { speechPlayer.accent = $0 }
+                        from: plan, selectedFilter: navigationFilter, onSelectFilter: selectNavigationFilter
                     )
                 }
                 ClipsToolbarSearchButtonLeaf(
@@ -398,7 +397,7 @@ public struct VocabClipsView: View {
             if isSearchBarVisible {
                 DSInputField(
                     text: $searchQuery, placeholder: "搜索", icon: .searchNormal, size: .regular,
-                    showsClearButton: true, clearTooltip: "清除 Esc",
+                    showsClearButton: true, clearTooltip: "清除",
                     onClear: clearAndCloseSearch, onSubmit: {
                         isSearchFieldFocused = false
                         let q = searchQuery.dsTrimmed
@@ -539,28 +538,31 @@ public struct VocabClipsView: View {
     @MainActor
     private func handleBrowseKeyDown(_ event: NSEvent, isTextInputFocused: Bool) -> Bool {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
+        let prefs = WorkbenchPreferencesStore.shared
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        if mods == .command && key == "f" { return ClipsHelpers.consume { openSearch(seedText: nil) } }
-        if isSearchFieldFocused && event.keyCode == 53 && mods.isEmpty {
+        let searchBinding = prefs.binding(for: .searchClips)
+        if (!isTextInputFocused || searchBinding.isSafeWhileTyping), prefs.matches(.searchClips, event: event) {
+            return ClipsHelpers.consume { openSearch(seedText: nil) }
+        }
+        if isSearchFieldFocused && prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused || isSearchFieldFocused) {
             return WindowKeyDownMonitor.hasMarkedText(in: event.window) ? false : ClipsHelpers.consume(clearAndCloseSearch)
         }
         guard !isTextInputFocused else { return false }
-        if event.keyCode == 53 && mods.isEmpty && isSearchBarVisible { return ClipsHelpers.consume(clearAndCloseSearch) }
-        if mods == .command {
-            switch key {
-            case "r": return playSelected(sentence: false)
-            case "d" where selectedClip != nil: return ClipsHelpers.consume { detailCommandBox.dictionaryLookupTriggerToken &+= 1 }
-            case "e" where selectedClip != nil: return ClipsHelpers.consume { detailCommandBox.focusNoteToken &+= 1 }
-            default: return false
-            }
+        if prefs.matchesCancel(event, isTextInputFocused: false) && isSearchBarVisible { return ClipsHelpers.consume(clearAndCloseSearch) }
+        if prefs.matchesReplaySentence(event) { return playSelected(sentence: true) }
+        if prefs.matchesReplayAudio(event, isTextInputFocused: false, requireCommandForBareKey: true) {
+            return playSelected(sentence: false)
         }
-        if mods == [.command, .shift] && key == "r" { return playSelected(sentence: true) }
+        if selectedClip != nil && prefs.matches(.lookupDictionary, event: event) {
+            return ClipsHelpers.consume { detailCommandBox.dictionaryLookupTriggerToken &+= 1 }
+        }
+        if selectedClip != nil && prefs.matches(.editNote, event: event) {
+            return ClipsHelpers.consume { detailCommandBox.focusNoteToken &+= 1 }
+        }
+        if prefs.matches(.nextItem, event: event) { return stepSelection(by: 1) }
+        if prefs.matches(.previousItem, event: event) { return stepSelection(by: -1) }
         guard mods.intersection([.command, .option, .control]).isEmpty else { return false }
-        if mods.isEmpty && (event.keyCode == 125 || event.keyCode == 126) {
-            return stepSelection(by: event.keyCode == 125 ? 1 : -1)
-        }
         if let chars = event.characters, !chars.isEmpty, chars.unicodeScalars.allSatisfy({
             !CharacterSet.controlCharacters.contains($0) && !CharacterSet.whitespacesAndNewlines.contains($0)
                 && !($0.value >= 0xF700 && $0.value <= 0xF8FF)
@@ -1021,7 +1023,7 @@ private struct ClipsToolbarSearchButtonLeaf: View {
 
     var body: some View {
         DSIconButton(
-            .searchNormal, label: "搜索", tooltip: "搜索 ⌘F",
+            .searchNormal, label: "搜索", tooltip: "搜索",
             layout: .inlineSlot, iconSize: .body, isActive: isSearchBarVisible, action: onTap
         )
         .fixedSize()

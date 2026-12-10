@@ -55,30 +55,9 @@ enum ClipsScopeMenuBuilder {
         }
     }
 
-    static func accentOptionItems(
-        prefix: String, currentAccent: ClipSpeechAccent, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
-    ) -> [DesktopMenuNode] {
-        ClipSpeechAccent.allCases.map { accent in
-            .item(id: "\(prefix):accent:\(accent.rawValue)", title: accent.displayName, isSelected: currentAccent == accent) {
-                onSelectAccent(accent)
-            }
-        }
-    }
-
-    static func accentMenuGroup(
-        prefix: String, currentAccent: ClipSpeechAccent, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
-    ) -> DesktopMenuNode {
-        .group(id: "\(prefix):accent-group", items: [
-            .submenu(
-                id: "\(prefix):accent", title: "口音", trailingText: currentAccent.displayName,
-                children: accentOptionItems(prefix: prefix, currentAccent: currentAccent, onSelectAccent: onSelectAccent)
-            ),
-        ])
-    }
-
     static func buildNodes(
-        from plan: ClipsScopeMenuPlan, selectedFilter: ClipNavigationFilter, currentAccent: ClipSpeechAccent,
-        onSelectFilter: @escaping (ClipNavigationFilter) -> Void, onSelectAccent: @escaping (ClipSpeechAccent) -> Void
+        from plan: ClipsScopeMenuPlan, selectedFilter: ClipNavigationFilter,
+        onSelectFilter: @escaping (ClipNavigationFilter) -> Void
     ) -> [DesktopMenuNode] {
         func filterItem(_ id: String, _ title: String, _ count: String, _ filter: ClipNavigationFilter) -> DesktopMenuNode {
             .item(id: id, title: title, trailingText: count, isSelected: selectedFilter == filter) { onSelectFilter(filter) }
@@ -113,7 +92,6 @@ enum ClipsScopeMenuBuilder {
                 )
             }))
         }
-        groups.append(accentMenuGroup(prefix: "m5", currentAccent: currentAccent, onSelectAccent: onSelectAccent))
         return groups
     }
 

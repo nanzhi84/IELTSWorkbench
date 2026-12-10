@@ -121,7 +121,7 @@ struct WritingDraftPaperView: View {
             }
             Spacer(minLength: DS.Space.s2)
             if showCollapseAllSlot {
-                DSTextButton("收起全部", muted: true, flushRail: .trailing, tooltip: "收起全部 Esc") {
+                DSTextButton("收起全部", muted: true, flushRail: .trailing, tooltip: "收起全部") {
                     onDismissOverlaysForToggle()
                     expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex)
                 }

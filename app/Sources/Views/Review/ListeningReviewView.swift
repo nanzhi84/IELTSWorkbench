@@ -417,29 +417,36 @@ struct ListeningReviewView: View {
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         guard !hosts.hasActiveBlockingInput else { return false }
-        let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if flags == .option {
-            guard audioController.isReady, event.keyCode == 123 || event.keyCode == 124 else { return false }
-            audioController.skip(by: event.keyCode == 123 ? -5 : 5, trigger: "skip")
+        let prefs = WorkbenchPreferencesStore.shared
+        if prefs.matches(.audioSkipBackward, event: event) {
+            guard audioController.isReady else { return false }
+            audioController.skip(by: -5, trigger: "skip")
             return true
         }
-        guard flags.isEmpty else { return false }
-        switch event.keyCode {
-        case 49 where audioController.isReady:
+        if prefs.matches(.audioSkipForward, event: event) {
+            guard audioController.isReady else { return false }
+            audioController.skip(by: 5, trigger: "skip")
+            return true
+        }
+        if prefs.matches(.toggleAudioPlayPause, event: event) {
+            guard audioController.isReady else { return false }
             audioController.togglePlayPause(trigger: ObsAudioTrigger.playButton.rawValue)
             return true
-        case 15:
+        }
+        if prefs.matchesReplayAudio(event, isTextInputFocused: false) {
             guard let item = selectedQuestion else { return false }
             playQuestionWithLeadIn(item, trigger: "keyboard_r")
             return true
-        case 125, 126:
+        }
+        if prefs.matches(.nextItem, event: event) || prefs.matches(.previousItem, event: event) {
+            let delta = prefs.matches(.nextItem, event: event) ? 1 : -1
             guard let next = ObjectiveReviewNavigation.nextSelectedQuestion(
-                in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: event.keyCode == 125 ? 1 : -1
+                in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: delta
             ) else { return false }
             selectAndScrollToQuestion(next, trigger: "keyboard")
             return true
-        default: return false
         }
+        return false
     }
 
     private func clearEmptyState() {

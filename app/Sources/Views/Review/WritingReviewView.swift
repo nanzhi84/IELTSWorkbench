@@ -283,8 +283,8 @@ struct WritingReviewView: View {
     }
 
     private func handleSentenceKeyDown(_ event: NSEvent) -> Bool {
-        guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return false }
-        if event.keyCode == 53 {
+        let prefs = WorkbenchPreferencesStore.shared
+        if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)) {
             if clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft {
                 clipHost.selectionCoordinator.clearSelection()
                 dismissAllClipOverlays(clearFallbackSurface: true)
@@ -297,8 +297,8 @@ struct WritingReviewView: View {
         }
         guard !clipHost.selectionCoordinator.hasActiveSelection, !clipHost.hasPinnedDraft,
               let sub = submission, let review = Self.resolvePayload(for: sub).review else { return false }
-        return expansionStore.handleNavigationKey(
-            event.keyCode, scope: AnyHashable(sub.id),
+        return expansionStore.handleNavigationEvent(
+            event, scope: AnyHashable(sub.id),
             expandableIndices: review.sentences.filter(\.hasExpandableContent).map(\.index),
             defaultIndex: review.firstExpandableSentenceIndex, beforeStep: dismissAllOverlaysAndSelections
         )
