@@ -10,13 +10,17 @@ from conftest import (
     APP_SOURCES,
     BUILD_DIR,
     VIEWS_DIR,
+    WEBVIEW_SWIFT,
     compile_and_run_swift,
+    extract_brace_block,
+    extract_method_body,
     init_db,
     open_conn,
     run_cli_json,
 )
 
 DASHBOARD_VIEW_SWIFT = VIEWS_DIR / "Dashboard" / "DashboardView.swift"
+MAIN_WINDOW_VIEW_SWIFT = APP_SOURCES / "App" / "MainWindowView.swift"
 WORKBENCH_CONTROLLER_SWIFT = APP_SOURCES / "App" / "WorkbenchController.swift"
 VOCAB_CLIPS_VIEW_SWIFT = VIEWS_DIR / "Clips" / "VocabClipsView.swift"
 
@@ -557,6 +561,7 @@ struct CacheProbe {{
         for removed in (
             "PlanTaskRow", "activePlan", "circleEmpty", "tickCircle", "onToggleTask", "onNavigateTaskTarget",
             "近 7 天完成", "冷却中", "条待补释", "recent7dCompleteTests", "coolingDownCount", "needsEnrichmentCount",
+            "去刷题", "ClosedLoopHeaderActionButton", "未掌握",
         ):
             assert removed not in dv, f"Legacy/slimmed token still present in DashboardView.swift: {removed}"
 
@@ -565,6 +570,40 @@ struct CacheProbe {{
         idx_r = dv.find("pendingReviewsSection(")
         idx_c = dv.find("clipConsolidationSection(")
         assert -1 not in (idx_p, idx_r, idx_c) and idx_p < idx_r < idx_c
+
+        # All 3 right-column headers align symmetrically on the trailing rail
+        practice_sec = extract_method_body(dv, r"\bprivate\s+func\s+practiceVolumeSection\b[^{]*\{")
+        assert 'Text("已刷题")' in practice_sec and "Spacer(minLength: DS.Space.s2)" in practice_sec
+        assert r'Text("\(volume.totalCompleteTests) 套")' in practice_sec
+        assert "PracticeSkillRow(item: item) { onOpenPractice(item.skill) }.equatable()" in practice_sec
+
+        pending_sec = extract_method_body(dv, r"\bprivate\s+func\s+pendingReviewsSection\b[^{]*\{")
+        assert 'Text("待复盘")' in pending_sec and "Spacer(minLength: DS.Space.s2)" in pending_sec
+        assert "Self.pendingHeaderSummary(" in pending_sec
+        assert '"已清零"' in dv
+
+        clip_sec = extract_method_body(dv, r"\bprivate\s+func\s+clipConsolidationSection\b[^{]*\{")
+        assert 'Text("词句巩固")' in clip_sec and "Spacer(minLength: DS.Space.s2)" in clip_sec
+        assert "Self.clipHeaderSummary(for: clipLoop)" in clip_sec
+        for tok in ('"0 待掌握"', r'\(clipLoop.unmasteredCount) 待掌握', '"已掌握"'):
+            assert tok in dv, f"Missing clip header summary token: {tok}"
+
+        # Clickable 4-skill rows reuse the exact 32pt / overhang hover-arrow pattern
+        skill_row_idx = dv.index("private struct PracticeSkillRow: View, Equatable")
+        skill_row_block = extract_brace_block(dv, dv.index("{", skill_row_idx))
+        for tok in (
+            "DSPressableButton(action: action)",
+            "DS.Space.menuRowHeight",
+            "Reicon(.arrowRight5",
+            ".intentReveal(isVisible:",
+            ".dsTrackHover($isHovered)",
+        ):
+            assert tok in skill_row_block, f"PracticeSkillRow missing {tok}"
+
+        # Typed skill callback wiring DashboardView <-> MainWindowView <-> WorkbenchController
+        assert "private let onOpenPractice: (Skill) -> Void" in dv
+        main_win = MAIN_WINDOW_VIEW_SWIFT.read_text(encoding="utf-8")
+        assert "onOpenPractice: { controller.openPracticeFromDashboard(skill: $0) }" in main_win
 
         # Standardized 32pt (menuRowHeight) rhythm & fixed-height infinite scroll without prefix truncation
         assert "DS.Space.menuRowHeight * 5 + DS.Space.s1 * 4" in dv
@@ -582,3 +621,108 @@ struct CacheProbe {{
 
         clips_view = VOCAB_CLIPS_VIEW_SWIFT.read_text(encoding="utf-8")
         assert clips_view.count("onClipsMutated(true)") >= 3
+
+        # Keep KoolearnWebView lean with zero revival of PlanTask / catalogFocus dead code
+        wv = WEBVIEW_SWIFT.read_text(encoding="utf-8")
+        for dead in ("PlanTask", "catalogFocus", "PendingCatalogFocus"):
+            assert dead not in wv, f"Dead code token revived in KoolearnWebView.swift: {dead}"
+        open_body = extract_method_body(wv, r"\bpublic\s+func\s+openCambridgePractice\b[^{]*\{")
+        for tok in (
+            "KoolearnPracticeTab.cambridgeURL(for: skill)",
+            "activeTab != .cambridge",
+            "!webProcessTerminatedNeedsManualReload",
+            "!didLastNavigationFail",
+            "Self.sameNormalizedPath(current, targetURL)",
+            "load(url: targetURL)",
+        ):
+            assert tok in open_body, f"openCambridgePractice missing {tok}"
+
+    def test_cambridge_practice_skill_urls_and_cold_start_pending_navigation(self, tmp_path: Path) -> None:
+        if not (BUILD_DIR / "IELTSWeb.swiftmodule").exists():
+            pytest.skip("IELTSWeb.swiftmodule not built yet")
+        db_path = tmp_path / "skill_jump_obs.db"
+        init_db(db_path)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+import IELTSWeb
+
+@main
+struct SkillJumpProbe {{
+    @MainActor
+    static func main() async throws {{
+        let expected: [(Skill, String)] = [
+            (.listening, "https://liuxue.koolearn.com/ielts/practice/listen/"),
+            (.reading, "https://liuxue.koolearn.com/ielts/practice/read/"),
+            (.writing, "https://liuxue.koolearn.com/ielts/practice/write/"),
+            (.speaking, "https://liuxue.koolearn.com/ielts/practice/speak/"),
+        ]
+        for (skill, urlStr) in expected {{
+            let resolved = KoolearnPracticeTab.cambridgeURL(for: skill)
+            precondition(resolved.absoluteString == urlStr, "Unexpected URL for \\(skill): \\(resolved.absoluteString)")
+        }}
+        precondition(
+            KoolearnPracticeTab.cambridge.url == KoolearnPracticeTab.cambridgeURL(for: .listening),
+            "Cambridge tab default URL should match listening skill URL"
+        )
+
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(database: db, sessionId: "sess-skill-jump", flushBatchSize: 20, flushIntervalSeconds: 60)
+        let suite = UserDefaults(suiteName: "test.skill.jump.\\(UUID().uuidString)")!
+        let web = KoolearnWebController(userDefaults: suite)
+        web.observabilityRecorder = recorder
+
+        // Cold-start (webView == nil): starting from another tab, jumping to any skill must set activeTab = .cambridge and pendingNavigationURL
+        web.selectTab(.mock)
+        precondition(web.activeTab == .mock && web.pendingNavigationURL == KoolearnPracticeTab.mock.url)
+
+        for (skill, urlStr) in expected {{
+            web.openCambridgePractice(skill: skill)
+            precondition(web.activeTab == .cambridge, "Expected .cambridge tab after jumping to \\(skill)")
+            precondition(
+                web.pendingNavigationURL?.absoluteString == urlStr,
+                "Cold-start pending URL mismatch for \\(skill): \\(String(describing: web.pendingNavigationURL))"
+            )
+        }}
+
+        // Cold-start reload before WKWebView attaches must preserve the pending skill URL rather than falling back to /listen/
+        web.openCambridgePractice(skill: .writing)
+        web.reload()
+        precondition(
+            web.pendingNavigationURL?.absoluteString == "https://liuxue.koolearn.com/ielts/practice/write/",
+            "reload() while webView == nil clobbered pending skill URL: \\(String(describing: web.pendingNavigationURL))"
+        )
+
+        web.tearDown()
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path,
+            "skill_jump_probe",
+            swift_code,
+            modules=("IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation"),
+            parse_as_library=True,
+        )
+        assert out.strip() == "OK", f"SkillJumpProbe failed:\n{out}"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT event_type, entity_type, entity_id, meta_json FROM obs_ui_events WHERE event_type = 'practice_nav' ORDER BY id ASC;"
+                ).fetchall()
+            ]
+        skill_events = [r for r in rows if json.loads(r["meta_json"] or "{}").get("action") == "open_cambridge_skill"]
+        assert [json.loads(r["meta_json"])["path"] for r in skill_events] == [
+            "/ielts/practice/listen",
+            "/ielts/practice/read",
+            "/ielts/practice/write",
+            "/ielts/practice/speak",
+            "/ielts/practice/write",
+        ]
+        assert all(json.loads(r["meta_json"]).get("tab") == "cambridge" for r in skill_events)

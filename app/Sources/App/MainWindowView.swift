@@ -190,7 +190,7 @@ private struct DashboardTabHost: View {
         DashboardView(
             snapshot: dashboardStore.snapshot, preparedModel: dashboardStore.preparedModel,
             observabilityRecorder: controller.observabilityRecorder,
-            onOpenPractice: { controller.openPracticeFromDashboard() },
+            onOpenPractice: { controller.openPracticeFromDashboard(skill: $0) },
             onOpenPendingReview: { controller.openPendingReviewItem($0) },
             onOpenClips: { controller.openClipsFromDashboard() }
         )

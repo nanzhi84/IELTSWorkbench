@@ -2,14 +2,13 @@ import IELTSData
 import SwiftUI
 
 public struct DashboardView: View {
-    private static let closedLoopRowHeight: CGFloat = DS.Space.menuRowHeight
     private static let pendingReviewsScrollHeight: CGFloat = DS.Space.menuRowHeight * 5 + DS.Space.s1 * 4
-    private static let trailingArrowOverhang: CGFloat = DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2
+    fileprivate static let trailingArrowOverhang: CGFloat = DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2
 
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?
     private let observabilityRecorder: ObservabilityRecorder?
-    private let onOpenPractice: () -> Void
+    private let onOpenPractice: (Skill) -> Void
     private let onOpenPendingReview: (DashboardPendingReviewItem) -> Void
     private let onOpenClips: () -> Void
 
@@ -23,7 +22,7 @@ public struct DashboardView: View {
         snapshot: DashboardSnapshot,
         preparedModel: DashboardPreparedModel? = nil,
         observabilityRecorder: ObservabilityRecorder? = nil,
-        onOpenPractice: @escaping () -> Void = {},
+        onOpenPractice: @escaping (Skill) -> Void = { _ in },
         onOpenPendingReview: @escaping (DashboardPendingReviewItem) -> Void = { _ in },
         onOpenClips: @escaping () -> Void = {}
     ) {
@@ -163,7 +162,7 @@ public struct DashboardView: View {
             $0.completeTestCount > 0 || $0.inProgressTestCount > 0 || $0.standaloneCount > 0
         }
         return VStack(alignment: .leading, spacing: DS.Space.s9) {
-            practiceVolumeSection(loop.practiceVolume, hasAnyPractice: hasAnyPractice)
+            practiceVolumeSection(loop.practiceVolume)
             pendingReviewsSection(
                 loop.pendingReviews, pendingCaptureCount: loop.pendingCaptureCount, hasAnyPractice: hasAnyPractice
             )
@@ -171,47 +170,24 @@ public struct DashboardView: View {
         }
     }
 
-    private func practiceVolumeSection(_ volume: DashboardPracticeVolume, hasAnyPractice: Bool) -> some View {
-        VStack(alignment: .leading, spacing: DS.Space.s3) {
+    private func practiceVolumeSection(_ volume: DashboardPracticeVolume) -> some View {
+        let rows = volume.bySkill.isEmpty ? DashboardPracticeVolume.empty.bySkill : volume.bySkill
+        return VStack(alignment: .leading, spacing: DS.Space.s3) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                 Text("已刷题").font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                if hasAnyPractice {
-                    Text("\(volume.totalCompleteTests) 套")
-                        .font(DS.Font.bodyTabular)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                }
                 Spacer(minLength: DS.Space.s2)
-                ClosedLoopHeaderActionButton(title: "去刷题", action: onOpenPractice)
+                Text("\(volume.totalCompleteTests) 套")
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
             }
 
-            if hasAnyPractice {
-                VStack(alignment: .leading, spacing: DS.Space.s1) {
-                    ForEach(volume.bySkill) { item in
-                        HStack(alignment: .center, spacing: DS.Space.s2) {
-                            Text(item.skill.displayName)
-                                .font(DS.Font.body)
-                                .foregroundStyle(DS.Color.inkSecondary)
-                                .fixedSize()
-                            Spacer(minLength: DS.Space.s2)
-                            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
-                                Text("\(item.completeTestCount) 套")
-                                    .font(DS.Font.bodyStrongTabular)
-                                    .foregroundStyle(item.completeTestCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
-                                if let extra = Self.practiceExtraText(for: item) {
-                                    Text(extra)
-                                        .font(DS.Font.bodyTabular)
-                                        .foregroundStyle(DS.Color.inkSecondary)
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .frame(height: Self.closedLoopRowHeight, alignment: .center)
-                        .accessibilityElement(children: .combine)
-                    }
+            VStack(alignment: .leading, spacing: DS.Space.s1) {
+                ForEach(rows) { item in
+                    PracticeSkillRow(item: item) { onOpenPractice(item.skill) }.equatable()
                 }
-            } else {
-                DSEmptyState("暂无练习", layout: .compact)
             }
+            .padding(.leading, -DS.Space.s3)
+            .padding(.trailing, -Self.trailingArrowOverhang)
         }
     }
 
@@ -222,11 +198,9 @@ public struct DashboardView: View {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                 Text("待复盘").font(DS.Font.title).foregroundStyle(DS.Color.ink)
                 Spacer(minLength: DS.Space.s2)
-                if !pending.isEmpty {
-                    Text("\(pending.count) 项")
-                        .font(DS.Font.bodyTabular)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                }
+                Text(Self.pendingHeaderSummary(pendingCount: pending.count, hasAnyPractice: hasAnyPractice))
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
             }
 
             if pending.isEmpty {
@@ -258,16 +232,25 @@ public struct DashboardView: View {
 
     private func clipConsolidationSection(_ clipLoop: DashboardClipLoopSummary) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.s3) {
-            Text("词句巩固").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                Text("词句巩固").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+                Spacer(minLength: DS.Space.s2)
+                Text(Self.clipHeaderSummary(for: clipLoop))
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+            }
             ClipLoopActionRow(clipLoop: clipLoop, action: onOpenClips).equatable()
         }
     }
 
-    private static func practiceExtraText(for item: DashboardSkillPracticeVolume) -> String? {
-        var parts: [String] = []
-        if item.inProgressTestCount > 0 { parts.append("\(item.inProgressTestCount) 进行中") }
-        if item.standaloneCount > 0 { parts.append("\(item.standaloneCount) 单练") }
-        return parts.isEmpty ? nil : "· " + parts.joined(separator: " · ")
+    private static func pendingHeaderSummary(pendingCount: Int, hasAnyPractice: Bool) -> String {
+        if pendingCount > 0 { return "\(pendingCount) 项" }
+        return hasAnyPractice ? "已清零" : "0 项"
+    }
+
+    private static func clipHeaderSummary(for clipLoop: DashboardClipLoopSummary) -> String {
+        if clipLoop.totalCount == 0 { return "0 待掌握" }
+        return clipLoop.unmasteredCount > 0 ? "\(clipLoop.unmasteredCount) 待掌握" : "已掌握"
     }
 
     private static func formatBand(_ score: Double?) -> String {
@@ -313,27 +296,57 @@ private struct SkillMetricSelectorColumn: View {
     }
 }
 
-private struct ClosedLoopHeaderActionButton: View {
-    let title: String
+private struct PracticeSkillRow: View, Equatable {
+    let item: DashboardSkillPracticeVolume
     let action: () -> Void
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    static func == (lhs: PracticeSkillRow, rhs: PracticeSkillRow) -> Bool { lhs.item == rhs.item }
+
+    private var extraText: String? {
+        var parts: [String] = []
+        if item.inProgressTestCount > 0 { parts.append("\(item.inProgressTestCount) 进行中") }
+        if item.standaloneCount > 0 { parts.append("\(item.standaloneCount) 单练") }
+        return parts.isEmpty ? nil : "· " + parts.joined(separator: " · ")
+    }
+
+    private var accessibilityStatus: String {
+        if let extraText { return "\(item.completeTestCount) 套 \(extraText)" }
+        return "\(item.completeTestCount) 套"
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         DSPressableButton(action: action) { isPressed in
+            let engaged = isHovered || isPressed
             let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-            HStack(alignment: .center, spacing: DS.Space.s1) {
-                Text(title)
+            HStack(alignment: .center, spacing: DS.Space.s2) {
+                Text(item.skill.displayName)
                     .font(DS.Font.body)
-                    .foregroundStyle((isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
-                Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                    .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
+                    .fixedSize()
+                Spacer(minLength: DS.Space.s2)
+                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
+                    Text("\(item.completeTestCount) 套")
+                        .font(DS.Font.bodyStrongTabular)
+                        .foregroundStyle(item.completeTestCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
+                    if let extraText {
+                        Text(extraText)
+                            .font(DS.Font.bodyTabular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .fixedSize()
+                Reicon(.arrowRight5, size: .chevron, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
                     .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
-                    .intentReveal(isVisible: isHovered || isPressed)
+                    .padding(.leading, -DS.Space.s1)
+                    .intentReveal(isVisible: engaged)
             }
-            .padding(.vertical, DS.Space.s1)
-            .padding(.leading, DS.Space.s2)
+            .padding(.leading, DS.Space.s3)
             .padding(.trailing, DS.Space.s2)
+            .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
             .background(
                 shape.fill(fill)
                     .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
@@ -341,10 +354,9 @@ private struct ClosedLoopHeaderActionButton: View {
             )
             .contentShape(shape)
         }
-        .padding(.trailing, -(DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2))
         .dsTrackHover($isHovered)
-        .help(title)
-        .accessibilityLabel(title)
+        .help("前往雅思真题：\(item.skill.displayName)")
+        .accessibilityLabel("\(item.skill.displayName)，\(accessibilityStatus)")
     }
 }
 
@@ -416,11 +428,11 @@ private struct ClipLoopActionRow: View, Equatable {
         if clipLoop.totalCount == 0 { return "暂无词句" }
         if clipLoop.readyDueCount > 0 {
             return clipLoop.unmasteredCount > 0
-                ? "\(clipLoop.readyDueCount) 待练，\(clipLoop.unmasteredCount) 未掌握"
+                ? "\(clipLoop.readyDueCount) 待练，\(clipLoop.unmasteredCount) 待掌握"
                 : "\(clipLoop.readyDueCount) 待抽查"
         }
         return clipLoop.unmasteredCount > 0
-            ? "今日已清零，\(clipLoop.unmasteredCount) 未掌握"
+            ? "今日已清零，\(clipLoop.unmasteredCount) 待掌握"
             : "已全部掌握"
     }
 
@@ -432,32 +444,20 @@ private struct ClipLoopActionRow: View, Equatable {
                 .foregroundStyle(DS.Color.inkSecondary)
                 .fixedSize()
         } else if clipLoop.readyDueCount > 0 && clipLoop.unmasteredCount > 0 {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
-                Text("\(clipLoop.readyDueCount) 待练")
-                    .font(DS.Font.bodyStrongTabular)
-                    .foregroundStyle(DS.Color.ink)
-                Text("· \(clipLoop.unmasteredCount) 未掌握")
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(DS.Color.inkSecondary)
-            }
-            .lineLimit(1)
-            .fixedSize()
+            Text("\(clipLoop.readyDueCount) 待练")
+                .font(DS.Font.bodyStrongTabular)
+                .foregroundStyle(DS.Color.ink)
+                .fixedSize()
         } else if clipLoop.readyDueCount > 0 {
             Text("\(clipLoop.readyDueCount) 待抽查")
                 .font(DS.Font.bodyStrongTabular)
                 .foregroundStyle(DS.Color.ink)
                 .fixedSize()
         } else if clipLoop.unmasteredCount > 0 {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
-                Text("今日已清零")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(DS.Color.ink)
-                Text("· \(clipLoop.unmasteredCount) 未掌握")
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(DS.Color.inkSecondary)
-            }
-            .lineLimit(1)
-            .fixedSize()
+            Text("今日已清零")
+                .font(DS.Font.bodyStrong)
+                .foregroundStyle(DS.Color.ink)
+                .fixedSize()
         } else {
             Text("已全部掌握")
                 .font(DS.Font.body)
@@ -493,7 +493,7 @@ private struct ClipLoopActionRow: View, Equatable {
             .contentShape(shape)
         }
         .padding(.leading, -DS.Space.s3)
-        .padding(.trailing, -(DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2))
+        .padding(.trailing, -DashboardView.trailingArrowOverhang)
         .dsTrackHover($isHovered)
         .help("前往词句页面")
         .accessibilityLabel("词句巩固，\(accessibilityStatus)")

@@ -11,10 +11,21 @@ public enum KoolearnPracticeTab: String, CaseIterable, Identifiable, Sendable {
     case cambridge, mock, zhenjing
     public var id: String { rawValue }
     public var title: String { self == .cambridge ? "雅思真题" : (self == .mock ? "雅思模考" : "雅思真经") }
+    public static func cambridgeURL(for skill: Skill) -> URL {
+        let slug: String = switch skill {
+        case .listening: "listen"
+        case .reading: "read"
+        case .writing: "write"
+        case .speaking: "speak"
+        }
+        return URL(string: "https://liuxue.koolearn.com/ielts/practice/\(slug)/")!
+    }
     public var url: URL {
-        let path = self == .cambridge ? "/ielts/practice/listen/"
-            : (self == .mock ? "/ielts/newmock/" : "/ielts/practice/practical/write/")
-        return URL(string: "https://liuxue.koolearn.com\(path)")!
+        switch self {
+        case .cambridge: Self.cambridgeURL(for: .listening)
+        case .mock: URL(string: "https://liuxue.koolearn.com/ielts/newmock/")!
+        case .zhenjing: URL(string: "https://liuxue.koolearn.com/ielts/practice/practical/write/")!
+        }
     }
 }
 
@@ -264,6 +275,7 @@ public final class KoolearnWebController: ObservableObject {
     @Published public private(set) var webProcessTerminatedNeedsManualReload: Bool = false
 
     public var shouldShowLoginButton: Bool { hasResolvedLoginState && !isLoggedIn }
+    public var pendingNavigationURL: URL? { pendingURL }
     public var activeSelectionClip: SelectionClipDraft? {
         get { selectionState.activeSelectionClip }
         set { selectionState.updateActiveSelectionClip(newValue) }
@@ -326,6 +338,7 @@ public final class KoolearnWebController: ObservableObject {
     private var isAwaitingLoginCompletion = false
     private var isWindowVisible = true
     private var didCommitCurrentNavigation = false
+    private var didLastNavigationFail = false
     private var needsLoginStateCheckWhenVisible = false
     private var cookieObserver: WeakCookieStoreObserver?
     private var lastSurfaceLeaveMemoryTrimUptime: TimeInterval = -1000
@@ -450,6 +463,22 @@ public final class KoolearnWebController: ObservableObject {
         load(url: tab.url)
     }
 
+    public func openCambridgePractice(skill: Skill) {
+        let targetURL = KoolearnPracticeTab.cambridgeURL(for: skill)
+        if activeTab != .cambridge { activeTab = .cambridge }
+        activeSelectionClip = nil
+        recordPracticeNavEvent(action: "open_cambridge_skill", url: targetURL, tab: .cambridge)
+        if let webView,
+           !webProcessTerminatedNeedsManualReload,
+           !didLastNavigationFail,
+           let current = webView.url,
+           Self.sameNormalizedPath(current, targetURL)
+        {
+            return
+        }
+        load(url: targetURL)
+    }
+
     private func navigateHistory(action: String, forward: Bool) {
         activeSelectionClip = nil
         recordPracticeNavEvent(action: action, url: currentURL, tab: activeTab)
@@ -461,11 +490,12 @@ public final class KoolearnWebController: ObservableObject {
 
     public func reload() {
         webProcessTerminatedNeedsManualReload = false
+        didLastNavigationFail = false
         resetNavigationState(reason: "reload")
         recordPracticeNavEvent(action: "reload", url: webView?.url ?? currentURL, tab: activeTab)
         onExplicitReload?()
         if let webView, webView.url != nil { webView.reload() } else {
-            load(url: activeTab.url)
+            load(url: pendingURL ?? activeTab.url)
         }
     }
 
@@ -476,13 +506,14 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func recoveryTargetURL(for webView: WKWebView?) -> URL {
-        webView?.url ?? lastLoadedURL ?? currentURL ?? activeTab.url
+        webView?.url ?? lastLoadedURL ?? currentURL ?? pendingURL ?? activeTab.url
     }
 
     public func recoverFromWebProcessTermination() {
         cancelManagedTask(.processRecovery)
         contentProcessCrashTimestamps.removeAll()
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
+        didLastNavigationFail = false
         resetNavigationState(reason: "web_process_manual_recovery", resetLoginAuth: true)
         guard let webView else { return load(url: recoveryTargetURL(for: nil)) }
         prepareWebViewForRecovery(webView)
@@ -1140,6 +1171,7 @@ public final class KoolearnWebController: ObservableObject {
 
     internal func handleNavigationCommitted(in webView: WKWebView) {
         didCommitCurrentNavigation = true
+        didLastNavigationFail = false
         navigationGeneration &+= 1
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         applyDesiredZoom(to: webView)
@@ -1160,6 +1192,7 @@ public final class KoolearnWebController: ObservableObject {
     internal func handleNavigationFinished(in webView: WKWebView) {
         let alreadyCommitted = didCommitCurrentNavigation
         didCommitCurrentNavigation = false
+        didLastNavigationFail = false
         applyDesiredZoom(to: webView)
         if let url = webView.url, isPureModeEnabled && Self.shouldRedirectMarketingEntry(url: url) {
             if !alreadyCommitted { _ = redirectMarketingEntryIfNeeded(url: url, in: webView) }
@@ -1262,6 +1295,7 @@ public final class KoolearnWebController: ObservableObject {
     ) {
         didCommitCurrentNavigation = false
         if cancelled || error.map(WebSharedJSON.isURLCancelledError) == true { return }
+        didLastNavigationFail = true
         loadProgress.updateLoading(false)
         if !hasResolvedLoginState { hasResolvedLoginState = true }
         let nsError = error as NSError?
@@ -2010,7 +2044,14 @@ public final class KoolearnWebController: ObservableObject {
 
     private func load(url: URL) {
         guard Self.isAllowedPracticeURL(url) else { return }
-        if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
+        didLastNavigationFail = false
+        if webProcessTerminatedNeedsManualReload {
+            webProcessTerminatedNeedsManualReload = false
+            if let webView {
+                prepareWebViewForRecovery(webView)
+                attachPureModeRuleListIfNeeded(to: webView)
+            }
+        }
         activeSelectionClip = nil
         lastAutoCapturePayloadForFailure = nil
         cancelProactivePrefetchIfRouteChanged(to: url)
@@ -2386,6 +2427,11 @@ public final class KoolearnWebController: ObservableObject {
 
     nonisolated private static func normalizedLowerPath(of url: URL) -> String {
         url.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    nonisolated private static func sameNormalizedPath(_ lhs: URL, _ rhs: URL) -> Bool {
+        isAllowedPracticeURL(lhs) && isAllowedPracticeURL(rhs)
+            && normalizedLowerPath(of: lhs) == normalizedLowerPath(of: rhs)
     }
 
     nonisolated internal static func isAllowedPracticeHost(_ host: String) -> Bool {

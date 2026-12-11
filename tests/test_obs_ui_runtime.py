@@ -152,8 +152,12 @@ class TestUIEventHooks:
         resign_body = extract_method_body(ctrl_code, r"\bfunc\s+handleAppWillResignActive\b[^{]*\{")
         assert ".windowFocus" in resign_body and "flushNow()" in resign_body
 
-        practice_body = extract_method_body(ctrl_code, r"\bfunc\s+openPracticeFromDashboard\b[^{]*\{")
-        assert ".dashboardAction" in practice_body and "selectedTab = .practice" in practice_body
+        practice_body = extract_method_body(ctrl_code, r"\bfunc\s+openPracticeFromDashboard\s*\(\s*skill\s*:\s*Skill\s*\)[^{]*\{")
+        assert ".dashboardAction" in practice_body
+        assert "entityId: skill.rawValue" in practice_body
+        assert "webController.openCambridgePractice(skill: skill)" in practice_body
+        assert "selectedTab = .practice" in practice_body
+        assert '"dashboard_practice"' in ctrl_raw and '"open_practice"' in ctrl_raw
 
         pending_body = extract_method_body(ctrl_code, r"\bfunc\s+openPendingReviewItem\b[^{]*\{")
         assert ".dashboardAction" in pending_body and "applyReviewTargetNavigation(" in pending_body

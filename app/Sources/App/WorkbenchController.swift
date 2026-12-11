@@ -1249,8 +1249,12 @@ public final class WorkbenchController: ObservableObject {
         }
     }
 
-    public func openPracticeFromDashboard() {
-        recordUI(.dashboardAction, entityType: "dashboard_practice", entityId: "practice", meta: ["action": "open_practice"])
+    public func openPracticeFromDashboard(skill: Skill) {
+        recordUI(
+            .dashboardAction, entityType: "dashboard_practice", entityId: skill.rawValue,
+            meta: ["action": "open_practice", "skill": skill.rawValue]
+        )
+        webController.openCambridgePractice(skill: skill)
         selectedTab = .practice
     }
 
