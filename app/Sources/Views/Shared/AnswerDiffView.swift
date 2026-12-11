@@ -46,7 +46,10 @@ public struct AnswerDiffView: View {
     public var body: some View {
         switch state {
         case .correct: correctOnlyView(tone: .secondary, mark: nil)
-        case .guessed: correctOnlyView(tone: .ink, mark: .guessed)
+        case .guessed:
+            correctOnlyView(tone: .ink, mark: .guessed)
+                .help("已标记为蒙对")
+                .accessibilityLabel("蒙对：\(displayCorrect)")
         case .wrong: wrongDiffView
         }
     }
@@ -93,6 +96,8 @@ public struct AnswerDiffView: View {
         answerBox {
             if user.isEmpty {
                 Text("—").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1).fixedSize()
+                    .help("未作答")
+                    .accessibilityLabel("未作答")
             } else if AnswerDisplayClassifier.isShortToken(user) {
                 let strikeOutset = -DS.Space.s1 * 0.5
                 Text(user).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1).fixedSize()
@@ -112,19 +117,24 @@ public struct AnswerDiffView: View {
 
     private var wrongCorrectView: some View {
         let text = displayCorrect
+        let isShort = AnswerDisplayClassifier.isShortToken(text)
+        let keepSingleLine = singleLine || isShort
         return answerBox {
             Group {
-                if let clip, !AnswerDisplayClassifier.isShortToken(text) {
+                if let clip, !isShort {
                     ClippableText(
-                        text, style: .bodyStrong, tone: .accent, maxLines: nil,
+                        text, style: .bodyStrong, tone: .accent, maxLines: keepSingleLine ? 1 : nil,
                         menuTitle: "答案", fillsWidth: false, clip: clip, onTap: onTap
                     )
                 } else {
-                    Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent).lineLimit(1)
+                    Text(text).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent)
+                        .lineLimit(keepSingleLine ? 1 : nil)
+                        .fixedSize(horizontal: keepSingleLine, vertical: !keepSingleLine)
                         .textSelection(.enabled)
                 }
             }
-            .fixedSize(horizontal: true, vertical: false).layoutPriority(2)
+            .fixedSize(horizontal: keepSingleLine, vertical: false)
+            .layoutPriority(2)
         }
         .layoutPriority(2)
     }

@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct WritingBenchmarkPaperView: View {
+struct WritingBenchmarkPaperView: View, Equatable {
     private struct ContentVersion: Hashable {
         let submissionId: Int64
         let dataEpoch: UInt64
@@ -24,6 +24,15 @@ struct WritingBenchmarkPaperView: View {
     @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
     let clipContext: ClippableTextContext
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
+            && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.status == rhs.submission.status
+            && lhs.submission.taskType == rhs.submission.taskType && lhs.submission.wordCount == rhs.submission.wordCount
+            && lhs.submission.feedbackMd == rhs.submission.feedbackMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.review == rhs.review && lhs.rightTabStore === rhs.rightTabStore
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var scrollFocusCoordinator = ScrollReadingFocusCoordinator()
@@ -155,7 +164,10 @@ struct WritingBenchmarkPaperView: View {
     private var fallbackBody: some View {
         let trimmedFeedback = submission.feedbackMd.dsTrimmed
         if submission.status == .submitted && trimmedFeedback.isEmpty {
-            DSEmptyState("待批改")
+            let summary = submission.wordCount > 0
+                ? "已提交 \(submission.wordCount) 词，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
+                : "已提交作答，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
+            DSEmptyState(summary)
         } else if !trimmedFeedback.isEmpty {
             ReviewProseScrollPane(
                 coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,

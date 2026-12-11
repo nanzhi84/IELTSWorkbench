@@ -2,6 +2,49 @@ import AppKit
 import IELTSData
 import SwiftUI
 
+@MainActor
+final class ObjectiveReviewActionBox {
+    var onSelectQuestion: (QuestionItem) -> Void = { _ in }
+    var onSelectQuestionNumber: (Int) -> Void = { _ in }
+    var onToggleGuessed: (QuestionItem) -> Void = { _ in }
+    var onUpdateErrorType: (QuestionItem, String?) -> Void = { _, _ in }
+    var onPlayAudio: ((QuestionItem) -> Void)?
+    var onTapParaphrase: ((QuestionItem, String) -> Void)?
+    var onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void = { _, _ in }
+    var onPreviewImage: (NSImage, String) -> Void = { _, _ in }
+
+    func update(
+        onSelectQuestion: @escaping (QuestionItem) -> Void,
+        onSelectQuestionNumber: @escaping (Int) -> Void,
+        onToggleGuessed: @escaping (QuestionItem) -> Void,
+        onUpdateErrorType: @escaping (QuestionItem, String?) -> Void,
+        onPlayAudio: ((QuestionItem) -> Void)?,
+        onTapParaphrase: ((QuestionItem, String) -> Void)?,
+        onQuickClipParaphrase: @escaping (QuestionItem, ParaphrasePair) -> Void,
+        onPreviewImage: @escaping (NSImage, String) -> Void
+    ) {
+        self.onSelectQuestion = onSelectQuestion
+        self.onSelectQuestionNumber = onSelectQuestionNumber
+        self.onToggleGuessed = onToggleGuessed
+        self.onUpdateErrorType = onUpdateErrorType
+        self.onPlayAudio = onPlayAudio
+        self.onTapParaphrase = onTapParaphrase
+        self.onQuickClipParaphrase = onQuickClipParaphrase
+        self.onPreviewImage = onPreviewImage
+    }
+
+    func clear() {
+        onSelectQuestion = { _ in }
+        onSelectQuestionNumber = { _ in }
+        onToggleGuessed = { _ in }
+        onUpdateErrorType = { _, _ in }
+        onPlayAudio = nil
+        onTapParaphrase = nil
+        onQuickClipParaphrase = { _, _ in }
+        onPreviewImage = { _, _ in }
+    }
+}
+
 struct ObjectiveReviewColumnContext: Equatable {
     let skill: Skill
     let isAudioReady: Bool
@@ -9,20 +52,25 @@ struct ObjectiveReviewColumnContext: Equatable {
     let scrollSpaceName: String
     let viewportHeight: CGFloat
     let clipContext: ReviewQuestionClipContext
-    let onSelectQuestion: (QuestionItem) -> Void
-    let onSelectQuestionNumber: (Int) -> Void
-    let onToggleGuessed: (QuestionItem) -> Void
-    let onUpdateErrorType: (QuestionItem, String?) -> Void
-    let onPlayAudio: ((QuestionItem) -> Void)?
-    let onTapParaphrase: ((QuestionItem, String) -> Void)?
-    let onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void
-    let onPreviewImage: (NSImage, String) -> Void
+    let actions: ObjectiveReviewActionBox
+    let hasPlayAudio: Bool
+    let hasTapParaphrase: Bool
+
+    @MainActor var onSelectQuestion: (QuestionItem) -> Void { { actions.onSelectQuestion($0) } }
+    @MainActor var onSelectQuestionNumber: (Int) -> Void { { actions.onSelectQuestionNumber($0) } }
+    @MainActor var onToggleGuessed: (QuestionItem) -> Void { { actions.onToggleGuessed($0) } }
+    @MainActor var onUpdateErrorType: (QuestionItem, String?) -> Void { { actions.onUpdateErrorType($0, $1) } }
+    @MainActor var onPlayAudio: ((QuestionItem) -> Void)? { hasPlayAudio ? { actions.onPlayAudio?($0) } : nil }
+    @MainActor var onTapParaphrase: ((QuestionItem, String) -> Void)? { hasTapParaphrase ? { actions.onTapParaphrase?($0, $1) } : nil }
+    @MainActor var onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void { { actions.onQuickClipParaphrase($0, $1) } }
+    @MainActor var onPreviewImage: (NSImage, String) -> Void { { actions.onPreviewImage($0, $1) } }
 
     func isCardContentEqual(to other: Self) -> Bool {
         skill == other.skill && isAudioReady == other.isAudioReady
             && clipContext.isStructurallyEqual(to: other.clipContext)
-            && (onPlayAudio != nil) == (other.onPlayAudio != nil)
-            && (onTapParaphrase != nil) == (other.onTapParaphrase != nil)
+            && actions === other.actions
+            && hasPlayAudio == other.hasPlayAudio
+            && hasTapParaphrase == other.hasTapParaphrase
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -151,6 +199,9 @@ private struct ObjectiveLeftPaneVersion: Hashable {
     let testName: String
     let sourceUrl: String
     let sourceDataEpoch: UInt64
+    let dataEpoch: UInt64
+    let onlyWrong: Bool
+    let errorType: String?
     let hasLocalAudio: Bool
     let activePart: Int
     let selectedQId: Int64?
@@ -263,6 +314,9 @@ struct ObjectiveReviewCoreState {
         hosts.loadGate.cancel()
         hosts.dismissAllTransientOverlays()
         hosts.focusCoordinator.reset()
+        hosts.actionBox.clear()
+        hosts.surfaceController.clearActions()
+        hosts.lastReportedFilterEdgeKey = nil
         clips.reset()
         derivedListState = .empty
         hosts.mutationCoordinator.resetGenerations()
@@ -304,6 +358,8 @@ final class ObjectiveReviewPaneControllers: ObservableObject {
     let focusCoordinator = ScrollReadingFocusCoordinator()
     let loadGate = ReviewTaskGate()
     let mutationCoordinator = ObjectiveReviewMutationCoordinator()
+    let actionBox = ObjectiveReviewActionBox()
+    var lastReportedFilterEdgeKey: String?
     let clips = ReviewMultiPaneClipCoordinator<Pane>(paneBoxes: [
         (.source, SelectionClipHostBox()), (.question, SelectionClipHostBox()),
     ])
@@ -415,34 +471,80 @@ enum ObjectiveReviewNavigation {
             clippedTexts: clippedTexts
         )
     }
+
+    @MainActor
+    static func nextQuestionForKeyEvent(
+        _ event: NSEvent, in filteredQuestions: [QuestionItem], selectedId: Int64?
+    ) -> QuestionItem? {
+        let prefs = WorkbenchPreferencesStore.shared
+        let delta = prefs.matches(.nextItem, event: event) ? 1 : (prefs.matches(.previousItem, event: event) ? -1 : 0)
+        guard delta != 0 else { return nil }
+        return nextSelectedQuestion(in: filteredQuestions, currentSelectedId: selectedId, delta: delta)
+    }
+
+    static func captureTargetQuestion(in filteredQuestions: [QuestionItem]) -> QuestionItem? {
+        filteredQuestions.first(where: { !$0.isCorrect }) ?? filteredQuestions.first
+    }
+
+    static func questionClickMeta(skill: Skill, item: QuestionItem, trigger: String) -> [String: String] {
+        [
+            "skill": skill.rawValue, "log_id": "\(item.logId)", "q_num": "\(item.qNum)",
+            "part": "\(item.part)", "is_correct": item.isCorrect ? "1" : "0", "trigger": trigger,
+        ]
+    }
+
+    static func partSwitchMeta(skill: Skill, logId: Int64, fromPart: Int, toPart: Int, trigger: String) -> [String: String] {
+        [
+            "skill": skill.rawValue, "log_id": "\(logId)",
+            "from_part": "\(fromPart)", "to_part": "\(toPart)", "trigger": trigger,
+        ]
+    }
 }
 
 @MainActor
 final class ObjectiveReviewMutationCoordinator {
     enum MutationKind: Sendable { case toggleGuessed, updateErrorType(String?) }
 
-    private var pendingMutationTask: Task<Void, Never>?
-    private var itemMutationGeneration: [Int64: UInt64] = [:]
+    private enum FieldKind: Hashable { case guessed, errorType }
+    private struct FieldKey: Hashable {
+        let itemId: Int64
+        let field: FieldKind
+    }
 
-    func resetGenerations() { itemMutationGeneration.removeAll(keepingCapacity: false) }
+    private var pendingMutationTask: Task<Void, Never>?
+    private var fieldGenerations: [FieldKey: UInt64] = [:]
+
+    func resetGenerations() { fieldGenerations.removeAll(keepingCapacity: false) }
 
     func mutate(
         kind: MutationKind, skill: Skill, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
         databaseManager: DatabaseManager, observabilityRecorder: ObservabilityRecorder? = nil,
         currentLogId: @escaping () -> Int64?,
-        apply: @escaping (Int64, QuestionItem) -> Void,
+        apply: @escaping (Int64, (QuestionItem) -> QuestionItem) -> Void,
         onDataMutated: @escaping () -> Void, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     ) {
         let itemId = item.id
         let previousItem = questions.first { $0.id == itemId } ?? item
-        let nextGen = (itemMutationGeneration[itemId] ?? 0) &+ 1
-        itemMutationGeneration[itemId] = nextGen
+        let field: FieldKind = switch kind {
+        case .toggleGuessed: .guessed
+        case .updateErrorType: .errorType
+        }
+        let fieldKey = FieldKey(itemId: itemId, field: field)
+        let nextGen = (fieldGenerations[fieldKey] ?? 0) &+ 1
+        fieldGenerations[fieldKey] = nextGen
+        let errorTypeKey = FieldKey(itemId: itemId, field: .errorType)
+        let errorTypeGenAtStart = fieldGenerations[errorTypeKey] ?? 0
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let actionName: String = switch kind {
+        case .toggleGuessed: "toggle_guessed"
+        case .updateErrorType: "update_error_type"
+        }
         let nextGuessed = !previousItem.isGuessed
         let (optimisticItem, errorPrefix): (QuestionItem, String) = switch kind {
         case .toggleGuessed: (ReviewQuestionMutationHelper.applyingGuessedToggle(nextGuessed, to: previousItem), "更新蒙对标记失败")
         case .updateErrorType(let code): (ReviewQuestionMutationHelper.applyingErrorType(code, to: previousItem), "更新错因归类失败")
         }
-        apply(itemId, optimisticItem)
+        apply(itemId) { _ in optimisticItem }
 
         let prevTask = pendingMutationTask
         pendingMutationTask = Task { [weak self] in
@@ -456,12 +558,37 @@ final class ObjectiveReviewMutationCoordinator {
                     return nil
                 } catch { return error.localizedDescription }
             }.value
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            let extraMeta: [String: String] = [
+                "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)", "q_num": "\(item.qNum)",
+            ]
             if let err {
-                if let self, currentLogId() == targetLogId, self.itemMutationGeneration[itemId] == nextGen {
-                    apply(itemId, previousItem)
+                let didRollback = self.map { currentLogId() == targetLogId && $0.fieldGenerations[fieldKey] == nextGen } ?? false
+                if let self, didRollback {
+                    let revertAgyForGuessed = (self.fieldGenerations[errorTypeKey] ?? 0) == errorTypeGenAtStart
+                    apply(itemId) { current in
+                        switch kind {
+                        case .toggleGuessed:
+                            ReviewQuestionMutationHelper.revertingGuessed(
+                                from: previousItem, into: current, revertAgyErrorType: revertAgyForGuessed
+                            )
+                        case .updateErrorType:
+                            ReviewQuestionMutationHelper.revertingErrorType(from: previousItem, into: current)
+                        }
+                    }
                 }
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "question", entityId: "\(itemId)",
+                    outcome: didRollback ? .rolledBack : .superseded,
+                    durationMs: elapsedMs, errorCategory: .database, errorMessage: err, extra: extraMeta
+                )
                 onShowNotice?("\(errorPrefix)：\(err)", .error)
             } else {
+                let outcome: ObsOptimisticOutcome = (self?.fieldGenerations[fieldKey] == nextGen) ? .committed : .superseded
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "question", entityId: "\(itemId)",
+                    outcome: outcome, durationMs: elapsedMs, extra: extraMeta
+                )
                 switch kind {
                 case .toggleGuessed:
                     observabilityRecorder?.recordUIEvent(
@@ -556,19 +683,49 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         )
     }
 
+    private func reportFilterEdgeStateIfNeeded() {
+        let current = state.derivedListState
+        guard current.filteredQuestions.isEmpty, !model.questions.isEmpty else {
+            hosts.lastReportedFilterEdgeKey = nil
+            return
+        }
+        let logId = log?.id ?? 0
+        let activeErrorCode = selectedErrorType?.dsTrimmed ?? ""
+        let hasErrorFilter = !activeErrorCode.isEmpty
+        guard onlyWrong || hasErrorFilter else {
+            hosts.lastReportedFilterEdgeKey = nil
+            return
+        }
+        let edgeKey = "\(logId):\(onlyWrong ? 1 : 0):\(activeErrorCode)"
+        guard hosts.lastReportedFilterEdgeKey != edgeKey else { return }
+        hosts.lastReportedFilterEdgeKey = edgeKey
+        if hasErrorFilter {
+            observabilityRecorder?.recordEdgeState(
+                kind: .emptyFilter, screen: "review.\(skill.rawValue)", detail: "error_type_empty",
+                extra: ["skill": skill.rawValue, "error_type": activeErrorCode, "log_id": "\(logId)"]
+            )
+        } else {
+            observabilityRecorder?.recordEdgeState(
+                kind: .zeroPendingReview, screen: "review.\(skill.rawValue)", detail: "all_correct_zero_mistakes",
+                extra: ["skill": skill.rawValue, "log_id": "\(logId)"]
+            )
+        }
+    }
+
     private func rebuildAndEnsureSelection() {
         onBumpDataEpoch()
         state.derivedListState = .compute(for: model, onlyWrong: onlyWrong, selectedErrorType: selectedErrorType)
         state.ensureValidSelection(in: state.derivedListState.filteredQuestions)
+        reportFilterEdgeStateIfNeeded()
     }
 
     private func mutateQuestion(_ item: QuestionItem, kind: ObjectiveReviewMutationCoordinator.MutationKind) {
         hosts.mutationCoordinator.mutate(
             kind: kind, skill: skill, item: item, questions: model.questions, targetLogId: log?.id,
             databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, currentLogId: { log?.id },
-            apply: { itemId, updated in
+            apply: { itemId, transform in
                 guard let idx = model.questions.firstIndex(where: { $0.id == itemId }) else { return }
-                model.replaceQuestion(at: idx, with: updated)
+                model.replaceQuestion(at: idx, with: transform(model.questions[idx]))
                 rebuildAndEnsureSelection()
             },
             onDataMutated: onDataMutated, onShowNotice: onShowNotice
@@ -582,14 +739,22 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     if state.failedLogId == log.id {
                         DSEmptyState(
                             skill == .listening ? "加载听力复盘失败" : "加载阅读复盘失败", actionTitle: "重试"
-                        ) { requestLoad(resetSelection: true, extraFlag: true) }
+                        ) {
+                            observabilityRecorder?.recordErrorAndRecovery(
+                                category: .database, source: "review_attempt", code: "attempt_load_failed",
+                                message: "retry_\(skill.rawValue)", recovery: .retry,
+                                extra: ["skill": skill.rawValue, "log_id": "\(log.id)"]
+                            )
+                            requestLoad(resetSelection: true, extraFlag: true)
+                        }
                     } else {
                         DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 } else if hasDualPane {
                     let leftVersion = ObjectiveLeftPaneVersion(
                         logId: log.id, testName: log.testName, sourceUrl: log.sourceUrl,
-                        sourceDataEpoch: state.sourceDataEpoch, hasLocalAudio: hasLocalAudio,
+                        sourceDataEpoch: state.sourceDataEpoch, dataEpoch: dataEpoch,
+                        onlyWrong: onlyWrong, errorType: selectedErrorType, hasLocalAudio: hasLocalAudio,
                         activePart: activePartForTranscript, selectedQId: activeSelectedQuestionId,
                         focusedQuote: state.focusedQuoteOverride, scrollToken: state.scrollRequest?.token,
                         clipsVersion: state.clips.version
@@ -613,7 +778,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     questionsColumn(for: log, maxContentWidth: DS.Layout.singleColumnMaxWidth)
                 }
             } else {
-                DSEmptyState("暂无记录")
+                DSEmptyState(skill == .listening ? "暂无听力复盘记录，完成刷题交卷后将自动同步" : "暂无阅读复盘记录，完成刷题交卷后将自动同步")
             }
         }
         .background(DS.Color.canvas)
@@ -667,6 +832,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         .onChange(of: refreshToken) { _, _ in requestLoad(resetSelection: false, extraFlag: false) }
         .onChange(of: onlyWrong) { _, _ in handleFilterChanged() }
         .onChange(of: selectedErrorType) { _, _ in handleFilterChanged() }
+        .onChange(of: dataEpoch) { _, _ in reportFilterEdgeStateIfNeeded() }
         .onChange(of: partFocusRequest) { _, next in onPartFocusChanged(next) }
     }
 
@@ -727,9 +893,8 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     private func questionsContent(
         for log: PracticeLog, viewportH: CGFloat, clipContext: ReviewQuestionClipContext
     ) -> some View {
-        let columnContext = ObjectiveReviewColumnContext(
-            skill: skill, isAudioReady: isAudioReady, focusCoordinator: hosts.focusCoordinator,
-            scrollSpaceName: scrollSpaceName, viewportHeight: viewportH, clipContext: clipContext,
+        let quantizedViewportH = viewportH.isFinite ? (viewportH / 4.0).rounded() * 4.0 : 0
+        hosts.actionBox.update(
             onSelectQuestion: onSelectQuestion, onSelectQuestionNumber: onSelectQuestionNumber,
             onToggleGuessed: { mutateQuestion($0, kind: .toggleGuessed) },
             onUpdateErrorType: { item, newCode in
@@ -750,6 +915,11 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                 }
             },
             onPreviewImage: { state.zoomedImage = ReviewZoomedImageItem(image: $0, title: $1) }
+        )
+        let columnContext = ObjectiveReviewColumnContext(
+            skill: skill, isAudioReady: isAudioReady, focusCoordinator: hosts.focusCoordinator,
+            scrollSpaceName: scrollSpaceName, viewportHeight: quantizedViewportH, clipContext: clipContext,
+            actions: hosts.actionBox, hasPlayAudio: onPlayAudio != nil, hasTapParaphrase: onTapParaphrase != nil
         )
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             if let trimmedNotes = log.notes.dsNonEmpty {
@@ -777,14 +947,31 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
 
     @ViewBuilder
     private var emptyFilterState: some View {
-        let hasErrorFilter = selectedErrorType?.isEmpty == false
+        let activeErrorCode = selectedErrorType?.dsTrimmed ?? ""
+        let hasErrorFilter = !activeErrorCode.isEmpty
         if (onlyWrong || hasErrorFilter) && !model.questions.isEmpty {
-            DSEmptyState(onlyWrong ? "无错题" : "无匹配题", actionTitle: "显示全部") {
-                onlyWrong = false
-                selectedErrorType = nil
+            if hasErrorFilter {
+                let label = ErrorTypeMenuBuilder.shortLabel(skill: skill, code: activeErrorCode)
+                DSEmptyState("「\(label)」下暂无匹配题目", actionTitle: "清除错因筛选") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .validation, source: "review_filter", code: "empty_filter",
+                        message: "clear_error_filter", recovery: .resetFilter,
+                        extra: ["skill": skill.rawValue, "error_type": activeErrorCode]
+                    )
+                    selectedErrorType = nil
+                }
+            } else {
+                DSEmptyState("本套全对，暂无错题", actionTitle: "查看全部题目") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .validation, source: "review_filter", code: "empty_filter",
+                        message: "show_all_questions", recovery: .resetFilter,
+                        extra: ["skill": skill.rawValue]
+                    )
+                    onlyWrong = false
+                }
             }
         } else {
-            DSEmptyState("暂无题目")
+            DSEmptyState("暂无题目记录")
         }
     }
 }
@@ -803,7 +990,28 @@ struct ObjectiveReviewSourceClipHost: View {
     let onTapBlock: (String) -> Void
 
     var body: some View {
-        ReviewClipPaneHost(
+        hosts.surfaceController.updateActions(
+            onTapTimestamp: onTapTimestamp,
+            onSelectionChanged: { [weak hosts] selection in
+                guard let hosts else { return }
+                if let selection {
+                    hosts.dismissQuestionOverlays()
+                    hosts.sourceClipController.present(
+                        selection.toSelectionClipDraft(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl)
+                    )
+                } else { hosts.sourceClipController.dismiss() }
+            },
+            onQuickClipShortcut: { [weak hosts] in
+                guard let hosts else { return }
+                hosts.dismissQuestionOverlays()
+                hosts.clips.quickSaveSelection(
+                    in: .source, payload: $0, skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl,
+                    save: clipSave, clearSelection: { [weak hosts] in hosts?.surfaceController.clearSelection() }
+                )
+            },
+            onTapBlock: onTapBlock
+        )
+        return ReviewClipPaneHost(
             coordinator: hosts.clips, pane: .source,
             clipTargetContext: ReviewClipTargetContext(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl),
             save: clipSave,
@@ -815,24 +1023,9 @@ struct ObjectiveReviewSourceClipHost: View {
         ) {
             SourceTextSurface(
                 title: title, blocks: blocks, highlightState: highlightState, scrollRequest: scrollRequest,
-                controller: hosts.surfaceController, topContentInset: topContentInset, onTapTimestamp: onTapTimestamp,
-                onSelectionChanged: { selection in
-                    if let selection {
-                        hosts.dismissQuestionOverlays()
-                        hosts.sourceClipController.present(
-                            selection.toSelectionClipDraft(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl)
-                        )
-                    } else { hosts.sourceClipController.dismiss() }
-                },
-                onQuickClipShortcut: {
-                    hosts.dismissQuestionOverlays()
-                    hosts.clips.quickSaveSelection(
-                        in: .source, payload: $0, skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl,
-                        save: clipSave, clearSelection: { hosts.surfaceController.clearSelection() }
-                    )
-                },
-                onTapBlock: onTapBlock
+                controller: hosts.surfaceController, topContentInset: topContentInset
             )
+            .equatable()
         }
     }
 }

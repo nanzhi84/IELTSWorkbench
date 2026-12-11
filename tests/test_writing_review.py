@@ -562,3 +562,42 @@ class TestReviewExplanationPolishContracts:
         assert "flushRail: DSFlushRail = .horizontal" in error_tag_src
         assert "compactSlot: true" in error_tag_src
         assert "DS.Space.s9" not in prose_src and "DS.Space.s9" not in card_src
+
+    def test_review_polish_optimistic_rollback_empty_states_and_reduce_motion_contracts(self) -> None:
+        review_dir = VIEWS_DIR / "Review"
+        shared_dir = VIEWS_DIR / "Shared"
+        helpers_src = (review_dir / "ReviewHelpers.swift").read_text(encoding="utf-8")
+        column_src = (review_dir / "Components" / "ObjectiveReviewQuestionsColumn.swift").read_text(encoding="utf-8")
+        source_src = (review_dir / "Components" / "SourceTextSurface.swift").read_text(encoding="utf-8")
+        score_src = (review_dir / "Components" / "ReviewScoreStrip.swift").read_text(encoding="utf-8")
+        card_src = (review_dir / "Components" / "QuestionReviewCard.swift").read_text(encoding="utf-8")
+        header_src = (review_dir / "Components" / "Explanation" / "QuestionReviewHeader.swift").read_text(encoding="utf-8")
+        draft_src = (review_dir / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        bench_src = (review_dir / "Writing" / "WritingBenchmarkPaperView.swift").read_text(encoding="utf-8")
+        split_src = (shared_dir / "ReviewSplitContainer.swift").read_text(encoding="utf-8")
+        audio_bar_src = (shared_dir / "AudioPlayerBar.swift").read_text(encoding="utf-8")
+        cloze_editor_src = (shared_dir / "InlineClozeEditor.swift").read_text(encoding="utf-8")
+        answer_diff_src = (shared_dir / "AnswerDiffView.swift").read_text(encoding="utf-8")
+
+        for tok in ("optimisticTexts", "revertingGuessed(", "revertingErrorType("):
+            assert tok in helpers_src
+        for tok in (
+            "fieldGenerations",
+            "revertingGuessed(",
+            "revertingErrorType(",
+            "清除错因筛选",
+            "本套全对，暂无错题",
+        ):
+            assert tok in column_src
+        assert "accessibilityDisplayShouldReduceMotion" in split_src
+        assert "accessibilityDisplayShouldReduceMotion" in source_src
+        assert "scrollToTop()" in source_src
+        assert "ViewThatFits(in: .horizontal)" in score_src
+        assert "accessibilityHint(" in score_src
+        assert "var onRetry: (() -> Void)? = nil" in audio_bar_src
+        assert "accessibilityAdjustableAction" in audio_bar_src
+        assert "override func viewDidChangeEffectiveAppearance()" in cloze_editor_src
+        assert "isPhraseClipped(" in card_src and "isPhraseClipped(" in draft_src
+        assert "WorkbenchPreferencesStore.shared.displayText(for: .replayAudio)" in header_src
+        assert "submission.wordCount" in bench_src
+        assert "未作答" in answer_diff_src and "已标记为蒙对" in answer_diff_src

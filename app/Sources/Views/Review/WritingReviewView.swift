@@ -100,6 +100,7 @@ struct WritingReviewView: View {
 
         SubjectiveReviewSplitShell(
             record: submission, ratioStorageKey: "ielts.review.splitRatio.writing",
+            emptyMessage: "暂无写作复盘记录，完成刷题交卷后将自动同步",
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
             leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
@@ -124,7 +125,9 @@ struct WritingReviewView: View {
             rightTabStore.onTabSwitched = nil
             auxLoadGate.cancel()
             dismissAllOverlaysAndSelections()
+            fallbackSurfaceController.clearActions()
             promptPopoverStore.resetCharts(isResolving: false)
+            promptPopoverStore.resetTelemetryDedupe()
             clipState.reset(clearTexts: true)
             derivedDataEpoch &+= 1
             expansionStore.resetAll()
@@ -243,6 +246,7 @@ struct WritingReviewView: View {
                 },
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -253,6 +257,7 @@ struct WritingReviewView: View {
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -366,20 +371,24 @@ struct WritingReviewView: View {
             let charts = ObjectiveReviewNavigation.collectUniqueTexts([
                 rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) },
             ])
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if elapsedMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "writing_review_aux_load", "submission_id": "\(sub.id)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "writing_review_aux_load", startNs: t0,
+                meta: ["submission_id": "\(sub.id)"]
+            )
             return (clips, charts)
         }) { result in
             guard submission?.id == sub.id, case .success(let loaded) = result,
                   !auxLoadGate.deferIfInactive(isActive, flag: resetSelection) else { return }
             clipState.replace(with: loaded.0)
             promptPopoverStore.setChartState(resolvedPaths: loaded.1, isResolving: false)
+            if sub.status == .submitted && sub.feedbackMd.dsTrimmed.isEmpty && Self.resolvePayload(for: sub).review == nil {
+                promptPopoverStore.reportUngradedIfNeeded(submissionId: sub.id, wordCount: sub.wordCount, recorder: observabilityRecorder)
+            }
+            if !rawPaths.isEmpty && loaded.1.count < rawPaths.count {
+                promptPopoverStore.reportMissingChartIfNeeded(
+                    submissionId: sub.id, missingCount: rawPaths.count - loaded.1.count, recorder: observabilityRecorder
+                )
+            }
         }
     }
 
@@ -402,6 +411,8 @@ final class WritingPromptPopoverStore: ObservableObject {
     @Published private(set) var isPromptPresented = false
     @Published private(set) var resolvedChartPaths: [String] = []
     @Published private(set) var isResolvingCharts = false
+    private var lastReportedUngradedId: Int64?
+    private var lastReportedMissingChartId: Int64?
 
     func setPromptPresented(_ presented: Bool) { if isPromptPresented != presented { isPromptPresented = presented } }
     func resetCharts(isResolving: Bool = false) { setChartState(resolvedPaths: [], isResolving: isResolving) }
@@ -409,6 +420,29 @@ final class WritingPromptPopoverStore: ObservableObject {
     func setChartState(resolvedPaths: [String], isResolving: Bool) {
         if resolvedChartPaths != resolvedPaths { resolvedChartPaths = resolvedPaths }
         if isResolvingCharts != isResolving { isResolvingCharts = isResolving }
+    }
+
+    func reportUngradedIfNeeded(submissionId: Int64, wordCount: Int, recorder: ObservabilityRecorder?) {
+        guard lastReportedUngradedId != submissionId else { return }
+        lastReportedUngradedId = submissionId
+        recorder?.recordEdgeState(
+            kind: .ungradedWaiting, screen: "review.writing", detail: "writing_submitted_ungraded",
+            extra: ["submission_id": "\(submissionId)", "word_count": "\(wordCount)"]
+        )
+    }
+
+    func resetTelemetryDedupe() {
+        lastReportedUngradedId = nil
+        lastReportedMissingChartId = nil
+    }
+
+    func reportMissingChartIfNeeded(submissionId: Int64, missingCount: Int, recorder: ObservabilityRecorder?) {
+        guard missingCount > 0, lastReportedMissingChartId != submissionId else { return }
+        lastReportedMissingChartId = submissionId
+        recorder?.recordEdgeState(
+            kind: .mediaMissing, screen: "review.writing", detail: "writing_chart_image_missing",
+            extra: ["submission_id": "\(submissionId)", "missing_count": "\(missingCount)"]
+        )
     }
 }
 

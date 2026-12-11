@@ -183,6 +183,7 @@ struct ListeningReviewView: View {
             audioController.onPartSwitched = nil
             audioController.onAudioError = nil
             audioController.onAudioLoaded = nil
+            audioController.onAudioRetry = nil
             state.resetForDisappear(hosts: hosts)
             renderModel = .empty
         }
@@ -218,7 +219,9 @@ struct ListeningReviewView: View {
             guard let logId = resolvedLogId, fromPart != toPart else { return }
             recorder?.recordUIEvent(
                 type: .partSwitch, entityType: "part", entityId: "listening:\(logId):p\(toPart)",
-                meta: ["skill": "listening", "log_id": "\(logId)", "from_part": "\(fromPart)", "to_part": "\(toPart)", "trigger": trigger]
+                meta: ObjectiveReviewNavigation.partSwitchMeta(
+                    skill: .listening, logId: logId, fromPart: fromPart, toPart: toPart, trigger: trigger
+                )
             )
         }
         audioController.onAudioError = { code, message in
@@ -229,6 +232,17 @@ struct ListeningReviewView: View {
                     "source_module": "listening_audio", "source": "listening_audio",
                     "code": code, "log_id": "\(resolvedLogId ?? 0)", "message": sanitized,
                 ]
+            )
+            recorder?.recordEdgeState(
+                kind: .mediaMissing, screen: "review.listening", detail: code,
+                extra: ["log_id": "\(resolvedLogId ?? 0)"]
+            )
+        }
+        audioController.onAudioRetry = { prevMessage in
+            recorder?.recordErrorAndRecovery(
+                category: .audio, source: "listening_audio", code: "audio_retry",
+                message: prevMessage, recovery: .retry,
+                extra: ["skill": "listening", "log_id": "\(resolvedLogId ?? 0)"]
             )
         }
         audioController.onAudioLoaded = { loadMs, url in
@@ -364,10 +378,7 @@ struct ListeningReviewView: View {
     private func recordQuestionClick(_ item: QuestionItem, trigger: String) {
         observabilityRecorder?.recordUIEvent(
             type: .questionClick, entityType: "question", entityId: "\(item.id)",
-            meta: [
-                "skill": "listening", "log_id": "\(item.logId)", "q_num": "\(item.qNum)",
-                "part": "\(item.part)", "is_correct": item.isCorrect ? "1" : "0", "trigger": trigger,
-            ]
+            meta: ObjectiveReviewNavigation.questionClickMeta(skill: .listening, item: item, trigger: trigger)
         )
     }
 
@@ -438,11 +449,9 @@ struct ListeningReviewView: View {
             playQuestionWithLeadIn(item, trigger: "keyboard_r")
             return true
         }
-        if prefs.matches(.nextItem, event: event) || prefs.matches(.previousItem, event: event) {
-            let delta = prefs.matches(.nextItem, event: event) ? 1 : -1
-            guard let next = ObjectiveReviewNavigation.nextSelectedQuestion(
-                in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: delta
-            ) else { return false }
+        if let next = ObjectiveReviewNavigation.nextQuestionForKeyEvent(
+            event, in: filteredQuestions, selectedId: state.selectedQuestionId
+        ) {
             selectAndScrollToQuestion(next, trigger: "keyboard")
             return true
         }
@@ -468,22 +477,18 @@ struct ListeningReviewView: View {
 
         hosts.loadGate.run(work: {
             let (bundle, clips) = try ObjectiveReviewNavigation.fetchBundleAndClips(db: db, log: targetLog, skill: .listening)
-            let sorted = zip(bundle.materials, bundle.materials.dropFirst()).allSatisfy { $0.part <= $1.part }
+            let materials = bundle.materials.sortedByKeyIfNeeded(\.part)
+            let wasAlreadySorted = materials == bundle.materials
             let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let built = Self.buildRenderModel(
-                logId: targetLog.id, questions: bundle.items,
-                materials: sorted ? bundle.materials : bundle.materials.sorted { $0.part < $1.part },
-                preRecoveredBundle: sorted ? bundle.recoveredGroups : nil,
+                logId: targetLog.id, questions: bundle.items, materials: materials,
+                preRecoveredBundle: wasAlreadySorted ? bundle.recoveredGroups : nil,
                 clippedTexts: clips, attachmentStore: db.attachmentStore
             )
-            let buildMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if buildMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (buildMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "listening_build_render_model", "log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "listening_build_render_model", startNs: t0,
+                meta: ["log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
+            )
             return built
         }) { result in
             guard self.log?.id == targetLog.id else { return }
@@ -506,6 +511,12 @@ struct ListeningReviewView: View {
                     }
                     if focusedViaPart, let focusedQuestion = selectedQuestion {
                         selectAndScrollToQuestion(focusedQuestion, trigger: "deep_link")
+                    }
+                    if !built.hasLocalAudio && built.hasTranscriptBlocks {
+                        observabilityRecorder?.recordEdgeState(
+                            kind: .mediaMissing, screen: "review.listening", detail: "listening_local_audio_missing",
+                            extra: ["log_id": "\(built.logId ?? 0)"]
+                        )
                     }
                     refreshPlaybackSyncEntries()
                 },
@@ -576,7 +587,7 @@ struct ListeningReviewView: View {
     }
 
     private func applyCaptureScrollToCards() {
-        guard let target = filteredQuestions.first(where: { !$0.isCorrect }) ?? filteredQuestions.first else { return }
+        guard let target = ObjectiveReviewNavigation.captureTargetQuestion(in: filteredQuestions) else { return }
         selectQuestion(target, forceScrollTranscript: true, trigger: nil)
         state.focusCaptureCard(target, hosts: hosts)
     }

@@ -38,14 +38,10 @@ public enum KoolearnLoginSignalConfidence: String, Sendable {
 }
 
 public struct AutoCaptureFailureEvent: Equatable, Sendable {
-    public let reason: String
-    public let url: String
-    public let pageKind: String
-    public let fingerprint: String
+    public let reason, url, pageKind, fingerprint: String
     public let retries: Int
-    public var triggerSource: String = ""
+    public var triggerSource: String = "", detail: String = ""
     public var bridgeDiagnostics: [String: Int] = [:]
-    public var detail: String = ""
     public var attemptGroupID: String? = nil
     public var routeToDispatchMs: Double? = nil
     public var recentErrors: [CaptureBridgeRecentError] = []
@@ -53,46 +49,27 @@ public struct AutoCaptureFailureEvent: Equatable, Sendable {
     public init(
         reason: String, url: String, pageKind: String, fingerprint: String, retries: Int,
         triggerSource: String = "", bridgeDiagnostics: [String: Int] = [:], detail: String = "",
-        attemptGroupID: String? = nil, routeToDispatchMs: Double? = nil,
-        recentErrors: [CaptureBridgeRecentError] = []
+        attemptGroupID: String? = nil, routeToDispatchMs: Double? = nil, recentErrors: [CaptureBridgeRecentError] = []
     ) {
-        self.reason = reason
-        self.url = url
-        self.pageKind = pageKind
-        self.fingerprint = fingerprint
-        self.retries = retries
-        self.triggerSource = triggerSource
-        self.bridgeDiagnostics = bridgeDiagnostics
-        self.detail = detail
-        self.attemptGroupID = attemptGroupID
-        self.routeToDispatchMs = routeToDispatchMs
-        self.recentErrors = recentErrors
+        self.reason = reason; self.url = url; self.pageKind = pageKind; self.fingerprint = fingerprint; self.retries = retries
+        self.triggerSource = triggerSource; self.bridgeDiagnostics = bridgeDiagnostics; self.detail = detail
+        self.attemptGroupID = attemptGroupID; self.routeToDispatchMs = routeToDispatchMs; self.recentErrors = recentErrors
     }
 }
 
 public struct CaptureRunContext: Sendable {
-    public let runId: String
-    public let sourceUrl: String
-    public let pageKind: String
-    public let captureFingerprint: String
-    public let triggerSource: String
-    public let completenessTier: Int
-    public let payloadBytes: Int
+    public let runId, sourceUrl, pageKind, captureFingerprint, triggerSource: String
+    public let completenessTier, payloadBytes: Int
     public let parseMs: Double
-    public let parseErrorCode: String?
-    public let parseErrorDetail: String?
+    public let parseErrorCode, parseErrorDetail, attemptGroupID, parseSource, priorFailureSummary: String?
     public let parseDiagnostics: [CaptureParseDiagnostic]
     public let bridgeDiagnostics: [String: Int]
     public let rawPayloadData: Data?
-    public let attemptGroupID: String?
-    public let parseSource: String?
-    public let routeToDispatchMs: Double?
-    public let jsCaptureMs: Double?
-    public let evalJsMs: Double?
+    public let routeToDispatchMs, jsCaptureMs, evalJsMs: Double?
     public let recentBridgeErrors: [CaptureBridgeRecentError]
     public let parseMeta: [String: String]
-    public let priorFailureSummary: String?
     public let prePersistedRawCaptureID: Int64?
+    public let traceContext: ObsTraceContext?
 
     public init(
         runId: String = UUID().uuidString.lowercased(), sourceUrl: String, pageKind: String,
@@ -100,49 +77,36 @@ public struct CaptureRunContext: Sendable {
         completenessTier: Int = 0, parseMs: Double = 0, payloadBytes: Int = 0,
         parseErrorCode: String? = nil, parseErrorDetail: String? = nil,
         parseDiagnostics: [CaptureParseDiagnostic] = [], bridgeDiagnostics: [String: Int] = [:],
-        rawPayloadData: Data? = nil,
-        attemptGroupID: String? = nil, parseSource: String? = nil,
+        rawPayloadData: Data? = nil, attemptGroupID: String? = nil, parseSource: String? = nil,
         routeToDispatchMs: Double? = nil, jsCaptureMs: Double? = nil, evalJsMs: Double? = nil,
         recentBridgeErrors: [CaptureBridgeRecentError] = [], parseMeta: [String: String] = [:],
-        priorFailureSummary: String? = nil, prePersistedRawCaptureID: Int64? = nil
+        priorFailureSummary: String? = nil, prePersistedRawCaptureID: Int64? = nil,
+        traceContext: ObsTraceContext? = nil
     ) {
+        func nonEmpty(_ s: String?) -> String? { let t = s?.webTrimmed; return (t?.isEmpty == false) ? t : nil }
+        func nonNeg(_ v: Double?) -> Double? { v.flatMap { $0.isFinite ? max(0, $0) : nil } }
         self.runId = runId.isEmpty ? UUID().uuidString.lowercased() : runId
-        self.sourceUrl = sourceUrl
-        self.pageKind = pageKind
-        self.captureFingerprint = captureFingerprint
+        self.sourceUrl = sourceUrl; self.pageKind = pageKind; self.captureFingerprint = captureFingerprint
         self.triggerSource = triggerSource.isEmpty ? "unknown" : triggerSource
-        self.completenessTier = max(0, completenessTier)
-        self.parseMs = max(0, parseMs.isFinite ? parseMs : 0)
-        self.payloadBytes = max(0, payloadBytes)
-        self.parseErrorCode = parseErrorCode
-        self.parseErrorDetail = parseErrorDetail
-        self.parseDiagnostics = parseDiagnostics
-        self.bridgeDiagnostics = bridgeDiagnostics
-        self.rawPayloadData = rawPayloadData
-        let trimmedGroup = attemptGroupID?.webTrimmed
-        self.attemptGroupID = (trimmedGroup?.isEmpty == false) ? trimmedGroup : nil
-        let trimmedSource = parseSource?.webTrimmed
-        self.parseSource = (trimmedSource?.isEmpty == false) ? trimmedSource : nil
-        self.routeToDispatchMs = routeToDispatchMs.flatMap { $0.isFinite ? max(0, $0) : nil }
-        self.jsCaptureMs = jsCaptureMs.flatMap { $0.isFinite ? max(0, $0) : nil }
-        self.evalJsMs = evalJsMs.flatMap { $0.isFinite ? max(0, $0) : nil }
-        self.recentBridgeErrors = recentBridgeErrors
-        self.parseMeta = parseMeta
-        let trimmedPrior = priorFailureSummary?.webTrimmed
-        self.priorFailureSummary = (trimmedPrior?.isEmpty == false) ? trimmedPrior : nil
-        self.prePersistedRawCaptureID = prePersistedRawCaptureID
+        self.completenessTier = max(0, completenessTier); self.parseMs = max(0, parseMs.isFinite ? parseMs : 0)
+        self.payloadBytes = max(0, payloadBytes); self.parseErrorCode = parseErrorCode; self.parseErrorDetail = parseErrorDetail
+        self.parseDiagnostics = parseDiagnostics; self.bridgeDiagnostics = bridgeDiagnostics; self.rawPayloadData = rawPayloadData
+        self.attemptGroupID = nonEmpty(attemptGroupID); self.parseSource = nonEmpty(parseSource)
+        self.routeToDispatchMs = nonNeg(routeToDispatchMs); self.jsCaptureMs = nonNeg(jsCaptureMs); self.evalJsMs = nonNeg(evalJsMs)
+        self.recentBridgeErrors = recentBridgeErrors; self.parseMeta = parseMeta
+        self.priorFailureSummary = nonEmpty(priorFailureSummary); self.prePersistedRawCaptureID = prePersistedRawCaptureID
+        self.traceContext = traceContext
     }
 
     fileprivate init(
         runId: String, sourceUrl: String, fingerprint: String, triggerSource: String, payloadData: Data,
         parseResult: CaptureParseResult, evalJsMs: Double? = nil, attemptGroupIDFallback: String? = nil,
-        priorFailureSummary: String? = nil, prePersistedRawCaptureID: Int64? = nil
+        priorFailureSummary: String? = nil, prePersistedRawCaptureID: Int64? = nil,
+        traceContext: ObsTraceContext? = nil
     ) {
         let t = parseResult.bridgeTelemetry
         var mergedMeta = parseResult.parseMeta
-        if let t {
-            for (k, v) in t.totalDiagnosticsMap where v > 0 { mergedMeta["bridge_\(k)"] = "\(v)" }
-        }
+        if let t { for (k, v) in t.totalDiagnosticsMap where v > 0 { mergedMeta["bridge_\(k)"] = "\(v)" } }
         self.init(
             runId: runId, sourceUrl: sourceUrl, pageKind: parseResult.pageKind, captureFingerprint: fingerprint,
             triggerSource: triggerSource, completenessTier: t?.completenessTier ?? 0,
@@ -152,7 +116,8 @@ public struct CaptureRunContext: Sendable {
             attemptGroupID: t?.attemptGroupID ?? attemptGroupIDFallback, parseSource: parseResult.parseSource,
             routeToDispatchMs: t?.routeToDispatchMs, jsCaptureMs: t?.jsCaptureMs, evalJsMs: evalJsMs,
             recentBridgeErrors: t?.recentErrors ?? [], parseMeta: mergedMeta,
-            priorFailureSummary: priorFailureSummary, prePersistedRawCaptureID: prePersistedRawCaptureID
+            priorFailureSummary: priorFailureSummary, prePersistedRawCaptureID: prePersistedRawCaptureID,
+            traceContext: traceContext
         )
     }
 
@@ -160,19 +125,16 @@ public struct CaptureRunContext: Sendable {
         var meta = parseMeta
         if !triggerSource.isEmpty && triggerSource != "unknown" { meta["trigger_source"] = triggerSource }
         if completenessTier > 0 { meta["completeness_tier"] = "\(completenessTier)" }
-        if let routeToDispatchMs { meta["route_to_dispatch_ms"] = String(format: "%.2f", routeToDispatchMs) }
-        if let jsCaptureMs { meta["js_capture_ms"] = String(format: "%.2f", jsCaptureMs) }
-        if let evalJsMs { meta["eval_js_ms"] = String(format: "%.2f", evalJsMs) }
-        if !recentBridgeErrors.isEmpty, let encoded = ObsCompactJSON.encode(recentBridgeErrors) {
-            meta["recent_bridge_errors"] = encoded
+        for (k, v) in [("route_to_dispatch_ms", routeToDispatchMs), ("js_capture_ms", jsCaptureMs), ("eval_js_ms", evalJsMs)] {
+            if let v { meta[k] = String(format: "%.2f", v) }
         }
+        if !recentBridgeErrors.isEmpty, let encoded = ObsCompactJSON.encode(recentBridgeErrors) { meta["recent_bridge_errors"] = encoded }
         if let priorFailureSummary, !priorFailureSummary.isEmpty { meta["prior_failure"] = priorFailureSummary }
         if let prePersistedRawCaptureID { meta["pre_persisted_raw_capture_id"] = "\(prePersistedRawCaptureID)" }
         for (k, v) in bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
+        if let traceContext { for (k, v) in traceContext.metaFields() { meta[k] = v } }
         for (k, v) in extra { meta[k] = v }
-        for redundantKey in ["attempt_group_id", "parse_source", "saved_log_id", "target_table"] {
-            meta.removeValue(forKey: redundantKey)
-        }
+        for k in ["attempt_group_id", "parse_source", "saved_log_id", "target_table"] { meta.removeValue(forKey: k) }
         return ObsCompactJSON.encodeDictionary(meta)
     }
 }
@@ -316,44 +278,37 @@ public final class KoolearnWebController: ObservableObject {
 
     private typealias ActiveAutoCaptureRunMeta = (
         generation: UInt64, runId: String, sourceUrl: String, fingerprint: String, payloadBytes: Int, triggerSource: String,
-        attemptGroupID: String?
+        attemptGroupID: String?, traceSpan: ObsActiveSpan?
     )
 
+    private struct RecentAutoCaptureReceipt {
+        let canonicalKey, fingerprint, contentDigest: String
+        let richnessScore, partCount, questionCount: Int
+        let isWriting, isSpeaking: Bool
+    }
+
     private let userDefaults: UserDefaults
-    private var attachmentStore: AttachmentStore?
-    private var databaseManager: DatabaseManager?
-    private var webView: KoolearnFocusWebView?
-    private var navigationBridge: WebViewNavigationDelegate?
+    private var attachmentStore: AttachmentStore?, databaseManager: DatabaseManager?
+    private var webView: KoolearnFocusWebView?, navigationBridge: WebViewNavigationDelegate?, cookieObserver: WeakCookieStoreObserver?
     private var observations: [NSKeyValueObservation] = []
-    private var compiledRuleList: WKContentRuleList?
-    private var ruleListLoadTask: Task<WKContentRuleList?, Never>?
+    private var compiledRuleList: WKContentRuleList?, ruleListLoadTask: Task<WKContentRuleList?, Never>?
     private var managedTasks: [ManagedTaskSlot: (id: UUID, task: Task<Void, Never>)] = [:]
-    private var loginAuthConfirmedValue: Bool?
-    private var loginAuthConfirmedGeneration: UInt64 = 0
-    private var navigationGeneration: UInt64 = 0
-    private var injectedGeistFontGeneration: UInt64 = 0
-    private var lastBridgeLoginMessageGeneration: UInt64 = 0
-    private var explicitLoadGeneration: UInt64 = 0
-    private var autoCaptureParseGeneration: UInt64 = 0
-    private var isAwaitingLoginCompletion = false
-    private var isWindowVisible = true
-    private var didCommitCurrentNavigation = false
-    private var didLastNavigationFail = false
-    private var needsLoginStateCheckWhenVisible = false
-    private var cookieObserver: WeakCookieStoreObserver?
+    private var loginAuthConfirmedValue: Bool?, lastInstalledPureMode: Bool?
+    private var loginAuthConfirmedGeneration: UInt64 = 0, navigationGeneration: UInt64 = 0, injectedGeistFontGeneration: UInt64 = 0
+    private var lastBridgeLoginMessageGeneration: UInt64 = 0, explicitLoadGeneration: UInt64 = 0, autoCaptureParseGeneration: UInt64 = 0
+    private var isAwaitingLoginCompletion = false, isWindowVisible = true, didCommitCurrentNavigation = false
+    private var didLastNavigationFail = false, needsLoginStateCheckWhenVisible = false
     private var lastSurfaceLeaveMemoryTrimUptime: TimeInterval = -1000
     private var lastSyncedPureMode: (gen: UInt64, url: URL?, enabled: Bool?) = (0, nil, nil)
-    private var pendingURL: URL?
-    private var lastLoadedURL: URL?
-    private var marketingRedirectTimestamps: [Date] = []
-    private var contentProcessCrashTimestamps: [Date] = []
+    private var pendingURL: URL?, lastLoadedURL: URL?
+    private var marketingRedirectTimestamps: [Date] = [], contentProcessCrashTimestamps: [Date] = []
     private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]
     private var activeAutoCaptureParseMeta: [String: ActiveAutoCaptureRunMeta] = [:]
+    private var recentAutoCaptureByCanonicalKey: [String: RecentAutoCaptureReceipt] = [:], recentAutoCaptureOrder: [String] = []
     private var lastAutoCapturePayloadForFailure: (routeKey: String, fingerprint: String, payloadData: Data)?
     private var lastAttemptGroupByRoute: (gen: UInt64, routeKey: String, groupID: String)?
     private var persistedFailureRawKeys: Set<String> = []
-    private var lastRecordedNavHostPath = ""
-    private var lastPrefetchRouteKey = ""
+    private var lastRecordedNavHostPath = "", lastPrefetchRouteKey = ""
     private var activeProactivePrefetchTasks: [UUID: Task<Void, Never>] = [:]
     private let teardownBox = WebViewTeardownBox()
 
@@ -414,22 +369,35 @@ public final class KoolearnWebController: ObservableObject {
         if activeTab != inferred { activeTab = inferred }
     }
 
-    private func clearLoginAuthConfirmation() {
-        loginAuthConfirmedGeneration = 0
-        loginAuthConfirmedValue = nil
+    private func clearLoginAuthConfirmation() { loginAuthConfirmedGeneration = 0; loginAuthConfirmedValue = nil }
+    private func clearFailureCache() { lastAutoCapturePayloadForFailure = nil; persistedFailureRawKeys.removeAll() }
+    private func clearRecentAutoCaptureCache() { recentAutoCaptureByCanonicalKey.removeAll(); recentAutoCaptureOrder.removeAll() }
+
+    private func recordRecentAutoCaptureReceipt(_ receipt: RecentAutoCaptureReceipt) {
+        if recentAutoCaptureByCanonicalKey[receipt.canonicalKey] == nil { recentAutoCaptureOrder.append(receipt.canonicalKey) }
+        recentAutoCaptureByCanonicalKey[receipt.canonicalKey] = receipt
+        while recentAutoCaptureByCanonicalKey.count > 128, !recentAutoCaptureOrder.isEmpty {
+            recentAutoCaptureByCanonicalKey.removeValue(forKey: recentAutoCaptureOrder.removeFirst())
+        }
     }
 
-    private func clearFailureCache() {
-        lastAutoCapturePayloadForFailure = nil
-        persistedFailureRawKeys.removeAll()
+    private func invalidateRecentAutoCapture(forFingerprint fingerprint: String) {
+        let normFp = CaptureCanonicalIdentity.normalizeFingerprint(fingerprint)
+        let alias = CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: fingerprint)
+        let toRemove = Set(recentAutoCaptureByCanonicalKey.compactMap { key, val -> String? in
+            if key == alias || key == normFp || val.fingerprint == fingerprint
+                || CaptureCanonicalIdentity.normalizeFingerprint(val.fingerprint) == normFp
+                || (alias != nil && CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: val.fingerprint) == alias) { return key }
+            return nil
+        })
+        guard !toRemove.isEmpty else { return }
+        toRemove.forEach { recentAutoCaptureByCanonicalKey.removeValue(forKey: $0) }
+        recentAutoCaptureOrder.removeAll { toRemove.contains($0) }
     }
 
     private func resetNavigationState(reason: String, resetLoginAuth: Bool = false, clearFailureState: Bool = true) {
-        activeSelectionClip = nil
-        didCommitCurrentNavigation = false
-        navigationGeneration &+= 1
-        injectedGeistFontGeneration = 0
-        lastBridgeLoginMessageGeneration = 0
+        activeSelectionClip = nil; didCommitCurrentNavigation = false; navigationGeneration &+= 1
+        injectedGeistFontGeneration = 0; lastBridgeLoginMessageGeneration = 0
         if resetLoginAuth { clearLoginAuthConfirmation() }
         if clearFailureState { clearFailureCache() }
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: reason)
@@ -491,6 +459,7 @@ public final class KoolearnWebController: ObservableObject {
     public func reload() {
         webProcessTerminatedNeedsManualReload = false
         didLastNavigationFail = false
+        clearRecentAutoCaptureCache()
         resetNavigationState(reason: "reload")
         recordPracticeNavEvent(action: "reload", url: webView?.url ?? currentURL, tab: activeTab)
         onExplicitReload?()
@@ -502,6 +471,7 @@ public final class KoolearnWebController: ObservableObject {
     private func prepareWebViewForRecovery(_ webView: WKWebView) {
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         webView.pageZoom = CGFloat(pageZoom)
+        lastInstalledPureMode = nil
         installUserScripts(on: webView.configuration.userContentController, pureModeEnabled: isPureModeEnabled)
     }
 
@@ -515,6 +485,11 @@ public final class KoolearnWebController: ObservableObject {
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         didLastNavigationFail = false
         resetNavigationState(reason: "web_process_manual_recovery", resetLoginAuth: true)
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .network, source: "KoolearnWebController", code: "web_process_manual_recovery",
+            message: "Manual recovery triggered after web process termination", recovery: .reloadWeb,
+            extra: ["has_webview": webView != nil ? "true" : "false"]
+        )
         guard let webView else { return load(url: recoveryTargetURL(for: nil)) }
         prepareWebViewForRecovery(webView)
         attachPureModeRuleListIfNeeded(to: webView)
@@ -550,31 +525,19 @@ public final class KoolearnWebController: ObservableObject {
       const out = {};
       try {
         const b = window.__ieltsWorkbenchBridge;
-        if (b && typeof b.getCacheStats === "function") out.cache_before = b.getCacheStats();
-        if (b && typeof b.pruneMemoryCaches === "function") out.cache_after = b.pruneMemoryCaches();
+        if (typeof b?.getCacheStats === "function") out.cache_before = b.getCacheStats();
+        if (typeof b?.pruneMemoryCaches === "function") out.cache_after = b.pruneMemoryCaches();
       } catch (_) {}
       try {
-        if (typeof window.__ieltsWorkbenchPrunePurifierCaches === "function") window.__ieltsWorkbenchPrunePurifierCaches();
-        const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function"
-          ? window.__ieltsWorkbenchGetPurifierStats()
-          : window.__ieltsWbPurifierStats;
-        if (p && typeof p === "object") {
-          out.purifier = {
-            totalRuns: Number(p.totalRuns || 0),
-            fullScans: Number(p.fullScans || 0),
-            incrementalScans: Number(p.incrementalScans || 0),
-            observerCallbacks: Number(p.observerCallbacks || 0),
-            totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
-            pausedSwipersCount: Number(p.pausedSwipersCount || 0),
-            errors: Number(p.errors || 0),
-            lastError: String(p.lastError || "").slice(0, 120)
-          };
-        }
+        window.__ieltsWorkbenchPrunePurifierCaches?.();
+        const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function" ? window.__ieltsWorkbenchGetPurifierStats() : window.__ieltsWbPurifierStats;
+        if (p && typeof p === "object") out.purifier = {
+          totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
+          observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
+          pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
+        };
       } catch (_) {}
-      try {
-        const obs = window.__ieltsWorkbenchDomObserver;
-        if (obs && typeof obs.getStats === "function") out.dom_observer = obs.getStats();
-      } catch (_) {}
+      try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
       return JSON.stringify(out);
     })();
     """
@@ -582,6 +545,7 @@ public final class KoolearnWebController: ObservableObject {
     public func handleMemoryPressure() {
         cancelSurfaceLeaveMemoryTrim()
         lastAutoCapturePayloadForFailure = nil
+        clearRecentAutoCaptureCache()
         Self.cachedGeistWebFontScriptSource = nil
         KoolearnMediaDownloader.clearResolvedURLCache()
         if let webView {
@@ -733,7 +697,10 @@ public final class KoolearnWebController: ObservableObject {
         let trimmedFp = fingerprint.webTrimmed
         guard !trimmedFp.isEmpty else { return }
         let normStatus = status.webTrimmed
-        if normStatus.lowercased() == "accepted", let cached = lastAutoCapturePayloadForFailure {
+        let lowerStatus = normStatus.lowercased()
+        if lowerStatus == "incomplete" {
+            invalidateRecentAutoCapture(forFingerprint: trimmedFp)
+        } else if lowerStatus == "accepted", let cached = lastAutoCapturePayloadForFailure {
             let routeKey = Self.canonicalPrefetchRouteKey(for: currentURL)
             if cached.fingerprint == trimmedFp || cached.fingerprint.isEmpty
                 || (!routeKey.isEmpty && cached.routeKey == routeKey) { lastAutoCapturePayloadForFailure = nil }
@@ -747,27 +714,28 @@ public final class KoolearnWebController: ObservableObject {
         evalJS(script, in: webView) { this, _, result, error in
             if let error {
                 let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
-                Self.logger.warning(
-                    "notifyAutoCaptureResult eval failed (status=\(normStatus, privacy: .public)): \(desc, privacy: .public)"
-                )
-                this.recordWebHealthEvent(
-                    entityType: "bridge_ipc", entityId: "notify_auto_capture_result_failed", url: activeURL,
-                    meta: ["event": "notify_auto_capture_result_failed", "status": normStatus, "error_detail": desc]
-                )
+                Self.logger.warning("notifyAutoCaptureResult eval failed (status=\(normStatus, privacy: .public)): \(desc, privacy: .public)")
+                this.recordWebHealthEvent(entityType: "bridge_ipc", entityId: "notify_auto_capture_result_failed", url: activeURL,
+                                          meta: ["event": "notify_auto_capture_result_failed", "status": normStatus, "error_detail": desc])
             } else if (result as? String) == "bridge_missing" {
-                Self.logger.warning(
-                    "notifyAutoCaptureResult skipped because capture bridge is missing (status=\(normStatus, privacy: .public))"
-                )
-                this.recordWebHealthEvent(
-                    entityType: "bridge_ipc", entityId: "notify_auto_capture_result_bridge_missing", url: activeURL,
-                    meta: ["event": "notify_auto_capture_result_bridge_missing", "status": normStatus]
-                )
+                Self.logger.warning("notifyAutoCaptureResult skipped because capture bridge is missing (status=\(normStatus, privacy: .public))")
+                this.recordWebHealthEvent(entityType: "bridge_ipc", entityId: "notify_auto_capture_result_bridge_missing", url: activeURL,
+                                          meta: ["event": "notify_auto_capture_result_bridge_missing", "status": normStatus])
             }
         }
     }
 
     public func retryAutoCapture() {
-        guard let webView else { return }
+        clearRecentAutoCaptureCache()
+        let hp = Self.hostPath(for: webView?.url ?? currentURL)
+        let extra: [String: String]? = hp.combined.isEmpty ? nil : ["host_path": hp.combined]
+        guard let webView else {
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .capture, source: "KoolearnWebController", code: "auto_capture_retry_no_webview",
+                message: "Auto-capture retry requested without active web view", recovery: .retry, extra: extra
+            )
+            return
+        }
         let script = """
         (() => {
           if (typeof window.__ieltsWorkbenchBridge?.retryAutoCapture === "function") {
@@ -777,7 +745,17 @@ public final class KoolearnWebController: ObservableObject {
         })();
         """
         evalJS(script, in: webView) { this, wv, result, error in
-            guard !(error == nil && (result as? String) == "retried") else { return }
+            if error == nil && (result as? String) == "retried" {
+                this.observabilityRecorder?.recordErrorAndRecovery(
+                    category: .capture, source: "KoolearnWebController", code: "auto_capture_retry",
+                    message: "Auto-capture retry dispatched via capture bridge", recovery: .retry, extra: extra
+                )
+                return
+            }
+            this.observabilityRecorder?.recordErrorAndRecovery(
+                category: .capture, source: "KoolearnWebController", code: "auto_capture_retry_reload",
+                message: "Capture bridge unavailable during retry; reloading web view", recovery: .reloadWeb, extra: extra
+            )
             this.cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: "fingerprint_reset")
             wv.evaluateJavaScript(Self.bridgeInvokeJS("resetFingerprint", args: ["undefined"]), completionHandler: nil)
             this.reload()
@@ -792,6 +770,8 @@ public final class KoolearnWebController: ObservableObject {
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: "teardown")
         cancelProactivePrefetchTasks()
         clearFailureCache()
+        clearRecentAutoCaptureCache()
+        lastInstalledPureMode = nil
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         if let wv = webView {
@@ -995,16 +975,54 @@ public final class KoolearnWebController: ObservableObject {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
 
+    private func injectLateCaptureBridge(
+        in webView: WKWebView, caller: String, prefix: String, url: URL?, withTimeout: Bool
+    ) async -> (injected: Bool, errorDetail: String?) {
+        guard let injectScript = Self.lateCaptureBridgeScript else {
+            Self.logger.warning("\(caller, privacy: .public) late capture bridge skipped: source missing on disk")
+            recordWebHealthEvent(
+                entityType: "script", entityId: "late_bridge_source_missing", url: url,
+                meta: ["event": "late_bridge_source_missing", "caller": caller]
+            )
+            return (false, nil)
+        }
+        do {
+            if withTimeout { _ = try await evaluateStringResultWithTimeout(webView: webView, script: injectScript) }
+            else { _ = try await webView.evaluateJavaScript(injectScript) }
+            let okId = "\(prefix)late_bridge_injected"
+            recordWebHealthEvent(entityType: "script", entityId: okId, url: url, meta: ["event": okId, "status": "ok"])
+            return (true, nil)
+        } catch {
+            let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+            let failId = "\(prefix)late_bridge_inject_failed"
+            Self.logger.warning("\(caller, privacy: .public) late capture bridge install failed: \(desc, privacy: .public)")
+            recordWebHealthEvent(
+                entityType: "script", entityId: failId, url: url,
+                meta: ["event": failId, "error_detail": desc],
+                recentErrorCode: failId, recentErrorMessage: "\(caller) late capture bridge install failed: \(desc)"
+            )
+            return (false, desc)
+        }
+    }
+
     public func captureCurrentPageWithContext() async throws -> (draft: CaptureDraft, context: CaptureRunContext) {
         let runId = UUID().uuidString.lowercased()
         let activeURL = webView?.url ?? currentURL
         let activeUrlString = activeURL?.absoluteString ?? ""
         let fallbackAttemptGroupID = resolveAttemptGroupID(explicit: nil, for: activeURL)
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "manual_capture", kind: .captureStage, attributes: ["trigger": "manual_capture", "run_id": runId],
+            persistPerfSample: false
+        )
         func failManual(
             _ outcome: ObsCaptureOutcome, code: String, detail: String? = nil, evalJsMs: Double? = nil, error: Error
         ) throws -> Never {
             var meta: [String: String] = ["trigger_source": "manual_capture"]
             if let evalJsMs, evalJsMs.isFinite { meta["eval_js_ms"] = String(format: "%.2f", max(0, evalJsMs)) }
+            if let traceFields = traceSpan?.context.metaFields() {
+                for (k, v) in traceFields { meta[k] = v }
+            }
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": code])
             recordFailureRun(
                 runId: runId, sourceUrl: activeUrlString, outcome: outcome, code: code, detail: detail ?? error.localizedDescription,
                 metaJSON: ObsCompactJSON.encodeDictionary(meta), attemptGroupID: fallbackAttemptGroupID
@@ -1022,31 +1040,12 @@ public final class KoolearnWebController: ObservableObject {
         do {
             jsonString = try await evaluateStringResultWithTimeout(webView: webView, script: evalScript)
             if jsonString == nil {
-                if let injectScript = Self.lateCaptureBridgeScript {
-                    do {
-                        _ = try await evaluateStringResultWithTimeout(webView: webView, script: injectScript)
-                        recordWebHealthEvent(
-                            entityType: "script", entityId: "manual_late_bridge_injected", url: activeURL,
-                            meta: ["event": "manual_late_bridge_injected", "status": "ok"]
-                        )
-                    } catch {
-                        let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
-                        lateErr = desc
-                        Self.logger.warning("Late capture bridge injection failed: \(desc, privacy: .public)")
-                        recordWebHealthEvent(
-                            entityType: "script", entityId: "manual_late_bridge_inject_failed", url: activeURL,
-                            meta: ["event": "manual_late_bridge_inject_failed", "error_detail": desc],
-                            recentErrorCode: "manual_late_bridge_inject_failed",
-                            recentErrorMessage: "Manual late capture bridge injection failed: \(desc)"
-                        )
-                    }
+                let late = await injectLateCaptureBridge(
+                    in: webView, caller: "manual_capture", prefix: "manual_", url: activeURL, withTimeout: true
+                )
+                lateErr = late.errorDetail
+                if Self.lateCaptureBridgeScript != nil {
                     jsonString = try await evaluateStringResultWithTimeout(webView: webView, script: evalScript)
-                } else {
-                    Self.logger.warning("Manual late capture bridge injection skipped: bridge source missing on disk")
-                    recordWebHealthEvent(
-                        entityType: "script", entityId: "late_bridge_source_missing", url: activeURL,
-                        meta: ["event": "late_bridge_source_missing", "caller": "manual_capture"]
-                    )
                 }
             }
         } catch {
@@ -1061,13 +1060,21 @@ public final class KoolearnWebController: ObservableObject {
         guard let payloadData = payloadString.data(using: .utf8) else {
             try failManual(.parseError, code: "invalid_capture_payload_utf8", evalJsMs: evalJsMs, error: KoolearnWebError.invalidCapturePayload)
         }
+        let recorder = observabilityRecorder
+        let traceCtx = traceSpan?.context
         let parseResult = await Task.detached(priority: .userInitiated) {
-            KoolearnCaptureParser.parseWithDiagnostics(payloadData: payloadData)
+            KoolearnCaptureParser.parseWithDiagnostics(
+                payloadData: payloadData, observabilityRecorder: recorder, trace: traceCtx, runId: runId
+            )
         }.value
         let resolvedSourceUrl = parseResult.sourceUrl.isEmpty ? activeUrlString : parseResult.sourceUrl
-        let resolvedURL = URL(string: resolvedSourceUrl) ?? activeURL
         let resolvedAttemptGroupID = resolveAttemptGroupID(
-            explicit: parseResult.bridgeTelemetry?.attemptGroupID, for: resolvedURL
+            explicit: parseResult.bridgeTelemetry?.attemptGroupID, for: URL(string: resolvedSourceUrl) ?? activeURL
+        )
+        recorder?.recordCaptureStage(
+            stage: .bridgeExtract, durationMs: parseResult.bridgeTelemetry?.jsCaptureMs ?? evalJsMs,
+            runId: runId, pageKind: parseResult.pageKind, attemptGroupId: resolvedAttemptGroupID,
+            trace: traceCtx, extra: ["trigger_source": "manual_capture"]
         )
         let resolvedFp = Self.captureFingerprint(for: parseResult.draft, fallback: parseResult.outerFingerprint)
         let isInvalidJSON = (parseResult.errorCode == "invalid_json" || parseResult.errorCode == "invalid_json_root")
@@ -1078,20 +1085,23 @@ public final class KoolearnWebController: ObservableObject {
             runId: runId, sourceUrl: resolvedSourceUrl, fingerprint: resolvedFp,
             triggerSource: "manual_capture", payloadData: payloadData, parseResult: parseResult,
             evalJsMs: evalJsMs, attemptGroupIDFallback: resolvedAttemptGroupID,
-            priorFailureSummary: priorFailureSummary
+            priorFailureSummary: priorFailureSummary, traceContext: traceCtx
         )
         _ = recordInvalidJSONFailureIfNeeded(
-            parseResult: parseResult, context: context, fp: resolvedFp, payloadData: payloadData,
-            persistRaw: false
+            parseResult: parseResult, context: context, fp: resolvedFp, payloadData: payloadData, persistRaw: false
         )
+        _ = traceSpan?.end(status: isInvalidJSON ? .error : .ok, attributes: ["page_kind": parseResult.pageKind])
         scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
         return (parseResult.draft, context)
     }
 
     nonisolated public func cacheRemoteMediaWithDiagnostics(
-        _ draft: CaptureDraft, attachmentStore: AttachmentStore
+        _ draft: CaptureDraft, attachmentStore: AttachmentStore,
+        trace: ObsTraceContext? = nil, runId: String? = nil
     ) async -> KoolearnMediaDownloader.MediaCacheOutcome {
-        await KoolearnMediaDownloader.cacheMediaIfNeeded(for: draft, attachmentStore: attachmentStore)
+        await KoolearnMediaDownloader.cacheMediaIfNeeded(
+            for: draft, attachmentStore: attachmentStore, trace: trace, runId: runId
+        )
     }
 
     internal func getOrCreateWebView() -> WKWebView {
@@ -1220,6 +1230,7 @@ public final class KoolearnWebController: ObservableObject {
               !(s.count >= 3 && s[0] == "ielts" && ["mock", "newmock", "paper"].contains(s[1]) && s[2] == "result")
         else { return false }
         return s.contains("result") || s.contains("analysis") || s.contains("report")
+            || (s.count >= 3 && s[0] == "ielts" && ["listen", "read", "write"].contains(s[1]) && s[2] == "detail")
     }
 
     private func syncBridgeRouteFromHost(in webView: WKWebView, url: URL, allowDeferredInstall: Bool = true) {
@@ -1258,34 +1269,12 @@ public final class KoolearnWebController: ObservableObject {
                 if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
                 return
             }
-            guard let injectScript = Self.lateCaptureBridgeScript else {
-                Self.logger.warning("Deferred capture bridge install skipped: bridge source missing on disk")
-                this.recordWebHealthEvent(
-                    entityType: "script", entityId: "late_bridge_source_missing", url: activeURL,
-                    meta: ["event": "late_bridge_source_missing", "caller": "deferred_install"]
-                )
-                return
-            }
             Task { @MainActor [weak this, weak webView] in
                 guard let this, let webView else { return }
-                do {
-                    _ = try await webView.evaluateJavaScript(injectScript)
-                    Self.logger.info("Deferred capture bridge installed via late injection")
-                    this.recordWebHealthEvent(
-                        entityType: "script", entityId: "late_bridge_injected", url: activeURL,
-                        meta: ["event": "late_bridge_injected", "status": "ok"]
-                    )
-                    if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
-                } catch {
-                    let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
-                    Self.logger.warning("Deferred capture bridge install failed: \(desc, privacy: .public)")
-                    this.recordWebHealthEvent(
-                        entityType: "script", entityId: "late_bridge_inject_failed", url: activeURL,
-                        meta: ["event": "late_bridge_inject_failed", "error_detail": desc],
-                        recentErrorCode: "late_bridge_inject_failed",
-                        recentErrorMessage: "Deferred capture bridge install failed: \(desc)"
-                    )
-                }
+                let late = await this.injectLateCaptureBridge(
+                    in: webView, caller: "deferred_install", prefix: "", url: activeURL, withTimeout: false
+                )
+                if late.injected && needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
             }
         }
     }
@@ -1313,11 +1302,8 @@ public final class KoolearnWebController: ObservableObject {
         recordWebHealthEvent(
             entityType: "navigation", entityId: entityId, url: failingURL,
             meta: [
-                "event": "navigation_failed",
-                "provisional": provisional ? "true" : "false",
-                "error_domain": domain,
-                "error_code": "\(code)",
-                "error_detail": desc,
+                "event": "navigation_failed", "provisional": provisional ? "true" : "false",
+                "error_domain": domain, "error_code": "\(code)", "error_detail": desc,
             ],
             recentErrorCode: "\(domain):\(code)",
             recentErrorMessage: "WebKit \(entityId) on \(hp.combined.isEmpty ? "unknown" : hp.combined): \(desc)"
@@ -1357,27 +1343,30 @@ public final class KoolearnWebController: ObservableObject {
         Self.logger.error(
             "WKWebContent process terminated (crashes_in_30s=\(recentCrashCount), manual_recovery=\(triggeredManualRecovery), url=\(sanitizedURL, privacy: .public))"
         )
-        let healthMeta: [String: String] = [
-            "event": "web_content_process_terminated",
-            "url": sanitizedURL,
-            "crashes_in_30s": "\(recentCrashCount)",
-            "needs_manual_reload": triggeredManualRecovery ? "true" : "false",
-            "recovery_mode": triggeredManualRecovery ? "manual" : "auto_backoff",
-            "backoff_ms": "\(backoffMs)",
-        ]
         recordWebHealthEvent(
             entityType: "web_process", entityId: "web_content_process_terminated", url: targetURL,
-            meta: healthMeta,
+            meta: [
+                "event": "web_content_process_terminated", "url": sanitizedURL, "crashes_in_30s": "\(recentCrashCount)",
+                "needs_manual_reload": triggeredManualRecovery ? "true" : "false",
+                "recovery_mode": triggeredManualRecovery ? "manual" : "auto_backoff", "backoff_ms": "\(backoffMs)",
+            ],
             recentErrorCode: triggeredManualRecovery ? "web_process_terminated_manual" : "web_process_terminated",
             recentErrorMessage: "WKWebContent terminated (\(recentCrashCount)x in 30s, manual=\(triggeredManualRecovery)) on \(hp.combined.isEmpty ? sanitizedURL : hp.combined)"
         )
         observabilityRecorder?.recordPerfSample(
             kind: .stability, metricName: ObsPerfMetricName.crashCount, value: 1.0, unit: "count",
             meta: [
-                "source": "wk_web_content",
+                "source": "wk_web_content", "crashes_in_30s": "\(recentCrashCount)",
+                "needs_manual_reload": triggeredManualRecovery ? "true" : "false", "url": sanitizedURL,
+            ]
+        )
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .network, source: "KoolearnWebController",
+            code: triggeredManualRecovery ? "web_process_terminated_manual" : "web_process_terminated",
+            message: "WKWebContent terminated (\(recentCrashCount)x in 30s)", recovery: nil,
+            extra: [
                 "crashes_in_30s": "\(recentCrashCount)",
-                "needs_manual_reload": triggeredManualRecovery ? "true" : "false",
-                "url": sanitizedURL,
+                "recovery_mode": triggeredManualRecovery ? "manual" : "auto_backoff", "backoff_ms": "\(backoffMs)",
             ]
         )
 
@@ -1393,6 +1382,11 @@ public final class KoolearnWebController: ObservableObject {
             self.prepareWebViewForRecovery(webView)
             await self.ensureAndAttachPureModeRuleListIfNeeded(to: webView)
             guard !Task.isCancelled else { return }
+            self.observabilityRecorder?.recordErrorAndRecovery(
+                category: .network, source: "KoolearnWebController", code: "web_process_auto_recovery",
+                message: "Reloading WKWebView after process termination backoff", recovery: .reloadWeb,
+                extra: ["crashes_in_30s": "\(recentCrashCount)", "backoff_ms": "\(backoffMs)"]
+            )
             webView.load(URLRequest(url: targetURL))
         }
     }
@@ -1500,48 +1494,42 @@ public final class KoolearnWebController: ObservableObject {
             meta["eval_error"] = desc
             Self.logger.warning("JS runtime stats read failed (trigger=\(trigger, privacy: .public)): \(desc, privacy: .public)")
         } else if let dict = rawResult.flatMap(WebSharedJSON.decodeDict(from:)) {
+            func copyInts(_ src: [String: Any]?, _ mapping: [(String, String)]) {
+                guard let src else { return }
+                for (k, outK) in mapping { if let v = WebSharedJSON.intValue(src[k]) { meta[outK] = "\(v)" } }
+            }
             if let p = dict["purifier"] as? [String: Any] {
-                if let v = WebSharedJSON.intValue(p["totalRuns"]) { meta["purifier_runs"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(p["fullScans"]) { meta["purifier_full_scans"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(p["incrementalScans"]) { meta["purifier_inc_scans"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(p["observerCallbacks"]) { meta["purifier_obs_callbacks"] = "\(v)" }
+                copyInts(p, [
+                    ("totalRuns", "purifier_runs"), ("fullScans", "purifier_full_scans"),
+                    ("incrementalScans", "purifier_inc_scans"), ("observerCallbacks", "purifier_obs_callbacks"),
+                    ("pausedSwipersCount", "purifier_paused_swipers"),
+                ])
                 if let v = WebSharedJSON.doubleValue(p["totalRunMs"]) { meta["purifier_total_ms"] = String(format: "%.2f", v) }
-                if let v = WebSharedJSON.intValue(p["pausedSwipersCount"]) { meta["purifier_paused_swipers"] = "\(v)" }
                 if let errs = WebSharedJSON.intValue(p["errors"]) {
                     meta["purifier_errors"] = "\(errs)"
                     if errs > 0 {
                         let lastErr = ObsSanitizer.sanitizeText((p["lastError"] as? String) ?? "", maxLength: 120)
                         if !lastErr.isEmpty { meta["purifier_last_error"] = lastErr }
-                        KoolearnPurifier.logPurifierScriptError(
-                            "trigger=\(trigger) errors=\(errs) last=\(lastErr)"
-                        )
+                        KoolearnPurifier.logPurifierScriptError("trigger=\(trigger) errors=\(errs) last=\(lastErr)")
                     }
                 }
             }
-            if let cb = dict["cache_before"] as? [String: Any] {
-                if let v = WebSharedJSON.intValue(cb["ringCount"]) { meta["cache_ring_before"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(cb["pinnedEntryCount"]) { meta["cache_pinned_before"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(cb["totalApproxBytes"]) { meta["cache_bytes_before"] = "\(v)" }
-            }
-            if let ca = dict["cache_after"] as? [String: Any] {
-                if let v = WebSharedJSON.intValue(ca["ringCount"]) { meta["cache_ring_after"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(ca["pinnedEntryCount"]) { meta["cache_pinned_after"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(ca["totalApproxBytes"]) { meta["cache_bytes_after"] = "\(v)" }
-            }
-            if let obs = dict["dom_observer"] as? [String: Any] {
-                if let v = WebSharedJSON.intValue(obs["bodySubtreeSubscribers"]) { meta["dom_obs_body_subs"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(obs["bodyPortalSubscribers"]) { meta["dom_obs_portal_subs"] = "\(v)" }
-                if let v = WebSharedJSON.intValue(obs["containerTargets"]) { meta["dom_obs_containers"] = "\(v)" }
-            }
+            copyInts(dict["cache_before"] as? [String: Any], [
+                ("ringCount", "cache_ring_before"), ("pinnedEntryCount", "cache_pinned_before"), ("totalApproxBytes", "cache_bytes_before"),
+            ])
+            copyInts(dict["cache_after"] as? [String: Any], [
+                ("ringCount", "cache_ring_after"), ("pinnedEntryCount", "cache_pinned_after"), ("totalApproxBytes", "cache_bytes_after"),
+            ])
+            copyInts(dict["dom_observer"] as? [String: Any], [
+                ("bodySubtreeSubscribers", "dom_obs_body_subs"), ("bodyPortalSubscribers", "dom_obs_portal_subs"), ("containerTargets", "dom_obs_containers"),
+            ])
         }
         guard meta.count > 2 else { return }
         recordWebHealthEvent(entityType: "js_runtime", entityId: trigger, url: url, meta: meta)
     }
 
     private static func shortRouteHashHex(_ input: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in input.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return String(format: "%08llx", hash & 0xffff_ffff)
+        String(CaptureCanonicalIdentity.fnv1a64Hex(input).suffix(8))
     }
 
     private func resolveAttemptGroupID(explicit: String?, for url: URL?) -> String? {
@@ -1634,7 +1622,11 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func recordCancelledCaptureRun(meta: ActiveAutoCaptureRunMeta, reason: String) {
-        let metaDict: [String: String] = ["trigger_source": meta.triggerSource]
+        _ = meta.traceSpan?.end(status: .cancelled, attributes: ["reason": reason])
+        var metaDict: [String: String] = ["trigger_source": meta.triggerSource]
+        if let traceFields = meta.traceSpan?.context.metaFields() {
+            for (k, v) in traceFields { metaDict[k] = v }
+        }
         recordFailureRun(
             runId: meta.runId, sourceUrl: meta.sourceUrl, fp: meta.fingerprint, outcome: .cancelledSuperseded,
             payloadBytes: meta.payloadBytes, code: reason, detail: "Auto-capture parse task cancelled (\(reason)).",
@@ -1663,8 +1655,10 @@ public final class KoolearnWebController: ObservableObject {
         guard let task = activeAutoCaptureParseTasks.removeValue(forKey: key) else { return }
         task.cancel()
         if let meta { recordCancelledCaptureRun(meta: meta, reason: reason) }
-        if notifyIncomplete, !key.hasPrefix("__anonymous:") {
-            notifyAutoCaptureResult(fingerprint: key, status: "incomplete")
+        let notifyFp = meta?.fingerprint ?? ""
+        if notifyIncomplete {
+            let target = !notifyFp.isEmpty ? notifyFp : (key.hasPrefix("__anonymous:") ? "" : key)
+            if !target.isEmpty { notifyAutoCaptureResult(fingerprint: target, status: "incomplete") }
         }
     }
 
@@ -1735,9 +1729,7 @@ public final class KoolearnWebController: ObservableObject {
             if let routeMs = event.routeToDispatchMs { dict["route_to_dispatch_ms"] = routeMs }
             if !event.triggerSource.isEmpty { dict["trigger_source"] = event.triggerSource }
             if !event.bridgeDiagnostics.isEmpty { dict["diagnostics"] = event.bridgeDiagnostics }
-            if !event.recentErrors.isEmpty {
-                dict["recent_errors"] = event.recentErrors.map { ["stage": $0.stage, "name": $0.name, "msg": $0.msg] }
-            }
+            if !event.recentErrors.isEmpty { dict["recent_errors"] = event.recentErrors.map { ["stage": $0.stage, "name": $0.name, "msg": $0.msg] } }
             if !event.detail.isEmpty { dict["detail"] = event.detail }
             return try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])
         }()
@@ -1745,27 +1737,23 @@ public final class KoolearnWebController: ObservableObject {
         if let routeMs = event.routeToDispatchMs { meta["route_to_dispatch_ms"] = String(format: "%.2f", routeMs) }
         if !event.triggerSource.isEmpty { meta["trigger_source"] = event.triggerSource }
         if !event.detail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(event.detail, maxLength: 160) }
-        if !event.recentErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(event.recentErrors) {
-            meta["recent_bridge_errors"] = encodedErrors
-        }
+        if !event.recentErrors.isEmpty, let encoded = ObsCompactJSON.encode(event.recentErrors) { meta["recent_bridge_errors"] = encoded }
         for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
-        let suffix = event.detail.isEmpty ? "" : ": \(event.detail)"
         let anomaly = CaptureQualityAnomaly(
             code: event.reason, severity: "error",
-            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(suffix)."
+            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(event.detail.isEmpty ? "" : ": \(event.detail)")."
         )
         let pageKind = event.pageKind.isEmpty ? "unknown" : event.pageKind
         recordFailureRun(
             sourceUrl: event.url, pageKind: pageKind, fp: event.fingerprint, outcome: .incomplete,
-            payloadBytes: cachedRaw?.count ?? 0, code: event.reason,
-            detail: anomaly.message, anomaliesJSON: ObsCompactJSON.encode([anomaly]),
-            metaJSON: ObsCompactJSON.encodeDictionary(meta), rawData: cachedRaw, rawSkillHint: pageKind,
-            dedupKey: "fail|\(routeKey)|\(event.fingerprint)|\(event.reason)",
+            payloadBytes: cachedRaw?.count ?? 0, code: event.reason, detail: anomaly.message,
+            anomaliesJSON: ObsCompactJSON.encode([anomaly]), metaJSON: ObsCompactJSON.encodeDictionary(meta),
+            rawData: cachedRaw, rawSkillHint: pageKind, dedupKey: "fail|\(routeKey)|\(event.fingerprint)|\(event.reason)",
             attemptGroupID: resolvedAttemptGroupID
         )
-        var enrichedEvent = event
-        if enrichedEvent.attemptGroupID == nil { enrichedEvent.attemptGroupID = resolvedAttemptGroupID }
-        onAutoCaptureFailed?(enrichedEvent)
+        var enriched = event
+        if enriched.attemptGroupID == nil { enriched.attemptGroupID = resolvedAttemptGroupID }
+        onAutoCaptureFailed?(enriched)
     }
 
     private func decodeAutoCaptureBody(
@@ -1811,9 +1799,14 @@ public final class KoolearnWebController: ObservableObject {
         if let failureEvent = parseAutoCaptureFailureEvent(from: body) { return handleAutoCaptureFailure(failureEvent) }
         let runId = UUID().uuidString.lowercased()
         let fallbackSourceUrl = currentURL?.absoluteString ?? ""
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "auto_capture", kind: .captureStage, attributes: ["trigger": "auto_capture", "run_id": runId],
+            persistPerfSample: false
+        )
         guard let (payloadData, explicitFingerprint, explicitAttemptGroupID) = decodeAutoCaptureBody(
             body, runId: runId, sourceUrl: fallbackSourceUrl
         ) else {
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": "ipc_decode_failed"])
             return
         }
         let currentRouteKey = Self.canonicalPrefetchRouteKey(for: currentURL)
@@ -1821,15 +1814,24 @@ public final class KoolearnWebController: ObservableObject {
         lastAutoCapturePayloadForFailure = (currentRouteKey, explicitFingerprint, payloadData)
         autoCaptureParseGeneration &+= 1
         let generation = autoCaptureParseGeneration
-        let taskKey = explicitFingerprint.isEmpty ? "__anonymous:\(generation)" : explicitFingerprint
+        let taskKey: String = {
+            guard !explicitFingerprint.isEmpty else { return "__anonymous:\(generation)" }
+            return CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: explicitFingerprint)
+                ?? CaptureCanonicalIdentity.normalizeFingerprint(explicitFingerprint)
+        }()
         cancelAutoCaptureParseTask(forKey: taskKey, notifyIncomplete: false, reason: "superseded_by_newer_payload")
         activeAutoCaptureParseMeta[taskKey] = (
-            generation, runId, fallbackSourceUrl, explicitFingerprint, payloadData.count, "auto_capture", provisionalAttemptGroupID
+            generation, runId, fallbackSourceUrl, explicitFingerprint, payloadData.count, "auto_capture",
+            provisionalAttemptGroupID, traceSpan
         )
+        let recorder = observabilityRecorder
+        let traceCtx = traceSpan?.context
         let taskId = UUID()
         let task = Task { [weak self] in
             let parseResult: CaptureParseResult? = await Task.detached(priority: .userInitiated) {
-                Task.isCancelled ? nil : KoolearnCaptureParser.parseWithDiagnostics(payloadData: payloadData)
+                Task.isCancelled ? nil : KoolearnCaptureParser.parseWithDiagnostics(
+                    payloadData: payloadData, observabilityRecorder: recorder, trace: traceCtx, runId: runId
+                )
             }.value
             guard let self else { return }
             self.teardownBox.removeTask(id: taskId)
@@ -1847,19 +1849,22 @@ public final class KoolearnWebController: ObservableObject {
                 }
                 return
             }
+            let effectiveSpan = activeMeta?.traceSpan ?? traceSpan
             guard let parseResult else {
+                _ = effectiveSpan?.end(status: .error, attributes: ["error_code": "parse_worker_empty_result"])
+                let traceMetaJSON = effectiveSpan.flatMap { ObsCompactJSON.encodeDictionary($0.context.metaFields()) }
                 self.recordFailureRun(
                     runId: runId, sourceUrl: fallbackSourceUrl, fp: resolvedOuterFp, outcome: .parseError,
                     payloadBytes: payloadData.count, code: "parse_worker_empty_result",
-                    detail: "Auto-capture parse worker returned no result.", rawData: payloadData,
-                    dedupKey: "parse|\(currentRouteKey)|\(resolvedOuterFp)|empty",
+                    detail: "Auto-capture parse worker returned no result.", metaJSON: traceMetaJSON,
+                    rawData: payloadData, dedupKey: "parse|\(currentRouteKey)|\(resolvedOuterFp)|empty",
                     attemptGroupID: provisionalAttemptGroupID
                 )
                 return self.notifyIncompleteIfNeeded(resolvedOuterFp)
             }
             self.completeAutoCaptureParse(
                 parseResult: parseResult, runId: runId, fallbackSourceUrl: fallbackSourceUrl,
-                resolvedOuterFp: resolvedOuterFp, payloadData: payloadData
+                resolvedOuterFp: resolvedOuterFp, payloadData: payloadData, traceSpan: effectiveSpan
             )
         }
         activeAutoCaptureParseTasks[taskKey] = task
@@ -1867,7 +1872,8 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func completeAutoCaptureParse(
-        parseResult: CaptureParseResult, runId: String, fallbackSourceUrl: String, resolvedOuterFp: String, payloadData: Data
+        parseResult: CaptureParseResult, runId: String, fallbackSourceUrl: String, resolvedOuterFp: String,
+        payloadData: Data, traceSpan: ObsActiveSpan? = nil
     ) {
         let resolvedSourceUrl = parseResult.sourceUrl.isEmpty ? fallbackSourceUrl : parseResult.sourceUrl
         let resolvedURL = URL(string: resolvedSourceUrl) ?? currentURL
@@ -1881,28 +1887,39 @@ public final class KoolearnWebController: ObservableObject {
             runId: runId, sourceUrl: resolvedSourceUrl, fingerprint: resolvedFp,
             triggerSource: parseResult.bridgeTelemetry?.triggerSource ?? "auto_capture",
             payloadData: payloadData, parseResult: parseResult,
-            attemptGroupIDFallback: resolvedAttemptGroupID
+            attemptGroupIDFallback: resolvedAttemptGroupID, traceContext: traceSpan?.context
         )
+        if let jsCaptureMs = parseResult.bridgeTelemetry?.jsCaptureMs {
+            observabilityRecorder?.recordCaptureStage(
+                stage: .bridgeExtract, durationMs: jsCaptureMs, runId: runId, pageKind: parseResult.pageKind,
+                attemptGroupId: resolvedAttemptGroupID, trace: traceSpan?.context,
+                extra: ["trigger_source": runContext.triggerSource]
+            )
+        }
         if recordInvalidJSONFailureIfNeeded(
             parseResult: parseResult, context: runContext, fp: resolvedOuterFp, payloadData: payloadData,
             dedupKey: "parse|\(routeKey)|\(resolvedOuterFp)|\(parseResult.errorCode ?? "invalid_json")"
-        ) { return notifyIncompleteIfNeeded(resolvedOuterFp) }
-        let info: (title: String, skillHint: String, kindLabel: String)
+        ) {
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": parseResult.errorCode ?? "invalid_json"])
+            return notifyIncompleteIfNeeded(resolvedOuterFp)
+        }
+        let info: (title: String, skillHint: String, kindLabel: String, partCount: Int, questionCount: Int)
         switch parseResult.draft {
-        case .objectiveTest(let o): info = (o.testName, o.skill.rawValue, "objective")
-        case .writing(let w): info = (w.testName, "writing", "writing")
-        case .speaking(let s): info = (s.topicTitle, "speaking", "speaking")
+        case .objectiveTest(let o): info = (o.testName, o.skill.rawValue, "objective", Set(o.items.map(\.part)).count, o.items.count)
+        case .writing(let w): info = (w.testName, "writing", "writing", 1, 1)
+        case .speaking(let s): info = (s.topicTitle, "speaking", "speaking", Set(s.questions.map(\.part)).count, s.questions.count)
         case .snapshot(let snapshot):
             let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil)
             let anomalies = KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: parseResult.diagnostics)
+            let code = parseResult.errorCode ?? "snapshot_fallback"
             recordContextFailure(
-                runContext, outcome: .incomplete, fp: resolvedOuterFp,
-                code: parseResult.errorCode ?? "snapshot_fallback",
+                runContext, outcome: .incomplete, fp: resolvedOuterFp, code: code,
                 detail: parseResult.errorDetail ?? "Auto-capture downgraded to raw snapshot.",
                 qualityJSON: audit.qualityJSON, anomaliesJSON: anomalies, richnessAfter: audit.richnessScore,
                 rawData: payloadData, title: snapshot.pageTitle, skillHint: snapshot.skillHint,
                 dedupKey: "snap|\(routeKey)|\(resolvedOuterFp)"
             )
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": code])
             return notifyIncompleteIfNeeded(resolvedOuterFp)
         }
         guard !resolvedFp.isEmpty else {
@@ -1913,20 +1930,96 @@ public final class KoolearnWebController: ObservableObject {
             let anomalies = KoolearnCaptureParser.mergeAnomaliesJSON(
                 audit: nil, parseDiagnostics: parseResult.diagnostics, extraAnomalies: [anomaly]
             )
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": "empty_fingerprint"])
             return recordContextFailure(
                 runContext, outcome: .parseError, fp: nil, code: "empty_fingerprint", detail: anomaly.message,
                 anomaliesJSON: anomalies, rawData: payloadData, title: info.title, skillHint: info.skillHint,
                 dedupKey: "emptyfp|\(routeKey)|\(info.skillHint)"
             )
         }
-        scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
-        if let handlerWithContext = onAutoCaptureDetectedWithContext { handlerWithContext(parseResult.draft, resolvedFp, runContext) }
-        else {
+        guard let handlerWithContext = onAutoCaptureDetectedWithContext else {
             let kindPart = info.kindLabel == "objective" ? "" : "\(info.kindLabel) "
-            let detail = "Auto-capture handler was not attached when \(kindPart)draft arrived."
-            recordContextFailure(runContext, outcome: .incomplete, fp: resolvedFp, code: "no_auto_capture_handler", detail: detail)
-            notifyAutoCaptureResult(fingerprint: resolvedFp, status: "incomplete")
+            recordContextFailure(
+                runContext, outcome: .incomplete, fp: resolvedFp, code: "no_auto_capture_handler",
+                detail: "Auto-capture handler was not attached when \(kindPart)draft arrived."
+            )
+            _ = traceSpan?.end(status: .error, attributes: ["error_code": "no_auto_capture_handler"])
+            return notifyAutoCaptureResult(fingerprint: resolvedFp, status: "incomplete")
         }
+        let dedupSpan = observabilityRecorder?.startSpan(
+            name: "capture_dedup_check", kind: .captureStage, parent: traceSpan?.context, persistPerfSample: false
+        )
+        let dedupStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let identity = parseResult.canonicalIdentity
+            ?? CaptureCanonicalIdentity.compute(for: parseResult.draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+        let canonicalDedupKey = identity.authoritativeRecordKey
+            ?? (!identity.contentDigest.isEmpty ? "digest:\(identity.canonicalTestKey):\(identity.contentDigest)" : identity.canonicalFingerprint)
+        let audit = CaptureQualityAuditor.audit(draft: parseResult.draft, richnessBefore: nil)
+        let receipt = RecentAutoCaptureReceipt(
+            canonicalKey: canonicalDedupKey, fingerprint: resolvedFp, contentDigest: identity.contentDigest,
+            richnessScore: audit.richnessScore, partCount: info.partCount, questionCount: info.questionCount,
+            isWriting: info.kindLabel == "writing", isSpeaking: info.kindLabel == "speaking"
+        )
+        let previousReceipt = canonicalDedupKey.isEmpty ? nil : recentAutoCaptureByCanonicalKey[canonicalDedupKey]
+        let isSuppressedDuplicate: Bool
+        let dedupOutcome: ObsDedupOutcome
+        let dedupMatchKind: String
+        if let prev = previousReceipt {
+            let isRicherOrChanged = receipt.richnessScore > prev.richnessScore
+                || ((receipt.isWriting || receipt.isSpeaking) && receipt.contentDigest != prev.contentDigest)
+                || (!receipt.isWriting && (receipt.partCount > prev.partCount || receipt.questionCount > prev.questionCount))
+            if !isRicherOrChanged {
+                let isLowerQuality = receipt.richnessScore < prev.richnessScore
+                    || (!receipt.isWriting && (receipt.partCount < prev.partCount || receipt.questionCount < prev.questionCount))
+                isSuppressedDuplicate = true
+                dedupOutcome = isLowerQuality ? .rejectedLowerQuality : .skippedDuplicate
+                dedupMatchKind = isLowerQuality ? "webview_lower_quality" : "webview_canonical_dedup"
+            } else {
+                isSuppressedDuplicate = false
+                dedupOutcome = .upgradedInPlace
+                dedupMatchKind = "webview_canonical_upgrade"
+            }
+        } else {
+            isSuppressedDuplicate = false
+            dedupOutcome = .newRecord
+            dedupMatchKind = "webview_canonical_new"
+        }
+        let dedupCheckMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- dedupStartNs) / 1_000_000.0
+        let dedupTrace = dedupSpan?.context ?? traceSpan?.context
+        _ = dedupSpan?.end(
+            status: isSuppressedDuplicate ? .skippedDuplicate : .ok,
+            attributes: ["outcome": dedupOutcome.rawValue, "match_kind": dedupMatchKind]
+        )
+        observabilityRecorder?.recordCaptureDedup(
+            outcome: dedupOutcome, pageKind: runContext.pageKind, fingerprint: resolvedFp,
+            matchKind: dedupMatchKind, checkMs: dedupCheckMs, trace: dedupTrace,
+            extra: canonicalDedupKey.isEmpty
+                ? ["run_id": runContext.runId]
+                : ["run_id": runContext.runId, "canonical_key": canonicalDedupKey]
+        )
+        if isSuppressedDuplicate {
+            recordFailureRun(
+                runId: runContext.runId, sourceUrl: runContext.sourceUrl, pageKind: runContext.pageKind,
+                fp: resolvedFp, outcome: .skippedDuplicate, parseMs: runContext.parseMs,
+                payloadBytes: runContext.payloadBytes, code: "webview_canonical_dedup",
+                detail: "Skipped duplicate auto-capture matching canonical key \(canonicalDedupKey).",
+                richnessAfter: receipt.richnessScore,
+                metaJSON: runContext.makeMetaJSON(extra: ["skip_reason": "webview_canonical_dedup", "canonical_key": canonicalDedupKey]),
+                attemptGroupID: runContext.attemptGroupID, parseSource: runContext.parseSource
+            )
+            _ = traceSpan?.end(
+                status: .skippedDuplicate, attributes: ["page_kind": runContext.pageKind, "dedup_outcome": dedupOutcome.rawValue]
+            )
+            notifyAutoCaptureResult(fingerprint: resolvedFp, status: "accepted")
+            if !resolvedOuterFp.isEmpty && resolvedOuterFp != resolvedFp {
+                notifyAutoCaptureResult(fingerprint: resolvedOuterFp, status: "accepted")
+            }
+            return
+        }
+        if !canonicalDedupKey.isEmpty { recordRecentAutoCaptureReceipt(receipt) }
+        _ = traceSpan?.end(status: .ok, attributes: ["page_kind": runContext.pageKind, "dedup_outcome": dedupOutcome.rawValue])
+        scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
+        handlerWithContext(parseResult.draft, resolvedFp, runContext)
     }
 
     private func scheduleProactiveTask(dwellNanoseconds: UInt64, work: @escaping @Sendable () async -> Void) {
@@ -1996,7 +2089,12 @@ public final class KoolearnWebController: ObservableObject {
 
     private static func canonicalPrefetchRouteKey(for url: URL?) -> String {
         guard let url else { return "" }
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url.absoluteString }
+        let canon = CaptureCanonicalIdentity.canonicalSourceURL(
+            url.absoluteString, normalizeHost: WebSharedJSON.canonicalPracticeHost
+        )
+        guard var comps = URLComponents(string: canon.isEmpty ? url.absoluteString : canon) else {
+            return canon.isEmpty ? url.absoluteString : canon
+        }
         comps.fragment = nil
         let lowerPath = comps.path.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if lowerPath == "ielts/speak/answer" || (lowerPath.hasPrefix("ielts/speak/") && lowerPath.hasSuffix(".html")),
@@ -2005,7 +2103,7 @@ public final class KoolearnWebController: ObservableObject {
             let filtered = items.filter { !volatile.contains($0.name.lowercased()) }
             comps.queryItems = filtered.isEmpty ? nil : filtered
         }
-        return comps.string ?? url.absoluteString
+        return comps.string ?? canon
     }
 
     private func parseSelectionClipDraft(from dict: [String: Any]) -> SelectionClipDraft? {
@@ -2101,15 +2199,10 @@ public final class KoolearnWebController: ObservableObject {
         awaitingLogin: Bool, extra: [String: String] = [:]
     ) {
         let hp = Self.hostPath(for: webView?.url ?? currentURL)
-        let isNotable = Self.notableAuthReasonTokens.contains(reason) || entityId == "poll_unresolved"
-        if isNotable {
-            Self.logger.warning(
-                "Auth state signal (event=\(entityId, privacy: .public), reason=\(reason, privacy: .public), confidence=\(confidence.rawValue, privacy: .public), host_path=\(hp.combined, privacy: .public))"
-            )
+        if Self.notableAuthReasonTokens.contains(reason) || entityId == "poll_unresolved" {
+            Self.logger.warning("Auth state signal (event=\(entityId, privacy: .public), reason=\(reason, privacy: .public), confidence=\(confidence.rawValue, privacy: .public), host_path=\(hp.combined, privacy: .public))")
         } else {
-            Self.logger.info(
-                "Auth state transition (event=\(entityId, privacy: .public), reason=\(reason, privacy: .public), confidence=\(confidence.rawValue, privacy: .public))"
-            )
+            Self.logger.info("Auth state transition (event=\(entityId, privacy: .public), reason=\(reason, privacy: .public), confidence=\(confidence.rawValue, privacy: .public))")
         }
         guard let recorder = observabilityRecorder else { return }
         var meta = extra
@@ -2117,13 +2210,23 @@ public final class KoolearnWebController: ObservableObject {
         meta["prev_logged_in"] = prevResolved ? (prevLoggedIn ? "true" : "false") : "unresolved"
         meta["resolved"] = hasResolvedLoginState ? "true" : "false"
         meta["confidence"] = confidence.rawValue
-        if !reason.isEmpty { meta["reason"] = reason }
-        if !source.isEmpty { meta["source"] = source }
+        for (k, v) in [("reason", reason), ("source", source), ("host", hp.host), ("path", hp.path), ("host_path", hp.combined)] where !v.isEmpty { meta[k] = v }
         if awaitingLogin { meta["awaiting_login"] = "true" }
-        if !hp.host.isEmpty { meta["host"] = hp.host }
-        if !hp.path.isEmpty { meta["path"] = hp.path }
-        if !hp.combined.isEmpty { meta["host_path"] = hp.combined }
         recorder.recordUIEvent(type: .authState, entityType: "auth", entityId: entityId, meta: meta)
+        let authCode = reason.isEmpty ? entityId : reason
+        if loggedIn == true && (awaitingLogin || (prevResolved && !prevLoggedIn)) {
+            recorder.recordErrorAndRecovery(
+                category: .auth, source: "KoolearnWebController", code: authCode,
+                message: "Auth session restored (\(entityId))", recovery: .reauth, extra: meta
+            )
+        } else if Self.notableAuthReasonTokens.contains(reason) || entityId == "poll_unresolved"
+            || (prevResolved && prevLoggedIn && loggedIn == false)
+        {
+            recorder.recordErrorAndRecovery(
+                category: .auth, source: "KoolearnWebController", code: authCode,
+                message: "Auth state failure or session loss (\(entityId), reason=\(authCode))", recovery: nil, extra: meta
+            )
+        }
     }
 
     private func handleLoginStateMessage(_ body: Any) {
@@ -2287,13 +2390,6 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
-    @discardableResult
-    private func refreshLoginState(
-        in webView: WKWebView, isFinalCheck: Bool = false, awaitingLogin: Bool = false
-    ) async -> Bool {
-        await refreshLoginStateWithReason(in: webView, isFinalCheck: isFinalCheck, awaitingLogin: awaitingLogin).settled
-    }
-
     private func refreshLoginStateWithReason(
         in webView: WKWebView, isFinalCheck: Bool = false, awaitingLogin: Bool = false
     ) async -> (settled: Bool, reason: String) {
@@ -2325,6 +2421,8 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func installUserScripts(on ucc: WKUserContentController, pureModeEnabled: Bool) {
+        if lastInstalledPureMode == pureModeEnabled && !ucc.userScripts.isEmpty { return }
+        lastInstalledPureMode = pureModeEnabled
         ucc.removeAllUserScripts()
         if let bridgeScript = Self.cachedCaptureBridgeUserScript {
             ucc.addUserScript(bridgeScript)
@@ -2545,51 +2643,34 @@ public final class KoolearnWebController: ObservableObject {
 
 private final class WebViewTeardownBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var tasks: [UUID: Task<Void, Never>] = [:]
-    private var observations: [NSKeyValueObservation] = []
+    private var tasks: [UUID: Task<Void, Never>] = [:], observations: [NSKeyValueObservation] = [], messageNames: [String] = []
     private weak var webView: WKWebView?
-    private var messageNames: [String] = []
     private var cookieObserver: WeakCookieStoreObserver?
 
     func insertTask(_ task: Task<Void, Never>, id: UUID) { lock.withLock { tasks[id] = task } }
     func removeTask(id: UUID) { lock.withLock { _ = tasks.removeValue(forKey: id) } }
     func setObservations(_ next: [NSKeyValueObservation]) { lock.withLock { observations = next } }
-
     func register(webView: WKWebView, messageNames: [String], cookieObserver: WeakCookieStoreObserver? = nil) {
-        lock.withLock {
-            self.webView = webView
-            self.messageNames = messageNames
-            self.cookieObserver = cookieObserver
-        }
+        lock.withLock { self.webView = webView; self.messageNames = messageNames; self.cookieObserver = cookieObserver }
     }
-
     private func drainState() -> ([Task<Void, Never>], [NSKeyValueObservation], WKWebView?, [String], WeakCookieStoreObserver?) {
         lock.withLock {
             let snap = (Array(tasks.values), observations, webView, messageNames, cookieObserver)
-            tasks.removeAll()
-            observations.removeAll()
-            webView = nil
-            messageNames.removeAll()
-            cookieObserver = nil
+            tasks.removeAll(); observations.removeAll(); webView = nil; messageNames.removeAll(); cookieObserver = nil
             return snap
         }
     }
-
     func clearAndCancelTasks() { drainState().0.forEach { $0.cancel() } }
-
     @MainActor
     static func detachHandlers(from wv: WKWebView, messageNames: [String], cookieObserver: WeakCookieStoreObserver?) {
         let ucc = wv.configuration.userContentController
         messageNames.forEach { ucc.removeScriptMessageHandler(forName: $0) }
         if let cookieObserver { wv.configuration.websiteDataStore.httpCookieStore.remove(cookieObserver) }
-        wv.navigationDelegate = nil
-        wv.uiDelegate = nil
+        wv.navigationDelegate = nil; wv.uiDelegate = nil
     }
-
     func cleanUpOnDealloc() {
         let (pendingTasks, obs, wv, names, cookieObs) = drainState()
-        pendingTasks.forEach { $0.cancel() }
-        obs.forEach { $0.invalidate() }
+        pendingTasks.forEach { $0.cancel() }; obs.forEach { $0.invalidate() }
         if let wv { Task { @MainActor in Self.detachHandlers(from: wv, messageNames: names, cookieObserver: cookieObs) } }
     }
 }

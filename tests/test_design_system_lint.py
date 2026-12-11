@@ -754,6 +754,18 @@ if pytest is not None:
                     assert not pat.search(code), f"{rel} must not contain SF Symbols ({desc})"
                 assert not forbidden_ds_hue_re.search(code), f"{rel} must not use forbidden multi-hue system colors"
 
+        def test_design_system_additive_polish_primitives_exist(self) -> None:
+            components_dir = DESIGN_SYSTEM_DIR / "Components"
+            for name in ("DSSkeletonBar.swift", "DSInlineDisclosure.swift", "DSProgressHairline.swift", "DSMetricColumn.swift"):
+                assert (components_dir / name).is_file(), f"Missing DesignSystem component: {name}"
+            prim_code = strip_swift_comments_and_strings((DESIGN_SYSTEM_DIR / "Primitives.swift").read_text(encoding="utf-8"))
+            assert "actionTitle: String? = nil" in prim_code
+            assert "detail: String? = nil" in prim_code
+            hairline_code = strip_swift_comments_and_strings((components_dir / "DSProgressHairline.swift").read_text(encoding="utf-8"))
+            assert "struct DSIndeterminateHairline: View" in hairline_code
+            metric_code = strip_swift_comments_and_strings((components_dir / "DSMetricColumn.swift").read_text(encoding="utf-8"))
+            assert "var detail: String? = nil" in metric_code
+
     _LINT_TARGETS: list[tuple[str, Path]] = collect_lint_targets()
     _LINT_PARAMS = [pytest.param(s, p, id=f"{s}__{p.stem}") for s, p in _LINT_TARGETS]
 

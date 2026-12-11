@@ -602,16 +602,20 @@ struct HangObserverProbe {{
 
         for token in (
             "fetchDatabaseHealth()",
+            "fetchSLOReport()",
             "runtimeMetrics()",
             "recorder.stats()",
+            "recentSpans(limit: 30)",
             "recentDiagnosticErrors(limit: 20)",
             "WindowKeyDownMonitor.stats()",
             "ViewsMemoryCacheRegistry.shared",
+            "ObsQueryRuntimeTracker.shared",
+            "RuntimePerfSampler.shared.sample",
             "revealDataDirectoryInFinder()",
             "NSPasteboard.general",
         ):
             assert token in diag_code, f"DiagnosticsSheetView missing {token}"
-        for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"'):
+        for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"', '"概览与 SLO"', '"性能与链路"', '"存储与队列"', '"事件与错误"'):
             assert label in diag_raw, f"DiagnosticsSheetView missing UI label {label}"
 
         app_raw, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
@@ -693,3 +697,84 @@ struct HangObserverProbe {{
 
         _, sampler_code = _read(APP_SOURCES / "Data" / "RuntimePerfSampler.swift")
         assert "OSSignposter(subsystem: ObsLog.subsystem" in sampler_code
+
+    def test_dual_threshold_hitch_and_hang_observer_and_fluidity_stats(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "hitch_hang_observer.db"
+        init_db(db_path, timeout=15.0)
+        swift_code = f"""
+import CoreFoundation
+import Foundation
+import IELTSData
+
+@main
+struct HitchAndHangProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-hitch-probe", flushBatchSize: 50, flushIntervalSeconds: 60.0
+        )
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 25.0, hangThresholdMs: 80.0, hitchCooldownSeconds: 0.0, recorder: recorder
+        ) {{
+            ["tab": "clips"]
+        }}
+        observer.start()
+        let mainRL = CFRunLoopGetMain()
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
+            usleep(40_000)
+        }}
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.12, false)
+
+        CFRunLoopPerformBlock(mainRL, CFRunLoopMode.defaultMode.rawValue) {{
+            usleep(100_000)
+        }}
+        CFRunLoopWakeUp(mainRL)
+        _ = CFRunLoopRunInMode(.defaultMode, 0.20, false)
+        observer.stop()
+
+        let stats = observer.fluidityStats()
+        precondition(stats.hitch_count >= 1, "Expected hitch_count >= 1, got \\(stats.hitch_count)")
+        precondition(stats.hang_count >= 1, "Expected hang_count >= 1, got \\(stats.hang_count)")
+        precondition(stats.max_turn_ms >= 80.0)
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "hitch_hang_probe",
+            swift_code,
+            modules=("IELTSData",),
+            frameworks=("CoreFoundation",),
+            parse_as_library=True,
+            run_timeout=20.0,
+        )
+        assert stdout.strip() == "OK"
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            metrics = {
+                r["metric_name"]: r
+                for r in conn.execute(
+                    "SELECT sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE metric_name IN ('hitch_ms', 'hang_ms');"
+                ).fetchall()
+            }
+        assert "hitch_ms" in metrics and "hang_ms" in metrics
+        assert float(metrics["hitch_ms"]["value"]) >= 25.0
+        assert float(metrics["hang_ms"]["value"]) >= 80.0
+        assert json.loads(metrics["hitch_ms"]["meta_json"])["tab"] == "clips"
+
+    def test_data_observability_module_isolation_and_zero_koolearn_leak(self) -> None:
+        obs_data_files = (
+            APP_SOURCES / "Data" / "ObservabilityModels.swift",
+            APP_SOURCES / "Data" / "ObservabilityRecorder.swift",
+            APP_SOURCES / "Data" / "RuntimePerfSampler.swift",
+            APP_SOURCES / "Data" / "DatabaseManager+Observability.swift",
+        )
+        forbidden_imports = re.compile(r"\bimport\s+(?:IELTSWeb|IELTSViews|SwiftUI|AppKit|WebKit)\b")
+        forbidden_domain = re.compile(r"koolearn|chuguoapi|style_header", re.IGNORECASE)
+        for path in obs_data_files:
+            raw, code = _read(path)
+            assert not forbidden_imports.search(code), f"{path.name} violated Data module isolation"
+            assert not forbidden_domain.search(raw), f"{path.name} leaked Koolearn domain/selector"

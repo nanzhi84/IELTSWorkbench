@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 internal struct SplitLayoutConfig {
@@ -31,6 +32,7 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
     private let leftBuilder: () -> Left
     private let rightBuilder: () -> Right
     @Environment(\.isIntentRevealActive) private var environmentIsActive
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     public init(
         minLeftWidth: CGFloat = 340, minRightWidth: CGFloat = 360, defaultRatio: CGFloat = 0.52,
@@ -52,14 +54,16 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
     public func makeNSViewController(context: Context) -> ReviewSplitViewController<Left, Right> {
         ReviewSplitViewController(
             leftView: leftBuilder(), rightView: rightBuilder(), leftVersion: leftVersion, rightVersion: rightVersion,
-            isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive, config: config
+            isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive,
+            observabilityRecorder: observabilityRecorder, config: config
         )
     }
 
     public func updateNSViewController(_ controller: ReviewSplitViewController<Left, Right>, context: Context) {
         controller.update(
             leftBuilder: leftBuilder, rightBuilder: rightBuilder, leftVersion: leftVersion, rightVersion: rightVersion,
-            isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive, config: config
+            isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive,
+            observabilityRecorder: observabilityRecorder, config: config
         )
     }
 
@@ -71,14 +75,22 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
 @MainActor
 private final class SplitPaneActivityState: ObservableObject {
     @Published private(set) var isActive: Bool
-    init(isActive: Bool) { self.isActive = isActive }
+    weak var observabilityRecorder: ObservabilityRecorder?
+    init(isActive: Bool, observabilityRecorder: ObservabilityRecorder?) {
+        self.isActive = isActive
+        self.observabilityRecorder = observabilityRecorder
+    }
     func setActive(_ next: Bool) { if isActive != next { isActive = next } }
 }
 
 private struct SplitPaneHostRoot<Content: View>: View {
     @ObservedObject var activity: SplitPaneActivityState
     let content: Content
-    var body: some View { content.environment(\.isIntentRevealActive, activity.isActive) }
+    var body: some View {
+        content
+            .environment(\.isIntentRevealActive, activity.isActive)
+            .environment(\.observabilityRecorder, activity.observabilityRecorder)
+    }
 }
 
 public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitViewController {
@@ -103,9 +115,9 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     init(
         leftView: Left, rightView: Right, leftVersion: AnyHashable?,
-        rightVersion: AnyHashable?, isActive: Bool, config: SplitLayoutConfig
+        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?, config: SplitLayoutConfig
     ) {
-        let activity = SplitPaneActivityState(isActive: isActive)
+        let activity = SplitPaneActivityState(isActive: isActive, observabilityRecorder: observabilityRecorder)
         self.activityState = activity
         self.leftHosting = NSHostingController(rootView: SplitPaneHostRoot(activity: activity, content: leftView))
         self.rightHosting = NSHostingController(rootView: SplitPaneHostRoot(activity: activity, content: rightView))
@@ -172,8 +184,11 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     func update(
         leftBuilder: () -> Left, rightBuilder: () -> Right, leftVersion: AnyHashable?,
-        rightVersion: AnyHashable?, isActive: Bool, config next: SplitLayoutConfig
+        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?, config next: SplitLayoutConfig
     ) {
+        if activityState.observabilityRecorder !== observabilityRecorder {
+            activityState.observabilityRecorder = observabilityRecorder
+        }
         if isViewLoaded && splitView.isHidden != !isActive { splitView.isHidden = !isActive }
         if isSurfaceActive != isActive {
             isSurfaceActive = isActive
@@ -311,6 +326,13 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         applyGeneration &+= 1
         let gen = applyGeneration
         isApplyingRatio = true
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            splitView.setPosition(target, ofDividerAt: 0)
+            splitView.layoutSubtreeIfNeeded()
+            isApplyingRatio = false
+            if !hasUserDragged { installRatioConstraint(for: safe) }
+            return
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.18
             ctx.allowsImplicitAnimation = true

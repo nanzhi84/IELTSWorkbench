@@ -16,6 +16,11 @@ internal enum WebSharedJSON {
         return host == "koolearn.com" || host.hasSuffix(".koolearn.com")
     }
 
+    static func canonicalPracticeHost(_ rawHost: String) -> String {
+        let h = rawHost.lowercased()
+        return h == "ielts.koolearn.com" ? "liuxue.koolearn.com" : h
+    }
+
     static func isHTTPURL(_ url: URL) -> Bool { ["https", "http"].contains(url.scheme?.lowercased() ?? "") }
     static func isURLCancelledError(_ error: Error) -> Bool {
         let ns = error as NSError
@@ -109,38 +114,22 @@ private extension Dictionary where Key == String, Value == Any {
 }
 
 public struct CaptureParseDiagnostic: Codable, Equatable, Hashable, Sendable {
-    public let code: String
-    public let severity: String
-    public let message: String
+    public let code, severity, message: String
     public var details: [String: String]? = nil
 }
 
 public struct CaptureBridgeRecentError: Codable, Equatable, Hashable, Sendable {
-    public let stage: String
-    public let name: String
-    public let msg: String
-
-    public init(stage: String, name: String, msg: String) {
-        self.stage = stage
-        self.name = name
-        self.msg = msg
-    }
+    public let stage, name, msg: String
+    public init(stage: String, name: String, msg: String) { self.stage = stage; self.name = name; self.msg = msg }
 }
 
 public struct CaptureBridgeTelemetry: Codable, Equatable, Hashable, Sendable {
     public let triggerSource: String
-    public let completenessTier: Int
-    public let payloadBytes: Int
-    public let jsErrors: Int
-    public let trimmedExcerptCount: Int
-    public let evictedResultApiCount: Int
+    public let completenessTier, payloadBytes, jsErrors, trimmedExcerptCount, evictedResultApiCount: Int
     public var attemptGroupID: String? = nil
-    public var routeToDispatchMs: Double? = nil
-    public var jsCaptureMs: Double? = nil
+    public var routeToDispatchMs: Double? = nil, jsCaptureMs: Double? = nil
     public var recentErrors: [CaptureBridgeRecentError] = []
-    public var totalJsErrors: Int = 0
-    public var totalTrimmedExcerptCount: Int = 0
-    public var totalEvictedResultApiCount: Int = 0
+    public var totalJsErrors: Int = 0, totalTrimmedExcerptCount: Int = 0, totalEvictedResultApiCount: Int = 0
 
     public init(
         triggerSource: String, completenessTier: Int, payloadBytes: Int,
@@ -149,46 +138,31 @@ public struct CaptureBridgeTelemetry: Codable, Equatable, Hashable, Sendable {
         recentErrors: [CaptureBridgeRecentError] = [],
         totalJsErrors: Int = 0, totalTrimmedExcerptCount: Int = 0, totalEvictedResultApiCount: Int = 0
     ) {
-        self.triggerSource = triggerSource
-        self.completenessTier = completenessTier
-        self.payloadBytes = payloadBytes
-        self.jsErrors = jsErrors
-        self.trimmedExcerptCount = trimmedExcerptCount
-        self.evictedResultApiCount = evictedResultApiCount
-        self.attemptGroupID = attemptGroupID
-        self.routeToDispatchMs = routeToDispatchMs
-        self.jsCaptureMs = jsCaptureMs
-        self.recentErrors = recentErrors
-        self.totalJsErrors = totalJsErrors
-        self.totalTrimmedExcerptCount = totalTrimmedExcerptCount
-        self.totalEvictedResultApiCount = totalEvictedResultApiCount
+        self.triggerSource = triggerSource; self.completenessTier = completenessTier; self.payloadBytes = payloadBytes
+        self.jsErrors = jsErrors; self.trimmedExcerptCount = trimmedExcerptCount; self.evictedResultApiCount = evictedResultApiCount
+        self.attemptGroupID = attemptGroupID; self.routeToDispatchMs = routeToDispatchMs; self.jsCaptureMs = jsCaptureMs
+        self.recentErrors = recentErrors; self.totalJsErrors = totalJsErrors
+        self.totalTrimmedExcerptCount = totalTrimmedExcerptCount; self.totalEvictedResultApiCount = totalEvictedResultApiCount
     }
 
     internal var diagnosticsMap: [String: Int] {
         ["js_errors": jsErrors, "trimmed_excerpt": trimmedExcerptCount, "evicted_result_api": evictedResultApiCount].filter { $0.value > 0 }
     }
-
     internal var totalDiagnosticsMap: [String: Int] {
-        [
-            "total_js_errors": totalJsErrors,
-            "total_trimmed_excerpt": totalTrimmedExcerptCount,
-            "total_evicted_result_api": totalEvictedResultApiCount,
-        ].filter { $0.value > 0 }
+        ["total_js_errors": totalJsErrors, "total_trimmed_excerpt": totalTrimmedExcerptCount, "total_evicted_result_api": totalEvictedResultApiCount].filter { $0.value > 0 }
     }
 }
 
 public struct CaptureParseResult: Sendable {
     public let draft: CaptureDraft
-    public let sourceUrl: String
-    public let pageKind: String
-    public let outerFingerprint: String
-    public var errorCode: String? = nil
-    public var errorDetail: String? = nil
+    public let sourceUrl, pageKind, outerFingerprint: String
+    public var errorCode: String? = nil, errorDetail: String? = nil
     public var diagnostics: [CaptureParseDiagnostic] = []
     public var bridgeTelemetry: CaptureBridgeTelemetry? = nil
     public var parseMs: Double = 0
     public var parseSource: String? = nil
     public var parseMeta: [String: String] = [:]
+    public var canonicalIdentity: CaptureCanonicalIdentity? = nil
 }
 
 public enum KoolearnCaptureParser {
@@ -196,44 +170,26 @@ public enum KoolearnCaptureParser {
 
     private final class ParseDiagnosticCollector {
         private(set) var items: [CaptureParseDiagnostic] = []
-
         func add(code: String, severity: String, message: String, details: [String: String]? = nil) {
             guard items.count < 64 else { return }
             items.append(CaptureParseDiagnostic(code: code, severity: severity, message: message, details: details))
         }
     }
 
-    private final class BranchRejectReasons {
-        var writing = "not_attempted"
-        var objective = "not_attempted"
-        var speaking = "not_attempted"
-    }
+    private final class BranchRejectReasons { var writing = "not_attempted", objective = "not_attempted", speaking = "not_attempted" }
 
     private struct CacheEntry {
-        let url: String
-        let lowerURL: String
-        let method: String
-        let timestamp: String
-        let bodyDict: [String: Any]?
-        let requestBody: [String: Any]?
-        let passageKey: String
-        let requestPassageKey: String
-        let entityId: String
-        let resultId: String
+        let url, lowerURL, method, timestamp, passageKey, requestPassageKey, entityId, resultId: String
+        let bodyDict, requestBody: [String: Any]?
+        let queryParams: [String: String]
+        func query(_ keys: [String]) -> String? { keys.firstMapped { queryParams[$0.lowercased()] } }
     }
 
     private struct Envelope {
-        let sourceUrl: String
-        let pageTitle: String
-        let skillHint: String
-        let sourceFingerprint: String
-        let routePassageKey: String
-        let routeEntityId: String
-        let routeResultId: String
-        let routeSerialNumber: String
+        let sourceUrl, pageTitle, skillHint, sourceFingerprint: String
+        let routePassageKey, routeEntityId, routeResultId, routeSerialNumber: String
         let dom: [String: Any]
-        let networkCache: [CacheEntry]
-        let orderedCache: [CacheEntry]
+        let networkCache, orderedCache: [CacheEntry]
         let diagnostics: ParseDiagnosticCollector
         let rejectReasons: BranchRejectReasons
     }
@@ -244,12 +200,6 @@ public enum KoolearnCaptureParser {
         "agent", "customer", "officer", "librarian", "speaker 1", "speaker 2", "speaker a", "speaker b",
     ]
     private static let sharedPoolTypes: Set<String> = ["heading", "matching", "summary_word_bank", "multi_mcq", "map"]
-    private static let inlineFormattingTagNames: Set<String> = [
-        "strong", "b", "em", "i", "u", "span", "sub", "sup", "mark", "font", "a", "small", "label",
-    ]
-    private static let sensitiveHeaderKeys: Set<String> = [
-        "cookie", "set-cookie", "authorization", "proxy-authorization",
-    ]
     private static let sensitiveJSONExactKeys: Set<String> = [
         "cookie", "set-cookie", "authorization", "proxy-authorization",
         "token", "accesstoken", "access_token", "refreshtoken", "refresh_token", "idtoken", "id_token",
@@ -272,9 +222,22 @@ public enum KoolearnCaptureParser {
     private static let objectiveImageHTMLKeys = ["stem", "content", "description", "describe", "questionStem", "materialStem", "prompt"]
     private static let objectiveDirectImageURLKeys = [
         "imageUrl", "image_url", "picUrl", "pic_url", "imgUrl", "img_url", "chartUrl", "chart_url",
+        "pictureUrl", "picture_url", "diagramUrl", "diagram_url",
     ]
     private static let objectiveImageArrayKeys = ["imageUrls", "image_urls"]
-    private static let resultIdQueryKeys = ["testResultId", "resultId", "test", "reportId"]
+    private static let bodyResultIdKeys = [
+        "testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id",
+        "recordId", "record_id", "examId", "exam_id", "attemptId", "attempt_id",
+    ]
+    private static let resultIdQueryKeys = ["test"] + bodyResultIdKeys
+    private static let audioUrlKeys = [
+        "audioUrl", "audio_url", "audio", "audioSrc", "audio_src", "mp3Url", "mp3_url", "mp3",
+        "mediaUrl", "voiceUrl", "voice_url", "listenUrl", "listen_url",
+    ]
+    private static let nonEntityRouteSlugs: Set<String> = [
+        "answer", "result", "end", "lyric", "index", "list", "practice", "report",
+        "analysis", "detail", "test", "mock", "newmock", "paper", "practical",
+    ]
     private static let durationSecKeys = ["useTime", "use_time", "durationSec", "duration_sec"]
     private static let wordCountKeys = ["wordCount", "word_count"]
     private static let urlSkillTokens: [(String, [String])] = [
@@ -322,10 +285,6 @@ public enum KoolearnCaptureParser {
     private static let listeningPartRegex = rx("(?:(?:part|section)\\s*([1-4])|_[ps]([1-4])\\b)", .caseInsensitive)
     private static let headingTagRegex = rx(#"<h([1-3])\b[^>]*>([\s\S]*?)</h\1>"#, .caseInsensitive)
     private static let sectionLabelHeadingRegex = rx(#"^(?:reading\s+)?passage\s*\d+\s*[:.\-–—]?$"#, .caseInsensitive)
-    private static let blockSplitRegexes: [NSRegularExpression] = [
-        #"<br\s*/?>"#, #"</(?:p|div|li|blockquote|tr|h[1-6]|section|article)>"#,
-        #"<(?:p|div|li|blockquote|tr|h[1-6]|section|article)\b[^>]*>"#,
-    ].compactMap { rx($0, .caseInsensitive) }
     private static let boldParagraphLabelRegex = rx(
         #"^\s*(?:<(?:strong|b|span|em)\b[^>]*>\s*)+(?:(?:Paragraph|Section)\s+)?([A-Z])(?:\s*[.\):–—])?\s*(?:</(?:strong|b|span|em)>\s*)+([\s\S]*)$"#
     )
@@ -339,7 +298,7 @@ public enum KoolearnCaptureParser {
     private static let audioUrlExtRegex = rx(#"\.(mp3|m4a|aac|wav|ogg)(\?|#|$)"#, .caseInsensitive)
     private static let audioSrcTagRegex = rx(#"<(?:audio|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#, .caseInsensitive)
     private static let imgTagFullRegex = rx(#"<img\b[^>]*>"#, .caseInsensitive)
-    private static let imgDataSrcAttrRegex = rx(#"(?:[\s/"'])data-(?:src|original)\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
+    private static let imgDataSrcAttrRegex = rx(#"(?:[\s/"'])data-(?:src|original|lazy-src)\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
     private static let imgSrcAttrRegex = rx(#"(?:[\s/"'])src\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
     private static let imgAltJunkRegex = rx(#"\balt\s*=\s*["'][^"']*(?:vip|会员|二维码|扫码|icon|logo)[^"']*["']"#, .caseInsensitive)
     private static let junkImageUrlRegex = rx(
@@ -347,11 +306,11 @@ public enum KoolearnCaptureParser {
         .caseInsensitive
     )
     private static let writeReportIdRegex = rx("/write/report/([a-zA-Z0-9_-]+)", .caseInsensitive)
+    private static let objectivePathResultIdRegex = rx(#"/ielts/(?:listen|read)/(?:result|report|analysis|detail)/([a-zA-Z0-9_-]+)(?:\.(?:html|json))?(?:/|$)"#, .caseInsensitive)
     private static let trailingQuestionAnchorRegex = rx(#"\s+\d{1,2}\s+(?:Paragraph|Section|[A-Z])"#)
     private static let scriptStyleBlockRegex = rx(#"<(script|style|noscript|template)\b[\s\S]*?</\1>"#, .caseInsensitive)
     private static let tableCellSeparatorRegex = rx(#"</t[dh]>\s*<t[dh]\b[^>]*>"#, .caseInsensitive)
     private static let tableRowEndRegex = rx(#"</tr>"#, .caseInsensitive)
-    private static let htmlBreakTagRegex = rx(#"<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)>"#, .caseInsensitive)
     private static let writingCodeNormalizeRegex = rx(
         #"(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?(?:ielts[-_]+(?:app[-_]+)?)?(?<![A-Za-z0-9])C0*(\d{1,2})[-_\s]*(?:(?:xz|writ(?:e|ing))[-_\s]+)?T0*(\d{1,2})[-_\s]*(?:Task\s*|T)([12])(?![A-Za-z0-9])"#,
         .caseInsensitive
@@ -461,11 +420,33 @@ public enum KoolearnCaptureParser {
 
     public static func parse(payloadData: Data) throws -> CaptureDraft { parseWithDiagnostics(payloadData: payloadData).draft }
 
-    public static func parseWithDiagnostics(payloadData: Data) -> CaptureParseResult {
+    public static func parseWithDiagnostics(
+        payloadData: Data,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        trace: ObsTraceContext? = nil,
+        runId: String? = nil
+    ) -> CaptureParseResult {
+        let parseSpan = observabilityRecorder?.startSpan(
+            name: "capture_parse", kind: .captureStage, parent: trace, persistPerfSample: false
+        )
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let collector = ParseDiagnosticCollector()
         let rejects = BranchRejectReasons()
         func elapsedMs() -> Double { Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0 }
+        func finish(_ result: CaptureParseResult, status: ObsSpanStatus) -> CaptureParseResult {
+            if let recorder = observabilityRecorder {
+                var attrs: [String: String] = ["page_kind": result.pageKind]
+                if let src = result.parseSource, !src.isEmpty { attrs["parse_source"] = src }
+                if let err = result.errorCode, !err.isEmpty { attrs["error_code"] = err }
+                let spanTrace = parseSpan?.context ?? trace
+                _ = parseSpan?.end(status: status, attributes: attrs)
+                recorder.recordCaptureStage(
+                    stage: .parse, durationMs: result.parseMs, runId: runId, pageKind: result.pageKind,
+                    attemptGroupId: result.bridgeTelemetry?.attemptGroupID, trace: spanTrace, extra: attrs
+                )
+            }
+            return result
+        }
         func failSnapshot(
             code: String, detail: String, url: String = "", title: String = "", skill: String = "unknown",
             pageKind: String = "snapshot", fp: String = "", telemetry: CaptureBridgeTelemetry? = nil,
@@ -484,7 +465,7 @@ public enum KoolearnCaptureParser {
         func failInvalidJSON(_ code: String, _ detail: String) -> CaptureParseResult {
             collector.add(code: code, severity: "error", message: detail)
             logger.warning("Capture parse failed (\(code, privacy: .public)): \(ObsSanitizer.sanitizeText(detail, maxLength: 200), privacy: .public)")
-            return failSnapshot(code: code, detail: detail)
+            return finish(failSnapshot(code: code, detail: detail), status: .error)
         }
         let decodedAny: Any
         do { decodedAny = try JSONSerialization.jsonObject(with: payloadData) } catch {
@@ -505,9 +486,9 @@ public enum KoolearnCaptureParser {
         )
         let resolvedSkillHint = resolveSkillHint(explicit: root.lower("skill_hint"), sourceUrl: sourceUrl, pageTitle: pageTitle, dom: dom)
         let routeCtx = root.dict("route_context")
-        let routeComps = URLComponents(string: sourceUrl)
+        let routeQuery = parseQueryParams(from: sourceUrl)
         func routeToken(_ ctxKey: String, _ queryKeys: [String] = []) -> String {
-            let fb = queryKeys.isEmpty ? nil : routeComps.flatMap { extractQueryValue(from: $0, keys: queryKeys) }
+            let fb = queryKeys.isEmpty ? nil : queryKeys.firstMapped { routeQuery[$0.lowercased()] }
             return (routeCtx?.str(ctxKey) ?? fb ?? "").webLowerTrimmed
         }
         let routePassageKey = (routeCtx?.str("passage_key") ?? "").lowercased()
@@ -524,61 +505,49 @@ public enum KoolearnCaptureParser {
             orderedCache: orderedCache, diagnostics: collector, rejectReasons: rejects
         )
         func successResult(_ draft: CaptureDraft, parseSource: String) -> CaptureParseResult {
-            CaptureParseResult(
-                draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
-                outerFingerprint: sourceFingerprint, diagnostics: collector.items,
-                bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
-                parseSource: parseSource, parseMeta: [:]
+            finish(
+                CaptureParseResult(
+                    draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
+                    outerFingerprint: sourceFingerprint, diagnostics: collector.items,
+                    bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
+                    parseSource: parseSource, parseMeta: [:],
+                    canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+                ),
+                status: .ok
             )
         }
-        if let writing = parseStructuredWriting(envelope: envelope) {
-            return successResult(.writing(writing.draft), parseSource: writing.parseSource)
-        }
-        if let objective = parseStructuredObjective(envelope: envelope) {
-            return successResult(.objectiveTest(objective.draft), parseSource: objective.parseSource)
-        }
-        if let speaking = parseStructuredSpeaking(envelope: envelope) {
-            return successResult(.speaking(speaking.draft), parseSource: speaking.parseSource)
-        }
+        if let writing = parseStructuredWriting(envelope: envelope) { return successResult(.writing(writing.draft), parseSource: writing.parseSource) }
+        if let objective = parseStructuredObjective(envelope: envelope) { return successResult(.objectiveTest(objective.draft), parseSource: objective.parseSource) }
+        if let speaking = parseStructuredSpeaking(envelope: envelope) { return successResult(.speaking(speaking.draft), parseSource: speaking.parseSource) }
         let endpointSummary = summarizeSanitizedCacheEndpoints(networkCache, limit: 12)
         let fallbackDetail = "No structured writing, objective, or speaking capture matched "
             + "(skill_hint=\(resolvedSkillHint), network_cache=\(networkCache.count), ordered_cache=\(orderedCache.count), "
             + "rejects=[writing:\(rejects.writing), objective:\(rejects.objective), speaking:\(rejects.speaking)])."
         var fallbackMeta: [String: String] = [
-            "skill_hint": resolvedSkillHint,
-            "network_cache_count": "\(networkCache.count)",
-            "ordered_cache_count": "\(orderedCache.count)",
-            "writing_reject": rejects.writing,
-            "objective_reject": rejects.objective,
-            "speaking_reject": rejects.speaking,
+            "skill_hint": resolvedSkillHint, "network_cache_count": "\(networkCache.count)",
+            "ordered_cache_count": "\(orderedCache.count)", "writing_reject": rejects.writing,
+            "objective_reject": rejects.objective, "speaking_reject": rejects.speaking,
         ]
         if !endpointSummary.isEmpty { fallbackMeta["cached_endpoints"] = endpointSummary }
-        collector.add(
-            code: "snapshot_fallback", severity: "warning", message: fallbackDetail, details: fallbackMeta
-        )
-        logger.warning(
-            "Capture downgraded to snapshot_fallback (skill=\(resolvedSkillHint, privacy: .public), cache=\(networkCache.count), w=\(rejects.writing, privacy: .public), o=\(rejects.objective, privacy: .public), s=\(rejects.speaking, privacy: .public))"
-        )
-        return failSnapshot(
-            code: "snapshot_fallback", detail: fallbackDetail,
-            url: sourceUrl, title: pageTitle, skill: resolvedSkillHint,
-            pageKind: resolvedSkillHint.isEmpty ? "snapshot" : resolvedSkillHint,
-            fp: sourceFingerprint, telemetry: bridgeTelemetry, parseMeta: fallbackMeta
+        collector.add(code: "snapshot_fallback", severity: "warning", message: fallbackDetail, details: fallbackMeta)
+        logger.warning("Capture downgraded to snapshot_fallback (skill=\(resolvedSkillHint, privacy: .public), cache=\(networkCache.count), w=\(rejects.writing, privacy: .public), o=\(rejects.objective, privacy: .public), s=\(rejects.speaking, privacy: .public))")
+        return finish(
+            failSnapshot(
+                code: "snapshot_fallback", detail: fallbackDetail, url: sourceUrl, title: pageTitle, skill: resolvedSkillHint,
+                pageKind: resolvedSkillHint.isEmpty ? "snapshot" : resolvedSkillHint, fp: sourceFingerprint,
+                telemetry: bridgeTelemetry, parseMeta: fallbackMeta
+            ),
+            status: .error
         )
     }
 
     private static func summarizeSanitizedCacheEndpoints(_ entries: [CacheEntry], limit: Int = 12) -> String {
         guard !entries.isEmpty else { return "" }
-        var seen = Set<String>()
-        var paths: [String] = []
+        var seen = Set<String>(), paths: [String] = []
         for entry in entries {
             let cleanURL = ObsSanitizer.sanitizeURL(entry.url)
-            let path: String
-            if let comps = URLComponents(string: cleanURL), !comps.path.isEmpty {
-                path = ObsSanitizer.sanitizeText(comps.path, maxLength: 120)
-            } else {
-                path = ObsSanitizer.sanitizeText(cleanURL, maxLength: 120)
-            }
+            let rawPath = urlPathComponent(from: cleanURL)
+            let path = ObsSanitizer.sanitizeText(rawPath.isEmpty ? cleanURL : rawPath, maxLength: 120)
             guard !path.isEmpty, seen.insert(path).inserted else { continue }
             paths.append(path)
             if paths.count >= limit { break }
@@ -619,88 +588,59 @@ public enum KoolearnCaptureParser {
                   encoded.count <= limit else { return nil }
             return String(data: encoded, encoding: .utf8)
         }
+        func makeTruncated(_ text: String) -> String {
+            let previewBudget = min(max(256, limit - 256), 65_536)
+            return encodeIfFits(["truncated": true, "original_bytes": data.count, "preview": String(text.prefix(previewBudget))]) ?? #"{"truncated":true}"#
+        }
         if let rawObj = try? JSONSerialization.jsonObject(with: data) {
             let sanitized = redactSensitiveKeys(in: rawObj)
-            if let text = encodeIfFits(sanitized) ?? encodeIfFits(trimDomTextExcerpt(in: sanitized, maxChars: 4000)) { return text }
-            if JSONSerialization.isValidJSONObject(sanitized),
-               let encodedSanitized = try? JSONSerialization.data(
-                   withJSONObject: trimDomTextExcerpt(in: sanitized, maxChars: 4000),
-                   options: [.sortedKeys, .withoutEscapingSlashes]
-               ),
-               let sanitizedText = String(data: encodedSanitized, encoding: .utf8) {
-                let previewBudget = min(max(256, limit - 256), 65_536)
-                let wrapper: [String: Any] = [
-                    "truncated": true, "original_bytes": data.count,
-                    "preview": String(sanitizedText.prefix(previewBudget)),
-                ]
-                return encodeIfFits(wrapper) ?? #"{"truncated":true}"#
-            }
+            let trimmed = trimDomTextExcerpt(in: sanitized, maxChars: 4000)
+            if let text = encodeIfFits(sanitized) ?? encodeIfFits(trimmed) { return text }
+            if JSONSerialization.isValidJSONObject(trimmed),
+               let enc = try? JSONSerialization.data(withJSONObject: trimmed, options: [.sortedKeys, .withoutEscapingSlashes]),
+               let text = String(data: enc, encoding: .utf8) { return makeTruncated(text) }
         }
         let rawString = String(data: data, encoding: .utf8) ?? ""
         guard !rawString.isEmpty else { return #"{"truncated":true,"original_bytes":0}"# }
         let maxSanitizeChars = max(limit * 2, 131_072)
         let wasPreCapped = rawString.count > maxSanitizeChars
-        let workingRaw = wasPreCapped ? String(rawString.prefix(maxSanitizeChars)) : rawString
-        let sanitizedRaw = sanitizeRawDiagnosticText(workingRaw)
-        if !wasPreCapped && sanitizedRaw.utf8.count <= limit { return sanitizedRaw }
-        let previewBudget = min(max(256, limit - 256), 65_536)
-        let wrapper: [String: Any] = [
-            "truncated": true, "original_bytes": data.count,
-            "preview": String(sanitizedRaw.prefix(previewBudget)),
-        ]
-        return encodeIfFits(wrapper) ?? #"{"truncated":true}"#
+        let sanitizedRaw = sanitizeRawDiagnosticText(wasPreCapped ? String(rawString.prefix(maxSanitizeChars)) : rawString)
+        return (!wasPreCapped && sanitizedRaw.utf8.count <= limit) ? sanitizedRaw : makeTruncated(sanitizedRaw)
     }
 
     private static func isSensitiveDiagnosticKey(_ rawKey: String) -> Bool {
         let lower = rawKey.webLowerTrimmed
-        guard !lower.isEmpty else { return false }
-        if sensitiveHeaderKeys.contains(lower) || sensitiveJSONExactKeys.contains(lower) { return true }
-        return sensitiveJSONKeySubstrings.contains { lower.contains($0) }
+        return !lower.isEmpty && (sensitiveJSONExactKeys.contains(lower) || sensitiveJSONKeySubstrings.contains { lower.contains($0) })
     }
 
     private static func sanitizeDiagnosticStringValue(_ value: String, keyHint: String?) -> String {
         guard !value.isEmpty else { return value }
-        let lowerKey = keyHint?.webLowerTrimmed ?? ""
-        let trimmed = value.webTrimmed
-        var working = value
-        let isLikelyURL = lowerKey == "url" || lowerKey.hasSuffix("_url") || lowerKey.hasSuffix("url")
-            || lowerKey == "href" || lowerKey == "referer" || lowerKey == "referrer"
-            || trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://")
-            || trimmed.hasPrefix("//") || (trimmed.hasPrefix("/") && (trimmed.contains("?") || trimmed.contains("#")))
-        if isLikelyURL {
-            working = ObsSanitizer.sanitizeURL(working)
-        }
-        return ObsSanitizer.sanitizeText(working, maxLength: 0)
+        let lk = keyHint?.webLowerTrimmed ?? "", t = value.webTrimmed
+        let isURL = lk == "url" || lk.hasSuffix("url") || lk == "href" || lk == "referer" || lk == "referrer"
+            || t.hasPrefix("http://") || t.hasPrefix("https://") || t.hasPrefix("//")
+            || (t.hasPrefix("/") && (t.contains("?") || t.contains("#")))
+        return ObsSanitizer.sanitizeText(isURL ? ObsSanitizer.sanitizeURL(value) : value, maxLength: 0)
     }
 
     private static func sanitizeRawDiagnosticText(_ raw: String) -> String {
         guard !raw.isEmpty else { return "" }
-        var out = regexReplace(rawJSONQuotedSecretRegex, in: raw, with: "\"$1\":\"[redacted]\"")
-        out = ObsSanitizer.sanitizeText(out, maxLength: 0)
-        out = regexReplace(rawRelativeQuerySecretRegex, in: out, with: "$1=REDACTED")
-        return out
+        let q = regexReplace(rawJSONQuotedSecretRegex, in: raw, with: "\"$1\":\"[redacted]\"")
+        return regexReplace(rawRelativeQuerySecretRegex, in: ObsSanitizer.sanitizeText(q, maxLength: 0), with: "$1=REDACTED")
     }
 
     private static func redactSensitiveKeys(in value: Any, parentKey: String? = nil) -> Any {
         if let dict = value as? [String: Any] {
-            return Dictionary(uniqueKeysWithValues: dict.map { k, v in
-                (k, isSensitiveDiagnosticKey(k) ? "[redacted]" : redactSensitiveKeys(in: v, parentKey: k))
-            })
+            return Dictionary(uniqueKeysWithValues: dict.map { ($0, isSensitiveDiagnosticKey($0) ? "[redacted]" : redactSensitiveKeys(in: $1, parentKey: $0)) })
         }
-        if let arr = value as? [Any] {
-            return arr.map { redactSensitiveKeys(in: $0, parentKey: parentKey) }
-        }
-        if let str = value as? String {
-            return sanitizeDiagnosticStringValue(str, keyHint: parentKey)
-        }
+        if let arr = value as? [Any] { return arr.map { redactSensitiveKeys(in: $0, parentKey: parentKey) } }
+        if let str = value as? String { return sanitizeDiagnosticStringValue(str, keyHint: parentKey) }
         return value
     }
 
     private static func trimDomTextExcerpt(in value: Any, maxChars: Int) -> Any {
         guard var dict = value as? [String: Any] else { return value }
         if var dom = dict.dict("dom"), let excerpt = dom["text_excerpt"] as? String, excerpt.count > maxChars {
-            dom["text_excerpt"] = String(excerpt.prefix(maxChars))
-            dict["dom"] = dom
+            dom["text_excerpt"] = String(excerpt.prefix(maxChars)); dict["dom"] = dom
         }
         if let nested = dict["payload"] { dict["payload"] = trimDomTextExcerpt(in: nested, maxChars: maxChars) }
         return dict
@@ -709,54 +649,39 @@ public enum KoolearnCaptureParser {
     internal static func parseBridgeRecentErrors(from raw: Any?, limit: Int = 5) -> [CaptureBridgeRecentError] {
         guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
         return list.prefix(max(1, limit)).compactMap { item in
-            let stage = ObsSanitizer.sanitizeText(item.trimmed("stage"), maxLength: 48)
-            let name = ObsSanitizer.sanitizeText(item.trimmed("name"), maxLength: 64)
-            let msg = ObsSanitizer.sanitizeText(item.trimmed("msg"), maxLength: 160)
-            guard !stage.isEmpty || !name.isEmpty || !msg.isEmpty else { return nil }
-            return CaptureBridgeRecentError(
-                stage: stage.isEmpty ? "unknown" : stage,
-                name: name.isEmpty ? "Error" : name,
-                msg: msg
-            )
+            let s = ObsSanitizer.sanitizeText(item.trimmed("stage"), maxLength: 48)
+            let n = ObsSanitizer.sanitizeText(item.trimmed("name"), maxLength: 64)
+            let m = ObsSanitizer.sanitizeText(item.trimmed("msg"), maxLength: 160)
+            return (!s.isEmpty || !n.isEmpty || !m.isEmpty) ? CaptureBridgeRecentError(stage: s.isEmpty ? "unknown" : s, name: n.isEmpty ? "Error" : n, msg: m) : nil
         }
     }
 
-    private static func extractBridgeTelemetry(
-        envelopeRoot: [String: Any], payloadRoot: [String: Any], payloadBytes: Int
-    ) -> CaptureBridgeTelemetry? {
+    private static func extractBridgeTelemetry(envelopeRoot: [String: Any], payloadRoot: [String: Any], payloadBytes: Int) -> CaptureBridgeTelemetry? {
         guard let raw = envelopeRoot.dict("bridge_telemetry") ?? payloadRoot.dict("bridge_telemetry") else { return nil }
-        let reported = max(0, raw.int("payload_bytes") ?? 0)
-        let diag = raw.dict("diagnostics")
-        let trigger = raw.trimmed("trigger_source")
-        let attemptGroupID = raw.nonEmpty("attempt_group_id").map { ObsSanitizer.sanitizeText($0, maxLength: 96) }
-        let routeToDispatchMs = WebSharedJSON.doubleValue(raw["route_to_dispatch_ms"]).map { max(0, $0) }
-        let jsCaptureMs = WebSharedJSON.doubleValue(raw["js_capture_ms"]).map { max(0, $0) }
-        let recentErrors = parseBridgeRecentErrors(from: raw["recent_errors"])
+        let reported = max(0, raw.int("payload_bytes") ?? 0), diag = raw.dict("diagnostics"), trigger = raw.trimmed("trigger_source")
+        let dInt: (String) -> Int = { max(0, diag?.int($0) ?? 0) }
         return CaptureBridgeTelemetry(
             triggerSource: trigger.isEmpty ? "unknown" : trigger,
             completenessTier: max(0, raw.int("completeness_tier") ?? 0), payloadBytes: reported > 0 ? reported : payloadBytes,
-            jsErrors: max(0, diag?.int("js_errors") ?? 0), trimmedExcerptCount: max(0, diag?.int("trimmed_excerpt") ?? 0),
-            evictedResultApiCount: max(0, diag?.int("evicted_result_api") ?? 0),
-            attemptGroupID: attemptGroupID, routeToDispatchMs: routeToDispatchMs, jsCaptureMs: jsCaptureMs,
-            recentErrors: recentErrors,
-            totalJsErrors: max(0, diag?.int("total_js_errors") ?? 0),
-            totalTrimmedExcerptCount: max(0, diag?.int("total_trimmed_excerpt") ?? 0),
-            totalEvictedResultApiCount: max(0, diag?.int("total_evicted_result_api") ?? 0)
+            jsErrors: dInt("js_errors"), trimmedExcerptCount: dInt("trimmed_excerpt"), evictedResultApiCount: dInt("evicted_result_api"),
+            attemptGroupID: raw.nonEmpty("attempt_group_id").map { ObsSanitizer.sanitizeText($0, maxLength: 96) },
+            routeToDispatchMs: WebSharedJSON.doubleValue(raw["route_to_dispatch_ms"]).map { max(0, $0) },
+            jsCaptureMs: WebSharedJSON.doubleValue(raw["js_capture_ms"]).map { max(0, $0) },
+            recentErrors: parseBridgeRecentErrors(from: raw["recent_errors"]),
+            totalJsErrors: dInt("total_js_errors"), totalTrimmedExcerptCount: dInt("total_trimmed_excerpt"),
+            totalEvictedResultApiCount: dInt("total_evicted_result_api")
         )
     }
 
     private static func parseStructuredObjective(envelope: Envelope) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
-        if let direct = envelope.networkCache.reversed().firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) }) {
-            return (direct, "api_direct")
-        }
-        var splitReject = "unknown"
-        if let split = parseKoolearnSplitObjective(envelope: envelope, rejectReason: &splitReject) {
-            return split
-        }
-        var domReject = "unknown"
-        if let domObj = parseDOMObjective(envelope: envelope, rejectReason: &domReject) {
-            return (domObj, "dom_fallback")
-        }
+        if let direct = envelope.orderedCache.firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) })
+            ?? envelope.networkCache.reversed().firstMapped({ entry in
+                (!envelope.routeResultId.isEmpty && !entry.resultId.isEmpty && entry.resultId != envelope.routeResultId)
+                    ? nil : parseDirectObjectiveEntry(entry: entry, envelope: envelope)
+            }) { return (direct, "api_direct") }
+        var splitReject = "unknown", domReject = "unknown"
+        if let split = parseKoolearnSplitObjective(envelope: envelope, rejectReason: &splitReject) { return split }
+        if let domObj = parseDOMObjective(envelope: envelope, rejectReason: &domReject) { return (domObj, "dom_fallback") }
         envelope.rejectReasons.objective = "split:\(splitReject);dom:\(domReject)"
         return nil
     }
@@ -764,9 +689,7 @@ public enum KoolearnCaptureParser {
     private static func parseFlatObjectiveItems(
         from rows: [[String: Any]], skill: Skill, isDOM: Bool, sourceUrl: String
     ) -> (items: [CapturedQuestionDraft], imagesByQNum: [Int: [String]]) {
-        var items: [CapturedQuestionDraft] = []
-        var imagesByQNum: [Int: [String]] = [:]
-        var seenNums = Set<Int>()
+        var items: [CapturedQuestionDraft] = [], imagesByQNum: [Int: [String]] = [:], seenNums = Set<Int>()
         let qNumKeys = isDOM ? ["q_num"] : ["q_num", "qNum", "questionNum", "num", "index"]
         let ansKeys = isDOM ? ["correct_answer"] : ["correct_answer", "correctAnswer", "rightAnswer", "standardAnswer", "answer"]
         let userKeys = isDOM ? ["user_answer"] : ["user_answer", "userAnswer", "myAnswer"]
@@ -780,30 +703,21 @@ public enum KoolearnCaptureParser {
             let userAnswer = cleanWhitespace(row.firstStr(userKeys) ?? "")
             let part = resolvePart(explicit: row.firstInt(isDOM ? ["part"] : ["part", "section", "passage"]), qNum: qNum, skill: skill)
             let rawText = row.firstStr(textKeys) ?? ""
-            let containers = isDOM ? [row] : ([row] + (row.dict("material").map { [$0] } ?? []))
-            let imgs = extractContentImageURLs(fromContainers: containers, extraHTMLKeys: imgExtraKeys, baseURL: sourceUrl)
+            let imgs = extractContentImageURLs(fromContainers: isDOM ? [row] : ([row] + (row.dict("material").map { [$0] } ?? [])), extraHTMLKeys: imgExtraKeys, baseURL: sourceUrl)
             if !imgs.isEmpty { imagesByQNum[qNum] = imgs }
-            let questionText = (isDOM && !asciiContainsCaseInsensitive(rawText, lowerNeedle: "<img"))
-                ? cleanWhitespace(rawText) : stripHTML(rawText)
+            let questionText = (isDOM && !asciiContainsCaseInsensitive(rawText, lowerNeedle: "<img")) ? cleanWhitespace(rawText) : stripHTML(rawText)
             let opts = isDOM ? [] : extractQuestionOptions(from: row["options"])
-            let qType = isDOM ? "" : inferRefinedQuestionTypeFast(
-                rawType: normalizeQuestionType(row.firstStr(["question_type", "questionType", "type"]) ?? ""),
-                questionText: questionText, options: opts, answerCount: 1
-            )
-            let isCorrect = (isDOM ? nil : WebSharedJSON.boolValue(row.firstVal(["is_correct", "isCorrect", "correct"])))
-                ?? ErrorClassifier.answersMatch(userAnswer: userAnswer, correctAnswer: correctAnswer)
-            let directExplanation = isDOM ? "" : stripHTML(row.firstStr(["official_explanation", "officialExplanation", "analysis"]) ?? "")
-            let transcriptFallback = isDOM ? cleanWhitespace(row.str("transcript_excerpt") ?? "")
-                : stripHTML(row.firstStr(["transcript_excerpt", "transcriptExcerpt", "transcript", "evidence"]) ?? "")
-            let resolvedExplanation = !directExplanation.isEmpty ? directExplanation : transcriptFallback
+            let qType = isDOM ? "" : inferRefinedQuestionTypeFast(rawType: normalizeQuestionType(row.firstStr(["question_type", "questionType", "type"]) ?? ""), questionText: questionText, options: opts, answerCount: 1)
+            let isCorrect = (isDOM ? nil : WebSharedJSON.boolValue(row.firstVal(["is_correct", "isCorrect", "correct"]))) ?? ErrorClassifier.answersMatch(userAnswer: userAnswer, correctAnswer: correctAnswer)
+            let directExp = isDOM ? "" : stripHTML(row.firstStr(["official_explanation", "officialExplanation", "analysis"]) ?? "")
+            let fbExp = isDOM ? cleanWhitespace(row.str("transcript_excerpt") ?? "") : stripHTML(row.firstStr(["transcript_excerpt", "transcriptExcerpt", "transcript", "evidence"]) ?? "")
             seenNums.insert(qNum)
             items.append(CapturedQuestionDraft(
-                qNum: qNum, part: part, questionType: qType, questionText: questionText,
-                userAnswer: userAnswer, correctAnswer: correctAnswer, isCorrect: isCorrect,
+                qNum: qNum, part: part, questionType: qType, questionText: questionText, userAnswer: userAnswer,
+                correctAnswer: correctAnswer, isCorrect: isCorrect,
                 isGuessed: isDOM ? false : (WebSharedJSON.boolValue(row.firstVal(["is_guessed", "isGuessed"])) ?? false),
-                groupIndex: isDOM ? nil : row.firstInt(["group_index", "groupIndex"]),
-                options: opts,
-                officialExplanation: resolvedExplanation
+                groupIndex: isDOM ? nil : row.firstInt(["group_index", "groupIndex"]), options: opts,
+                officialExplanation: !directExp.isEmpty ? directExp : fbExp
             ))
         }
         return (items.sorted { $0.qNum < $1.qNum }, imagesByQNum)
@@ -811,7 +725,9 @@ public enum KoolearnCaptureParser {
 
     private static func parseDirectObjectiveEntry(entry: CacheEntry, envelope: Envelope) -> CapturedObjectiveTestDraft? {
         guard let bodyDict = entry.bodyDict else { return nil }
-        let payload = unwrapDataObject(bodyDict)
+        let basePayload = unwrapDataObject(bodyDict)
+        let nestedPayload = ["testResultInfo", "resultInfo", "result", "report"].firstMapped { basePayload.dict($0) }
+        let payload = extractQuestionArray(from: basePayload) != nil ? basePayload : (nestedPayload ?? basePayload)
         guard let rawQuestions = extractQuestionArray(from: payload), !rawQuestions.isEmpty,
               let skill = resolveObjectiveSkill(
                   explicit: payload.firstStr(["skill", "subject"]) ?? bodyDict.str("skill"),
@@ -839,14 +755,9 @@ public enum KoolearnCaptureParser {
         envelope: Envelope, rejectReason: inout String
     ) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
         let orderedCache = envelope.orderedCache
-        var selectedResult: (entry: CacheEntry, body: [String: Any])?
-        var resultEntryCount = 0
-        var resultList: [[String: Any]] = []
-        var resultByKey: [String: Int] = [:]
-        var resultGroupPrimaryKey: [String] = []
-        let resultGroupKeyFields = [
-            "childQuestionCode", "serialNumber", "questionCode", "childQuestionId", "questionId", "groupId", "id",
-        ]
+        var selectedResult: (entry: CacheEntry, body: [String: Any])?, resultEntryCount = 0
+        var resultList: [[String: Any]] = [], resultByKey: [String: Int] = [:], resultGroupPrimaryKey: [String] = []
+        let resultGroupKeyFields = ["childQuestionCode", "serialNumber", "questionCode", "childQuestionId", "questionId", "groupId", "id"]
         func collectLowerKeys(from dicts: [[String: Any]], fields: [String]) -> [String] {
             dedupMapped(fields) { f in dicts.firstMapped { $0.nonEmpty(f)?.lowercased() } }
         }
@@ -863,61 +774,34 @@ public enum KoolearnCaptureParser {
                 let keys = collectLowerKeys(from: [group], fields: resultGroupKeyFields)
                 if !keys.isEmpty && keys.contains(where: { resultByKey[$0] != nil }) { continue }
                 let idx = resultList.count
-                resultList.append(group)
-                resultGroupPrimaryKey.append(keys.first ?? "")
-                keys.forEach { resultByKey[$0] = idx }
+                resultList.append(group); resultGroupPrimaryKey.append(keys.first ?? ""); keys.forEach { resultByKey[$0] = idx }
             }
         }
-        guard let selectedResult, !resultList.isEmpty else {
-            rejectReason = "no_result_groups"
-            return nil
-        }
+        guard let selectedResult, !resultList.isEmpty else { rejectReason = "no_result_groups"; return nil }
         let resolvedQuestion = resolveKoolearnQuestionRoot(envelope: envelope)
-        guard let questionRoot = resolvedQuestion.root else {
-            rejectReason = "no_question_root"
-            return nil
-        }
+        guard let questionRoot = resolvedQuestion.root else { rejectReason = "no_question_root"; return nil }
         let childEntries = extractKoolearnChildrenWithParts(from: questionRoot)
-        guard !childEntries.isEmpty else {
-            rejectReason = "empty_question_children"
-            return nil
-        }
+        guard !childEntries.isEmpty else { rejectReason = "empty_question_children"; return nil }
         guard let skill = resolveObjectiveSkill(
             explicit: questionRoot.firstStr(["questionType", "category"]),
             url: resolvedQuestion.sourceUrl + " " + selectedResult.entry.url,
             envelope: envelope, rawQuestions: childEntries.map(\.child)
-        ) else {
-            rejectReason = "unresolved_objective_skill"
-            return nil
-        }
+        ) else { rejectReason = "unresolved_objective_skill"; return nil }
 
         let displayNums = (questionRoot.dictArray("questionIndex") ?? []).compactMap { $0.str("displayName").flatMap(firstInt(in:)) }
         let explicitSectionPart = inferSingleSectionPart(from: questionRoot, skill: skill)
         let allowPositionalFallback = (resultEntryCount == 1) && (Set(childEntries.compactMap(\.partHint)).count <= 1)
-        let childKeyFields = [
-            "serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "groupId", "id",
-        ]
-        var parsedItems: [CapturedQuestionDraft] = []
+        let childKeyFields = ["serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "groupId", "id"]
+        var parsedItems: [CapturedQuestionDraft] = [], childOptionsByQNum: [Int: [QuestionOption]] = [:], childImageUrlsByQNum: [Int: [String]] = [:]
         parsedItems.reserveCapacity(max(10, displayNums.count))
-        var childOptionsByQNum: [Int: [QuestionOption]] = [:]
-        var childImageUrlsByQNum: [Int: [String]] = [:]
-        var pendingPreamble: (images: [String], partHint: Int?) = ([], nil)
-        var fallbackSeq = 1
-        var scoredGroupIdx = 0
-        var seenNums = Set<Int>()
-        var matchedResultIndices = Set<Int>()
+        var pendingPreamble: (images: [String], partHint: Int?) = ([], nil), fallbackSeq = 1, scoredGroupIdx = 0
+        var seenNums = Set<Int>(), matchedResultIndices = Set<Int>()
 
         for entry in childEntries {
-            let child = entry.child
-            let qInfo = child.dict("questionInfo") ?? child
-            let questionObj = qInfo.dict("question") ?? qInfo
-            let validValues = extractAnswerValues(
-                questionObj.dict("validation")?.dict("valid_response")?["value"], diagnostics: envelope.diagnostics
-            )
+            let child = entry.child, qInfo = child.dict("questionInfo") ?? child, questionObj = qInfo.dict("question") ?? qInfo
+            let validValues = extractAnswerValues(questionObj.dict("validation")?.dict("valid_response")?["value"], diagnostics: envelope.diagnostics)
             let baseContainers = [questionObj, qInfo, child]
-            let nodeImages = extractContentImageURLs(
-                fromContainers: baseContainers + baseContainers.compactMap { $0.dict("material") }, baseURL: envelope.sourceUrl
-            )
+            let nodeImages = extractContentImageURLs(fromContainers: baseContainers + baseContainers.compactMap { $0.dict("material") }, baseURL: envelope.sourceUrl)
             let subCount = validValues.count
             guard subCount > 0 else {
                 if let prev = pendingPreamble.partHint, let cur = entry.partHint, prev != cur { pendingPreamble = ([], nil) }
@@ -929,69 +813,47 @@ public enum KoolearnCaptureParser {
             let stemImages = dedup((carryPreamble ? pendingPreamble.images : []) + nodeImages)
             pendingPreamble = ([], nil)
 
-            let currentScoredIdx = scoredGroupIdx
-            scoredGroupIdx += 1
+            let currentScoredIdx = scoredGroupIdx; scoredGroupIdx += 1
             let childKeys = collectLowerKeys(from: [qInfo, child], fields: childKeyFields)
-            let matchedIdx: Int? = childKeys.firstMapped { resultByKey[$0] } ?? {
-                let canPos = allowPositionalFallback && currentScoredIdx < resultList.count
-                    && !matchedResultIndices.contains(currentScoredIdx)
-                    && (childKeys.isEmpty || resultGroupPrimaryKey[currentScoredIdx].isEmpty)
-                return canPos ? currentScoredIdx : nil
-            }()
+            let matchedIdx: Int? = childKeys.firstMapped { resultByKey[$0] } ?? (
+                (allowPositionalFallback && currentScoredIdx < resultList.count && !matchedResultIndices.contains(currentScoredIdx)
+                    && (childKeys.isEmpty || resultGroupPrimaryKey[currentScoredIdx].isEmpty)) ? currentScoredIdx : nil
+            )
             guard let matchedIdx else {
                 var details = ["scored_group_idx": "\(currentScoredIdx)", "sub_count": "\(subCount)"]
                 if let firstChildKey = childKeys.first { details["child_key"] = firstChildKey }
                 addDiag("dropped_result_group", "error", "Skipped \(subCount) question(s) due to unmatched result group.", details)
-                fallbackSeq += subCount
-                continue
+                fallbackSeq += subCount; continue
             }
             matchedResultIndices.insert(matchedIdx)
             let resultGroup = resultList[matchedIdx]
-
-            let rawType = qInfo.str("questionType") ?? child.str("questionType") ?? ""
-            let optionLabelMap = extractOptionLabelMap(from: questionObj["options"])
-            let isTFNGOptionSet = isTFNGOrYNNGOptionMap(optionLabelMap)
+            let optionLabelMap = extractOptionLabelMap(from: questionObj["options"]), isTFNGOptionSet = isTFNGOrYNNGOptionMap(optionLabelMap)
             let structuredOptions = isTFNGOptionSet ? [] : extractQuestionOptions(from: questionObj["options"])
             let rawStemHTML = questionObj.str("stem") ?? child.str("stem") ?? ""
-            let stemText = asciiContainsCaseInsensitive(rawStemHTML, lowerNeedle: "<table")
-                ? stripHTML(rawStemHTML, blockSeparator: "\n", preserveTables: true) : stripHTML(rawStemHTML)
-            let groupAnalysis = stripHTML(questionObj.str("analysis") ?? "")
-            let itemAnalyses = questionObj.strArr("itemAnalysis")
+            let stemText = asciiContainsCaseInsensitive(rawStemHTML, lowerNeedle: "<table") ? stripHTML(rawStemHTML, blockSeparator: "\n", preserveTables: true) : stripHTML(rawStemHTML)
+            let groupAnalysis = stripHTML(questionObj.str("analysis") ?? ""), itemAnalyses = questionObj.strArr("itemAnalysis")
             let directTranscript = stripHTML(questionObj.firstStr(["transcript", "evidence"]) ?? "")
             let userAnswers = extractAnswerValues(resultGroup["userAnswer"], diagnostics: envelope.diagnostics)
             let userResults = extractResultFlagValues(resultGroup["userResults"], diagnostics: envelope.diagnostics)
             let refinedType = inferRefinedQuestionTypeFast(
-                rawType: isTFNGOptionSet ? "tfng" : normalizeQuestionType(rawType),
+                rawType: isTFNGOptionSet ? "tfng" : normalizeQuestionType(qInfo.str("questionType") ?? child.str("questionType") ?? ""),
                 questionText: stemText, options: structuredOptions, answerCount: subCount
             )
             let alignedMultiMCQ = (refinedType == "multi_mcq" && subCount >= 2)
-                ? alignUnorderedMultiMCQ(
-                    validValues: validValues, userAnswers: userAnswers, optionLabelMap: isTFNGOptionSet ? optionLabelMap : [:]
-                ) : nil
+                ? alignUnorderedMultiMCQ(validValues: validValues, userAnswers: userAnswers, optionLabelMap: isTFNGOptionSet ? optionLabelMap : [:]) : nil
 
             var firstExplanation = ""
             for subIdx in 0..<subCount {
-                let qNum = (fallbackSeq - 1 < displayNums.count) ? displayNums[fallbackSeq - 1] : fallbackSeq
-                fallbackSeq += 1
+                let qNum = (fallbackSeq - 1 < displayNums.count) ? displayNums[fallbackSeq - 1] : fallbackSeq; fallbackSeq += 1
                 let rawCorrect = cleanWhitespace(validValues[subIdx])
-                guard !rawCorrect.isEmpty else {
-                    addDiag("empty_correct_answer_skipped", "warning",
-                            "Skipped question \(qNum) because valid_response was empty.", ["q_num": "\(qNum)"])
-                    continue
-                }
-                guard seenNums.insert(qNum).inserted else {
-                    addDiag("duplicate_q_num_skipped", "warning",
-                            "Skipped duplicate question number \(qNum) during split objective parse.", ["q_num": "\(qNum)"])
-                    continue
-                }
+                guard !rawCorrect.isEmpty else { addDiag("empty_correct_answer_skipped", "warning", "Skipped question \(qNum) because valid_response was empty.", ["q_num": "\(qNum)"]); continue }
+                guard seenNums.insert(qNum).inserted else { addDiag("duplicate_q_num_skipped", "warning", "Skipped duplicate question number \(qNum) during split objective parse.", ["q_num": "\(qNum)"]); continue }
                 let ans: (user: String, correct: String, isCorrect: Bool) = {
                     if let aligned = alignedMultiMCQ, subIdx < aligned.count { return aligned[subIdx] }
                     let corr = isTFNGOptionSet ? mapOptionValueToLabel(rawCorrect, using: optionLabelMap) : rawCorrect
                     let rawUser = subIdx < userAnswers.count ? cleanWhitespace(userAnswers[subIdx]) : ""
                     let user = isTFNGOptionSet ? mapOptionValueToLabel(rawUser, using: optionLabelMap) : rawUser
-                    let ok = subIdx < userResults.count
-                        ? ["1", "true"].contains(userResults[subIdx].webLowerTrimmed)
-                        : ErrorClassifier.answersMatch(userAnswer: user, correctAnswer: corr)
+                    let ok = subIdx < userResults.count ? ["1", "true"].contains(userResults[subIdx].webLowerTrimmed) : ErrorClassifier.answersMatch(userAnswer: user, correctAnswer: corr)
                     return (user, corr, ok)
                 }()
                 let strippedItem = subIdx < itemAnalyses.count ? stripHTML(itemAnalyses[subIdx]) : ""
@@ -1003,9 +865,8 @@ public enum KoolearnCaptureParser {
                 if !stemImages.isEmpty { childImageUrlsByQNum[qNum] = stemImages }
                 parsedItems.append(CapturedQuestionDraft(
                     qNum: qNum, part: resolvePart(explicit: entry.partHint ?? explicitSectionPart, qNum: qNum, skill: skill),
-                    questionType: refinedType, questionText: stemText,
-                    userAnswer: ans.user, correctAnswer: ans.correct, isCorrect: ans.isCorrect,
-                    options: structuredOptions, officialExplanation: dupMulti ? "" : resolvedExp
+                    questionType: refinedType, questionText: stemText, userAnswer: ans.user, correctAnswer: ans.correct,
+                    isCorrect: ans.isCorrect, options: structuredOptions, officialExplanation: dupMulti ? "" : resolvedExp
                 ))
             }
         }
@@ -1013,22 +874,14 @@ public enum KoolearnCaptureParser {
         for idx in resultList.indices where !matchedResultIndices.contains(idx) {
             var details = ["result_group_idx": "\(idx)"]
             if !resultGroupPrimaryKey[idx].isEmpty { details["group_key"] = resultGroupPrimaryKey[idx] }
-            addDiag("unmatched_result_group", "warning",
-                    "Result group did not match any question child during split objective parse.", details)
+            addDiag("unmatched_result_group", "warning", "Result group did not match any question child during split objective parse.", details)
         }
-        guard !parsedItems.isEmpty else {
-            rejectReason = "no_matched_scored_items"
-            return nil
-        }
+        guard !parsedItems.isEmpty else { rejectReason = "no_matched_scored_items"; return nil }
         parsedItems.sort { $0.qNum < $1.qNum }
 
         let questionName = questionRoot.str("questionName")
         let testName = resolveTestName(
-            candidates: [
-                questionRoot.str("ieltsName"), findMockReportTestName(in: orderedCache),
-                combineNameParts(findTreeTestName(in: orderedCache), questionName), questionName,
-                envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle),
-            ],
+            candidates: [questionRoot.str("ieltsName"), findMockReportTestName(in: orderedCache), combineNameParts(findTreeTestName(in: orderedCache), questionName), questionName, envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)],
             fallback: objectiveFallbackTitle(for: skill)
         )
         var partSeeds = extractPartMaterialSeeds(
@@ -1037,13 +890,9 @@ public enum KoolearnCaptureParser {
         )
         mergeAdditionalCachedPartMaterials(into: &partSeeds, envelope: envelope, skill: skill)
         guard let draft = buildObjectiveDraft(
-            skill: skill, testName: testName,
-            items: parsedItems, partSeeds: partSeeds, childOptionsByQNum: childOptionsByQNum,
-            childImageUrlsByQNum: childImageUrlsByQNum, envelope: envelope
-        ) else {
-            rejectReason = "empty_final_items"
-            return nil
-        }
+            skill: skill, testName: testName, items: parsedItems, partSeeds: partSeeds,
+            childOptionsByQNum: childOptionsByQNum, childImageUrlsByQNum: childImageUrlsByQNum, envelope: envelope
+        ) else { rejectReason = "empty_final_items"; return nil }
         return (draft, resolvedQuestion.parseSource)
     }
 
@@ -1154,9 +1003,10 @@ public enum KoolearnCaptureParser {
         let maxPart = skill == .listening ? 4 : 3
         var breakdown: [String: Int] = [:]
         for item in classified where (1...maxPart).contains(item.part) { breakdown["p\(item.part)", default: 0] += item.isCorrect ? 1 : 0 }
-        let digest = classified.map { "\($0.qNum):\($0.userAnswer):\($0.correctAnswer)" }.joined(separator: "|")
+        let digest = CaptureCanonicalIdentity.objectiveContentDigest(skill: skill, items: classified)
+        let normTitle = (cleanTestNameCandidate(testName) ?? cleanWhitespace(testName)).lowercased()
         let fp = resolveCaptureFingerprint(
-            envelope: envelope, skillTag: skill.rawValue, fallbackSeed: "\(skill.rawValue)::\(testName)::\(rawScore)::\(digest)"
+            envelope: envelope, skillTag: skill.rawValue, fallbackSeed: "\(skill.rawValue)::\(normTitle)::\(digest)"
         )
         return CapturedObjectiveTestDraft(
             skill: skill, testName: testName, practicedDate: todayISODateFast(),
@@ -1232,82 +1082,56 @@ public enum KoolearnCaptureParser {
         }
         func statusOK(_ body: [String: Any]) -> Bool { body["status"].map { WebSharedJSON.intValue($0) == 0 } ?? true }
 
-        var speakingConflictFiltered = 0
-        var speakingStatusErrors = 0
+        func diag(_ code: String, _ sev: String, _ msg: String, _ details: [String: String]) {
+            envelope.diagnostics.add(code: code, severity: sev, message: msg, details: details)
+        }
+        var speakingConflictFiltered = 0, speakingStatusErrors = 0
         for entry in orderedCache.reversed() {
-            let isRecEndpoint = entry.lowerURL.contains("recordingwall/studentlist")
-                || entry.lowerURL.contains("recordingwall/getanswerbyresultid")
-                || entry.lowerURL.contains("submitoralanswer")
-            if isRecEndpoint && hasSpeakingPassageConflict(entry, envelope: envelope) {
-                speakingConflictFiltered += 1
-                continue
-            }
-            guard !hasSpeakingPassageConflict(entry, envelope: envelope),
-                  let bodyDict = entry.bodyDict else { continue }
-            guard statusOK(bodyDict) else {
-                if isRecEndpoint { speakingStatusErrors += 1 }
-                continue
-            }
-            if entry.lowerURL.contains("recordingwall/studentlist") {
+            let isStudent = entry.lowerURL.contains("recordingwall/studentlist")
+            let isByRes = !isStudent && entry.lowerURL.contains("recordingwall/getanswerbyresultid")
+            let isSubmit = !isStudent && !isByRes && entry.lowerURL.contains("submitoralanswer")
+            let isRec = isStudent || isByRes || isSubmit
+            if hasSpeakingPassageConflict(entry, envelope: envelope) { if isRec { speakingConflictFiltered += 1 }; continue }
+            guard let bodyDict = entry.bodyDict else { continue }
+            guard statusOK(bodyDict) else { if isRec { speakingStatusErrors += 1 }; continue }
+            if isStudent {
                 let qKeys = ["childQuestionCode", "questionCode", "parentQuestionCode"]
-                let childCode = cleanWhitespace(queryValue(in: entry.url, keys: qKeys) ?? entry.requestBody?.firstNonEmpty(qKeys) ?? "")
+                let childCode = cleanWhitespace(entry.query(qKeys) ?? entry.requestBody?.firstNonEmpty(qKeys) ?? "")
                 guard !childCode.isEmpty, let resultList = bodyDict.dict("data")?.dictArray("resultList"),
-                      let sel = selectBestStudentListItem(
-                          from: resultList, preferredLocalDate: fingerprintDateHint, baseURL: envelope.sourceUrl
-                      ) else { continue }
+                      let sel = selectBestStudentListItem(from: resultList, preferredLocalDate: fingerprintDateHint, baseURL: envelope.sourceUrl) else { continue }
                 upsertRecording(childCode: childCode, url: sel.url, durationSec: sel.durationSec, tsMs: sel.timestampMs, priority: 1)
-            } else if entry.lowerURL.contains("recordingwall/getanswerbyresultid") {
+            } else if isByRes {
                 for (idx, item) in (bodyDict.dictArray("data") ?? []).enumerated() {
                     upsertFromDict(
                         item, fallbackCode: "q_\(idx + 1)", durKeys: ["recordingTime", "recordingTimeConsuming", "recording_time"],
                         tsMs: parseEpochMilliseconds(item.firstVal(["createTimeNum", "createTime", "updateTime"])), priority: 2
                     )
                 }
-            } else if entry.lowerURL.contains("submitoralanswer"), let req = entry.requestBody {
-                _ = upsertFromDict(
+            } else if isSubmit, let req = entry.requestBody {
+                upsertFromDict(
                     req, fallbackCode: "default", durKeys: ["recordingTimeConsuming", "recordingTime", "recording_time_consuming"],
                     tsMs: parseISO8601EpochMilliseconds(entry.timestamp), priority: 3
                 )
             }
         }
         if speakingConflictFiltered > 0 {
-            envelope.diagnostics.add(
-                code: "speaking_passage_conflict_filtered", severity: "info",
-                message: "Filtered \(speakingConflictFiltered) speaking recording cache entry(s) due to passage key conflict.",
-                details: ["filtered_count": "\(speakingConflictFiltered)"]
-            )
+            diag("speaking_passage_conflict_filtered", "info", "Filtered \(speakingConflictFiltered) speaking recording cache entry(s) due to passage key conflict.", ["filtered_count": "\(speakingConflictFiltered)"])
         }
         if speakingStatusErrors > 0 {
-            envelope.diagnostics.add(
-                code: "speaking_api_status_error", severity: "warning",
-                message: "Skipped \(speakingStatusErrors) speaking API response(s) with non-zero status code.",
-                details: ["error_count": "\(speakingStatusErrors)"]
-            )
+            diag("speaking_api_status_error", "warning", "Skipped \(speakingStatusErrors) speaking API response(s) with non-zero status code.", ["error_count": "\(speakingStatusErrors)"])
         }
 
         let domRecordedAudioUrls: [String] = recordingsByCode.isEmpty
-            ? dedupMapped(envelope.dom.dict("speaking")?.strArr("recorded_audio_urls") ?? []) {
-                normalizeSpeakingAudioURL($0, baseURL: envelope.sourceUrl)
-            } : []
-        guard !recordingsByCode.isEmpty || !domRecordedAudioUrls.isEmpty else {
-            envelope.rejectReasons.speaking = "no_user_recordings"
-            return nil
-        }
+            ? dedupMapped(envelope.dom.dict("speaking")?.strArr("recorded_audio_urls") ?? []) { normalizeSpeakingAudioURL($0, baseURL: envelope.sourceUrl) } : []
+        guard !recordingsByCode.isEmpty || !domRecordedAudioUrls.isEmpty else { envelope.rejectReasons.speaking = "no_user_recordings"; return nil }
         let recordingSource = recordingsByCode.isEmpty ? "dom_fallback" : "api_split"
         if recordingSource == "dom_fallback" {
-            envelope.diagnostics.add(
-                code: "speaking_dom_audio_fallback", severity: "warning",
-                message: "Speaking capture fell back to DOM recorded_audio_urls because no API recording matched.",
-                details: ["parse_source": "dom_fallback", "dom_audio_count": "\(domRecordedAudioUrls.count)"]
-            )
+            diag("speaking_dom_audio_fallback", "warning", "Speaking capture fell back to DOM recorded_audio_urls because no API recording matched.", ["parse_source": "dom_fallback", "dom_audio_count": "\(domRecordedAudioUrls.count)"])
         }
 
-        var orderIds: [String] = []
-        var orderCodes: [String] = []
-        var orderLabelName: String?
-        for entry in orderedCache where entry.lowerURL.contains("orderquestionlist") {
-            guard !hasSpeakingPassageConflict(entry, envelope: envelope) else { continue }
-            let parentLabelId = (queryValue(in: entry.url, keys: ["parentLabelId", "labelId", "id"]) ?? entry.entityId).webLowerTrimmed
+        var orderIds: [String] = [], orderCodes: [String] = [], orderLabelName: String?
+        for entry in orderedCache where entry.lowerURL.contains("orderquestionlist") && !hasSpeakingPassageConflict(entry, envelope: envelope) {
+            let parentLabelId = (entry.query(["parentLabelId", "labelId", "id"]) ?? entry.entityId).webLowerTrimmed
             guard (envelope.routeEntityId.isEmpty || parentLabelId.isEmpty || parentLabelId == envelope.routeEntityId),
                   let bodyDict = entry.bodyDict, statusOK(bodyDict), let dataArr = bodyDict.dictArray("data") else { continue }
             for group in dataArr {
@@ -1321,12 +1145,8 @@ public enum KoolearnCaptureParser {
         }
         let isPart23 = (routeTypeParam == "part23") || !orderIds.isEmpty
 
-        var seeds: [SpeakingQuestionSeed] = []
-        var seenSeedKeys = Set<String>()
-        func addSeed(
-            key: String, stem: String, audioUrl: String, recTimeSec: Int? = nil,
-            itemIndex: Int, hasChildren: Bool, meta: SpeakingSeedMeta
-        ) {
+        var seeds: [SpeakingQuestionSeed] = [], seenSeedKeys = Set<String>()
+        func addSeed(key: String, stem: String, audioUrl: String, recTimeSec: Int? = nil, itemIndex: Int, hasChildren: Bool, meta: SpeakingSeedMeta) {
             let part = inferSpeakingPart(
                 routeTypeParam: meta.typeParam, sourceQuestionKey: key, parentQuestionCode: meta.parentCode,
                 stemText: stem, recordingTimeSec: recTimeSec, isPart23: isPart23, itemIndex: itemIndex,
@@ -1336,56 +1156,38 @@ public enum KoolearnCaptureParser {
             guard seenSeedKeys.insert(normKey.isEmpty ? "idx_\(seeds.count)" : normKey).inserted else { return }
             seeds.append((key, stem, audioUrl, part, meta))
         }
-        func addNodeSeed(
-            qObj: [String: Any], info: [String: Any], key: String, itemIndex: Int,
-            hasChildren: Bool, meta: SpeakingSeedMeta, requireContent: Bool = false
-        ) {
+        func addNodeSeed(qObj: [String: Any], info: [String: Any], key: String, itemIndex: Int, hasChildren: Bool, meta: SpeakingSeedMeta, requireContent: Bool = false) {
             let stem = cleanSpeakingStemText(firstNonEmptyString(in: [qObj, info], keys: ["stem", "listen_text", "title"]) ?? "")
             let audioUrl = extractFirstSpeakingListenURL(from: [qObj, info], baseURL: envelope.sourceUrl)
             if requireContent && stem.isEmpty && audioUrl.isEmpty { return }
             let rawRecTime = qObj.dict("recording_time")?["time"] ?? qObj["recording_time"] ?? qObj["recordingTime"]
-            addSeed(
-                key: key, stem: stem, audioUrl: audioUrl,
-                recTimeSec: WebSharedJSON.intValue(rawRecTime).flatMap { $0 > 0 ? $0 : nil },
-                itemIndex: itemIndex, hasChildren: hasChildren, meta: meta
-            )
+            addSeed(key: key, stem: stem, audioUrl: audioUrl, recTimeSec: WebSharedJSON.intValue(rawRecTime).flatMap { $0 > 0 ? $0 : nil }, itemIndex: itemIndex, hasChildren: hasChildren, meta: meta)
         }
 
         let serialKeys = ["serialNumber", "parentQuestionCode", "questionCode"]
-        typealias SpeakingRoot = (
-            qInfo: [String: Any], dataDict: [String: Any], qId: String, parentCode: String, rank: Int, idx: Int
-        )
+        typealias SpeakingRoot = (qInfo: [String: Any], dataDict: [String: Any], qId: String, parentCode: String, rank: Int, idx: Int)
         var rootsByKey: [String: SpeakingRoot] = [:]
         for (revIdx, entry) in orderedCache.reversed().enumerated() {
             guard isQuestionDataEndpoint(entry.lowerURL), let bodyDict = entry.bodyDict,
                   !hasSpeakingPassageConflict(entry, envelope: envelope, checkEntryPassageKey: false) else { continue }
-            let dataDict = unwrapDataObject(bodyDict)
-            let qInfo = dataDict.dict("questionInfo") ?? dataDict
-            let pair = [qInfo, dataDict]
+            let dataDict = unwrapDataObject(bodyDict), qInfo = dataDict.dict("questionInfo") ?? dataDict, pair = [qInfo, dataDict]
             let qId = (firstNonEmptyString(in: pair, keys: ["id", "questionId"]) ?? entry.entityId).webLowerTrimmed
-            let rawParent = cleanWhitespace(firstNonEmptyString(in: pair, keys: serialKeys) ?? "")
-            let serial = rawParent.lowercased()
+            let rawParent = cleanWhitespace(firstNonEmptyString(in: pair, keys: serialKeys) ?? ""), serial = rawParent.lowercased()
             let rootLabelId = (firstNonEmptyString(in: pair, keys: ["labelId", "parentLabelId"]) ?? "").webLowerTrimmed
             if isPart23 {
                 let matchesReqKey = !envelope.routePassageKey.isEmpty && entry.requestPassageKey == envelope.routePassageKey
                 if !orderIds.isEmpty || !orderCodes.isEmpty {
                     let inOrder = (!qId.isEmpty && orderIds.contains(qId)) || (!serial.isEmpty && orderCodes.contains(serial))
-                    let matchesEntity = !envelope.routeEntityId.isEmpty
-                        && (qId == envelope.routeEntityId || rootLabelId == envelope.routeEntityId)
+                    let matchesEntity = !envelope.routeEntityId.isEmpty && (qId == envelope.routeEntityId || rootLabelId == envelope.routeEntityId)
                     if !inOrder && !matchesEntity && !matchesReqKey { continue }
-                } else if !envelope.routeEntityId.isEmpty && !rootLabelId.isEmpty
-                    && rootLabelId != envelope.routeEntityId && !matchesReqKey { continue }
+                } else if !envelope.routeEntityId.isEmpty && !rootLabelId.isEmpty && rootLabelId != envelope.routeEntityId && !matchesReqKey { continue }
             }
             let rootKey = !serial.isEmpty ? serial : (!qId.isEmpty ? "id:\(qId)" : "idx:\(revIdx)")
-            let rank = min(
-                !qId.isEmpty ? (orderIds.firstIndex(of: qId) ?? Int.max) : Int.max,
-                !serial.isEmpty ? (orderCodes.firstIndex(of: serial) ?? Int.max) : Int.max
-            )
+            let rank = min(!qId.isEmpty ? (orderIds.firstIndex(of: qId) ?? Int.max) : Int.max, !serial.isEmpty ? (orderCodes.firstIndex(of: serial) ?? Int.max) : Int.max)
             rootsByKey[rootKey] = (qInfo, dataDict, qId, rawParent, rank, revIdx)
         }
         for root in rootsByKey.values.sorted(by: { $0.rank != $1.rank ? $0.rank < $1.rank : $0.idx < $1.idx }) {
-            let qObj = root.qInfo.dict("question") ?? root.qInfo
-            let pair = [root.qInfo, root.dataDict]
+            let qObj = root.qInfo.dict("question") ?? root.qInfo, pair = [root.qInfo, root.dataDict]
             let meta: SpeakingSeedMeta = (
                 root.parentCode, routeTypeParam,
                 cleanWhitespace(firstNonEmptyString(in: pair, keys: ["ieltsName", "paperName", "paper_name"]) ?? ""),
@@ -1395,151 +1197,78 @@ public enum KoolearnCaptureParser {
                 for (childIdx, child) in children.enumerated() {
                     let cInfo = child.dict("questionInfo") ?? child
                     let fbCode = root.parentCode.isEmpty ? "q_\(childIdx + 1)" : "\(root.parentCode)__\(childIdx + 1)"
-                    let childCode = cleanWhitespace(
-                        firstNonEmptyString(in: [cInfo, child], keys: ["serialNumber", "childQuestionCode", "questionCode"]) ?? fbCode
-                    )
-                    addNodeSeed(
-                        qObj: cInfo.dict("question") ?? cInfo, info: cInfo, key: childCode,
-                        itemIndex: seeds.count, hasChildren: true, meta: meta
-                    )
+                    let childCode = cleanWhitespace(firstNonEmptyString(in: [cInfo, child], keys: ["serialNumber", "childQuestionCode", "questionCode"]) ?? fbCode)
+                    addNodeSeed(qObj: cInfo.dict("question") ?? cInfo, info: cInfo, key: childCode, itemIndex: seeds.count, hasChildren: true, meta: meta)
                 }
             } else {
                 let code = !root.parentCode.isEmpty ? root.parentCode : (!root.qId.isEmpty ? "q_\(root.qId)" : "q_\(seeds.count + 1)")
-                addNodeSeed(
-                    qObj: qObj, info: root.qInfo, key: code, itemIndex: seeds.count,
-                    hasChildren: false, meta: meta, requireContent: true
-                )
+                addNodeSeed(qObj: qObj, info: root.qInfo, key: code, itemIndex: seeds.count, hasChildren: false, meta: meta, requireContent: true)
             }
         }
 
         var seedSource = seeds.isEmpty ? "none" : "api_split"
         if seeds.isEmpty {
-            let speakingList: [[String: Any]] = {
-                if let domList = envelope.dom.dictArray("next_data_speaking_list"), !domList.isEmpty { return domList }
-                for entry in orderedCache where entry.lowerURL.contains("/_next/data/") {
-                    if let list = entry.bodyDict?.dict("pageProps")?.dictArray("questionInfoList"), !list.isEmpty { return list }
-                }
-                return []
-            }()
+            let speakingList: [[String: Any]] = envelope.dom.dictArray("next_data_speaking_list").flatMap({ $0.isEmpty ? nil : $0 })
+                ?? orderedCache.firstMapped({ $0.lowerURL.contains("/_next/data/") ? $0.bodyDict?.dict("pageProps")?.dictArray("questionInfoList").flatMap({ $0.isEmpty ? nil : $0 }) : nil }) ?? []
             for (idx, rawItem) in speakingList.enumerated() {
                 let qi = rawItem.dict("questionInfo") ?? rawItem
                 let parentCode = cleanWhitespace(qi.firstNonEmpty(["parentQuestionCode", "parent_question_code"]) ?? "")
                 let rawSerial = cleanWhitespace(qi.firstNonEmpty(["serialNumber", "questionCode"]) ?? "")
                 let serial = !rawSerial.isEmpty ? rawSerial : (!parentCode.isEmpty ? parentCode : "q_\(idx + 1)")
-                let meta: SpeakingSeedMeta = (
-                    parentCode, (qi.str("type") ?? routeTypeParam).lowercased(),
-                    cleanWhitespace(qi.str("ieltsName") ?? ""), cleanWhitespace(qi.str("questionName") ?? ""), qi.lower("id")
-                )
-                addNodeSeed(
-                    qObj: qi.dict("question") ?? qi, info: qi, key: serial, itemIndex: idx,
-                    hasChildren: speakingList.count > 1 && idx > 0, meta: meta
-                )
+                let meta: SpeakingSeedMeta = (parentCode, (qi.str("type") ?? routeTypeParam).lowercased(), cleanWhitespace(qi.str("ieltsName") ?? ""), cleanWhitespace(qi.str("questionName") ?? ""), qi.lower("id"))
+                addNodeSeed(qObj: qi.dict("question") ?? qi, info: qi, key: serial, itemIndex: idx, hasChildren: speakingList.count > 1 && idx > 0, meta: meta)
             }
             if !seeds.isEmpty {
                 seedSource = "ssr_next_data"
-                envelope.diagnostics.add(
-                    code: "speaking_seeds_ssr_fallback", severity: "info",
-                    message: "Speaking question seeds resolved from SSR next_data because API question endpoints were absent.",
-                    details: ["parse_source": "ssr_next_data", "seed_count": "\(seeds.count)"]
-                )
+                diag("speaking_seeds_ssr_fallback", "info", "Speaking question seeds resolved from SSR next_data because API question endpoints were absent.", ["parse_source": "ssr_next_data", "seed_count": "\(seeds.count)"])
             }
         }
 
         if seeds.isEmpty, let domSpeaking = envelope.dom.dict("speaking") {
             let stems = domSpeaking.strArr("stems").map(cleanSpeakingStemText).filter { !$0.isEmpty }
-            let promptAudios = domSpeaking.strArr("prompt_audio_urls").compactMap {
-                normalizeSpeakingAudioURL($0, baseURL: envelope.sourceUrl)
-            }
+            let promptAudios = domSpeaking.strArr("prompt_audio_urls").compactMap { normalizeSpeakingAudioURL($0, baseURL: envelope.sourceUrl) }
             let count = max(stems.count, max(promptAudios.count, domRecordedAudioUrls.count))
             let domMeta: SpeakingSeedMeta = (envelope.routeSerialNumber, routeTypeParam, "", "", envelope.routeEntityId)
             for idx in 0..<count {
-                addSeed(
-                    key: envelope.routeSerialNumber.isEmpty ? "" : "\(envelope.routeSerialNumber)__\(idx + 1)",
-                    stem: idx < stems.count ? stems[idx] : "", audioUrl: idx < promptAudios.count ? promptAudios[idx] : "",
-                    itemIndex: idx, hasChildren: count > 1, meta: domMeta
-                )
+                addSeed(key: envelope.routeSerialNumber.isEmpty ? "" : "\(envelope.routeSerialNumber)__\(idx + 1)", stem: idx < stems.count ? stems[idx] : "", audioUrl: idx < promptAudios.count ? promptAudios[idx] : "", itemIndex: idx, hasChildren: count > 1, meta: domMeta)
             }
             if !seeds.isEmpty {
                 seedSource = "dom_fallback"
-                envelope.diagnostics.add(
-                    code: "speaking_seeds_dom_fallback", severity: "warning",
-                    message: "Speaking question seeds fell back to DOM extraction because API and SSR question seeds were empty.",
-                    details: ["parse_source": "dom_fallback", "seed_count": "\(seeds.count)"]
-                )
+                diag("speaking_seeds_dom_fallback", "warning", "Speaking question seeds fell back to DOM extraction because API and SSR question seeds were empty.", ["parse_source": "dom_fallback", "seed_count": "\(seeds.count)"])
             }
         }
 
-        var questions: [CapturedSpeakingQuestionDraft] = []
+        var questions: [CapturedSpeakingQuestionDraft] = [], usedRecordingKeys = Set<String>()
         questions.reserveCapacity(max(seeds.count, recordingsByCode.count))
-        var usedRecordingKeys = Set<String>()
-        var latestRecordingTimestampMs: Int64 = 0
-        var placeholderStemCount = 0
-        var unmatchedRecordingCount = 0
-        func appendQ(
-            part: Int, key: String, stem: String, qAudio: String = "",
-            userUrl: String, dur: Double?, ts: Int64?
-        ) -> Int64 {
+        var latestRecordingTimestampMs: Int64 = 0, placeholderStemCount = 0, unmatchedRecordingCount = 0
+        func appendQ(part: Int, key: String, stem: String, qAudio: String = "", userUrl: String, dur: Double?, ts: Int64?) -> Int64 {
             let turn = questions.count + 1
-            questions.append(CapturedSpeakingQuestionDraft(
-                part: part, turnOrder: turn, sourceQuestionKey: key,
-                examinerQuestion: stem.isEmpty ? "Speaking Question \(turn)" : stem,
-                questionAudioUrl: qAudio, userAudioUrl: userUrl, userAudioDurationSec: dur
-            ))
+            questions.append(CapturedSpeakingQuestionDraft(part: part, turnOrder: turn, sourceQuestionKey: key, examinerQuestion: stem.isEmpty ? "Speaking Question \(turn)" : stem, questionAudioUrl: qAudio, userAudioUrl: userUrl, userAudioDurationSec: dur))
             return ts ?? 0
         }
         for (idx, seed) in seeds.enumerated() {
-            let normKey = seed.sourceQuestionKey.webLowerTrimmed
-            let normParent = seed.meta.parentCode.webLowerTrimmed
+            let normKey = seed.sourceQuestionKey.webLowerTrimmed, normParent = seed.meta.parentCode.webLowerTrimmed
             let matchedKey: String? = (!normKey.isEmpty && recordingsByCode[normKey] != nil) ? normKey
                 : (seeds.count == 1 && !normParent.isEmpty && recordingsByCode[normParent] != nil) ? normParent
                 : (seeds.count == 1 && recordingsByCode.count == 1) ? recordingsByCode.keys.first : nil
-            let matched = matchedKey.flatMap { k -> SpeakingUserRecording? in
-                guard let rec = recordingsByCode[k] else { return nil }
-                usedRecordingKeys.insert(k)
-                return rec
-            }
+            let matched = matchedKey.flatMap { k -> SpeakingUserRecording? in guard let rec = recordingsByCode[k] else { return nil }; usedRecordingKeys.insert(k); return rec }
             let domUrl = (matched == nil && recordingsByCode.isEmpty && idx < domRecordedAudioUrls.count) ? domRecordedAudioUrls[idx] : ""
-            let domTs = domUrl.isEmpty ? nil : extractSpeakingRecordingTimestampMs(from: domUrl)
             if seed.examinerQuestion.isEmpty { placeholderStemCount += 1 }
             latestRecordingTimestampMs = max(latestRecordingTimestampMs, appendQ(
                 part: seed.part, key: seed.sourceQuestionKey.isEmpty ? (matched?.childCode ?? "") : seed.sourceQuestionKey,
-                stem: seed.examinerQuestion, qAudio: seed.questionAudioUrl,
-                userUrl: matched?.recordingUrl ?? domUrl, dur: matched?.durationSec,
-                ts: matched?.timestampMs ?? domTs
+                stem: seed.examinerQuestion, qAudio: seed.questionAudioUrl, userUrl: matched?.recordingUrl ?? domUrl,
+                dur: matched?.durationSec, ts: matched?.timestampMs ?? (domUrl.isEmpty ? nil : extractSpeakingRecordingTimestampMs(from: domUrl))
             ))
         }
         for normKey in recordingOrderKeys where !usedRecordingKeys.contains(normKey) {
             guard let rec = recordingsByCode[normKey] else { continue }
-            unmatchedRecordingCount += 1
-            placeholderStemCount += 1
-            let part = inferSpeakingPart(
-                routeTypeParam: routeTypeParam, sourceQuestionKey: rec.childCode, parentQuestionCode: rec.childCode,
-                stemText: "", recordingTimeSec: rec.durationSec.map { Int($0.rounded()) }, isPart23: isPart23,
-                itemIndex: questions.count, hasChildrenInParent: false, titleHint: envelope.pageTitle
-            )
-            latestRecordingTimestampMs = max(latestRecordingTimestampMs, appendQ(
-                part: part, key: rec.childCode, stem: "", userUrl: rec.recordingUrl,
-                dur: rec.durationSec, ts: rec.timestampMs
-            ))
+            unmatchedRecordingCount += 1; placeholderStemCount += 1
+            let part = inferSpeakingPart(routeTypeParam: routeTypeParam, sourceQuestionKey: rec.childCode, parentQuestionCode: rec.childCode, stemText: "", recordingTimeSec: rec.durationSec.map { Int($0.rounded()) }, isPart23: isPart23, itemIndex: questions.count, hasChildrenInParent: false, titleHint: envelope.pageTitle)
+            latestRecordingTimestampMs = max(latestRecordingTimestampMs, appendQ(part: part, key: rec.childCode, stem: "", userUrl: rec.recordingUrl, dur: rec.durationSec, ts: rec.timestampMs))
         }
-        guard questions.contains(where: \.hasUserAudio) else {
-            envelope.rejectReasons.speaking = "no_questions_with_user_audio"
-            return nil
-        }
-        if unmatchedRecordingCount > 0 {
-            envelope.diagnostics.add(
-                code: "speaking_unmatched_recording_appended", severity: "warning",
-                message: "Appended \(unmatchedRecordingCount) speaking recording(s) without matching question seed.",
-                details: ["unmatched_count": "\(unmatchedRecordingCount)", "seed_count": "\(seeds.count)"]
-            )
-        }
-        if placeholderStemCount > 0 {
-            envelope.diagnostics.add(
-                code: "speaking_missing_question_stem", severity: "warning",
-                message: "\(placeholderStemCount) speaking turn(s) used placeholder question stem.",
-                details: ["placeholder_count": "\(placeholderStemCount)", "total_turns": "\(questions.count)"]
-            )
-        }
+        guard questions.contains(where: \.hasUserAudio) else { envelope.rejectReasons.speaking = "no_questions_with_user_audio"; return nil }
+        if unmatchedRecordingCount > 0 { diag("speaking_unmatched_recording_appended", "warning", "Appended \(unmatchedRecordingCount) speaking recording(s) without matching question seed.", ["unmatched_count": "\(unmatchedRecordingCount)", "seed_count": "\(seeds.count)"]) }
+        if placeholderStemCount > 0 { diag("speaking_missing_question_stem", "warning", "\(placeholderStemCount) speaking turn(s) used placeholder question stem.", ["placeholder_count": "\(placeholderStemCount)", "total_turns": "\(questions.count)"]) }
 
         let distinctParts = Array(Set(questions.map(\.part))).filter { (1...3).contains($0) }.sorted()
         let (partScope, partScopeDisplay) = formatSpeakingPartScope(parts: distinctParts)
@@ -1547,30 +1276,22 @@ public enum KoolearnCaptureParser {
         let firstIeltsName = seeds.first(where: { !$0.meta.ieltsName.isEmpty })?.meta.ieltsName
         let firstQuestionName = seeds.first(where: { !$0.meta.questionName.isEmpty })?.meta.questionName
         let rawTopicTitle = resolveTestName(
-            candidates: [
-                combineNameParts(firstIeltsName ?? treeName, firstQuestionName ?? orderLabelName),
-                firstIeltsName, combineNameParts(treeName, orderLabelName), orderLabelName, firstQuestionName,
-                envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle),
-            ],
+            candidates: [combineNameParts(firstIeltsName ?? treeName, firstQuestionName ?? orderLabelName), firstIeltsName, combineNameParts(treeName, orderLabelName), orderLabelName, firstQuestionName, envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)],
             fallback: "IELTS Speaking \(partScopeDisplay)"
         )
-        let recDate = latestRecordingTimestampMs > 0
-            ? formatEpochTM(seconds: time_t(latestRecordingTimestampMs / 1000), utc: false) : nil
+        let recDate = latestRecordingTimestampMs > 0 ? formatEpochTM(seconds: time_t(latestRecordingTimestampMs / 1000), utc: false) : nil
         let practicedDate = recDate ?? (fingerprintDateHint?.isEmpty == false ? fingerprintDateHint : nil) ?? todayISODateFast()
         let entityId = !envelope.routeEntityId.isEmpty ? envelope.routeEntityId
             : (seeds.first(where: { !$0.meta.questionId.isEmpty })?.meta.questionId
                 ?? seeds.first(where: { !$0.meta.parentCode.isEmpty })?.meta.parentCode.lowercased()
-                ?? "h\(fnv1a64Hex(envelope.sourceUrl))")
-        let captureFingerprint = fpTrimmed.lowercased().hasPrefix("koolearn:speaking:")
-            ? fpTrimmed : "koolearn:speaking:\(isPart23 ? "part23" : "q"):\(entityId):\(practicedDate)"
-        let speakingParseSource: String = (recordingSource == "dom_fallback" || seedSource == "dom_fallback")
-            ? "dom_fallback" : (seedSource == "ssr_next_data" ? "ssr_next_data" : "api_split")
-        let draft = CapturedSpeakingDraft(
+                ?? "h\(CaptureCanonicalIdentity.fnv1a64Hex(CaptureCanonicalIdentity.canonicalSourceURL(envelope.sourceUrl, normalizeHost: WebSharedJSON.canonicalPracticeHost)))")
+        let captureFingerprint = fpTrimmed.lowercased().hasPrefix("koolearn:speaking:") ? fpTrimmed : "koolearn:speaking:\(isPart23 ? "part23" : "q"):\(entityId):\(practicedDate)"
+        let speakingParseSource = (recordingSource == "dom_fallback" || seedSource == "dom_fallback") ? "dom_fallback" : (seedSource == "ssr_next_data" ? "ssr_next_data" : "api_split")
+        return (CapturedSpeakingDraft(
             topicTitle: ReviewRecordHierarchy.speakingDisplayTitle(topicTitle: rawTopicTitle, partScope: partScope),
-            partScope: partScope, practicedDate: practicedDate,
-            questions: questions, captureFingerprint: captureFingerprint, sourceUrl: envelope.sourceUrl.webTrimmed
-        )
-        return (draft, speakingParseSource)
+            partScope: partScope, practicedDate: practicedDate, questions: questions,
+            captureFingerprint: captureFingerprint, sourceUrl: envelope.sourceUrl.webTrimmed
+        ), speakingParseSource)
     }
 
     private static func normalizeSpeakingAudioURL(_ raw: String?, baseURL: String? = nil) -> String? {
@@ -1642,14 +1363,42 @@ public enum KoolearnCaptureParser {
     }
 
     private static func parseISO8601EpochMilliseconds(_ raw: String) -> Int64? {
-        let trimmed = raw.webTrimmed
-        guard !trimmed.isEmpty else { return nil }
-        let fmt = ISO8601DateFormatter()
-        for opts: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
-            fmt.formatOptions = opts
-            if let date = fmt.date(from: trimmed) { return Int64((date.timeIntervalSince1970 * 1000.0).rounded()) }
+        let b = Array(raw.webTrimmed.utf8), n = b.count
+        guard n >= 19, b[4] == 0x2D, b[7] == 0x2D, (b[10] == 0x54 || b[10] == 0x74 || b[10] == 0x20),
+              b[13] == 0x3A, b[16] == 0x3A else { return nil }
+        @inline(__always) func d2(_ i: Int) -> Int? {
+            let a = Int(b[i]) - 48, c = Int(b[i + 1]) - 48
+            return (0...9).contains(a) && (0...9).contains(c) ? (a * 10 + c) : nil
         }
-        return nil
+        guard let yHi = d2(0), let yLo = d2(2), let mo = d2(5), let day = d2(8),
+              let hr = d2(11), let mn = d2(14), let sc = d2(17) else { return nil }
+        let yr = yHi * 100 + yLo
+        guard (1970...9999).contains(yr), (1...12).contains(mo), (1...31).contains(day),
+              (0...23).contains(hr), (0...59).contains(mn), (0...60).contains(sc) else { return nil }
+        var idx = 19, fracMs: Int64 = 0, tzOffsetSec: Int64 = 0
+        if idx < n && (b[idx] == 0x2E || b[idx] == 0x2C) {
+            idx += 1; var mul: Int64 = 100, sawDigit = false
+            while idx < n && (0x30...0x39).contains(b[idx]) {
+                sawDigit = true; if mul > 0 { fracMs += Int64(b[idx] - 48) * mul; mul /= 10 }; idx += 1
+            }
+            if !sawDigit { return nil }
+        }
+        if idx < n {
+            if b[idx] == 0x5A || b[idx] == 0x7A { idx += 1 }
+            else if b[idx] == 0x2B || b[idx] == 0x2D {
+                let sign: Int64 = b[idx] == 0x2B ? 1 : -1; idx += 1
+                guard idx + 2 <= n, let tzh = d2(idx) else { return nil }
+                idx += 2; if idx < n && b[idx] == 0x3A { idx += 1 }
+                let tzm = (idx + 2 <= n ? d2(idx) : nil).map { idx += 2; return $0 } ?? 0
+                guard (0...23).contains(tzh), (0...59).contains(tzm) else { return nil }
+                tzOffsetSec = sign * Int64(tzh * 3600 + tzm * 60)
+            } else { return nil }
+        }
+        guard idx == n else { return nil }
+        let y = Int64(yr) - (mo <= 2 ? 1 : 0), era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400
+        let doy = (153 * Int64(mo + (mo > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+        return (days * 86_400 + Int64(hr * 3600 + mn * 60 + min(sc, 59)) - tzOffsetSec) * 1000 + fracMs
     }
 
     private static func selectBestStudentListItem(
@@ -1683,39 +1432,30 @@ public enum KoolearnCaptureParser {
         envelope: Envelope
     ) -> CapturedWritingDraft {
         let domW = envelope.dom.dict("writing")
-        let rawImages = [explicitImage].compactMap { $0 }
-            + (promptHTML.map { extractContentImageURLs(from: $0, baseURL: envelope.sourceUrl) } ?? [])
+        let rawImages = [explicitImage].compactMap { $0 } + (promptHTML.map { extractContentImageURLs(from: $0, baseURL: envelope.sourceUrl) } ?? [])
             + cacheCtx.promptImageUrls + (domW?.strArr("image_urls") ?? []) + [domW?.str("image_url")].compactMap { $0 }
-        let allImages = dedupMapped(rawImages) { normalizeContentImageURL($0, baseURL: envelope.sourceUrl) }
-        let imageUrl = allImages.first ?? ""
+        let allImages = dedupMapped(rawImages) { normalizeContentImageURL($0, baseURL: envelope.sourceUrl) }, imageUrl = allImages.first ?? ""
         let routeSerial: String? = envelope.routeSerialNumber.isEmpty ? nil : envelope.routeSerialNumber
         let rawTestName = resolveWritingTestName(
             explicitNames: explicitNames + [cacheCtx.titleMeta.ielts],
             treeNames: [cacheCtx.promptMeta.tree, cacheCtx.titleMeta.tree, findTreeTestName(in: envelope.orderedCache)],
-            questionNames: extraQuestionNames + [
-                cacheCtx.promptMeta.qName, cacheCtx.titleMeta.qName, cacheCtx.titleSerialNumber, routeSerial,
-            ],
+            questionNames: extraQuestionNames + [cacheCtx.promptMeta.qName, cacheCtx.titleMeta.qName, cacheCtx.titleSerialNumber, routeSerial],
             domTitle: envelope.dom.str("title"), pageTitle: cleanPageTitle(envelope.pageTitle)
         )
-        let taskType = inferWritingTaskType(
-            explicit: explicitTaskType, testName: rawTestName, promptText: promptText,
-            sourceUrl: taskTypeURLContext, imageUrl: imageUrl
-        )
+        let taskType = inferWritingTaskType(explicit: explicitTaskType, testName: rawTestName, promptText: promptText, sourceUrl: taskTypeURLContext, imageUrl: imageUrl)
         let cleanedName = cleanWhitespace(rawTestName)
         let nameId = ReviewRecordHierarchy.parseTestIdentity(from: cleanedName, allowWritingTaskStrip: true)
         let testName = cleanedName.isEmpty ? "IELTS Writing Practice"
             : ((nameId.hasTestLevel && nameId.inlineTaskType == nil) ? "\(cleanedName) \(taskType.displayName)" : cleanedName)
         let fingerprint = resolveCaptureFingerprint(
             envelope: envelope, skillTag: Skill.writing.rawValue,
-            fallbackSeed: writingFallbackFingerprintSeed(
-                envelope: envelope, promptText: promptText, essayText: essayText, testName: testName
-            )
+            fallbackSeed: writingFallbackFingerprintSeed(envelope: envelope, promptText: promptText, essayText: essayText, testName: testName)
         )
         return CapturedWritingDraft(
             taskType: taskType, testName: testName, promptText: promptText, essayText: essayText,
-            wordCount: rawWordCount > 0 ? rawWordCount : countWords(essayText),
-            durationSec: max(0, rawDurationSec), imageUrl: imageUrl, captureFingerprint: fingerprint,
-            sourceUrl: envelope.sourceUrl.webTrimmed, extraImageUrls: Array(allImages.dropFirst())
+            wordCount: rawWordCount > 0 ? rawWordCount : countWords(essayText), durationSec: max(0, rawDurationSec),
+            imageUrl: imageUrl, captureFingerprint: fingerprint, sourceUrl: envelope.sourceUrl.webTrimmed,
+            extraImageUrls: Array(allImages.dropFirst())
         )
     }
 
@@ -1796,9 +1536,7 @@ public enum KoolearnCaptureParser {
         envelope: Envelope, getCacheCtx: () -> WritingCacheContext, rejectReason: inout String
     ) -> CapturedWritingDraft? {
         let domWriting = envelope.dom.dict("writing")
-        var noteEndpointCount = 0
-        var emptyEssayCount = 0
-        var emptyPromptCount = 0
+        var noteEndpointCount = 0, emptyEssayCount = 0, emptyPromptCount = 0
         for noteEntry in envelope.orderedCache where isWritingNoteEndpoint(noteEntry.lowerURL) {
             noteEndpointCount += 1
             guard let bodyDict = noteEntry.bodyDict else { continue }
@@ -1806,64 +1544,38 @@ public enum KoolearnCaptureParser {
                 $0.isEmpty ? [:] : selectBestWritingNoteRecord(from: $0, envelope: envelope)
             } ?? unwrapDataObject(bodyDict)
             let reqBody = noteEntry.requestBody
-            let rawApiEssay = extractWritingRecordEssay(from: record) ?? extractWritingRecordEssay(from: reqBody) ?? ""
-            let normalizedApiEssay = normalizeWritingEssayText(rawApiEssay)
+            let normalizedApiEssay = normalizeWritingEssayText(extractWritingRecordEssay(from: record) ?? extractWritingRecordEssay(from: reqBody) ?? "")
             let normalizedDomEssay = normalizeWritingEssayText(domWriting?.str("essay_text") ?? "")
-            let essayText = pickBetterStructuredWritingText(
-                primary: normalizedApiEssay, fallback: normalizedDomEssay
-            )
-            guard !essayText.isEmpty else {
-                emptyEssayCount += 1
-                continue
-            }
+            let essayText = pickBetterStructuredWritingText(primary: normalizedApiEssay, fallback: normalizedDomEssay)
+            guard !essayText.isEmpty else { emptyEssayCount += 1; continue }
+            let epPath: String = { let p = urlPathComponent(from: ObsSanitizer.sanitizeURL(noteEntry.url)); return p.isEmpty ? "unknown" : p }()
             if normalizedApiEssay.isEmpty && !normalizedDomEssay.isEmpty {
-                envelope.diagnostics.add(
-                    code: "writing_dom_essay_fallback", severity: "info",
-                    message: "Writing note API essay was empty; used DOM essay fallback.",
-                    details: ["endpoint": URLComponents(string: ObsSanitizer.sanitizeURL(noteEntry.url))?.path ?? "unknown"]
-                )
+                envelope.diagnostics.add(code: "writing_dom_essay_fallback", severity: "info", message: "Writing note API essay was empty; used DOM essay fallback.", details: ["endpoint": epPath])
             }
-            let cacheCtx = getCacheCtx()
-            let cachedP = stripWritingHTML(cacheCtx.prompt)
-            let domP = stripWritingHTML(domWriting?.str("prompt_text"))
-            let recP = stripWritingHTML(record.str("stem"))
-            let promptText = pickBetterStructuredWritingText(
-                primary: !cachedP.isEmpty ? cachedP : (!domP.isEmpty ? domP : recP),
-                fallback: !domP.isEmpty ? domP : recP, stripTimingPrefix: true
-            )
+            let cacheCtx = getCacheCtx(), cachedP = stripWritingHTML(cacheCtx.prompt), domP = stripWritingHTML(domWriting?.str("prompt_text")), recP = stripWritingHTML(record.str("stem"))
+            let promptText = pickBetterStructuredWritingText(primary: !cachedP.isEmpty ? cachedP : (!domP.isEmpty ? domP : recP), fallback: !domP.isEmpty ? domP : recP, stripTimingPrefix: true)
             guard !promptText.isEmpty else {
                 emptyPromptCount += 1
-                envelope.diagnostics.add(
-                    code: "writing_note_missing_prompt", severity: "warning",
-                    message: "Skipped writing note endpoint because prompt text could not be resolved.",
-                    details: ["endpoint": URLComponents(string: ObsSanitizer.sanitizeURL(noteEntry.url))?.path ?? "unknown"]
-                )
+                envelope.diagnostics.add(code: "writing_note_missing_prompt", severity: "warning", message: "Skipped writing note endpoint because prompt text could not be resolved.", details: ["endpoint": epPath])
                 continue
             }
-            let rawWC = record.firstInt(wordCountKeys) ?? reqBody?.firstInt(wordCountKeys) ?? domWriting?.int("word_count") ?? 0
-            let rawDur = record.firstInt(durationSecKeys) ?? reqBody?.firstInt(durationSecKeys) ?? domWriting?.int("duration_sec") ?? 0
             return buildWritingDraft(
                 promptText: promptText, promptHTML: cacheCtx.prompt ?? domWriting?.str("prompt_text") ?? record.str("stem") ?? "",
                 essayText: essayText, explicitImage: record.firstStr(["imageUrl", "image_url"]), cacheCtx: cacheCtx,
                 explicitNames: [cacheCtx.promptMeta.ielts, record.str("ieltsName"), record.str("paperName")],
                 extraQuestionNames: [record.str("questionName"), record.firstStr(["serialNumber", "questionCode"])],
                 explicitTaskType: record.firstStr(["taskType", "task_type"]), taskTypeURLContext: envelope.sourceUrl + " " + noteEntry.url,
-                rawWordCount: rawWC, rawDurationSec: rawDur, envelope: envelope
+                rawWordCount: record.firstInt(wordCountKeys) ?? reqBody?.firstInt(wordCountKeys) ?? domWriting?.int("word_count") ?? 0,
+                rawDurationSec: record.firstInt(durationSecKeys) ?? reqBody?.firstInt(durationSecKeys) ?? domWriting?.int("duration_sec") ?? 0,
+                envelope: envelope
             )
         }
         if noteEndpointCount > 0 {
-            if emptyPromptCount > 0 {
-                rejectReason = "writing_note_missing_prompt(endpoints=\(noteEndpointCount))"
-            } else if emptyEssayCount > 0 {
+            if emptyPromptCount > 0 { rejectReason = "writing_note_missing_prompt(endpoints=\(noteEndpointCount))" }
+            else if emptyEssayCount > 0 {
                 rejectReason = "writing_note_empty_essay(endpoints=\(noteEndpointCount))"
-                envelope.diagnostics.add(
-                    code: "writing_note_empty_essay", severity: "warning",
-                    message: "Matched \(emptyEssayCount) writing note endpoint(s), all with empty essay content.",
-                    details: ["endpoints": "\(noteEndpointCount)", "empty_essay_count": "\(emptyEssayCount)"]
-                )
-            } else {
-                rejectReason = "writing_note_unusable_body(endpoints=\(noteEndpointCount))"
-            }
+                envelope.diagnostics.add(code: "writing_note_empty_essay", severity: "warning", message: "Matched \(emptyEssayCount) writing note endpoint(s), all with empty essay content.", details: ["endpoints": "\(noteEndpointCount)", "empty_essay_count": "\(emptyEssayCount)"])
+            } else { rejectReason = "writing_note_unusable_body(endpoints=\(noteEndpointCount))" }
         }
         return nil
     }
@@ -1905,12 +1617,8 @@ public enum KoolearnCaptureParser {
     private static func writingFallbackFingerprintSeed(
         envelope: Envelope, promptText: String, essayText: String, testName: String
     ) -> String {
-        let nonEntitySlugs: Set<String> = [
-            "answer", "result", "end", "lyric", "index", "list", "practice", "report",
-            "analysis", "test", "mock", "newmock", "paper", "practical",
-        ]
         let questionKey: String
-        if !envelope.routeEntityId.isEmpty && !nonEntitySlugs.contains(envelope.routeEntityId) {
+        if !envelope.routeEntityId.isEmpty && !nonEntityRouteSlugs.contains(envelope.routeEntityId) {
             questionKey = "q:\(envelope.routeEntityId)"
         } else if !envelope.routeSerialNumber.isEmpty {
             questionKey = "code:\(envelope.routeSerialNumber)"
@@ -2025,24 +1733,18 @@ public enum KoolearnCaptureParser {
     }
 
     private static func extractWritingCacheContext(envelope: Envelope) -> WritingCacheContext {
-        var titleMeta: WritingTitleFields = (nil, nil, nil)
-        var titleSerialNumber: String?
+        var titleMeta: WritingTitleFields = (nil, nil, nil), titleSerialNumber: String?
         var foundPrompt: (stem: String, images: [String], meta: WritingTitleFields)?
-
         func titleFields(in dicts: [[String: Any]]) -> WritingTitleFields {
-            (firstNonEmptyString(in: dicts, keys: ["ieltsName"]),
-             firstNonEmptyString(in: dicts, keys: ["ieltsTreeName"]),
-             firstNonEmptyString(in: dicts, keys: ["questionName"]))
+            (firstNonEmptyString(in: dicts, keys: ["ieltsName"]), firstNonEmptyString(in: dicts, keys: ["ieltsTreeName"]), firstNonEmptyString(in: dicts, keys: ["questionName"]))
         }
         func preferNonCoarse(_ current: inout String?, candidate: String?) {
             guard let candidate, !candidate.isEmpty else { return }
             if current.map({ isCoarseBookOnlyTitle($0) && !isCoarseBookOnlyTitle(candidate) }) ?? true { current = candidate }
         }
         func absorbTitle(_ root: [String: Any]) {
-            let dicts = questionMetadataDicts(from: root).dicts
-            let fields = titleFields(in: dicts)
-            preferNonCoarse(&titleMeta.ielts, candidate: fields.ielts)
-            titleMeta.tree = titleMeta.tree ?? fields.tree
+            let dicts = questionMetadataDicts(from: root).dicts, fields = titleFields(in: dicts)
+            preferNonCoarse(&titleMeta.ielts, candidate: fields.ielts); titleMeta.tree = titleMeta.tree ?? fields.tree
             preferNonCoarse(&titleMeta.qName, candidate: fields.qName)
             titleSerialNumber = titleSerialNumber ?? firstNonEmptyString(in: dicts, keys: ["serialNumber", "questionCode"])
         }
@@ -2052,30 +1754,22 @@ public enum KoolearnCaptureParser {
             guard let stem = qInfo.str("stem") ?? qInfo.dict("question")?.str("stem"), !stem.webTrimmed.isEmpty else { return }
             foundPrompt = (stem, extractContentImageURLs(from: stem, baseURL: envelope.sourceUrl), titleFields(in: dicts))
         }
-        func absorbAndExtract(_ root: [String: Any]) {
-            absorbTitle(root)
-            tryExtractPrompt(root)
-        }
+        func absorbAndExtract(_ root: [String: Any]) { absorbTitle(root); tryExtractPrompt(root) }
 
         let nextQ = envelope.dom.dict("next_data_question")
         if let nextQ { absorbTitle(nextQ) }
         for entry in envelope.orderedCache {
-            let lower = entry.lowerURL
-            let isQ = isQuestionDataEndpoint(lower)
-            let isNote = isWritingNoteEndpoint(lower) || lower.contains("getteachermodelessay")
-            let isNext = lower.contains("/_next/data/")
+            let lower = entry.lowerURL, isQ = isQuestionDataEndpoint(lower)
+            let isNote = isWritingNoteEndpoint(lower) || lower.contains("getteachermodelessay"), isNext = lower.contains("/_next/data/")
             guard isQ || isNote || isNext || lower.contains("getieltstreename") else { continue }
             if titleSerialNumber == nil {
-                let entitySerial = (!entry.entityId.isEmpty
-                    && (entry.entityId.contains("ielts") || entry.entityId.contains("_"))) ? entry.entityId : nil
-                titleSerialNumber = queryValue(in: entry.url, keys: ["questionCode", "serialNumber"]) ?? entitySerial
+                let entitySerial = (!entry.entityId.isEmpty && (entry.entityId.contains("ielts") || entry.entityId.contains("_"))) ? entry.entityId : nil
+                titleSerialNumber = entry.query(["questionCode", "serialNumber"]) ?? entitySerial
             }
             guard let body = entry.bodyDict else { continue }
             if isQ { absorbAndExtract(unwrapDataObject(body)) }
             else if isNote {
-                if let list = extractWritingNoteRecords(from: body), !list.isEmpty {
-                    absorbTitle(selectBestWritingNoteRecord(from: list, envelope: envelope))
-                }
+                if let list = extractWritingNoteRecords(from: body), !list.isEmpty { absorbTitle(selectBestWritingNoteRecord(from: list, envelope: envelope)) }
                 absorbTitle(unwrapDataObject(body))
             } else if isNext, let pageProps = body.dict("pageProps") { absorbAndExtract(pageProps) }
         }
@@ -2147,19 +1841,14 @@ public enum KoolearnCaptureParser {
         return copy
     }
 
-    private static func resolveKoolearnQuestionRoot(
-        envelope: Envelope
-    ) -> (root: [String: Any]?, sourceUrl: String, parseSource: String) {
-        let ordered = envelope.orderedCache
-        let isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl)
-        typealias Candidate = (
-            dict: [String: Any], sourceUrl: String, partKey: String,
-            partNum: Int?, entryIndex: Int, orderIndex: Int, childCount: Int
-        )
-        var collected: [Candidate] = []
-        var firstSingleMatch: (root: [String: Any], sourceUrl: String)?
-        var conflictingSerialFiltered = 0
-        var skillMismatchFiltered = 0
+    private static func resolveKoolearnQuestionRoot(envelope: Envelope) -> (root: [String: Any]?, sourceUrl: String, parseSource: String) {
+        let ordered = envelope.orderedCache, isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl)
+        typealias Candidate = (dict: [String: Any], sourceUrl: String, partKey: String, partNum: Int?, entryIndex: Int, orderIndex: Int, childCount: Int)
+        var collected: [Candidate] = [], firstSingleMatch: (root: [String: Any], sourceUrl: String)?
+        var conflictingSerialFiltered = 0, skillMismatchFiltered = 0
+        func addDiag(_ code: String, _ msg: String, _ details: [String: String]) {
+            envelope.diagnostics.add(code: code, severity: "info", message: msg, details: details)
+        }
         func childKey(_ child: [String: Any]) -> String? {
             let qi = child.dict("questionInfo") ?? child
             return ["serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "id"]
@@ -2171,7 +1860,6 @@ public enum KoolearnCaptureParser {
                 return sum + extractAnswerValues((qi.dict("question") ?? qi).dict("validation")?.dict("valid_response")?["value"]).count
             }
         }
-
         func skillMismatches(_ dict: [String: Any], url: String) -> Bool {
             guard envelope.skillHint == "listening" || envelope.skillHint == "reading",
                   let entrySkill = inferredEntrySkill(for: dict, entryUrl: url) else { return false }
@@ -2182,13 +1870,9 @@ public enum KoolearnCaptureParser {
             for (partIdx, partObj) in partObjs.enumerated() {
                 let children = extractKoolearnChildren(from: partObj)
                 guard !children.isEmpty else { continue }
-                if filterSkill && skillMismatches(partObj, url: entryUrl) {
-                    skillMismatchFiltered += 1
-                    continue
-                }
+                if filterSkill && skillMismatches(partObj, url: entryUrl) { skillMismatchFiltered += 1; continue }
                 anyValid = true
-                let pNum = inferPartNumberForQuestionRoot(partObj, entryUrl: entryUrl, skillHint: envelope.skillHint)
-                    ?? min(max(partIdx + 1, 1), 4)
+                let pNum = inferPartNumberForQuestionRoot(partObj, entryUrl: entryUrl, skillHint: envelope.skillHint) ?? min(max(partIdx + 1, 1), 4)
                 collected.append((partObj, entryUrl, "part:\(pNum)", pNum, entryIdx, entryIdx * 100 + partIdx, children.count))
             }
             return anyValid
@@ -2197,14 +1881,9 @@ public enum KoolearnCaptureParser {
         for (entryIdx, entry) in ordered.enumerated() {
             guard isQuestionDataEndpoint(entry.lowerURL), let body = entry.bodyDict else { continue }
             if !isMockMultiPart && !envelope.routeSerialNumber.isEmpty {
-                let uCheck = unwrapDataObject(body)
-                let qCheck = uCheck.dict("questionInfo") ?? uCheck
-                let entryCode = (qCheck.firstStr(["serialNumber", "questionCode"])
-                    ?? queryValue(in: entry.url, keys: ["questionCode"]) ?? "").webLowerTrimmed
-                if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber {
-                    conflictingSerialFiltered += 1
-                    continue
-                }
+                let uCheck = unwrapDataObject(body), qCheck = uCheck.dict("questionInfo") ?? uCheck
+                let entryCode = (qCheck.firstStr(["serialNumber", "questionCode"]) ?? entry.query(["questionCode"]) ?? "").webLowerTrimmed
+                if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber { conflictingSerialFiltered += 1; continue }
             }
             if let dataArr = body.dictArray("data"), !dataArr.isEmpty {
                 let wrapped: [String: Any] = ["parts": dataArr]
@@ -2215,40 +1894,21 @@ public enum KoolearnCaptureParser {
                 continue
             }
             let unwrapped = unwrapDataObject(body)
-            let candidateRoot: [String: Any]? = unwrapped.dict("questionInfo").flatMap {
-                extractKoolearnChildrenWithParts(from: $0).isEmpty ? nil : $0
-            } ?? (extractKoolearnChildrenWithParts(from: unwrapped).isEmpty ? nil : unwrapped)
+            let candidateRoot: [String: Any]? = unwrapped.dict("questionInfo").flatMap { extractKoolearnChildrenWithParts(from: $0).isEmpty ? nil : $0 }
+                ?? (extractKoolearnChildrenWithParts(from: unwrapped).isEmpty ? nil : unwrapped)
             guard let rootDict = candidateRoot else { continue }
-            if skillMismatches(rootDict, url: entry.url) {
-                skillMismatchFiltered += 1
-                continue
-            }
+            if skillMismatches(rootDict, url: entry.url) { skillMismatchFiltered += 1; continue }
             if firstSingleMatch == nil { firstSingleMatch = (rootDict, entry.url) }
             if ["parts", "sectionList", "materials"].contains(where: { key in
-                rootDict.dictArray(key).map {
-                    $0.count >= 2 && appendParts($0, entryUrl: entry.url, entryIdx: entryIdx, filterSkill: false)
-                } ?? false
+                rootDict.dictArray(key).map { $0.count >= 2 && appendParts($0, entryUrl: entry.url, entryIdx: entryIdx, filterSkill: false) } ?? false
             }) { continue }
             let directChildren = extractKoolearnChildren(from: rootDict)
             let pNum = inferPartNumberForQuestionRoot(rootDict, entryUrl: entry.url, skillHint: envelope.skillHint)
             let count = directChildren.isEmpty ? extractKoolearnChildrenWithParts(from: rootDict).count : directChildren.count
-            collected.append((rootDict, entry.url, questionRootPartKey(rootDict, entryUrl: entry.url, partNum: pNum),
-                              pNum, entryIdx, entryIdx * 100, count))
+            collected.append((rootDict, entry.url, questionRootPartKey(rootDict, entryUrl: entry.url, partNum: pNum), pNum, entryIdx, entryIdx * 100, count))
         }
-        if conflictingSerialFiltered > 0 {
-            envelope.diagnostics.add(
-                code: "filtered_conflicting_serial_question", severity: "info",
-                message: "Filtered \(conflictingSerialFiltered) question endpoint(s) with conflicting serial number.",
-                details: ["filtered_count": "\(conflictingSerialFiltered)", "route_serial": envelope.routeSerialNumber]
-            )
-        }
-        if skillMismatchFiltered > 0 {
-            envelope.diagnostics.add(
-                code: "filtered_skill_mismatch_question", severity: "info",
-                message: "Filtered \(skillMismatchFiltered) question root/part(s) whose skill conflicted with route skill_hint.",
-                details: ["filtered_count": "\(skillMismatchFiltered)", "skill_hint": envelope.skillHint]
-            )
-        }
+        if conflictingSerialFiltered > 0 { addDiag("filtered_conflicting_serial_question", "Filtered \(conflictingSerialFiltered) question endpoint(s) with conflicting serial number.", ["filtered_count": "\(conflictingSerialFiltered)", "route_serial": envelope.routeSerialNumber]) }
+        if skillMismatchFiltered > 0 { addDiag("filtered_skill_mismatch_question", "Filtered \(skillMismatchFiltered) question root/part(s) whose skill conflicted with route skill_hint.", ["filtered_count": "\(skillMismatchFiltered)", "skill_hint": envelope.skillHint]) }
 
         var bestByPartKey: [String: Candidate] = [:]
         for cand in collected where (bestByPartKey[cand.partKey]?.childCount ?? -1) < cand.childCount { bestByPartKey[cand.partKey] = cand }
@@ -2258,64 +1918,42 @@ public enum KoolearnCaptureParser {
                 if let a = lhs.partNum, let b = rhs.partNum { return a != b ? a < b : lhs.orderIndex > rhs.orderIndex }
                 return (lhs.partNum != nil || rhs.partNum != nil) ? (lhs.partNum != nil) : (lhs.orderIndex > rhs.orderIndex)
             }
-            var seenChildKeys = Set<String>()
-            var mergedParts: [[String: Any]] = []
+            var seenChildKeys = Set<String>(), mergedParts: [[String: Any]] = [], anyHasIndex = false, dedupedChildCount = 0
             var perPartIndices: [(partNum: Int?, subCount: Int, indices: [[String: Any]])] = []
-            var anyHasIndex = false
-            var mergedQT: String?
-            var mergedCat: String?
-            var mergedIeltsName: String?
-            var dedupedChildCount = 0
+            var mergedQT: String?, mergedCat: String?, mergedIeltsName: String?
 
             for cand in sortedCandidates {
                 let rawChildren = extractKoolearnChildren(from: cand.dict)
                 let uniqueChildren = rawChildren.filter { childKey($0).map { seenChildKeys.insert($0).inserted } ?? true }
-                if uniqueChildren.count < rawChildren.count {
-                    dedupedChildCount += (rawChildren.count - uniqueChildren.count)
-                }
+                dedupedChildCount += (rawChildren.count - uniqueChildren.count)
                 guard !uniqueChildren.isEmpty else { continue }
                 var partCopy = replacingDirectKoolearnChildren(in: cand.dict, with: uniqueChildren)
                 if let pNum = cand.partNum { partCopy["part"] = pNum }
                 mergedParts.append(partCopy)
-                mergedQT = mergedQT ?? cand.dict.str("questionType")
-                mergedCat = mergedCat ?? cand.dict.str("category")
+                mergedQT = mergedQT ?? cand.dict.str("questionType"); mergedCat = mergedCat ?? cand.dict.str("category")
                 if mergedIeltsName == nil, let raw = cand.dict.str("ieltsName") {
                     let s = cleanWhitespace(regexReplace(trailingPartSuffixRegex, in: cleanWhitespace(raw), with: ""))
                     if !s.isEmpty { mergedIeltsName = s }
                 }
-                let keptSub = scoredSubCount(uniqueChildren)
-                let origSub = scoredSubCount(rawChildren)
-                let rawQIndex = cand.dict.dictArray("questionIndex") ?? []
+                let keptSub = scoredSubCount(uniqueChildren), origSub = scoredSubCount(rawChildren), rawQIndex = cand.dict.dictArray("questionIndex") ?? []
                 let keptIndices = (keptSub == origSub && rawQIndex.count >= keptSub && keptSub > 0) ? Array(rawQIndex.prefix(keptSub)) : []
                 if !keptIndices.isEmpty { anyHasIndex = true }
                 perPartIndices.append((cand.partNum, keptSub, keptIndices))
             }
-            if dedupedChildCount > 0 {
-                envelope.diagnostics.add(
-                    code: "deduped_multipart_children", severity: "info",
-                    message: "Filtered \(dedupedChildCount) duplicate child question(s) while merging multi-part question roots.",
-                    details: ["dropped_count": "\(dedupedChildCount)", "merged_parts": "\(mergedParts.count)"]
-                )
-            }
+            if dedupedChildCount > 0 { addDiag("deduped_multipart_children", "Filtered \(dedupedChildCount) duplicate child question(s) while merging multi-part question roots.", ["dropped_count": "\(dedupedChildCount)", "merged_parts": "\(mergedParts.count)"]) }
             if mergedParts.count >= 2 {
                 var mergedRoot: [String: Any] = ["parts": mergedParts]
-                mergedRoot["questionType"] = mergedQT
-                mergedRoot["category"] = mergedCat
-                mergedRoot["ieltsName"] = mergedIeltsName
+                mergedRoot["questionType"] = mergedQT; mergedRoot["category"] = mergedCat; mergedRoot["ieltsName"] = mergedIeltsName
                 if anyHasIndex {
-                    var combinedIndices: [[String: Any]] = []
-                    var nextFallbackNum = 1
-                    let isReading = envelope.skillHint == "reading"
-                        || (mergedCat?.lowercased().contains("read") == true) || (mergedQT?.lowercased().contains("read") == true)
+                    var combinedIndices: [[String: Any]] = [], nextFallbackNum = 1
+                    let isReading = envelope.skillHint == "reading" || (mergedCat?.lowercased().contains("read") == true) || (mergedQT?.lowercased().contains("read") == true)
                     for item in perPartIndices {
                         if !item.indices.isEmpty {
                             combinedIndices.append(contentsOf: item.indices)
                             let lastNum = item.indices.last.flatMap { $0.str("displayName").flatMap(firstInt(in:)) }
                             nextFallbackNum = lastNum.map { max(nextFallbackNum, $0 + 1) } ?? (nextFallbackNum + item.subCount)
                         } else if item.subCount > 0 {
-                            let partStart = item.partNum.map {
-                                max(nextFallbackNum, isReading ? ($0 == 1 ? 1 : ($0 == 2 ? 14 : 27)) : (($0 - 1) * 10 + 1))
-                            } ?? nextFallbackNum
+                            let partStart = item.partNum.map { max(nextFallbackNum, isReading ? ($0 == 1 ? 1 : ($0 == 2 ? 14 : 27)) : (($0 - 1) * 10 + 1)) } ?? nextFallbackNum
                             combinedIndices.append(contentsOf: (0..<item.subCount).map { ["displayName": "\(partStart + $0)"] })
                             nextFallbackNum = partStart + item.subCount
                         }
@@ -2328,10 +1966,8 @@ public enum KoolearnCaptureParser {
         if let firstSingleMatch { return (firstSingleMatch.root, firstSingleMatch.sourceUrl, "api_split") }
         for entry in ordered where entry.lowerURL.contains("/_next/data/") {
             guard let pp = entry.bodyDict?.dict("pageProps") else { continue }
-            for key in ["question", "questionInfo"] {
-                if let q = pp.dict(key), !extractKoolearnChildrenWithParts(from: q).isEmpty {
-                    return (q, entry.url, "ssr_next_data")
-                }
+            if let q = ["question", "questionInfo"].firstMapped({ pp.dict($0).flatMap { extractKoolearnChildrenWithParts(from: $0).isEmpty ? nil : $0 } }) {
+                return (q, entry.url, "ssr_next_data")
             }
         }
         if let nextQ = envelope.dom.dict("next_data_question"), !extractKoolearnChildrenWithParts(from: nextQ).isEmpty {
@@ -2432,9 +2068,13 @@ public enum KoolearnCaptureParser {
     }
 
     private static func extractResultGroupArray(from body: [String: Any]) -> [[String: Any]] {
-        let keys = ["testResultProcessVos", "list", "results", "resultList", "childResults", "items"]
-        return body.dictArray("data")
-            ?? [body.dict("data"), body].compactMap { $0 }.firstMapped { $0.firstDictArray(keys) } ?? []
+        let keys = ["testResultProcessVos", "userResultList", "list", "results", "resultList", "childResults", "items"]
+        if let arr = body.dictArray("data") { return arr }
+        let data = body.dict("data")
+        let containers = [
+            data, data?.dict("testResultInfo"), data?.dict("resultInfo"), data?.dict("result"), data?.dict("report"), body,
+        ].compactMap { $0 }
+        return containers.firstMapped { $0.firstDictArray(keys) } ?? []
     }
 
     private static func extractKoolearnChildren(from root: [String: Any]) -> [[String: Any]] {
@@ -2500,19 +2140,13 @@ public enum KoolearnCaptureParser {
         var seeds: [Int: PartMaterialSeed] = [:]
         func absorb(_ list: [[String: Any]]) {
             for (idx, item) in list.enumerated() {
-                upsertSeed(
-                    buildPartMaterialSeed(from: item, skill: skill, baseURL: baseURL, diagnostics: diagnostics),
-                    for: resolvePartNumber(from: item, fallbackIndex: idx + 1), into: &seeds
-                )
+                upsertSeed(buildPartMaterialSeed(from: item, skill: skill, baseURL: baseURL, diagnostics: diagnostics), for: resolvePartNumber(from: item, fallbackIndex: idx + 1), into: &seeds)
             }
         }
         if let rawMaterials = root.dictArray("materials"), !rawMaterials.isEmpty { absorb(rawMaterials) }
         for key in ["parts", "sectionList", "questionList"] {
             guard let partObjs = root.dictArray(key), !partObjs.isEmpty,
-                  partObjs.contains(where: { o in
-                      o["lyric"] != nil || o["audioUrl"] != nil || o["audio_url"] != nil || o["audioInfo"] != nil
-                          || o["material"] != nil || o.dict("question")?["stem"] != nil || !extractKoolearnChildren(from: o).isEmpty
-                  }) else { continue }
+                  partObjs.contains(where: { o in o["lyric"] != nil || o["audioUrl"] != nil || o["audio_url"] != nil || o["audioInfo"] != nil || o["material"] != nil || o.dict("question")?["stem"] != nil || !extractKoolearnChildren(from: o).isEmpty }) else { continue }
             absorb(partObjs)
         }
         let clampedDefaultPart = min(max(defaultPart, 1), skill == .listening ? 4 : 3)
@@ -2523,24 +2157,12 @@ public enum KoolearnCaptureParser {
                 for part in partitionedParts.sorted() {
                     let partLines = rawLyricArr.filter { $0.firstInt(["part", "section"]) == part }
                     var synthetic: [String: Any] = ["lyric": partLines]
-                    if let firstAudio = partLines.compactMap({ $0.firstStr(["audioUrl", "audio_url"]) }).first {
-                        synthetic["audioUrl"] = firstAudio
-                    }
+                    if let firstAudio = partLines.compactMap({ $0.firstStr(["audioUrl", "audio_url"]) }).first { synthetic["audioUrl"] = firstAudio }
                     seeds[part] = buildPartMaterialSeed(from: synthetic, skill: skill, baseURL: baseURL, diagnostics: diagnostics)
                 }
-            } else {
-                upsertSeed(
-                    buildPartMaterialSeed(from: root, skill: skill, baseURL: baseURL, diagnostics: diagnostics),
-                    for: clampedDefaultPart, into: &seeds, requireContent: true
-                )
-            }
+            } else { upsertSeed(buildPartMaterialSeed(from: root, skill: skill, baseURL: baseURL, diagnostics: diagnostics), for: clampedDefaultPart, into: &seeds, requireContent: true) }
         }
-        if let fallbackRoot {
-            upsertSeed(
-                buildPartMaterialSeed(from: fallbackRoot, skill: skill, baseURL: baseURL, diagnostics: diagnostics),
-                for: clampedDefaultPart, into: &seeds, requireContent: true
-            )
-        }
+        if let fallbackRoot { upsertSeed(buildPartMaterialSeed(from: fallbackRoot, skill: skill, baseURL: baseURL, diagnostics: diagnostics), for: clampedDefaultPart, into: &seeds, requireContent: true) }
         return seeds
     }
 
@@ -2737,8 +2359,7 @@ public enum KoolearnCaptureParser {
     private static func parseReadingBlocks(fromHTML html: String) -> (title: String, blocks: [ContentBlock]) {
         var workingHTML = html.webTrimmed
         guard !workingHTML.isEmpty else { return ("", []) }
-        var title = ""
-        var skippedSubtitle = false
+        var title = "", skippedSubtitle = false
         if let headingRegex = headingTagRegex {
             var removeRanges: [Range<String.Index>] = []
             for match in headingRegex.matches(in: workingHTML, range: NSRange(workingHTML.startIndex..., in: workingHTML)) {
@@ -2748,25 +2369,21 @@ public enum KoolearnCaptureParser {
                 guard !text.isEmpty else { continue }
                 if regexMatches(sectionLabelHeadingRegex, in: text) { removeRanges.append(fullRange) }
                 else if extractStandaloneParagraphLabel(from: text) == nil {
-                    if title.isEmpty {
-                        title = text
-                        removeRanges.append(fullRange)
-                    } else if !skippedSubtitle && text.count <= 140 {
-                        skippedSubtitle = true
-                        removeRanges.append(fullRange)
-                    }
+                    if title.isEmpty { title = text; removeRanges.append(fullRange) }
+                    else if !skippedSubtitle && text.count <= 140 { skippedSubtitle = true; removeRanges.append(fullRange) }
                 }
             }
             for r in removeRanges.reversed() { workingHTML.replaceSubrange(r, with: "\n") }
         }
-        return assembleReadingBlocks(
-            rawLines: splitHTMLIntoPreservedLines(workingHTML), initialTitle: title, hasSkippedSubtitle: skippedSubtitle
-        )
+        return assembleReadingBlocks(rawLines: splitHTMLIntoPreservedLines(workingHTML), initialTitle: title, hasSkippedSubtitle: skippedSubtitle)
+    }
+
+    private static func replaceBlockTagsWithNewlines(_ html: String) -> String {
+        html.utf8.contains(0x3C) ? processHTMLTags(html, stripTags: false, emitBlockNewlines: true) : html
     }
 
     private static func splitHTMLIntoPreservedLines(_ html: String) -> [(explicitLabel: String?, text: String)] {
-        var normalized = normalizeNewlines(html)
-        for regex in blockSplitRegexes { normalized = regexReplace(regex, in: normalized, with: "\n") }
+        let normalized = replaceBlockTagsWithNewlines(normalizeNewlines(html))
         return normalized.components(separatedBy: "\n").compactMap { chunk in
             let trimmedChunk = chunk.webTrimmed
             guard !trimmedChunk.isEmpty else { return nil }
@@ -2932,10 +2549,9 @@ public enum KoolearnCaptureParser {
     }
 
     private static func extractAudioUrl(from obj: [String: Any], baseURL: String? = nil) -> String {
-        let audioKeys = ["audioUrl", "audio_url", "audio", "mp3Url", "mp3_url", "mediaUrl", "voiceUrl", "listenUrl"]
         let containers = nestedMaterialContainers(from: obj, includeAudioInfo: true)
         var foundUrl = containers.firstMapped { c -> String? in
-            if let hit = audioKeys.firstMapped({ normalizeAudioURL(c.str($0), baseURL: baseURL) }) { return hit }
+            if let hit = audioUrlKeys.firstMapped({ normalizeAudioURL(c.str($0), baseURL: baseURL) }) { return hit }
             if let cand = normalizeAudioURL(c.firstStr(["url", "src"]), baseURL: baseURL),
                regexMatches(audioUrlExtRegex, in: cand) { return cand }
             return nil
@@ -2943,7 +2559,7 @@ public enum KoolearnCaptureParser {
         if foundUrl.isEmpty {
             let roots = [obj, obj.dict("question"), obj.dict("material")].compactMap { $0 }
             foundUrl = roots.firstMapped {
-                $0.dict("audioInfo").flatMap { normalizeAudioURL($0.firstStr(["url", "src", "audioUrl", "mp3Url"]), baseURL: baseURL) }
+                $0.dict("audioInfo").flatMap { normalizeAudioURL($0.firstStr(["url", "src", "audioUrl", "audio_url", "mp3Url", "mp3_url"]), baseURL: baseURL) }
             }
                 ?? obj.strArr("audio_urls").firstMapped { normalizeAudioURL($0, baseURL: baseURL) }
                 ?? roots.firstMapped {
@@ -2974,29 +2590,20 @@ public enum KoolearnCaptureParser {
         childOptionsByQNum: [Int: [QuestionOption]], childImageUrlsByQNum: [Int: [String]], baseURL: String? = nil
     ) -> (items: [CapturedQuestionDraft], materials: [PracticeMaterialDraft]) {
         let sortedItems = items.sorted { $0.qNum < $1.qNum }
-        let parts = Array(Set(sortedItems.map(\.part) + Array(partMaterialSeeds.keys))).sorted()
-        var updatedItemsByQNum: [Int: CapturedQuestionDraft] = [:]
-        var materials: [PracticeMaterialDraft] = []
-        var usedAudioIdx = Set<Int>()
-        var usedDomIdx = Set<Int>()
+        let itemsByPart = Dictionary(grouping: sortedItems, by: \.part)
+        let parts = Array(Set(itemsByPart.keys).union(partMaterialSeeds.keys)).sorted()
+        var updatedItemsByQNum: [Int: CapturedQuestionDraft] = [:], materials: [PracticeMaterialDraft] = []
+        var usedAudioIdx = Set<Int>(), usedDomIdx = Set<Int>()
 
-        func pickByPart(
-            from items: [String], used: inout Set<Int>, part: Int,
-            hintOf: (String) -> Int?, positionalFallback: () -> Int?
-        ) -> String? {
-            if let idx = items.indices.first(where: { !used.contains($0) && hintOf(items[$0]) == part }) {
-                used.insert(idx)
-                return items[idx]
-            }
+        func pickByPart(from items: [String], used: inout Set<Int>, part: Int, hintOf: (String) -> Int?, positionalFallback: () -> Int?) -> String? {
+            if let idx = items.indices.first(where: { !used.contains($0) && hintOf(items[$0]) == part }) { used.insert(idx); return items[idx] }
             guard let idx = positionalFallback(), !used.contains(idx) else { return nil }
-            used.insert(idx)
-            return items[idx]
+            used.insert(idx); return items[idx]
         }
 
         for (partOrderIdx, part) in parts.enumerated() {
-            let partItems = sortedItems.filter { $0.part == part }
+            let partItems = itemsByPart[part] ?? []
             var seed = partMaterialSeeds[part] ?? PartMaterialSeed()
-
             if seed.contentBlocks.isEmpty && !domTranscripts.isEmpty {
                 let matchedDom = parts.count == 1 ? domTranscripts.joined(separator: "\n") : pickByPart(
                     from: domTranscripts, used: &usedDomIdx, part: part,
@@ -3013,90 +2620,66 @@ public enum KoolearnCaptureParser {
                     } else { seed.contentBlocks = makePlainListeningBlocks(from: domLines) }
                 }
             }
-
             if skill == .listening && seed.audioUrl.isEmpty && !observedAudioUrls.isEmpty {
-                let mediaHint: (String) -> Int? = {
-                    firstCapturedGroup(from: partTokenInMediaURLRegex, in: URL(string: $0)?.path ?? $0).flatMap(Int.init)
-                }
+                let mediaHint: (String) -> Int? = { firstCapturedGroup(from: partTokenInMediaURLRegex, in: URL(string: $0)?.path ?? $0).flatMap(Int.init) }
                 let picked = parts.count == 1 ? observedAudioUrls[0] : pickByPart(
                     from: observedAudioUrls, used: &usedAudioIdx, part: part, hintOf: mediaHint,
                     positionalFallback: {
-                        let fbIdx = partOrderIdx < observedAudioUrls.count
-                            ? partOrderIdx : (observedAudioUrls.count == 1 && partOrderIdx == 0 ? 0 : nil)
-                        guard let idx = fbIdx else { return nil }
+                        guard let idx = partOrderIdx < observedAudioUrls.count ? partOrderIdx : (observedAudioUrls.count == 1 && partOrderIdx == 0 ? 0 : nil) else { return nil }
                         let hint = mediaHint(observedAudioUrls[idx])
                         return (hint == nil || hint == part) ? idx : nil
                     }
                 )
                 if let picked { seed.audioUrl = picked }
             }
-
             var partGroups: [QuestionGroup] = seed.explicitGroups
             if !partItems.isEmpty {
                 let proxies = partItems.map { i in
                     QuestionItem(
                         id: Int64(i.qNum), logId: 0, qNum: i.qNum, part: i.part, questionType: i.questionType,
                         questionText: i.questionText, userAnswer: i.userAnswer, correctAnswer: i.correctAnswer,
-                        isCorrect: i.isCorrect, isGuessed: i.isGuessed,
-                        autoErrorType: i.autoErrorType, agyErrorType: "", agyDiagnosis: "", createdAt: "",
-                        groupIndex: i.groupIndex, optionsJson: i.optionsJSON, officialExplanation: i.officialExplanation
+                        isCorrect: i.isCorrect, isGuessed: i.isGuessed, autoErrorType: i.autoErrorType,
+                        agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: i.groupIndex,
+                        optionsJson: i.optionsJSON, officialExplanation: i.officialExplanation
                     )
                 }
-                let existingMats = seed.explicitGroups.isEmpty ? []
-                    : [PracticeMaterial(id: 0, logId: 0, part: part, questionGroups: seed.explicitGroups)]
+                let existingMats = seed.explicitGroups.isEmpty ? [] : [PracticeMaterial(id: 0, logId: 0, part: part, questionGroups: seed.explicitGroups)]
                 let recovered = LegacyReviewRecovery.recoverGroups(for: proxies, existingMaterials: existingMats)
+                let membersByGroup = Dictionary(grouping: partItems, by: { recovered.groupIndexByQNum[$0.qNum] ?? -1 })
                 partGroups = recovered.groups.map { group in
-                    let members = partItems.filter { recovered.groupIndexByQNum[$0.qNum] == group.groupIndex }
+                    let members = membersByGroup[group.groupIndex] ?? []
                     var resolvedOptions = group.options
                     if resolvedOptions.isEmpty && sharedPoolTypes.contains(group.questionType) {
-                        if let pool = members.compactMap({ childOptionsByQNum[$0.qNum] }).first(where: { !$0.isEmpty }) {
-                            resolvedOptions = pool
-                        } else if let lead = members.first?.questionText,
-                                  let fb = parsePunctuatedFallbackOptionPool(from: lead, groupType: group.questionType), !fb.isEmpty {
-                            resolvedOptions = fb
-                        }
+                        resolvedOptions = members.compactMap({ childOptionsByQNum[$0.qNum] }).first(where: { !$0.isEmpty })
+                            ?? members.first.flatMap({ parsePunctuatedFallbackOptionPool(from: $0.questionText, groupType: group.questionType) }) ?? []
                     }
-                    let rawImgs = (group.imageUrls ?? []) + members.flatMap { childImageUrlsByQNum[$0.qNum] ?? [] }
-                    let mergedImgs = dedupMapped(rawImgs) { normalizeContentImageURL($0, baseURL: baseURL) }
-                    if resolvedOptions == group.options && mergedImgs == (group.imageUrls ?? []) { return group }
+                    let mergedImgs = dedupMapped((group.imageUrls ?? []) + members.flatMap { childImageUrlsByQNum[$0.qNum] ?? [] }) { normalizeContentImageURL($0, baseURL: baseURL) }
+                    guard resolvedOptions != group.options || mergedImgs != (group.imageUrls ?? []) else { return group }
                     return QuestionGroup(
-                        groupIndex: group.groupIndex, qStart: group.qStart, qEnd: group.qEnd,
-                        questionType: group.questionType, instruction: group.instruction, sharedStem: group.sharedStem,
-                        options: resolvedOptions, allowReuse: group.allowReuse,
-                        imageUrls: mergedImgs.isEmpty ? nil : mergedImgs, imageLocalPaths: group.imageLocalPaths
+                        groupIndex: group.groupIndex, qStart: group.qStart, qEnd: group.qEnd, questionType: group.questionType,
+                        instruction: group.instruction, sharedStem: group.sharedStem, options: resolvedOptions,
+                        allowReuse: group.allowReuse, imageUrls: mergedImgs.isEmpty ? nil : mergedImgs, imageLocalPaths: group.imageLocalPaths
                     )
                 }
                 for item in partItems {
                     let rt = recovered.refinedTypeByQNum[item.qNum] ?? item.questionType
-                    let finalType = rt.isEmpty ? item.questionType : rt
-                    let finalGroup = recovered.groupIndexByQNum[item.qNum] ?? item.groupIndex
+                    let finalType = rt.isEmpty ? item.questionType : rt, finalGroup = recovered.groupIndexByQNum[item.qNum] ?? item.groupIndex
                     if finalType == item.questionType && finalGroup == item.groupIndex { continue }
                     updatedItemsByQNum[item.qNum] = CapturedQuestionDraft(
                         qNum: item.qNum, part: item.part, questionType: finalType, questionText: item.questionText,
                         userAnswer: item.userAnswer, correctAnswer: item.correctAnswer, isCorrect: item.isCorrect,
-                        isGuessed: item.isGuessed,
-                        autoErrorType: item.autoErrorType, groupIndex: finalGroup, options: item.options,
-                        officialExplanation: item.officialExplanation
+                        isGuessed: item.isGuessed, autoErrorType: item.autoErrorType, groupIndex: finalGroup,
+                        options: item.options, officialExplanation: item.officialExplanation
                     )
                 }
             }
-
-            var finalTitle = seed.title
-            var finalBlocks = seed.contentBlocks
+            var finalTitle = seed.title, finalBlocks = seed.contentBlocks
             if skill == .reading {
-                let norm = LegacyReviewRecovery.normalizeReadingMaterial(PracticeMaterial(
-                    id: 0, logId: 0, part: part, title: seed.title,
-                    contentBlocks: seed.contentBlocks, questionGroups: partGroups,
-                    audioUrl: seed.audioUrl
-                ))
-                finalTitle = norm.title
-                finalBlocks = norm.contentBlocks
+                let norm = LegacyReviewRecovery.normalizeReadingMaterial(PracticeMaterial(id: 0, logId: 0, part: part, title: seed.title, contentBlocks: seed.contentBlocks, questionGroups: partGroups, audioUrl: seed.audioUrl))
+                finalTitle = norm.title; finalBlocks = norm.contentBlocks
             }
             if !finalBlocks.isEmpty || !partGroups.isEmpty || !seed.audioUrl.isEmpty || !finalTitle.isEmpty {
-                materials.append(PracticeMaterialDraft(
-                    part: part, title: finalTitle, contentBlocks: finalBlocks,
-                    questionGroups: partGroups, audioUrl: seed.audioUrl
-                ))
+                materials.append(PracticeMaterialDraft(part: part, title: finalTitle, contentBlocks: finalBlocks, questionGroups: partGroups, audioUrl: seed.audioUrl))
             }
         }
         return (sortedItems.map { updatedItemsByQNum[$0.qNum] ?? $0 }, materials)
@@ -3154,17 +2737,16 @@ public enum KoolearnCaptureParser {
         return list.compactMap { item in
             guard item["body"] != nil else { return nil }
             let url = item.str("url") ?? ""
-            let comps = URLComponents(string: url)
+            let qParams = parseQueryParams(from: url)
             let entityId = (item.str("entity_id")
-                ?? comps.flatMap { extractQueryValue(from: $0, keys: ["id", "paperId", "questionId"]) } ?? "").webLowerTrimmed
+                ?? ["id", "paperid", "questionid"].firstMapped { qParams[$0] } ?? "").webLowerTrimmed
             let resultId = (item.str("result_id")
-                ?? comps.flatMap { extractQueryValue(from: $0, keys: resultIdQueryKeys) }
-                ?? "").webLowerTrimmed
+                ?? resultIdQueryKeys.firstMapped { qParams[$0.lowercased()] } ?? "").webLowerTrimmed
             return CacheEntry(
                 url: url, lowerURL: url.lowercased(), method: (item.str("method") ?? "GET").uppercased(),
-                timestamp: item.str("timestamp") ?? "", bodyDict: item["body"] as? [String: Any],
-                requestBody: item.dict("request_body"), passageKey: item.lower("passage_key"),
-                requestPassageKey: item.lower("request_passage_key"), entityId: entityId, resultId: resultId
+                timestamp: item.str("timestamp") ?? "", passageKey: item.lower("passage_key"),
+                requestPassageKey: item.lower("request_passage_key"), entityId: entityId, resultId: resultId,
+                bodyDict: item["body"] as? [String: Any], requestBody: item.dict("request_body"), queryParams: qParams
             )
         }
     }
@@ -3195,9 +2777,8 @@ public enum KoolearnCaptureParser {
         sourceUrl: String, routePassageKey: String, routeEntityId: String, routeResultId: String, networkCache: [CacheEntry]
     ) -> [CacheEntry] {
         let isMockMultiPart = isMockMultiPartURL(sourceUrl)
-        let isSpeakingPart23 = URLComponents(string: sourceUrl).map {
-            $0.path.lowercased().contains("/speak") && extractQueryValue(from: $0, keys: ["type"])?.lowercased() == "part23"
-        } ?? false
+        let isSpeakingPart23 = urlPathComponent(from: sourceUrl).lowercased().contains("/speak")
+            && queryValue(in: sourceUrl, keys: ["type"])?.lowercased() == "part23"
         let isMultiEntity = isMockMultiPart || isSpeakingPart23
         let routeResultId2 = queryValue(in: sourceUrl, keys: ["test2", "resultId2", "testResultId2"])?.webLowerTrimmed ?? ""
         var exactMatches: [CacheEntry] = []
@@ -3239,52 +2820,102 @@ public enum KoolearnCaptureParser {
 
     private static func resolveCaptureFingerprint(envelope: Envelope, skillTag: String, fallbackSeed: String) -> String {
         let explicit = envelope.sourceFingerprint.webTrimmed
-        if !explicit.isEmpty { return explicit }
-        if let comps = URLComponents(string: envelope.sourceUrl) {
-            if let id = extractQueryValue(from: comps, keys: resultIdQueryKeys) {
-                return "koolearn:\(skillTag):result:\(id)"
+        let lowerExplicit = explicit.lowercased()
+        let isExplicitHash = lowerExplicit.contains(":hash:")
+        if !explicit.isEmpty && !isExplicitHash { return explicit }
+        let writingQual: String = {
+            guard skillTag == "writing", !explicit.isEmpty else { return "" }
+            let parts = explicit.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count >= 5 {
+                let tail = parts[4...].joined(separator: ":")
+                if tail == "task1" || tail == "task2" || tail.hasPrefix("q:") { return ":\(tail)" }
             }
-            if let reportID = firstCapturedGroup(from: writeReportIdRegex, in: comps.path)?.webTrimmed, !reportID.isEmpty {
-                return "koolearn:\(skillTag):report:\(reportID)"
-            }
+            return ""
+        }()
+        if let id = queryValue(in: envelope.sourceUrl, keys: resultIdQueryKeys) {
+            return "koolearn:\(skillTag):result:\(id)\(writingQual)"
         }
-        for entry in envelope.networkCache.reversed() {
+        let urlPath = urlPathComponent(from: envelope.sourceUrl)
+        if let reportID = firstCapturedGroup(from: writeReportIdRegex, in: urlPath)?.webTrimmed,
+           !reportID.isEmpty, !nonEntityRouteSlugs.contains(reportID.lowercased()) {
+            return "koolearn:\(skillTag):report:\(reportID)\(writingQual)"
+        }
+        if (skillTag == "listening" || skillTag == "reading"),
+           let pathID = firstCapturedGroup(from: objectivePathResultIdRegex, in: urlPath)?.webTrimmed,
+           !pathID.isEmpty, !nonEntityRouteSlugs.contains(pathID.lowercased()) {
+            return "koolearn:\(skillTag):result:\(pathID)"
+        }
+        let isMockWriting = skillTag == "writing" && isMockMultiPartURL(envelope.sourceUrl)
+        for entry in envelope.orderedCache {
+            if skillTag == "writing" {
+                let u = entry.lowerURL
+                if u.contains("gettestresultinfobyresultid") || u.contains("listtestresult") { continue }
+                let allowed = isMockWriting || isWritingNoteEndpoint(u) || u.contains("writemodelessay")
+                    || u.contains("getmockreport") || u.contains("/write/") || u.contains("/writing/")
+                if !allowed { continue }
+            }
             if let bodyDict = entry.bodyDict {
                 let dicts = [unwrapDataObject(bodyDict), bodyDict]
-                let idKeys = ["testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id"]
-                if let id = firstNonEmptyString(in: dicts, keys: idKeys) { return "koolearn:\(skillTag):result:\(id)" }
+                if let id = firstNonEmptyString(in: dicts, keys: bodyResultIdKeys) {
+                    return "koolearn:\(skillTag):result:\(id)\(writingQual)"
+                }
                 if let noteID = firstNonEmptyString(in: dicts, keys: ["writingNoteId", "writing_note_id"]) {
                     return "koolearn:\(skillTag):note:\(noteID)"
                 }
             }
-            if let apiID = queryValue(in: entry.url, keys: ["testResultId", "resultId"]) { return "koolearn:\(skillTag):result:\(apiID)" }
+            if let apiID = entry.query(bodyResultIdKeys) {
+                return "koolearn:\(skillTag):result:\(apiID)\(writingQual)"
+            }
         }
-        return "koolearn:\(skillTag):hash:\(fnv1a64Hex(fallbackSeed))"
+        return explicit.isEmpty ? "koolearn:\(skillTag):hash:\(CaptureCanonicalIdentity.fnv1a64Hex(fallbackSeed))" : explicit
+    }
+
+    private static func urlPathComponent(from rawURL: String) -> String {
+        guard let schemeEnd = rawURL.range(of: "://") else {
+            return String(rawURL.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
+        }
+        let rest = rawURL[schemeEnd.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return "" }
+        let afterSlash = rest[slash...]
+        let end = afterSlash.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? afterSlash.endIndex
+        return String(afterSlash[..<end])
+    }
+
+    private static func parseQueryParams(from urlString: String) -> [String: String] {
+        guard let qIdx = urlString.firstIndex(of: "?") else { return [:] }
+        let afterQ = urlString[urlString.index(after: qIdx)...]
+        let querySlice = afterQ.firstIndex(of: "#").map { afterQ[..<$0] } ?? afterQ
+        guard !querySlice.isEmpty else { return [:] }
+        func decodePct(_ s: Substring) -> String {
+            s.contains("%") || s.contains("+") ? (String(s).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String(s)) : String(s)
+        }
+        var out: [String: String] = [:]
+        for pair in querySlice.split(separator: "&", omittingEmptySubsequences: true) {
+            guard let eq = pair.firstIndex(of: "=") else { continue }
+            let rawK = pair[..<eq], rawV = pair[pair.index(after: eq)...]
+            guard !rawK.isEmpty, !rawV.isEmpty else { continue }
+            let lk = decodePct(rawK).webLowerTrimmed
+            guard !lk.isEmpty, out[lk] == nil else { continue }
+            let tv = decodePct(rawV).webTrimmed
+            if !tv.isEmpty { out[lk] = tv }
+        }
+        return out
     }
 
     private static func queryValue(in urlString: String, keys: [String]) -> String? {
-        URLComponents(string: urlString).flatMap { extractQueryValue(from: $0, keys: keys) }
-    }
-
-    private static func extractQueryValue(from components: URLComponents, keys: [String]) -> String? {
-        guard let items = components.queryItems else { return nil }
-        for key in keys {
-            if let value = items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value?.webTrimmed,
-               !value.isEmpty { return value }
-        }
-        return nil
+        let params = parseQueryParams(from: urlString)
+        return params.isEmpty ? nil : keys.firstMapped { params[$0.lowercased()] }
     }
     private static func firstNonEmptyString(in dicts: [[String: Any]], keys: [String]) -> String? {
         dicts.firstMapped { $0.firstNonEmpty(keys) }
     }
     private static func unwrapDataObject(_ dict: [String: Any]) -> [String: Any] { dict.dict("data") ?? dict }
     private static func extractQuestionArray(from dict: [String: Any]) -> [[String: Any]]? {
-        ["questions", "questionList", "items"].firstMapped { dict.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } }
-    }
-    private static func fnv1a64Hex(_ input: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in input.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return String(format: "%016llx", hash)
+        let keys = ["questions", "questionList", "items"]
+        if let direct = keys.firstMapped({ dict.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } }) { return direct }
+        return ["testResultInfo", "resultInfo", "result", "report"].firstMapped { nestKey in
+            dict.dict(nestKey).flatMap { nested in keys.firstMapped { nested.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } } }
+        }
     }
 
     private static func resolveSkillHint(explicit: String, sourceUrl: String, pageTitle: String, dom: [String: Any]) -> String {
@@ -3416,11 +3047,18 @@ public enum KoolearnCaptureParser {
     }
 
     private static func firstInt(in text: String) -> Int? {
-        var digits: [UInt8] = []
+        var value = 0
+        var saw = false
         for b in text.utf8 {
-            if (0x30...0x39).contains(b) { digits.append(b) } else if !digits.isEmpty { break }
+            if (0x30...0x39).contains(b) {
+                saw = true
+                let (mul, ov1) = value.multipliedReportingOverflow(by: 10)
+                let (add, ov2) = mul.addingReportingOverflow(Int(b - 0x30))
+                if ov1 || ov2 { return nil }
+                value = add
+            } else if saw { break }
         }
-        return digits.isEmpty ? nil : Int(String(decoding: digits, as: UTF8.self))
+        return saw ? value : nil
     }
 
     private static func countWords(_ text: String) -> Int { text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count }
@@ -3456,25 +3094,16 @@ public enum KoolearnCaptureParser {
     }
 
     private static func asciiContainsCaseInsensitive(_ haystack: String, lowerNeedle: String) -> Bool {
-        let h = haystack.utf8
-        let n = lowerNeedle.utf8
+        let h = haystack.utf8, n = lowerNeedle.utf8
         guard !n.isEmpty, h.count >= n.count else { return false }
         let matched: Bool? = h.withContiguousStorageIfAvailable { hb in
             n.withContiguousStorageIfAvailable { nb in
-                let nLen = nb.count
-                let f0 = nb[0]
-                let f1: UInt8 = (f0 >= 0x61 && f0 <= 0x7A) ? (f0 &- 32) : f0
-                for i in 0...(hb.count - nLen) {
-                    let b0 = hb[i]
-                    if b0 != f0 && b0 != f1 { continue }
+                let nLen = nb.count, f0 = nb[0], f1: UInt8 = (f0 >= 0x61 && f0 <= 0x7A) ? (f0 &- 32) : f0
+                for i in 0...(hb.count - nLen) where hb[i] == f0 || hb[i] == f1 {
                     var ok = true
                     for j in 1..<nLen {
-                        var c = hb[i + j]
-                        if c >= 0x41 && c <= 0x5A { c &+= 32 }
-                        if c != nb[j] {
-                            ok = false
-                            break
-                        }
+                        var c = hb[i + j]; if c >= 0x41 && c <= 0x5A { c &+= 32 }
+                        if c != nb[j] { ok = false; break }
                     }
                     if ok { return true }
                 }
@@ -3486,90 +3115,99 @@ public enum KoolearnCaptureParser {
 
     private static func cleanWhitespace(_ text: String) -> String {
         guard !text.isEmpty else { return "" }
-        var isASCII = true
-        var clean = true
-        var prevSpace = true
-        var sawNonSpace = false
+        var isASCII = true, clean = true, prevSpace = true, sawNonSpace = false
         for b in text.utf8 {
-            if b >= 0x80 {
-                isASCII = false
-                break
-            }
-            if isASCIIWhitespaceByte(b) {
-                if b != 0x20 || prevSpace { clean = false }
-                prevSpace = true
-            } else {
-                sawNonSpace = true
-                prevSpace = false
-            }
+            if b >= 0x80 { isASCII = false; break }
+            if isASCIIWhitespaceByte(b) { if b != 0x20 || prevSpace { clean = false }; prevSpace = true }
+            else { sawNonSpace = true; prevSpace = false }
         }
         if isASCII {
             if !sawNonSpace { return "" }
             if clean && !prevSpace { return text }
-            var out: [UInt8] = []
+            var out: [UInt8] = [], pending = false
             out.reserveCapacity(text.utf8.count)
-            var pending = false
             for b in text.utf8 {
                 if isASCIIWhitespaceByte(b) { if !out.isEmpty { pending = true } }
-                else {
-                    if pending { out.append(0x20) }
-                    pending = false
-                    out.append(b)
-                }
+                else { if pending { out.append(0x20) }; pending = false; out.append(b) }
             }
             return String(decoding: out, as: UTF8.self)
         }
-        var result = ""
+        var result = "", pending = false
         result.reserveCapacity(text.count)
-        var pending = false
         for ch in text {
-            if ch == "\u{00A0}" || ch.isWhitespace || ch.isNewline {
-                if !result.isEmpty { pending = true }
-            } else {
-                if pending { result.append(" ") }
-                pending = false
-                result.append(ch)
-            }
+            if ch == "\u{00A0}" || ch.isWhitespace || ch.isNewline { if !result.isEmpty { pending = true } }
+            else { if pending { result.append(" ") }; pending = false; result.append(ch) }
         }
         return result
     }
 
-    private static func stripHTMLTagsFast(_ text: String) -> String {
-        let utf8 = text.utf8
-        var out: [UInt8] = []
-        out.reserveCapacity(utf8.count)
-        var idx = utf8.startIndex
-        let end = utf8.endIndex
-        while idx < end {
-            guard utf8[idx] == 0x3C else {
-                out.append(utf8[idx])
-                idx = utf8.index(after: idx)
-                continue
-            }
-            var close = utf8.index(after: idx)
-            while close < end && utf8[close] != 0x3E { close = utf8.index(after: close) }
-            if close == end {
-                out.append(contentsOf: utf8[idx..<end])
-                break
-            }
-            let inner = utf8.index(after: idx)
-            if inner == close {
-                out.append(contentsOf: [0x3C, 0x3E])
-                idx = utf8.index(after: close)
-                continue
-            }
-            var p = utf8[inner] == 0x2F ? utf8.index(after: inner) : inner
-            var name: [UInt8] = []
-            while p < close && name.count < 8 && ((0x41...0x5A).contains(utf8[p]) || (0x61...0x7A).contains(utf8[p])) {
-                name.append(utf8[p] | 0x20)
-                p = utf8.index(after: p)
-            }
-            let isInline = !name.isEmpty && (p == close || !isASCIIWordByte(utf8[p]))
-                && inlineFormattingTagNames.contains(String(decoding: name, as: UTF8.self))
-            if !isInline { out.append(0x20) }
-            idx = utf8.index(after: close)
+    @inline(__always)
+    private static func withUTF8Buffer<R>(_ text: String, _ body: (UnsafeBufferPointer<UInt8>) -> R) -> R {
+        if let res = text.utf8.withContiguousStorageIfAvailable(body) { return res }
+        let arr = Array(text.utf8)
+        return arr.withUnsafeBufferPointer(body)
+    }
+
+    @inline(__always)
+    private static func isBlockCoreTag(_ packed: UInt64) -> Bool {
+        switch packed {
+        case 0x70, 0x646976, 0x6C69, 0x7472, 0x6831, 0x6832, 0x6833, 0x6834, 0x6835, 0x6836: true
+        default: false
         }
-        return String(decoding: out, as: UTF8.self)
+    }
+
+    @inline(__always)
+    private static func isInlineHTMLTag(_ packed: UInt64) -> Bool {
+        switch packed {
+        case 0x62, 0x69, 0x75, 0x61, 0x656D, 0x737562, 0x737570,
+             0x7370616E, 0x6D61726B, 0x666F6E74, 0x736D616C6C, 0x6C6162656C, 0x7374726F6E67: true
+        default: false
+        }
+    }
+
+    private static func processHTMLTags(_ text: String, stripTags: Bool, emitBlockNewlines: Bool) -> String {
+        withUTF8Buffer(text) { buf in
+            let n = buf.count
+            var out: [UInt8] = [], i = 0
+            out.reserveCapacity(n)
+            while i < n {
+                guard buf[i] == 0x3C else { out.append(buf[i]); i += 1; continue }
+                var close = i + 1
+                while close < n && buf[close] != 0x3E { close += 1 }
+                if close == n { out.append(contentsOf: buf[i..<n]); break }
+                let inner = i + 1
+                if stripTags && inner == close { out.append(0x3C); out.append(0x3E); i = close + 1; continue }
+                let isClosing = inner < close && buf[inner] == 0x2F, nameStart = isClosing ? inner + 1 : inner
+                var p = nameStart, packed: UInt64 = 0, len = 0
+                while p < close {
+                    let c = buf[p], isAlpha = (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c)
+                    if isAlpha || (len == 1 && (0x30...0x39).contains(c)) {
+                        if len < 8 { packed = (packed << 8) | UInt64(isAlpha ? (c | 0x20) : c) }
+                        len += 1; p += 1
+                    } else { break }
+                }
+                let validTag = len > 0 && (p == close || !isASCIIWordByte(buf[p]))
+                let isBlockquote = len == 10 && packed == 0x626C6F636B71756F
+                    && (buf[nameStart + 8] | 0x20) == 0x74 && (buf[nameStart + 9] | 0x20) == 0x65
+                let isBlockCore = len <= 3 && isBlockCoreTag(packed)
+                if !stripTags {
+                    let isBr = !isClosing && len == 2 && packed == 0x6272
+                    let isSection = len <= 7 && (packed == 0x73656374696F6E || packed == 0x61727469636C65)
+                    if validTag && (isBr || isBlockquote || isBlockCore || isSection) { out.append(0x0A) }
+                    else { out.append(contentsOf: buf[i...close]) }
+                } else if !validTag { out.append(0x20) }
+                else if !(len <= 6 && isInlineHTMLTag(packed)) {
+                    let isNewline = emitBlockNewlines && ((!isClosing && len == 2 && packed == 0x6272) || (isClosing && (isBlockquote || isBlockCore)))
+                    out.append(isNewline ? 0x0A : 0x20)
+                }
+                i = close + 1
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+    }
+
+    private static func stripHTMLTagsFast(_ text: String, emitBlockNewlines: Bool = false) -> String {
+        processHTMLTags(text, stripTags: true, emitBlockNewlines: emitBlockNewlines)
     }
 
     @inline(__always)
@@ -3601,8 +3239,13 @@ public enum KoolearnCaptureParser {
         let normalizedRaw = normalizeQuestionType(rawType)
         if normalizedRaw == "tfng" { return "tfng" }
         let cleaned = cleanWhitespace(questionText)
-        func has(_ needle: String) -> Bool { asciiContainsCaseInsensitive(cleaned, lowerNeedle: needle) }
-        func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
+        if cleaned.isEmpty {
+            if normalizedRaw == "mcq" && answerCount >= 2 { return "multi_mcq" }
+            return !normalizedRaw.isEmpty ? normalizedRaw : (options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq"))
+        }
+        let lower = cleaned.lowercased()
+        @inline(__always) func has(_ needle: String) -> Bool { lower.contains(needle) }
+        @inline(__always) func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
         if hasAny(tfngNeedles) { return "tfng" }
         if normalizedRaw == "heading" || hasAny(headingNeedles) { return "heading" }
         if normalizedRaw == "multi_mcq" || (normalizedRaw == "mcq" && answerCount >= 2) || hasAny(multiMcqNeedles) { return "multi_mcq" }
@@ -3619,21 +3262,23 @@ public enum KoolearnCaptureParser {
     }
 
     private static func separateDigitBeforeBlankFast(_ text: String) -> String {
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-        guard n >= 4 else { return text }
-        var out: [UInt8] = []
-        out.reserveCapacity(n + 8)
-        var changed = false
-        for i in 0..<n {
-            out.append(bytes[i])
-            if (0x30...0x39).contains(bytes[i]), i + 3 < n,
-               bytes[i + 1] == 0x5F, bytes[i + 2] == 0x5F, bytes[i + 3] == 0x5F {
-                out.append(0x20)
-                changed = true
+        withUTF8Buffer(text) { buf -> String? in
+            let n = buf.count
+            guard n >= 4 else { return nil }
+            var firstHit = -1
+            for i in 0..<(n - 3) where (0x30...0x39).contains(buf[i]) && buf[i + 1] == 0x5F && buf[i + 2] == 0x5F && buf[i + 3] == 0x5F {
+                firstHit = i; break
             }
-        }
-        return changed ? String(decoding: out, as: UTF8.self) : text
+            guard firstHit >= 0 else { return nil }
+            var out: [UInt8] = []
+            out.reserveCapacity(n + 8)
+            out.append(contentsOf: buf[0...firstHit]); out.append(0x20)
+            for i in (firstHit + 1)..<n {
+                out.append(buf[i])
+                if (0x30...0x39).contains(buf[i]) && i + 3 < n && buf[i + 1] == 0x5F && buf[i + 2] == 0x5F && buf[i + 3] == 0x5F { out.append(0x20) }
+            }
+            return String(decoding: out, as: UTF8.self)
+        } ?? text
     }
 
     private static func stripHTML(_ text: String, blockSeparator: String? = nil, preserveTables: Bool = false) -> String {
@@ -3651,11 +3296,11 @@ public enum KoolearnCaptureParser {
             if ["<script", "<style", "<noscript", "<template"].contains(where: { asciiContainsCaseInsensitive(working, lowerNeedle: $0) }) {
                 working = regexReplace(scriptStyleBlockRegex, in: working, with: "")
             }
-            if blockSeparator != nil && preserveTables && working.utf8.contains(0x3C) {
+            if blockSeparator != nil && preserveTables && working.utf8.contains(0x3C)
+                && (asciiContainsCaseInsensitive(working, lowerNeedle: "<td") || asciiContainsCaseInsensitive(working, lowerNeedle: "<th")) {
                 working = regexReplace(tableRowEndRegex, in: regexReplace(tableCellSeparatorRegex, in: working, with: " | "), with: "\n")
             }
-            if blockSeparator != nil && working.utf8.contains(0x3C) { working = regexReplace(htmlBreakTagRegex, in: working, with: "\n") }
-            if working.utf8.contains(0x3C) { working = stripHTMLTagsFast(working) }
+            if working.utf8.contains(0x3C) { working = stripHTMLTagsFast(working, emitBlockNewlines: blockSeparator != nil) }
         }
         if hasBlank { working = separateDigitBeforeBlankFast(working) }
         let decoded = m.amp ? decodeHTMLEntities(working) : working
@@ -3663,45 +3308,67 @@ public enum KoolearnCaptureParser {
         return decoded.components(separatedBy: "\n").map(cleanWhitespace).filter { !$0.isEmpty }.joined(separator: sep)
     }
 
+    private static let packedEntityTable: [UInt64: String] = [
+        0x6E627370: " ", 0x656E7370: " ", 0x656D7370: " ", 0x616D70: "&", 0x6C74: "<", 0x6774: ">",
+        0x71756F74: "\"", 0x61706F73: "'", 0x727371756F: "’", 0x6C7371756F: "‘",
+        0x726471756F: "”", 0x6C6471756F: "“", 0x6D64617368: "—", 0x6E64617368: "–", 0x68656C6C6970: "...",
+    ]
+
     private static func decodeHTMLEntities(_ text: String) -> String {
         guard text.utf8.contains(0x26) else { return text }
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-        var out: [UInt8] = []
-        out.reserveCapacity(n)
-        var i = 0
-        var changed = false
-        while i < n {
-            if bytes[i] == 0x26 {
-                let start = i + 1
-                var scan = start
-                while scan < n && (scan - start) < 12 && bytes[scan] != 0x3B
-                    && bytes[scan] != 0x26 && bytes[scan] >= 0x23 && bytes[scan] <= 0x7A { scan += 1 }
-                if scan < n && bytes[scan] == 0x3B && (scan - start) >= 2,
-                   let replacement = decodeEntitySlice(bytes, start: start, end: scan) {
-                    out.append(contentsOf: replacement.utf8)
-                    changed = true
-                    i = scan + 1
-                    continue
+        return withUTF8Buffer(text) { buf -> String? in
+            let n = buf.count
+            var out: [UInt8] = [], copiedUntil = 0, i = 0
+            while i < n {
+                if buf[i] == 0x26 {
+                    let start = i + 1
+                    var scan = start
+                    while scan < n && (scan - start) < 12 && buf[scan] != 0x3B && buf[scan] != 0x26 && buf[scan] >= 0x23 && buf[scan] <= 0x7A { scan += 1 }
+                    if scan < n && buf[scan] == 0x3B && (scan - start) >= 2, let rep = decodeEntitySlice(buf, start: start, end: scan) {
+                        if out.isEmpty { out.reserveCapacity(n) }
+                        if copiedUntil < i { out.append(contentsOf: buf[copiedUntil..<i]) }
+                        out.append(contentsOf: rep.utf8)
+                        copiedUntil = scan + 1; i = scan + 1; continue
+                    }
                 }
+                i += 1
             }
-            out.append(bytes[i])
-            i += 1
-        }
-        return changed ? String(decoding: out, as: UTF8.self) : text
+            guard copiedUntil > 0 else { return nil }
+            if copiedUntil < n { out.append(contentsOf: buf[copiedUntil..<n]) }
+            return String(decoding: out, as: UTF8.self)
+        } ?? text
     }
 
-    private static func decodeEntitySlice(_ bytes: [UInt8], start: Int, end: Int) -> String? {
+    private static func decodeEntitySlice(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> String? {
         let len = end - start
-        if bytes[start] == 0x23 {
+        if buf[start] == 0x23 {
             guard len <= 8, start + 1 < end else { return nil }
-            let isHex = (bytes[start + 1] == 0x78 || bytes[start + 1] == 0x58) && len >= 3
+            let isHex = (buf[start + 1] == 0x78 || buf[start + 1] == 0x58) && len >= 3
             let p0 = isHex ? start + 2 : start + 1
-            guard p0 < end, let val = UInt32(String(decoding: bytes[p0..<end], as: UTF8.self), radix: isHex ? 16 : 10) else { return nil }
+            guard p0 < end else { return nil }
+            var val: UInt32 = 0
+            for k in p0..<end {
+                let c = buf[k]
+                let d: UInt32 = (0x30...0x39).contains(c) ? UInt32(c - 0x30)
+                    : (isHex && (0x41...0x46).contains(c)) ? UInt32(c - 0x41 + 10)
+                    : (isHex && (0x61...0x66).contains(c)) ? UInt32(c - 0x61 + 10) : 99
+                if d == 99 { return nil }
+                val = val &* (isHex ? 16 : 10) &+ d
+                if val > 0x10FFFF { return nil }
+            }
             return UnicodeScalar(val).map(String.init)
         }
-        guard (0x41...0x5A).contains(bytes[start]) || (0x61...0x7A).contains(bytes[start]) else { return nil }
-        return htmlEntityMap[String(decoding: bytes[start..<end], as: UTF8.self).lowercased()]
+        guard (0x41...0x5A).contains(buf[start]) || (0x61...0x7A).contains(buf[start]) else { return nil }
+        if len <= 6 {
+            var packed: UInt64 = 0, allLetters = true
+            for k in start..<end {
+                let c = buf[k]
+                if (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c) { packed = (packed << 8) | UInt64(c | 0x20) }
+                else { allLetters = false; break }
+            }
+            if allLetters, let hit = packedEntityTable[packed] { return hit }
+        }
+        return htmlEntityMap[String(decoding: buf[start..<end], as: UTF8.self).lowercased()]
     }
 
     private static func normalizeContentImageURL(_ raw: String?, baseURL: String? = nil) -> String? {

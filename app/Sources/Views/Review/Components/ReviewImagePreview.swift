@@ -10,17 +10,21 @@ struct ReviewZoomedImageItem: Identifiable {
 
 struct DSMediaPlaceholder: View {
     let message: String
+    var onRetry: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: DS.Space.s2) {
             Reicon(.image3, size: .standard, color: DS.Color.inkSecondary)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 .multilineTextAlignment(.center).lineLimit(2)
+            if let onRetry {
+                DSTextButton("重试", muted: true, tooltip: "重新加载题图", action: onRetry)
+            }
         }
         .padding(DS.Space.s4)
         .frame(maxWidth: .infinity, minHeight: 120)
         .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.surface))
-        .accessibilityElement(children: .combine).accessibilityLabel(message)
+        .accessibilityElement(children: .contain).accessibilityLabel(message)
     }
 }
 
@@ -46,6 +50,7 @@ struct ReviewImageTile: View {
     @State private var loadedImage: NSImage?
     @State private var loadedPath: String?
     @State private var didAttemptLoad = false
+    @State private var reloadNonce = 0
     private nonisolated static let tileMaxPx: CGFloat = 1600
 
     init(
@@ -85,12 +90,19 @@ struct ReviewImageTile: View {
             } else if !didAttemptLoad {
                 ReviewImageSkeletonPlaceholder()
             } else {
-                DSMediaPlaceholder(message: "题图暂不可用")
+                DSMediaPlaceholder(message: "题图暂不可用") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .media, source: "review_image", code: "image_decode_failed",
+                        message: URL(fileURLWithPath: resolvedPath).lastPathComponent, recovery: .retry
+                    )
+                    didAttemptLoad = false
+                    reloadNonce &+= 1
+                }
             }
         }
         .transition(.opacity)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: renderState)
-        .task(id: resolvedPath) {
+        .task(id: "\(resolvedPath)#\(reloadNonce)") {
             let targetPath = resolvedPath
             let wasWarmHit: Bool
             if loadedPath != targetPath {
@@ -120,6 +132,10 @@ struct ReviewImageTile: View {
                         "code": "image_decode_failed", "file": fileName,
                         "message": "Review image decode failed: \(fileName)",
                     ]
+                )
+                observabilityRecorder?.recordEdgeState(
+                    kind: .mediaMissing, screen: "review.image", detail: "image_decode_failed",
+                    extra: ["file": fileName]
                 )
             }
             if !wasWarmHit && loadMs > 50.0 {
@@ -157,16 +173,19 @@ struct ReviewImagePreviewSheet: View {
                     .font(DS.Font.title).foregroundStyle(DS.Color.ink).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: DS.Space.s4)
                 HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
-                    DSIconButton(.searchZoomOut, label: "缩小", tooltip: "缩小", layout: iconSlot, isDisabled: zoomScale <= 0.75) {
+                    DSIconButton(.searchZoomOut, label: "缩小", tooltip: "缩小 (-)", layout: iconSlot, isDisabled: zoomScale <= 0.75) {
                         zoomScale = max(0.75, zoomScale - 0.25)
                     }
-                    DSTextButton("\(Int(round(zoomScale * 100)))%", muted: true, tabular: true, slotHeight: DS.Font.lh24, tooltip: "实际大小") {
+                    .keyboardShortcut("-", modifiers: [])
+                    DSTextButton("\(Int(round(zoomScale * 100)))%", muted: true, tabular: true, slotHeight: DS.Font.lh24, tooltip: "实际大小 (0)") {
                         zoomScale = 1.0
                     }
-                    DSIconButton(.searchZoomIn, label: "放大", tooltip: "放大", layout: iconSlot, isDisabled: zoomScale >= 2.5) {
+                    .keyboardShortcut("0", modifiers: [])
+                    DSIconButton(.searchZoomIn, label: "放大", tooltip: "放大 (+)", layout: iconSlot, isDisabled: zoomScale >= 2.5) {
                         zoomScale = min(2.5, zoomScale + 0.25)
                     }
-                    DSIconButton(.xmark, label: "关闭", tooltip: "关闭", layout: iconSlot) { dismiss() }
+                    .keyboardShortcut("=", modifiers: [])
+                    DSIconButton(.xmark, label: "关闭", tooltip: "关闭 (Esc)", layout: iconSlot) { dismiss() }
                         .keyboardShortcut(.cancelAction)
                 }
             }

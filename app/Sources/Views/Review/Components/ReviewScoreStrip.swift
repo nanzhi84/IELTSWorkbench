@@ -12,21 +12,29 @@ struct ReviewScoreStrip: View {
 
     var body: some View {
         if let overall, overall.isFinite {
-            let content = HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
-                Text(ReviewFormatting.band(overall)).font(DS.Font.focalTabular).foregroundStyle(DS.Color.accent).fixedSize()
-                if !criteria.isEmpty {
-                    HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
-                        ForEach(Array(criteria.enumerated()), id: \.offset) { _, item in
-                            Text("\(item.label) \(ReviewFormatting.band(item.score))")
-                                .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+            let overallText = ReviewFormatting.band(overall)
+            let criteriaSummary = criteria.map { "\($0.label) \(ReviewFormatting.band($0.score))" }.joined(separator: " · ")
+            let scoreDetail = criteriaSummary.isEmpty ? "总分 \(overallText)" : "总分 \(overallText) · \(criteriaSummary)"
+            let content = ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
+                    Text(overallText).font(DS.Font.focalTabular).foregroundStyle(DS.Color.accent).fixedSize()
+                    if !criteria.isEmpty {
+                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                            ForEach(Array(criteria.enumerated()), id: \.offset) { _, item in
+                                Text("\(item.label) \(ReviewFormatting.band(item.score))")
+                                    .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                            }
                         }
+                        .fixedSize()
                     }
-                    .fixedSize()
                 }
+                .fixedSize()
+                Text(overallText).font(DS.Font.focalTabular).foregroundStyle(DS.Color.accent).fixedSize()
             }
 
             if let onTap {
-                let tooltip = isDiagnosisActive ? "返回示范作答" : "查看整场诊断"
+                let actionLabel = isDiagnosisActive ? "返回示范作答" : "查看整场诊断"
+                let tooltip = criteriaSummary.isEmpty ? actionLabel : "\(actionLabel)（\(scoreDetail)）"
                 let hoverAnim = DS.Motion.hoverAnimation(reduceMotion: reduceMotion)
                 DSPressableButton(action: onTap) { isPressed in
                     let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: isDiagnosisActive, isHovered: isHovered)
@@ -37,12 +45,22 @@ struct ReviewScoreStrip: View {
                         .animation(hoverAnim, value: isDiagnosisActive)
                         .dsTrackHover($isHovered)
                 }
-                .help(tooltip).accessibilityLabel(tooltip)
+                .help(tooltip)
+                .accessibilityLabel(scoreDetail)
+                .accessibilityHint(actionLabel)
+                .accessibilityAddTraits(isDiagnosisActive ? .isSelected : [])
             } else {
                 content
+                    .help(scoreDetail)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(scoreDetail)
             }
         } else {
-            Text(ungradedTitle).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).fixedSize()
+            Text(ungradedTitle)
+                .font(DS.Font.body)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .fixedSize()
+                .help("等待本地 AI 批改后显示评分与诊断")
         }
     }
 }

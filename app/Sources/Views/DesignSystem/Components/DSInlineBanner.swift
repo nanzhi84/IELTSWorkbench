@@ -8,7 +8,7 @@ public struct DSInlineBanner<Actions: View>: View {
     private let style: Style
     private let actions: Actions
 
-    init(_ message: String, icon: ReiconName = .warning, style: Style = .bar, @ViewBuilder actions: () -> Actions) {
+    public init(_ message: String, icon: ReiconName = .warning, style: Style = .bar, @ViewBuilder actions: () -> Actions) {
         self.message = message
         self.icon = icon
         self.style = style
@@ -36,7 +36,7 @@ public struct DSInlineBanner<Actions: View>: View {
     }
 }
 
-extension DSInlineBanner where Actions == EmptyView {
+public extension DSInlineBanner where Actions == EmptyView {
     init(_ message: String, icon: ReiconName = .warning, style: Style = .bar) {
         self.init(message, icon: icon, style: style) { EmptyView() }
     }

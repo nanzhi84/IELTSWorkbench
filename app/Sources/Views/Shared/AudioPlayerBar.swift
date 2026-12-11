@@ -129,6 +129,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
     var onCommitScrub: (Double) -> Void
     var onCancelScrub: () -> Void = {}
     var onSelectMarker: ((AudioScrubberMarker) -> Void)? = nil
+    var onRetry: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
 
     @State private var isScrubbing = false
@@ -157,7 +158,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
     private func barContent(secondaryVisible: Bool) -> some View {
         let trimmedError = errorMessage?.dsTrimmed ?? ""
         if !trimmedError.isEmpty && !isPlayEnabled && !isLoading {
-            AudioPlayerStatusRow(icon: .warning, message: trimmedError, trailing: trailing)
+            AudioPlayerStatusRow(icon: .warning, message: trimmedError, onRetry: onRetry, trailing: trailing)
         } else {
             VStack(alignment: .leading, spacing: DS.Space.s3) {
                 adaptiveBarRow(spacing: DS.Space.s3, trailing: trailing()) {
@@ -179,11 +180,20 @@ public struct AudioPlayerBar<Trailing: View>: View {
 
     @ViewBuilder
     private func coreControls(secondaryVisible: Bool, trimmedError: String) -> some View {
-        DSIconButton(
-            isPlaying ? .pause3 : .play3, label: isPlaying ? pauseLabel : playLabel,
-            tooltip: isPlaying ? pauseTooltip : playTooltip, layout: .flushSlot, iconSize: .standard,
-            isAccented: isPlayEnabled, isDisabled: !isPlayEnabled, action: onTogglePlayPause
-        )
+        ZStack {
+            DSIconButton(
+                isPlaying ? .pause3 : .play3, label: isPlaying ? pauseLabel : playLabel,
+                tooltip: isLoading ? "加载音频中" : (isPlaying ? pauseTooltip : playTooltip), layout: .flushSlot, iconSize: .standard,
+                isAccented: isPlayEnabled, isDisabled: !isPlayEnabled || isLoading, action: onTogglePlayPause
+            )
+            .opacity(isLoading ? 0 : 1)
+            .allowsHitTesting(!isLoading)
+            if isLoading {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("加载音频中")
+            }
+        }
         Group {
             if isActiveTrack {
                 AudioPlayerActiveTimeLeaf(
@@ -198,7 +208,6 @@ public struct AudioPlayerBar<Trailing: View>: View {
         .fixedSize()
 
         if !trimmedError.isEmpty { Reicon(.warning, size: .body, color: DS.Color.ink).help(trimmedError) }
-        else if isLoading { ProgressView().controlSize(.small) }
 
         let cluster = HStack(spacing: DS.Space.iconSlotClusterSpacing) {
             DSIconButton(
@@ -236,12 +245,17 @@ public struct AudioPlayerBar<Trailing: View>: View {
 public struct AudioPlayerStatusRow<Trailing: View>: View {
     var icon: ReiconName = .volumeSlash
     var message: String
+    var onRetry: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
 
     public var body: some View {
         adaptiveBarRow(spacing: DS.Space.s2, trailing: trailing()) {
             Reicon(icon, size: .body, color: DS.Color.inkSecondary)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(2).truncationMode(.tail)
+            if let onRetry {
+                DSTextButton("重试", muted: false, tooltip: "重新加载音频", action: onRetry)
+                    .fixedSize()
+            }
         }
         .frame(minHeight: AudioPlayerBarMetrics.standardHeight, alignment: .center)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -250,16 +264,21 @@ public struct AudioPlayerStatusRow<Trailing: View>: View {
 }
 
 extension AudioPlayerStatusRow where Trailing == EmptyView {
-    init(icon: ReiconName = .volumeSlash, message: String) { self.init(icon: icon, message: message) { EmptyView() } }
+    init(icon: ReiconName = .volumeSlash, message: String, onRetry: (() -> Void)? = nil) {
+        self.init(icon: icon, message: message, onRetry: onRetry) { EmptyView() }
+    }
 }
 
 private func audioTimeReadout(elapsed: String, duration: Double, isHighlighted: Bool) -> some View {
-    HStack(spacing: DS.Space.s1) {
+    let total = AudioPlayerFormatting.formatTime(duration)
+    return HStack(spacing: DS.Space.s1) {
         Text(elapsed).foregroundStyle(isHighlighted ? DS.Color.ink : DS.Color.inkSecondary)
         Text("/").foregroundStyle(DS.Color.inkSecondary)
-        Text(AudioPlayerFormatting.formatTime(duration)).foregroundStyle(DS.Color.inkSecondary)
+        Text(total).foregroundStyle(DS.Color.inkSecondary)
     }
     .font(DS.Font.bodyTabular)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel("\(elapsed) / \(total)")
 }
 
 private struct AudioPlayerActiveTimeLeaf: View {
@@ -364,6 +383,17 @@ private struct AudioPlayerScrubberTrack: View {
                     }
             )
             .dsTrackHover($isTrackHovered)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("播放进度")
+            .accessibilityAdjustableAction { direction in
+                guard canScrub else { return }
+                let base = isActiveTrack ? timeState.currentTime : 0
+                switch direction {
+                case .increment: onCommitScrub(min(dur, base + 5))
+                case .decrement: onCommitScrub(max(0, base - 5))
+                @unknown default: break
+                }
+            }
         }
         .frame(height: 20)
     }

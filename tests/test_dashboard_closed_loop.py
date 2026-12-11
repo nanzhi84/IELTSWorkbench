@@ -24,10 +24,8 @@ MAIN_WINDOW_VIEW_SWIFT = APP_SOURCES / "App" / "MainWindowView.swift"
 WORKBENCH_CONTROLLER_SWIFT = APP_SOURCES / "App" / "WorkbenchController.swift"
 VOCAB_CLIPS_VIEW_SWIFT = VIEWS_DIR / "Clips" / "VocabClipsView.swift"
 
-
 def _snapshot(db_path: Path, *, now: str = "2026-12-10 12:00:00") -> dict:
     return run_cli_json(["dashboard-snapshot", "--db", str(db_path), "--now", now], raw_input="", db_path=db_path)
-
 
 def _insert_cloze_drill(
     conn: sqlite3.Connection,
@@ -53,7 +51,6 @@ def _insert_cloze_drill(
             (skill, log_id, writing_id, sort_order, payload, is_passed),
         ).lastrowid
     )
-
 
 def _insert_speaking_drill(
     conn: sqlite3.Connection,
@@ -82,7 +79,6 @@ def _insert_speaking_drill(
         ).lastrowid
     )
 
-
 class TestDashboardClosedLoopPracticeVolume:
     def test_four_skill_per_test_counting_with_writing_reconciliation_and_speaking_turns(
         self, tmp_path: Path
@@ -91,37 +87,29 @@ class TestDashboardClosedLoopPracticeVolume:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            # 1. Listening:
-            # - 剑16 Test 1 (Parts 1..4 on 2026-12-04 -> exact 7d boundary for now=2026-12-10 -> included!)
             for part in (1, 2, 3, 4):
                 conn.execute(
                     "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                     "VALUES ('2026-12-04', 'listening', ?, 8, 10, ?);",
                     (f"剑16 Test 1 Part {part}", json.dumps({f"p{part}": 8})),
                 )
-            # - 剑16 Test 2 (Part 1 only -> in_progress)
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                 "VALUES ('2026-12-08', 'listening', '剑16 Test 2 Part 1', 7, 10, '{\"p1\":7}');"
             )
-            # - 剑15 Test 1 full 40-question log on 2026-12-03 (7 days before 2026-12-10 -> OUTSIDE [today-6d...today]!)
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
                 "VALUES ('2026-12-03', 'listening', '剑15 Test 1', 30, 7.0, 40);"
             )
-            # - Unnamed single-section drill -> standalone
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                 "VALUES ('2026-12-09', 'listening', '精听单节 Part 3', 6, 10, '{\"p3\":6}');"
             )
-            # - Unnamed full mock (40 questions, future date 2026-12-11 -> complete, NOT in [today-6d...today])
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
                 "VALUES ('2026-12-11', 'listening', '全真模考听力', 32, 7.5, 40);"
             )
 
-            # 2. Reading:
-            # - Cross-alias C18-T1-P1 + Cambridge 18 Test 1 Passage 2 + 剑雅18 Test 1 Passage 3 -> 1 complete Test (recent7d)
             for idx, name in enumerate(
                 ("C18-T1-P1", "Cambridge 18 Test 1 Passage 2", "剑雅18 Test 1 Passage 3"), start=1
             ):
@@ -130,7 +118,6 @@ class TestDashboardClosedLoopPracticeVolume:
                     "VALUES ('2026-12-10', 'reading', ?, 11, 13, ?);",
                     (name, json.dumps({f"p{idx}": 11})),
                 )
-            # - 剑17 Test 3 Passage 1 + 2 -> in_progress
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                 "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 1', 10, 13, '{\"p1\":10}');"
@@ -139,14 +126,11 @@ class TestDashboardClosedLoopPracticeVolume:
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                 "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 2', 9, 13, '{\"p2\":9}');"
             )
-            # - Book-only without Test number -> standalone (allowBookSeries=false)
             conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
                 "VALUES ('2026-12-09', 'reading', '剑16 Passage 2', 10, 13, '{\"p2\":10}');"
             )
 
-            # 3. Writing:
-            # - Sub 1 has raw test_name='剑16', reconciled via linked practice_log -> '剑16 Test 1 Task 1'
             w1_id = int(
                 conn.execute(
                     "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) "
@@ -158,24 +142,19 @@ class TestDashboardClosedLoopPracticeVolume:
                 "VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 6.0, ?, 'fp:w1');",
                 (w1_id,),
             )
-            # - Sub 2 is '剑16 Test 1 Task 2' -> pairs with Sub 1 into 1 complete Writing Test (recent7d)
             conn.execute(
                 "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at) "
                 "VALUES ('task2', '剑16 Test 1 Task 2', 'Opinion', 'Essay 2', 270, 'graded', 6.5, '2026-12-07 10:00:00');"
             )
-            # - Partial named test: 剑17 Test 2 Task 1 -> in_progress
             conn.execute(
                 "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
                 "VALUES ('task1', '剑17 Test 2 Task 1', 'Map', 'Essay 3', 155, 'submitted', '2026-12-08 10:00:00');"
             )
-            # - Bare '剑16' WITHOUT linked log -> standalone (must NOT pair with 剑16 Test 1!)
             conn.execute(
                 "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
                 "VALUES ('task2', '剑16', 'Bare book essay', 'Essay 4', 260, 'submitted', '2026-12-08 12:00:00');"
             )
 
-            # 4. Speaking:
-            # - Named Test 剑16 Test 1: Session A (part_scope='part1') + Session B (part_scope='part2', turns cover parts 2 & 3) -> 1 complete Test!
             s1_id = int(
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
@@ -200,12 +179,10 @@ class TestDashboardClosedLoopPracticeVolume:
                     (s2_id, 3, 1, "Do people read less?", "Many read digitally now."),
                 ],
             )
-            # - Named Test 剑16 Test 2: only Part 1 -> in_progress
             conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status) "
                 "VALUES ('2026-12-09', '剑16 Test 2 Part 1', 'part1', 'recorded');"
             )
-            # - Unnamed full mock with misleading 'Part 2' in title but turns covering Parts 1, 2, 3 -> 1 complete Test (recent7d)
             s_full_id = int(
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
@@ -220,7 +197,6 @@ class TestDashboardClosedLoopPracticeVolume:
                     (s_full_id, 3, 1, "Q3", "A3"),
                 ],
             )
-            # - Unnamed single-part drill -> standalone
             conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
                 "VALUES ('2026-12-08', 'Work and Study', 'part1', 'graded', 6.0);"
@@ -247,17 +223,12 @@ class TestDashboardClosedLoopPracticeVolume:
         assert vol["total_complete_tests"] == 7
         assert "recent_7d_complete_tests" not in vol
 
-
 class TestDashboardClosedLoopPendingReviews:
     def test_option_b_grouping_status_priority_target_resolution_and_zero_truncation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "closed_loop_pending.db"
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            # Group 1 (Reading 剑16 Test 1): mixed status
-            # - Passage 1: all drills passed (2/2) -> NOT pending, still aggregated into total/passed drills
-            # - Passage 2: pending drills (1/3) -> winning kind = pending_drills, targetRecordId = r_p2, part = 2
-            # - Passage 3: wrong question unanalyzed -> pending_grading
             r_p1 = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
                 "VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12, 13);"
@@ -283,7 +254,6 @@ class TestDashboardClosedLoopPendingReviews:
                 (r_p3,),
             )
 
-            # Group 2 (Listening 剑16 Test 1): zero wrong/guessed and zero drills -> EXCLUDED completely
             l_clean = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
                 "VALUES ('2026-12-09', 'listening', '剑16 Test 1 Part 1', 10, 10);"
@@ -294,7 +264,6 @@ class TestDashboardClosedLoopPendingReviews:
                 (l_clean,),
             )
 
-            # Group 3 (Listening 剑16 Test 2): analyzed via agy_diagnosis only (agy_error_type empty), 0 drills -> missing_drills
             l_missing = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
                 "VALUES ('2026-12-09', 'listening', '剑16 Test 2 Part 2', 8, 10);"
@@ -305,19 +274,16 @@ class TestDashboardClosedLoopPendingReviews:
                 (l_missing,),
             )
 
-            # Group 4 (Writing 剑17 Test 1): ungraded submitted -> pending_grading
             w_ungraded = int(conn.execute(
                 "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
                 "VALUES ('task2', '剑17 Test 1 Task 2', 'Prompt', 'Body', 260, 'submitted', '2026-12-10 09:00:00');"
             ).lastrowid)
 
-            # Group 5 (Speaking 剑17 Test 1): graded with 0 drills -> missing_drills
             s_missing = int(conn.execute(
                 "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
                 "VALUES ('2026-12-10', '剑17 Test 1 Part 1', 'part1', 'graded', 6.5);"
             ).lastrowid)
 
-            # Standalone records + extra pending tests to prove ZERO truncation (>10 items)
             for idx in range(1, 10):
                 lid = int(conn.execute(
                     "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
@@ -326,7 +292,6 @@ class TestDashboardClosedLoopPendingReviews:
                 ).lastrowid)
                 _insert_cloze_drill(conn, skill="listening", log_id=lid, sort_order=0, is_passed=0)
 
-            # Pending raw captures (2 pending, 1 parsed, 1 failed -> pending_capture_count == 2)
             conn.executemany(
                 "INSERT INTO raw_captures (source_url, payload_json, status) VALUES (?, '{}', ?);",
                 [
@@ -343,26 +308,23 @@ class TestDashboardClosedLoopPendingReviews:
         pending = loop["pending_reviews"]
 
         assert loop["pending_capture_count"] == 2
-        # 1 (R C16T1) + 9 (standalone L pending_drills) + 1 (W C17T1 pending_grading) + 2 (S C17T1 & L C16T2 missing_drills) = 13
         assert len(pending) == 13
         assert all(item["id"] != "listening::cambridge:16:test:1" for item in pending)
 
-        # Verify strict kind bucket ordering: pending_drills -> pending_grading -> missing_drills
         kinds = [item["kind"] for item in pending]
         assert kinds == ["pending_drills"] * 10 + ["pending_grading"] * 1 + ["missing_drills"] * 2
 
-        # First item is Reading 剑16 Test 1 (latest date 2026-12-06 > 2026-11-xx)
         first = pending[0]
         assert first == {
             "id": "reading::cambridge:16:test:1",
             "skill": "reading",
             "title": "剑16 Test 1",
             "kind": "pending_drills",
-            "passed_drill_count": 3,      # 2 (P1) + 1 (P2)
+            "passed_drill_count": 3,
             "submitted_drill_count": 0,
-            "total_drill_count": 5,       # 2 (P1) + 3 (P2)
-            "pending_unit_count": 2,      # P2 + P3
-            "total_unit_count": 3,        # P1 + P2 + P3
+            "total_drill_count": 5,
+            "pending_unit_count": 2,
+            "total_unit_count": 3,
             "latest_practiced_date": "2026-12-06",
             "target_record_id": r_p2,
             "target_preferred_part": 2,
@@ -384,7 +346,6 @@ class TestDashboardClosedLoopPendingReviews:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            # Session A (剑17 Test 2): 1 passed + 2 submitted out of 3 -> awaiting AGY ("待 AGY")
             sa_id = int(
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
@@ -395,7 +356,6 @@ class TestDashboardClosedLoopPendingReviews:
             _insert_speaking_drill(conn, session_id=sa_id, sort_order=1, is_passed=0, review_status="submitted")
             _insert_speaking_drill(conn, session_id=sa_id, sort_order=2, is_passed=0, review_status="submitted")
 
-            # Session B (剑17 Test 3): 1 passed + 1 submitted + 1 retry + 1 pending out of 4 -> partially recorded ("已录 2/4")
             sb_id = int(
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
@@ -407,7 +367,6 @@ class TestDashboardClosedLoopPendingReviews:
             _insert_speaking_drill(conn, session_id=sb_id, sort_order=2, is_passed=0, review_status="retry")
             _insert_speaking_drill(conn, session_id=sb_id, sort_order=3, is_passed=0, review_status="pending")
 
-            # Session C (剑17 Test 4): retest submitted on an already-passed drill MUST NOT double-count into submitted_drill_count
             sc_id = int(
                 conn.execute(
                     "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
@@ -438,7 +397,6 @@ class TestDashboardClosedLoopPendingReviews:
         assert item_c["submitted_drill_count"] == 0
         assert item_c["total_drill_count"] == 2
 
-        # DashboardView PendingReviewRow statusText contract for "待 AGY" and "已录 X/Y"
         dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
         pending_row_idx = dv.index("private struct PendingReviewRow: View, Equatable")
         pending_row_block = extract_brace_block(dv, dv.index("{", pending_row_idx))
@@ -447,7 +405,6 @@ class TestDashboardClosedLoopPendingReviews:
         assert 'return "待 AGY"' in status_body
         assert r'return "已录 \(item.passedDrillCount + item.submittedDrillCount)/\(item.totalDrillCount)"' in status_body
         assert r'return "\(item.passedDrillCount)/\(item.totalDrillCount)"' in status_body
-
 
 class TestDashboardClosedLoopStudyClips:
     def test_clip_loop_reuses_day_clock_cooldown_and_spot_check_rules(self, tmp_path: Path) -> None:
@@ -463,19 +420,12 @@ class TestDashboardClosedLoopStudyClips:
                 ) VALUES (?, ?, ?, ?, 'reading', ?, ?, ?, ?, ?);
                 """,
                 [
-                    # 1. Unmastered streak 0 -> ready
                     ("c1", "Sentence 1", "释义1", 0, 0, None, 0, None, "2026-12-10 08:00:00"),
-                    # 2. Unmastered streak 1, recalled 1d ago -> cooling down (not ready)
                     ("c2", "Sentence 2", "释义2", 3, 0, None, 1, "2026-12-09 09:00:00", "2026-12-09 09:00:00"),
-                    # 3. Unmastered streak 1, recalled 2d ago -> ready!
                     ("c3", "Sentence 3", "", 2, 0, None, 1, "2026-12-08 09:00:00", "2026-12-08 09:00:00"),
-                    # 4. Unmastered streak 2, recalled 4d ago -> cooling down (not ready)
                     ("c4", "Sentence 4", "释义4", 2, 0, None, 2, "2026-12-06 09:00:00", "2026-12-06 09:00:00"),
-                    # 5. Unmastered streak 2, recalled 7d ago -> ready!
                     ("c5", "Sentence 5", "释义5", 3, 0, None, 2, "2026-12-03 09:00:00", "2026-12-03 09:00:00"),
-                    # 6. Mastered verified 20d ago -> NOT due for spot check
                     ("c6", "Sentence 6", "释义6", 3, 1, "2026-11-20 09:00:00", 3, "2026-11-20 09:00:00", "2026-11-20 09:00:00"),
-                    # 7. Mastered verified 21d ago -> DUE for long-term spot check!
                     ("c7", "Sentence 7", "   ", 1, 1, "2026-11-19 09:00:00", 3, "2026-11-19 09:00:00", "2026-11-19 09:00:00"),
                 ],
             )
@@ -483,12 +433,11 @@ class TestDashboardClosedLoopStudyClips:
 
         snap = _snapshot(db_path, now="2026-12-10 12:00:00")
         assert snap["closed_loop"]["clip_loop"] == {
-            "ready_due_count": 4,   # 3 ready unmastered + 1 due spot check
+            "ready_due_count": 4,
             "unmastered_count": 5,
             "mastered_count": 2,
             "total_count": 7,
         }
-
 
 class TestDashboardClosedLoopRealShapeAndContracts:
     def test_real_db_shaped_fixture_matches_expected_volume_and_pending_order(self, tmp_path: Path) -> None:
@@ -496,7 +445,6 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            # Reading C16T1 (3 passages, 2026-12-04..05) + C16T2 (3 passages, 2026-12-08)
             r1 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12, 13, '{\"p1\":12}');").lastrowid)
             r2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6, 13, '{\"p2\":6}');").lastrowid)
             r3 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11, 14, '{\"p3\":11}');").lastrowid)
@@ -511,7 +459,6 @@ class TestDashboardClosedLoopRealShapeAndContracts:
                 for i in range(count):
                     _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=i, is_passed=0)
 
-            # Listening C16T1 (Parts 1..4, 2026-12-05) + C16T2 (Part 1, 2026-12-07)
             l_ids = []
             for part, drill_n in ((1, 5), (2, 8), (3, 9), (4, 6)):
                 lid = int(conn.execute(
@@ -526,7 +473,6 @@ class TestDashboardClosedLoopRealShapeAndContracts:
             for i in range(4):
                 _insert_cloze_drill(conn, skill="listening", log_id=l_t2, sort_order=i, is_passed=0)
 
-            # Writing C16T1: Sub 1 raw='剑16' reconciled via linked practice_log -> '剑16 Test 1 Task 1', Sub 2 -> '剑16 Test 1 Task 2'
             w1 = int(conn.execute("INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) VALUES ('task1', '剑16', 'Chart', 'Essay 1', 160, 'graded', 5.0, '2026-12-05 05:08:22', 'fp:real:w1');").lastrowid)
             conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 5.0, ?, 'fp:real:w1');", (w1,))
             w2 = int(conn.execute("INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) VALUES ('task2', '剑16 Test 1 Task 2', 'Essay', 'Essay 2', 260, 'graded', 5.0, '2026-12-07 22:25:10', 'fp:real:w2');").lastrowid)
@@ -536,7 +482,6 @@ class TestDashboardClosedLoopRealShapeAndContracts:
             for i in range(8):
                 _insert_cloze_drill(conn, skill="writing", writing_id=w2, sort_order=i, is_passed=1 if i == 0 else 0)
 
-            # Speaking C16T1 (Parts 1, 2, 3 on 2026-12-08)
             s_ids = []
             for part, title, drill_n in (
                 (1, "剑16 Test 1 Part 1 一起工作/学习的人", 7),
@@ -637,13 +582,11 @@ struct CacheProbe {{
         ):
             assert removed not in dv, f"Legacy/slimmed token still present in DashboardView.swift: {removed}"
 
-        # Exact right-column section order: 已刷题 -> 待复盘 -> 词句巩固
         idx_p = dv.find("practiceVolumeSection(")
         idx_r = dv.find("pendingReviewsSection(")
         idx_c = dv.find("clipConsolidationSection(")
         assert -1 not in (idx_p, idx_r, idx_c) and idx_p < idx_r < idx_c
 
-        # All 3 right-column headers align symmetrically on the trailing rail
         practice_sec = extract_method_body(dv, r"\bprivate\s+func\s+practiceVolumeSection\b[^{]*\{")
         assert 'Text("已刷题")' in practice_sec and "Spacer(minLength: DS.Space.s2)" in practice_sec
         assert r'Text("\(volume.totalCompleteTests) 套")' in practice_sec
@@ -660,7 +603,6 @@ struct CacheProbe {{
         for tok in ('"0 待掌握"', r'\(clipLoop.unmasteredCount) 待掌握', '"已掌握"'):
             assert tok in dv, f"Missing clip header summary token: {tok}"
 
-        # Clickable 4-skill rows reuse the exact 32pt / overhang hover-arrow pattern
         skill_row_idx = dv.index("private struct PracticeSkillRow: View, Equatable")
         skill_row_block = extract_brace_block(dv, dv.index("{", skill_row_idx))
         for tok in (
@@ -672,19 +614,16 @@ struct CacheProbe {{
         ):
             assert tok in skill_row_block, f"PracticeSkillRow missing {tok}"
 
-        # Typed skill callback wiring DashboardView <-> MainWindowView <-> WorkbenchController
         assert "private let onOpenPractice: (Skill) -> Void" in dv
         main_win = MAIN_WINDOW_VIEW_SWIFT.read_text(encoding="utf-8")
         assert "onOpenPractice: { controller.openPracticeFromDashboard(skill: $0) }" in main_win
 
-        # Standardized 32pt (menuRowHeight) rhythm & fixed-height infinite scroll without prefix truncation
         assert "DS.Space.menuRowHeight * 5 + DS.Space.s1 * 4" in dv
         assert "ScrollView(.vertical, showsIndicators: false)" in dv
         assert "LazyVStack(" in dv
         assert ".frame(height: Self.pendingReviewsScrollHeight" in dv
         assert "pending.prefix(" not in dv
 
-        # Live clips refresh wiring
         ctrl = WORKBENCH_CONTROLLER_SWIFT.read_text(encoding="utf-8")
         assert "func notifyExternalClipSaved()" in ctrl
         notify_start = ctrl.index("func notifyExternalClipSaved()")
@@ -694,7 +633,6 @@ struct CacheProbe {{
         clips_view = VOCAB_CLIPS_VIEW_SWIFT.read_text(encoding="utf-8")
         assert clips_view.count("onClipsMutated(true)") >= 3
 
-        # Keep KoolearnWebView lean with zero revival of PlanTask / catalogFocus dead code
         wv = WEBVIEW_SWIFT.read_text(encoding="utf-8")
         for dead in ("PlanTask", "catalogFocus", "PendingCatalogFocus"):
             assert dead not in wv, f"Dead code token revived in KoolearnWebView.swift: {dead}"
@@ -798,3 +736,50 @@ struct SkillJumpProbe {{
             "/ielts/practice/write",
         ]
         assert all(json.loads(r["meta_json"]).get("tab") == "cambridge" for r in skill_events)
+
+    def test_stage1_shell_dashboard_and_practice_polish_contracts(self) -> None:
+        dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
+        dc = (VIEWS_DIR / "Dashboard" / "DashboardCharts.swift").read_text(encoding="utf-8")
+        main_win = MAIN_WINDOW_VIEW_SWIFT.read_text(encoding="utf-8")
+        ctrl = WORKBENCH_CONTROLLER_SWIFT.read_text(encoding="utf-8")
+        practice = (VIEWS_DIR / "Practice" / "PracticeStudioView.swift").read_text(encoding="utf-8")
+        capture_sheet = (VIEWS_DIR / "Practice" / "CaptureSheetView.swift").read_text(encoding="utf-8")
+
+        for tok in ("showDelayedSkeleton", "DSSkeletonBar(", "DSIndeterminateHairline(", "PendingCaptureNoticeRow(", "已达标", "目标日已到"):
+            assert tok in dv, f"DashboardView missing Stage 1 polish token: {tok}"
+        for tok in ("虚线为底线", "暂无分数走势", "fullLabel", "emptyDetail"):
+            assert tok in dc, f"DashboardCharts missing Stage 1 polish token: {tok}"
+        for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure(", "tab.shortcutHint"):
+            assert tok in main_win, f"MainWindowView missing Stage 1 polish token: {tok}"
+        for tok in ("refreshingStore", "isLoadingInitial", "openPracticePendingCaptures()", "copyDatabasePathToPasteboard()"):
+            assert tok in ctrl, f"WorkbenchController missing Stage 1 polish token: {tok}"
+        for tok in ("PracticeLoginNoticeBar", "PracticeOfflineFallbackHost", "handlePureModeToggle", "DSIndeterminateHairline("):
+            assert tok in practice, f"PracticeStudioView missing Stage 1 polish token: {tok}"
+        for tok in ("showOnlyAttentionItems", "updateStatusBadge", "查看快照来源信息", "重试存入", "DSIndeterminateHairline("):
+            assert tok in capture_sheet, f"CaptureSheetView missing Stage 1 polish token: {tok}"
+
+    def test_stage2_shell_dashboard_and_practice_observability_wiring(self) -> None:
+        app_raw = (APP_SOURCES / "App" / "IELTSWorkbenchApp.swift").read_text(encoding="utf-8")
+        ctrl_raw = WORKBENCH_CONTROLLER_SWIFT.read_text(encoding="utf-8")
+        dv_raw = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
+        practice_raw = (VIEWS_DIR / "Practice" / "PracticeStudioView.swift").read_text(encoding="utf-8")
+        capture_raw = (VIEWS_DIR / "Practice" / "CaptureSheetView.swift").read_text(encoding="utf-8")
+
+        assert "hitchThresholdMs: 32.0" in app_raw and "hangThresholdMs: 250.0" in app_raw
+        for tok in (
+            "recordScreenImpression(",
+            "recordNavigationLatency(",
+            "recordFunnelTransition(",
+            "startTrace(",
+            "recordErrorAndRecovery(",
+            "sampleDatabaseStorage(",
+            "recordWALCheckpoint(",
+            "recordViewRender(",
+        ):
+            assert tok in ctrl_raw, f"WorkbenchController missing Stage 2 observability hook: {tok}"
+        for tok in ("recordEdgeState(", "recordViewRender(", "UnobservedBox(Set<String>())", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
+            assert tok in dv_raw, f"DashboardView missing Stage 2 observability hook: {tok}"
+        for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
+            assert tok in practice_raw, f"PracticeStudioView missing Stage 2 observability hook: {tok}"
+        for tok in ("startTrace(", "recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", ".capturePartial", ".captureDuplicate"):
+            assert tok in capture_raw, f"CaptureSheetView missing Stage 2 observability hook: {tok}"

@@ -26,7 +26,35 @@ struct SourceTextScrollRequest: Equatable, Sendable {
 }
 
 @MainActor
+final class SourceTextSurfaceActionBox {
+    var onTapTimestamp: ((Double) -> Void)?
+    var onSelectionChanged: ((SourceTextSelection?) -> Void)?
+    var onQuickClipShortcut: ((SourceTextSelection) -> Void)?
+    var onTapBlock: ((String) -> Void)?
+
+    func update(
+        onTapTimestamp: ((Double) -> Void)? = nil,
+        onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil,
+        onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil,
+        onTapBlock: ((String) -> Void)? = nil
+    ) {
+        self.onTapTimestamp = onTapTimestamp
+        self.onSelectionChanged = onSelectionChanged
+        self.onQuickClipShortcut = onQuickClipShortcut
+        self.onTapBlock = onTapBlock
+    }
+
+    func clear() {
+        onTapTimestamp = nil
+        onSelectionChanged = nil
+        onQuickClipShortcut = nil
+        onTapBlock = nil
+    }
+}
+
+@MainActor
 final class SourceTextSurfaceController: ObservableObject {
+    let actions = SourceTextSurfaceActionBox()
     fileprivate weak var coordinator: SourceTextSurface.Coordinator?
     fileprivate var latestPlaybackBlockId: String?
 
@@ -38,19 +66,38 @@ final class SourceTextSurfaceController: ObservableObject {
         latestPlaybackBlockId = blockId
         coordinator?.setImperativePlaybackBlockId(blockId)
     }
+
+    func updateActions(
+        onTapTimestamp: ((Double) -> Void)? = nil,
+        onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil,
+        onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil,
+        onTapBlock: ((String) -> Void)? = nil
+    ) {
+        actions.update(
+            onTapTimestamp: onTapTimestamp,
+            onSelectionChanged: onSelectionChanged,
+            onQuickClipShortcut: onQuickClipShortcut,
+            onTapBlock: onTapBlock
+        )
+    }
+
+    func clearActions() { actions.clear() }
 }
 
-struct SourceTextSurface: NSViewRepresentable {
+struct SourceTextSurface: NSViewRepresentable, Equatable {
     var title: String? = nil
     let blocks: [SourceTextBlock]
     var highlightState = SourceTextHighlightState()
     var scrollRequest: SourceTextScrollRequest? = nil
     var controller: SourceTextSurfaceController? = nil
+    var actionBox: SourceTextSurfaceActionBox? = nil
     var topContentInset: CGFloat = DS.Space.splitInset
-    var onTapTimestamp: ((Double) -> Void)? = nil
-    var onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil
-    var onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil
-    var onTapBlock: ((String) -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.blocks == rhs.blocks && lhs.highlightState == rhs.highlightState
+            && lhs.scrollRequest == rhs.scrollRequest && lhs.controller === rhs.controller
+            && lhs.actionBox === rhs.actionBox && lhs.topContentInset == rhs.topContentInset
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -100,6 +147,7 @@ struct SourceTextSurface: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         private var parent: SourceTextSurface
+        private var actions: SourceTextSurfaceActionBox? { parent.actionBox ?? parent.controller?.actions }
         private weak var scrollView: NSScrollView?
         private weak var textView: SourceNSTextView?
         private var renderedTitle: String?
@@ -176,7 +224,10 @@ struct SourceTextSurface: NSViewRepresentable {
             }
             renderedBlocks = []
             resetDocumentCaches()
-            if parent.controller?.coordinator === self { parent.controller?.coordinator = nil }
+            if parent.controller?.coordinator === self {
+                parent.controller?.coordinator = nil
+                parent.controller?.clearActions()
+            }
             textView = nil
             self.scrollView = nil
         }
@@ -201,7 +252,7 @@ struct SourceTextSurface: NSViewRepresentable {
                 Task { @MainActor [weak self] in
                     guard let self, self.activeProgrammaticScrolls == 0 else { return }
                     self.lastManualScrollDate = Date()
-                    self.parent.onSelectionChanged?(nil)
+                    self.actions?.onSelectionChanged?(nil)
                 }
             }
         }
@@ -230,7 +281,7 @@ struct SourceTextSurface: NSViewRepresentable {
                 lastHandledScrollToken = req.token
                 scrollToTarget(blockId: req.blockId, quote: req.quote, animated: !isInitial)
             } else if let activeId = nextHighlight.activeBlockId, !activeId.isEmpty {
-                if isInitial {
+                if isInitial || contentChanged {
                     let gen = documentGeneration
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.documentGeneration == gen else { return }
@@ -240,6 +291,8 @@ struct SourceTextSurface: NSViewRepresentable {
                             || previousHighlight.evidenceQuote != nextHighlight.evidenceQuote {
                     scrollToTarget(blockId: activeId, quote: nextHighlight.evidenceQuote, animated: true)
                 }
+            } else if contentChanged {
+                scrollToTop()
             }
         }
 
@@ -247,7 +300,7 @@ struct SourceTextSurface: NSViewRepresentable {
             guard let textView else { return }
             if textView.selectedRange().length > 0 { textView.setSelectedRange(NSRange(location: 0, length: 0)) }
             if textView.window?.firstResponder === textView { textView.window?.makeFirstResponder(nil) }
-            parent.onSelectionChanged?(nil)
+            actions?.onSelectionChanged?(nil)
         }
 
         func lookUpCurrentSelection(fallbackText: String? = nil) {
@@ -275,8 +328,9 @@ struct SourceTextSurface: NSViewRepresentable {
             let desiredY = min(max(0, rect.minY - visibleH * 0.30), max(0, docH - visibleH))
             guard desiredY.isFinite else { return }
 
+            let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             activeProgrammaticScrolls += 1
-            if animated {
+            if shouldAnimate {
                 NSAnimationContext.runAnimationGroup({ ctx in
                     ctx.duration = 0.24
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -290,6 +344,15 @@ struct SourceTextSurface: NSViewRepresentable {
                 clipView.scroll(to: NSPoint(x: 0, y: desiredY))
                 finishProgrammaticScroll(scrollView: scrollView, clipView: clipView)
             }
+        }
+
+        private func scrollToTop() {
+            guard let scrollView else { return }
+            let clipView = scrollView.contentView
+            guard clipView.bounds.origin.y > 0.5 else { return }
+            activeProgrammaticScrolls += 1
+            clipView.scroll(to: .zero)
+            finishProgrammaticScroll(scrollView: scrollView, clipView: clipView)
         }
 
         private func finishProgrammaticScroll(scrollView: NSScrollView?, clipView: NSClipView?) {
@@ -467,12 +530,12 @@ struct SourceTextSurface: NSViewRepresentable {
             guard let blockId = queryId ?? url.host?.removingPercentEncoding,
                   let sec = record(forBlockId: blockId)?.timestampSec
             else { return false }
-            parent.onTapTimestamp?(sec)
+            actions?.onTapTimestamp?(sec)
             return true
         }
 
         fileprivate func didFinishSelection(in textView: SourceNSTextView) {
-            parent.onSelectionChanged?(buildCurrentSelection(from: textView))
+            actions?.onSelectionChanged?(buildCurrentSelection(from: textView))
         }
         fileprivate func blockText(at charIndex: Int) -> String? { recordContaining(charIndex: charIndex)?.text.dsNonEmpty }
         fileprivate func contextSentence(from textView: SourceNSTextView) -> String? {
@@ -480,20 +543,20 @@ struct SourceTextSurface: NSViewRepresentable {
         }
 
         fileprivate func didClickCharacterIndex(_ charIndex: Int) {
-            parent.onSelectionChanged?(nil)
-            if let record = recordContaining(charIndex: charIndex) { parent.onTapBlock?(record.blockId) }
+            actions?.onSelectionChanged?(nil)
+            if let record = recordContaining(charIndex: charIndex) { actions?.onTapBlock?(record.blockId) }
         }
 
         fileprivate func triggerQuickClip(from textView: SourceNSTextView, wholeSentence: Bool = false) {
             guard let sel = buildCurrentSelection(from: textView) else { return }
             if wholeSentence {
                 guard let sentence = sel.contextSentence.dsNonEmpty else { return }
-                parent.onQuickClipShortcut?(SourceTextSelection(
+                actions?.onQuickClipShortcut?(SourceTextSelection(
                     selectedText: sentence, contextSentence: sentence, highlightStart: 0, highlightEnd: sentence.count,
                     blockId: sel.blockId, anchorRect: sel.anchorRect
                 ))
             } else {
-                parent.onQuickClipShortcut?(sel)
+                actions?.onQuickClipShortcut?(sel)
             }
         }
 

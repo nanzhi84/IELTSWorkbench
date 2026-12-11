@@ -89,6 +89,7 @@ public final class SelectionClipHostController: ObservableObject {
 
         let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
         let recorder = observabilityRecorder
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let hasNote = !resolvedNote.dsTrimmed.isEmpty
         let wasSaved = sessionSavedKeys.contains(key)
         let selectedText = draft.selectedText
@@ -113,9 +114,19 @@ public final class SelectionClipHostController: ObservableObject {
                 }
             }.value
 
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             switch saveResult {
             case .success(let saved):
                 self?.lastSavedSelectedText = selectedText
+                recorder?.recordOptimisticUpdate(
+                    action: "clip_save", entityType: "study_clip", entityId: "\(saved.id)",
+                    outcome: .committed, durationMs: elapsedMs,
+                    extra: [
+                        "skill": draft.skill.rawValue,
+                        "inserted": saved.inserted ? "1" : "0",
+                        "trigger": effectiveTrigger,
+                    ]
+                )
                 recorder?.recordUIEvent(
                     type: .clipSave, entityType: "study_clip", entityId: "\(saved.id)",
                     meta: [
@@ -131,6 +142,12 @@ public final class SelectionClipHostController: ObservableObject {
                 let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
                 ObsLog.ui.error(
                     "[SelectionClipHost] clip save failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                )
+                recorder?.recordOptimisticUpdate(
+                    action: "clip_save", entityType: "study_clip", entityId: "clip_save_failed",
+                    outcome: .rolledBack, durationMs: elapsedMs,
+                    errorCategory: .database, errorMessage: detail,
+                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
                 )
                 recorder?.recordUIEvent(
                     type: .uiError, entityType: "selection_clip", entityId: "clip_save_failed",
@@ -402,7 +419,8 @@ public struct SelectionClipHostOverlay: View {
         .overlay(alignment: .bottom) {
             if let message = controller.statusMessage {
                 DSStatusPill(message: message, kind: controller.isStatusError ? .error : .success)
-                    .padding(.bottom, DS.Space.s6).allowsHitTesting(false).transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.bottom, DS.Space.s6).allowsHitTesting(false)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: displayedDraft != nil)
@@ -456,8 +474,10 @@ public struct SelectionClipHostOverlay: View {
         .offset(x: placement.x, y: placement.y)
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: placement)
         .transition(
-            .opacity.combined(with: .scale(scale: 0.98, anchor: placement.arrowEdge == .top ? .top : .bottom))
-                .combined(with: .offset(y: placement.arrowEdge == .top ? -DS.Space.s1 : DS.Space.s1))
+            reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .scale(scale: 0.98, anchor: placement.arrowEdge == .top ? .top : .bottom))
+                    .combined(with: .offset(y: placement.arrowEdge == .top ? -DS.Space.s1 : DS.Space.s1))
         )
     }
 }

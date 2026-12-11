@@ -55,6 +55,13 @@ final class SpeakingAudioPlaybackController: ObservableObject {
                     "message": sanitized,
                 ]
             )
+            recorder?.recordEdgeState(
+                kind: .mediaMissing, screen: "review.speaking", detail: code,
+                extra: [
+                    "session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                ]
+            )
         }
         base.onAudioLoaded = { [weak self, weak recorder] loadMs, url in
             guard loadMs > 50.0 else { return }
@@ -95,6 +102,18 @@ final class SpeakingAudioPlaybackController: ObservableObject {
     func togglePlayPause(trackId: SpeakingAudioTrackID, localURL: URL) {
         if isCurrentTrack(trackId, localURL: localURL) { base.togglePlayPause() }
         else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: nil) }
+    }
+
+    func retryTrack(trackId: SpeakingAudioTrackID, localURL: URL) {
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .audio, source: "speaking_audio", code: "audio_retry",
+            message: base.loadErrorMessage ?? "audio_retry", recovery: .retry,
+            extra: [
+                "session_id": "\(activeSessionId ?? 0)",
+                "turn_id": "\(trackId.turnId)", "track_kind": trackId.kind.rawValue,
+            ]
+        )
+        togglePlayPause(trackId: trackId, localURL: localURL)
     }
 
     func playTrack(_ trackId: SpeakingAudioTrackID, localURL: URL, seekTo seconds: Double) {
@@ -150,16 +169,18 @@ struct SpeakingAudioPlayerBar: View {
     var body: some View {
         let base = controller.base
         let isActiveTrack = controller.isActiveTrack(trackId, localURL: localURL)
+        let activeError = isActiveTrack ? base.loadErrorMessage : nil
+        let hasLoadError = !(activeError?.dsTrimmed.isEmpty ?? true)
         let effectiveDuration = controller.effectiveDuration(for: trackId, localURL: localURL, knownDuration: knownDuration) ?? 0
         let interactive = effectiveDuration > 0 && (!isActiveTrack || base.isReady)
         AudioPlayerBar(
             timeState: base.timeState, wholeSecondState: base.wholeSecondState,
             isActiveTrack: isActiveTrack, isPlaying: isActiveTrack && base.isPlaying,
-            isLoading: isActiveTrack && base.isLoading, isPlayEnabled: true,
-            isScrubEnabled: interactive, isSkipEnabled: interactive, isSpeedMenuEnabled: true, isTimeHighlighted: true,
+            isLoading: isActiveTrack && base.isLoading, isPlayEnabled: !hasLoadError,
+            isScrubEnabled: interactive, isSkipEnabled: interactive, isSpeedMenuEnabled: !hasLoadError, isTimeHighlighted: true,
             duration: effectiveDuration, playbackRate: base.playbackRate,
             supportedRates: SpeakingAudioPlaybackController.supportedRates,
-            errorMessage: isActiveTrack ? base.loadErrorMessage : nil,
+            errorMessage: activeError,
             secondaryControls: .persistent, accessibilityLabel: label,
             playLabel: "播放\(label)", pauseLabel: "暂停\(label)", playTooltip: "播放\(label)", pauseTooltip: "暂停\(label)",
             skipBackwardTooltip: "快退 5 秒", skipForwardTooltip: "快进 5 秒",
@@ -179,7 +200,8 @@ struct SpeakingAudioPlayerBar: View {
             onCancelScrub: {
                 scrubbingTrackId = nil
                 if isActiveTrack { base.cancelPendingScrub() }
-            }
+            },
+            onRetry: { controller.retryTrack(trackId: trackId, localURL: localURL) }
         ) { EmptyView() }
         .onChange(of: trackId) { oldTrackId, _ in
             scrubbingTrackId = nil
