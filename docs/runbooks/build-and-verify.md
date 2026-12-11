@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构、迁移与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v10.0，`PRAGMA user_version = 1000`，共 15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引；v10.0 已无损幂等移除 `plans`、`plan_tasks` 及对应 2 条索引 `idx_plans_active_id` / `idx_plan_tasks_plan_sort`）。
+- 数据库启用 `WAL` 模式，表结构、迁移与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v11.0，`PRAGMA user_version = 1100`，共 15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引；v11.0 将 `review_drills` 扩展至 22 列并将口语验收升级为 `spoken_retell`，延续 v10.0 移除 `plans`、`plan_tasks` 及对应 2 条索引 `idx_plans_active_id` / `idx_plan_tasks_plan_sort`）。
 
 ---
 
@@ -78,11 +78,11 @@ uv run --with pytest python -m pytest tests/ -v
 ```
 
 测试套件按领域组织在 `tests/` 目录，核心入口包括：
-- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v10.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引，含 `review_drills` 与 5 条局部索引，v10.0 已移除 `plans` / `plan_tasks` 及 2 条计划索引，延续 v9.1 移除的 12 个零 UI 死列与 4 条冗余索引）、v9.1 → v10.0（及历史版本）无损幂等迁移、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
+- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v11.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引，含 22 列 `review_drills` 与 5 条局部索引，v11.0 升级 `spoken_retell` 状态与录音/评语列，延续 v10.0 移除 `plans` / `plan_tasks` 及 2 条计划索引、v9.1 移除 12 个零 UI 死列与 4 条冗余索引）、v10.0 → v11.0（及历史版本）幂等迁移、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
 - [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位与总览近 3 次均值计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。
-- 其余专项套件覆盖事件驱动自动抓取与加固、作文与口语结构化复盘、四科复盘验收与离线语音判分（含 `test_review_verification.py`）、同源 `study_clips` 巩固状态机、本地可观测性、性能基准及设计系统静态 Lint。
+- 其余专项套件覆盖事件驱动自动抓取与加固、作文与口语结构化复盘、四科复盘验收与本地录音/AGY 批改闭环（含 `test_review_verification.py`）、同源 `study_clips` 巩固状态机、本地可观测性、性能基准及设计系统静态 Lint。
 
 ---
 
@@ -101,11 +101,10 @@ bash app/scripts/build_app.sh
 **核对点**：
 - 应用产物生成于 `dist/IELTSWorkbench.app`（`dist/` 已被 `.gitignore` 忽略）。
 - `Info.plist` 自动写入版本与构建溯源字段：`CFBundleIdentifier`（默认 `io.github.nanzhi84.IELTSWorkbench`）、`CFBundleVersion`（来自 `git rev-list --count HEAD`）、`IELTSGitSHA`（12 位短 SHA，脏工作区附 `-dirty`）、`IELTSBuildConfiguration`（`release` 或 `debug`），最低系统版本 `14.0`。
-- **macOS TCC 权限声明校验（口语离线验收必需）**：`Info.plist` 必须同时包含 `NSMicrophoneUsageDescription` 与 **`NSSpeechRecognitionUsageDescription`**，否则首次触发口语离线验收调用 `SFSpeechRecognizer.requestAuthorization` 会直接触发 macOS TCC `SIGABRT`。打包后建议顺手核对：
+- **macOS TCC 权限声明校验（口语本地录音必需）**：`Info.plist` 仅需包含 `NSMicrophoneUsageDescription`（口语复述验收采用纯本地 `.m4a` 录音，不再申请系统语音识别权限），否则首次触发麦克风采集请求会直接触发 macOS TCC `SIGABRT`。打包后建议顺手核对：
   ```bash
   plutil -lint dist/IELTSWorkbench.app/Contents/Info.plist
   plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist
-  plutil -extract NSSpeechRecognitionUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist
   ```
 - **Release 符号表归档（`--release`，默认）**：编译开启 `-Xswiftc -g`（同时保留 `-Osize`、`-cross-module-optimization`、`-dead_strip`），在执行 `strip -x` 前调用 `dsymutil` 将 DWARF 调试符号归档至 `dist/IELTSWorkbench.app.dSYM`，并自动校验非空 DWARF、`dwarfdump --uuid` 与主二进制 UUID 一致以及非零 compile units。
 - 脚本同步完成资源与签名校验：复制 `IELTSWorkbench_IELTSWeb.bundle` 与 `IELTSWorkbench_IELTSViews.bundle` 至 `Contents/Resources/` 并确认包含 `KoolearnCaptureBridge.js` 与 `Geist` 字体、生成 `AppIcon.icns`、执行 ad-hoc 签名并通过 `codesign --verify --deep --strict`。
@@ -163,14 +162,14 @@ app/.build/debug/ielts-cli db-health --db data/ielts.db
 # 2. 抓取质量与失败审计（支持 --since / --until UTC ISO-8601 与 --session-id，排除 skipped_duplicate/cancelled_superseded 假阳性回归）
 app/.build/debug/ielts-cli obs-audit --db data/ielts.db [--limit 100] [--since 2026-12-01T00:00:00.000Z] [--until 2026-12-31T23:59:59.999Z] [--session-id <uuid>]
 
-# 3. 学习行为、听力重听热区、抓取与复盘验收汇总（存在验收/离线语音事件时自动附带 review_drills_summary）
+# 3. 学习行为、听力重听热区、抓取与复盘验收汇总（存在验收/本地录音/口语批改事件时自动附带 review_drills_summary）
 app/.build/debug/ielts-cli obs-summary --db data/ielts.db [--since <iso>] [--until <iso>] [--session-id <uuid>] [--top 10]
 
-# 4. 性能指标聚合（严格校验 --kind 枚举；支持 drill_eval_ms / speech_start_ms / speech_first_partial_ms / speech_finalize_ms；--live-sample 附带当前 CLI 采样并标注 "process": "ielts-cli"）
+# 4. 性能指标聚合（严格校验 --kind 枚举；支持 drill_eval_ms / recording_start_ms / recording_stop_ms；--live-sample 附带当前 CLI 采样并标注 "process": "ielts-cli"）
 app/.build/debug/ielts-cli obs-perf --db data/ielts.db [--since <iso>] [--until <iso>] [--session-id <uuid>] \
   [--kind launch|fluidity|memory|cpu|energy|disk|stability] [--metric <metric_name>] [--live-sample]
 
-# 5. UI、复盘验收、离线语音与运行健康事件明细（支持 drill_session / drill_attempt / speech_recognition / drill_sync / ui_error / web_health / auth_state / media_gate / memory_purge 等）
+# 5. UI、复盘验收、本地录音、口语批改与运行健康事件明细（支持 drill_session / drill_attempt / audio_recording / drill_sync / drill_grade / ui_error / web_health / auth_state / media_gate / memory_purge 等）
 app/.build/debug/ielts-cli obs-events --db data/ielts.db [--since <iso>] [--until <iso>] [--session-id <uuid>] [--event-type <type>] [--limit 200]
 
 # 6. 抓取执行明细（支持按 --attempt-group-id 串联同页自动重试与手动补抓全链路）
@@ -186,10 +185,10 @@ app/.build/debug/ielts-cli obs-raw-capture --db data/ielts.db --id <raw_capture_
 # 9. 只读扫描 macOS DiagnosticReports 中的 IELTSWorkbench*.ips / ielts-cli*.ips 崩溃报告
 app/.build/debug/ielts-cli obs-crash-reports [--limit 10] [--dir ~/Library/Logs/DiagnosticReports] [--dsym dist/IELTSWorkbench.app.dSYM]
 
-# 10. 只读巡检四科复盘验收题通关状态、缺失验收题的已批改记录与对齐校验错误（支持 --pending）
+# 10. 只读巡检四科复盘验收题通关状态、待 AGY 批改的口语复述录音、缺失验收题的已批改记录与对齐校验错误（支持 --pending 与 --submitted）
 app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db \
   [--skill listening|reading|writing|speaking] \
-  [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending]
+  [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending] [--submitted]
 ```
 
 ### 6.2 写维护、复盘验收同步与离线草稿审计子命令
@@ -198,9 +197,12 @@ app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db \
 
 ```bash
 # 单事务校验并原子同步某条记录（log_id / writing_submission_id / speaking_session_id 或 target_type+record_id）的 review_drills
-# 默认按 (sort_order, canonical_payload_signature) 保留已有通关进度；仅 --reset-progress 时清零；--strict 校验失败整体回滚并输出 alignment_errors
+# 默认按 (sort_order, speaking_turn_id, canonical_payload_signature) 保留已有通关与提交进度；仅 --reset-progress 时清零；--strict 校验失败整体回滚并输出 alignment_errors
 app/.build/debug/ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills.json [--strict] [--reset-progress]
 # 写作与口语批改支持在输入 JSON 顶层附带 review_drills: [...] 一次调用单事务一体回填（详见 docs/runbooks/agy-workflow.md SOP 2 & SOP 3）
+
+# 单事务原子评判待批改的口语复述录音（回写 user_transcript / agy_feedback / passed，并写入 drill_grade 观测事件）
+app/.build/debug/ielts-cli review-drills-grade --db data/ielts.db --input-file /tmp/speaking_drill_grades.json
 
 # 按 TTL 与行数上限滚动清理 4 张观测明细表，可选 --checkpoint 追加执行 PRAGMA wal_checkpoint(PASSIVE)
 app/.build/debug/ielts-cli obs-prune --db data/ielts.db \
@@ -307,7 +309,7 @@ git status --short
 | `sqlite3.OperationalError: database is locked` | 核对连接是否开启 `PRAGMA journal_mode = WAL;` 与 `PRAGMA busy_timeout = 5000;`，并确认没有残留未提交的交互式写事务。 |
 | `pytest` 找不到 `app/.build/debug/ielts-cli` | 先执行步骤 2 `swift build --package-path app -Xswiftc -warnings-as-errors` 再重跑测试。 |
 | `ielts-cli obs-perf --kind ...` 报错退出 | `--kind` 严格校验 7 类枚举（`launch`/`fluidity`/`memory`/`cpu`/`energy`/`disk`/`stability`），执行 `ielts-cli help` 核对合法参数。 |
-| 口语验收请求语音识别权限时闪退（TCC `SIGABRT`）或提示权限/离线不可用 | 确认通过 `bash app/scripts/build_app.sh` 重新打包且 `dist/IELTSWorkbench.app/Contents/Info.plist` 同时含 `NSMicrophoneUsageDescription` 与 `NSSpeechRecognitionUsageDescription`；在「系统设置 -> 隐私与安全性」中分别授权「麦克风」与「语音识别」，并确认系统已启用本机离线 `en-US` 听写支持（应用绝不回退云端识别）。 |
+| 口语验收请求麦克风权限时闪退（TCC `SIGABRT`）或提示麦克风权限被拒 | 确认通过 `bash app/scripts/build_app.sh` 重新打包且 `dist/IELTSWorkbench.app/Contents/Info.plist` 包含 `NSMicrophoneUsageDescription`；在「系统设置 -> 隐私与安全性 -> 麦克风」中为 `IELTS Workbench` 授权后重试（录音纯本地保存为 `.m4a`，绝不上传云端）。 |
 | `capture_ui_screenshots.py` 报 `permission_denied` 或退出码 `2` | 在系统设置「隐私与安全性 -> 屏幕录制」中为终端授权后再跑 `--mode live` / `auto`；无录屏权限或仅验收原生页面时改用 `--mode batch --scenes all`（不要向 `--mode batch` 传入 `practice`/`capture-sheet`/`clip-popover`）。 |
 | `harness doctor` 报 `DIR001` | 检查是否在根目录放入未申报目录或临时文件；运行产物移至 `work/`、`artifacts/` 或 `dist/`。 |
 | `harness doctor` 报 `LNK001` / `LNK002` | 检查 Markdown 链接相对路径与标题锚点是否真实存在；尚未创建的源码路径应使用行内代码而非 Markdown 链接。 |
