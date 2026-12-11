@@ -1079,3 +1079,60 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         res = _run_swift_data_probe(tmp_path, "stage3_hash_dst_probe", probe_code, [])
         assert res["hash_parity_ok"] is True
         assert res["dst_mismatches"] == [], f"DST localYMD mismatches: {res['dst_mismatches']}"
+
+    def test_stage2_db_observability_wiring_and_unified_canonical_identity(
+        self, tmp_path: Path
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        auditor_src = (repo_root / "app" / "Sources" / "Data" / "CaptureQualityAuditor.swift").read_text(encoding="utf-8")
+        assert "CaptureDedupIdentity" not in db_src
+        assert "CaptureCanonicalIdentity." in db_src
+        assert "public struct CaptureCanonicalIdentity" in auditor_src
+        assert "ObsQueryRuntimeTracker.shared.recordPreparedStatement" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordReadCache" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordQuery" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordTransaction" in db_src
+
+        db_path = tmp_path / "stage2_obs_wiring.db"
+        init_db(db_path, timeout=15.0)
+
+        probe_code = """
+import Foundation
+import IELTSData
+
+let dbPath = CommandLine.arguments[1]
+let db = try DatabaseManager(path: dbPath)
+ObsQueryRuntimeTracker.shared.reset()
+
+_ = try db.fetchDashboardSnapshot()
+_ = try db.fetchDashboardSnapshot()
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.upsertStudyClip(
+    selectedText: "coherent", contextSentence: "A coherent argument persuades the reader.",
+    note: "连贯的", skill: .writing, sourceTest: "剑18 Test 1 Writing"
+)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+
+let snap = ObsQueryRuntimeTracker.shared.snapshot()
+let cacheByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
+let stmt = cacheByName["prepared_statement"]
+let read = cacheByName["read_cache"]
+
+let out: [String: Any] = [
+    "total_queries": snap.total_queries,
+    "total_transactions": snap.total_transactions,
+    "stmt_hits": stmt?.hits ?? 0,
+    "stmt_misses": stmt?.misses ?? 0,
+    "read_hits": read?.hits ?? 0,
+    "read_misses": read?.misses ?? 0,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+"""
+        res = _run_swift_data_probe(tmp_path, "stage2_db_obs_probe", probe_code, [str(db_path)])
+        assert res["total_queries"] > 0
+        assert res["total_transactions"] >= 1
+        assert res["stmt_hits"] > 0 and res["stmt_misses"] > 0
+        assert res["read_hits"] >= 3 and res["read_misses"] >= 3

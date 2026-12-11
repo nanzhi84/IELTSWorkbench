@@ -14,6 +14,18 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
     }
 
     private static let authoritativeIdKinds: Set<String> = ["result", "report", "note", "record", "exam", "attempt"]
+    private static let genericAttemptTokens: Set<String> = [
+        "latest", "index", "list", "answer", "result", "report", "analysis", "detail",
+        "practice", "test", "mock", "newmock", "paper", "practical", "end", "lyric",
+        "part1", "part2", "part3", "part23", "task1", "task2", "null", "undefined",
+    ]
+    private static let authoritativeQueryKeys: [String] = [
+        "testResultId", "test_result_id", "resultId", "result_id",
+        "reportId", "report_id", "recordId", "record_id",
+        "examId", "exam_id", "attemptId", "attempt_id",
+        "writingNoteId", "writing_note_id", "test",
+    ]
+    private static let authoritativePathSegments: Set<String> = ["report", "result", "analysis", "detail"]
     private static let volatileQueryParams: Set<String> = [
         "spm", "from", "source", "_t", "ts", "timestamp", "nonce", "ref", "share", "channel", "anchor",
         "rnd", "_", "fbclid", "gclid", "mc_cid", "mc_eid",
@@ -23,11 +35,7 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         [.caseInsensitive]
     )
 
-    public static func fnv1a64Hex(_ input: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in input.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return String(format: "%016llx", hash)
-    }
+    public static func fnv1a64Hex(_ input: String) -> String { DataDomainUtil.fnv1a64Hex(input) }
 
     public static func stripTimingPrefix(_ prompt: String) -> String {
         let collapsed = DataDomainUtil.collapseWhitespace(prompt)
@@ -64,7 +72,7 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         return out
     }
 
-    private static func cleanIdSegment(_ raw: String) -> String {
+    internal static func cleanIdSegment(_ raw: String) -> String {
         var s = raw.trimmed.lowercased()
         while s.hasSuffix("/") { s.removeLast() }
         for suffix in [".html.json", ".html", ".json"] where s.hasSuffix(suffix) {
@@ -72,6 +80,73 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
             break
         }
         return s.trimmed
+    }
+
+    internal static func normalizeLookupFingerprint(_ raw: String) -> String {
+        let trimmed = raw.trimmed
+        guard !trimmed.isEmpty else { return "" }
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false)
+        return parts.count >= 4 ? normalizeFingerprint(trimmed) : cleanIdSegment(trimmed)
+    }
+
+    private static func validAttemptToken(_ raw: String?) -> String? {
+        let norm = cleanIdSegment(raw ?? "")
+        guard !norm.isEmpty, !genericAttemptTokens.contains(norm) else { return nil }
+        return norm
+    }
+
+    private static func skillMatches(_ token: Substring, expected: Skill) -> Bool {
+        switch expected {
+        case .listening: return token == "listening" || token == "listen"
+        case .reading: return token == "reading" || token == "read"
+        case .writing: return token == "writing" || token == "write"
+        case .speaking: return token == "speaking" || token == "speak"
+        }
+    }
+
+    public static func authoritativeIdFromFingerprint(_ fingerprint: String, expectedSkill: Skill?) -> String? {
+        let norm = normalizeLookupFingerprint(fingerprint)
+        guard !norm.isEmpty else { return nil }
+        let parts = norm.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 4, authoritativeIdKinds.contains(String(parts[2])) else { return nil }
+        if let expectedSkill, !skillMatches(parts[1], expected: expectedSkill) { return nil }
+        return validAttemptToken(String(parts[3]))
+    }
+
+    public static func authoritativeIdFromURL(_ sourceUrl: String) -> String? {
+        guard let trimmed = DataDomainUtil.nonEmpty(sourceUrl), let comps = URLComponents(string: trimmed) else { return nil }
+        if let items = comps.queryItems {
+            for key in authoritativeQueryKeys {
+                if let val = items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value,
+                   let tok = validAttemptToken(val)
+                {
+                    return tok
+                }
+            }
+        }
+        let segs = comps.path.split(separator: "/").map { String($0).lowercased() }
+        if segs.count >= 2 {
+            for idx in 0..<(segs.count - 1) where authoritativePathSegments.contains(segs[idx]) {
+                if let tok = validAttemptToken(segs[idx + 1]) { return tok }
+            }
+        }
+        return nil
+    }
+
+    public static func authoritativeId(fingerprint: String, sourceUrl: String, skill: Skill) -> String? {
+        authoritativeIdFromFingerprint(fingerprint, expectedSkill: skill) ?? authoritativeIdFromURL(sourceUrl)
+    }
+
+    public static func authoritativeRecordKey(
+        fingerprint: String, sourceUrl: String, skill: Skill, taskType: WritingTaskType? = nil
+    ) -> String? {
+        guard let id = authoritativeId(fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill) else { return nil }
+        if skill == .writing, let task = taskType { return "writing:rec:\(id):\(task.rawValue)" }
+        return "\(skill.rawValue):rec:\(id)"
+    }
+
+    public static func isAuthoritativeFingerprint(_ fingerprint: String, skill: Skill) -> Bool {
+        authoritativeIdFromFingerprint(fingerprint, expectedSkill: skill) != nil
     }
 
     public static func normalizeFingerprint(_ raw: String) -> String {
@@ -165,6 +240,35 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
 
     public static func objectiveContentDigest(skill: Skill, items: [CapturedQuestionDraft]) -> String {
         objectiveContentDigest(skill: skill, items: items.map { ($0.qNum, $0.userAnswer, $0.correctAnswer) })
+    }
+
+    internal static func objectiveContentDigest(
+        skill: Skill, normalizedItemsByQNum items: [Int: (user: String, correct: String)]
+    ) -> String {
+        guard !items.isEmpty else { return fnv1a64Hex("obj|\(skill.rawValue)|empty") }
+        var buf = "obj|\(skill.rawValue)"
+        buf.reserveCapacity(items.count * 24)
+        for qNum in items.keys.sorted() where qNum > 0 {
+            let pair = items[qNum]!
+            buf += "|\(qNum):\(pair.user)=\(pair.correct)"
+        }
+        return fnv1a64Hex(buf)
+    }
+
+    internal static func areObjectiveTitlesCompatible(
+        incoming: String, existing: String, overlapCount: Int, hasNonEmptyUserAnswer: Bool,
+        isGenericName: (String) -> Bool
+    ) -> Bool {
+        let inId = ReviewRecordHierarchy.parseTestIdentity(from: incoming, allowWritingTaskStrip: false)
+        let exId = ReviewRecordHierarchy.parseTestIdentity(from: existing, allowWritingTaskStrip: false)
+        if let ib = inId.bookNumber, let eb = exId.bookNumber, ib != eb { return false }
+        if let it = inId.testNumber, let et = exId.testNumber, it != et { return false }
+        if inId.hasTestLevel || exId.hasTestLevel || inId.bookNumber != nil || exId.bookNumber != nil { return true }
+        if isGenericName(incoming) || isGenericName(existing) { return true }
+        let inNorm = DataDomainUtil.collapseWhitespace(incoming).lowercased()
+        let exNorm = DataDomainUtil.collapseWhitespace(existing).lowercased()
+        if inNorm == exNorm || inNorm.contains(exNorm) || exNorm.contains(inNorm) { return true }
+        return hasNonEmptyUserAnswer && overlapCount >= 5
     }
 
     public static func isObjectiveAnswerSubsetCompatible(
