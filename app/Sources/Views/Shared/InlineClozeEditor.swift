@@ -604,6 +604,15 @@ private final class ClozeSlotNSTextField: NSTextField {
         syncFieldEditorGeometry()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        textColor = DS.Color.nsInk
+        if let editor = currentEditor() as? NSTextView {
+            editor.textColor = DS.Color.nsInk
+            editor.insertionPointColor = DS.Color.nsAccent
+        }
+    }
+
     func scheduleDeferredGeometrySync() {
         guard !pendingGeometrySync else { return }
         pendingGeometrySync = true

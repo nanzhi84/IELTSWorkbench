@@ -421,28 +421,41 @@ enum ObjectiveReviewNavigation {
 final class ObjectiveReviewMutationCoordinator {
     enum MutationKind: Sendable { case toggleGuessed, updateErrorType(String?) }
 
-    private var pendingMutationTask: Task<Void, Never>?
-    private var itemMutationGeneration: [Int64: UInt64] = [:]
+    private enum FieldKind: Hashable { case guessed, errorType }
+    private struct FieldKey: Hashable {
+        let itemId: Int64
+        let field: FieldKind
+    }
 
-    func resetGenerations() { itemMutationGeneration.removeAll(keepingCapacity: false) }
+    private var pendingMutationTask: Task<Void, Never>?
+    private var fieldGenerations: [FieldKey: UInt64] = [:]
+
+    func resetGenerations() { fieldGenerations.removeAll(keepingCapacity: false) }
 
     func mutate(
         kind: MutationKind, skill: Skill, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
         databaseManager: DatabaseManager, observabilityRecorder: ObservabilityRecorder? = nil,
         currentLogId: @escaping () -> Int64?,
-        apply: @escaping (Int64, QuestionItem) -> Void,
+        apply: @escaping (Int64, (QuestionItem) -> QuestionItem) -> Void,
         onDataMutated: @escaping () -> Void, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     ) {
         let itemId = item.id
         let previousItem = questions.first { $0.id == itemId } ?? item
-        let nextGen = (itemMutationGeneration[itemId] ?? 0) &+ 1
-        itemMutationGeneration[itemId] = nextGen
+        let field: FieldKind = switch kind {
+        case .toggleGuessed: .guessed
+        case .updateErrorType: .errorType
+        }
+        let fieldKey = FieldKey(itemId: itemId, field: field)
+        let nextGen = (fieldGenerations[fieldKey] ?? 0) &+ 1
+        fieldGenerations[fieldKey] = nextGen
+        let errorTypeKey = FieldKey(itemId: itemId, field: .errorType)
+        let errorTypeGenAtStart = fieldGenerations[errorTypeKey] ?? 0
         let nextGuessed = !previousItem.isGuessed
         let (optimisticItem, errorPrefix): (QuestionItem, String) = switch kind {
         case .toggleGuessed: (ReviewQuestionMutationHelper.applyingGuessedToggle(nextGuessed, to: previousItem), "更新蒙对标记失败")
         case .updateErrorType(let code): (ReviewQuestionMutationHelper.applyingErrorType(code, to: previousItem), "更新错因归类失败")
         }
-        apply(itemId, optimisticItem)
+        apply(itemId) { _ in optimisticItem }
 
         let prevTask = pendingMutationTask
         pendingMutationTask = Task { [weak self] in
@@ -457,8 +470,18 @@ final class ObjectiveReviewMutationCoordinator {
                 } catch { return error.localizedDescription }
             }.value
             if let err {
-                if let self, currentLogId() == targetLogId, self.itemMutationGeneration[itemId] == nextGen {
-                    apply(itemId, previousItem)
+                if let self, currentLogId() == targetLogId, self.fieldGenerations[fieldKey] == nextGen {
+                    let revertAgyForGuessed = (self.fieldGenerations[errorTypeKey] ?? 0) == errorTypeGenAtStart
+                    apply(itemId) { current in
+                        switch kind {
+                        case .toggleGuessed:
+                            ReviewQuestionMutationHelper.revertingGuessed(
+                                from: previousItem, into: current, revertAgyErrorType: revertAgyForGuessed
+                            )
+                        case .updateErrorType:
+                            ReviewQuestionMutationHelper.revertingErrorType(from: previousItem, into: current)
+                        }
+                    }
                 }
                 onShowNotice?("\(errorPrefix)：\(err)", .error)
             } else {
@@ -566,9 +589,9 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         hosts.mutationCoordinator.mutate(
             kind: kind, skill: skill, item: item, questions: model.questions, targetLogId: log?.id,
             databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, currentLogId: { log?.id },
-            apply: { itemId, updated in
+            apply: { itemId, transform in
                 guard let idx = model.questions.firstIndex(where: { $0.id == itemId }) else { return }
-                model.replaceQuestion(at: idx, with: updated)
+                model.replaceQuestion(at: idx, with: transform(model.questions[idx]))
                 rebuildAndEnsureSelection()
             },
             onDataMutated: onDataMutated, onShowNotice: onShowNotice
@@ -613,7 +636,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     questionsColumn(for: log, maxContentWidth: DS.Layout.singleColumnMaxWidth)
                 }
             } else {
-                DSEmptyState("暂无记录")
+                DSEmptyState(skill == .listening ? "暂无听力复盘记录，完成刷题交卷后将自动同步" : "暂无阅读复盘记录，完成刷题交卷后将自动同步")
             }
         }
         .background(DS.Color.canvas)
@@ -777,14 +800,21 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
 
     @ViewBuilder
     private var emptyFilterState: some View {
-        let hasErrorFilter = selectedErrorType?.isEmpty == false
+        let activeErrorCode = selectedErrorType?.dsTrimmed ?? ""
+        let hasErrorFilter = !activeErrorCode.isEmpty
         if (onlyWrong || hasErrorFilter) && !model.questions.isEmpty {
-            DSEmptyState(onlyWrong ? "无错题" : "无匹配题", actionTitle: "显示全部") {
-                onlyWrong = false
-                selectedErrorType = nil
+            if hasErrorFilter {
+                let label = ErrorTypeMenuBuilder.shortLabel(skill: skill, code: activeErrorCode)
+                DSEmptyState("「\(label)」下暂无匹配题目", actionTitle: "清除错因筛选") {
+                    selectedErrorType = nil
+                }
+            } else {
+                DSEmptyState("本套全对，暂无错题", actionTitle: "查看全部题目") {
+                    onlyWrong = false
+                }
             }
         } else {
-            DSEmptyState("暂无题目")
+            DSEmptyState("暂无题目记录")
         }
     }
 }

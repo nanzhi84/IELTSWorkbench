@@ -617,3 +617,16 @@ class TestSpeakingUpgradeCleanContract:
         )
         assert expected_slot in left_src
         assert ".padding(.top, DS.Space.s6)" in model_branch and ".padding(.top, DS.Space.s6)" in diag_branch
+
+    def test_speaking_missing_model_audio_alignment_and_audio_error_recovery_contracts(self) -> None:
+        speaking_views = VIEWS_DIR / "Review" / "Speaking"
+        pane_src = (speaking_views / "SpeakingModelAndDiagnosisPaneView.swift").read_text(encoding="utf-8")
+        left_src = (speaking_views / "SpeakingUserAttemptPaneView.swift").read_text(encoding="utf-8")
+        bar_src = (VIEWS_DIR / "Review" / "Components" / "SpeakingAudioPlayerBar.swift").read_text(encoding="utf-8")
+
+        assert "modelAnswerAudioLocalPath" in pane_src
+        assert 'AudioPlayerStatusRow(icon: .volumeSlash, message: "本地示范音频暂不可用")' in pane_src
+        assert "modelAnswerAudioLocalPath" in left_src
+        assert "isPhraseClipped(" in pane_src
+        assert "isPlayEnabled: !hasLoadError" in bar_src
+        assert "onRetry:" in bar_src

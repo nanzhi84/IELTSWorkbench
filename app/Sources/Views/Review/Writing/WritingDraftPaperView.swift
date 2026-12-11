@@ -295,17 +295,25 @@ private struct WritingSentenceRow: View, Equatable {
                 if sentence.hasRewrite || !preparedRow.trimmedRationale.isEmpty {
                     VStack(alignment: .leading, spacing: DS.Space.s3) {
                         if sentence.hasRewrite {
+                            let primaryClipText = preparedRow.clippableTargets.first?.phrase ?? sentence.band7Rewrite
+                            let isUpgradeClipped = clipContext.isPhraseClipped(primaryClipText)
                             HStack(alignment: .top, spacing: DS.Space.s2) {
                                 ClippableText(
                                     sentence.band7Rewrite, style: .reading, clippableTargets: preparedRow.clippableTargets,
                                     menuTitle: "升档句", sentenceMenuTitle: "升档句", clip: clipContext
                                 )
-                                DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .flushSlot) {
+                                DSIconButton(
+                                    isUpgradeClipped ? .check : .frame5,
+                                    label: isUpgradeClipped ? "已收入词句" : "收入词句",
+                                    tooltip: isUpgradeClipped ? "已收入词句" : "收入词句",
+                                    layout: .flushSlot,
+                                    isActive: isUpgradeClipped
+                                ) {
                                     triggerUpgradeClip(
                                         anchorRect: ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
                                     )
                                 }
-                                .intentReveal(isVisible: isActionRevealed)
+                                .intentReveal(isVisible: isActionRevealed || isUpgradeClipped)
                             }
                         }
                         if !preparedRow.trimmedRationale.isEmpty {

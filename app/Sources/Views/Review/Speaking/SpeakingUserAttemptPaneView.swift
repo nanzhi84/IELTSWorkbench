@@ -52,7 +52,8 @@ struct SpeakingUserAttemptPaneView: View {
 
     private func turnContentStream(for turn: PreparedSpeakingTurn) -> some View {
         let hasUserAudio = turn.audioAsset(for: .userAnswer) != nil || turn.turn.hasUserAudio
-        let showAudioRow = hasUserAudio || turn.isUnrecorded || turn.audioAsset(for: .modelAnswer) != nil
+        let hasModelAudioRow = turn.audioAsset(for: .modelAnswer) != nil || !turn.turn.modelAnswerAudioLocalPath.dsTrimmed.isEmpty
+        let showAudioRow = hasUserAudio || turn.isUnrecorded || hasModelAudioRow
         let hasPoints = !turn.effectiveSummaryText.isEmpty || !turn.mergedPointBullets.isEmpty
         let hasTranscript = !turn.sentenceUnits.isEmpty || !turn.trimmedTranscript.isEmpty || hasUserAudio
         let scope = AnyHashable(turn.id)
@@ -181,7 +182,7 @@ struct SpeakingUserAttemptPaneView: View {
             AudioPlayerStatusRow(icon: .volumeSlash, message: "本地答题录音暂不可用")
         } else if turn.isUnrecorded {
             AudioPlayerStatusRow(icon: .volumeSlash, message: "尚未录制本题回答")
-        } else if turn.audioAsset(for: .modelAnswer) != nil {
+        } else if turn.audioAsset(for: .modelAnswer) != nil || !turn.turn.modelAnswerAudioLocalPath.dsTrimmed.isEmpty {
             Color.clear.frame(maxWidth: .infinity, minHeight: AudioPlayerBarMetrics.standardHeight, alignment: .leading)
         }
     }

@@ -114,16 +114,25 @@ final class ReviewTaskGate: ObservableObject {
 struct ReviewClipState {
     var texts: [String] = []
     var version: UInt64 = 0
-    private var optimisticKeys: Set<String> = []
+    private var optimisticTexts: [String: String] = [:]
 
     mutating func reset(clearTexts: Bool = false) {
-        optimisticKeys.removeAll()
+        optimisticTexts.removeAll()
         if clearTexts { texts = [] }
     }
 
     mutating func replace(with loaded: [String], bumpVersion: Bool = false) {
-        optimisticKeys.removeAll()
-        texts = loaded
+        var merged = loaded
+        let loadedKeys = Set(loaded.map { $0.dsTrimmed.lowercased() })
+        var remainingOptimistic: [String: String] = [:]
+        for (key, value) in optimisticTexts {
+            if !loadedKeys.contains(key) {
+                remainingOptimistic[key] = value
+                merged.append(value)
+            }
+        }
+        optimisticTexts = remainingOptimistic
+        texts = merged
         if bumpVersion { version &+= 1 }
     }
 
@@ -132,12 +141,12 @@ struct ReviewClipState {
     mutating func applyOptimistic(_ selectedText: String) {
         guard let trimmed = selectedText.dsNonEmpty, !contains(trimmed) else { return }
         texts.append(trimmed)
-        optimisticKeys.insert(trimmed.lowercased())
+        optimisticTexts[trimmed.lowercased()] = trimmed
         version &+= 1
     }
 
     mutating func rollback(_ selectedText: String) {
-        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticKeys.remove(key) != nil else { return }
+        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticTexts.removeValue(forKey: key) != nil else { return }
         let prev = texts.count
         texts.removeAll { $0.dsTrimmed.lowercased() == key }
         if texts.count != prev { version &+= 1 }
@@ -145,7 +154,7 @@ struct ReviewClipState {
 
     mutating func confirm(_ selectedText: String?) {
         guard let trimmed = selectedText?.dsNonEmpty else { return }
-        optimisticKeys.remove(trimmed.lowercased())
+        optimisticTexts.removeValue(forKey: trimmed.lowercased())
         guard !contains(trimmed) else { return }
         texts.append(trimmed)
         version &+= 1
@@ -576,6 +585,19 @@ enum ReviewQuestionMutationHelper {
 
     static func applyingErrorType(_ errorType: String?, to item: QuestionItem) -> QuestionItem {
         replacing(item, agyErrorType: errorType?.dsTrimmed ?? "")
+    }
+
+    static func revertingGuessed(from previous: QuestionItem, into current: QuestionItem, revertAgyErrorType: Bool) -> QuestionItem {
+        replacing(
+            current,
+            isGuessed: previous.isGuessed,
+            autoErrorType: previous.autoErrorType,
+            agyErrorType: revertAgyErrorType ? previous.agyErrorType : nil
+        )
+    }
+
+    static func revertingErrorType(from previous: QuestionItem, into current: QuestionItem) -> QuestionItem {
+        replacing(current, agyErrorType: previous.agyErrorType)
     }
 
     static func resolveGroupImagePaths(for groups: [QuestionGroup], attachmentStore: AttachmentStore) -> [Int: [String]] {

@@ -16,6 +16,8 @@ struct ClozeDrillStageView: View {
     let onAdvance: () -> Void
     let onReplayAudio: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var orderedBlanks: [ClozeBlank] {
         payload.blanks.sorted { $0.index < $1.index }
     }
@@ -58,13 +60,18 @@ struct ClozeDrillStageView: View {
             clozeTaskSection
                 .padding(.top, stimulusToTaskSpacing)
 
-            if let evaluation {
-                evaluationFeedbackSection(evaluation)
-                    .padding(.top, DS.Space.s6)
-            } else {
-                promptActionRow
-                    .padding(.top, DS.Space.s6)
+            Group {
+                if let evaluation {
+                    evaluationFeedbackSection(evaluation)
+                        .padding(.top, DS.Space.s6)
+                        .transition(.opacity)
+                } else {
+                    promptActionRow
+                        .padding(.top, DS.Space.s6)
+                        .transition(.opacity)
+                }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: evaluation != nil)
         }
         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
     }
@@ -292,12 +299,9 @@ struct ClozeDrillStageView: View {
             onSelectPlaybackRate: { audioController.setPlaybackRate($0) },
             onScrubPreview: { audioController.scrubPreview(relativeSeconds: $0) },
             onCommitScrub: { audioController.commitScrub(relativeSeconds: $0) },
-            onCancelScrub: { audioController.cancelScrub() }
-        ) {
-            if !canInteract, let errorMessage, !errorMessage.dsTrimmed.isEmpty {
-                DSTextButton("重试", muted: true, flushRail: .trailing, action: onReplayAudio)
-            }
-        }
+            onCancelScrub: { audioController.cancelScrub() },
+            onRetry: onReplayAudio
+        ) { EmptyView() }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

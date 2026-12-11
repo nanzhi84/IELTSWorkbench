@@ -150,16 +150,18 @@ struct SpeakingAudioPlayerBar: View {
     var body: some View {
         let base = controller.base
         let isActiveTrack = controller.isActiveTrack(trackId, localURL: localURL)
+        let activeError = isActiveTrack ? base.loadErrorMessage : nil
+        let hasLoadError = !(activeError?.dsTrimmed.isEmpty ?? true)
         let effectiveDuration = controller.effectiveDuration(for: trackId, localURL: localURL, knownDuration: knownDuration) ?? 0
         let interactive = effectiveDuration > 0 && (!isActiveTrack || base.isReady)
         AudioPlayerBar(
             timeState: base.timeState, wholeSecondState: base.wholeSecondState,
             isActiveTrack: isActiveTrack, isPlaying: isActiveTrack && base.isPlaying,
-            isLoading: isActiveTrack && base.isLoading, isPlayEnabled: true,
-            isScrubEnabled: interactive, isSkipEnabled: interactive, isSpeedMenuEnabled: true, isTimeHighlighted: true,
+            isLoading: isActiveTrack && base.isLoading, isPlayEnabled: !hasLoadError,
+            isScrubEnabled: interactive, isSkipEnabled: interactive, isSpeedMenuEnabled: !hasLoadError, isTimeHighlighted: true,
             duration: effectiveDuration, playbackRate: base.playbackRate,
             supportedRates: SpeakingAudioPlaybackController.supportedRates,
-            errorMessage: isActiveTrack ? base.loadErrorMessage : nil,
+            errorMessage: activeError,
             secondaryControls: .persistent, accessibilityLabel: label,
             playLabel: "播放\(label)", pauseLabel: "暂停\(label)", playTooltip: "播放\(label)", pauseTooltip: "暂停\(label)",
             skipBackwardTooltip: "快退 5 秒", skipForwardTooltip: "快进 5 秒",
@@ -179,7 +181,8 @@ struct SpeakingAudioPlayerBar: View {
             onCancelScrub: {
                 scrubbingTrackId = nil
                 if isActiveTrack { base.cancelPendingScrub() }
-            }
+            },
+            onRetry: { controller.togglePlayPause(trackId: trackId, localURL: localURL) }
         ) { EmptyView() }
         .onChange(of: trackId) { oldTrackId, _ in
             scrubbingTrackId = nil

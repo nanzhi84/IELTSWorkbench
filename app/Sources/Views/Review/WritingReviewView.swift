@@ -100,6 +100,7 @@ struct WritingReviewView: View {
 
         SubjectiveReviewSplitShell(
             record: submission, ratioStorageKey: "ielts.review.splitRatio.writing",
+            emptyMessage: "暂无写作复盘记录，完成刷题交卷后将自动同步",
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
             leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },

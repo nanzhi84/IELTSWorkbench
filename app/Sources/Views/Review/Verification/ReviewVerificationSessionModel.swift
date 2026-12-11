@@ -466,6 +466,10 @@ final class ReviewVerificationSessionModel: ObservableObject {
         loadSession(scope: request.scope, isRetest: request.isRetest)
     }
 
+    func dismissPersistenceError() {
+        persistenceErrorMessage = nil
+    }
+
     func teardown(exitReason: String) {
         guard !isTornDown else { return }
         isTornDown = true
@@ -572,6 +576,9 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     self.phase = .loadError(msg)
                     self.onShowNotice?(msg, .error)
                     return
+                }
+                if !payload.invalidDrillErrors.isEmpty {
+                    self.onShowNotice?("已跳过 \(payload.invalidDrillErrors.count) 道格式异常的验收题", .info)
                 }
 
                 let selectedDrills: [PreparedReviewDrill]
@@ -959,11 +966,16 @@ final class ReviewVerificationSessionModel: ObservableObject {
     }
 
     private func handleSpokenRecordingTooShort(
-        durationSec _: Double,
-        metrics _: LocalAudioRecordingMetrics
+        durationSec: Double,
+        metrics: LocalAudioRecordingMetrics
     ) {
         guard phase == .active, currentEntry?.drill.spokenPayload != nil else { return }
-        spokenTooShortMessage = "录音时间过短，请完整复述语义要点后再结束录音。"
+        let minSec = audioRecorder?.minValidDurationSec ?? LocalAudioRecorder.defaultMinValidDurationSec
+        if durationSec >= minSec && (metrics.fileBytes ?? 0) <= 0 {
+            spokenTooShortMessage = "未检测到有效录音信号，请检查麦克风输入设备后重试。"
+        } else {
+            spokenTooShortMessage = "录音时间过短，请完整复述语义要点后再结束录音。"
+        }
     }
 
     private func recordAndApplyClozeEvaluation(
@@ -1171,6 +1183,13 @@ final class ReviewVerificationSessionModel: ObservableObject {
                 durationMs: event.durationMs,
                 meta: event.toObservabilityMeta(extra: baseMeta)
             )
+            if phase == .active && currentEntry?.drill.spokenPayload != nil && pendingSpokenDraft == nil {
+                if event.reason == "audio_configuration_changed" {
+                    spokenTooShortMessage = "音频输入设备发生变化，本次录音已中断，请重新录制。"
+                } else if event.reason == "lifecycle_background" {
+                    spokenTooShortMessage = "应用切换至后台，本次录音已中断，请重新录制。"
+                }
+            }
 
         case .micDenied, .error:
             if let ms = event.stopMs, ms.isFinite {

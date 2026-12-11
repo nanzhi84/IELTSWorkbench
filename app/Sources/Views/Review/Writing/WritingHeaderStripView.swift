@@ -32,10 +32,11 @@ struct WritingPromptPopoverView: View {
                 Text("原题").font(DS.Font.title).foregroundStyle(DS.Color.ink)
                 Spacer(minLength: DS.Space.s2)
                 DSIconButton(
-                    .xmark, label: "关闭", tooltip: "关闭",
+                    .xmark, label: "关闭", tooltip: "关闭 (Esc)",
                     layout: .slot(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh24),
                     iconSize: .body, action: onDismiss
                 )
+                .keyboardShortcut(.cancelAction)
             }
 
             ScrollView(.vertical) {
@@ -59,6 +60,8 @@ struct WritingPromptPopoverView: View {
                             ReviewImageSkeletonPlaceholder()
                         } else if !submission.allImagePaths.isEmpty {
                             DSMediaPlaceholder(message: "本地图表暂不可用")
+                        } else if trimmedPrompt.isEmpty {
+                            DSEmptyState("暂无原题内容", layout: .compact)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .topLeading)

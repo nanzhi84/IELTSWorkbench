@@ -67,9 +67,11 @@ struct QuestionReviewHeader: View {
         return HStack(alignment: .center, spacing: DS.Space.s4) {
             if compactOrder, shouldShowErrorPicker { errorTag(.leading) }
             if context.skill == .listening, let ts = audioTimestampSec, let onPlayAudio = context.onPlayAudio {
+                let replayShortcut = WorkbenchPreferencesStore.shared.displayText(for: .replayAudio)
+                let replayHelp = context.isAudioReady ? "重播 \(replayShortcut)" : "本地音频未就绪"
                 InlineAudioTrigger(
                     timestamp: ts, size: .compact, icon: .play3, isReady: context.isAudioReady,
-                    isPlaying: false, help: "重播 R", action: { onPlayAudio(item) }
+                    isPlaying: false, help: replayHelp, action: { onPlayAudio(item) }
                 )
                 .intentReveal(isVisible: controlsRevealed)
             }

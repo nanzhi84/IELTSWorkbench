@@ -199,11 +199,17 @@ struct SpokenDrillStageView: View {
 
     @ViewBuilder
     private var recordingActionSection: some View {
-        if let draft = pendingDraft {
-            draftReviewSection(draft)
-        } else {
-            liveRecordingSection
+        Group {
+            if let draft = pendingDraft {
+                draftReviewSection(draft)
+                    .transition(.opacity)
+            } else {
+                liveRecordingSection
+                    .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: pendingDraft?.id)
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: effectiveRecorderState.isRecording)
     }
 
     private var liveRecordingSection: some View {
@@ -232,7 +238,9 @@ struct SpokenDrillStageView: View {
                             .fixedSize()
                     }
                 } else if state.canStartRecording {
-                    Text("点击或按空格开始录音")
+                    let shortcut = WorkbenchPreferencesStore.shared.displayText(for: .holdToSpeak)
+                    let keyLabel = shortcut == "Space" ? "空格" : shortcut
+                    Text("点击或按\(keyLabel)开始录音")
                         .font(DS.Font.body)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .fixedSize()
@@ -269,21 +277,14 @@ struct SpokenDrillStageView: View {
                         action: onRerecordDraft
                     )
 
-                    HStack(alignment: .center, spacing: DS.Space.s1) {
-                        if isLoadingDraft {
-                            ProgressView().controlSize(.small)
-                        }
-                        DSTextButton(
-                            isPlayingDraft ? "暂停试听" : "试听 \(Self.formatDraftDuration(draft.durationSec))",
-                            icon: isPlayingDraft ? .pause3 : .play3,
-                            muted: !isPlayingDraft,
-                            tabular: true,
-                            isActive: isPlayingDraft,
-                            isDisabled: isSavingDraft,
-                            tooltip: isPlayingDraft ? "暂停试听" : "试听本次录音",
-                            action: onToggleDraftAudio
-                        )
-                    }
+                    SpokenDraftPlaybackButton(
+                        wholeSecondState: audioController.relativeWholeSecondState,
+                        durationSec: draft.durationSec,
+                        isPlaying: isPlayingDraft,
+                        isLoading: isLoadingDraft,
+                        isDisabled: isSavingDraft,
+                        action: onToggleDraftAudio
+                    )
                 }
             } trailing: {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
@@ -310,7 +311,9 @@ struct SpokenDrillStageView: View {
                 DSTextButton("打开系统设置") { recorder.openMicrophonePrivacySettings() }
             }
         case .error(let message):
-            DSInlineBanner(message, icon: .warning, style: .compact)
+            DSInlineBanner(message, icon: .warning, style: .compact) {
+                DSTextButton("重新检测", muted: true) { _ = recorder.refreshAvailability() }
+            }
         case .idle, .requestingPermission, .ready, .recording:
             EmptyView()
         }
@@ -425,8 +428,40 @@ struct SpokenDrillStageView: View {
     }
 }
 
+private struct SpokenDraftPlaybackButton: View {
+    @ObservedObject var wholeSecondState: AudioPlaybackWholeSecondState
+    let durationSec: Double
+    let isPlaying: Bool
+    let isLoading: Bool
+    let isDisabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        let total = SpokenDrillStageView.formatDraftDuration(durationSec)
+        let title: String = {
+            if isLoading { return "加载中…" }
+            if isPlaying {
+                let elapsed = SpokenDrillStageView.formatRecordingClock(Double(wholeSecondState.displayedSecond))
+                return "暂停 \(elapsed) / \(total)"
+            }
+            return "试听 \(total)"
+        }()
+        DSTextButton(
+            title,
+            icon: isPlaying ? .pause3 : .play3,
+            muted: !isPlaying,
+            tabular: true,
+            isActive: isPlaying,
+            isDisabled: isDisabled || isLoading,
+            tooltip: isPlaying ? "暂停试听" : "试听本次录音",
+            action: action
+        )
+    }
+}
+
 private struct SpokenInputLevelMeter: View {
     let level: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let weights: [Double] = [0.45, 0.78, 1.0, 0.78, 0.45]
 
     var body: some View {
@@ -439,6 +474,7 @@ private struct SpokenInputLevelMeter: View {
                     .frame(width: 4, height: barHeight)
             }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: clamped)
         .frame(height: DS.Font.lh20, alignment: .center)
         .accessibilityLabel("麦克风电平")
     }

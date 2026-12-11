@@ -155,7 +155,10 @@ struct WritingBenchmarkPaperView: View {
     private var fallbackBody: some View {
         let trimmedFeedback = submission.feedbackMd.dsTrimmed
         if submission.status == .submitted && trimmedFeedback.isEmpty {
-            DSEmptyState("待批改")
+            let summary = submission.wordCount > 0
+                ? "已提交 \(submission.wordCount) 词，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
+                : "已提交作答，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
+            DSEmptyState(summary)
         } else if !trimmedFeedback.isEmpty {
             ReviewProseScrollPane(
                 coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,

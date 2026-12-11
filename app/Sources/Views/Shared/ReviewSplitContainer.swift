@@ -311,6 +311,13 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         applyGeneration &+= 1
         let gen = applyGeneration
         isApplyingRatio = true
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            splitView.setPosition(target, ofDividerAt: 0)
+            splitView.layoutSubtreeIfNeeded()
+            isApplyingRatio = false
+            if !hasUserDragged { installRatioConstraint(for: safe) }
+            return
+        }
         NSAnimationContext.runAnimationGroup({ ctx in
             ctx.duration = 0.18
             ctx.allowsImplicitAnimation = true

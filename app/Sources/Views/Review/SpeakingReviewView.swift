@@ -98,6 +98,7 @@ struct SpeakingReviewView: View {
 
         SubjectiveReviewSplitShell(
             record: session, ratioStorageKey: "ielts.review.splitRatio.speaking",
+            emptyMessage: "暂无口语复盘记录，完成口语练习后将自动同步",
             isActive: isActive, isKeyDownActive: isKeyboardNavEnabled,
             leftVersion: { paneVersion(for: $0, status: nil, sessionTitle: sessionTitle, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, status: $0.status, sessionTitle: sessionTitle, matcherId: matcherId) },

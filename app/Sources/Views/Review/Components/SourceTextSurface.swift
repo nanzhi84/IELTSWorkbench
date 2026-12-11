@@ -230,7 +230,7 @@ struct SourceTextSurface: NSViewRepresentable {
                 lastHandledScrollToken = req.token
                 scrollToTarget(blockId: req.blockId, quote: req.quote, animated: !isInitial)
             } else if let activeId = nextHighlight.activeBlockId, !activeId.isEmpty {
-                if isInitial {
+                if isInitial || contentChanged {
                     let gen = documentGeneration
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.documentGeneration == gen else { return }
@@ -240,6 +240,8 @@ struct SourceTextSurface: NSViewRepresentable {
                             || previousHighlight.evidenceQuote != nextHighlight.evidenceQuote {
                     scrollToTarget(blockId: activeId, quote: nextHighlight.evidenceQuote, animated: true)
                 }
+            } else if contentChanged {
+                scrollToTop()
             }
         }
 
@@ -275,8 +277,9 @@ struct SourceTextSurface: NSViewRepresentable {
             let desiredY = min(max(0, rect.minY - visibleH * 0.30), max(0, docH - visibleH))
             guard desiredY.isFinite else { return }
 
+            let shouldAnimate = animated && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             activeProgrammaticScrolls += 1
-            if animated {
+            if shouldAnimate {
                 NSAnimationContext.runAnimationGroup({ ctx in
                     ctx.duration = 0.24
                     ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -290,6 +293,15 @@ struct SourceTextSurface: NSViewRepresentable {
                 clipView.scroll(to: NSPoint(x: 0, y: desiredY))
                 finishProgrammaticScroll(scrollView: scrollView, clipView: clipView)
             }
+        }
+
+        private func scrollToTop() {
+            guard let scrollView else { return }
+            let clipView = scrollView.contentView
+            guard clipView.bounds.origin.y > 0.5 else { return }
+            activeProgrammaticScrolls += 1
+            clipView.scroll(to: .zero)
+            finishProgrammaticScroll(scrollView: scrollView, clipView: clipView)
         }
 
         private func finishProgrammaticScroll(scrollView: NSScrollView?, clipView: NSClipView?) {
