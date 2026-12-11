@@ -73,8 +73,13 @@ private struct SegmentRecordStore<Record: Identifiable> where Record.ID == Int64
 private final class ReviewDwellTracker {
     private weak var recorder: ObservabilityRecorder?
     private var currentRecord: ActiveReviewRecord?
+    private var currentSegment: ReviewSegment?
     private var accumulatedActiveSec: TimeInterval = 0
     private var activeResumeUptime: TimeInterval?
+    private var accumulatedSegmentSec: TimeInterval = 0
+    private var segmentResumeUptime: TimeInterval?
+    private var pendingNav: (from: String, to: String, startNs: UInt64)?
+    private var reportedEmptySegments: Set<ReviewSegment> = []
     private var isAppActive = true
     private var isWindowVisible = true
     private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
@@ -103,17 +108,27 @@ private final class ReviewDwellTracker {
             onResignActive: { [weak self] in self?.pauseForAppResign() },
             onBecomeActive: { [weak self] in self?.resumeForAppActive() },
             onVisibilityChanged: { [weak self] in self?.setWindowVisibility(isVisible: $0) },
-            onTerminate: { [weak self] in self?.closeCurrent(reason: "app_terminate") }
+            onTerminate: { [weak self] in
+                self?.closeCurrentSegment(reason: "app_terminate")
+                self?.closeCurrent(reason: "app_terminate")
+            }
         )
     }
 
     func detach() {
+        closeCurrentSegment(reason: "view_disappear")
         closeCurrent(reason: "view_disappear")
+        pendingNav = nil
+        reportedEmptySegments.removeAll(keepingCapacity: false)
         Self.unregister(tokenBox)
     }
 
-    func sync(recorder: ObservabilityRecorder?, isTabActive: Bool, record: ActiveReviewRecord?, reason: String) {
+    func sync(
+        recorder: ObservabilityRecorder?, isTabActive: Bool,
+        segment: ReviewSegment, record: ActiveReviewRecord?, reason: String
+    ) {
         self.recorder = recorder
+        syncSegment(isTabActive: isTabActive, segment: segment, reason: reason)
         let effective = isTabActive ? record : nil
         if effective == currentRecord {
             syncClock()
@@ -130,6 +145,47 @@ private final class ReviewDwellTracker {
         )
     }
 
+    private func syncSegment(isTabActive: Bool, segment: ReviewSegment, reason: String) {
+        let effective: ReviewSegment? = isTabActive ? segment : nil
+        if effective == currentSegment {
+            syncClock()
+            return
+        }
+        closeCurrentSegment(reason: reason)
+        guard let next = effective else { return }
+        currentSegment = next
+        accumulatedSegmentSec = 0
+        segmentResumeUptime = isForegroundCounting ? ProcessInfo.processInfo.systemUptime : nil
+        recorder?.recordScreenImpression(
+            screen: "review.\(next.rawValue)", tab: "review", segment: next.rawValue,
+            extra: ["phase": "enter", "reason": reason]
+        )
+    }
+
+    func beginNavigation(from: String, to: String) {
+        guard from != to else { return }
+        pendingNav = (from: from, to: to, startNs: RuntimePerfSampler.monotonicUptimeNanoseconds())
+    }
+
+    func finishNavigation(to target: String, recorder: ObservabilityRecorder?) {
+        guard let pending = pendingNav, pending.to == target else { return }
+        pendingNav = nil
+        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- pending.startNs) / 1_000_000.0
+        recorder?.recordNavigationLatency(from: pending.from, to: pending.to, durationMs: elapsedMs)
+    }
+
+    func recordEmptySegmentIfNeeded(_ segment: ReviewSegment, isEmpty: Bool, recorder: ObservabilityRecorder?) {
+        if !isEmpty {
+            reportedEmptySegments.remove(segment)
+            return
+        }
+        guard reportedEmptySegments.insert(segment).inserted else { return }
+        recorder?.recordEdgeState(
+            kind: .untestedSkill, screen: "review.\(segment.rawValue)", detail: "empty_skill_history",
+            extra: ["skill": segment.rawValue]
+        )
+    }
+
     func pauseForAppResign() { setForeground(appActive: false) }
     func resumeForAppActive() { setForeground(appActive: true) }
     func setWindowVisibility(isVisible: Bool) { setForeground(windowVisible: isVisible) }
@@ -140,21 +196,43 @@ private final class ReviewDwellTracker {
         syncClock()
     }
 
-    private func flushActiveClock() {
-        guard let started = activeResumeUptime else { return }
-        accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
-        activeResumeUptime = nil
+    private func syncClock() {
+        let now = ProcessInfo.processInfo.systemUptime
+        if currentRecord != nil && isForegroundCounting {
+            if activeResumeUptime == nil { activeResumeUptime = now }
+        } else if let started = activeResumeUptime {
+            accumulatedActiveSec += max(0, now - started)
+            activeResumeUptime = nil
+        }
+        if currentSegment != nil && isForegroundCounting {
+            if segmentResumeUptime == nil { segmentResumeUptime = now }
+        } else if let started = segmentResumeUptime {
+            accumulatedSegmentSec += max(0, now - started)
+            segmentResumeUptime = nil
+        }
     }
 
-    private func syncClock() {
-        if currentRecord != nil && isForegroundCounting {
-            if activeResumeUptime == nil { activeResumeUptime = ProcessInfo.processInfo.systemUptime }
-        } else { flushActiveClock() }
+    private func closeCurrentSegment(reason: String) {
+        guard let active = currentSegment else { return }
+        if let started = segmentResumeUptime {
+            accumulatedSegmentSec += max(0, ProcessInfo.processInfo.systemUptime - started)
+            segmentResumeUptime = nil
+        }
+        let durationMs = Int(max(0, accumulatedSegmentSec * 1000.0).rounded())
+        currentSegment = nil
+        accumulatedSegmentSec = 0
+        recorder?.recordScreenImpression(
+            screen: "review.\(active.rawValue)", tab: "review", segment: active.rawValue,
+            dwellMs: durationMs, extra: ["phase": "leave", "reason": reason]
+        )
     }
 
     func closeCurrent(reason: String) {
         guard let active = currentRecord else { return }
-        flushActiveClock()
+        if let started = activeResumeUptime {
+            accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
+            activeResumeUptime = nil
+        }
         let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
         currentRecord = nil
         accumulatedActiveSec = 0
@@ -261,7 +339,10 @@ public struct ReviewView: View {
     private func needsSegmentReload(_ s: ReviewSegment) -> Bool { !loadedSegments.contains(s) || dirtySegments.contains(s) }
 
     private func syncActiveRecordDwell(reason: String) {
-        dwellTracker.sync(recorder: observabilityRecorder, isTabActive: isBrowseActive, record: activeRecordKey, reason: reason)
+        dwellTracker.sync(
+            recorder: observabilityRecorder, isTabActive: isBrowseActive,
+            segment: selectedSegment, record: activeRecordKey, reason: reason
+        )
     }
 
     private func dismissTransientOverlays() {
@@ -323,6 +404,7 @@ public struct ReviewView: View {
             .zIndex(1)
         }
         .background(DS.Color.canvas)
+        .environment(\.observabilityRecorder, observabilityRecorder)
         .onAppear {
             mountedSegments.insert(selectedSegment)
             if memoryEvictionBox.value == nil {
@@ -366,7 +448,9 @@ public struct ReviewView: View {
                 reloadSegmentDataAsync(selectedSegment, autoFocusErrorFilter: false)
             } else { dirtySegments.insert(selectedSegment) }
         }
-        .onChange(of: selectedSegment) { _, newSegment in
+        .onChange(of: selectedSegment) { oldSegment, newSegment in
+            let targetScreen = "review.\(newSegment.rawValue)"
+            dwellTracker.beginNavigation(from: "review.\(oldSegment.rawValue)", to: targetScreen)
             mountedSegments.insert(newSegment)
             dismissTransientOverlays()
             if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
@@ -375,9 +459,26 @@ public struct ReviewView: View {
                 pendingRefreshWhenActive = true
                 return
             }
+            let willReload = needsSegmentReload(newSegment)
+                || (pendingNavigationRequest?.segment == newSegment && needsReloadForPendingNavigation())
             activateSegmentIfNeeded(newSegment, consumePendingRefresh: false)
+            if !willReload {
+                let recorder = observabilityRecorder
+                let tracker = dwellTracker
+                DispatchQueue.main.async { tracker.finishNavigation(to: targetScreen, recorder: recorder) }
+            }
         }
-        .onChange(of: activeRecordKey) { _, _ in syncActiveRecordDwell(reason: "record_switch") }
+        .onChange(of: activeRecordKey) { oldKey, newKey in
+            if let oldKey, let newKey, oldKey.segment == newKey.segment, oldKey.recordId != newKey.recordId {
+                let fromKey = "review.\(oldKey.segment.rawValue):\(oldKey.recordId)"
+                let toKey = "review.\(newKey.segment.rawValue):\(newKey.recordId)"
+                dwellTracker.beginNavigation(from: fromKey, to: toKey)
+                let recorder = observabilityRecorder
+                let tracker = dwellTracker
+                DispatchQueue.main.async { tracker.finishNavigation(to: toKey, recorder: recorder) }
+            }
+            syncActiveRecordDwell(reason: "record_switch")
+        }
         .onChange(of: activeVerification) { _, next in
             syncActiveRecordDwell(reason: next == nil ? "verification_exit" : "verification_enter")
         }
@@ -740,7 +841,13 @@ public struct ReviewView: View {
             if loadedSegments.contains(segment) {
                 content()
             } else if failedSegments.contains(segment) {
-                DSEmptyState("加载\(segment.title)记录列表失败", actionTitle: "重试") { reloadSegmentDataAsync(segment, autoFocusErrorFilter: true) }
+                DSEmptyState("加载\(segment.title)记录列表失败", actionTitle: "重试") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .database, source: "review_list", code: "segment_load_failed",
+                        message: "retry_\(segment.rawValue)", recovery: .retry, extra: ["skill": segment.rawValue]
+                    )
+                    reloadSegmentDataAsync(segment, autoFocusErrorFilter: true)
+                }
             } else {
                 DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -850,6 +957,8 @@ public struct ReviewView: View {
                 failedSegments.remove(segment)
                 loadedSegments.insert(segment)
                 apply(fetched)
+                dwellTracker.recordEmptySegmentIfNeeded(segment, isEmpty: fetched.isEmpty, recorder: observabilityRecorder)
+                dwellTracker.finishNavigation(to: "review.\(segment.rawValue)", recorder: observabilityRecorder)
             case .failure(let error):
                 if !loadedSegments.contains(segment) { failedSegments.insert(segment) }
                 onShowNotice?("加载\(label)记录列表失败：\(error.localizedDescription)", .error)
@@ -933,6 +1042,12 @@ public struct ReviewView: View {
             isRetest: isRetest,
             scope: scope
         )
+        observabilityRecorder?.recordFunnelTransition(
+            from: .review, to: .drill,
+            trigger: isRetest ? "retest" : (scope == .unpassedOnly ? "rerecord" : "start_verification"),
+            entityId: active.entityId,
+            extra: ["skill": active.segment.rawValue, "is_retest": isRetest ? "1" : "0"]
+        )
         dismissTransientOverlays()
         if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }
         dsWithMotion(reduceMotion: reduceMotion, duration: 0.20) {
@@ -942,6 +1057,11 @@ public struct ReviewView: View {
 
     private func exitVerification() {
         let segment = activeVerification?.segment ?? selectedSegment
+        let exitEntity = activeVerification.map { "\($0.segment.rawValue):\($0.target.recordId)" }
+        observabilityRecorder?.recordFunnelTransition(
+            from: .drill, to: .review, trigger: "exit_verification",
+            entityId: exitEntity, extra: ["skill": segment.rawValue]
+        )
         dismissTransientOverlays()
         dsWithMotion(reduceMotion: reduceMotion, duration: 0.20) {
             activeVerification = nil
@@ -954,7 +1074,13 @@ public struct ReviewView: View {
         onDataMutated()
     }
 
-    private func handleClipSaved() { if let onClipSaved { onClipSaved() } else { onDataMutated() } }
+    private func handleClipSaved() {
+        observabilityRecorder?.recordFunnelTransition(
+            from: .review, to: .clips, trigger: "clip_save",
+            entityId: activeRecordKey?.entityId, extra: ["skill": selectedSegment.rawValue]
+        )
+        if let onClipSaved { onClipSaved() } else { onDataMutated() }
+    }
 }
 
 private struct ReviewToolbarLayout: Layout {

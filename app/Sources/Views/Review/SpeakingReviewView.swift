@@ -376,6 +376,29 @@ struct SpeakingReviewView: View {
                    !sessionTurns.turns.contains(where: { $0.audioAssets.values.contains { $0.url == activeURL } }) {
                     audioController.cleanup()
                 }
+                if isFirstLoad {
+                    if activeSession.status == .recorded && payload.1 == nil && payload.2.isEmpty {
+                        observabilityRecorder?.recordEdgeState(
+                            kind: .ungradedWaiting, screen: "review.speaking", detail: "speaking_recorded_ungraded",
+                            extra: [
+                                "session_id": "\(sessionId)",
+                                "recorded_turns": "\(sessionTurns.recordedTurnCount)",
+                                "total_turns": "\(sessionTurns.totalTurnCount)",
+                            ]
+                        )
+                    }
+                    let missingAudioTurns = sessionTurns.turns.reduce(into: 0) { count, t in
+                        let missingUser = t.turn.hasUserAudio && t.audioAsset(for: .userAnswer) == nil
+                        let missingModel = !t.turn.modelAnswerAudioLocalPath.dsTrimmed.isEmpty && t.audioAsset(for: .modelAnswer) == nil
+                        if missingUser || missingModel { count += 1 }
+                    }
+                    if missingAudioTurns > 0 {
+                        observabilityRecorder?.recordEdgeState(
+                            kind: .mediaMissing, screen: "review.speaking", detail: "speaking_local_audio_missing",
+                            extra: ["session_id": "\(sessionId)", "missing_count": "\(missingAudioTurns)"]
+                        )
+                    }
+                }
             case .failure(let error):
                 loaded.loadedSessionId = sessionId
                 onShowNotice?("加载口语复盘失败：\(error.localizedDescription)", .error)

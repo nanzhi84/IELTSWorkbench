@@ -48,7 +48,7 @@ struct ReviewVerificationSprintView: View {
             if let persistenceError = session.persistenceErrorMessage, !persistenceError.isEmpty {
                 DSInlineBanner(persistenceError, icon: .warning, style: .bar) {
                     if session.pendingSpokenDraft != nil && !session.isSavingSpokenDraft {
-                        DSTextButton("重试保存") { session.savePendingSpokenDraftAndAdvance() }
+                        DSTextButton("重试保存") { session.savePendingSpokenDraftAndAdvance(isRetry: true) }
                     }
                     DSTextButton("关闭", muted: true) { session.dismissPersistenceError() }
                 }

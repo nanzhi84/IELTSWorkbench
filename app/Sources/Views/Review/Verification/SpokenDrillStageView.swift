@@ -27,6 +27,7 @@ struct SpokenDrillStageView: View {
     let onSaveDraft: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
     @State private var isMicButtonHovered = false
 
     private var questionTrackKey: String { "speaking-question:\(drill.id)" }
@@ -295,12 +296,33 @@ struct SpokenDrillStageView: View {
         switch state {
         case .microphonePermissionDenied:
             DSInlineBanner("需要麦克风权限才能录制口语回答。", icon: .warning, style: .compact) {
-                DSTextButton("重新检测", muted: true) { _ = recorder.refreshAvailability() }
-                DSTextButton("打开系统设置") { recorder.openMicrophonePrivacySettings() }
+                DSTextButton("重新检测", muted: true) {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .permission, source: "local_audio_recorder", code: "mic_denied",
+                        message: "refresh_mic_availability", recovery: .retry,
+                        extra: ["drill_id": "\(drill.id)"]
+                    )
+                    _ = recorder.refreshAvailability()
+                }
+                DSTextButton("打开系统设置") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .permission, source: "local_audio_recorder", code: "mic_denied",
+                        message: "open_system_settings", recovery: .openSettings,
+                        extra: ["drill_id": "\(drill.id)"]
+                    )
+                    recorder.openMicrophonePrivacySettings()
+                }
             }
         case .error(let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
-                DSTextButton("重新检测", muted: true) { _ = recorder.refreshAvailability() }
+                DSTextButton("重新检测", muted: true) {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .audio, source: "local_audio_recorder", code: "recorder_error",
+                        message: message, recovery: .retry,
+                        extra: ["drill_id": "\(drill.id)"]
+                    )
+                    _ = recorder.refreshAvailability()
+                }
             }
         case .idle, .requestingPermission, .ready, .recording:
             EmptyView()

@@ -316,6 +316,7 @@ struct ObjectiveReviewCoreState {
         hosts.focusCoordinator.reset()
         hosts.actionBox.clear()
         hosts.surfaceController.clearActions()
+        hosts.lastReportedFilterEdgeKey = nil
         clips.reset()
         derivedListState = .empty
         hosts.mutationCoordinator.resetGenerations()
@@ -358,6 +359,7 @@ final class ObjectiveReviewPaneControllers: ObservableObject {
     let loadGate = ReviewTaskGate()
     let mutationCoordinator = ObjectiveReviewMutationCoordinator()
     let actionBox = ObjectiveReviewActionBox()
+    var lastReportedFilterEdgeKey: String?
     let clips = ReviewMultiPaneClipCoordinator<Pane>(paneBoxes: [
         (.source, SelectionClipHostBox()), (.question, SelectionClipHostBox()),
     ])
@@ -532,6 +534,11 @@ final class ObjectiveReviewMutationCoordinator {
         fieldGenerations[fieldKey] = nextGen
         let errorTypeKey = FieldKey(itemId: itemId, field: .errorType)
         let errorTypeGenAtStart = fieldGenerations[errorTypeKey] ?? 0
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let actionName: String = switch kind {
+        case .toggleGuessed: "toggle_guessed"
+        case .updateErrorType: "update_error_type"
+        }
         let nextGuessed = !previousItem.isGuessed
         let (optimisticItem, errorPrefix): (QuestionItem, String) = switch kind {
         case .toggleGuessed: (ReviewQuestionMutationHelper.applyingGuessedToggle(nextGuessed, to: previousItem), "更新蒙对标记失败")
@@ -551,8 +558,13 @@ final class ObjectiveReviewMutationCoordinator {
                     return nil
                 } catch { return error.localizedDescription }
             }.value
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            let extraMeta: [String: String] = [
+                "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)", "q_num": "\(item.qNum)",
+            ]
             if let err {
-                if let self, currentLogId() == targetLogId, self.fieldGenerations[fieldKey] == nextGen {
+                let didRollback = self.map { currentLogId() == targetLogId && $0.fieldGenerations[fieldKey] == nextGen } ?? false
+                if let self, didRollback {
                     let revertAgyForGuessed = (self.fieldGenerations[errorTypeKey] ?? 0) == errorTypeGenAtStart
                     apply(itemId) { current in
                         switch kind {
@@ -565,8 +577,18 @@ final class ObjectiveReviewMutationCoordinator {
                         }
                     }
                 }
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "question", entityId: "\(itemId)",
+                    outcome: didRollback ? .rolledBack : .superseded,
+                    durationMs: elapsedMs, errorCategory: .database, errorMessage: err, extra: extraMeta
+                )
                 onShowNotice?("\(errorPrefix)：\(err)", .error)
             } else {
+                let outcome: ObsOptimisticOutcome = (self?.fieldGenerations[fieldKey] == nextGen) ? .committed : .superseded
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "question", entityId: "\(itemId)",
+                    outcome: outcome, durationMs: elapsedMs, extra: extraMeta
+                )
                 switch kind {
                 case .toggleGuessed:
                     observabilityRecorder?.recordUIEvent(
@@ -661,10 +683,40 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         )
     }
 
+    private func reportFilterEdgeStateIfNeeded() {
+        let current = state.derivedListState
+        guard current.filteredQuestions.isEmpty, !model.questions.isEmpty else {
+            hosts.lastReportedFilterEdgeKey = nil
+            return
+        }
+        let logId = log?.id ?? 0
+        let activeErrorCode = selectedErrorType?.dsTrimmed ?? ""
+        let hasErrorFilter = !activeErrorCode.isEmpty
+        guard onlyWrong || hasErrorFilter else {
+            hosts.lastReportedFilterEdgeKey = nil
+            return
+        }
+        let edgeKey = "\(logId):\(onlyWrong ? 1 : 0):\(activeErrorCode)"
+        guard hosts.lastReportedFilterEdgeKey != edgeKey else { return }
+        hosts.lastReportedFilterEdgeKey = edgeKey
+        if hasErrorFilter {
+            observabilityRecorder?.recordEdgeState(
+                kind: .emptyFilter, screen: "review.\(skill.rawValue)", detail: "error_type_empty",
+                extra: ["skill": skill.rawValue, "error_type": activeErrorCode, "log_id": "\(logId)"]
+            )
+        } else {
+            observabilityRecorder?.recordEdgeState(
+                kind: .zeroPendingReview, screen: "review.\(skill.rawValue)", detail: "all_correct_zero_mistakes",
+                extra: ["skill": skill.rawValue, "log_id": "\(logId)"]
+            )
+        }
+    }
+
     private func rebuildAndEnsureSelection() {
         onBumpDataEpoch()
         state.derivedListState = .compute(for: model, onlyWrong: onlyWrong, selectedErrorType: selectedErrorType)
         state.ensureValidSelection(in: state.derivedListState.filteredQuestions)
+        reportFilterEdgeStateIfNeeded()
     }
 
     private func mutateQuestion(_ item: QuestionItem, kind: ObjectiveReviewMutationCoordinator.MutationKind) {
@@ -687,7 +739,14 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     if state.failedLogId == log.id {
                         DSEmptyState(
                             skill == .listening ? "加载听力复盘失败" : "加载阅读复盘失败", actionTitle: "重试"
-                        ) { requestLoad(resetSelection: true, extraFlag: true) }
+                        ) {
+                            observabilityRecorder?.recordErrorAndRecovery(
+                                category: .database, source: "review_attempt", code: "attempt_load_failed",
+                                message: "retry_\(skill.rawValue)", recovery: .retry,
+                                extra: ["skill": skill.rawValue, "log_id": "\(log.id)"]
+                            )
+                            requestLoad(resetSelection: true, extraFlag: true)
+                        }
                     } else {
                         DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -773,6 +832,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         .onChange(of: refreshToken) { _, _ in requestLoad(resetSelection: false, extraFlag: false) }
         .onChange(of: onlyWrong) { _, _ in handleFilterChanged() }
         .onChange(of: selectedErrorType) { _, _ in handleFilterChanged() }
+        .onChange(of: dataEpoch) { _, _ in reportFilterEdgeStateIfNeeded() }
         .onChange(of: partFocusRequest) { _, next in onPartFocusChanged(next) }
     }
 
@@ -893,10 +953,20 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
             if hasErrorFilter {
                 let label = ErrorTypeMenuBuilder.shortLabel(skill: skill, code: activeErrorCode)
                 DSEmptyState("「\(label)」下暂无匹配题目", actionTitle: "清除错因筛选") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .validation, source: "review_filter", code: "empty_filter",
+                        message: "clear_error_filter", recovery: .resetFilter,
+                        extra: ["skill": skill.rawValue, "error_type": activeErrorCode]
+                    )
                     selectedErrorType = nil
                 }
             } else {
                 DSEmptyState("本套全对，暂无错题", actionTitle: "查看全部题目") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .validation, source: "review_filter", code: "empty_filter",
+                        message: "show_all_questions", recovery: .resetFilter,
+                        extra: ["skill": skill.rawValue]
+                    )
                     onlyWrong = false
                 }
             }

@@ -32,15 +32,13 @@ func reviewWithoutAnimation(_ updates: () -> Void) {
 
 enum ReviewPerfLog {
     nonisolated static func recordRenderIfSlow(
-        recorder: ObservabilityRecorder?, component: String, startNs: UInt64, meta: [String: String]
+        recorder: ObservabilityRecorder?, component: String, startNs: UInt64,
+        minThresholdMs: Double = 50.0, trace: ObsTraceContext? = nil, meta: [String: String]
     ) {
         let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
-        guard elapsedMs > 50.0 else { return }
-        var fullMeta = meta
-        fullMeta["component"] = component
-        recorder?.recordPerfSample(
-            kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-            value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: fullMeta
+        guard elapsedMs >= minThresholdMs else { return }
+        recorder?.recordViewRender(
+            view: component, durationMs: elapsedMs, minThresholdMs: minThresholdMs, trace: trace, extra: meta
         )
     }
 }
