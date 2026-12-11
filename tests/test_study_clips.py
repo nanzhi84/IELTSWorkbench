@@ -1826,3 +1826,37 @@ class TestClipsStage1UIPolishContracts:
             src = (clips_dir / name).read_text(encoding="utf-8")
             assert "@Environment(\\.accessibilityReduceMotion)" in src, f"{name} must observe accessibilityReduceMotion"
 
+
+class TestClipsStage3ViewPerfContracts:
+    def test_note_editor_reuses_main_actor_textkit_sizer_and_registered_cache(self) -> None:
+        src = (VIEWS_DIR / "Clips" / "ClipsNoteEditor.swift").read_text(encoding="utf-8")
+        for tok in (
+            "final class ClipsNoteTextSizer",
+            "static let shared = ClipsNoteTextSizer()",
+            "private let storage = NSTextStorage()",
+            "private let layoutManager = NSLayoutManager()",
+            "private let container = NSTextContainer(",
+            'BoundedValueCache<MeasureKey, CGFloat>(countLimit: 128, label: "ClipsNoteTextSizer")',
+            "func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context)",
+            "ClipsNoteTextSizer.shared.measureHeight(",
+        ):
+            assert tok in src
+        assert ".opacity(0)" not in src
+
+    def test_vocab_clips_isolates_subviews_uses_stable_callback_box_and_coalesces_search(self) -> None:
+        src = (VIEWS_DIR / "Clips" / "VocabClipsView.swift").read_text(encoding="utf-8")
+        for tok in (
+            "private final class ClipsBrowseCallbackBox",
+            "lazy var itemActions: ClipItemActions",
+            "private struct ClipsBrowseToolbarView: View, Equatable",
+            "private struct ClipsListPaneView<EmptyContent: View>: View",
+            "private struct ClipDetailPlaybackHost: View",
+            "lhs.callbacks === rhs.callbacks",
+            "searchBlob: String",
+            "searchCoalesceTask",
+            "appliedSearchQuery",
+            'isSearchEmptyInSplit ? appliedSearchQuery : ""',
+        ):
+            assert tok in src
+
+

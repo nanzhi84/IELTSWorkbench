@@ -4,9 +4,7 @@ import SwiftUI
 @MainActor
 final class ClipNoteFlushCoordinator {
     private(set) var activeClipId: Int64?
-    private(set) var draftNote = ""
-    private(set) var lastPersistedNote = ""
-    private(set) var lastEnqueuedNote = ""
+    private(set) var draftNote = "", lastPersistedNote = "", lastEnqueuedNote = ""
     private(set) var lastSaveError: String?
     private var failedDraftsByClipId: [Int64: (draft: String, error: String)] = [:]
     var suppressNextFlush = false
@@ -36,19 +34,13 @@ final class ClipNoteFlushCoordinator {
     func markPersisted(_ note: String, for clipId: Int64) {
         failedDraftsByClipId.removeValue(forKey: clipId)
         guard activeClipId == clipId else { return }
-        lastPersistedNote = note
-        lastEnqueuedNote = note.dsTrimmed
-        lastSaveError = nil
+        (lastPersistedNote, lastEnqueuedNote, lastSaveError) = (note, note.dsTrimmed, nil)
     }
 
     func recordSaveFailure(_ errorMessage: String, for clipId: Int64, draftOverride: String? = nil) {
         let kept = draftOverride ?? (activeClipId == clipId ? draftNote : "")
         failedDraftsByClipId[clipId] = (kept, errorMessage)
-        if activeClipId == clipId {
-            draftNote = kept
-            lastEnqueuedNote = lastPersistedNote.dsTrimmed
-            lastSaveError = errorMessage
-        }
+        if activeClipId == clipId { (draftNote, lastEnqueuedNote, lastSaveError) = (kept, lastPersistedNote.dsTrimmed, errorMessage) }
     }
 
     func clearFailedDraft(for clipId: Int64?) {
@@ -67,10 +59,8 @@ final class ClipNoteFlushCoordinator {
 
     func resolveFlush(draft: String, for clipId: Int64?, force: Bool) -> (note: String?, clearError: Bool) {
         guard let clipId, !suppressNextFlush else { return (nil, false) }
-        let trimmedNew = draft.dsTrimmed
-        let trimmedPersisted = lastPersistedNote.dsTrimmed
-        let baseline = force ? trimmedPersisted : lastEnqueuedNote
-        guard trimmedNew != baseline else {
+        let trimmedNew = draft.dsTrimmed, trimmedPersisted = lastPersistedNote.dsTrimmed
+        guard trimmedNew != (force ? trimmedPersisted : lastEnqueuedNote) else {
             if trimmedNew == trimmedPersisted { clearFailedDraft(for: clipId) }
             return (nil, !force)
         }
@@ -97,17 +87,11 @@ final class ClipPreparedMetadataCache: @unchecked Sendable {
 }
 
 struct ClipDetailPaneView: View, Equatable {
-    private enum NoteSaveStatus: Equatable {
-        case idle, unsaved, saving, saved
-    }
+    private enum NoteSaveStatus: Equatable { case idle, unsaved, saving, saved }
 
     let clip: StudyClip
     let speechAccent: ClipSpeechAccent
-    let isActive: Bool
-    let isPlayingTerm: Bool
-    let isPlayingSentence: Bool
-    let isVoiceAvailable: Bool
-    let forceHeaderReveal: Bool
+    let isActive, isPlayingTerm, isPlayingSentence, isVoiceAvailable, forceHeaderReveal: Bool
     @ObservedObject var detailCommands: ClipsDetailCommandBox
     let noteFlusher: ClipNoteFlushCoordinator
     let onPlayTerm: (String, Bool) -> Void
@@ -118,8 +102,7 @@ struct ClipDetailPaneView: View, Equatable {
     static func == (lhs: ClipDetailPaneView, rhs: ClipDetailPaneView) -> Bool {
         lhs.clip == rhs.clip && lhs.speechAccent == rhs.speechAccent && lhs.isActive == rhs.isActive
             && lhs.isPlayingTerm == rhs.isPlayingTerm && lhs.isPlayingSentence == rhs.isPlayingSentence
-            && lhs.isVoiceAvailable == rhs.isVoiceAvailable
-            && lhs.forceHeaderReveal == rhs.forceHeaderReveal
+            && lhs.isVoiceAvailable == rhs.isVoiceAvailable && lhs.forceHeaderReveal == rhs.forceHeaderReveal
             && lhs.detailCommands === rhs.detailCommands && lhs.noteFlusher === rhs.noteFlusher
     }
 
@@ -142,12 +125,15 @@ struct ClipDetailPaneView: View, Equatable {
     private var trimmedMeaning: String { clip.meaning.dsTrimmed }
     private var readiness: ClipConsolidationReadiness { ClipConsolidationReadiness.evaluate(for: clip) }
     private var originText: String { ClipsHelpers.originDisplayText(for: clip) }
+    private var termAudioLabel: String { isPlayingTerm ? "停止朗读" : "朗读" }
+    private var lookupTooltip: String { ClipsShortcutText.withKey("本地词典查词", ClipsShortcutText.key(for: .lookupDictionary)) }
+    private var phoneticTooltip: String { ClipsShortcutText.withKey("\(speechAccent.displayName)音标 · 点击查词", ClipsShortcutText.key(for: .lookupDictionary)) }
+    private var isHeaderActive: Bool { isPlayingTerm || isMoreMenuOpen || forceHeaderReveal }
 
     var body: some View {
         let metadata = ClipPreparedMetadataCache.shared.metadata(for: clip)
         let selectedTerm = ClipsHelpers.headword(for: clip, metadata: metadata)
-        let currentPhoneticKey = metadata.isFullSentence
-            ? "" : LocalDictionaryPhonetics.lookupKey(for: selectedTerm, accent: speechAccent)
+        let currentPhoneticKey = metadata.isFullSentence ? "" : LocalDictionaryPhonetics.lookupKey(for: selectedTerm, accent: speechAccent)
         let showsContext = metadata.isFullSentence || metadata.hasDistinctContextSentence
 
         GeometryReader { geo in
@@ -188,10 +174,8 @@ struct ClipDetailPaneView: View, Equatable {
                 .onChange(of: draftNote) { _, newValue in
                     guard let id = loadedClipId else { return }
                     noteFlusher.updateDraft(newValue, for: id)
-                    let isDirty = newValue.dsTrimmed != noteFlusher.lastPersistedNote.dsTrimmed
-                    if isDirty {
-                        savedClearTask?.cancel()
-                        savedClearTask = nil
+                    if newValue.dsTrimmed != noteFlusher.lastPersistedNote.dsTrimmed {
+                        cancelSavedClear()
                         if noteSaveStatus != .unsaved { noteSaveStatus = .unsaved }
                     } else if noteSaveStatus == .unsaved {
                         noteSaveStatus = .idle
@@ -200,15 +184,13 @@ struct ClipDetailPaneView: View, Equatable {
                 }
                 .onChange(of: clip.note) { _, newNote in
                     guard loadedClipId == clip.id && noteSaveError == nil,
-                          !isNoteFocused && noteFlusher.pendingSaveIfNeeded() == nil
-                    else { return }
+                          !isNoteFocused && noteFlusher.pendingSaveIfNeeded() == nil else { return }
                     draftNote = newNote
                     noteFlusher.syncActive(clipId: clip.id, draft: newNote, lastPersisted: newNote)
                 }
                 .onChange(of: isNoteFocused) { wasFocused, nowFocused in
-                    if nowFocused {
-                        suppressNextBlurSave = false
-                    } else if wasFocused {
+                    if nowFocused { suppressNextBlurSave = false }
+                    else if wasFocused {
                         cancelNoteDebounce()
                         if suppressNextBlurSave { suppressNextBlurSave = false } else { flushPendingNoteIfNeeded(for: loadedClipId) }
                     }
@@ -217,36 +199,33 @@ struct ClipDetailPaneView: View, Equatable {
                 .onChange(of: detailCommands.dictionaryLookupTriggerToken) { _, _ in if isActive { dictionaryLookupToken &+= 1 } }
                 .onChange(of: detailCommands.noteSaveFailureToken) { _, _ in
                     if noteFlusher.activeClipId == loadedClipId, let failure = noteFlusher.lastSaveError {
-                        noteSaveError = failure
-                        noteSaveStatus = .unsaved
+                        (noteSaveError, noteSaveStatus) = (failure, .unsaved)
                     }
                 }
                 .onChange(of: detailCommands.noteSaveSuccessToken) { _, _ in
-                    guard detailCommands.lastSavedClipId == loadedClipId else { return }
-                    if draftNote.dsTrimmed == noteFlusher.lastPersistedNote.dsTrimmed {
-                        noteSaveError = nil
-                        showTransientSavedStatus()
-                    }
+                    guard detailCommands.lastSavedClipId == loadedClipId,
+                          draftNote.dsTrimmed == noteFlusher.lastPersistedNote.dsTrimmed else { return }
+                    noteSaveError = nil
+                    showTransientSavedStatus()
                 }
             }
         }
+    }
+
+    private var originLabel: some View {
+        Text(originText).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+            .lineLimit(1).truncationMode(.tail).help("来源：\(originText)")
     }
 
     private var progressLabel: some View {
         let state = readiness
         let tone = state.isAccented ? DS.Color.accent : DS.Color.inkSecondary
         return HStack(alignment: .center, spacing: DS.Space.s1) {
-            if state.isMastered {
-                Reicon(.tickCircle, size: .inline, color: tone)
-            }
-            Text(state.compactLabel)
-                .font(DS.Font.bodyTabular)
-                .foregroundStyle(tone)
+            if state.isMastered { Reicon(.tickCircle, size: .inline, color: tone) }
+            Text(state.compactLabel).font(DS.Font.bodyTabular).foregroundStyle(tone)
         }
-        .fixedSize()
-        .help(state.detailTooltip)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("巩固状态 \(state.compactLabel)")
+        .fixedSize().help(state.detailTooltip)
+        .accessibilityElement(children: .ignore).accessibilityLabel("巩固状态 \(state.compactLabel)")
     }
 
     private func updatePriorityIfChanged(_ next: StudyClipPriority) {
@@ -261,15 +240,10 @@ struct ClipDetailPaneView: View, Equatable {
 
     private var masteryToggleButton: some View {
         let mastered = clip.isMastered
+        let title = mastered ? "重置巩固进度" : "标记已掌握"
         return DSIconButton(
-            mastered ? .rotateRight : .tickCircle,
-            label: mastered ? "重置巩固进度" : "标记已掌握",
-            tooltip: mastered ? "重置巩固进度" : "标记已掌握",
-            layout: .compactSlot,
-            iconSize: .body
-        ) {
-            flushNoteThen(mastered ? actions.onResetProgress : actions.onMarkMastered)
-        }
+            mastered ? .rotateRight : .tickCircle, label: title, tooltip: title, layout: .compactSlot, iconSize: .body
+        ) { flushNoteThen(mastered ? actions.onResetProgress : actions.onMarkMastered) }
     }
 
     private func moreActionsButton(isFullSentence: Bool, hasDistinctContextSentence: Bool, primarySpeakable: String) -> some View {
@@ -289,49 +263,29 @@ struct ClipDetailPaneView: View, Equatable {
         }
     }
 
-    private var termAudioLabel: String { isPlayingTerm ? "停止朗读" : "朗读" }
     private func termAudioTooltip(canSpeak: Bool) -> String {
         if !canSpeak { return "无可朗读英文文本" }
         if !isVoiceAvailable { return "系统英文语音暂不可用，点击重试" }
-        let key = ClipsShortcutText.key(for: .replayAudio, requireCommandForBareKey: true)
-        return ClipsShortcutText.withKey(isPlayingTerm ? "停止朗读" : "\(speechAccent.displayName)朗读", key)
+        return ClipsShortcutText.withKey(
+            isPlayingTerm ? "停止朗读" : "\(speechAccent.displayName)朗读",
+            ClipsShortcutText.key(for: .replayAudio, requireCommandForBareKey: true)
+        )
     }
-
-    private var lookupTooltip: String {
-        ClipsShortcutText.withKey("本地词典查词", ClipsShortcutText.key(for: .lookupDictionary))
-    }
-
-    private var phoneticTooltip: String {
-        ClipsShortcutText.withKey("\(speechAccent.displayName)音标 · 点击查词", ClipsShortcutText.key(for: .lookupDictionary))
-    }
-
-    private var isHeaderActive: Bool { isPlayingTerm || isMoreMenuOpen || forceHeaderReveal }
 
     private func headerRow(metadata: PreparedClipConsolidationMetadata, selectedTerm: String) -> some View {
         let primarySpeakable = ClipsHelpers.speakablePrimaryText(for: clip, metadata: metadata)
         let canSpeak = !primarySpeakable.isEmpty
-        let phoneticState = phonetic.state(for: selectedTerm, accent: speechAccent, isFullSentence: false)
         return IntentRevealContainer(isSelectedOrActive: isHeaderActive) { isRevealed in
             ClipHeadwordBlock(
-                headword: selectedTerm,
-                phoneticState: phoneticState,
-                dictionaryLookupToken: $dictionaryLookupToken,
-                isPlayingAudio: isPlayingTerm,
-                isAudioDisabled: !canSpeak,
-                isAudioUnavailable: canSpeak && !isVoiceAvailable,
-                audioLabel: termAudioLabel,
-                audioTooltip: termAudioTooltip(canSpeak: canSpeak),
-                lookupTooltip: lookupTooltip,
-                phoneticTooltip: phoneticTooltip,
-                isControlsRevealed: isRevealed,
-                actionsPlacement: .trailing,
-                onPlayAudio: { onPlayTerm(primarySpeakable, false) },
+                headword: selectedTerm, phoneticState: phonetic.state(for: selectedTerm, accent: speechAccent, isFullSentence: false),
+                dictionaryLookupToken: $dictionaryLookupToken, isPlayingAudio: isPlayingTerm,
+                isAudioDisabled: !canSpeak, isAudioUnavailable: canSpeak && !isVoiceAvailable,
+                audioLabel: termAudioLabel, audioTooltip: termAudioTooltip(canSpeak: canSpeak),
+                lookupTooltip: lookupTooltip, phoneticTooltip: phoneticTooltip, isControlsRevealed: isRevealed,
+                actionsPlacement: .trailing, onPlayAudio: { onPlayTerm(primarySpeakable, false) },
                 extraActions: {
                     masteryToggleButton
-                    moreActionsButton(
-                        isFullSentence: false, hasDistinctContextSentence: metadata.hasDistinctContextSentence,
-                        primarySpeakable: primarySpeakable
-                    )
+                    moreActionsButton(isFullSentence: false, hasDistinctContextSentence: metadata.hasDistinctContextSentence, primarySpeakable: primarySpeakable)
                 },
                 trailing: { EmptyView() }
             )
@@ -345,29 +299,19 @@ struct ClipDetailPaneView: View, Equatable {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .center, spacing: DS.Space.s3) {
                     priorityRow
-                    Text(originText)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .help("来源：\(originText)")
+                    originLabel
                     Spacer(minLength: DS.Space.s3)
                     HStack(alignment: .center, spacing: DS.Space.s4) {
                         HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
                             DSIconButton(
                                 (canSpeak && !isVoiceAvailable) ? .volumeSlash : .volumeHigh,
-                                label: termAudioLabel,
-                                tooltip: termAudioTooltip(canSpeak: canSpeak),
-                                layout: .compactSlot,
-                                iconSize: .body,
-                                isAccented: isPlayingTerm,
-                                isDisabled: !canSpeak
+                                label: termAudioLabel, tooltip: termAudioTooltip(canSpeak: canSpeak),
+                                layout: .compactSlot, iconSize: .body, isAccented: isPlayingTerm, isDisabled: !canSpeak
                             ) { onPlayTerm(primarySpeakable, true) }
                             masteryToggleButton
                             moreActionsButton(isFullSentence: true, hasDistinctContextSentence: false, primarySpeakable: primarySpeakable)
                         }
-                        .fixedSize()
-                        .intentReveal(isVisible: isRevealed)
+                        .fixedSize().intentReveal(isVisible: isRevealed)
                         progressLabel
                     }
                     .fixedSize()
@@ -384,12 +328,7 @@ struct ClipDetailPaneView: View, Equatable {
     private var metadataRow: some View {
         HStack(alignment: .center, spacing: DS.Space.s3) {
             priorityRow
-            Text(originText)
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .help("来源：\(originText)")
+            originLabel
             Spacer(minLength: DS.Space.s3)
             progressLabel
         }
@@ -400,59 +339,40 @@ struct ClipDetailPaneView: View, Equatable {
             title: clip.priority.displayName, tone: ClipsHelpers.chipTone(for: clip.priority),
             debugId: "clips-detail-priority-menu", alignment: .leading,
             tooltip: "修改权重（\(clip.priority.descriptionText)）"
-        ) {
-            ClipsPriorityMenuBuilder.buildPriorityPickerNodes(currentPriority: clip.priority, onSelectPriority: updatePriorityIfChanged)
-        }
-        .fixedSize()
-        .accessibilityLabel("权重 \(clip.priority.displayName)，点击修改")
+        ) { ClipsPriorityMenuBuilder.buildPriorityPickerNodes(currentPriority: clip.priority, onSelectPriority: updatePriorityIfChanged) }
+        .fixedSize().accessibilityLabel("权重 \(clip.priority.displayName)，点击修改")
     }
 
     private func contextSentenceSection(metadata: PreparedClipConsolidationMetadata) -> some View {
         let highlighted = ClipContextHighlighter.highlightedSentence(for: clip, colorScheme: colorScheme, metadata: metadata)
         let canSpeak = ClipsHelpers.hasSpeakableContent(trimmedContextSentence)
-        let sentenceTooltip: String = {
-            if !canSpeak { return "无可朗读原句" }
-            if !isVoiceAvailable { return "系统英文语音暂不可用，点击重试" }
-            return ClipsShortcutText.withKey(isPlayingSentence ? "停止朗读" : "朗读原句", ClipsShortcutText.replaySentenceKey)
-        }()
+        let tip = !canSpeak ? "无可朗读原句"
+            : (!isVoiceAvailable ? "系统英文语音暂不可用，点击重试"
+                : ClipsShortcutText.withKey(isPlayingSentence ? "停止朗读" : "朗读原句", ClipsShortcutText.replaySentenceKey))
         return IntentRevealContainer(isSelectedOrActive: isPlayingSentence || forceHeaderReveal) { isRevealed in
             ClipContextSentenceRow(
                 isFullSentence: false,
                 plainSentence: trimmedContextSentence.isEmpty ? metadata.display.selectedText : clip.contextSentence,
-                highlightedSentence: highlighted,
-                showsAudioButton: !trimmedContextSentence.isEmpty,
-                isPlayingAudio: isPlayingSentence,
-                isAudioDisabled: !canSpeak,
-                isAudioUnavailable: canSpeak && !isVoiceAvailable,
-                audioLabel: isPlayingSentence ? "停止朗读原句" : "朗读原句",
-                audioTooltip: sentenceTooltip,
-                isAudioRevealed: isRevealed,
-                onPlayAudio: { onPlaySentence(trimmedContextSentence) }
+                highlightedSentence: highlighted, showsAudioButton: !trimmedContextSentence.isEmpty,
+                isPlayingAudio: isPlayingSentence, isAudioDisabled: !canSpeak, isAudioUnavailable: canSpeak && !isVoiceAvailable,
+                audioLabel: isPlayingSentence ? "停止朗读原句" : "朗读原句", audioTooltip: tip,
+                isAudioRevealed: isRevealed, onPlayAudio: { onPlaySentence(trimmedContextSentence) }
             )
         }
     }
 
     @ViewBuilder
     private func meaningSection(isFullSentence: Bool, showsContext: Bool) -> some View {
-        let topPad = showsContext ? DS.Space.s9 : DS.Space.s6
         if !trimmedMeaning.isEmpty {
             VStack(alignment: .leading, spacing: DS.Space.s2) {
-                Text("词义与搭配")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                ClipsHelpers.proseText(trimmedMeaning, color: DS.Color.ink)
-                    .textSelection(.enabled)
+                Text("词义与搭配").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                ClipsHelpers.proseText(trimmedMeaning, color: DS.Color.ink).textSelection(.enabled)
             }
-            .padding(.top, topPad)
+            .padding(.top, showsContext ? DS.Space.s9 : DS.Space.s6)
         } else if !isFullSentence {
             HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text("暂无释义")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                DSTextButton(
-                    "查本地词典", icon: .book2, muted: true, flushRail: .horizontal,
-                    slotHeight: DS.Font.lh20, tooltip: lookupTooltip
-                ) {
+                Text("暂无释义").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                DSTextButton("查本地词典", icon: .book2, muted: true, flushRail: .horizontal, slotHeight: DS.Font.lh20, tooltip: lookupTooltip) {
                     dictionaryLookupToken &+= 1
                 }
             }
@@ -464,35 +384,27 @@ struct ClipDetailPaneView: View, Equatable {
         let cancelKey = ClipsShortcutText.key(for: .cancelOrBack)
         return VStack(alignment: .leading, spacing: DS.Space.s2) {
             HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text("个人备注")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
+                Text("个人备注").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 Spacer(minLength: DS.Space.s2)
                 noteStatusTrailingView(cancelKey: cancelKey)
             }
             .frame(minHeight: DS.Font.lh20)
 
             ClipsMultilineNoteEditor(
-                text: $draftNote,
-                placeholder: "记下易混词、同义替换或错因提醒…",
-                lineSpacing: DS.Font.lineSpacingBodyMultiline,
-                minHeight: 48, maxHeight: 200,
-                isFocused: $isNoteFocused,
-                isInteractionEnabled: isActive,
+                text: $draftNote, placeholder: "记下易混词、同义替换或错因提醒…",
+                lineSpacing: DS.Font.lineSpacingBodyMultiline, minHeight: 48, maxHeight: 200,
+                isFocused: $isNoteFocused, isInteractionEnabled: isActive,
                 onCommitShortcut: { finishNoteShortcut(restorePersisted: false) },
                 onCancelShortcut: { finishNoteShortcut(restorePersisted: true) }
             )
 
             if let errorMessage = noteSaveError {
-                DSInlineBanner(errorMessage, icon: .warning, style: .compact) {
-                    DSTextButton("重试", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
-                        cancelNoteDebounce()
-                        flushPendingNoteIfNeeded(for: loadedClipId, force: true)
-                    }
-                    DSIconButton(.xmark, label: "关闭错误提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                        noteSaveError = nil
-                        noteFlusher.clearFailedDraft(for: loadedClipId)
-                    }
+                ClipsHelpers.errorBanner(errorMessage, onRetry: {
+                    cancelNoteDebounce()
+                    flushPendingNoteIfNeeded(for: loadedClipId, force: true)
+                }) {
+                    noteSaveError = nil
+                    noteFlusher.clearFailedDraft(for: loadedClipId)
                 }
                 .transition(.opacity)
             }
@@ -502,28 +414,19 @@ struct ClipDetailPaneView: View, Equatable {
 
     @ViewBuilder
     private func noteStatusTrailingView(cancelKey: String) -> some View {
+        let hint = "⌘↩ 完成 · \(cancelKey) 取消"
         switch noteSaveStatus {
         case .saving:
-            Text("保存中…")
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
+            Text("保存中…").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
         case .saved:
             HStack(spacing: DS.Space.s1) {
                 Reicon(.check, size: .inline, color: DS.Color.inkSecondary)
-                Text("已保存")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
+                Text("已保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
             }
         case .unsaved:
-            Text(isNoteFocused ? "⌘↩ 完成 · \(cancelKey) 取消" : "待保存")
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
+            Text(isNoteFocused ? hint : "待保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
         case .idle:
-            if isNoteFocused {
-                Text("⌘↩ 完成 · \(cancelKey) 取消")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-            }
+            if isNoteFocused { Text(hint).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary) }
         }
     }
 
@@ -536,15 +439,23 @@ struct ClipDetailPaneView: View, Equatable {
         ].compactMap { $0 }
         if !parts.isEmpty {
             Text(parts.joined(separator: " · "))
-                .font(DS.Font.bodyTabular)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, DS.Space.s6)
+                .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, DS.Space.s6)
         }
     }
 
-    private func showTransientSavedStatus() {
+    private func cancelSavedClear() {
         savedClearTask?.cancel()
+        savedClearTask = nil
+    }
+
+    private func cancelNoteDebounce() {
+        noteDebounceTask?.cancel()
+        noteDebounceTask = nil
+    }
+
+    private func showTransientSavedStatus() {
+        cancelSavedClear()
         noteSaveStatus = .saved
         savedClearTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_600_000_000)
@@ -555,26 +466,21 @@ struct ClipDetailPaneView: View, Equatable {
 
     private func handleDisappear() {
         cancelNoteDebounce()
-        savedClearTask?.cancel()
-        savedClearTask = nil
+        cancelSavedClear()
         if let pending = noteFlusher.pendingSaveIfNeeded(markEnqueued: true) { onSaveNote(pending.clipId, pending.note, true) }
         noteFlusher.clear(ifMatching: loadedClipId, discardFailedDraft: false)
     }
 
     private func handleDeactivate() {
         cancelNoteDebounce()
-        if isNoteFocused {
-            suppressNextBlurSave = true
-            isNoteFocused = false
-        }
+        if isNoteFocused { (suppressNextBlurSave, isNoteFocused) = (true, false) }
         ClipsOverlayHelpers.clearFirstResponder()
         flushPendingNoteIfNeeded(for: loadedClipId)
     }
 
     private func handleClipSwitch(scrollProxy: ScrollViewProxy) {
         cancelNoteDebounce()
-        savedClearTask?.cancel()
-        savedClearTask = nil
+        cancelSavedClear()
         if let prevId = loadedClipId, prevId != clip.id { flushPendingNoteIfNeeded(for: prevId) }
         let wasFocused = isNoteFocused
         if wasFocused {
@@ -594,23 +500,16 @@ struct ClipDetailPaneView: View, Equatable {
             draftNote = persisted
             noteFlusher.updateDraft(persisted, for: loadedClipId)
             noteFlusher.clearFailedDraft(for: loadedClipId)
-            noteSaveError = nil
-            noteSaveStatus = .idle
+            (noteSaveError, noteSaveStatus) = (nil, .idle)
         } else {
             flushPendingNoteIfNeeded(for: loadedClipId)
         }
         isNoteFocused = false
     }
 
-    private func cancelNoteDebounce() {
-        noteDebounceTask?.cancel()
-        noteDebounceTask = nil
-    }
-
     private func loadClipState(_ target: StudyClip) {
         cancelNoteDebounce()
-        savedClearTask?.cancel()
-        savedClearTask = nil
+        cancelSavedClear()
         (loadedClipId, suppressNextBlurSave) = (target.id, false)
         (draftNote, noteSaveError) = noteFlusher.load(clip: target)
         noteSaveStatus = (draftNote.dsTrimmed != noteFlusher.lastPersistedNote.dsTrimmed || noteSaveError != nil) ? .unsaved : .idle

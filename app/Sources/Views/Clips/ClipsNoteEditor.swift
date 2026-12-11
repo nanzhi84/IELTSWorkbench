@@ -1,6 +1,50 @@
 import AppKit
 import SwiftUI
 
+@MainActor
+final class ClipsNoteTextSizer {
+    static let shared = ClipsNoteTextSizer()
+
+    private struct MeasureKey: Hashable {
+        let text: String
+        let widthHalfPt: Int
+        let lineSpacingTenths: Int
+    }
+
+    private let storage = NSTextStorage()
+    private let layoutManager = NSLayoutManager()
+    private let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+    private let heightCache = BoundedValueCache<MeasureKey, CGFloat>(countLimit: 128, label: "ClipsNoteTextSizer")
+
+    private init() {
+        container.lineFragmentPadding = 0
+        storage.addLayoutManager(layoutManager)
+        layoutManager.addTextContainer(container)
+    }
+
+    func measureHeight(text: String, width: CGFloat, lineSpacing: CGFloat) -> CGFloat {
+        let safeWidth = (width.isFinite && width > 1) ? width : 400
+        if text.isEmpty { return DS.Font.lh24 }
+        let key = MeasureKey(
+            text: text,
+            widthHalfPt: Int((safeWidth * 2).rounded()),
+            lineSpacingTenths: Int((lineSpacing * 10).rounded())
+        )
+        return heightCache.getOrInsert(key) {
+            let paragraph = ReviewParagraphStyleCache.style(lineSpacing: lineSpacing)
+            let sample = text.hasSuffix("\n") ? (text + " ") : text
+            container.containerSize = NSSize(width: safeWidth, height: CGFloat.greatestFiniteMagnitude)
+            storage.setAttributedString(NSAttributedString(
+                string: sample,
+                attributes: [.font: DS.Font.nsBody, .paragraphStyle: paragraph]
+            ))
+            layoutManager.ensureLayout(for: container)
+            let used = layoutManager.usedRect(for: container).height
+            return ceil(max(DS.Font.lh24, used + DS.Space.s2))
+        }
+    }
+}
+
 struct ClipsMultilineNoteEditor: View {
     @Binding var text: String
     var placeholder: String = "备注"
@@ -20,38 +64,28 @@ struct ClipsMultilineNoteEditor: View {
         let fillColor = (isHovered && !isFocused) ? DS.Color.fillSelected : DS.Color.fillHover
         let borderColor: Color = isFocused ? DS.Color.hairline : .clear
 
-        Text((text.isEmpty ? " " : text) + "\n")
-            .font(DS.Font.body)
-            .lineSpacing(lineSpacing)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(minHeight: minHeight, maxHeight: maxHeight, alignment: .topLeading)
-            .clipped()
-            .opacity(0)
-            .accessibilityHidden(true)
-            .overlay(alignment: .topLeading) {
-                ZStack(alignment: .topLeading) {
-                    if text.isEmpty {
-                        Text(placeholder)
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .lineSpacing(lineSpacing)
-                            .allowsHitTesting(false)
-                    }
-                    ClipsNoteNSTextViewRepresentable(
-                        text: $text, isFocused: $isFocused, isInteractionEnabled: isInteractionEnabled, lineSpacing: lineSpacing,
-                        onCommitShortcut: onCommitShortcut, onCancelShortcut: onCancelShortcut
-                    )
-                }
+        ZStack(alignment: .topLeading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineSpacing(lineSpacing)
+                    .allowsHitTesting(false)
             }
-            .padding(.horizontal, DS.Space.s3)
-            .padding(.vertical, DS.Space.s2)
-            .background(shape.fill(fillColor))
-            .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
-            .dsTrackHover($isHovered)
-            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isFocused)
-            .accessibilityLabel(placeholder)
+            ClipsNoteNSTextViewRepresentable(
+                text: $text, isFocused: $isFocused, isInteractionEnabled: isInteractionEnabled,
+                lineSpacing: lineSpacing, minHeight: minHeight, maxHeight: maxHeight,
+                onCommitShortcut: onCommitShortcut, onCancelShortcut: onCancelShortcut
+            )
+        }
+        .padding(.horizontal, DS.Space.s3)
+        .padding(.vertical, DS.Space.s2)
+        .background(shape.fill(fillColor))
+        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
+        .dsTrackHover($isHovered)
+        .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+        .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isFocused)
+        .accessibilityLabel(placeholder)
     }
 }
 
@@ -60,6 +94,8 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
     @Binding var isFocused: Bool
     let isInteractionEnabled: Bool
     let lineSpacing: CGFloat
+    let minHeight: CGFloat
+    let maxHeight: CGFloat
     let onCommitShortcut: () -> Void
     let onCancelShortcut: () -> Void
 
@@ -129,19 +165,27 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         }
 
         func updateScrollerVisibility(force: Bool) {
-            guard !isDismantled, let scrollView, let tv = textView, let lm = tv.layoutManager, let tc = tv.textContainer else { return }
+            guard !isDismantled, let scrollView, let tv = textView else { return }
             let text = tv.string
             let size = scrollView.contentView.bounds.size
             guard force || metricsChanged(text: text, size: size) else { return }
             lastLaidOutText = text
             lastLaidOutSize = size
-            lm.ensureLayout(for: tc)
-            let shouldShow = size.height > 0 && (lm.usedRect(for: tc).height + tv.textContainerInset.height * 2) > size.height + 4
+            let measured = ClipsNoteTextSizer.shared.measureHeight(text: text, width: size.width, lineSpacing: parent.lineSpacing)
+            let shouldShow = size.height > 0 && measured > size.height + 4
             if scrollView.hasVerticalScroller != shouldShow { scrollView.hasVerticalScroller = shouldShow }
         }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        if let proposedW = proposal.width, proposedW == 0 { return CGSize(width: 0, height: minHeight) }
+        let fallbackWidth = nsView.contentView.bounds.width > 1 ? nsView.contentView.bounds.width : 400
+        let resolvedWidth = proposal.width.flatMap { ($0.isFinite && $0 > 1) ? $0 : nil } ?? fallbackWidth
+        let measured = ClipsNoteTextSizer.shared.measureHeight(text: text, width: resolvedWidth, lineSpacing: lineSpacing)
+        return CGSize(width: resolvedWidth, height: min(maxHeight, max(minHeight, measured)))
+    }
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -150,15 +194,10 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.scrollerStyle = .overlay
 
-        let storage = NSTextStorage()
-        let layoutManager = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        container.lineFragmentPadding = 0
-        storage.addLayoutManager(layoutManager)
-        layoutManager.addTextContainer(container)
-
-        let textView = NoteEditorNSTextView(frame: .zero, textContainer: container)
+        let textView = NoteEditorNSTextView(frame: .zero)
+        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.lineFragmentPadding = 0
         textView.minSize = .zero
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
@@ -225,14 +264,10 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         coordinator.isDismantled = true
         coordinator.focusRequestGeneration &+= 1
         if let tv = coordinator.textView {
-            tv.delegate = nil
-            tv.onFocusChanged = nil
-            tv.onCommitShortcut = nil
-            tv.onCancelShortcut = nil
+            (tv.delegate, tv.onFocusChanged, tv.onCommitShortcut, tv.onCancelShortcut) = (nil, nil, nil, nil)
             if tv.window?.firstResponder === tv { tv.window?.makeFirstResponder(nil) }
         }
-        coordinator.textView = nil
-        coordinator.scrollView = nil
+        (coordinator.textView, coordinator.scrollView) = (nil, nil)
     }
 
     private func applyTypography(to textView: NSTextView, string: String) {

@@ -5,13 +5,14 @@ import SwiftUI
 public struct VocabClipsView: View {
     private static let clipsSprintNotification = Notification.Name("IELTSCaptureSetClipsSprint")
     private static let clipsHoverNotification = Notification.Name("IELTSCaptureClipsHover")
+    private static let searchCoalesceThreshold = 200
+    private static let searchCoalesceDelayNs: UInt64 = 45_000_000
+    private static let priorityEmptyTitles: [ClipPriorityFilter: String] = [
+        .high: "暂无高频词句", .medium: "暂无中频词句", .low: "暂无低频词句", .unrated: "暂无待标词句",
+    ]
 
     private struct BrowseDataSnapshot: Sendable {
-        var totalCount = 0
-        var scopeAllStatusCount = 0
-        var libraryTotalCount = 0
-        var readyDueCount = 0
-        var coolingDownCount = 0
+        var totalCount = 0, scopeAllStatusCount = 0, libraryTotalCount = 0, readyDueCount = 0, coolingDownCount = 0
         var earliestNextReadyDays: Int?
         var skillSourceGroups: [ClipSkillSourceGroup] = []
         var rowModels: [CompactClipRowModel] = []
@@ -21,18 +22,11 @@ public struct VocabClipsView: View {
         var hasConsolidatableClips = false
     }
 
+    private typealias ConsolidationSummarySnapshot = (hasConsolidatable: Bool, readyDue: Int, coolingDown: Int, earliestDays: Int?)
     private typealias ScopedMutationContext = (
         sequence: UInt64, mastered: ClipMasteredFilter, navFilter: ClipNavigationFilter, data: BrowseDataSnapshot, selectedId: Int64?
     )
-
-    private struct BrowseInlineError {
-        let message: String
-        let retryAction: (() -> Void)?
-    }
-
-    private static let priorityEmptyTitles: [ClipPriorityFilter: String] = [
-        .high: "暂无高频词句", .medium: "暂无中频词句", .low: "暂无低频词句", .unrated: "暂无待标词句",
-    ]
+    private struct BrowseInlineError { let message: String; let retryAction: (() -> Void)? }
 
     private struct ClipsLeftPaneVersion: Hashable {
         let clipsEpoch, filteredRevision, listScrollToken: UInt64
@@ -79,12 +73,14 @@ public struct VocabClipsView: View {
     @State private var captureAutoRevealSprint = false
     @State private var captureForceHoverReveal = false
     @State private var searchQuery = ""
+    @State private var appliedSearchQuery = ""
     @State private var isSearchExpanded = false
     @FocusState private var isSearchFieldFocused: Bool
     @State private var pendingDeleteClip: StudyClip?
     @State private var loadGeneration: UInt64 = 0
     @State private var mutationSequence: UInt64 = 0
     @State private var loadTask: Task<Void, Never>?
+    @State private var searchCoalesceTask: Task<Void, Never>?
     @State private var hasLoadedInitialClips = false
     @State private var isLoadingInitialClips = true
     @State private var loadErrorMessage: String?
@@ -95,17 +91,19 @@ public struct VocabClipsView: View {
     @State private var priorityInFlightBaseline: [Int64: StudyClipPriority] = [:]
     @StateObject private var detailCommandHolder = UnobservedBox(ClipsDetailCommandBox())
     @State private var searchRevealBox = UnobservedBox(ClipsSearchRevealState())
+    @State private var callbackBoxHolder = UnobservedBox(ClipsBrowseCallbackBox())
     @State private var noteFlusher = ClipNoteFlushCoordinator()
     @State private var speechHolder = UnobservedBox(ClipSpeechPlayer())
 
     private var speechPlayer: ClipSpeechPlayer { speechHolder.value }
     private var detailCommandBox: ClipsDetailCommandBox { detailCommandHolder.value }
+    private var callbacks: ClipsBrowseCallbackBox { callbackBoxHolder.value }
     private var isSearchBarVisible: Bool { isSearchExpanded || !searchQuery.isEmpty }
+    private var hasExtraFilterActive: Bool { navigationFilter != .all || priorityFilter != .all || masteredFilter != .all }
+    private var hasNarrowingFilterActive: Bool { !appliedSearchQuery.isEmpty || priorityFilter != .all || navigationFilter != .all }
 
     public init(
-        databaseManager: DatabaseManager,
-        refreshToken: Int,
-        isActive: Bool = true,
+        databaseManager: DatabaseManager, refreshToken: Int, isActive: Bool = true,
         observabilityRecorder: ObservabilityRecorder? = nil,
         onClipsMutated: @escaping (_ affectsDashboard: Bool) -> Void = { _ in },
         onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
@@ -121,13 +119,24 @@ public struct VocabClipsView: View {
         self._captureAutoRevealSprint = State(initialValue: sprint.autoReveal)
     }
 
-    private var itemActions: ClipItemActions {
-        ClipItemActions(
-            onUpdatePriority: { updateClipPriorityAsync($0, priority: $1) },
-            onMarkMastered: { mutateClipMasteryAsync($0, markMastered: true) },
-            onResetProgress: { mutateClipMasteryAsync($0, markMastered: false) },
-            onRequestDelete: { pendingDeleteClip = $0 }
-        )
+    private func syncCallbacks() {
+        let box = callbacks
+        box.onSelectClip = { selectClip($0, trigger: "row") }
+        box.onPlayTerm = { speechPlayer.playBrowseTerm(clipId: $0.id, text: $0.speakableTermText, isFullSentence: $0.isFullSentence) }
+        box.onPlaySentence = { speechPlayer.playBrowseSentence(clipId: $0.id, text: $0.contextSentence) }
+        box.onUpdatePriority = { updateClipPriorityAsync($0, priority: $1) }
+        box.onMarkMastered = { mutateClipMasteryAsync($0, markMastered: true) }
+        box.onResetProgress = { mutateClipMasteryAsync($0, markMastered: false) }
+        box.onRequestDelete = { pendingDeleteClip = $0 }
+        box.onSelectNavigationFilter = { selectNavigationFilter($0) }
+        box.onSelectMasteredFilter = { selectMasteredFilter($0) }
+        box.onSelectPriorityFilter = { selectPriorityFilter($0) }
+        box.onSelectSortOrder = { selectSortOrder($0) }
+        box.onToggleSearch = { if isSearchBarVisible && searchQuery.isEmpty { clearAndCloseSearch() } else { openSearch(seedText: nil) } }
+        box.onClearSearch = { clearAndCloseSearch() }
+        box.onSubmitSearch = { submitSearchQuery() }
+        box.onResetActiveFilters = { resetFilters(includeMastered: false) }
+        box.onStartConsolidation = { enterConsolidationSprint() }
     }
 
     private func rowModel(for clipId: Int64) -> CompactClipRowModel? {
@@ -151,18 +160,29 @@ public struct VocabClipsView: View {
         }
     }
 
+    private var consolidateButtonTooltip: String {
+        if !data.hasConsolidatableClips {
+            return data.scopeAllStatusCount == 0
+                ? "当前范围暂无词句，请在复盘或刷题中划词收录"
+                : "当前范围词句已全部掌握，满 \(StudyClipConsolidationEngine.longTermSpotCheckDays) 天后将自动进入远期抽查"
+        }
+        if data.readyDueCount > 0 { return "开始巩固当前范围（\(data.readyDueCount) 项待巩固）" }
+        if data.coolingDownCount > 0 {
+            return "当前范围有 \(data.coolingDownCount) 项冷却中（最快 \(data.earliestNextReadyDays ?? 1) 天后复验），点击可提前加练"
+        }
+        return "开始巩固当前范围"
+    }
+
     public var body: some View {
         let isBrowseVisible = !isConsolidating
         let isBrowseActive = isActive && isBrowseVisible
         let isSprintActive = isActive && isConsolidating
+        let _ = syncCallbacks()
 
         ZStack {
             browseWorkspace
-                .opacity(isBrowseVisible ? 1 : 0)
-                .allowsHitTesting(isBrowseVisible)
-                .accessibilityHidden(!isBrowseVisible)
-                .intentRevealActive(isBrowseActive)
-                .zIndex(0)
+                .opacity(isBrowseVisible ? 1 : 0).allowsHitTesting(isBrowseVisible)
+                .accessibilityHidden(!isBrowseVisible).intentRevealActive(isBrowseActive).zIndex(0)
 
             ZStack {
                 if isConsolidating {
@@ -176,8 +196,7 @@ public struct VocabClipsView: View {
                         },
                         onShowNotice: onShowNotice, onExit: exitConsolidationSprint
                     )
-                    .intentRevealActive(isSprintActive)
-                    .transition(.opacity)
+                    .intentRevealActive(isSprintActive).transition(.opacity)
                 }
             }
             .allowsHitTesting(isConsolidating)
@@ -190,10 +209,7 @@ public struct VocabClipsView: View {
             isPresented: Binding(get: { pendingDeleteClip != nil }, set: { if !$0 { pendingDeleteClip = nil } }),
             titleVisibility: .visible, presenting: pendingDeleteClip
         ) { clipToDelete in
-            Button("删除", role: .destructive) {
-                pendingDeleteClip = nil
-                deleteClipAsync(clipToDelete)
-            }
+            Button("删除", role: .destructive) { pendingDeleteClip = nil; deleteClipAsync(clipToDelete) }
             Button("取消", role: .cancel) { pendingDeleteClip = nil }
         } message: { clipToDelete in
             let label = ClipsHelpers.truncatedLabel(
@@ -210,16 +226,14 @@ public struct VocabClipsView: View {
             loadBrowseIfNeeded()
         }
         .onDisappear {
-            loadTask?.cancel()
-            loadTask = nil
+            loadTask?.cancel(); loadTask = nil
+            cancelSearchCoalesce()
             enqueuePendingNoteFlushIfNeeded(isDetached: true)
             ClipsOverlayHelpers.dismissTransientOverlays()
             speechPlayer.onUnavailable = nil
             speechPlayer.teardown()
         }
-        .onChange(of: isActive) { _, active in
-            if active { loadBrowseIfNeeded() } else { suspendBrowseInteractions() }
-        }
+        .onChange(of: isActive) { _, active in if active { loadBrowseIfNeeded() } else { suspendBrowseInteractions() } }
         .onChange(of: refreshToken) { _, _ in
             if isActive && !isConsolidating { reloadClipsAsync(preserveSelection: true) } else { needsReloadWhenBrowseVisible = true }
         }
@@ -227,14 +241,13 @@ public struct VocabClipsView: View {
         .onChange(of: navigationFilter) { _, newFilter in
             if newFilter == ignoreNextNavigationFilterChange { ignoreNextNavigationFilterChange = nil } else { reloadAfterFilterChange() }
         }
-        .onChange(of: searchQuery) { _, _ in recomputeFilteredRows() }
+        .onChange(of: searchQuery) { _, _ in scheduleSearchFilterUpdate() }
         .onChange(of: isSearchFieldFocused) { was, now in if was && !now && searchQuery.isEmpty { isSearchExpanded = false } }
     }
 
     private func loadBrowseIfNeeded() {
         guard isActive, !hasLoadedInitialClips || (needsReloadWhenBrowseVisible && !isConsolidating) else { return }
-        hasLoadedInitialClips = true
-        needsReloadWhenBrowseVisible = false
+        (hasLoadedInitialClips, needsReloadWhenBrowseVisible) = (true, false)
         reloadClipsAsync(preserveSelection: true)
     }
 
@@ -243,25 +256,28 @@ public struct VocabClipsView: View {
         if let enter = object as? Bool { sprint = (enter, false) }
         else if let raw = object as? String { sprint = ClipsHelpers.parseSprintMode(raw) }
         else { return }
-        if sprint.enter { enterConsolidationSprint(autoReveal: sprint.autoReveal, clearHover: true) }
-        else { exitConsolidationSprint() }
+        if sprint.enter { enterConsolidationSprint(autoReveal: sprint.autoReveal, clearHover: true) } else { exitConsolidationSprint() }
     }
 
     private var browseWorkspace: some View {
         VStack(spacing: 0) {
-            browseToolbar
+            ClipsBrowseToolbarView(
+                scopeTitle: currentScopeDisplayName, masteredFilter: masteredFilter, navigationFilter: navigationFilter,
+                priorityFilter: priorityFilter, sortOrder: sortOrder, totalCount: data.totalCount,
+                skillSourceGroups: data.skillSourceGroups, scopeMenuPlan: data.scopeMenuPlan,
+                priorityCounts: data.priorityCounts, hasConsolidatableClips: data.hasConsolidatableClips,
+                isSearchBarVisible: isSearchBarVisible, captureForceHoverReveal: captureForceHoverReveal,
+                consolidateTooltip: consolidateButtonTooltip,
+                searchTooltip: ClipsShortcutText.withKey("搜索词句", ClipsShortcutText.key(for: .searchClips)),
+                searchRevealState: searchRevealBox.value, callbacks: callbacks
+            )
+            .equatable()
+
             if let banner = inlineErrorBanner {
-                DSInlineBanner(banner.message, icon: .warning, style: .bar) {
-                    if let retry = banner.retryAction {
-                        DSTextButton("重试", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
-                            inlineErrorBanner = nil
-                            retry()
-                        }
-                    }
-                    DSIconButton(.xmark, label: "关闭错误提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                        inlineErrorBanner = nil
-                    }
-                }
+                ClipsHelpers.errorBanner(
+                    banner.message, isBar: true,
+                    onRetry: banner.retryAction.map { retry in { inlineErrorBanner = nil; retry() } }
+                ) { inlineErrorBanner = nil }
                 .transition(.opacity)
             }
             browseContentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -278,22 +294,17 @@ public struct VocabClipsView: View {
         )
     }
 
-    private var hasExtraFilterActive: Bool {
-        navigationFilter != .all || priorityFilter != .all || masteredFilter != .all
-    }
-
-    private var hasNarrowingFilterActive: Bool {
-        !searchQuery.dsTrimmed.isEmpty || priorityFilter != .all || navigationFilter != .all
+    private func cancelSearchCoalesce() {
+        searchCoalesceTask?.cancel()
+        searchCoalesceTask = nil
     }
 
     private func resetFilters(includeMastered: Bool) {
+        cancelSearchCoalesce()
         enqueuePendingNoteFlushIfNeeded()
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
-        searchQuery = ""
-        isSearchExpanded = false
-        isSearchFieldFocused = false
+        (searchQuery, appliedSearchQuery, isSearchExpanded, isSearchFieldFocused, priorityFilter) = ("", "", false, false, .all)
         ClipsOverlayHelpers.clearFirstResponder()
-        priorityFilter = .all
         let willReload = navigationFilter != .all || (includeMastered && masteredFilter != .all)
         if navigationFilter != .all { navigationFilter = .all }
         if includeMastered && masteredFilter != .all { masteredFilter = .all }
@@ -303,96 +314,58 @@ public struct VocabClipsView: View {
         }
     }
 
-    private func resetAllFilters() { resetFilters(includeMastered: true) }
-    private func resetActiveFilters() { resetFilters(includeMastered: false) }
-
-    private var consolidateButtonTooltip: String {
-        if !data.hasConsolidatableClips {
-            if data.scopeAllStatusCount == 0 {
-                return "当前范围暂无词句，请在复盘或刷题中划词收录"
-            }
-            return "当前范围词句已全部掌握，满 \(StudyClipConsolidationEngine.longTermSpotCheckDays) 天后将自动进入远期抽查"
-        }
-        if data.readyDueCount > 0 {
-            return "开始巩固当前范围（\(data.readyDueCount) 项待巩固）"
-        }
-        if data.coolingDownCount > 0 {
-            return "当前范围有 \(data.coolingDownCount) 项冷却中（最快 \(data.earliestNextReadyDays ?? 1) 天后复验），点击可提前加练"
-        }
-        return "开始巩固当前范围"
-    }
-
     @ViewBuilder
     private func emptyClipsView(layout: DSEmptyState.Layout) -> some View {
-        let trimmedQuery = searchQuery.dsTrimmed
+        let trimmedQuery = appliedSearchQuery
         if let loadErr = loadErrorMessage, data.rowModels.isEmpty {
-            ClipsEmptyStateView(
-                icon: .warning,
-                title: "词句读取失败",
-                subtitle: loadErr,
-                layout: layout,
-                primaryTitle: "重新加载",
-                primaryAction: { reloadClipsAsync(preserveSelection: true) }
-            )
+            ClipsEmptyStateView(icon: .warning, title: "词句读取失败", subtitle: loadErr, layout: layout, primaryTitle: "重新加载") {
+                reloadClipsAsync(preserveSelection: true)
+            }
         } else if !trimmedQuery.isEmpty {
             let clipped = ClipsHelpers.truncatedLabel(trimmedQuery, maxChars: 24)
             ClipsEmptyStateView(
-                icon: .searchNormal,
-                title: "未找到匹配词句",
-                subtitle: "在「\(currentScopeDisplayName)」下没有包含「\(clipped)」的记录。",
-                layout: layout,
+                icon: .searchNormal, title: "未找到匹配词句",
+                subtitle: "在「\(currentScopeDisplayName)」下没有包含「\(clipped)」的记录。", layout: layout,
                 secondaryTitle: hasExtraFilterActive ? "重置全部筛选" : nil,
-                secondaryAction: hasExtraFilterActive ? resetAllFilters : nil,
-                primaryTitle: "清除搜索",
-                primaryAction: clearAndCloseSearch
+                secondaryAction: hasExtraFilterActive ? { resetFilters(includeMastered: true) } : nil,
+                primaryTitle: "清除搜索", primaryAction: clearAndCloseSearch
             )
         } else if priorityFilter != .all {
             ClipsEmptyStateView(
-                icon: .frame5,
-                title: Self.priorityEmptyTitles[priorityFilter] ?? "暂无词句",
+                icon: .frame5, title: Self.priorityEmptyTitles[priorityFilter] ?? "暂无词句",
                 subtitle: "当前范围内共有 \(data.totalCount) 条词句，切换权重即可浏览全部。",
-                layout: layout,
-                primaryTitle: "显示全部权重",
-                primaryAction: { selectPriorityFilter(.all) }
-            )
+                layout: layout, primaryTitle: "显示全部权重"
+            ) { selectPriorityFilter(.all) }
         } else if navigationFilter != .all {
-            let statusSuffix = masteredFilter == .all ? "" : masteredFilter.displayName
+            let suffix = masteredFilter == .all ? "" : masteredFilter.displayName
             ClipsEmptyStateView(
-                icon: .frame5,
-                title: "「\(currentScopeDisplayName)」暂无\(statusSuffix)词句",
+                icon: .frame5, title: "「\(currentScopeDisplayName)」暂无\(suffix)词句",
                 subtitle: masteredFilter == .unmastered
                     ? "该来源下的词句可能已掌握，或可切回全部范围浏览。"
                     : "可切回全部词句范围，或切换掌握状态查看。",
                 layout: layout,
                 secondaryTitle: masteredFilter != .all ? "查看全部状态" : nil,
                 secondaryAction: masteredFilter != .all ? { masteredFilter = .all } : nil,
-                primaryTitle: "查看全部词句",
-                primaryAction: { selectNavigationFilter(.all) }
-            )
+                primaryTitle: "查看全部词句"
+            ) { selectNavigationFilter(.all) }
         } else if masteredFilter == .unmastered && data.scopeAllStatusCount > 0 {
             ClipsEmptyStateView(
-                icon: .tickCircle,
-                title: "词句已全部掌握",
+                icon: .tickCircle, title: "词句已全部掌握",
                 subtitle: "共 \(data.scopeAllStatusCount) 条词句已掌握，满 \(StudyClipConsolidationEngine.longTermSpotCheckDays) 天后会自动进入巩固远期抽查。",
-                layout: layout,
-                primaryTitle: "查看已掌握",
-                primaryAction: { masteredFilter = .mastered }
-            )
+                layout: layout, primaryTitle: "查看已掌握"
+            ) { masteredFilter = .mastered }
         } else if masteredFilter == .mastered && data.scopeAllStatusCount > 0 {
             ClipsEmptyStateView(
-                icon: .clock2,
-                title: "暂无已掌握词句",
+                icon: .clock2, title: "暂无已掌握词句",
                 subtitle: "连续 \(StudyClipConsolidationEngine.masteryTargetStreak) 次间隔复验通过后，词句会自动归入已掌握。",
                 layout: layout,
                 secondaryTitle: data.hasConsolidatableClips ? "开始巩固" : nil,
                 secondaryAction: data.hasConsolidatableClips ? { enterConsolidationSprint() } : nil,
-                primaryTitle: "查看未掌握",
-                primaryAction: { masteredFilter = .unmastered }
-            )
+                primaryTitle: "查看未掌握"
+            ) { masteredFilter = .unmastered }
         } else {
             ClipsEmptyStateView(
-                icon: .frame5,
-                title: "词句本还是空的",
+                icon: .frame5, title: "词句本还是空的",
                 subtitle: "在「复盘」阅读原文、听力脚本、作文范文，或在「刷题」页面划选生词、短语或整句，即可收入此处并开启间隔巩固。",
                 layout: layout
             )
@@ -410,83 +383,10 @@ public struct VocabClipsView: View {
             }
             if !isLoadingInitialClips {
                 masterDetailSplitPane(isSplitVisible: showSplit)
-                    .opacity(showSplit ? 1 : 0)
-                    .allowsHitTesting(showSplit)
-                    .accessibilityHidden(!showSplit)
-                    .zIndex(0)
+                    .opacity(showSplit ? 1 : 0).allowsHitTesting(showSplit).accessibilityHidden(!showSplit).zIndex(0)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func masteredTabTooltip(for filter: ClipMasteredFilter) -> String {
-        switch filter {
-        case .unmastered: return "待巩固与冷却中的词句"
-        case .mastered: return "连续 \(StudyClipConsolidationEngine.masteryTargetStreak) 次间隔复验通过的词句"
-        case .all: return "当前范围内的全部词句"
-        }
-    }
-
-    private var browseToolbar: some View {
-        DSPageToolbar {
-            HStack(spacing: DS.Space.s2) {
-                DesktopMenuButton(
-                    title: currentScopeDisplayName, maxWidth: nil,
-                    debugId: "clips-scope-menu", alignment: .leading,
-                    tooltip: "筛选范围：\(currentScopeDisplayName)"
-                ) {
-                    let plan = DesktopMenuDebugBridge.shared.isDebugOverlayEnabled
-                        ? ClipsScopeMenuBuilder.preparePlan(
-                            totalCount: data.totalCount, skillGroups: data.skillSourceGroups, forceBookHierarchy: true
-                        )
-                        : data.scopeMenuPlan
-                    return ClipsScopeMenuBuilder.buildNodes(
-                        from: plan, selectedFilter: navigationFilter, onSelectFilter: selectNavigationFilter
-                    )
-                }
-                ClipsToolbarSearchButtonLeaf(
-                    revealState: searchRevealBox.value,
-                    isSearchBarVisible: isSearchBarVisible,
-                    captureForceHoverReveal: captureForceHoverReveal,
-                    tooltip: ClipsShortcutText.withKey("搜索词句", ClipsShortcutText.key(for: .searchClips))
-                ) {
-                    if isSearchBarVisible && searchQuery.isEmpty { clearAndCloseSearch() } else { openSearch(seedText: nil) }
-                }
-            }
-            .frame(maxWidth: 240, alignment: .leading)
-        } center: {
-            FlatTabs(
-                items: ClipMasteredFilter.allCases,
-                selection: Binding(get: { masteredFilter }, set: {
-                    guard masteredFilter != $0 else { return }
-                    let previous = masteredFilter
-                    enqueuePendingNoteFlushIfNeeded()
-                    masteredFilter = $0
-                    recordClipAction("filter_mastered", entityId: $0.rawValue, meta: ["from": previous.rawValue, "to": $0.rawValue])
-                }),
-                tooltip: masteredTabTooltip(for:),
-                title: \.displayName
-            )
-            .fixedSize()
-        } trailing: {
-            HStack(spacing: DS.Space.s3) {
-                DesktopMenuButton(
-                    title: ClipsPriorityMenuBuilder.toolbarButtonTitle(priorityFilter: priorityFilter, sortOrder: sortOrder),
-                    maxWidth: nil, debugId: "clips-priority-menu", alignment: .trailing,
-                    tooltip: ClipsPriorityMenuBuilder.toolbarTooltip(priorityFilter: priorityFilter, sortOrder: sortOrder)
-                ) {
-                    ClipsPriorityMenuBuilder.buildFilterAndSortNodes(
-                        priorityFilter: priorityFilter, sortOrder: sortOrder, counts: data.priorityCounts,
-                        onSelectPriorityFilter: selectPriorityFilter, onSelectSortOrder: selectSortOrder
-                    )
-                }
-                DSPrimaryButton(
-                    "开始巩固", icon: .play3, compact: true,
-                    isDisabled: !data.hasConsolidatableClips, tooltip: consolidateButtonTooltip
-                ) { enterConsolidationSprint() }
-            }
-        }
-        .onHover { searchRevealBox.value.setHovered($0, source: 0) }
     }
 
     private func reloadAfterFilterChange() {
@@ -532,20 +432,33 @@ public struct VocabClipsView: View {
         )
         let rightVersion = ClipsRightPaneVersion(
             selectedClip: activeSelectedClip, isActive: isSplitActive, captureForceHoverReveal: captureForceHoverReveal,
-            isSearchEmptyInSplit: isSearchEmptyInSplit, searchQuery: searchQuery, masteredFilter: masteredFilter,
-            navigationFilter: navigationFilter, priorityFilter: priorityFilter, totalCount: data.totalCount
+            isSearchEmptyInSplit: isSearchEmptyInSplit, searchQuery: isSearchEmptyInSplit ? appliedSearchQuery : "",
+            masteredFilter: masteredFilter, navigationFilter: navigationFilter, priorityFilter: priorityFilter, totalCount: data.totalCount
         )
+        let forcedHoverRowId = captureForceHoverReveal
+            ? (filteredRowModels.first { $0.id != activeSelectedClip?.id }?.id ?? activeSelectedClip?.id) : nil
+
         return ReviewSplitContainer(
             minLeftWidth: 280, minRightWidth: 420, defaultRatio: 0.32, ratioStorageKey: "ielts.clips.splitRatio.twoPane",
             isActive: isSplitActive, leftVersion: leftVersion, rightVersion: rightVersion
         ) {
-            clipListPane
+            ClipsListPaneView(
+                visibleModels: filteredRowModels, activeSelectedId: activeSelectedClip?.id, forcedHoverRowId: forcedHoverRowId,
+                totalCount: data.totalCount, isSearchBarVisible: isSearchBarVisible,
+                hasNarrowingFilterActive: hasNarrowingFilterActive, priorityFilter: priorityFilter,
+                appliedSearchQuery: appliedSearchQuery,
+                listScrollToken: listScrollToken, listScrollTargetId: listScrollTargetId, listScrollAnchor: listScrollAnchor,
+                searchQuery: $searchQuery, isSearchFieldFocused: $isSearchFieldFocused,
+                searchClearTooltip: ClipsShortcutText.withKey("清除搜索", ClipsShortcutText.key(for: .cancelOrBack)),
+                searchRevealState: searchRevealBox.value, callbacks: callbacks,
+                emptyContent: { emptyClipsView(layout: .compact) }
+            )
         } right: {
             if let clip = activeSelectedClip {
                 ClipDetailPlaybackHost(
                     clip: clip, speechPlayer: speechPlayer, isActive: isSplitActive,
                     forceHeaderReveal: captureForceHoverReveal, detailCommands: detailCommandBox,
-                    noteFlusher: noteFlusher, onSaveNote: persistNoteAsync, actions: itemActions
+                    noteFlusher: noteFlusher, onSaveNote: persistNoteAsync, callbacks: callbacks
                 )
             } else if isSearchEmptyInSplit {
                 emptyClipsView(layout: .full).background(DS.Color.canvas)
@@ -553,111 +466,6 @@ public struct VocabClipsView: View {
                 DS.Color.canvas
             }
         }
-    }
-
-    @ViewBuilder
-    private func listFilterSummaryRow(visibleCount: Int) -> some View {
-        if hasNarrowingFilterActive {
-            let trimmed = searchQuery.dsTrimmed
-            let countLabel: String = {
-                if !trimmed.isEmpty {
-                    return "匹配 \(visibleCount) / \(data.totalCount) 条"
-                }
-                if priorityFilter != .all {
-                    let tier = priorityFilter.priorityValue?.displayName ?? priorityFilter.displayName
-                    return "\(tier) · \(visibleCount) / \(data.totalCount) 条"
-                }
-                return "\(visibleCount) 条"
-            }()
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text(countLabel)
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: DS.Space.s2)
-                DSTextButton(
-                    "重置", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20,
-                    tooltip: "清除当前搜索与筛选", action: resetActiveFilters
-                )
-            }
-            .padding(.horizontal, DS.Space.s6)
-            .padding(.vertical, DS.Space.s1)
-        }
-    }
-
-    private var clipListPane: some View {
-        let visibleModels = filteredRowModels
-        let activeSelectedId = selectedClip?.id
-        let forcedHoverRowId = captureForceHoverReveal
-            ? (visibleModels.first { $0.id != activeSelectedId }?.id ?? activeSelectedId) : nil
-        let actions = itemActions
-
-        return VStack(spacing: 0) {
-            if isSearchBarVisible {
-                DSInputField(
-                    text: $searchQuery, placeholder: "搜索词句、原句、释义或备注", icon: .searchNormal, size: .regular,
-                    showsClearButton: true,
-                    clearTooltip: ClipsShortcutText.withKey("清除搜索", ClipsShortcutText.key(for: .cancelOrBack)),
-                    onClear: clearAndCloseSearch, onSubmit: {
-                        isSearchFieldFocused = false
-                        let q = searchQuery.dsTrimmed
-                        if !q.isEmpty {
-                            recordClipAction("search_query", meta: ["query_len": "\(q.count)", "result_count": "\(filteredRowModels.count)"])
-                        }
-                    }
-                )
-                .focused($isSearchFieldFocused)
-                .padding(.horizontal, DS.Space.s6)
-                .padding(.vertical, DS.Space.s2)
-                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
-            }
-            listFilterSummaryRow(visibleCount: visibleModels.count)
-            if visibleModels.isEmpty {
-                VStack(spacing: 0) {
-                    if !isSearchBarVisible {
-                        emptyClipsView(layout: .compact)
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { scrollProxy in
-                    ScrollView(.vertical) {
-                        LazyVStack(spacing: DS.Space.s1) {
-                            ForEach(visibleModels) { rowModel in
-                                ClipCompactListRow(
-                                    model: rowModel, isSelected: activeSelectedId == rowModel.id,
-                                    forceHoverReveal: forcedHoverRowId == rowModel.id,
-                                    onSelect: { selectClip($0, trigger: "row") },
-                                    onPlayTerm: {
-                                        speechPlayer.playBrowseTerm(
-                                            clipId: $0.id, text: $0.speakableTermText, isFullSentence: $0.isFullSentence
-                                        )
-                                    },
-                                    onPlaySentence: { speechPlayer.playBrowseSentence(clipId: $0.id, text: $0.contextSentence) },
-                                    actions: actions
-                                )
-                                .equatable()
-                                .id(rowModel.id)
-                            }
-                        }
-                        .padding(.horizontal, DS.Space.s6)
-                        .padding(.vertical, DS.Space.s2)
-                    }
-                    .onChange(of: listScrollToken) { _, _ in
-                        guard let targetId = listScrollTargetId else { return }
-                        let anchor = listScrollAnchor
-                        dsWithMotion(reduceMotion: reduceMotion) { scrollProxy.scrollTo(targetId, anchor: anchor) }
-                    }
-                }
-            }
-        }
-        .clipped()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DS.Color.canvas)
-        .onHover { searchRevealBox.value.setHovered($0, source: 1) }
-        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isSearchBarVisible)
     }
 
     private func recordClipAction(
@@ -670,45 +478,51 @@ public struct VocabClipsView: View {
         )
     }
 
-    private static func navigationFilterLabel(_ filter: ClipNavigationFilter) -> String {
-        switch filter {
-        case .all: "all"
-        case .skill(let skill): "skill:\(skill.rawValue)"
-        case .source(let skill, let source): "source:\(skill.rawValue):\(source)"
-        case .unclassified(let skill): "unclassified:\(skill.rawValue)"
-        }
-    }
-
     private func openSearch(seedText: String?) {
         let wasVisible = isSearchBarVisible
         if let seedText, !seedText.isEmpty { searchQuery.append(seedText) }
         isSearchExpanded = true
-        if !wasVisible {
-            recordClipAction("search_open", meta: ["seeded": (seedText?.isEmpty == false) ? "1" : "0"])
-        }
-        Task { @MainActor in
-            await Task.yield()
-            isSearchFieldFocused = true
+        if !wasVisible { recordClipAction("search_open", meta: ["seeded": (seedText?.isEmpty == false) ? "1" : "0"]) }
+        Task { @MainActor in await Task.yield(); isSearchFieldFocused = true }
+    }
+
+    private func submitSearchQuery() {
+        cancelSearchCoalesce()
+        recomputeFilteredRows()
+        isSearchFieldFocused = false
+        let q = searchQuery.dsTrimmed
+        if !q.isEmpty {
+            recordClipAction("search_query", meta: ["query_len": "\(q.count)", "result_count": "\(filteredRowModels.count)"])
         }
     }
 
     private func clearAndCloseSearch() {
+        cancelSearchCoalesce()
         let hadQuery = !searchQuery.dsTrimmed.isEmpty
-        if hadQuery || isSearchExpanded {
-            recordClipAction("search_clear", meta: ["had_query": hadQuery ? "1" : "0"])
-        }
-        searchQuery = ""
-        isSearchExpanded = false
-        isSearchFieldFocused = false
+        if hadQuery || isSearchExpanded { recordClipAction("search_clear", meta: ["had_query": hadQuery ? "1" : "0"]) }
+        (searchQuery, isSearchExpanded, isSearchFieldFocused) = ("", false, false)
         ClipsOverlayHelpers.clearFirstResponder()
         recomputeFilteredRows()
         requestListScroll(to: selectedClip?.id, anchor: .center)
     }
 
+    private func scheduleSearchFilterUpdate() {
+        cancelSearchCoalesce()
+        if searchQuery.dsTrimmed.isEmpty || data.rowModels.count < Self.searchCoalesceThreshold {
+            recomputeFilteredRows()
+            return
+        }
+        searchCoalesceTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.searchCoalesceDelayNs)
+            guard !Task.isCancelled else { return }
+            searchCoalesceTask = nil
+            recomputeFilteredRows()
+        }
+    }
+
     private func requestListScroll(to clipId: Int64?, anchor: UnitPoint? = .center) {
         guard let clipId else { return }
-        listScrollTargetId = clipId
-        listScrollAnchor = anchor
+        (listScrollTargetId, listScrollAnchor) = (clipId, anchor)
         listScrollToken &+= 1
     }
 
@@ -725,15 +539,15 @@ public struct VocabClipsView: View {
 
     private func recomputeFilteredRows(bumpRevision: Bool = true) {
         let trimmed = searchQuery.dsTrimmed
-        if trimmed.isEmpty && priorityFilter == .all {
-            filteredRowModels = data.rowModels
-            filteredRowIds = nil
+        appliedSearchQuery = trimmed
+        let lowerQuery = trimmed.lowercased()
+        if lowerQuery.isEmpty && priorityFilter == .all {
+            (filteredRowModels, filteredRowIds) = (data.rowModels, nil)
         } else {
             let matched = data.rowModels.filter {
-                priorityFilter.matches($0.clip.priority) && (trimmed.isEmpty || $0.matchesSearch(trimmed))
+                priorityFilter.matches($0.clip.priority) && (lowerQuery.isEmpty || $0.matchesSearch(lowerQuery))
             }
-            filteredRowModels = matched
-            filteredRowIds = Set(matched.map(\.id))
+            (filteredRowModels, filteredRowIds) = (matched, Set(matched.map(\.id)))
         }
         if bumpRevision { filteredRowsRevision &+= 1 }
     }
@@ -748,8 +562,7 @@ public struct VocabClipsView: View {
         let prefs = WorkbenchPreferencesStore.shared
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
 
-        let searchBinding = prefs.binding(for: .searchClips)
-        if (!isTextInputFocused || searchBinding.isSafeWhileTyping), prefs.matches(.searchClips, event: event) {
+        if (!isTextInputFocused || prefs.binding(for: .searchClips).isSafeWhileTyping), prefs.matches(.searchClips, event: event) {
             return ClipsHelpers.consume { openSearch(seedText: nil) }
         }
         if isSearchFieldFocused && prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused || isSearchFieldFocused) {
@@ -758,9 +571,7 @@ public struct VocabClipsView: View {
         guard !isTextInputFocused else { return false }
         if prefs.matchesCancel(event, isTextInputFocused: false) && isSearchBarVisible { return ClipsHelpers.consume(clearAndCloseSearch) }
         if prefs.matchesReplaySentence(event) { return playSelected(sentence: true) }
-        if prefs.matchesReplayAudio(event, isTextInputFocused: false, requireCommandForBareKey: true) {
-            return playSelected(sentence: false)
-        }
+        if prefs.matchesReplayAudio(event, isTextInputFocused: false, requireCommandForBareKey: true) { return playSelected(sentence: false) }
         if selectedClip != nil && prefs.matches(.lookupDictionary, event: event) {
             return ClipsHelpers.consume { detailCommandBox.dictionaryLookupTriggerToken &+= 1 }
         }
@@ -794,8 +605,7 @@ public struct VocabClipsView: View {
     private func stepSelection(by delta: Int) -> Bool {
         let visible = filteredRowModels
         guard !visible.isEmpty else { return false }
-        let idx = selectedClip
-            .flatMap { cur in visible.firstIndex { $0.id == cur.id } }
+        let idx = selectedClip.flatMap { cur in visible.firstIndex { $0.id == cur.id } }
             .map { min(max($0 + delta, 0), visible.count - 1) } ?? 0
         selectClip(visible[idx].id, trigger: "keyboard")
         return true
@@ -818,11 +628,20 @@ public struct VocabClipsView: View {
         if trigger != "row" { requestListScroll(to: targetClipId, anchor: trigger == "keyboard" ? nil : .center) }
     }
 
+    private func selectMasteredFilter(_ next: ClipMasteredFilter) {
+        guard masteredFilter != next else { return }
+        let previous = masteredFilter
+        enqueuePendingNoteFlushIfNeeded()
+        masteredFilter = next
+        recordClipAction("filter_mastered", entityId: next.rawValue, meta: ["from": previous.rawValue, "to": next.rawValue])
+    }
+
     private func selectNavigationFilter(_ filter: ClipNavigationFilter) {
         guard navigationFilter != filter else { return }
         enqueuePendingNoteFlushIfNeeded()
         navigationFilter = filter
-        recordClipAction("filter_scope", entityId: Self.navigationFilterLabel(filter), meta: ["scope": Self.navigationFilterLabel(filter)])
+        let label = ClipsHelpers.scopeLabel(for: filter)
+        recordClipAction("filter_scope", entityId: label, meta: ["scope": label])
     }
 
     private func selectPriorityFilter(_ filter: ClipPriorityFilter) {
@@ -856,21 +675,17 @@ public struct VocabClipsView: View {
     private func resortLoadedModels(using order: ClipSortOrder) {
         guard !Self.isRowListSorted(data.rowModels, by: order) else { return }
         let sortedRows = data.rowModels.sorted { order.areInIncreasingOrder($0.clip, $1.clip) }
-        data.rowModels = sortedRows
-        data.rowIndexById = Self.buildRowIndex(for: sortedRows)
+        (data.rowModels, data.rowIndexById) = (sortedRows, Self.buildRowIndex(for: sortedRows))
         clipsEpoch &+= 1
         recomputeFilteredRows()
     }
 
-    private nonisolated static func consolidationSummary(
-        for clips: [StudyClip], now: Date = Date()
-    ) -> (hasConsolidatable: Bool, readyDue: Int, coolingDown: Int, earliestDays: Int?) {
+    private nonisolated static func consolidationSummary(for clips: [StudyClip], now: Date = Date()) -> ConsolidationSummarySnapshot {
         let queue = StudyClipConsolidationEngine.buildSprintQueue(
             clips: clips, maxCount: max(1, clips.count), now: now, includeEarlyCooldown: false
         )
         let readyDue = queue.readyUnmasteredCount + queue.eligibleSpotCheckCount
-        let hasAny = readyDue > 0 || queue.coolingDownCount > 0
-        return (hasAny, readyDue, queue.coolingDownCount, queue.earliestNextReadyDays)
+        return (readyDue > 0 || queue.coolingDownCount > 0, readyDue, queue.coolingDownCount, queue.earliestNextReadyDays)
     }
 
     private nonisolated static func isClipConsolidatable(_ clip: StudyClip, now: Date) -> Bool {
@@ -902,10 +717,7 @@ public struct VocabClipsView: View {
         loadGeneration &+= 1
         let generation = loadGeneration
         loadTask?.cancel()
-        let db = databaseManager
-        let mastered = masteredFilter
-        let requestedFilter = navigationFilter
-        let currentSortOrder = sortOrder
+        let (db, mastered, requestedFilter, currentSortOrder) = (databaseManager, masteredFilter, navigationFilter, sortOrder)
         let forceBook = DesktopMenuDebugBridge.shared.isDebugOverlayEnabled
 
         loadTask = Task { @MainActor in
@@ -917,25 +729,16 @@ public struct VocabClipsView: View {
                     var fetched = try fetch(requestedFilter)
                     let resolved = Self.validateNavigationFilter(requestedFilter, against: fetched.skillSourceGroups)
                     if resolved != requestedFilter { fetched = try fetch(resolved) }
-                    let now = Date()
                     let scopeClips = mastered == .all ? fetched.clips : try db.fetchClipsForConsolidation(filter: resolved)
-                    let summary = Self.consolidationSummary(for: scopeClips, now: now)
-                    let libraryCount: Int
-                    if scopeClips.isEmpty && resolved != .all {
-                        libraryCount = try db.fetchClipsForConsolidation(filter: .all).count
-                    } else {
-                        libraryCount = max(scopeClips.count, fetched.totalCount)
-                    }
+                    let summary = Self.consolidationSummary(for: scopeClips)
+                    let libraryCount = (scopeClips.isEmpty && resolved != .all)
+                        ? try db.fetchClipsForConsolidation(filter: .all).count
+                        : max(scopeClips.count, fetched.totalCount)
                     let models = fetched.clips.map(CompactClipRowModel.build(from:))
                     let snap = BrowseDataSnapshot(
-                        totalCount: fetched.totalCount,
-                        scopeAllStatusCount: scopeClips.count,
-                        libraryTotalCount: libraryCount,
-                        readyDueCount: summary.readyDue,
-                        coolingDownCount: summary.coolingDown,
-                        earliestNextReadyDays: summary.earliestDays,
-                        skillSourceGroups: fetched.skillSourceGroups,
-                        rowModels: models, rowIndexById: Self.buildRowIndex(for: models),
+                        totalCount: fetched.totalCount, scopeAllStatusCount: scopeClips.count, libraryTotalCount: libraryCount,
+                        readyDueCount: summary.readyDue, coolingDownCount: summary.coolingDown, earliestNextReadyDays: summary.earliestDays,
+                        skillSourceGroups: fetched.skillSourceGroups, rowModels: models, rowIndexById: Self.buildRowIndex(for: models),
                         scopeMenuPlan: ClipsScopeMenuBuilder.preparePlan(
                             totalCount: fetched.totalCount, skillGroups: fetched.skillSourceGroups, forceBookHierarchy: forceBook
                         ),
@@ -945,12 +748,9 @@ public struct VocabClipsView: View {
                     return (data: snap, resolvedFilter: resolved)
                 }
                 guard !Task.isCancelled, generation == loadGeneration else { return }
-                isLoadingInitialClips = false
-                loadErrorMessage = nil
-                inlineErrorBanner = nil
+                (isLoadingInitialClips, loadErrorMessage, inlineErrorBanner) = (false, nil, nil)
                 if payload.resolvedFilter != navigationFilter {
-                    ignoreNextNavigationFilterChange = payload.resolvedFilter
-                    navigationFilter = payload.resolvedFilter
+                    (ignoreNextNavigationFilterChange, navigationFilter) = (payload.resolvedFilter, payload.resolvedFilter)
                 }
                 applyDataSnapshot(payload.data)
                 let keepCurrent = preserveSelection && (selectedClipId.map {
@@ -960,15 +760,10 @@ public struct VocabClipsView: View {
                 if scrollToSelectionOnComplete { requestListScroll(to: selectedClip?.id, anchor: .center) }
             } catch {
                 guard !Task.isCancelled, generation == loadGeneration else { return }
-                isLoadingInitialClips = false
-                loadErrorMessage = error.localizedDescription
-                if !data.rowModels.isEmpty {
-                    inlineErrorBanner = BrowseInlineError(
-                        message: "词句读取失败：\(error.localizedDescription)",
-                        retryAction: { reloadClipsAsync(preserveSelection: true) }
-                    )
-                }
-                onShowNotice?("词句读取失败：\(error.localizedDescription)", .error)
+                (isLoadingInitialClips, loadErrorMessage) = (false, error.localizedDescription)
+                let errMsg = "词句读取失败：\(error.localizedDescription)"
+                if !data.rowModels.isEmpty { inlineErrorBanner = BrowseInlineError(message: errMsg) { reloadClipsAsync(preserveSelection: true) } }
+                onShowNotice?(errMsg, .error)
             }
         }
     }
@@ -994,11 +789,7 @@ public struct VocabClipsView: View {
     private func updateOptimisticConsolidatableFlag(capturedMastered: ClipMasteredFilter) -> Bool {
         let now = Date()
         if capturedMastered == .all {
-            let summary = Self.consolidationSummary(for: data.rowModels.map(\.clip), now: now)
-            data.hasConsolidatableClips = summary.hasConsolidatable
-            data.readyDueCount = summary.readyDue
-            data.coolingDownCount = summary.coolingDown
-            data.earliestNextReadyDays = summary.earliestDays
+            applyCheckedConsolidatable(Self.consolidationSummary(for: data.rowModels.map(\.clip), now: now))
             return false
         }
         if data.rowModels.contains(where: { Self.isClipConsolidatable($0.clip, now: now) }) {
@@ -1006,10 +797,7 @@ public struct VocabClipsView: View {
             return true
         }
         if capturedMastered == .unmastered {
-            data.hasConsolidatableClips = false
-            data.readyDueCount = 0
-            data.coolingDownCount = 0
-            data.earliestNextReadyDays = nil
+            applyCheckedConsolidatable((false, 0, 0, nil))
             return true
         }
         return data.hasConsolidatableClips
@@ -1019,23 +807,17 @@ public struct VocabClipsView: View {
         let trimmed = note.dsTrimmed
         let previousClip = isDetached ? nil : rowModel(for: clipId)?.clip
         if let previousClip {
-            let needsRowBump = !searchQuery.dsTrimmed.isEmpty || previousClip.meaning.dsTrimmed.isEmpty
-            applyUpdatedClipInPlace(ClipsHelpers.updating(previousClip, note: trimmed), bumpEpoch: needsRowBump)
+            applyUpdatedClipInPlace(
+                ClipsHelpers.updating(previousClip, note: trimmed),
+                bumpEpoch: !searchQuery.dsTrimmed.isEmpty || previousClip.meaning.dsTrimmed.isEmpty
+            )
         }
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({
-            try db.updateStudyClipNote(id: clipId, note: trimmed)
-        }, onComplete: { result in
+        ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
             switch result {
             case .success(let saved):
-                recordClipAction(
-                    "save_note", entityType: "clip", entityId: "\(clipId)",
-                    meta: ["has_note": saved.note.isEmpty ? "0" : "1"]
-                )
-                if isDetached {
-                    noteFlusher.markPersisted(saved.note, for: clipId)
-                    return
-                }
+                recordClipAction("save_note", entityType: "clip", entityId: "\(clipId)", meta: ["has_note": saved.note.isEmpty ? "0" : "1"])
+                if isDetached { noteFlusher.markPersisted(saved.note, for: clipId); return }
                 let latestDraft = noteFlusher.activeClipId == clipId ? noteFlusher.draftNote.dsTrimmed : nil
                 if latestDraft == nil || latestDraft == saved.note {
                     noteFlusher.markPersisted(saved.note, for: clipId)
@@ -1064,8 +846,7 @@ public struct VocabClipsView: View {
 
         if resortIfNeeded && sortOrder == .priorityFirst && updatedRows.count > 1 {
             let beforeOK = (rowIdx == 0) || !sortOrder.areInIncreasingOrder(updatedRow.clip, updatedRows[rowIdx - 1].clip)
-            let afterOK = (rowIdx == updatedRows.count - 1)
-                || !sortOrder.areInIncreasingOrder(updatedRow.clip, updatedRows[rowIdx + 1].clip)
+            let afterOK = (rowIdx == updatedRows.count - 1) || !sortOrder.areInIncreasingOrder(updatedRow.clip, updatedRows[rowIdx + 1].clip)
             if !(beforeOK && afterOK) {
                 updatedRows.remove(at: rowIdx)
                 let insertIdx = updatedRows.partitionPoint { sortOrder.areInIncreasingOrder(updatedRow.clip, $0.clip) }
@@ -1073,7 +854,6 @@ public struct VocabClipsView: View {
                 data.rowIndexById = Self.buildRowIndex(for: updatedRows)
             }
         }
-
         data.rowModels = updatedRows
         if previousPriority != saved.priority {
             data.priorityCounts = data.priorityCounts.replacingPriority(from: previousPriority, to: saved.priority)
@@ -1094,9 +874,7 @@ public struct VocabClipsView: View {
             data.scopeAllStatusCount = max(0, data.scopeAllStatusCount - 1)
             data.libraryTotalCount = max(0, data.libraryTotalCount - 1)
         }
-        data.skillSourceGroups = updatedGroups
-        data.rowModels = updatedRows
-        data.rowIndexById = Self.buildRowIndex(for: updatedRows)
+        (data.skillSourceGroups, data.rowModels, data.rowIndexById) = (updatedGroups, updatedRows, Self.buildRowIndex(for: updatedRows))
         data.scopeMenuPlan = ClipsScopeMenuBuilder.preparePlan(
             totalCount: data.totalCount, skillGroups: updatedGroups,
             forceBookHierarchy: DesktopMenuDebugBridge.shared.isDebugOverlayEnabled
@@ -1111,8 +889,7 @@ public struct VocabClipsView: View {
     private func updateClipPriorityAsync(_ clip: StudyClip, priority: StudyClipPriority) {
         guard clip.priority != priority else { return }
         if noteFlusher.activeClipId == clip.id { enqueuePendingNoteFlushIfNeeded() }
-        let previousSelectedId = selectedClipId
-        let previousVisibleIdx = filteredRowModels.firstIndex { $0.id == clip.id }
+        let previousSelectedId = selectedClipId, previousVisibleIdx = filteredRowModels.firstIndex { $0.id == clip.id }
         let nextGen = (priorityMutationGenerations[clip.id] ?? 0) &+ 1
         priorityMutationGenerations[clip.id] = nextGen
         if priorityInFlightBaseline[clip.id] == nil { priorityInFlightBaseline[clip.id] = clip.priority }
@@ -1126,9 +903,7 @@ public struct VocabClipsView: View {
         }
 
         let db = databaseManager
-        ClipAsyncWriteQueue.shared.enqueueDetached({
-            try db.updateStudyClipPriority(id: clip.id, priority: priority)
-        }, onComplete: { result in
+        ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipPriority(id: clip.id, priority: priority) }, onComplete: { result in
             let isLatest = (priorityMutationGenerations[clip.id] == nextGen)
             switch result {
             case .success(let saved):
@@ -1140,9 +915,7 @@ public struct VocabClipsView: View {
                     priorityInFlightBaseline.removeValue(forKey: clip.id)
                     applyUpdatedClipInPlace(saved, resortIfNeeded: true, bumpEpoch: false)
                     inlineErrorBanner = nil
-                    if hiddenByPriorityFilter {
-                        onShowNotice?("已设为\(saved.priority.displayName)（已移出当前权重筛选）", .info)
-                    }
+                    if hiddenByPriorityFilter { onShowNotice?("已设为\(saved.priority.displayName)（已移出当前权重筛选）", .info) }
                 } else {
                     priorityInFlightBaseline[clip.id] = saved.priority
                 }
@@ -1198,8 +971,6 @@ public struct VocabClipsView: View {
         }
     }
 
-    private typealias ConsolidationSummarySnapshot = (hasConsolidatable: Bool, readyDue: Int, coolingDown: Int, earliestDays: Int?)
-
     private nonisolated static func checkConsolidatableIfNeeded(
         db: DatabaseManager, filter: ClipNavigationFilter, needed: Bool
     ) throws -> ConsolidationSummarySnapshot? {
@@ -1208,10 +979,7 @@ public struct VocabClipsView: View {
 
     private func applyCheckedConsolidatable(_ checked: ConsolidationSummarySnapshot?) {
         guard let checked else { return }
-        data.hasConsolidatableClips = checked.hasConsolidatable
-        data.readyDueCount = checked.readyDue
-        data.coolingDownCount = checked.coolingDown
-        data.earliestNextReadyDays = checked.earliestDays
+        (data.hasConsolidatableClips, data.readyDueCount, data.coolingDownCount, data.earliestNextReadyDays) = checked
     }
 
     private func mutateClipMasteryAsync(_ clip: StudyClip, markMastered: Bool) {
@@ -1231,9 +999,7 @@ public struct VocabClipsView: View {
         } else {
             needsCheck = true
             data.hasConsolidatableClips = true
-            if !ClipConsolidationReadiness.evaluate(for: clip).isAccented {
-                data.readyDueCount += 1
-            }
+            if !ClipConsolidationReadiness.evaluate(for: clip).isAccented { data.readyDueCount += 1 }
         }
         let db = databaseManager
         ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: ConsolidationSummarySnapshot?) in
@@ -1249,17 +1015,13 @@ public struct VocabClipsView: View {
                 retryAction: { mutateClipMasteryAsync(clip, markMastered: markMastered) },
                 onSuccessInScope: {
                     if ctx.mastered != removeWhen { applyUpdatedClipInPlace($0.saved, bumpEpoch: false) }
-                    if let checked = $0.checked {
-                        applyCheckedConsolidatable(checked)
-                    } else if !markMastered {
-                        data.hasConsolidatableClips = true
-                    }
+                    if let checked = $0.checked { applyCheckedConsolidatable(checked) }
+                    else if !markMastered { data.hasConsolidatableClips = true }
                 },
                 onSuccessAlways: { _ in
                     recordClipAction(
                         markMastered ? "mark_mastered" : "reset_progress",
-                        entityType: "clip", entityId: "\(clip.id)",
-                        meta: ["skill": clip.skill.rawValue]
+                        entityType: "clip", entityId: "\(clip.id)", meta: ["skill": clip.skill.rawValue]
                     )
                 }
             )
@@ -1282,8 +1044,7 @@ public struct VocabClipsView: View {
         }, onComplete: { result in
             finishScopedMutation(
                 result, context: ctx, successNotice: "已删除词句", errorPrefix: "删除词句失败",
-                retryAction: { deleteClipAsync(clip) },
-                onSuccessInScope: applyCheckedConsolidatable,
+                retryAction: { deleteClipAsync(clip) }, onSuccessInScope: applyCheckedConsolidatable,
                 onSuccessAlways: { _ in
                     recordClipAction("delete", entityType: "clip", entityId: "\(clip.id)", meta: ["skill": clip.skill.rawValue])
                     if wasActiveInFlusher { noteFlusher.clear(ifMatching: clip.id) }
@@ -1304,6 +1065,33 @@ final class ClipsDetailCommandBox: ObservableObject {
 }
 
 @MainActor
+private final class ClipsBrowseCallbackBox {
+    var onSelectClip: (Int64) -> Void = { _ in }
+    var onPlayTerm: (CompactClipRowModel) -> Void = { _ in }
+    var onPlaySentence: (StudyClip) -> Void = { _ in }
+    var onUpdatePriority: (StudyClip, StudyClipPriority) -> Void = { _, _ in }
+    var onMarkMastered: (StudyClip) -> Void = { _ in }
+    var onResetProgress: (StudyClip) -> Void = { _ in }
+    var onRequestDelete: (StudyClip) -> Void = { _ in }
+    var onSelectNavigationFilter: (ClipNavigationFilter) -> Void = { _ in }
+    var onSelectMasteredFilter: (ClipMasteredFilter) -> Void = { _ in }
+    var onSelectPriorityFilter: (ClipPriorityFilter) -> Void = { _ in }
+    var onSelectSortOrder: (ClipSortOrder) -> Void = { _ in }
+    var onToggleSearch: () -> Void = {}
+    var onClearSearch: () -> Void = {}
+    var onSubmitSearch: () -> Void = {}
+    var onResetActiveFilters: () -> Void = {}
+    var onStartConsolidation: () -> Void = {}
+
+    lazy var itemActions: ClipItemActions = ClipItemActions(
+        onUpdatePriority: { [weak self] in self?.onUpdatePriority($0, $1) },
+        onMarkMastered: { [weak self] in self?.onMarkMastered($0) },
+        onResetProgress: { [weak self] in self?.onResetProgress($0) },
+        onRequestDelete: { [weak self] in self?.onRequestDelete($0) }
+    )
+}
+
+@MainActor
 private final class ClipsSearchRevealState: ObservableObject {
     @Published private(set) var isHovered = false
     private var hoveredSources: Set<Int> = []
@@ -1315,10 +1103,179 @@ private final class ClipsSearchRevealState: ObservableObject {
     }
 }
 
+private struct ClipsBrowseToolbarView: View, Equatable {
+    let scopeTitle: String
+    let masteredFilter: ClipMasteredFilter
+    let navigationFilter: ClipNavigationFilter
+    let priorityFilter: ClipPriorityFilter
+    let sortOrder: ClipSortOrder
+    let totalCount: Int
+    let skillSourceGroups: [ClipSkillSourceGroup]
+    let scopeMenuPlan: ClipsScopeMenuPlan
+    let priorityCounts: ClipsPriorityMenuBuilder.PriorityCounts
+    let hasConsolidatableClips, isSearchBarVisible, captureForceHoverReveal: Bool
+    let consolidateTooltip, searchTooltip: String
+    let searchRevealState: ClipsSearchRevealState
+    let callbacks: ClipsBrowseCallbackBox
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scopeTitle == rhs.scopeTitle && lhs.masteredFilter == rhs.masteredFilter
+            && lhs.navigationFilter == rhs.navigationFilter && lhs.priorityFilter == rhs.priorityFilter
+            && lhs.sortOrder == rhs.sortOrder && lhs.totalCount == rhs.totalCount
+            && lhs.scopeMenuPlan == rhs.scopeMenuPlan && lhs.priorityCounts == rhs.priorityCounts
+            && lhs.hasConsolidatableClips == rhs.hasConsolidatableClips && lhs.consolidateTooltip == rhs.consolidateTooltip
+            && lhs.isSearchBarVisible == rhs.isSearchBarVisible && lhs.captureForceHoverReveal == rhs.captureForceHoverReveal
+            && lhs.searchTooltip == rhs.searchTooltip && lhs.searchRevealState === rhs.searchRevealState
+            && lhs.callbacks === rhs.callbacks
+    }
+
+    private func masteredTabTooltip(for filter: ClipMasteredFilter) -> String {
+        switch filter {
+        case .unmastered: "待巩固与冷却中的词句"
+        case .mastered: "连续 \(StudyClipConsolidationEngine.masteryTargetStreak) 次间隔复验通过的词句"
+        case .all: "当前范围内的全部词句"
+        }
+    }
+
+    var body: some View {
+        DSPageToolbar {
+            HStack(spacing: DS.Space.s2) {
+                DesktopMenuButton(
+                    title: scopeTitle, maxWidth: nil, debugId: "clips-scope-menu", alignment: .leading,
+                    tooltip: "筛选范围：\(scopeTitle)"
+                ) {
+                    let plan = DesktopMenuDebugBridge.shared.isDebugOverlayEnabled
+                        ? ClipsScopeMenuBuilder.preparePlan(
+                            totalCount: totalCount, skillGroups: skillSourceGroups, forceBookHierarchy: true
+                        ) : scopeMenuPlan
+                    return ClipsScopeMenuBuilder.buildNodes(
+                        from: plan, selectedFilter: navigationFilter, onSelectFilter: callbacks.onSelectNavigationFilter
+                    )
+                }
+                ClipsToolbarSearchButtonLeaf(
+                    revealState: searchRevealState, isSearchBarVisible: isSearchBarVisible,
+                    captureForceHoverReveal: captureForceHoverReveal, tooltip: searchTooltip, onTap: callbacks.onToggleSearch
+                )
+            }
+            .frame(maxWidth: 240, alignment: .leading)
+        } center: {
+            FlatTabs(
+                items: ClipMasteredFilter.allCases,
+                selection: Binding(get: { masteredFilter }, set: { callbacks.onSelectMasteredFilter($0) }),
+                tooltip: masteredTabTooltip(for:), title: \.displayName
+            )
+            .fixedSize()
+        } trailing: {
+            HStack(spacing: DS.Space.s3) {
+                DesktopMenuButton(
+                    title: ClipsPriorityMenuBuilder.toolbarButtonTitle(priorityFilter: priorityFilter, sortOrder: sortOrder),
+                    maxWidth: nil, debugId: "clips-priority-menu", alignment: .trailing,
+                    tooltip: ClipsPriorityMenuBuilder.toolbarTooltip(priorityFilter: priorityFilter, sortOrder: sortOrder)
+                ) {
+                    ClipsPriorityMenuBuilder.buildFilterAndSortNodes(
+                        priorityFilter: priorityFilter, sortOrder: sortOrder, counts: priorityCounts,
+                        onSelectPriorityFilter: callbacks.onSelectPriorityFilter, onSelectSortOrder: callbacks.onSelectSortOrder
+                    )
+                }
+                DSPrimaryButton(
+                    "开始巩固", icon: .play3, compact: true, isDisabled: !hasConsolidatableClips,
+                    tooltip: consolidateTooltip, action: callbacks.onStartConsolidation
+                )
+            }
+        }
+        .onHover { searchRevealState.setHovered($0, source: 0) }
+    }
+}
+
+private struct ClipsListPaneView<EmptyContent: View>: View {
+    let visibleModels: [CompactClipRowModel]
+    let activeSelectedId, forcedHoverRowId: Int64?
+    let totalCount: Int
+    let isSearchBarVisible, hasNarrowingFilterActive: Bool
+    let priorityFilter: ClipPriorityFilter
+    let appliedSearchQuery: String
+    let listScrollToken: UInt64
+    let listScrollTargetId: Int64?
+    let listScrollAnchor: UnitPoint?
+    @Binding var searchQuery: String
+    var isSearchFieldFocused: FocusState<Bool>.Binding
+    let searchClearTooltip: String
+    let searchRevealState: ClipsSearchRevealState
+    let callbacks: ClipsBrowseCallbackBox
+    @ViewBuilder let emptyContent: () -> EmptyContent
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    @ViewBuilder
+    private func listFilterSummaryRow(visibleCount: Int) -> some View {
+        if hasNarrowingFilterActive {
+            let countLabel = !appliedSearchQuery.isEmpty
+                ? "匹配 \(visibleCount) / \(totalCount) 条"
+                : (priorityFilter != .all
+                    ? "\(priorityFilter.priorityValue?.displayName ?? priorityFilter.displayName) · \(visibleCount) / \(totalCount) 条"
+                    : "\(visibleCount) 条")
+            HStack(alignment: .center, spacing: DS.Space.s2) {
+                Text(countLabel).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: DS.Space.s2)
+                DSTextButton(
+                    "重置", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20,
+                    tooltip: "清除当前搜索与筛选", action: callbacks.onResetActiveFilters
+                )
+            }
+            .padding(.horizontal, DS.Space.s6).padding(.vertical, DS.Space.s1)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if isSearchBarVisible {
+                DSInputField(
+                    text: $searchQuery, placeholder: "搜索词句、原句、释义或备注", icon: .searchNormal, size: .regular,
+                    showsClearButton: true, clearTooltip: searchClearTooltip,
+                    onClear: callbacks.onClearSearch, onSubmit: callbacks.onSubmitSearch
+                )
+                .focused(isSearchFieldFocused)
+                .padding(.horizontal, DS.Space.s6).padding(.vertical, DS.Space.s2)
+                .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+            listFilterSummaryRow(visibleCount: visibleModels.count)
+            if visibleModels.isEmpty {
+                VStack(spacing: 0) {
+                    if !isSearchBarVisible { emptyContent() }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { scrollProxy in
+                    ScrollView(.vertical) {
+                        LazyVStack(spacing: DS.Space.s1) {
+                            ForEach(visibleModels) { rowModel in
+                                ClipCompactListRow(
+                                    model: rowModel, isSelected: activeSelectedId == rowModel.id,
+                                    forceHoverReveal: forcedHoverRowId == rowModel.id, callbacks: callbacks
+                                )
+                                .equatable().id(rowModel.id)
+                            }
+                        }
+                        .padding(.horizontal, DS.Space.s6).padding(.vertical, DS.Space.s2)
+                    }
+                    .onChange(of: listScrollToken) { _, _ in
+                        guard let targetId = listScrollTargetId else { return }
+                        dsWithMotion(reduceMotion: reduceMotion) { scrollProxy.scrollTo(targetId, anchor: listScrollAnchor) }
+                    }
+                }
+            }
+        }
+        .clipped().frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
+        .onHover { searchRevealState.setHovered($0, source: 1) }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: isSearchBarVisible)
+    }
+}
+
 private struct ClipsToolbarSearchButtonLeaf: View {
     @ObservedObject var revealState: ClipsSearchRevealState
-    let isSearchBarVisible: Bool
-    let captureForceHoverReveal: Bool
+    let isSearchBarVisible, captureForceHoverReveal: Bool
     let tooltip: String
     let onTap: () -> Void
 
@@ -1327,16 +1284,14 @@ private struct ClipsToolbarSearchButtonLeaf: View {
             .searchNormal, label: "搜索词句", tooltip: tooltip,
             layout: .inlineSlot, iconSize: .body, isActive: isSearchBarVisible, action: onTap
         )
-        .fixedSize()
-        .layoutPriority(1)
+        .fixedSize().layoutPriority(1)
         .intentReveal(isVisible: revealState.isHovered || isSearchBarVisible || captureForceHoverReveal)
     }
 }
 
 private struct ClipsEmptyStateView: View {
     let icon: ReiconName
-    let title: String
-    let subtitle: String
+    let title, subtitle: String
     var layout: DSEmptyState.Layout = .full
     var secondaryTitle: String? = nil
     var secondaryAction: (() -> Void)? = nil
@@ -1347,27 +1302,18 @@ private struct ClipsEmptyStateView: View {
         VStack(spacing: DS.Space.s4) {
             VStack(spacing: DS.Space.s2) {
                 Reicon(icon, size: .standard, color: DS.Color.inkSecondary)
-                Text(title)
-                    .font(layout == .full ? DS.Font.title : DS.Font.bodyStrong)
-                    .foregroundStyle(DS.Color.ink)
-                    .multilineTextAlignment(.center)
+                Text(title).font(layout == .full ? DS.Font.title : DS.Font.bodyStrong)
+                    .foregroundStyle(DS.Color.ink).multilineTextAlignment(.center)
                 if !subtitle.isEmpty {
-                    Text(subtitle)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                        .multilineTextAlignment(.center)
+                    Text(subtitle).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                        .lineSpacing(DS.Font.lineSpacingBodyMultiline).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if secondaryTitle != nil || primaryTitle != nil {
                 HStack(spacing: DS.Space.s3) {
-                    if let secondaryTitle, let secondaryAction {
-                        DSTextButton(secondaryTitle, muted: true, action: secondaryAction)
-                    }
-                    if let primaryTitle, let primaryAction {
-                        DSTextButton(primaryTitle, action: primaryAction)
-                    }
+                    if let secondaryTitle, let secondaryAction { DSTextButton(secondaryTitle, muted: true, action: secondaryAction) }
+                    if let primaryTitle, let primaryAction { DSTextButton(primaryTitle, action: primaryAction) }
                 }
             }
         }
@@ -1380,23 +1326,22 @@ private struct ClipsEmptyStateView: View {
 private struct ClipDetailPlaybackHost: View {
     let clip: StudyClip
     @ObservedObject var speechPlayer: ClipSpeechPlayer
-    let isActive: Bool
-    let forceHeaderReveal: Bool
+    let isActive, forceHeaderReveal: Bool
     let detailCommands: ClipsDetailCommandBox
     let noteFlusher: ClipNoteFlushCoordinator
     let onSaveNote: (Int64, String, Bool) -> Void
-    let actions: ClipItemActions
+    let callbacks: ClipsBrowseCallbackBox
 
     var body: some View {
         ClipDetailPaneView(
             clip: clip, speechAccent: speechPlayer.accent, isActive: isActive,
             isPlayingTerm: speechPlayer.isPlaying(key: "term:\(clip.id)"),
             isPlayingSentence: speechPlayer.isPlaying(key: "sentence:\(clip.id)"),
-            isVoiceAvailable: speechPlayer.isVoiceAvailable,
-            forceHeaderReveal: forceHeaderReveal, detailCommands: detailCommands, noteFlusher: noteFlusher,
+            isVoiceAvailable: speechPlayer.isVoiceAvailable, forceHeaderReveal: forceHeaderReveal,
+            detailCommands: detailCommands, noteFlusher: noteFlusher,
             onPlayTerm: { speechPlayer.playBrowseTerm(clipId: clip.id, text: $0, isFullSentence: $1) },
             onPlaySentence: { speechPlayer.playBrowseSentence(clipId: clip.id, text: $0) },
-            onSaveNote: onSaveNote, actions: actions
+            onSaveNote: onSaveNote, actions: callbacks.itemActions
         )
         .equatable()
     }
@@ -1404,27 +1349,16 @@ private struct ClipDetailPlaybackHost: View {
 
 private struct CompactClipRowModel: Identifiable, Equatable, Sendable {
     let clip: StudyClip
-    let headword: String
-    let previewLine: String
-    let originDisplay: String
+    let headword, previewLine, originDisplay, speakableTermText, trimmedContextSentence, searchBlob: String
     let readiness: ClipConsolidationReadiness
-    let isFullSentence: Bool
-    let hasDistinctContextSentence: Bool
-    let speakableTermText: String
-    let trimmedContextSentence: String
+    let isFullSentence, hasDistinctContextSentence: Bool
 
     var id: Int64 { clip.id }
-
-    func matchesSearch(_ query: String) -> Bool {
-        [headword, previewLine, originDisplay, clip.contextSentence, clip.meaning, clip.note].contains {
-            $0.range(of: query, options: [.caseInsensitive]) != nil
-        }
-    }
+    func matchesSearch(_ lowercasedQuery: String) -> Bool { searchBlob.contains(lowercasedQuery) }
 
     static func build(from clip: StudyClip) -> CompactClipRowModel {
         let resolved = clip.resolvedDisplaySelection
-        let selected = resolved.selectedText.dsTrimmed
-        let trimmedContext = clip.contextSentence.dsTrimmed
+        let selected = resolved.selectedText.dsTrimmed, trimmedContext = clip.contextSentence.dsTrimmed
         let headword = selected.isEmpty ? (trimmedContext.isEmpty ? "（空词句）" : trimmedContext) : selected
         let hasDistinct = StudyClipConsolidationEngine.hasDistinctContextSentence(clip, display: resolved)
         let isFull = StudyClipConsolidationEngine.isFullSentenceClip(clip, display: resolved)
@@ -1436,39 +1370,38 @@ private struct CompactClipRowModel: Identifiable, Equatable, Sendable {
         let preview = firstLine(clip.meaning) ?? firstLine(clip.note) ?? (cleaned.isEmpty ? originDisplay : cleaned)
         let speakableCandidate = isFull ? (trimmedContext.isEmpty ? headword : clip.contextSentence) : headword
         let speakable = ClipsHelpers.hasSpeakableContent(speakableCandidate) ? speakableCandidate : ""
+        let blob = [headword, preview, originDisplay, trimmedContext, clip.meaning, clip.note]
+            .filter { !$0.isEmpty }.joined(separator: "\n").lowercased()
         return CompactClipRowModel(
             clip: clip, headword: headword, previewLine: preview, originDisplay: originDisplay,
+            speakableTermText: speakable, trimmedContextSentence: trimmedContext, searchBlob: blob,
             readiness: ClipConsolidationReadiness.evaluate(for: clip),
-            isFullSentence: isFull, hasDistinctContextSentence: hasDistinct,
-            speakableTermText: speakable, trimmedContextSentence: trimmedContext
+            isFullSentence: isFull, hasDistinctContextSentence: hasDistinct
         )
     }
 }
 
 private struct ClipCompactListRow: View, Equatable {
     let model: CompactClipRowModel
-    let isSelected: Bool
-    let forceHoverReveal: Bool
-    let onSelect: (Int64) -> Void
-    let onPlayTerm: (CompactClipRowModel) -> Void
-    let onPlaySentence: (StudyClip) -> Void
-    let actions: ClipItemActions
+    let isSelected, forceHoverReveal: Bool
+    let callbacks: ClipsBrowseCallbackBox
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var isMenuOpen = false
 
     static func == (lhs: ClipCompactListRow, rhs: ClipCompactListRow) -> Bool {
-        lhs.model == rhs.model && lhs.isSelected == rhs.isSelected && lhs.forceHoverReveal == rhs.forceHoverReveal
+        lhs.model == rhs.model && lhs.isSelected == rhs.isSelected
+            && lhs.forceHoverReveal == rhs.forceHoverReveal && lhs.callbacks === rhs.callbacks
     }
 
     private func buildActionNodes() -> [DesktopMenuNode] {
         let clip = model.clip
         return ClipActionMenuBuilder.buildNodes(
             for: clip, isFullSentence: model.isFullSentence, hasContextSentence: model.hasDistinctContextSentence,
-            onPlayTerm: { onPlayTerm(model) }, onPlaySentence: { onPlaySentence(clip) },
-            onUpdatePriority: { actions.onUpdatePriority(clip, $0) }, onMarkMastered: { actions.onMarkMastered(clip) },
-            onResetProgress: { actions.onResetProgress(clip) }, onRequestDelete: { actions.onRequestDelete(clip) }
+            onPlayTerm: { callbacks.onPlayTerm(model) }, onPlaySentence: { callbacks.onPlaySentence(clip) },
+            onUpdatePriority: { callbacks.onUpdatePriority(clip, $0) }, onMarkMastered: { callbacks.onMarkMastered(clip) },
+            onResetProgress: { callbacks.onResetProgress(clip) }, onRequestDelete: { callbacks.onRequestDelete(clip) }
         )
     }
 
@@ -1478,8 +1411,7 @@ private struct ClipCompactListRow: View, Equatable {
     }
 
     var body: some View {
-        let clip = model.clip
-        let readiness = model.readiness
+        let clip = model.clip, readiness = model.readiness
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         VStack(alignment: .leading, spacing: DS.Space.s1) {
             HStack(alignment: .center, spacing: DS.Space.s2) {
@@ -1494,8 +1426,7 @@ private struct ClipCompactListRow: View, Equatable {
                         if clip.isMastered {
                             Reicon(.tickCircle, size: .inline, color: readiness.isAccented ? DS.Color.accent : DS.Color.inkSecondary)
                         } else if let progress = readiness.shortRowStatus {
-                            Text(progress)
-                                .font(DS.Font.bodyTabular)
+                            Text(progress).font(DS.Font.bodyTabular)
                                 .foregroundStyle(readiness.isAccented ? DS.Color.accent : DS.Color.inkSecondary)
                         }
                         DSChip(clip.priority.shortLabel, tone: ClipsHelpers.chipTone(for: clip.priority), size: .compact).fixedSize()
@@ -1510,7 +1441,7 @@ private struct ClipCompactListRow: View, Equatable {
         .padding(.vertical, DS.Space.s3).padding(.horizontal, DS.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            DSPressableButton { onSelect(model.id) } label: { isPressed in
+            DSPressableButton { callbacks.onSelectClip(model.id) } label: { isPressed in
                 shape.fill(dsInteractiveFill(
                     isDisabled: false, isPressed: isPressed, isActive: isSelected,
                     isHovered: isHovered || isMenuOpen || forceHoverReveal
