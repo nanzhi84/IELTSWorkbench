@@ -608,3 +608,359 @@ class TestDynamicTrendYAxisScale:
         assert len(clamped["ticks"]) == 19
         assert clamped["lower"] == pytest.approx(0.0, abs=1e-6)
         assert clamped["upper"] == pytest.approx(9.0, abs=1e-6)
+
+
+def _insert_speaking(
+    conn: sqlite3.Connection,
+    *,
+    practiced_date: str,
+    topic_title: str,
+    part_scope: str,
+    band: float,
+    criteria: tuple[float, float, float, float] = (5.0, 5.0, 5.0, 5.0),
+    created_at: str | None = None,
+    log_test_name: str | None = None,
+    with_log: bool = True,
+) -> tuple[int, int | None]:
+    fc, lr, gra, p = criteria
+    if created_at is not None:
+        sid = int(conn.execute(
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+            "fc_score, lr_score, gra_score, p_score, created_at) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?, ?);",
+            (practiced_date, topic_title, part_scope, band, fc, lr, gra, p, created_at),
+        ).lastrowid)
+    else:
+        sid = int(conn.execute(
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+            "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?);",
+            (practiced_date, topic_title, part_scope, band, fc, lr, gra, p),
+        ).lastrowid)
+    log_id: int | None = None
+    if with_log:
+        title = log_test_name if log_test_name is not None else topic_title
+        if created_at is not None:
+            log_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id, created_at) "
+                "VALUES (?, 'speaking', ?, ?, ?, ?);",
+                (practiced_date, title, band, sid, created_at),
+            ).lastrowid)
+        else:
+            log_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id) "
+                "VALUES (?, 'speaking', ?, ?, ?);",
+                (practiced_date, title, band, sid),
+            ).lastrowid)
+    return sid, log_id
+
+
+class TestSubjectivePerTestUnitAssembly:
+    def test_speaking_three_parts_same_day_assemble_into_single_test_and_weight_one_criteria(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_test_unit.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            legacy_sid, legacy_lid = _insert_speaking(
+                conn,
+                practiced_date="2026-12-05",
+                topic_title="Legacy Voice Mock",
+                part_scope="full",
+                band=7.0,
+                criteria=(7.0, 7.0, 7.0, 7.0),
+                created_at="2026-12-05 15:00:00",
+            )
+            _insert_speaking(
+                conn,
+                practiced_date="2026-12-08",
+                topic_title="剑16 Test 1 Part 1 一起工作/学习的人",
+                part_scope="part1",
+                band=5.0,
+                criteria=(5.0, 5.0, 5.0, 5.5),
+                created_at="2026-12-08 00:38:49",
+            )
+            _insert_speaking(
+                conn,
+                practiced_date="2026-12-08",
+                topic_title="剑16 Test 1 Part 2",
+                part_scope="part2",
+                band=5.0,
+                criteria=(4.5, 5.0, 4.5, 5.0),
+                created_at="2026-12-08 17:52:54",
+            )
+            p3_sid, p3_lid = _insert_speaking(
+                conn,
+                practiced_date="2026-12-08",
+                topic_title="剑16 Test 1 Part 3",
+                part_scope="part3",
+                band=5.0,
+                criteria=(4.5, 5.0, 4.5, 5.0),
+                created_at="2026-12-08 18:01:23",
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
+            (legacy_lid, "2026-12-05", 7.0, "Legacy Voice Mock"),
+            (p3_lid, "2026-12-08", 5.0, "剑16 Test 1"),
+        ]
+        diag = snap["diagnostics"]
+        assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in diag["recent_speaking"]] == [
+            (legacy_sid, "2026-12-05", 7.0, "Legacy Voice Mock"),
+            (p3_sid, "2026-12-08", 5.0, "剑16 Test 1"),
+        ]
+        sc = diag["speaking_criteria"]
+        assert sc["session_count"] == 2
+        assert sc["fc"] == pytest.approx(((5.0 + 4.5 + 4.5) / 3.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["lr"] == pytest.approx((5.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["gra"] == pytest.approx(((5.0 + 4.5 + 4.5) / 3.0 + 7.0) / 2.0, abs=1e-6)
+        assert sc["p"] == pytest.approx(((5.5 + 5.0 + 5.0) / 3.0 + 7.0) / 2.0, abs=1e-6)
+
+    def test_speaking_partial_part1_alone_excluded_from_official_and_recent_speaking(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_partial_only.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            _insert_speaking(
+                conn,
+                practiced_date="2026-12-08",
+                topic_title="剑16 Test 2 Part 1",
+                part_scope="part1",
+                band=6.5,
+                criteria=(6.5, 6.0, 6.5, 6.0),
+                created_at="2026-12-08 10:00:00",
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["skills"]["speaking"] is None
+        assert snap["trend_points"] == []
+        assert snap["diagnostics"]["recent_speaking"] == []
+        sc = snap["diagnostics"]["speaking_criteria"]
+        assert sc["session_count"] == 1
+        assert sc["fc"] == pytest.approx(6.5, abs=1e-6)
+
+        # Even if practice_logs.test_name omits "Part 1", linked speaking_sessions.part_scope='part1' still marks it partial!
+        with _open(db_path) as conn:
+            _insert_speaking(
+                conn,
+                practiced_date="2026-12-09",
+                topic_title="剑16 Test 3",
+                part_scope="part1",
+                band=6.0,
+                criteria=(6.0, 6.0, 6.0, 6.0),
+                created_at="2026-12-09 10:00:00",
+                log_test_name="剑16 Test 3",
+            )
+            conn.commit()
+        snap_linked = _cli("dashboard-snapshot", {}, db_path)
+        assert snap_linked["skills"]["speaking"] is None
+        assert snap_linked["trend_points"] == []
+        assert snap_linked["diagnostics"]["recent_speaking"] == []
+        assert snap_linked["diagnostics"]["speaking_criteria"]["session_count"] == 2
+
+    def test_speaking_part1_plus_part23_slot_weighting_and_retake_deduplication(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_part23_retake.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            _insert_speaking(
+                conn,
+                practiced_date="2026-12-07",
+                topic_title="剑16 Test 1 Part 1",
+                part_scope="part1",
+                band=5.0,
+                criteria=(5.0, 5.0, 5.0, 5.0),
+                created_at="2026-12-07 10:00:00",
+            )
+            p23_sid, p23_lid = _insert_speaking(
+                conn,
+                practiced_date="2026-12-08",
+                topic_title="剑16 Test 1 Part 2 & 3",
+                part_scope="part2_3",
+                band=6.0,
+                criteria=(6.5, 6.0, 6.0, 6.0),
+                created_at="2026-12-08 11:00:00",
+            )
+            conn.commit()
+
+        snap1 = _cli("dashboard-snapshot", {}, db_path)
+        # Slot-weighted mean: (5.0 + 6.0 + 6.0) / 3 = 5.6667 -> 5.5
+        assert snap1["skills"]["speaking"] == pytest.approx(5.5, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap1["trend_points"]] == [
+            (p23_lid, "2026-12-08", 5.5, "剑16 Test 1"),
+        ]
+        assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in snap1["diagnostics"]["recent_speaking"]] == [
+            (p23_sid, "2026-12-08", 5.5, "剑16 Test 1"),
+        ]
+        assert snap1["diagnostics"]["speaking_criteria"]["session_count"] == 1
+        assert snap1["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 6.5 + 6.5) / 3.0, abs=1e-6)
+
+        with _open(db_path) as conn:
+            retake_sid, retake_lid = _insert_speaking(
+                conn,
+                practiced_date="2026-12-09",
+                topic_title="剑16 Test 1 Part 2",
+                part_scope="part2",
+                band=6.5,
+                criteria=(7.0, 6.5, 6.5, 6.5),
+                created_at="2026-12-09 09:00:00",
+            )
+            conn.commit()
+
+        snap2 = _cli("dashboard-snapshot", {}, db_path)
+        # Slot 2 updated: (5.0 + 6.5 + 6.0) / 3 = 5.8333 -> 6.0, still a single Test unit!
+        assert snap2["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap2["trend_points"]] == [
+            (retake_lid, "2026-12-09", 6.0, "剑16 Test 1"),
+        ]
+        assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in snap2["diagnostics"]["recent_speaking"]] == [
+            (retake_sid, "2026-12-09", 6.0, "剑16 Test 1"),
+        ]
+        assert snap2["diagnostics"]["speaking_criteria"]["session_count"] == 1
+        assert snap2["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 7.0 + 6.5) / 3.0, abs=1e-6)
+
+    def test_speaking_full_session_precedence_and_chronological_coexistence(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_full_vs_partial.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Same-day full session supersedes partial slots for 剑16 Test 1
+            for part, ts in (("part1", "09:00:00"), ("part2", "09:30:00"), ("part3", "10:00:00")):
+                _insert_speaking(
+                    conn, practiced_date="2026-12-08", topic_title=f"剑16 Test 1 Part {part[-1]}",
+                    part_scope=part, band=5.0, criteria=(5.0, 5.0, 5.0, 5.0), created_at=f"2026-12-08 {ts}",
+                )
+            full_t1_sid, full_t1_lid = _insert_speaking(
+                conn, practiced_date="2026-12-08", topic_title="剑16 Test 1",
+                part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0), created_at="2026-12-08 15:00:00",
+            )
+            # Earlier full session + later partial retake for 剑16 Test 2 coexist chronologically
+            full_t2_sid, full_t2_lid = _insert_speaking(
+                conn, practiced_date="2026-12-01", topic_title="剑16 Test 2",
+                part_scope="full", band=6.0, criteria=(6.0, 6.0, 6.0, 6.0), created_at="2026-12-01 10:00:00",
+            )
+            for part, ts in (("part1", "10:00:00"), ("part2", "10:30:00")):
+                _insert_speaking(
+                    conn, practiced_date="2026-12-09", topic_title=f"剑16 Test 2 Part {part[-1]}",
+                    part_scope=part, band=7.5, criteria=(7.5, 7.5, 7.5, 7.5), created_at=f"2026-12-09 {ts}",
+                )
+            t2_p3_sid, t2_p3_lid = _insert_speaking(
+                conn, practiced_date="2026-12-09", topic_title="剑16 Test 2 Part 3",
+                part_scope="part3", band=7.5, criteria=(7.5, 7.5, 7.5, 7.5), created_at="2026-12-09 11:00:00",
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
+            (full_t2_lid, "2026-12-01", 6.0, "剑16 Test 2"),
+            (full_t1_lid, "2026-12-08", 7.0, "剑16 Test 1"),
+            (t2_p3_lid, "2026-12-09", 7.5, "剑16 Test 2"),
+        ]
+        assert [(r["id"], r["practiced_date"], r["band_overall"]) for r in snap["diagnostics"]["recent_speaking"]] == [
+            (full_t2_sid, "2026-12-01", 6.0),
+            (full_t1_sid, "2026-12-08", 7.0),
+            (t2_p3_sid, "2026-12-09", 7.5),
+        ]
+        assert snap["diagnostics"]["speaking_criteria"]["session_count"] == 3
+        assert snap["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((6.0 + 7.0 + 7.5) / 3.0, abs=1e-6)
+
+    def test_writing_task1_and_task2_assemble_with_official_weighting_and_single_task_excluded(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "writing_test_unit.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 5.0, '2026-12-05 10:00:00');"
+            )
+            conn.commit()
+
+        snap_partial = _cli("dashboard-snapshot", {}, db_path)
+        assert snap_partial["skills"]["writing"] is None
+        assert snap_partial["trend_points"] == []
+
+        with _open(db_path) as conn:
+            t2_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-07', 'writing', '剑16 Test 1 Task 2', 6.5, '2026-12-07 20:00:00');"
+            ).lastrowid)
+            conn.commit()
+
+        snap_complete = _cli("dashboard-snapshot", {}, db_path)
+        # Official Writing weighted band: roundToHalfBand((5.0 + 2 * 6.5) / 3.0) = 6.0
+        assert snap_complete["skills"]["writing"] == pytest.approx(6.0, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap_complete["trend_points"]] == [
+            (t2_id, "2026-12-07", 6.0, "剑16 Test 1"),
+        ]
+
+        # Re-attempt Task 1 updates slot 1 without duplicating the Test
+        with _open(db_path) as conn:
+            retake_t1_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-08', 'writing', '剑16 Test 1 Task 1', 6.5, '2026-12-08 09:00:00');"
+            ).lastrowid)
+            # Also test linked writing_submission_id where test_name omits "Task 1"
+            sub_id = int(conn.execute(
+                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) "
+                "VALUES ('task1', '剑16 Test 2', 'Chart', 'Essay', 160, 'graded', 5.5);"
+            ).lastrowid)
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, created_at) "
+                "VALUES ('2026-12-08', 'writing', '剑16 Test 2', 5.5, ?, '2026-12-08 10:00:00');",
+                (sub_id,),
+            )
+            conn.commit()
+
+        snap_retake = _cli("dashboard-snapshot", {}, db_path)
+        assert snap_retake["skills"]["writing"] == pytest.approx(6.5, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap_retake["trend_points"]] == [
+            (retake_t1_id, "2026-12-08", 6.5, "剑16 Test 1"),
+        ]
+
+        # Same-day full Writing Test supersedes assembled Task 1 + Task 2 pair
+        with _open(db_path) as conn:
+            full_w_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-08', 'writing', '剑16 Test 1', 7.0, '2026-12-08 18:00:00');"
+            ).lastrowid)
+            conn.commit()
+        snap_superseded = _cli("dashboard-snapshot", {}, db_path)
+        assert snap_superseded["skills"]["writing"] == pytest.approx(7.0, abs=1e-6)
+        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap_superseded["trend_points"]] == [
+            (full_w_id, "2026-12-08", 7.0, "剑16 Test 1"),
+        ]
+
+    def test_standalone_unnumbered_writing_and_speaking_count_directly(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "subjective_standalone.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            w1_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-05', 'writing', '剑16 Task 1', 6.0, '2026-12-05 10:00:00');"
+            ).lastrowid)
+            w2_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
+                "VALUES ('2026-12-06', 'writing', '独立大作文', 7.0, '2026-12-06 10:00:00');"
+            ).lastrowid)
+            s1_sid, s1_lid = _insert_speaking(
+                conn, practiced_date="2026-12-07", topic_title="Work and Study",
+                part_scope="part1", band=6.5, criteria=(6.5, 6.5, 6.5, 6.5), created_at="2026-12-07 10:00:00",
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["skills"]["writing"] == pytest.approx(6.5, abs=1e-6)
+        assert snap["skills"]["speaking"] == pytest.approx(6.5, abs=1e-6)
+        assert [(p["log_id"], p["skill"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
+            (w1_id, "writing", 6.0, "剑16 Task 1"),
+            (w2_id, "writing", 7.0, "独立大作文"),
+            (s1_lid, "speaking", 6.5, "Work and Study"),
+        ]
+        assert [(r["id"], r["band_overall"], r["topic_title"]) for r in snap["diagnostics"]["recent_speaking"]] == [
+            (s1_sid, 6.5, "Work and Study"),
+        ]

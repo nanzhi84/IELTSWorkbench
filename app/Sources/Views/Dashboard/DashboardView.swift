@@ -7,9 +7,6 @@ public struct DashboardView: View {
     private let externalPreparedModel: DashboardPreparedModel?
     private let observabilityRecorder: ObservabilityRecorder?
     private let onToggleTask: (PlanTask) -> Void
-    private let onSelectListeningError: (String) -> Void
-    private let onSelectReadingError: (String) -> Void
-    private let onSelectSkillReview: (Skill) -> Void
     private let onNavigateTaskTarget: (String) -> Void
 
     @State private var selectedSkill: Skill
@@ -21,17 +18,16 @@ public struct DashboardView: View {
     public init(
         snapshot: DashboardSnapshot, preparedModel: DashboardPreparedModel? = nil,
         observabilityRecorder: ObservabilityRecorder? = nil,
-        onToggleTask: @escaping (PlanTask) -> Void, onSelectListeningError: @escaping (String) -> Void,
+        onToggleTask: @escaping (PlanTask) -> Void,
+        onSelectListeningError: @escaping (String) -> Void = { _ in },
         onSelectReadingError: @escaping (String) -> Void = { _ in },
-        onSelectSkillReview: @escaping (Skill) -> Void = { _ in }, onNavigateTaskTarget: @escaping (String) -> Void
+        onSelectSkillReview: @escaping (Skill) -> Void = { _ in },
+        onNavigateTaskTarget: @escaping (String) -> Void
     ) {
         self.snapshot = snapshot
         self.externalPreparedModel = preparedModel
         self.observabilityRecorder = observabilityRecorder
         self.onToggleTask = onToggleTask
-        self.onSelectListeningError = onSelectListeningError
-        self.onSelectReadingError = onSelectReadingError
-        self.onSelectSkillReview = onSelectSkillReview
         self.onNavigateTaskTarget = onNavigateTaskTarget
         _selectedSkill = State(initialValue: snapshot.diagnostics.weakestSkill)
         _localPreparedModel = State(initialValue: preparedModel == nil ? DashboardPreparedModel(snapshot: snapshot) : nil)
@@ -134,8 +130,8 @@ public struct DashboardView: View {
         }
     }
 
-    private func barChart(_ title: String, model: DashboardPreparedBarChart, onSelect: ((String) -> Void)? = nil) -> some View {
-        DashboardPreparedBarChartView(title: title, model: model, scopeSkill: selectedSkill, onSelect: onSelect)
+    private func barChart(_ title: String, model: DashboardPreparedBarChart) -> some View {
+        DashboardPreparedBarChartView(title: title, model: model, scopeSkill: selectedSkill)
             .equatable().frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
@@ -143,17 +139,17 @@ public struct DashboardView: View {
     private func diagnosticChartPair(prepared: DashboardPreparedModel) -> some View {
         switch selectedSkill {
         case .listening:
-            barChart("听力错因", model: prepared.listeningErrors, onSelect: onSelectListeningError)
+            barChart("听力错因", model: prepared.listeningErrors)
             barChart("Part 正确率", model: prepared.listeningParts)
         case .reading:
-            barChart("阅读错因", model: prepared.readingErrors, onSelect: onSelectReadingError)
+            barChart("阅读错因", model: prepared.readingErrors)
             barChart("Passage 正确率", model: prepared.readingPassages)
         case .writing:
-            barChart("四项小分", model: prepared.writingCriteria) { _ in onSelectSkillReview(.writing) }
-            barChart("题型均分", model: prepared.writingTasks) { _ in onSelectSkillReview(.writing) }
+            barChart("四项小分", model: prepared.writingCriteria)
+            barChart("题型均分", model: prepared.writingTasks)
         case .speaking:
-            barChart("四项小分", model: prepared.speakingCriteria) { _ in onSelectSkillReview(.speaking) }
-            barChart("近期口语", model: prepared.recentSpeaking) { _ in onSelectSkillReview(.speaking) }
+            barChart("四项小分", model: prepared.speakingCriteria)
+            barChart("近期口语", model: prepared.recentSpeaking)
         }
     }
 

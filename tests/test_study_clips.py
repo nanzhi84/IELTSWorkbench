@@ -1504,7 +1504,15 @@ class TestDashboardFourSkillDiagnostics:
         self, tmp_path: Path
     ) -> None:
         cases = [
-            ("partial.db", [("2026-12-01", "reading", "剑18 Test 1", 7.5), ("2026-12-02", "writing", "剑18 Test 1 Task 2", 5.5)], "writing"),
+            (
+                "partial.db",
+                [
+                    ("2026-12-01", "reading", "剑18 Test 1", 7.5),
+                    ("2026-12-02", "writing", "剑18 Test 1 Task 1", 5.5),
+                    ("2026-12-02", "writing", "剑18 Test 1 Task 2", 5.5),
+                ],
+                "writing",
+            ),
             (
                 "speaking_low.db",
                 [

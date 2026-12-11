@@ -92,6 +92,13 @@ public struct OfficialBandRecord: Equatable, Hashable, Sendable {
     public let isAssembled: Bool
 }
 
+extension BandCalculator {
+    public static func roundToHalfBand(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return floor(min(max(value, 0.0), 9.0) * 2.0 + 0.5 + 1e-9) / 2.0
+    }
+}
+
 public enum ObjectiveSetAssembler {
     private struct GroupKey: Hashable {
         let skill: Skill
@@ -101,6 +108,61 @@ public enum ObjectiveSetAssembler {
         let performance: PartPerformance
         let log: PracticeLog
         let displayParent: String
+    }
+    private struct SubjectiveCandidate {
+        let log: PracticeLog
+        let band: Double
+        let displayTitle: String
+    }
+    private struct WritingTaskSlotGroup {
+        var task1: SubjectiveCandidate?
+        var task2: SubjectiveCandidate?
+
+        @inline(__always)
+        private static func updateSlot(_ slot: inout SubjectiveCandidate?, with candidate: SubjectiveCandidate) {
+            if slot.map({ ObjectiveSetAssembler.isLaterAttempt(candidate.log, than: $0.log) }) ?? true { slot = candidate }
+        }
+
+        @inline(__always)
+        mutating func update(taskType: WritingTaskType, with candidate: SubjectiveCandidate) {
+            switch taskType {
+            case .task1: Self.updateSlot(&task1, with: candidate)
+            case .task2: Self.updateSlot(&task2, with: candidate)
+            }
+        }
+
+        @inline(__always)
+        func complete() -> (band: Double, latest: SubjectiveCandidate)? {
+            guard let t1 = task1, let t2 = task2 else { return nil }
+            let latest = ObjectiveSetAssembler.isLaterAttempt(t2.log, than: t1.log) ? t2 : t1
+            return (BandCalculator.roundToHalfBand((t1.band + 2.0 * t2.band) / 3.0), latest)
+        }
+    }
+    private struct SpeakingPartSlotGroup {
+        var p1: SubjectiveCandidate?
+        var p2: SubjectiveCandidate?
+        var p3: SubjectiveCandidate?
+
+        @inline(__always)
+        private static func updateSlot(_ slot: inout SubjectiveCandidate?, with candidate: SubjectiveCandidate) {
+            if slot.map({ ObjectiveSetAssembler.isLaterAttempt(candidate.log, than: $0.log) }) ?? true { slot = candidate }
+        }
+
+        @inline(__always)
+        mutating func update(slots: Set<Int>, with candidate: SubjectiveCandidate) {
+            if slots.contains(1) { Self.updateSlot(&p1, with: candidate) }
+            if slots.contains(2) { Self.updateSlot(&p2, with: candidate) }
+            if slots.contains(3) { Self.updateSlot(&p3, with: candidate) }
+        }
+
+        @inline(__always)
+        func complete() -> (band: Double, latest: SubjectiveCandidate)? {
+            guard let s1 = p1, let s2 = p2, let s3 = p3 else { return nil }
+            var latest = s1
+            if ObjectiveSetAssembler.isLaterAttempt(s2.log, than: latest.log) { latest = s2 }
+            if ObjectiveSetAssembler.isLaterAttempt(s3.log, than: latest.log) { latest = s3 }
+            return (BandCalculator.roundToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest)
+        }
     }
     private struct ParseCacheKey: Hashable {
         let raw: String
@@ -339,12 +401,17 @@ public enum ObjectiveSetAssembler {
     }
 
     internal static func resolveOfficialRecords(
-        logs: [PracticeLog], compactItemParts: CompactItemPartsTable
+        logs: [PracticeLog], compactItemParts: CompactItemPartsTable,
+        speakingPartScopes: [Int64: String] = [:], writingTaskTypes: [Int64: WritingTaskType] = [:]
     ) throws -> [OfficialBandRecord] {
         var directRecords: [OfficialBandRecord] = []
         directRecords.reserveCapacity(logs.count)
         var fullObjectiveLogs: [(skill: Skill, testName: String, practicedDate: String)] = []
         var groupedParts = [GroupKey: PartSlotGroup](minimumCapacity: min(logs.count, 64))
+        var groupedWriting: [String: WritingTaskSlotGroup] = [:]
+        var fullWritingMaxDateByKey: [String: String] = [:]
+        var groupedSpeaking: [String: SpeakingPartSlotGroup] = [:]
+        var fullSpeakingMaxDateByKey: [String: String] = [:]
         var localParseCache = [ParseCacheKey: ParsedObjectiveTestName](minimumCapacity: min(logs.count, 128))
         var newlyParsed: [(ParseCacheKey, ParsedObjectiveTestName)] = []
 
@@ -366,13 +433,61 @@ public enum ObjectiveSetAssembler {
         }
 
         for log in logs {
-            if !log.isObjectiveSkill || !log.isSingleSectionDrill {
+            if log.skill == .writing {
+                guard let band = log.officialBandScore else { continue }
+                let parsed = ReviewRecordHierarchy.parseTestIdentity(from: log.testName, allowWritingTaskStrip: true)
+                let resolvedTask = parsed.inlineTaskType ?? log.writingSubmissionId.flatMap { writingTaskTypes[$0] }
+                if let canonicalTest = parsed.canonicalTestTitle {
+                    let key = canonicalTest.lowercased()
+                    if let taskType = resolvedTask {
+                        groupedWriting[key, default: WritingTaskSlotGroup()].update(
+                            taskType: taskType,
+                            with: SubjectiveCandidate(log: log, band: band, displayTitle: canonicalTest)
+                        )
+                        continue
+                    }
+                    if fullWritingMaxDateByKey[key].map({ log.practicedDate > $0 }) ?? true {
+                        fullWritingMaxDateByKey[key] = log.practicedDate
+                    }
+                }
+                directRecords.append(OfficialBandRecord(
+                    logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
+                    skill: .writing, bandScore: band, testName: log.testName, isAssembled: false
+                ))
+                continue
+            }
+
+            if log.skill == .speaking {
+                guard let band = log.officialBandScore else { continue }
+                let scope = log.speakingSessionId.flatMap { speakingPartScopes[$0] } ?? ""
+                let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: log.testName, partScope: scope)
+                if let canonicalTest = parsed.canonicalTestTitle {
+                    let key = canonicalTest.lowercased()
+                    if parsed.isPartialTest {
+                        groupedSpeaking[key, default: SpeakingPartSlotGroup()].update(
+                            slots: parsed.partSlots,
+                            with: SubjectiveCandidate(log: log, band: band, displayTitle: canonicalTest)
+                        )
+                        continue
+                    }
+                    if fullSpeakingMaxDateByKey[key].map({ log.practicedDate > $0 }) ?? true {
+                        fullSpeakingMaxDateByKey[key] = log.practicedDate
+                    }
+                }
+                directRecords.append(OfficialBandRecord(
+                    logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
+                    skill: .speaking, bandScore: band, testName: log.testName, isAssembled: false
+                ))
+                continue
+            }
+
+            if !log.isSingleSectionDrill {
                 guard let band = log.officialBandScore else { continue }
                 directRecords.append(OfficialBandRecord(
                     logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
                     skill: log.skill, bandScore: band, testName: log.testName, isAssembled: false
                 ))
-                if log.isObjectiveSkill { fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate)) }
+                fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate))
                 continue
             }
 
@@ -402,8 +517,11 @@ public enum ObjectiveSetAssembler {
         var fullTestMaxDateByGroup: [GroupKey: String] = [:]
         var fullTestMapBuilt = false
         var combined = directRecords
+        let extraCapacity = groupedParts.count + groupedWriting.count + groupedSpeaking.count
+        if extraCapacity > 0 {
+            combined.reserveCapacity(directRecords.count + extraCapacity)
+        }
         if !groupedParts.isEmpty {
-            combined.reserveCapacity(directRecords.count + groupedParts.count)
             for (groupKey, slots) in groupedParts {
                 guard let completed = slots.complete(for: groupKey.skill),
                       completed.total >= BandCalculator.fullTestMinimumQuestions
@@ -428,6 +546,30 @@ public enum ObjectiveSetAssembler {
                     logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
                     createdAt: completed.latest.log.createdAt, skill: groupKey.skill, bandScore: band,
                     testName: completed.latest.displayParent, isAssembled: true
+                ))
+            }
+        }
+
+        if !groupedWriting.isEmpty {
+            for (key, slots) in groupedWriting {
+                guard let completed = slots.complete() else { continue }
+                if let existing = fullWritingMaxDateByKey[key], existing >= completed.latest.log.practicedDate { continue }
+                combined.append(OfficialBandRecord(
+                    logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
+                    createdAt: completed.latest.log.createdAt, skill: .writing, bandScore: completed.band,
+                    testName: completed.latest.displayTitle, isAssembled: true
+                ))
+            }
+        }
+
+        if !groupedSpeaking.isEmpty {
+            for (key, slots) in groupedSpeaking {
+                guard let completed = slots.complete() else { continue }
+                if let existing = fullSpeakingMaxDateByKey[key], existing >= completed.latest.log.practicedDate { continue }
+                combined.append(OfficialBandRecord(
+                    logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
+                    createdAt: completed.latest.log.createdAt, skill: .speaking, bandScore: completed.band,
+                    testName: completed.latest.displayTitle, isAssembled: true
                 ))
             }
         }

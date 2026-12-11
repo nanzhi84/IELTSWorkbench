@@ -132,7 +132,6 @@ struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
     let fraction: Double
     let valueText: String
     let isTopItem: Bool
-    let actionKey: String?
 }
 
 struct DashboardPreparedBarChart: Equatable, Sendable {
@@ -141,7 +140,7 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     let labelWidth: CGFloat
     let valueWidth: CGFloat
 
-    private typealias BarInput = (id: String, label: String, value: Double?, actionKey: String?)
+    private typealias BarInput = (id: String, label: String, value: Double?)
 
     private static func build(
         _ items: [BarInput], isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
@@ -159,7 +158,7 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
             let text = val != nil ? (isPercent ? "\(Int(safe.rounded()))%" : DashboardChartStyle.formatOneDecimal(safe)) : ""
             return DashboardPreparedBarRow(
                 id: item.id, label: item.label, fraction: scaleMax > 0 ? (safe / scaleMax) : 0,
-                valueText: text, isTopItem: idx == topIdx && safe > 0, actionKey: item.actionKey
+                valueText: text, isTopItem: idx == topIdx && safe > 0
             )
         }
         return .init(rows: rows, hasData: hasData, labelWidth: labelWidth, valueWidth: valueWidth)
@@ -170,7 +169,7 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
             let label = (skill == .reading ? ReadingErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (skill == .listening ? ListeningErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (!s.shortName.isEmpty ? s.shortName : (s.displayName.isEmpty ? s.errorType : s.displayName))
-            return (s.id, label, s.percentage, s.errorType)
+            return (s.id, label, s.percentage)
         }
         return build(items, isPercent: true, hasData: !items.isEmpty, labelWidth: 112, valueWidth: 40)
     }
@@ -178,14 +177,14 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     static func fromPartAccuracies(_ stats: [PartAccuracyStat]) -> DashboardPreparedBarChart {
         let sorted = stats.sorted { $0.part < $1.part }
         return build(
-            sorted.map { ("\($0.id)", $0.label, $0.totalCount > 0 ? Optional($0.accuracyPercent) : nil, nil) },
+            sorted.map { ("\($0.id)", $0.label, $0.totalCount > 0 ? Optional($0.accuracyPercent) : nil) },
             isPercent: true, hasData: sorted.contains { $0.totalCount > 0 }, labelWidth: 40, valueWidth: 40
         )
     }
 
     static func fromCriteria(items: [CriteriaScoreItem], hasData: Bool) -> DashboardPreparedBarChart {
         build(
-            items.map { ($0.id, $0.label, $0.score, nil) }, isPercent: false,
+            items.map { ($0.id, $0.label, $0.score) }, isPercent: false,
             hasData: hasData && !items.isEmpty, labelWidth: 40, valueWidth: 36
         )
     }
@@ -193,13 +192,13 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     static func fromWritingTasks(_ stats: [WritingTaskAverageStat]) -> DashboardPreparedBarChart {
         let ordered = stats.sorted { $0.taskType != $1.taskType && $0.taskType == .task1 }
         return build(
-            ordered.map { ($0.id, $0.label, $0.count > 0 ? $0.averageBand : nil, nil) },
+            ordered.map { ($0.id, $0.label, $0.count > 0 ? $0.averageBand : nil) },
             isPercent: false, hasData: ordered.contains { $0.count > 0 }, labelWidth: 56, valueWidth: 36
         )
     }
 
     static func fromRecentSpeaking(_ points: [SpeakingScorePoint]) -> DashboardPreparedBarChart {
-        let items = points.suffix(5).map { ("\($0.id)", $0.shortDateLabel, Optional($0.bandOverall), nil as String?) }
+        let items = points.suffix(5).map { ("\($0.id)", $0.shortDateLabel, Optional($0.bandOverall)) }
         return build(items, isPercent: false, hasData: !items.isEmpty, labelWidth: 48, valueWidth: 36)
     }
 }
@@ -407,53 +406,27 @@ private struct DashboardHorizontalBarRow: View {
     let row: DashboardPreparedBarRow
     let labelWidth: CGFloat
     let valueWidth: CGFloat
-    let action: (() -> Void)?
-    @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let action {
-            DSPressableButton(action: action) { isPressed in
-                let engaged = isHovered || isPressed
-                let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-                rowContent(isEngaged: engaged)
-                    .overlay(alignment: .trailing) {
-                        Reicon(.chevronRight, size: .chevron, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
-                            .offset(x: DS.Space.s4).intentReveal(isVisible: engaged).allowsHitTesting(false)
-                    }
-                    .background(
-                        RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous).fill(fill)
-                            .padding(.leading, -DS.Space.s2).padding(.trailing, -DS.Space.s6).padding(.vertical, -DS.Space.s1)
-                            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-                    )
-                    .contentShape(DSOutsetRoundedRectShape(
-                        cornerRadius: DS.Radius.r8, leadingOutset: DS.Space.s2,
-                        trailingOutset: DS.Space.s2, verticalOutset: DS.Space.s1
-                    ))
-            }
-            .dsTrackHover($isHovered)
-            .accessibilityLabel("\(row.label)，\(row.valueText)")
-        } else {
-            rowContent(isEngaged: false)
-        }
-    }
-
-    private func rowContent(isEngaged: Bool) -> some View {
-        let textColor = isEngaged ? DS.Color.ink : DS.Color.inkSecondary
-        return HStack(alignment: .center, spacing: DS.Space.s3) {
-            Text(row.label).font(DS.Font.body).foregroundStyle(textColor).lineLimit(1).frame(width: labelWidth, alignment: .leading)
+        HStack(alignment: .center, spacing: DS.Space.s3) {
+            Text(row.label).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
+                .frame(width: labelWidth, alignment: .leading)
             GeometryReader { geo in
                 let barWidth = DashboardChartStyle.safeBarWidth(fraction: row.fraction, containerWidth: geo.size.width)
                 if barWidth > 0 {
                     RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-                        .fill((row.isTopItem || isEngaged) ? DS.Color.accent : DS.Color.chartMuted)
+                        .fill(row.isTopItem ? DS.Color.accent : DS.Color.chartMuted)
                         .frame(width: barWidth, height: DS.Space.s4)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: row.fraction)
                 }
             }
             .frame(height: DS.Space.s4)
-            Text(row.valueText).font(DS.Font.bodyTabular).foregroundStyle(textColor).frame(width: valueWidth, alignment: .trailing)
+            Text(row.valueText).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                .frame(width: valueWidth, alignment: .trailing)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(row.label)，\(row.valueText)")
     }
 }
 
@@ -461,11 +434,9 @@ struct DashboardPreparedBarChartView: View, Equatable {
     let title: String
     let model: DashboardPreparedBarChart
     let scopeSkill: Skill
-    var onSelect: ((String) -> Void)? = nil
 
     static func == (lhs: DashboardPreparedBarChartView, rhs: DashboardPreparedBarChartView) -> Bool {
         lhs.title == rhs.title && lhs.model == rhs.model && lhs.scopeSkill == rhs.scopeSkill
-            && (lhs.onSelect != nil) == (rhs.onSelect != nil)
     }
 
     var body: some View {
@@ -476,10 +447,7 @@ struct DashboardPreparedBarChartView: View, Equatable {
             } else {
                 VStack(alignment: .leading, spacing: DS.Space.s4) {
                     ForEach(model.rows) { row in
-                        let rowAction = onSelect.map { cb in { cb(row.actionKey ?? row.id) } }
-                        DashboardHorizontalBarRow(
-                            row: row, labelWidth: model.labelWidth, valueWidth: model.valueWidth, action: rowAction
-                        )
+                        DashboardHorizontalBarRow(row: row, labelWidth: model.labelWidth, valueWidth: model.valueWidth)
                     }
                 }
             }

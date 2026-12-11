@@ -396,8 +396,29 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
 
         diag_after = _cli(["dashboard-diagnostics"], db_path)
         assert diag_after["speaking_criteria"]["session_count"] == 2
-        assert len(diag_after["recent_speaking"]) == 2
+        # C16-T1-P1 is only Part 1 of 剑16 Test 1, so recent_speaking only lists the completed Legacy mock until Parts 2 & 3 finish.
+        assert len(diag_after["recent_speaking"]) == 1
+        assert diag_after["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
         assert _inspect(db_path, "--pending")["count"] == 0
+
+        p23_id = _imp(db_path, {
+            "source_site": "koolearn", "topic_title": "C16-T1-P23 一起工作/学习的人", "part_scope": "part2_3",
+            "practiced_date": "2026-12-08", "capture_fingerprint": "koolearn:speaking:q:4180:2026-12-08",
+            "questions": [{
+                "part": 2, "turn_order": 1, "source_question_key": "ielts--c16_ky_t1_p2__1",
+                "examiner_question": "Describe a person you like to work or study with.",
+                "user_audio_source_file": str(u_wav),
+            }],
+        })["id"]
+        _upd(db_path, p23_id, {
+            "status": "graded", "band_overall": 6.0, "fc_score": 6.0, "lr_score": 6.0, "gra_score": 6.0, "p_score": 6.0,
+        })
+        diag_complete = _cli(["dashboard-diagnostics"], db_path)
+        assert diag_complete["speaking_criteria"]["session_count"] == 2
+        assert len(diag_complete["recent_speaking"]) == 2
+        assert diag_complete["recent_speaking"][-1]["topic_title"] == "剑16 Test 1"
+        assert diag_complete["recent_speaking"][-1]["practiced_date"] == "2026-12-08"
+        assert diag_complete["recent_speaking"][-1]["band_overall"] == pytest.approx(6.5)
 
 class TestSpeakingAuditAndAttachmentSaveFileCLI:
     def test_obs_audit_draft_speaking_and_attachment_index_save_file(self, tmp_path: Path) -> None:

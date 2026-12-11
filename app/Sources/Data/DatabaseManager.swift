@@ -575,6 +575,7 @@ public final class DatabaseManager: @unchecked Sendable {
             .dashboard, .objectiveLogs, .questionItems, .writing, .speaking, .plans, .rawCaptures,
         ]
         static let diagnosticsReadDomains: CacheDomain = [.dashboard, .objectiveLogs, .questionItems, .writing, .speaking]
+        static let officialRecordsReadDomains: CacheDomain = [.objectiveLogs, .questionItems, .writing, .speaking]
         static let objectiveLogReadDomains: CacheDomain = [.objectiveLogs, .questionItems]
         static let materialBackfillReadDomains: CacheDomain = [.materials, .questionItems]
         static let writingReadDomains: CacheDomain = [.writing, .objectiveLogs]
@@ -715,10 +716,8 @@ public final class DatabaseManager: @unchecked Sendable {
             if domains.contains(.settings) { settings = nil }
             if !domains.isDisjoint(with: .dashboardReadDomains) { dashboardSnapshots = [:] }
             if !domains.isDisjoint(with: .diagnosticsReadDomains) { dashboardDiagnostics = nil }
-            if !domains.isDisjoint(with: .objectiveLogReadDomains) {
-                officialBandRecords = nil
-                practiceLogs = [:]
-            }
+            if !domains.isDisjoint(with: .officialRecordsReadDomains) { officialBandRecords = nil }
+            if !domains.isDisjoint(with: .objectiveLogReadDomains) { practiceLogs = [:] }
             if domains.contains(.questionItems) { questionItems = [:] }
             if domains.contains(.materials) { practiceMaterials = [:] }
             if !domains.isDisjoint(with: .materialBackfillReadDomains) { materialBackfillSummary = nil }
@@ -1958,7 +1957,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func fetchObjectiveSet() throws -> [OfficialBandRecord] {
-        let domains = CacheDomain.objectiveLogReadDomains
+        let domains = CacheDomain.officialRecordsReadDomains
         switch checkCache(domains: domains, { $0.officialBandRecords }) {
         case .hit(let cached): return cached
         case .miss(let readEpochs, let canCache):
@@ -1988,7 +1987,15 @@ public final class DatabaseManager: @unchecked Sendable {
                 } else {
                     parts = .empty
                 }
-                return (try ObjectiveSetAssembler.resolveOfficialRecords(logs: logs, compactItemParts: parts), thin.needsItemParts)
+                let speakingPartScopes = thin.hasLinkedSpeaking ? try fetchSpeakingPartScopesUnlocked(on: conn0) : [:]
+                let writingTaskTypes = thin.hasLinkedWritingWithoutInlineTask ? try fetchWritingTaskTypesUnlocked(on: conn0) : [:]
+                return (
+                    try ObjectiveSetAssembler.resolveOfficialRecords(
+                        logs: logs, compactItemParts: parts,
+                        speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes
+                    ),
+                    thin.needsItemParts || thin.hasLinkedSpeaking || thin.hasLinkedWritingWithoutInlineTask
+                )
             }
             let result: [OfficialBandRecord] = try performRead { conn0 in
                 if canCache && !isInMemoryDatabase {
@@ -2061,12 +2068,14 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func buildDashboardBundle(
         settingsMap: [String: String], chronologicalLogs: [PracticeLog], compactParts: CompactItemPartsTable,
+        speakingPartScopes: [Int64: String], writingTaskTypes: [Int64: WritingTaskType],
         errorAcc: ObjectiveErrorAccumulator, writing: (WritingCriteriaAverage, [WritingTaskAverageStat]),
         speaking: (SpeakingCriteriaAverage, [SpeakingScorePoint]), activePlan: StudyPlan?, pendingCount: Int, now: Date
     ) throws -> (snapshot: DashboardSnapshot, records: [OfficialBandRecord]) {
         let config = TargetConfig(settingsMap: settingsMap)
         let (records, overall, trendPoints) = try computeDashboardOfficialScores(
-            chronologicalLogs: chronologicalLogs, compactParts: compactParts, now: now
+            chronologicalLogs: chronologicalLogs, compactParts: compactParts,
+            speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes, now: now
         )
         let errors = Self.finalizeObjectiveErrorBreakdowns(errorAcc, limit: 4)
         let listeningParts = Self.computeSectionAccuracies(
@@ -2109,11 +2118,17 @@ public final class DatabaseManager: @unchecked Sendable {
         )
         let writing = try fetchWritingDiagnosticsCombinedUnlocked(on: conn)
         let speaking = try fetchSpeakingDiagnosticsCombinedUnlocked(limit: 5, on: conn)
+        let speakingPartScopes = try resolveSpeakingPartScopesUnlocked(
+            for: thin.logs, preloaded: speaking.partScopes, hasLinkedSpeaking: thin.hasLinkedSpeaking, on: conn
+        )
+        let writingTaskTypes = thin.hasLinkedWritingWithoutInlineTask ? try fetchWritingTaskTypesUnlocked(on: conn) : [:]
         let plan = includePlanAndPending ? try fetchActivePlanUnlocked(on: conn) : nil
         let pending = includePlanAndPending ? try countPendingRawCapturesUnlocked(on: conn) : 0
         let built = try buildDashboardBundle(
-            settingsMap: settingsMap, chronologicalLogs: thin.logs, compactParts: compactParts, errorAcc: errorAcc,
-            writing: writing, speaking: speaking, activePlan: plan, pendingCount: pending, now: now
+            settingsMap: settingsMap, chronologicalLogs: thin.logs, compactParts: compactParts,
+            speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes, errorAcc: errorAcc,
+            writing: writing, speaking: (speaking.criteria, speaking.recent),
+            activePlan: plan, pendingCount: pending, now: now
         )
         return (built.snapshot, settingsMap, built.records)
     }
@@ -2189,10 +2204,16 @@ public final class DatabaseManager: @unchecked Sendable {
                         ? try accumulateObjectiveErrorCountsUnlocked(
                             minExclusive: splitErrors ? mid : nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn0
                         ) : nil
+                    let speaking = try fetchSpeakingDiagnosticsCombinedUnlocked(limit: 5, on: conn0)
+                    let speakingPartScopes = try resolveSpeakingPartScopesUnlocked(
+                        for: thin.logs, preloaded: speaking.partScopes, hasLinkedSpeaking: thin.hasLinkedSpeaking, on: conn0
+                    )
+                    let writingTaskTypes = thin.hasLinkedWritingWithoutInlineTask ? try fetchWritingTaskTypesUnlocked(on: conn0) : [:]
                     return (
                         settingsMap: settingsMap, rawLogs: thin.logs, localErrors: localErr,
+                        speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes,
                         writing: try fetchWritingDiagnosticsCombinedUnlocked(on: conn0),
-                        speaking: try fetchSpeakingDiagnosticsCombinedUnlocked(limit: 5, on: conn0),
+                        speaking: (speaking.criteria, speaking.recent),
                         activePlan: try fetchActivePlanUnlocked(on: conn0),
                         pendingCount: try countPendingRawCapturesUnlocked(on: conn0)
                     )
@@ -2213,7 +2234,8 @@ public final class DatabaseManager: @unchecked Sendable {
             var logs = main.rawLogs
             Self.backfillZeroTotalQuestions(&logs, from: compactParts)
             let built = try buildDashboardBundle(
-                settingsMap: main.settingsMap, chronologicalLogs: logs, compactParts: compactParts, errorAcc: errorAcc,
+                settingsMap: main.settingsMap, chronologicalLogs: logs, compactParts: compactParts,
+                speakingPartScopes: main.speakingPartScopes, writingTaskTypes: main.writingTaskTypes, errorAcc: errorAcc,
                 writing: main.writing, speaking: main.speaking, activePlan: main.activePlan, pendingCount: main.pendingCount, now: now
             )
             return commitDashboardCache(
@@ -2237,9 +2259,13 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func computeDashboardOfficialScores(
-        chronologicalLogs: [PracticeLog], compactParts: CompactItemPartsTable, now: Date
+        chronologicalLogs: [PracticeLog], compactParts: CompactItemPartsTable,
+        speakingPartScopes: [Int64: String], writingTaskTypes: [Int64: WritingTaskType], now: Date
     ) throws -> (officialRecords: [OfficialBandRecord], overall: DashboardOverallResult, trendPoints: [SkillTrendPoint]) {
-        let officialRecords = try ObjectiveSetAssembler.resolveOfficialRecords(logs: chronologicalLogs, compactItemParts: compactParts)
+        let officialRecords = try ObjectiveSetAssembler.resolveOfficialRecords(
+            logs: chronologicalLogs, compactItemParts: compactParts,
+            speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes
+        )
         var bySkill: [[Double]] = [[], [], [], []]
         var trendPoints: [SkillTrendPoint] = []
         trendPoints.reserveCapacity(officialRecords.count)
@@ -2531,37 +2557,196 @@ public final class DatabaseManager: @unchecked Sendable {
         return fallbacks.first(where: \.1)?.0 ?? .listening
     }
 
+    private struct SpeakingDiagnosticSessionRow {
+        let id: Int64
+        let practicedDate: String
+        let createdAt: String
+        let bandOverall: Double
+        let topicTitle: String
+        let fc: Double?
+        let lr: Double?
+        let gra: Double?
+        let p: Double?
+    }
+
+    private struct SpeakingDiagnosticPartialBucket {
+        var displayTitle: String
+        var p1: SpeakingDiagnosticSessionRow?
+        var p2: SpeakingDiagnosticSessionRow?
+        var p3: SpeakingDiagnosticSessionRow?
+
+        @inline(__always)
+        private static func isLater(_ lhs: SpeakingDiagnosticSessionRow, than rhs: SpeakingDiagnosticSessionRow) -> Bool {
+            if lhs.practicedDate != rhs.practicedDate { return lhs.practicedDate > rhs.practicedDate }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+            return lhs.id > rhs.id
+        }
+
+        @inline(__always)
+        private static func updateSlot(_ slot: inout SpeakingDiagnosticSessionRow?, with row: SpeakingDiagnosticSessionRow) {
+            if slot.map({ isLater(row, than: $0) }) ?? true { slot = row }
+        }
+
+        mutating func update(slots: Set<Int>, with row: SpeakingDiagnosticSessionRow) {
+            if slots.contains(1) { Self.updateSlot(&p1, with: row) }
+            if slots.contains(2) { Self.updateSlot(&p2, with: row) }
+            if slots.contains(3) { Self.updateSlot(&p3, with: row) }
+        }
+
+        var populatedSlots: [SpeakingDiagnosticSessionRow] {
+            var out: [SpeakingDiagnosticSessionRow] = []
+            out.reserveCapacity(3)
+            if let p1 { out.append(p1) }
+            if let p2 { out.append(p2) }
+            if let p3 { out.append(p3) }
+            return out
+        }
+
+        var latestSlot: SpeakingDiagnosticSessionRow? {
+            populatedSlots.reduce(nil) { best, row in
+                best.map { Self.isLater(row, than: $0) ? row : $0 } ?? row
+            }
+        }
+
+        func completedPoint() -> (point: SpeakingScorePoint, createdAt: String)? {
+            guard let s1 = p1, let s2 = p2, let s3 = p3, let latest = latestSlot else { return nil }
+            let band = BandCalculator.roundToHalfBand((s1.bandOverall + s2.bandOverall + s3.bandOverall) / 3.0)
+            return (
+                SpeakingScorePoint(id: latest.id, practicedDate: latest.practicedDate, bandOverall: band, topicTitle: displayTitle),
+                latest.createdAt
+            )
+        }
+    }
+
+    private func fetchSpeakingPartScopesUnlocked(on conn: SQLiteConnection) throws -> [Int64: String] {
+        var scopes: [Int64: String] = [:]
+        try conn.forEachRow("SELECT id, part_scope FROM speaking_sessions WHERE part_scope != '';") { r in
+            scopes[r.i64(0)] = r.str(1)
+        }
+        return scopes
+    }
+
+    private func resolveSpeakingPartScopesUnlocked(
+        for logs: [PracticeLog], preloaded: [Int64: String], hasLinkedSpeaking: Bool, on conn: SQLiteConnection
+    ) throws -> [Int64: String] {
+        guard hasLinkedSpeaking else { return preloaded }
+        let needsFallback = logs.contains { log in
+            log.skill == .speaking && log.speakingSessionId.map { preloaded[$0] == nil } == true
+        }
+        guard needsFallback else { return preloaded }
+        var merged = preloaded
+        for (k, v) in try fetchSpeakingPartScopesUnlocked(on: conn) where merged[k] == nil { merged[k] = v }
+        return merged
+    }
+
+    private func fetchWritingTaskTypesUnlocked(on conn: SQLiteConnection) throws -> [Int64: WritingTaskType] {
+        var types: [Int64: WritingTaskType] = [:]
+        try conn.forEachRow("SELECT id, task_type FROM writing_submissions;") { r in
+            if let t = WritingTaskType(rawValue: r.str(1)) { types[r.i64(0)] = t }
+        }
+        return types
+    }
+
     private func fetchSpeakingDiagnosticsCombinedUnlocked(
         limit: Int, on conn: SQLiteConnection
-    ) throws -> (criteria: SpeakingCriteriaAverage, recent: [SpeakingScorePoint]) {
+    ) throws -> (criteria: SpeakingCriteriaAverage, recent: [SpeakingScorePoint], partScopes: [Int64: String]) {
         let sql = """
-        SELECT id, practiced_date, band_overall, topic_title, fc_score, lr_score, gra_score, p_score
+        SELECT id, practiced_date, band_overall, topic_title, part_scope, fc_score, lr_score, gra_score, p_score, created_at
         FROM speaking_sessions WHERE status = 'graded' AND band_overall IS NOT NULL ORDER BY practiced_date DESC, id DESC;
         """
         let capped = max(0, limit)
-        var sessionCount = 0
+        var partScopes: [Int64: String] = [:]
+        var directSessions: [SpeakingDiagnosticSessionRow] = []
+        var fullTestMaxDateByKey: [String: String] = [:]
+        var partialBuckets: [String: SpeakingDiagnosticPartialBucket] = [:]
+
+        try conn.forEachRow(sql) { r in
+            let id = r.i64(0)
+            let partScope = r.str(4)
+            partScopes[id] = partScope
+            guard let band = r.optDbl(2), band.isFinite else { return }
+            let row = SpeakingDiagnosticSessionRow(
+                id: id,
+                practicedDate: r.str(1),
+                createdAt: r.str(9),
+                bandOverall: band,
+                topicTitle: r.str(3),
+                fc: r.optDbl(5).flatMap { $0.isFinite ? $0 : nil },
+                lr: r.optDbl(6).flatMap { $0.isFinite ? $0 : nil },
+                gra: r.optDbl(7).flatMap { $0.isFinite ? $0 : nil },
+                p: r.optDbl(8).flatMap { $0.isFinite ? $0 : nil }
+            )
+            let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: row.topicTitle, partScope: partScope)
+            if let canonicalTest = parsed.canonicalTestTitle {
+                let key = canonicalTest.lowercased()
+                if parsed.isPartialTest {
+                    var bucket = partialBuckets[key] ?? SpeakingDiagnosticPartialBucket(displayTitle: canonicalTest)
+                    bucket.update(slots: parsed.partSlots, with: row)
+                    partialBuckets[key] = bucket
+                    return
+                }
+                if fullTestMaxDateByKey[key].map({ row.practicedDate > $0 }) ?? true {
+                    fullTestMaxDateByKey[key] = row.practicedDate
+                }
+            }
+            directSessions.append(row)
+        }
+
+        var testUnitCount = 0
         var sums = [0.0, 0.0, 0.0, 0.0]
         var counts = [0, 0, 0, 0]
-        var recent: [SpeakingScorePoint] = []
-        recent.reserveCapacity(capped)
-        try conn.forEachRow(sql) { r in
-            guard let band = r.optDbl(2), band.isFinite else { return }
-            sessionCount += 1
+        var completedTests: [(point: SpeakingScorePoint, createdAt: String)] = []
+        completedTests.reserveCapacity(directSessions.count + partialBuckets.count)
+
+        for row in directSessions {
+            testUnitCount += 1
+            let vals = [row.fc, row.lr, row.gra, row.p]
             for k in 0..<4 {
-                if let v = r.optDbl(Int32(4 + k)), v.isFinite {
+                if let v = vals[k] {
                     sums[k] += v
                     counts[k] += 1
                 }
             }
-            if recent.count < capped {
-                recent.append(SpeakingScorePoint(id: r.i64(0), practicedDate: r.str(1), bandOverall: band, topicTitle: r.str(3)))
+            completedTests.append((
+                SpeakingScorePoint(id: row.id, practicedDate: row.practicedDate, bandOverall: row.bandOverall, topicTitle: row.topicTitle),
+                row.createdAt
+            ))
+        }
+
+        for (key, bucket) in partialBuckets {
+            guard let latest = bucket.latestSlot else { continue }
+            if let fullDate = fullTestMaxDateByKey[key], fullDate >= latest.practicedDate { continue }
+            testUnitCount += 1
+            var testSums = [0.0, 0.0, 0.0, 0.0]
+            var testCounts = [0, 0, 0, 0]
+            for slot in bucket.populatedSlots {
+                let vals = [slot.fc, slot.lr, slot.gra, slot.p]
+                for k in 0..<4 {
+                    if let v = vals[k] {
+                        testSums[k] += v
+                        testCounts[k] += 1
+                    }
+                }
+            }
+            for k in 0..<4 where testCounts[k] > 0 {
+                sums[k] += testSums[k] / Double(testCounts[k])
+                counts[k] += 1
+            }
+            if let completed = bucket.completedPoint() {
+                completedTests.append(completed)
             }
         }
+
+        completedTests.sort { lhs, rhs in
+            if lhs.point.practicedDate != rhs.point.practicedDate { return lhs.point.practicedDate < rhs.point.practicedDate }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.point.id < rhs.point.id
+        }
+        let recent = capped > 0 ? Array(completedTests.suffix(capped).map(\.point)) : []
         let a = Self.averageFourCriteria(sums, counts)
-        let criteria = sessionCount > 0
-            ? SpeakingCriteriaAverage(fc: a[0], lr: a[1], gra: a[2], p: a[3], sessionCount: sessionCount) : .empty
-        recent.reverse()
-        return (criteria, recent)
+        let criteria = testUnitCount > 0
+            ? SpeakingCriteriaAverage(fc: a[0], lr: a[1], gra: a[2], p: a[3], sessionCount: testUnitCount) : .empty
+        return (criteria, recent, partScopes)
     }
 
     public func fetchPracticeLogs(skill: Skill? = nil) throws -> [PracticeLog] {
@@ -2575,17 +2760,23 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static let practiceLogsAssemblyAscSQL = """
-    SELECT id, practiced_date, skill, test_name, raw_score, band_score, total_questions, part_breakdown_json, created_at
+    SELECT id, practiced_date, skill, test_name, raw_score, band_score, total_questions, part_breakdown_json, created_at,
+           writing_submission_id, speaking_session_id
     FROM practice_logs ORDER BY practiced_date ASC, id ASC;
     """
 
     private func fetchThinPracticeLogsAscUnlocked(
         maxLogIdHint: Int64, compactParts: CompactItemPartsTable?, dashboardMode: Bool, on conn: SQLiteConnection
-    ) throws -> (logs: [PracticeLog], needsItemParts: Bool, maxLogId: Int64, skillTable: CompactLogSkillTable) {
+    ) throws -> (
+        logs: [PracticeLog], needsItemParts: Bool, hasLinkedSpeaking: Bool,
+        hasLinkedWritingWithoutInlineTask: Bool, maxLogId: Int64, skillTable: CompactLogSkillTable
+    ) {
         var logs: [PracticeLog] = []
         logs.reserveCapacity(dashboardMode ? max(64, min(Int(maxLogIdHint), 2048)) : 64)
         var skillTable = CompactLogSkillTable(maxLogId: dashboardMode ? maxLogIdHint : 0)
         var needsItemParts = false
+        var hasLinkedSpeaking = false
+        var hasLinkedWritingWithoutInlineTask = false
         var maxLogId: Int64 = 0
         var lastDate = LastUTF8StringCache()
         var lastCreated = LastUTF8StringCache()
@@ -2608,16 +2799,24 @@ public final class DatabaseManager: @unchecked Sendable {
             let effectiveTotal = (dashboardMode && rawTotal == 0)
                 ? (compactParts?.counts(forLogId: logId)?.totalQuestionsSum ?? 0) : rawTotal
             let (testName, _, _) = testNamePool.intern(r.stmt, index: 3)
+            let writingSubmissionId = r.optI64(9)
+            let speakingSessionId = r.optI64(10)
+            if parsedSkill == .speaking && speakingSessionId != nil { hasLinkedSpeaking = true }
+            if parsedSkill == .writing && writingSubmissionId != nil && !hasLinkedWritingWithoutInlineTask {
+                if ReviewRecordHierarchy.parseTestIdentity(from: testName, allowWritingTaskStrip: true).inlineTaskType == nil {
+                    hasLinkedWritingWithoutInlineTask = true
+                }
+            }
             logs.append(PracticeLog(
                 id: logId, practicedDate: lastDate.columnString(r.stmt, index: 1), skill: parsedSkill,
                 testName: testName,
                 rawScore: r.optInt(4), bandScore: bandScore, totalQuestions: effectiveTotal,
                 partBreakdownJSON: ((dashboardMode && isObjective) || needsPartMeta) ? r.jsonObj(7) : "{}",
-                notes: "", writingSubmissionId: nil, speakingSessionId: nil,
+                notes: "", writingSubmissionId: writingSubmissionId, speakingSessionId: speakingSessionId,
                 createdAt: lastCreated.columnString(r.stmt, index: 8), captureFingerprint: "", sourceUrl: ""
             ))
         }
-        return (logs, needsItemParts, maxLogId, skillTable)
+        return (logs, needsItemParts, hasLinkedSpeaking, hasLinkedWritingWithoutInlineTask, maxLogId, skillTable)
     }
 
     private static func backfillZeroTotalQuestions(

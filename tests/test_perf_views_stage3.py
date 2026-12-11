@@ -135,6 +135,17 @@ class TestStage3ViewsStaticContracts:
         assert 'String(format: "%.1f", value)' in dc_raw
         for forbidden in (".shadow(", ".blur(", ".drawingGroup("):
             assert forbidden not in dv_code and forbidden not in dc_code
+        bar_row_match = re.search(r"\bprivate\s+struct\s+DashboardHorizontalBarRow\s*:\s*View\s*\{", dc_code)
+        assert bar_row_match is not None
+        bar_row_body = extract_brace_block(dc_code, bar_row_match.end() - 1)
+        for removed in ("DSPressableButton", "chevronRight", "dsTrackHover", "dsInteractiveFill", "isHovered", "isEngaged"):
+            assert removed not in bar_row_body
+        assert "row.isTopItem ? DS.Color.accent : DS.Color.chartMuted" in bar_row_body
+        assert ".accessibilityElement(children: .combine)" in bar_row_body
+        assert "onSelect" not in dc_code and "actionKey" not in dc_code
+        pair_body = extract_method_body(dv_code, r"\bprivate\s+func\s+diagnosticChartPair\b[^{]*\{")
+        for removed in ("onSelect", "onSelectListeningError", "onSelectReadingError", "onSelectSkillReview"):
+            assert removed not in pair_body
 
     def test_geist_fonts_batched_registration_and_audio_observer_allocation_free(self) -> None:
         _, fonts_code = _read(VIEWS_DIR / "DesignSystem" / "GeistFonts.swift")

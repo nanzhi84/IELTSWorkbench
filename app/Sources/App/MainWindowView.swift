@@ -191,9 +191,6 @@ private struct DashboardTabHost: View {
             snapshot: dashboardStore.snapshot, preparedModel: dashboardStore.preparedModel,
             observabilityRecorder: controller.observabilityRecorder,
             onToggleTask: { controller.handleTogglePlanTask($0) },
-            onSelectListeningError: { controller.openSkillReviewDrilldown(skill: .listening, errorCode: $0) },
-            onSelectReadingError: { controller.openSkillReviewDrilldown(skill: .reading, errorCode: $0) },
-            onSelectSkillReview: { controller.openSkillReviewDrilldown(skill: $0, errorCode: nil) },
             onNavigateTaskTarget: { controller.handleNavigateTaskTarget($0) }
         )
     }

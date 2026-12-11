@@ -406,6 +406,11 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "SELECT id, practiced_date, band_overall FROM speaking_sessions ORDER BY practiced_date DESC, id DESC;",
                 "idx_speaking_date_id",
             ),
+            (
+                "SELECT id, practiced_date, band_overall, topic_title, part_scope, fc_score, lr_score, gra_score, p_score, created_at "
+                "FROM speaking_sessions WHERE status = 'graded' AND band_overall IS NOT NULL ORDER BY practiced_date DESC, id DESC;",
+                "idx_speaking_status_date_id",
+            ),
             ("SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;", "idx_logs_capture_fingerprint"),
         ]
         with open_conn(db_path) as conn:

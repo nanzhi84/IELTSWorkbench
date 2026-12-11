@@ -440,14 +440,47 @@ public enum ReviewRecordHierarchy {
         speakingDisplayTitle(for: session)
     }
 
+    public struct ParsedSpeakingIdentity: Equatable, Hashable, Sendable {
+        public let canonicalTestTitle: String?
+        public let partSlots: Set<Int>
+
+        public var isPartialTest: Bool { canonicalTestTitle != nil && !partSlots.isEmpty && partSlots.count < 3 }
+    }
+
+    public static func parseSpeakingIdentity(topicTitle: String, partScope: String = "") -> ParsedSpeakingIdentity {
+        let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
+        let normalized = normalizeCompactCambridgeCode(collapsed)
+        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
+        let unit = parseSpeakingPartUnit(partScope: partScope, normalizedTitle: normalized)
+        let slots: Set<Int>
+        switch unit?.sortOrder {
+        case 10: slots = [1]
+        case 12: slots = [1, 2]
+        case 13: slots = [1, 3]
+        case 20: slots = [2]
+        case 23: slots = [2, 3]
+        case 30: slots = [3]
+        default: slots = [1, 2, 3]
+        }
+        return ParsedSpeakingIdentity(canonicalTestTitle: identity.canonicalTestTitle, partSlots: slots)
+    }
+
     private static func parseSpeakingPartUnit(partScope: String, normalizedTitle: String) -> (label: String, sortOrder: Int)? {
-        let compactScope = partScope.trimmed.lowercased().replacingOccurrences(of: " ", with: "")
-        if let hit = speakingScopeMap[compactScope] { return hit }
+        let trimmedScope = partScope.trimmed
+        if !trimmedScope.isEmpty {
+            let compactScope = trimmedScope.lowercased().replacingOccurrences(of: " ", with: "")
+            if let hit = speakingScopeMap[compactScope] { return hit }
+            if let hit = matchSpeakingPart(in: trimmedScope) { return hit }
+        }
         guard !normalizedTitle.isEmpty else { return nil }
-        for (regex, label, order) in speakingMultiPartRules where DataDomainUtil.firstMatch(regex, in: normalizedTitle) != nil {
+        return matchSpeakingPart(in: normalizedTitle)
+    }
+
+    private static func matchSpeakingPart(in text: String) -> (label: String, sortOrder: Int)? {
+        for (regex, label, order) in speakingMultiPartRules where DataDomainUtil.firstMatch(regex, in: text) != nil {
             return (label, order)
         }
-        if let num = DataDomainUtil.firstIntCapture(speakingSinglePartRegex, in: normalizedTitle), (1...3).contains(num) {
+        if let num = DataDomainUtil.firstIntCapture(speakingSinglePartRegex, in: text), (1...3).contains(num) {
             return ("Part \(num)", num * 10)
         }
         return nil
