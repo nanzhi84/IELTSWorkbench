@@ -59,6 +59,10 @@ private final class SprintSessionTracker {
         (activeSprintId, scopeLabel, self.initialCount, self.includeEarlyCooldown) = (sprintId, scope, initialCount, includeEarlyCooldown)
         (totalJudgments, passedJudgments, settledCount, promotedCount, accumulatedActiveSec) = (0, 0, 0, 0, 0)
         activeResumeUptime = isCounting ? ProcessInfo.processInfo.systemUptime : nil
+        recorder?.recordScreenImpression(
+            screen: "clips_sprint", tab: "clips", segment: "sprint",
+            extra: ["scope": scope, "initial_count": "\(initialCount)"]
+        )
         recorder?.recordUIEvent(
             type: .sprintSession, entityType: "sprint", entityId: sprintId,
             meta: [
@@ -81,6 +85,10 @@ private final class SprintSessionTracker {
         let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
         let passRate = totalJudgments > 0 ? Double(passedJudgments) / Double(totalJudgments) : 0.0
         (activeSprintId, accumulatedActiveSec) = (nil, 0)
+        recorder?.recordScreenImpression(
+            screen: "clips_sprint", tab: "clips", segment: "sprint", dwellMs: durationMs,
+            extra: ["reason": reason, "scope": scopeLabel]
+        )
         recorder?.recordUIEvent(
             type: .sprintSession, entityType: "sprint", entityId: sprintId, durationMs: durationMs,
             meta: [
@@ -316,7 +324,13 @@ struct ClipConsolidationSprintView: View {
         case .loadError(let message):
             stateStage(
                 icon: .warning, title: "巩固队列加载失败", subtitle: message.dsNonEmpty,
-                secondary: backAction, primary: SprintStateAction("重试") { startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown) }
+                secondary: backAction, primary: SprintStateAction("重试") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .database, source: "clips_sprint", code: "sprint_load_failed",
+                        message: message, recovery: .retry
+                    )
+                    startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown)
+                }
             )
         case .emptyNoClips:
             stateStage(
@@ -365,7 +379,14 @@ struct ClipConsolidationSprintView: View {
                 let cache = renderCache(for: clip)
                 VStack(alignment: .leading, spacing: DS.Space.s4) {
                     if let errorMessage = sprintInlineError {
-                        ClipsHelpers.errorBanner(errorMessage) { sprintInlineError = nil }.transition(.opacity)
+                        ClipsHelpers.errorBanner(errorMessage) {
+                            observabilityRecorder?.recordErrorAndRecovery(
+                                category: .optimisticRollback, source: "clips_sprint", code: "sprint_judgment",
+                                message: errorMessage, recovery: .dismiss
+                            )
+                            sprintInlineError = nil
+                        }
+                        .transition(.opacity)
                     }
                     Group {
                         if card.isRevealed { revealedStageBody(item: item, clip: clip, cache: cache).transition(.opacity) }
@@ -429,7 +450,13 @@ struct ClipConsolidationSprintView: View {
                 if activeMode == .audioDictation && (!speechPlayer.isVoiceAvailable || !canSpeak) {
                     DSInlineBanner("系统英文语音暂不可用，可借助提示或揭晓继续巩固", icon: .infoCircle3, style: .compact) {
                         if card.hintLevel < 2 {
-                            DSTextButton("显示提示", flushRail: .horizontal, slotHeight: DS.Font.lh20, action: advanceHint)
+                            DSTextButton("显示提示", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
+                                observabilityRecorder?.recordErrorAndRecovery(
+                                    category: .audio, source: "clips_sprint", code: "speech_voice_unavailable",
+                                    message: "系统英文语音暂不可用", recovery: .fallback
+                                )
+                                advanceHint()
+                            }
                         }
                     }
                 }
@@ -701,7 +728,19 @@ struct ClipConsolidationSprintView: View {
                     onCommitShortcut: commitQuickNoteEdit, onCancelShortcut: { closeQuickNoteEditor(restoreDraft: true) }
                 )
                 if let noteErr = card.quickNoteError {
-                    ClipsHelpers.errorBanner(noteErr, onRetry: commitQuickNoteEdit) { card.quickNoteError = nil }
+                    ClipsHelpers.errorBanner(noteErr, onRetry: {
+                        observabilityRecorder?.recordErrorAndRecovery(
+                            category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
+                            message: noteErr, recovery: .retry
+                        )
+                        commitQuickNoteEdit()
+                    }) {
+                        observabilityRecorder?.recordErrorAndRecovery(
+                            category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
+                            message: noteErr, recovery: .dismiss
+                        )
+                        card.quickNoteError = nil
+                    }
                 }
                 HStack(spacing: DS.Space.s2) {
                     Spacer(minLength: DS.Space.s2)
@@ -852,16 +891,32 @@ struct ClipConsolidationSprintView: View {
                             ? .emptyCooldownOnly : (payload.scopeClipCount > 0 ? .emptyAllMastered : .emptyNoClips)
                     }
                 }
+                let scopeLabel = ClipsHelpers.scopeLabel(for: filter)
                 if !built.items.isEmpty {
                     sprintTracker.start(
-                        recorder: observabilityRecorder, scope: ClipsHelpers.scopeLabel(for: filter),
+                        recorder: observabilityRecorder, scope: scopeLabel,
                         initialCount: built.items.count, includeEarlyCooldown: includeEarlyCooldown, isTabActive: isActive
                     )
                     if captureAutoReveal { resignAnswerFocus(); card.isRevealed = true } else { beginActiveCard() }
+                } else {
+                    let edge: (kind: ObsEdgeStateKind, detail: String) = built.coolingDownCount > 0
+                        ? (.zeroPendingReview, "sprint_cooldown_only")
+                        : (payload.scopeClipCount > 0 ? (.allGoalsMet, "sprint_all_mastered") : (.emptyDB, "sprint_empty_scope"))
+                    observabilityRecorder?.recordScreenImpression(
+                        screen: "clips_sprint", tab: "clips", segment: "sprint",
+                        extra: ["scope": scopeLabel, "empty": edge.detail]
+                    )
+                    observabilityRecorder?.recordEdgeState(
+                        kind: edge.kind, screen: "clips_sprint", detail: edge.detail,
+                        extra: ["scope": scopeLabel, "cooling_down": "\(built.coolingDownCount)"]
+                    )
                 }
             } catch {
                 guard !Task.isCancelled, !isTornDown, generation == loadGeneration else { return }
                 (cardRenderCache, phase) = (nil, .loadError(error.localizedDescription))
+                observabilityRecorder?.recordErrorAndRecovery(
+                    category: .database, source: "clips_sprint", code: "sprint_load_failed", message: error.localizedDescription
+                )
                 onShowNotice?("巩固队列加载失败：\(error.localizedDescription)", .error)
             }
         }
@@ -974,14 +1029,21 @@ struct ClipConsolidationSprintView: View {
         }
 
         let (db, modeRaw, currentHintLevel) = (databaseManager, activeMode.rawValue, card.hintLevel)
+        let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let actionName = isOverrideFromPass ? "sprint_judgment_override" : "sprint_judgment"
         ClipAsyncWriteQueue.shared.enqueueDetached({
             try db.recordStudyClipRecall(
                 id: clipId, passed: passed, hadMissedEarlierInSprint: hadMissedEarlier,
                 isEarlyCooldownPractice: item.isEarlyCooldownPractice, now: now
             )
         }, onComplete: { result in
+            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
             if case .success(let persisted) = result {
                 sprintTracker.recordJudgment(passed: passed, settledCount: stats.count(.settled), promotedCount: stats.count(.promoted))
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "clip", entityId: "\(persisted.clip.id)", outcome: .committed,
+                    durationMs: elapsedMs, extra: ["passed": passed ? "1" : "0", "mode": modeRaw]
+                )
                 observabilityRecorder?.recordUIEvent(
                     type: .clipRecall, entityType: "clip", entityId: "\(persisted.clip.id)",
                     meta: [
@@ -992,6 +1054,15 @@ struct ClipConsolidationSprintView: View {
                         "promoted": persisted.transition.newlyPromotedToMastered ? "1" : "0",
                         "demoted": persisted.transition.demotedFromMastered ? "1" : "0",
                     ]
+                )
+            } else if case .failure(let error) = result {
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
+                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
+                )
+                observabilityRecorder?.recordErrorAndRecovery(
+                    category: .optimisticRollback, source: "clips_sprint", code: actionName,
+                    message: error.localizedDescription, recovery: .rollback
                 )
             }
             guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
@@ -1040,6 +1111,11 @@ struct ClipConsolidationSprintView: View {
             beginActiveCard()
         } else {
             sprintTracker.end(reason: "completed")
+            observabilityRecorder?.recordFunnelTransition(
+                from: .clipSprint, to: .clipSprint, trigger: "sprint_completed",
+                entityId: ClipsHelpers.scopeLabel(for: navigationFilter),
+                extra: ["settled": "\(stats.count(.settled))", "promoted": "\(stats.count(.promoted))"]
+            )
             syncPendingMutationsIfNeeded()
             animate(0.16) { phase = .summary }
         }
@@ -1047,6 +1123,10 @@ struct ClipConsolidationSprintView: View {
 
     private func exitSprint() {
         if card.isEditingQuickNote { commitQuickNoteEdit() }
+        observabilityRecorder?.recordFunnelTransition(
+            from: .clipSprint, to: .clips, trigger: phase == .summary ? "completed_exit" : "user_exit",
+            entityId: ClipsHelpers.scopeLabel(for: navigationFilter)
+        )
         sprintTracker.end(reason: "user_exit")
         teardownSprint()
         syncPendingMutationsIfNeeded()
@@ -1081,12 +1161,27 @@ struct ClipConsolidationSprintView: View {
         closeQuickNoteEditor()
 
         let (db, clipId, sessionGen, activeScheme) = (databaseManager, clip.id, sprintSessionGeneration, colorScheme)
+        let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         ClipAsyncWriteQueue.shared.enqueueDetached({ try db.updateStudyClipNote(id: clipId, note: trimmed) }, onComplete: { result in
-            guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
+            let elapsedMs = ClipsHelpers.elapsedMs(since: startedNs)
             switch result {
             case .success(let saved):
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)",
+                    outcome: .committed, durationMs: elapsedMs
+                )
+                guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(saved, colorSchemeOverride: activeScheme)
             case .failure(let error):
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)", outcome: .rolledBack,
+                    durationMs: elapsedMs, errorCategory: .database, errorMessage: error.localizedDescription
+                )
+                observabilityRecorder?.recordErrorAndRecovery(
+                    category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
+                    message: error.localizedDescription, recovery: .rollback
+                )
+                guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(previousClip, colorSchemeOverride: activeScheme)
                 let msg = "备注保存失败：\(error.localizedDescription)"
                 if displayedClip?.id == clipId {
