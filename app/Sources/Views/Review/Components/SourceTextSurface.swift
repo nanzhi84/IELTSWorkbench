@@ -40,7 +40,7 @@ final class SourceTextSurfaceController: ObservableObject {
     }
 }
 
-struct SourceTextSurface: NSViewRepresentable {
+struct SourceTextSurface: NSViewRepresentable, Equatable {
     var title: String? = nil
     let blocks: [SourceTextBlock]
     var highlightState = SourceTextHighlightState()
@@ -51,6 +51,16 @@ struct SourceTextSurface: NSViewRepresentable {
     var onSelectionChanged: ((SourceTextSelection?) -> Void)? = nil
     var onQuickClipShortcut: ((SourceTextSelection) -> Void)? = nil
     var onTapBlock: ((String) -> Void)? = nil
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.title == rhs.title && lhs.blocks == rhs.blocks && lhs.highlightState == rhs.highlightState
+            && lhs.scrollRequest == rhs.scrollRequest && lhs.controller === rhs.controller
+            && lhs.topContentInset == rhs.topContentInset
+            && (lhs.onTapTimestamp != nil) == (rhs.onTapTimestamp != nil)
+            && (lhs.onSelectionChanged != nil) == (rhs.onSelectionChanged != nil)
+            && (lhs.onQuickClipShortcut != nil) == (rhs.onQuickClipShortcut != nil)
+            && (lhs.onTapBlock != nil) == (rhs.onTapBlock != nil)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 

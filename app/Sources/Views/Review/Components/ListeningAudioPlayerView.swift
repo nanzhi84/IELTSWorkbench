@@ -135,7 +135,7 @@ final class ListeningAudioController: ObservableObject {
             flushActiveSpan()
             activeLogId = logId
         }
-        let sorted = parts.sorted { $0.part < $1.part }
+        let sorted = parts.sortedByKeyIfNeeded(\.part)
         if configuredParts != sorted { configuredParts = sorted }
         guard let chosen = initialPart.flatMap({ p in sorted.first { $0.part == p } })
             ?? sorted.first(where: { $0.part == activePart }) ?? sorted.first else {

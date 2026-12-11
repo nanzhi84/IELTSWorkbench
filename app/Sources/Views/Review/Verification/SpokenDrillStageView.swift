@@ -41,14 +41,6 @@ struct SpokenDrillStageView: View {
         previewRecordingOverride != nil ? .recording : recorder.state
     }
 
-    private var effectiveInputLevel: Double {
-        previewRecordingOverride?.level ?? recorder.inputLevel
-    }
-
-    private var effectiveElapsedSeconds: Double {
-        previewRecordingOverride?.elapsedSeconds ?? recorder.elapsedSeconds
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s6) {
             if isRequeueRetry {
@@ -100,14 +92,11 @@ struct SpokenDrillStageView: View {
 
                         VStack(alignment: .leading, spacing: DS.Space.s1) {
                             ForEach(Array(cueLines.dropFirst().enumerated()), id: \.offset) { _, rawLine in
-                                let cleaned = Self.cleanCueBulletLine(rawLine)
+                                let cleaned = rawLine.cleanedCueBulletLine
                                 if !cleaned.isEmpty {
-                                    Text(cleaned)
-                                        .font(DS.Font.body)
-                                        .foregroundStyle(DS.Color.inkSecondary)
+                                    Text(cleaned).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                                         .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                        .textSelection(.enabled)
+                                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                                 }
                             }
                         }
@@ -231,11 +220,10 @@ struct SpokenDrillStageView: View {
                             tooltip: "取消本次录音",
                             action: onCancelRecording
                         )
-                        SpokenInputLevelMeter(level: effectiveInputLevel)
-                        Text(Self.formatRecordingClock(effectiveElapsedSeconds))
-                            .font(DS.Font.bodyTabular)
-                            .foregroundStyle(DS.Color.accent)
-                            .fixedSize()
+                        SpokenLiveRecordingMeterLeaf(
+                            meterState: recorder.meterState,
+                            previewOverride: previewRecordingOverride
+                        )
                     }
                 } else if state.canStartRecording {
                     let shortcut = WorkbenchPreferencesStore.shared.displayText(for: .holdToSpeak)
@@ -410,11 +398,6 @@ struct SpokenDrillStageView: View {
         }
     }
 
-    private static func cleanCueBulletLine(_ rawLine: String) -> String {
-        ["- ", "• ", "* ", "· "].first(where: rawLine.hasPrefix)
-            .map { String(rawLine.dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? rawLine
-    }
-
     static func formatRecordingClock(_ seconds: Double) -> String {
         guard seconds.isFinite && seconds >= 0 else { return "0:00" }
         let total = max(0, min(Int(seconds.rounded(.down)), 359_999))
@@ -456,6 +439,23 @@ private struct SpokenDraftPlaybackButton: View {
             tooltip: isPlaying ? "暂停试听" : "试听本次录音",
             action: action
         )
+    }
+}
+
+private struct SpokenLiveRecordingMeterLeaf: View {
+    @ObservedObject var meterState: LocalAudioRecorderMeterState
+    let previewOverride: SpokenDrillStageView.PreviewRecordingOverride?
+
+    var body: some View {
+        let level = previewOverride?.level ?? meterState.inputLevel
+        let elapsed = previewOverride?.elapsedSeconds ?? meterState.elapsedSeconds
+        HStack(alignment: .center, spacing: DS.Space.s3) {
+            SpokenInputLevelMeter(level: level)
+            Text(SpokenDrillStageView.formatRecordingClock(elapsed))
+                .font(DS.Font.bodyTabular)
+                .foregroundStyle(DS.Color.accent)
+                .fixedSize()
+        }
     }
 }
 

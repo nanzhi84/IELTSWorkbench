@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct WritingBenchmarkPaperView: View {
+struct WritingBenchmarkPaperView: View, Equatable {
     private struct ContentVersion: Hashable {
         let submissionId: Int64
         let dataEpoch: UInt64
@@ -24,6 +24,14 @@ struct WritingBenchmarkPaperView: View {
     @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
     let clipContext: ClippableTextContext
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.submission.id == rhs.submission.id && lhs.submission.status == rhs.submission.status
+            && lhs.submission.taskType == rhs.submission.taskType && lhs.submission.wordCount == rhs.submission.wordCount
+            && lhs.submission.feedbackMd == rhs.submission.feedbackMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.review == rhs.review && lhs.rightTabStore === rhs.rightTabStore
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var scrollFocusCoordinator = ScrollReadingFocusCoordinator()

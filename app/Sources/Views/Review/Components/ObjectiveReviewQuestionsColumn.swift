@@ -2,6 +2,38 @@ import AppKit
 import IELTSData
 import SwiftUI
 
+@MainActor
+final class ObjectiveReviewActionBox {
+    var onSelectQuestion: (QuestionItem) -> Void = { _ in }
+    var onSelectQuestionNumber: (Int) -> Void = { _ in }
+    var onToggleGuessed: (QuestionItem) -> Void = { _ in }
+    var onUpdateErrorType: (QuestionItem, String?) -> Void = { _, _ in }
+    var onPlayAudio: ((QuestionItem) -> Void)?
+    var onTapParaphrase: ((QuestionItem, String) -> Void)?
+    var onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void = { _, _ in }
+    var onPreviewImage: (NSImage, String) -> Void = { _, _ in }
+
+    func update(
+        onSelectQuestion: @escaping (QuestionItem) -> Void,
+        onSelectQuestionNumber: @escaping (Int) -> Void,
+        onToggleGuessed: @escaping (QuestionItem) -> Void,
+        onUpdateErrorType: @escaping (QuestionItem, String?) -> Void,
+        onPlayAudio: ((QuestionItem) -> Void)?,
+        onTapParaphrase: ((QuestionItem, String) -> Void)?,
+        onQuickClipParaphrase: @escaping (QuestionItem, ParaphrasePair) -> Void,
+        onPreviewImage: @escaping (NSImage, String) -> Void
+    ) {
+        self.onSelectQuestion = onSelectQuestion
+        self.onSelectQuestionNumber = onSelectQuestionNumber
+        self.onToggleGuessed = onToggleGuessed
+        self.onUpdateErrorType = onUpdateErrorType
+        self.onPlayAudio = onPlayAudio
+        self.onTapParaphrase = onTapParaphrase
+        self.onQuickClipParaphrase = onQuickClipParaphrase
+        self.onPreviewImage = onPreviewImage
+    }
+}
+
 struct ObjectiveReviewColumnContext: Equatable {
     let skill: Skill
     let isAudioReady: Bool
@@ -9,20 +41,25 @@ struct ObjectiveReviewColumnContext: Equatable {
     let scrollSpaceName: String
     let viewportHeight: CGFloat
     let clipContext: ReviewQuestionClipContext
-    let onSelectQuestion: (QuestionItem) -> Void
-    let onSelectQuestionNumber: (Int) -> Void
-    let onToggleGuessed: (QuestionItem) -> Void
-    let onUpdateErrorType: (QuestionItem, String?) -> Void
-    let onPlayAudio: ((QuestionItem) -> Void)?
-    let onTapParaphrase: ((QuestionItem, String) -> Void)?
-    let onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void
-    let onPreviewImage: (NSImage, String) -> Void
+    let actions: ObjectiveReviewActionBox
+    let hasPlayAudio: Bool
+    let hasTapParaphrase: Bool
+
+    @MainActor var onSelectQuestion: (QuestionItem) -> Void { { actions.onSelectQuestion($0) } }
+    @MainActor var onSelectQuestionNumber: (Int) -> Void { { actions.onSelectQuestionNumber($0) } }
+    @MainActor var onToggleGuessed: (QuestionItem) -> Void { { actions.onToggleGuessed($0) } }
+    @MainActor var onUpdateErrorType: (QuestionItem, String?) -> Void { { actions.onUpdateErrorType($0, $1) } }
+    @MainActor var onPlayAudio: ((QuestionItem) -> Void)? { hasPlayAudio ? { actions.onPlayAudio?($0) } : nil }
+    @MainActor var onTapParaphrase: ((QuestionItem, String) -> Void)? { hasTapParaphrase ? { actions.onTapParaphrase?($0, $1) } : nil }
+    @MainActor var onQuickClipParaphrase: (QuestionItem, ParaphrasePair) -> Void { { actions.onQuickClipParaphrase($0, $1) } }
+    @MainActor var onPreviewImage: (NSImage, String) -> Void { { actions.onPreviewImage($0, $1) } }
 
     func isCardContentEqual(to other: Self) -> Bool {
         skill == other.skill && isAudioReady == other.isAudioReady
             && clipContext.isStructurallyEqual(to: other.clipContext)
-            && (onPlayAudio != nil) == (other.onPlayAudio != nil)
-            && (onTapParaphrase != nil) == (other.onTapParaphrase != nil)
+            && actions === other.actions
+            && hasPlayAudio == other.hasPlayAudio
+            && hasTapParaphrase == other.hasTapParaphrase
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -304,6 +341,7 @@ final class ObjectiveReviewPaneControllers: ObservableObject {
     let focusCoordinator = ScrollReadingFocusCoordinator()
     let loadGate = ReviewTaskGate()
     let mutationCoordinator = ObjectiveReviewMutationCoordinator()
+    let actionBox = ObjectiveReviewActionBox()
     let clips = ReviewMultiPaneClipCoordinator<Pane>(paneBoxes: [
         (.source, SelectionClipHostBox()), (.question, SelectionClipHostBox()),
     ])
@@ -414,6 +452,34 @@ enum ObjectiveReviewNavigation {
             paraphraseSources: (anchor?.paraphrasePairs ?? []).compactMap(\.source.dsNonEmpty),
             clippedTexts: clippedTexts
         )
+    }
+
+    @MainActor
+    static func nextQuestionForKeyEvent(
+        _ event: NSEvent, in filteredQuestions: [QuestionItem], selectedId: Int64?
+    ) -> QuestionItem? {
+        let prefs = WorkbenchPreferencesStore.shared
+        let delta = prefs.matches(.nextItem, event: event) ? 1 : (prefs.matches(.previousItem, event: event) ? -1 : 0)
+        guard delta != 0 else { return nil }
+        return nextSelectedQuestion(in: filteredQuestions, currentSelectedId: selectedId, delta: delta)
+    }
+
+    static func captureTargetQuestion(in filteredQuestions: [QuestionItem]) -> QuestionItem? {
+        filteredQuestions.first(where: { !$0.isCorrect }) ?? filteredQuestions.first
+    }
+
+    static func questionClickMeta(skill: Skill, item: QuestionItem, trigger: String) -> [String: String] {
+        [
+            "skill": skill.rawValue, "log_id": "\(item.logId)", "q_num": "\(item.qNum)",
+            "part": "\(item.part)", "is_correct": item.isCorrect ? "1" : "0", "trigger": trigger,
+        ]
+    }
+
+    static func partSwitchMeta(skill: Skill, logId: Int64, fromPart: Int, toPart: Int, trigger: String) -> [String: String] {
+        [
+            "skill": skill.rawValue, "log_id": "\(logId)",
+            "from_part": "\(fromPart)", "to_part": "\(toPart)", "trigger": trigger,
+        ]
     }
 }
 
@@ -750,9 +816,8 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     private func questionsContent(
         for log: PracticeLog, viewportH: CGFloat, clipContext: ReviewQuestionClipContext
     ) -> some View {
-        let columnContext = ObjectiveReviewColumnContext(
-            skill: skill, isAudioReady: isAudioReady, focusCoordinator: hosts.focusCoordinator,
-            scrollSpaceName: scrollSpaceName, viewportHeight: viewportH, clipContext: clipContext,
+        let quantizedViewportH = viewportH.isFinite ? (viewportH / 4.0).rounded() * 4.0 : 0
+        hosts.actionBox.update(
             onSelectQuestion: onSelectQuestion, onSelectQuestionNumber: onSelectQuestionNumber,
             onToggleGuessed: { mutateQuestion($0, kind: .toggleGuessed) },
             onUpdateErrorType: { item, newCode in
@@ -773,6 +838,11 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                 }
             },
             onPreviewImage: { state.zoomedImage = ReviewZoomedImageItem(image: $0, title: $1) }
+        )
+        let columnContext = ObjectiveReviewColumnContext(
+            skill: skill, isAudioReady: isAudioReady, focusCoordinator: hosts.focusCoordinator,
+            scrollSpaceName: scrollSpaceName, viewportHeight: quantizedViewportH, clipContext: clipContext,
+            actions: hosts.actionBox, hasPlayAudio: onPlayAudio != nil, hasTapParaphrase: onTapParaphrase != nil
         )
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             if let trimmedNotes = log.notes.dsNonEmpty {
@@ -863,6 +933,7 @@ struct ObjectiveReviewSourceClipHost: View {
                 },
                 onTapBlock: onTapBlock
             )
+            .equatable()
         }
     }
 }

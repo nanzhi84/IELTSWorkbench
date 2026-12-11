@@ -270,6 +270,68 @@ class TestStage3ViewsStaticContracts:
         z_block = extract_brace_block(clips_body, z_idx + len("ZStack "))
         assert "value: isConsolidating" not in clips_body[z_idx + len("ZStack ") + len(z_block) :]
 
+    def test_review_and_shared_stage3_perf_isolation_and_caching_contracts(self) -> None:
+        _, rec_code = _read(VIEWS_DIR / "Shared" / "LocalAudioRecorder.swift")
+        assert "public final class LocalAudioRecorderMeterState: ObservableObject" in rec_code
+        rec_class = extract_brace_block(rec_code, re.search(r"\bpublic\s+final\s+class\s+LocalAudioRecorder\b[^{]*\{", rec_code).end() - 1)
+        assert "public let meterState = LocalAudioRecorderMeterState()" in rec_class
+        assert "@Published public private(set) var inputLevel" not in rec_class
+        assert "@Published public private(set) var elapsedSeconds" not in rec_class
+
+        _, spoken_code = _read(VIEWS_DIR / "Review" / "Verification" / "SpokenDrillStageView.swift")
+        assert "SpokenLiveRecordingMeterLeaf(" in spoken_code
+        assert "recorder.meterState" in spoken_code
+
+        _, session_code = _read(VIEWS_DIR / "Review" / "Verification" / "ReviewVerificationSessionModel.swift")
+        assert "final class ClozeDraftInputStore: ObservableObject" in session_code
+        assert "let clozeInputStore = ClozeDraftInputStore()" in session_code
+        assert "@Published var clozeInputs" not in session_code
+        assert "let orderedClozeBlanks: [ClozeBlank]" in session_code
+        assert "let pretokenizedClozeTokens: [InlineClozeToken]" in session_code
+
+        _, cloze_code = _read(VIEWS_DIR / "Review" / "Verification" / "ClozeDrillStageView.swift")
+        for token in (
+            "struct ClozePassageStimulusView: View, Equatable",
+            "struct ClozeAudioStimulusView: View",
+            "struct ClozeEditorInputLeaf: View",
+            "struct ClozeSubmitActionLeaf: View",
+            "drill.orderedClozeBlanks",
+            "drill.pretokenizedClozeTokens",
+        ):
+            assert token in cloze_code
+        assert "@ObservedObject var audioController" not in extract_brace_block(
+            cloze_code, re.search(r"\bstruct\s+ClozeDrillStageView\b[^{]*\{", cloze_code).end() - 1
+        )
+
+        _, table_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewComparisonTable.swift")
+        for token in ("class TextKitStack", "reusableStack", "widthCache = BoundedValueCache<"):
+            assert token in table_code
+
+        _, md_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewFlatMarkdownView.swift")
+        assert "attributedCache = BoundedValueCache<" in md_code and "effectiveAppearance" in md_code
+
+        _, diag_fmt_code = _read(VIEWS_DIR / "Review" / "Components" / "Explanation" / "DiagnosisFormatter.swift")
+        assert "runInCache = BoundedValueCache<" in diag_fmt_code and "diagnosisCache = BoundedValueCache<" in diag_fmt_code
+
+        _, col_code = _read(VIEWS_DIR / "Review" / "Components" / "ObjectiveReviewQuestionsColumn.swift")
+        assert "final class ObjectiveReviewActionBox" in col_code and "let actionBox = ObjectiveReviewActionBox()" in col_code
+
+        for rel, decl in (
+            ("Review/Components/SourceTextSurface.swift", "struct SourceTextSurface: NSViewRepresentable, Equatable"),
+            ("Review/Writing/WritingDraftPaperView.swift", "struct WritingDraftPaperView: View, Equatable"),
+            ("Review/Writing/WritingBenchmarkPaperView.swift", "struct WritingBenchmarkPaperView: View, Equatable"),
+            ("Review/Speaking/SpeakingUserAttemptPaneView.swift", "struct SpeakingUserAttemptPaneView: View, Equatable"),
+            ("Review/Speaking/SpeakingModelAndDiagnosisPaneView.swift", "struct SpeakingModelAndDiagnosisPaneView: View, Equatable"),
+        ):
+            assert decl in _read(VIEWS_DIR / rel)[1], f"{rel} missing {decl}"
+
+        for rel in (
+            "Review/ListeningReviewView.swift",
+            "Review/ReadingReviewView.swift",
+            "Review/Components/ListeningAudioPlayerView.swift",
+        ):
+            assert "sortedByKeyIfNeeded(" in _read(VIEWS_DIR / rel)[1], f"{rel} missing sortedByKeyIfNeeded("
+
 class TestStage3ViewsRuntimeParityAndBenchmarks:
     def test_clipped_text_matcher_exact_parity_and_speedup_and_deferred_init(self, tmp_path: Path) -> None:
         swift_code = r"""
@@ -695,6 +757,14 @@ struct Phase2PerfRuntimeRunner {
         lookupBox.store.clear()
         _ = (c1, c2)
         guard boxPub == 0 && storePub == 2 && lookupBox.store.request == nil else { exit(16) }
+
+        let rec = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)
+        var recPub = 0
+        var meterPub = 0
+        let cRec = rec.objectWillChange.sink { _ in recPub += 1 }
+        let cMeter = rec.meterState.objectWillChange.sink { _ in meterPub += 1 }
+        _ = (cRec, cMeter)
+        guard recPub == 0 && meterPub == 0 && rec.inputLevel == 0 && rec.elapsedSeconds == 0 else { exit(17) }
         print("OK")
     }
 }

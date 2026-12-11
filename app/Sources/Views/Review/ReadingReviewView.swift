@@ -166,25 +166,21 @@ struct ReadingReviewView: View {
     private func recordQuestionClick(_ item: QuestionItem, trigger: String) {
         observabilityRecorder?.recordUIEvent(
             type: .questionClick, entityType: "question", entityId: "\(item.id)",
-            meta: [
-                "skill": "reading", "log_id": "\(item.logId)", "q_num": "\(item.qNum)",
-                "part": "\(item.part)", "is_correct": item.isCorrect ? "1" : "0", "trigger": trigger,
-            ]
+            meta: ObjectiveReviewNavigation.questionClickMeta(skill: .reading, item: item, trigger: trigger)
         )
     }
 
     private func recordPartSwitchIfNeeded(to nextPart: Int, trigger: String) {
         guard let logId = log?.id else { return }
-        guard partTracker.logId == logId else {
-            partTracker.seed(logId: logId, part: nextPart)
-            return
-        }
+        guard partTracker.logId == logId else { return partTracker.seed(logId: logId, part: nextPart) }
         let prev = partTracker.lastPart
         partTracker.lastPart = nextPart
         if let prev, prev != nextPart {
             observabilityRecorder?.recordUIEvent(
                 type: .partSwitch, entityType: "part", entityId: "reading:\(logId):p\(nextPart)",
-                meta: ["skill": "reading", "log_id": "\(logId)", "from_part": "\(prev)", "to_part": "\(nextPart)", "trigger": trigger]
+                meta: ObjectiveReviewNavigation.partSwitchMeta(
+                    skill: .reading, logId: logId, fromPart: prev, toPart: nextPart, trigger: trigger
+                )
             )
         }
     }
@@ -220,19 +216,10 @@ struct ReadingReviewView: View {
     }
 
     private func handleKeyDown(_ event: NSEvent) -> Bool {
-        guard !hosts.hasActiveBlockingInput else { return false }
-        let prefs = WorkbenchPreferencesStore.shared
-        let delta: Int
-        if prefs.matches(.nextItem, event: event) {
-            delta = 1
-        } else if prefs.matches(.previousItem, event: event) {
-            delta = -1
-        } else {
-            return false
-        }
-        guard let next = ObjectiveReviewNavigation.nextSelectedQuestion(
-            in: filteredQuestions, currentSelectedId: state.selectedQuestionId, delta: delta
-        ) else { return false }
+        guard !hosts.hasActiveBlockingInput,
+              let next = ObjectiveReviewNavigation.nextQuestionForKeyEvent(
+                  event, in: filteredQuestions, selectedId: state.selectedQuestionId
+              ) else { return false }
         selectQuestion(next, forceScrollSource: true, trigger: "keyboard")
         state.scrollToQuestionToken = UUID()
         return true
@@ -263,14 +250,10 @@ struct ReadingReviewView: View {
                 preRecoveredBundle: groupsUnchanged ? bundle.recoveredGroups : nil,
                 clippedTexts: clips, attachmentStore: db.attachmentStore
             )
-            let buildMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if buildMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (buildMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "reading_build_render_model", "log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "reading_build_render_model", startNs: t0,
+                meta: ["log_id": "\(targetLog.id)", "questions": "\(bundle.items.count)"]
+            )
             return built
         }) { result in
             guard self.log?.id == targetLog.id else { return }
@@ -291,7 +274,7 @@ struct ReadingReviewView: View {
         logId: Int64, questions: [QuestionItem], materials: [PracticeMaterial],
         preRecoveredBundle: RecoveredQuestionGroupBundle? = nil, clippedTexts: [String], attachmentStore: AttachmentStore
     ) -> ReadingAttemptRenderModel {
-        let passages = materials.filter(\.hasContentBlocks).sorted { $0.part < $1.part }.map { m in
+        let passages = materials.filter(\.hasContentBlocks).sortedByKeyIfNeeded(\.part).map { m in
             PassageScope(
                 material: m,
                 surfaceBlocks: m.contentBlocks.map { SourceTextBlock(id: $0.id, label: $0.label.dsNonEmpty, text: $0.text) }
@@ -321,7 +304,7 @@ struct ReadingReviewView: View {
     }
 
     private func applyCaptureScrollToCards() {
-        guard let target = filteredQuestions.first(where: { !$0.isCorrect }) ?? filteredQuestions.first else { return }
+        guard let target = ObjectiveReviewNavigation.captureTargetQuestion(in: filteredQuestions) else { return }
         selectQuestion(target, forceScrollSource: true, trigger: nil)
         state.focusCaptureCard(target, hosts: hosts)
     }

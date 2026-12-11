@@ -6,11 +6,7 @@ import IELTSData
 import os
 
 public enum LocalAudioRecorderState: Equatable, Hashable, Sendable {
-    case idle
-    case requestingPermission
-    case ready
-    case recording
-    case microphonePermissionDenied
+    case idle, requestingPermission, ready, recording, microphonePermissionDenied
     case error(String)
 
     public var isRecording: Bool { self == .recording }
@@ -18,29 +14,20 @@ public enum LocalAudioRecorderState: Equatable, Hashable, Sendable {
     public var isPermissionDenied: Bool { self == .microphonePermissionDenied }
     public var canStartRecording: Bool {
         switch self {
-        case .idle, .ready, .error:
-            return true
-        case .requestingPermission, .recording, .microphonePermissionDenied:
-            return false
+        case .idle, .ready, .error: true
+        case .requestingPermission, .recording, .microphonePermissionDenied: false
         }
     }
 }
 
 public enum LocalAudioRecordingTelemetryStage: String, Codable, CaseIterable, Hashable, Sendable {
-    case authRequest = "auth_request"
-    case micDenied = "mic_denied"
-    case recordingStart = "recording_start"
-    case recorded = "recorded"
-    case tooShort = "too_short"
-    case cancelled = "cancelled"
-    case error = "error"
+    case authRequest = "auth_request", micDenied = "mic_denied", recordingStart = "recording_start"
+    case recorded, tooShort = "too_short", cancelled, error
 }
 
 public struct LocalAudioRecordingMetrics: Codable, Equatable, Hashable, Sendable {
     public let runId: String
-    public let startMs: Double?
-    public let stopMs: Double?
-    public let audioDurationMs: Double?
+    public let startMs, stopMs, audioDurationMs: Double?
     public let fileBytes: Int64?
     public let sampleRate: Double?
     public let channelCount: Int?
@@ -49,71 +36,37 @@ public struct LocalAudioRecordingMetrics: Codable, Equatable, Hashable, Sendable
     public let errorMessage: String?
 
     public init(
-        runId: String,
-        startMs: Double? = nil,
-        stopMs: Double? = nil,
-        audioDurationMs: Double? = nil,
-        fileBytes: Int64? = nil,
-        sampleRate: Double? = nil,
-        channelCount: Int? = nil,
-        errorDomain: String? = nil,
-        errorCode: Int? = nil,
-        errorMessage: String? = nil
+        runId: String, startMs: Double? = nil, stopMs: Double? = nil, audioDurationMs: Double? = nil,
+        fileBytes: Int64? = nil, sampleRate: Double? = nil, channelCount: Int? = nil,
+        errorDomain: String? = nil, errorCode: Int? = nil, errorMessage: String? = nil
     ) {
-        self.runId = runId
-        self.startMs = startMs
-        self.stopMs = stopMs
-        self.audioDurationMs = audioDurationMs
-        self.fileBytes = fileBytes
-        self.sampleRate = sampleRate
-        self.channelCount = channelCount
-        self.errorDomain = errorDomain
-        self.errorCode = errorCode
+        (self.runId, self.startMs, self.stopMs, self.audioDurationMs) = (runId, startMs, stopMs, audioDurationMs)
+        (self.fileBytes, self.sampleRate, self.channelCount) = (fileBytes, sampleRate, channelCount)
+        (self.errorDomain, self.errorCode) = (errorDomain, errorCode)
         self.errorMessage = ObsSanitizer.sanitizeOptionalText(errorMessage, maxLength: 256)
     }
 
     public func toObservabilityMeta(extra: [String: String] = [:]) -> [String: String] {
         var meta = extra
         meta["run_id"] = runId
-        if let startMs, startMs.isFinite {
-            meta["start_ms"] = String(format: "%.1f", max(0, startMs))
-        }
-        if let stopMs, stopMs.isFinite {
-            meta["stop_ms"] = String(format: "%.1f", max(0, stopMs))
-        }
-        if let audioDurationMs, audioDurationMs.isFinite {
-            meta["audio_duration_ms"] = String(format: "%.1f", max(0, audioDurationMs))
-        }
-        if let fileBytes {
-            meta["file_bytes"] = "\(max(0, fileBytes))"
-        }
-        if let sampleRate, sampleRate.isFinite {
-            meta["sample_rate"] = String(format: "%.0f", max(0, sampleRate))
-        }
-        if let channelCount {
-            meta["channel_count"] = "\(max(0, channelCount))"
-        }
-        if let errorDomain, !errorDomain.isEmpty {
-            meta["error_domain"] = errorDomain
-        }
-        if let errorCode {
-            meta["error_code"] = "\(errorCode)"
-        }
-        if let errorMessage, !errorMessage.isEmpty {
-            meta["error_message"] = errorMessage
-        }
+        if let startMs, startMs.isFinite { meta["start_ms"] = String(format: "%.1f", max(0, startMs)) }
+        if let stopMs, stopMs.isFinite { meta["stop_ms"] = String(format: "%.1f", max(0, stopMs)) }
+        if let audioDurationMs, audioDurationMs.isFinite { meta["audio_duration_ms"] = String(format: "%.1f", max(0, audioDurationMs)) }
+        if let fileBytes { meta["file_bytes"] = "\(max(0, fileBytes))" }
+        if let sampleRate, sampleRate.isFinite { meta["sample_rate"] = String(format: "%.0f", max(0, sampleRate)) }
+        if let channelCount { meta["channel_count"] = "\(max(0, channelCount))" }
+        if let errorDomain, !errorDomain.isEmpty { meta["error_domain"] = errorDomain }
+        if let errorCode { meta["error_code"] = "\(errorCode)" }
+        if let errorMessage, !errorMessage.isEmpty { meta["error_message"] = errorMessage }
         return meta
     }
 }
 
 public struct LocalAudioRecordingTelemetryEvent: Codable, Equatable, Hashable, Sendable {
-    public let timestamp: String
-    public let runId: String
+    public let timestamp, runId: String
     public let stage: LocalAudioRecordingTelemetryStage
     public let reason: String?
-    public let startMs: Double?
-    public let stopMs: Double?
-    public let audioDurationMs: Double?
+    public let startMs, stopMs, audioDurationMs: Double?
     public let fileBytes: Int64?
     public let sampleRate: Double?
     public let channelCount: Int?
@@ -122,43 +75,31 @@ public struct LocalAudioRecordingTelemetryEvent: Codable, Equatable, Hashable, S
     public let errorMessage: String?
 
     public init(
-        timestamp: String = ObsTimestamp.nowISO8601(),
-        runId: String,
-        stage: LocalAudioRecordingTelemetryStage,
-        reason: String? = nil,
-        startMs: Double? = nil,
-        stopMs: Double? = nil,
-        audioDurationMs: Double? = nil,
-        fileBytes: Int64? = nil,
-        sampleRate: Double? = nil,
-        channelCount: Int? = nil,
-        errorDomain: String? = nil,
-        errorCode: Int? = nil,
-        errorMessage: String? = nil
+        timestamp: String = ObsTimestamp.nowISO8601(), runId: String, stage: LocalAudioRecordingTelemetryStage,
+        reason: String? = nil, startMs: Double? = nil, stopMs: Double? = nil, audioDurationMs: Double? = nil,
+        fileBytes: Int64? = nil, sampleRate: Double? = nil, channelCount: Int? = nil,
+        errorDomain: String? = nil, errorCode: Int? = nil, errorMessage: String? = nil
     ) {
-        self.timestamp = timestamp
-        self.runId = runId
-        self.stage = stage
-        self.reason = reason
-        self.startMs = startMs
-        self.stopMs = stopMs
-        self.audioDurationMs = audioDurationMs
-        self.fileBytes = fileBytes
-        self.sampleRate = sampleRate
-        self.channelCount = channelCount
-        self.errorDomain = errorDomain
-        self.errorCode = errorCode
+        (self.timestamp, self.runId, self.stage, self.reason) = (timestamp, runId, stage, reason)
+        (self.startMs, self.stopMs, self.audioDurationMs) = (startMs, stopMs, audioDurationMs)
+        (self.fileBytes, self.sampleRate, self.channelCount) = (fileBytes, sampleRate, channelCount)
+        (self.errorDomain, self.errorCode) = (errorDomain, errorCode)
         self.errorMessage = ObsSanitizer.sanitizeOptionalText(errorMessage, maxLength: 256)
     }
 
-    public var isError: Bool {
-        switch stage {
-        case .micDenied, .error:
-            return true
-        case .authRequest, .recordingStart, .recorded, .tooShort, .cancelled:
-            return false
-        }
+    public init(
+        timestamp: String = ObsTimestamp.nowISO8601(), stage: LocalAudioRecordingTelemetryStage,
+        reason: String? = nil, metrics: LocalAudioRecordingMetrics
+    ) {
+        self.init(
+            timestamp: timestamp, runId: metrics.runId, stage: stage, reason: reason,
+            startMs: metrics.startMs, stopMs: metrics.stopMs, audioDurationMs: metrics.audioDurationMs,
+            fileBytes: metrics.fileBytes, sampleRate: metrics.sampleRate, channelCount: metrics.channelCount,
+            errorDomain: metrics.errorDomain, errorCode: metrics.errorCode, errorMessage: metrics.errorMessage
+        )
     }
+
+    public var isError: Bool { stage == .micDenied || stage == .error }
 
     public var durationMs: Int? {
         let raw: Double? = switch stage {
@@ -173,16 +114,9 @@ public struct LocalAudioRecordingTelemetryEvent: Codable, Equatable, Hashable, S
 
     public var metrics: LocalAudioRecordingMetrics {
         LocalAudioRecordingMetrics(
-            runId: runId,
-            startMs: startMs,
-            stopMs: stopMs,
-            audioDurationMs: audioDurationMs,
-            fileBytes: fileBytes,
-            sampleRate: sampleRate,
-            channelCount: channelCount,
-            errorDomain: errorDomain,
-            errorCode: errorCode,
-            errorMessage: errorMessage
+            runId: runId, startMs: startMs, stopMs: stopMs, audioDurationMs: audioDurationMs,
+            fileBytes: fileBytes, sampleRate: sampleRate, channelCount: channelCount,
+            errorDomain: errorDomain, errorCode: errorCode, errorMessage: errorMessage
         )
     }
 
@@ -190,36 +124,27 @@ public struct LocalAudioRecordingTelemetryEvent: Codable, Equatable, Hashable, S
         var meta = metrics.toObservabilityMeta(extra: extra)
         meta["stage"] = stage.rawValue
         meta["outcome"] = stage.rawValue
-        if let reason, !reason.isEmpty {
-            meta["reason"] = reason
-        }
+        if let reason, !reason.isEmpty { meta["reason"] = reason }
         return meta
     }
 }
 
 private enum LocalAudioRecorderError: LocalizedError {
-    case noAudioInput
-    case converterCreationFailed
-    case bufferAllocationFailed
+    case noAudioInput, converterCreationFailed, bufferAllocationFailed
 
     var domain: String { "LocalAudioRecorder" }
-
     var code: Int {
         switch self {
-        case .noAudioInput: return -1
-        case .converterCreationFailed: return -2
-        case .bufferAllocationFailed: return -3
+        case .noAudioInput: -1
+        case .converterCreationFailed: -2
+        case .bufferAllocationFailed: -3
         }
     }
-
     var errorDescription: String? {
         switch self {
-        case .noAudioInput:
-            return "未检测到可用的麦克风输入设备，请检查系统音频输入设置。"
-        case .converterCreationFailed:
-            return "无法初始化本地音频编码格式转换器，请检查系统麦克风采样率设置。"
-        case .bufferAllocationFailed:
-            return "无法分配本地音频录制缓冲区。"
+        case .noAudioInput: "未检测到可用的麦克风输入设备，请检查系统音频输入设置。"
+        case .converterCreationFailed: "无法初始化本地音频编码格式转换器，请检查系统麦克风采样率设置。"
+        case .bufferAllocationFailed: "无法分配本地音频录制缓冲区。"
         }
     }
 }
@@ -559,13 +484,36 @@ private final class RecorderSessionCleanupBox: @unchecked Sendable {
 }
 
 @MainActor
+public final class LocalAudioRecorderMeterState: ObservableObject {
+    @Published public private(set) var inputLevel: Double = 0.0
+    @Published public private(set) var elapsedSeconds: Double = 0.0
+
+    func update(level: Double, elapsedSeconds nextElapsed: Double) {
+        let clampedLevel = level.isFinite ? min(1.0, max(0.0, level)) : 0.0
+        if abs(clampedLevel - inputLevel) >= 0.015 || (clampedLevel == 0 && inputLevel != 0) {
+            inputLevel = clampedLevel
+        }
+        let clampedElapsed = nextElapsed.isFinite ? max(0.0, nextElapsed) : 0.0
+        if clampedElapsed >= elapsedSeconds {
+            elapsedSeconds = clampedElapsed
+        }
+    }
+
+    func reset() {
+        if inputLevel != 0.0 { inputLevel = 0.0 }
+        if elapsedSeconds != 0.0 { elapsedSeconds = 0.0 }
+    }
+}
+
+@MainActor
 public final class LocalAudioRecorder: ObservableObject {
     public nonisolated static let defaultMinValidDurationSec: TimeInterval = 0.6
     private nonisolated static let tapPublishIntervalNs: UInt64 = 50_000_000
 
     @Published public private(set) var state: LocalAudioRecorderState = .idle
-    @Published public private(set) var inputLevel: Double = 0.0
-    @Published public private(set) var elapsedSeconds: Double = 0.0
+    public let meterState = LocalAudioRecorderMeterState()
+    public var inputLevel: Double { meterState.inputLevel }
+    public var elapsedSeconds: Double { meterState.elapsedSeconds }
 
     public var onRecordingFinished: ((URL, Double, LocalAudioRecordingMetrics) -> Void)?
     public var onRecordingTooShort: ((Double, LocalAudioRecordingMetrics) -> Void)?
@@ -662,12 +610,7 @@ public final class LocalAudioRecorder: ObservableObject {
 
     public func finishRecording() {
         guard state == .recording, let run = activeRun else { return }
-
-        runGeneration &+= 1
-        activeRun = nil
-        inputLevel = 0.0
-        elapsedSeconds = 0.0
-        tapThrottle.reset()
+        resetActiveRunState()
 
         let stopMeasured = ObsSignposter.audioRecorder.measure("stop") { () -> (LocalAudioFileCloseSummary?, Double) in
             let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -687,15 +630,11 @@ public final class LocalAudioRecorder: ObservableObject {
            let errMsg = summary?.writeErrorMessage {
             discardTempFile(run.tempFileURL)
             failCurrentRun(
-                runId: run.runId,
-                startMs: run.startMs,
-                stopMs: stopMs,
-                audioDurationMs: wallDurationSec * 1000.0,
-                sampleRate: encodedSampleRate,
-                channelCount: encodedChannels,
-                domain: errDomain,
-                code: errCode,
-                message: errMsg,
+                metrics: LocalAudioRecordingMetrics(
+                    runId: run.runId, startMs: run.startMs, stopMs: stopMs, audioDurationMs: wallDurationSec * 1000.0,
+                    sampleRate: encodedSampleRate, channelCount: encodedChannels,
+                    errorDomain: errDomain, errorCode: errCode, errorMessage: errMsg
+                ),
                 userMessage: "本地录音写入失败：\(errMsg)"
             )
             return
@@ -708,61 +647,27 @@ public final class LocalAudioRecorder: ObservableObject {
 
         let isTooShort = resolvedDurationSec < minValidDurationSec
         let isEmptyFile = fileBytes <= 0 || (summary?.writtenFrames ?? 0) <= 0
+        let metrics = LocalAudioRecordingMetrics(
+            runId: run.runId, startMs: run.startMs, stopMs: stopMs, audioDurationMs: audioDurationMs,
+            fileBytes: fileBytes, sampleRate: encodedSampleRate, channelCount: encodedChannels
+        )
         if isTooShort || isEmptyFile {
             let reason = isTooShort ? "duration_below_minimum" : "empty_audio_file"
             discardTempFile(run.tempFileURL)
             state = .ready
-
-            let metrics = LocalAudioRecordingMetrics(
-                runId: run.runId,
-                startMs: run.startMs,
-                stopMs: stopMs,
-                audioDurationMs: audioDurationMs,
-                fileBytes: fileBytes,
-                sampleRate: encodedSampleRate,
-                channelCount: encodedChannels
-            )
             ObsLog.audioRecorder.info(
                 "Local audio recording too short (run=\(run.runId, privacy: .public), reason=\(reason, privacy: .public), audio_ms=\(String(format: "%.1f", audioDurationMs), privacy: .public), bytes=\(fileBytes, privacy: .public))"
             )
-            emitTelemetry(LocalAudioRecordingTelemetryEvent(
-                runId: run.runId,
-                stage: .tooShort,
-                reason: reason,
-                startMs: run.startMs,
-                stopMs: stopMs,
-                audioDurationMs: audioDurationMs,
-                fileBytes: fileBytes,
-                sampleRate: encodedSampleRate,
-                channelCount: encodedChannels
-            ))
+            emitTelemetry(LocalAudioRecordingTelemetryEvent(stage: .tooShort, reason: reason, metrics: metrics))
             onRecordingTooShort?(resolvedDurationSec, metrics)
             return
         }
 
         state = .ready
-        let metrics = LocalAudioRecordingMetrics(
-            runId: run.runId,
-            startMs: run.startMs,
-            stopMs: stopMs,
-            audioDurationMs: audioDurationMs,
-            fileBytes: fileBytes,
-            sampleRate: encodedSampleRate,
-            channelCount: encodedChannels
-        )
         ObsLog.audioRecorder.info(
             "Local audio recorded (run=\(run.runId, privacy: .public), audio_ms=\(String(format: "%.1f", audioDurationMs), privacy: .public), stop_ms=\(String(format: "%.1f", stopMs), privacy: .public), bytes=\(fileBytes, privacy: .public), rate=\(Int(encodedSampleRate.rounded()), privacy: .public), ch=\(encodedChannels, privacy: .public))"
         )
-        emitTelemetry(LocalAudioRecordingTelemetryEvent(
-            runId: run.runId,
-            stage: .recorded,
-            startMs: run.startMs,
-            stopMs: stopMs,
-            audioDurationMs: audioDurationMs,
-            fileBytes: fileBytes,
-            sampleRate: encodedSampleRate,
-            channelCount: encodedChannels
-        ))
+        emitTelemetry(LocalAudioRecordingTelemetryEvent(stage: .recorded, metrics: metrics))
         onRecordingFinished?(run.tempFileURL, resolvedDurationSec, metrics)
     }
 
@@ -794,11 +699,7 @@ public final class LocalAudioRecorder: ObservableObject {
         let priorRun = activeRun
         let wasActive = state.isActive || priorRun != nil
 
-        runGeneration &+= 1
-        activeRun = nil
-        inputLevel = 0.0
-        elapsedSeconds = 0.0
-        tapThrottle.reset()
+        resetActiveRunState()
         let summary = cleanupBox.stopAndCloseWriterOnMain(deleteTempFile: true)
 
         guard wasActive else { return }
@@ -946,8 +847,7 @@ public final class LocalAudioRecorder: ObservableObject {
 
         runGeneration &+= 1
         let gen = runGeneration
-        inputLevel = 0.0
-        elapsedSeconds = 0.0
+        meterState.reset()
 
         let tempFileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("ielts-spoken-\(runId).m4a")
@@ -1056,15 +956,7 @@ public final class LocalAudioRecorder: ObservableObject {
                 userMessage = "无法启动本地麦克风录音：\(ObsSanitizer.sanitizeText(nsErr.localizedDescription, maxLength: 160))"
             }
             failCurrentRun(
-                runId: runId,
-                startMs: nil,
-                stopMs: nil,
-                audioDurationMs: nil,
-                sampleRate: nil,
-                channelCount: nil,
-                domain: domain,
-                code: code,
-                message: error.localizedDescription,
+                metrics: LocalAudioRecordingMetrics(runId: runId, errorDomain: domain, errorCode: code, errorMessage: error.localizedDescription),
                 userMessage: userMessage
             )
         }
@@ -1072,70 +964,36 @@ public final class LocalAudioRecorder: ObservableObject {
 
     private func applyTapMetrics(level: Double, elapsedSeconds nextElapsed: Double, generation: UInt64) {
         guard runGeneration == generation, state == .recording else { return }
-        let clampedLevel = level.isFinite ? min(1.0, max(0.0, level)) : 0.0
-        if abs(clampedLevel - inputLevel) >= 0.015 || (clampedLevel == 0 && inputLevel != 0) {
-            inputLevel = clampedLevel
-        }
-        let clampedElapsed = nextElapsed.isFinite ? max(0.0, nextElapsed) : 0.0
-        if clampedElapsed >= elapsedSeconds {
-            elapsedSeconds = clampedElapsed
-        }
+        meterState.update(level: level, elapsedSeconds: nextElapsed)
     }
 
     private func handleTapWriteError(generation: UInt64, domain: String, code: Int, message: String) {
         guard runGeneration == generation, let run = activeRun, state == .recording else { return }
-        let audioDurationMs = Self.elapsedMs(since: run.recordingStartUptimeNs)
         failCurrentRun(
-            runId: run.runId,
-            startMs: run.startMs,
-            stopMs: nil,
-            audioDurationMs: audioDurationMs,
-            sampleRate: run.sampleRate,
-            channelCount: run.channelCount,
-            domain: domain,
-            code: code,
-            message: message,
+            metrics: LocalAudioRecordingMetrics(
+                runId: run.runId, startMs: run.startMs, audioDurationMs: Self.elapsedMs(since: run.recordingStartUptimeNs),
+                sampleRate: run.sampleRate, channelCount: run.channelCount,
+                errorDomain: domain, errorCode: code, errorMessage: message
+            ),
             userMessage: "本地录音写入中断：\(message)"
         )
     }
 
-    private func failCurrentRun(
-        runId: String,
-        startMs: Double?,
-        stopMs: Double?,
-        audioDurationMs: Double?,
-        sampleRate: Double?,
-        channelCount: Int?,
-        domain: String,
-        code: Int,
-        message: String,
-        userMessage: String
-    ) {
+    private func resetActiveRunState() {
         runGeneration &+= 1
         activeRun = nil
-        inputLevel = 0.0
-        elapsedSeconds = 0.0
+        meterState.reset()
         tapThrottle.reset()
+    }
+
+    private func failCurrentRun(metrics: LocalAudioRecordingMetrics, userMessage: String) {
+        resetActiveRunState()
         _ = cleanupBox.stopAndCloseWriterOnMain(deleteTempFile: true)
-
-        let sanitizedMessage = ObsSanitizer.sanitizeText(message, maxLength: 256)
         state = .error(ObsSanitizer.sanitizeText(userMessage, maxLength: 256))
-
         ObsLog.audioRecorder.error(
-            "Local audio recorder error (run=\(runId, privacy: .public), domain=\(domain, privacy: .public), code=\(code, privacy: .public)): \(sanitizedMessage, privacy: .public)"
+            "Local audio recorder error (run=\(metrics.runId, privacy: .public), domain=\(metrics.errorDomain ?? "", privacy: .public), code=\(metrics.errorCode ?? 0, privacy: .public)): \(metrics.errorMessage ?? "", privacy: .public)"
         )
-        emitTelemetry(LocalAudioRecordingTelemetryEvent(
-            runId: runId,
-            stage: .error,
-            startMs: startMs,
-            stopMs: stopMs,
-            audioDurationMs: audioDurationMs,
-            sampleRate: sampleRate,
-            channelCount: channelCount,
-            errorDomain: domain,
-            errorCode: code,
-            errorMessage: sanitizedMessage
-        ))
+        emitTelemetry(LocalAudioRecordingTelemetryEvent(stage: .error, metrics: metrics))
     }
 
     private func emitTelemetry(_ event: LocalAudioRecordingTelemetryEvent) {

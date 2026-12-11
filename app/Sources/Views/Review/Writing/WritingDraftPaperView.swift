@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct WritingDraftPaperView: View {
+struct WritingDraftPaperView: View, Equatable {
     let submission: WritingSubmission
     let dataEpoch: UInt64
     let review: WritingReviewPayload?
@@ -16,6 +16,14 @@ struct WritingDraftPaperView: View {
     let onClipFromFallbackSelection: (SourceTextSelection?) -> Void
     let onQuickClipFromFallbackSelection: (SourceTextSelection) -> Void
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.submission.id == rhs.submission.id && lhs.dataEpoch == rhs.dataEpoch && lhs.review == rhs.review
+            && lhs.fallbackEssayBlocks == rhs.fallbackEssayBlocks && lhs.hasPromptOrChart == rhs.hasPromptOrChart
+            && lhs.promptPopoverStore === rhs.promptPopoverStore && lhs.expansionStore === rhs.expansionStore
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+            && lhs.fallbackSurfaceController === rhs.fallbackSurfaceController
+    }
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
@@ -145,6 +153,7 @@ struct WritingDraftPaperView: View {
                 onSelectionChanged: onClipFromFallbackSelection,
                 onQuickClipShortcut: onQuickClipFromFallbackSelection, onTapBlock: nil
             )
+            .equatable()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }

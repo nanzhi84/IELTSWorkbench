@@ -13,12 +13,36 @@ extension String {
         guard count > maxChars else { return self }
         return String(self[..<index(startIndex, offsetBy: max(1, maxChars - 1))]).dsTrimmed + "…"
     }
+
+    var speakingCueCardLines: [String] {
+        components(separatedBy: .newlines).compactMap { $0.trimmingCharacters(in: .whitespaces).dsNonEmpty }
+    }
+
+    var cleanedCueBulletLine: String {
+        ["- ", "• ", "* ", "· "].first(where: hasPrefix)
+            .map { String(dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? self
+    }
 }
 
 func reviewWithoutAnimation(_ updates: () -> Void) {
     var tx = Transaction()
     tx.disablesAnimations = true
     withTransaction(tx, updates)
+}
+
+enum ReviewPerfLog {
+    nonisolated static func recordRenderIfSlow(
+        recorder: ObservabilityRecorder?, component: String, startNs: UInt64, meta: [String: String]
+    ) {
+        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        guard elapsedMs > 50.0 else { return }
+        var fullMeta = meta
+        fullMeta["component"] = component
+        recorder?.recordPerfSample(
+            kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+            value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: fullMeta
+        )
+    }
 }
 
 extension Array {
@@ -30,6 +54,17 @@ extension Array {
             if belongsInSecondPartition(self[mid]) { hi = mid } else { lo = mid + 1 }
         }
         return lo
+    }
+
+    func sortedByKeyIfNeeded<K: Comparable>(_ key: (Element) -> K) -> [Element] {
+        guard count > 1 else { return self }
+        var prev = key(self[0])
+        for idx in 1..<count {
+            let cur = key(self[idx])
+            if cur < prev { return sorted { key($0) < key($1) } }
+            prev = cur
+        }
+        return self
     }
 }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct SpeakingUserAttemptPaneView: View {
+struct SpeakingUserAttemptPaneView: View, Equatable {
     let sessionId: Int64
     let dataEpoch: Int
     let isLoadingInitial: Bool
@@ -16,6 +16,13 @@ struct SpeakingUserAttemptPaneView: View {
     let onPromptSlotHeightChanged: (CGFloat) -> Void
     let onClipDirectPhrase: (String, String, String, CGRect) -> Void
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.sessionId == rhs.sessionId && lhs.dataEpoch == rhs.dataEpoch && lhs.isLoadingInitial == rhs.isLoadingInitial
+            && lhs.activeTurn?.id == rhs.activeTurn?.id && lhs.navItems == rhs.navItems && lhs.navGroups == rhs.navGroups
+            && lhs.expansionStore === rhs.expansionStore && lhs.topScrollToken == rhs.topScrollToken
+            && lhs.audioController === rhs.audioController && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+    }
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
@@ -160,7 +167,7 @@ struct SpeakingUserAttemptPaneView: View {
             if turn.turn.part == 2 && turn.cueCardLines.count > 1 {
                 VStack(alignment: .leading, spacing: DS.Space.s1) {
                     ForEach(Array(turn.cueCardLines.dropFirst().enumerated()), id: \.offset) { _, line in
-                        let cleaned = Self.cleanCueBulletLine(line)
+                        let cleaned = line.cleanedCueBulletLine
                         if !cleaned.isEmpty { ClippableText(cleaned, tone: .secondary, menuTitle: "整行", clip: clipContext) }
                     }
                 }
@@ -249,11 +256,6 @@ struct SpeakingUserAttemptPaneView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private static func cleanCueBulletLine(_ rawLine: String) -> String {
-        ["- ", "• ", "* ", "· "].first(where: rawLine.hasPrefix)
-            .map { String(rawLine.dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? rawLine
     }
 
     private static func makeLegacyTranscriptAttributedString(for turn: PreparedSpeakingTurn) -> NSAttributedString {

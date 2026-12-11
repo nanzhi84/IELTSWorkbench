@@ -9,22 +9,37 @@ struct ReviewFlatMarkdownRun: Equatable, Hashable, Sendable {
 }
 
 struct ReviewFlatMarkdownLine: Identifiable, Equatable, Hashable, Sendable {
+    private struct AttributedCacheKey: Hashable {
+        let style: ReviewFlatMarkdownStyle
+        let appearance: String
+        let runs: [ReviewFlatMarkdownRun]
+    }
+
+    private static let attributedCache = BoundedValueCache<AttributedCacheKey, NSAttributedString>(
+        countLimit: 256, label: "ReviewFlatMarkdownAttributed"
+    )
+
     let id: String
     let runs: [ReviewFlatMarkdownRun]
 
     @MainActor
     func makeNSAttributedString(style: ReviewFlatMarkdownStyle) -> NSAttributedString {
-        let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
-        let baseAttrs: [NSAttributedString.Key: Any] = [
-            .font: DS.Font.nsBody, .foregroundColor: style == .flatBody ? DS.Color.nsInk : DS.Color.nsInkSecondary,
-            .paragraphStyle: paragraph,
-        ]
-        let strongAttrs: [NSAttributedString.Key: Any] = [
-            .font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph,
-        ]
-        let result = NSMutableAttributedString()
-        for run in runs { result.append(NSAttributedString(string: run.text, attributes: run.isStrong ? strongAttrs : baseAttrs)) }
-        return result
+        let key = AttributedCacheKey(
+            style: style, appearance: NSApp?.effectiveAppearance.name.rawValue ?? "", runs: runs
+        )
+        return Self.attributedCache.getOrInsert(key) {
+            let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
+            let baseAttrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsBody, .foregroundColor: style == .flatBody ? DS.Color.nsInk : DS.Color.nsInkSecondary,
+                .paragraphStyle: paragraph,
+            ]
+            let strongAttrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph,
+            ]
+            let result = NSMutableAttributedString()
+            for run in runs { result.append(NSAttributedString(string: run.text, attributes: run.isStrong ? strongAttrs : baseAttrs)) }
+            return NSAttributedString(attributedString: result)
+        }
     }
 }
 

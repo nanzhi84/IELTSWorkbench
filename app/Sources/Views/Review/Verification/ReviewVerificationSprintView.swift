@@ -203,11 +203,10 @@ struct ReviewVerificationSprintView: View {
                         ClozeDrillStageView(
                             drill: entry.drill,
                             payload: clozePayload,
-                            inputs: $session.clozeInputs,
+                            clozeInputStore: session.clozeInputStore,
                             evaluation: clozeEvaluation,
                             isRequeueRetry: entry.isRequeueRetry,
                             isLastQueueItem: session.isLastQueueItem,
-                            canSubmit: session.canSubmitCloze,
                             audioController: session.audioController,
                             focusedBlankIndex: $focusedBlankIndex,
                             onSubmit: submitCloze,
@@ -364,7 +363,7 @@ struct ReviewVerificationSprintView: View {
         focusTask?.cancel()
         focusTask = nil
         guard isActive, session.phase == .active, session.stepEvaluation == nil,
-              let firstBlankIndex = session.currentDrill?.clozePayload?.blanks.map(\.index).min() else {
+              let firstBlankIndex = session.currentDrill?.orderedClozeBlanks.first?.index else {
             return
         }
         focusTask = Task { @MainActor in
@@ -375,8 +374,8 @@ struct ReviewVerificationSprintView: View {
     }
 
     private func cycleClozeBlankFocus(backward: Bool) {
-        guard let payload = session.currentDrill?.clozePayload else { return }
-        let ordered = payload.blanks.map(\.index).sorted()
+        guard let drill = session.currentDrill, !drill.orderedClozeBlanks.isEmpty else { return }
+        let ordered = drill.orderedClozeBlanks.map(\.index)
         guard ordered.count > 1 else {
             focusedBlankIndex = ordered.first
             return
@@ -423,20 +422,15 @@ struct ReviewVerificationSprintView: View {
             return true
         }
 
-        if case .summary = session.phase {
+        switch session.phase {
+        case .summary, .awaitingAgyReview:
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
                 if !event.isARepeat { exitVerification() }
                 return true
             }
             return false
-        }
-
-        if case .awaitingAgyReview = session.phase {
-            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
-                if !event.isARepeat { exitVerification() }
-                return true
-            }
-            return false
+        default:
+            break
         }
 
         guard session.phase == .active, let entry = session.currentEntry else { return false }

@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct SpeakingModelAndDiagnosisPaneView: View {
+struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     private struct PrimaryContentVersion: Hashable {
         let sessionId: Int64
         let dataEpoch: Int
@@ -38,6 +38,17 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     let onClipUpgrade: (SpeakingUpgradePhrase, CGRect) -> Void
     let onClipDirectPhrase: (String, String, String, CGRect) -> Void
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session.id == rhs.session.id && lhs.session.status == rhs.session.status
+            && lhs.session.summaryMd == rhs.session.summaryMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.isLoadingInitial == rhs.isLoadingInitial && lhs.activeTurn?.id == rhs.activeTurn?.id
+            && lhs.recordedTurnCount == rhs.recordedTurnCount && lhs.totalTurnCount == rhs.totalTurnCount
+            && lhs.structuredReview == rhs.structuredReview && lhs.summaryEntries == rhs.summaryEntries
+            && lhs.rightTabStore === rhs.rightTabStore && lhs.promptMirrorStore === rhs.promptMirrorStore
+            && lhs.topScrollToken == rhs.topScrollToken && lhs.audioController === rhs.audioController
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isIntentRevealActive) private var isSurfaceActive

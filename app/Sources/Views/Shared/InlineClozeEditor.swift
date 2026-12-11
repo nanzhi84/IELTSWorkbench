@@ -31,7 +31,7 @@ public enum ClozeKeyboardRouting {
     }
 }
 
-public enum InlineClozeToken: Identifiable, Equatable, Sendable {
+public enum InlineClozeToken: Identifiable, Hashable, Sendable {
     case word(id: String, text: String, gluedToPrevious: Bool)
     case blank(id: String, index: Int, leadingText: String, trailingText: String, gluedToPrevious: Bool)
     case lineBreak(id: String)
@@ -315,31 +315,29 @@ public struct InlineClozeEditorView: View {
     let evaluation: ClozeDrillEvaluation?
     @FocusState.Binding var focusedBlankIndex: Int?
     let simulatedFocusedBlankIndex: Int?
+    let orderedBlanks: [ClozeBlank]
+    let tokens: [InlineClozeToken]
 
     public init(
         payload: ClozeDrillPayload,
         inputs: Binding<[Int: String]>,
         evaluation: ClozeDrillEvaluation?,
         focusedBlankIndex: FocusState<Int?>.Binding,
-        simulatedFocusedBlankIndex: Int? = nil
+        simulatedFocusedBlankIndex: Int? = nil,
+        orderedBlanks: [ClozeBlank]? = nil,
+        pretokenizedTokens: [InlineClozeToken]? = nil
     ) {
         self.payload = payload
         self._inputs = inputs
         self.evaluation = evaluation
         self._focusedBlankIndex = focusedBlankIndex
         self.simulatedFocusedBlankIndex = simulatedFocusedBlankIndex
-    }
-
-    private var orderedBlanks: [ClozeBlank] {
-        payload.blanks.sorted { $0.index < $1.index }
+        self.orderedBlanks = orderedBlanks ?? payload.blanks.sorted { $0.index < $1.index }
+        self.tokens = pretokenizedTokens ?? InlineClozeTokenizer.tokenize(payload.templateSegments())
     }
 
     private var isMultiBlank: Bool {
         orderedBlanks.count > 1
-    }
-
-    private var tokens: [InlineClozeToken] {
-        InlineClozeTokenizer.tokenize(payload.templateSegments())
     }
 
     private var activeFocusedIndex: Int? {

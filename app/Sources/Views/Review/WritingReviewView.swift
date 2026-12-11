@@ -244,6 +244,7 @@ struct WritingReviewView: View {
                 },
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -254,6 +255,7 @@ struct WritingReviewView: View {
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -367,14 +369,10 @@ struct WritingReviewView: View {
             let charts = ObjectiveReviewNavigation.collectUniqueTexts([
                 rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) },
             ])
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if elapsedMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "writing_review_aux_load", "submission_id": "\(sub.id)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "writing_review_aux_load", startNs: t0,
+                meta: ["submission_id": "\(sub.id)"]
+            )
             return (clips, charts)
         }) { result in
             guard submission?.id == sub.id, case .success(let loaded) = result,

@@ -4,12 +4,11 @@ import SwiftUI
 struct ClozeDrillStageView: View {
     let drill: PreparedReviewDrill
     let payload: ClozeDrillPayload
-    @Binding var inputs: [Int: String]
+    let clozeInputStore: ClozeDraftInputStore
     let evaluation: ClozeDrillEvaluation?
     let isRequeueRetry: Bool
     let isLastQueueItem: Bool
-    let canSubmit: Bool
-    @ObservedObject var audioController: DrillClipAudioController
+    let audioController: DrillClipAudioController
     @FocusState.Binding var focusedBlankIndex: Int?
     var simulatedFocusedBlankIndex: Int? = nil
     let onSubmit: () -> Void
@@ -18,13 +17,9 @@ struct ClozeDrillStageView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var orderedBlanks: [ClozeBlank] {
-        payload.blanks.sorted { $0.index < $1.index }
-    }
+    private var orderedBlanks: [ClozeBlank] { drill.orderedClozeBlanks }
 
-    private var isMultiBlank: Bool {
-        orderedBlanks.count > 1
-    }
+    private var isMultiBlank: Bool { orderedBlanks.count > 1 }
 
     private var stimulusToTaskSpacing: CGFloat {
         switch payload.stimulus.kind {
@@ -80,26 +75,15 @@ struct ClozeDrillStageView: View {
     private var stimulusSection: some View {
         switch payload.stimulus.kind {
         case .audioClip:
-            listeningAudioBar
+            ClozeAudioStimulusView(
+                drillId: drill.id,
+                audioController: audioController,
+                onReplayAudio: onReplayAudio
+            )
 
         case .passageBlock:
-            if drill.readingPassageBlocks.isEmpty {
-                DSInlineBanner("未找到对应的阅读原文段落。", icon: .warning, style: .compact)
-            } else {
-                VStack(alignment: .leading, spacing: DS.Space.s4) {
-                    ForEach(drill.readingPassageBlocks) { block in
-                        VerificationLabeledSection((!block.label.isEmpty && block.label.count <= 12) ? block.label : nil) {
-                            Text(block.text)
-                                .font(DS.Font.reading)
-                                .foregroundStyle(DS.Color.ink)
-                                .lineSpacing(DS.Font.lineSpacingReading)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
-            }
+            ClozePassageStimulusView(blocks: drill.readingPassageBlocks)
+                .equatable()
 
         case .transferPrompt:
             EmptyView()
@@ -116,9 +100,11 @@ struct ClozeDrillStageView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            InlineClozeEditorView(
+            ClozeEditorInputLeaf(
                 payload: payload,
-                inputs: $inputs,
+                orderedBlanks: drill.orderedClozeBlanks,
+                pretokenizedTokens: drill.pretokenizedClozeTokens,
+                clozeInputStore: clozeInputStore,
                 evaluation: evaluation,
                 focusedBlankIndex: $focusedBlankIndex,
                 simulatedFocusedBlankIndex: simulatedFocusedBlankIndex
@@ -127,9 +113,11 @@ struct ClozeDrillStageView: View {
     }
 
     private var promptActionRow: some View {
-        SprintActionRow(topPadding: DS.Space.s2) {
-            DSPrimaryButton("提交", isDisabled: !canSubmit, tooltip: "提交判分", action: onSubmit)
-        }
+        ClozeSubmitActionLeaf(
+            orderedBlanks: drill.orderedClozeBlanks,
+            clozeInputStore: clozeInputStore,
+            onSubmit: onSubmit
+        )
     }
 
     private func evaluationFeedbackSection(_ eval: ClozeDrillEvaluation) -> some View {
@@ -260,8 +248,39 @@ struct ClozeDrillStageView: View {
         return result
     }
 
-    private var listeningAudioBar: some View {
-        let trackKey = "listening-drill:\(drill.id)"
+}
+
+private struct ClozePassageStimulusView: View, Equatable {
+    let blocks: [ReviewVerificationPassageBlock]
+
+    var body: some View {
+        if blocks.isEmpty {
+            DSInlineBanner("未找到对应的阅读原文段落。", icon: .warning, style: .compact)
+        } else {
+            VStack(alignment: .leading, spacing: DS.Space.s4) {
+                ForEach(blocks) { block in
+                    VerificationLabeledSection((!block.label.isEmpty && block.label.count <= 12) ? block.label : nil) {
+                        Text(block.text)
+                            .font(DS.Font.reading)
+                            .foregroundStyle(DS.Color.ink)
+                            .lineSpacing(DS.Font.lineSpacingReading)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+            .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
+        }
+    }
+}
+
+private struct ClozeAudioStimulusView: View {
+    let drillId: Int64
+    @ObservedObject var audioController: DrillClipAudioController
+    let onReplayAudio: () -> Void
+
+    var body: some View {
+        let trackKey = "listening-drill:\(drillId)"
         let isActive = audioController.activeTrackKey == trackKey
         let isReady = isActive && audioController.isReady
         let isPlaying = isActive && audioController.isPlaying
@@ -270,7 +289,7 @@ struct ClozeDrillStageView: View {
         let clipDuration = isActive ? audioController.clipDurationSec : 0
         let canInteract = isReady || isLoading
 
-        return AudioPlayerBar(
+        AudioPlayerBar(
             timeState: audioController.relativeTimeState,
             wholeSecondState: audioController.relativeWholeSecondState,
             isActiveTrack: isActive,
@@ -303,5 +322,44 @@ struct ClozeDrillStageView: View {
             onRetry: onReplayAudio
         ) { EmptyView() }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct ClozeEditorInputLeaf: View {
+    let payload: ClozeDrillPayload
+    let orderedBlanks: [ClozeBlank]
+    let pretokenizedTokens: [InlineClozeToken]
+    @ObservedObject var clozeInputStore: ClozeDraftInputStore
+    let evaluation: ClozeDrillEvaluation?
+    @FocusState.Binding var focusedBlankIndex: Int?
+    let simulatedFocusedBlankIndex: Int?
+
+    var body: some View {
+        InlineClozeEditorView(
+            payload: payload,
+            inputs: $clozeInputStore.inputs,
+            evaluation: evaluation,
+            focusedBlankIndex: $focusedBlankIndex,
+            simulatedFocusedBlankIndex: simulatedFocusedBlankIndex,
+            orderedBlanks: orderedBlanks,
+            pretokenizedTokens: pretokenizedTokens
+        )
+    }
+}
+
+private struct ClozeSubmitActionLeaf: View {
+    let orderedBlanks: [ClozeBlank]
+    @ObservedObject var clozeInputStore: ClozeDraftInputStore
+    let onSubmit: () -> Void
+
+    var body: some View {
+        SprintActionRow(topPadding: DS.Space.s2) {
+            DSPrimaryButton(
+                "提交",
+                isDisabled: !clozeInputStore.hasAnyInput(for: orderedBlanks),
+                tooltip: "提交判分",
+                action: onSubmit
+            )
+        }
     }
 }
