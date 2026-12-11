@@ -212,9 +212,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
                 || !$0.pronunciationNotes.isEmpty || !$0.fluencyNotes.isEmpty
         } ?? false
         let isUnrecorded = !(hasUserRecording || !trimmedTranscript.isEmpty || !trimmedFeedback.isEmpty || hasUserSignals)
-        let cueCardLines = turn.part == 2
-            ? turn.examinerQuestion.components(separatedBy: .newlines).compactMap { $0.trimmingCharacters(in: .whitespaces).dsNonEmpty }
-            : []
+        let cueCardLines = turn.part == 2 ? turn.examinerQuestion.speakingCueCardLines : []
 
         return PreparedSpeakingTurn(
             turn: turn, trimmedQuestion: trimmedQuestion, trimmedTranscript: trimmedTranscript,

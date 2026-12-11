@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct WritingDraftPaperView: View {
+struct WritingDraftPaperView: View, Equatable {
     let submission: WritingSubmission
     let dataEpoch: UInt64
     let review: WritingReviewPayload?
@@ -16,6 +16,16 @@ struct WritingDraftPaperView: View {
     let onClipFromFallbackSelection: (SourceTextSelection?) -> Void
     let onQuickClipFromFallbackSelection: (SourceTextSelection) -> Void
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
+            && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.taskType == rhs.submission.taskType
+            && lhs.dataEpoch == rhs.dataEpoch && lhs.review == rhs.review
+            && lhs.fallbackEssayBlocks == rhs.fallbackEssayBlocks && lhs.hasPromptOrChart == rhs.hasPromptOrChart
+            && lhs.promptPopoverStore === rhs.promptPopoverStore && lhs.expansionStore === rhs.expansionStore
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+            && lhs.fallbackSurfaceController === rhs.fallbackSurfaceController
+    }
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
@@ -134,17 +144,20 @@ struct WritingDraftPaperView: View {
     }
 
     private var fallbackEssaySurface: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        fallbackSurfaceController.updateActions(
+            onSelectionChanged: onClipFromFallbackSelection,
+            onQuickClipShortcut: onQuickClipFromFallbackSelection
+        )
+        return VStack(alignment: .leading, spacing: 0) {
             draftHeaderRow(showCollapseAllSlot: false)
                 .padding(.top, DS.Space.splitInset)
                 .padding(.horizontal, DS.Space.splitInset)
             SourceTextSurface(
                 title: nil, blocks: fallbackEssayBlocks,
                 highlightState: SourceTextHighlightState(clippedTexts: clipContext.clippedTexts),
-                scrollRequest: nil, controller: fallbackSurfaceController, topContentInset: DS.Space.s6,
-                onSelectionChanged: onClipFromFallbackSelection,
-                onQuickClipShortcut: onQuickClipFromFallbackSelection, onTapBlock: nil
+                scrollRequest: nil, controller: fallbackSurfaceController, topContentInset: DS.Space.s6
             )
+            .equatable()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
@@ -295,17 +308,25 @@ private struct WritingSentenceRow: View, Equatable {
                 if sentence.hasRewrite || !preparedRow.trimmedRationale.isEmpty {
                     VStack(alignment: .leading, spacing: DS.Space.s3) {
                         if sentence.hasRewrite {
+                            let primaryClipText = preparedRow.clippableTargets.first?.phrase ?? sentence.band7Rewrite
+                            let isUpgradeClipped = clipContext.isPhraseClipped(primaryClipText)
                             HStack(alignment: .top, spacing: DS.Space.s2) {
                                 ClippableText(
                                     sentence.band7Rewrite, style: .reading, clippableTargets: preparedRow.clippableTargets,
                                     menuTitle: "升档句", sentenceMenuTitle: "升档句", clip: clipContext
                                 )
-                                DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .flushSlot) {
+                                DSIconButton(
+                                    isUpgradeClipped ? .check : .frame5,
+                                    label: isUpgradeClipped ? "已收入词句" : "收入词句",
+                                    tooltip: isUpgradeClipped ? "已收入词句" : "收入词句",
+                                    layout: .flushSlot,
+                                    isActive: isUpgradeClipped
+                                ) {
                                     triggerUpgradeClip(
                                         anchorRect: ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
                                     )
                                 }
-                                .intentReveal(isVisible: isActionRevealed)
+                                .intentReveal(isVisible: isActionRevealed || isUpgradeClipped)
                             }
                         }
                         if !preparedRow.trimmedRationale.isEmpty {

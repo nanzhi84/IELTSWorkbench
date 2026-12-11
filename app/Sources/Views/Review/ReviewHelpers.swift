@@ -13,12 +13,36 @@ extension String {
         guard count > maxChars else { return self }
         return String(self[..<index(startIndex, offsetBy: max(1, maxChars - 1))]).dsTrimmed + "…"
     }
+
+    var speakingCueCardLines: [String] {
+        components(separatedBy: .newlines).compactMap { $0.trimmingCharacters(in: .whitespaces).dsNonEmpty }
+    }
+
+    var cleanedCueBulletLine: String {
+        ["- ", "• ", "* ", "· "].first(where: hasPrefix)
+            .map { String(dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? self
+    }
 }
 
 func reviewWithoutAnimation(_ updates: () -> Void) {
     var tx = Transaction()
     tx.disablesAnimations = true
     withTransaction(tx, updates)
+}
+
+enum ReviewPerfLog {
+    nonisolated static func recordRenderIfSlow(
+        recorder: ObservabilityRecorder?, component: String, startNs: UInt64, meta: [String: String]
+    ) {
+        let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        guard elapsedMs > 50.0 else { return }
+        var fullMeta = meta
+        fullMeta["component"] = component
+        recorder?.recordPerfSample(
+            kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
+            value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: fullMeta
+        )
+    }
 }
 
 extension Array {
@@ -30,6 +54,17 @@ extension Array {
             if belongsInSecondPartition(self[mid]) { hi = mid } else { lo = mid + 1 }
         }
         return lo
+    }
+
+    func sortedByKeyIfNeeded<K: Comparable>(_ key: (Element) -> K) -> [Element] {
+        guard count > 1 else { return self }
+        var prev = key(self[0])
+        for idx in 1..<count {
+            let cur = key(self[idx])
+            if cur < prev { return sorted { key($0) < key($1) } }
+            prev = cur
+        }
+        return self
     }
 }
 
@@ -114,16 +149,25 @@ final class ReviewTaskGate: ObservableObject {
 struct ReviewClipState {
     var texts: [String] = []
     var version: UInt64 = 0
-    private var optimisticKeys: Set<String> = []
+    private var optimisticTexts: [String: String] = [:]
 
     mutating func reset(clearTexts: Bool = false) {
-        optimisticKeys.removeAll()
+        optimisticTexts.removeAll()
         if clearTexts { texts = [] }
     }
 
     mutating func replace(with loaded: [String], bumpVersion: Bool = false) {
-        optimisticKeys.removeAll()
-        texts = loaded
+        var merged = loaded
+        let loadedKeys = Set(loaded.map { $0.dsTrimmed.lowercased() })
+        var remainingOptimistic: [String: String] = [:]
+        for (key, value) in optimisticTexts {
+            if !loadedKeys.contains(key) {
+                remainingOptimistic[key] = value
+                merged.append(value)
+            }
+        }
+        optimisticTexts = remainingOptimistic
+        texts = merged
         if bumpVersion { version &+= 1 }
     }
 
@@ -132,12 +176,12 @@ struct ReviewClipState {
     mutating func applyOptimistic(_ selectedText: String) {
         guard let trimmed = selectedText.dsNonEmpty, !contains(trimmed) else { return }
         texts.append(trimmed)
-        optimisticKeys.insert(trimmed.lowercased())
+        optimisticTexts[trimmed.lowercased()] = trimmed
         version &+= 1
     }
 
     mutating func rollback(_ selectedText: String) {
-        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticKeys.remove(key) != nil else { return }
+        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticTexts.removeValue(forKey: key) != nil else { return }
         let prev = texts.count
         texts.removeAll { $0.dsTrimmed.lowercased() == key }
         if texts.count != prev { version &+= 1 }
@@ -145,7 +189,7 @@ struct ReviewClipState {
 
     mutating func confirm(_ selectedText: String?) {
         guard let trimmed = selectedText?.dsNonEmpty else { return }
-        optimisticKeys.remove(trimmed.lowercased())
+        optimisticTexts.removeValue(forKey: trimmed.lowercased())
         guard !contains(trimmed) else { return }
         texts.append(trimmed)
         version &+= 1
@@ -576,6 +620,19 @@ enum ReviewQuestionMutationHelper {
 
     static func applyingErrorType(_ errorType: String?, to item: QuestionItem) -> QuestionItem {
         replacing(item, agyErrorType: errorType?.dsTrimmed ?? "")
+    }
+
+    static func revertingGuessed(from previous: QuestionItem, into current: QuestionItem, revertAgyErrorType: Bool) -> QuestionItem {
+        replacing(
+            current,
+            isGuessed: previous.isGuessed,
+            autoErrorType: previous.autoErrorType,
+            agyErrorType: revertAgyErrorType ? previous.agyErrorType : nil
+        )
+    }
+
+    static func revertingErrorType(from previous: QuestionItem, into current: QuestionItem) -> QuestionItem {
+        replacing(current, agyErrorType: previous.agyErrorType)
     }
 
     static func resolveGroupImagePaths(for groups: [QuestionGroup], attachmentStore: AttachmentStore) -> [Int: [String]] {

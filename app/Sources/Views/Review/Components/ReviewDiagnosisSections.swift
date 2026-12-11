@@ -5,6 +5,7 @@ import SwiftUI
 struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overlay: View>: View {
     let record: Record?
     let ratioStorageKey: String
+    var emptyMessage = "暂无记录"
     let isActive: Bool
     let isKeyDownActive: Bool
     let leftVersion: (Record) -> AnyHashable
@@ -35,7 +36,7 @@ struct SubjectiveReviewSplitShell<Record, Left: View, Right: View, Overlay: View
                         .frame(width: 0, height: 0)
                 )
             } else {
-                DSEmptyState("暂无记录").background(DS.Color.canvas)
+                DSEmptyState(emptyMessage).background(DS.Color.canvas)
             }
         }
         .environment(\.isIntentRevealActive, isActive)

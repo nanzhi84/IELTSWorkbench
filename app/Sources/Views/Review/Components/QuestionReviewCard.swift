@@ -133,10 +133,17 @@ private struct QuestionReviewRowBody: View, Equatable {
             showsLeadBar: false, showsHeader: false,
             onTapRow: ctx.onTapParaphrase.map { handler in { handler(item, pair($0).source) } }
         ) { row, isRowHovered in
-            DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .compactSlot) {
+            let isClipped = ctx.clipContext.isPhraseClipped(row.right)
+            DSIconButton(
+                isClipped ? .check : .frame5,
+                label: isClipped ? "已收入词句" : "收入词句",
+                tooltip: isClipped ? "已收入词句" : "收入词句",
+                layout: .compactSlot,
+                isActive: isClipped
+            ) {
                 ctx.onQuickClipParaphrase(item, pair(row))
             }
-            .intentReveal(isVisible: isRowHovered, suppressedBy: focusCoordinator)
+            .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: focusCoordinator)
         }
         .equatable()
     }

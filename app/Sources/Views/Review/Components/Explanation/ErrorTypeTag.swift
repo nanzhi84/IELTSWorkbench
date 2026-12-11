@@ -10,10 +10,11 @@ struct ErrorTypeTag: View {
     var onOpenChanged: ((Bool) -> Void)? = nil
 
     var body: some View {
+        let hasError = !errorCode.dsTrimmed.isEmpty
         DesktopMenuButton(
             title: ErrorTypeMenuBuilder.shortLabel(skill: skill, code: errorCode),
             chevron: .none, style: .muted, flushRail: flushRail, compactSlot: true,
-            alignment: alignment, tooltip: "修改错因", onOpenChanged: onOpenChanged,
+            alignment: alignment, tooltip: hasError ? "修改错因" : "归类错因", onOpenChanged: onOpenChanged,
             nodes: { ErrorTypeMenuBuilder.pickerNodes(skill: skill, current: errorCode, onSelect: onUpdateErrorType) }
         )
     }

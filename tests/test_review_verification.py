@@ -3029,3 +3029,25 @@ struct ClozeCaretCenteringProbe {
             assert tr["width_delta"] <= 0.5, f"Stale field editor width in {tr['label']}: {tr}"
             assert tr["clip_origin_delta"] <= 0.5, f"Stale clipView scroll offset in {tr['label']}: {tr}"
             assert tr["caret_center_delta"] <= 1.0, f"Empty caret shifted off-center in {tr['label']}: {tr}"
+
+    def test_spoken_and_cloze_verification_edge_state_recovery_contracts(self) -> None:
+        ver_dir = REPO_ROOT / "app" / "Sources" / "Views" / "Review" / "Verification"
+        session_src = (ver_dir / "ReviewVerificationSessionModel.swift").read_text(encoding="utf-8")
+        sprint_src = (ver_dir / "ReviewVerificationSprintView.swift").read_text(encoding="utf-8")
+        spoken_src = (ver_dir / "SpokenDrillStageView.swift").read_text(encoding="utf-8")
+        cloze_src = (ver_dir / "ClozeDrillStageView.swift").read_text(encoding="utf-8")
+
+        for tok in (
+            "func dismissPersistenceError()",
+            "未检测到有效录音信号",
+            "audio_configuration_changed",
+            "lifecycle_background",
+            "道格式异常的验收题",
+        ):
+            assert tok in session_src
+        assert "重试保存" in sprint_src and "dismissPersistenceError()" in sprint_src
+        assert "SpokenDraftPlaybackButton" in spoken_src
+        assert "重新检测" in spoken_src
+        assert "accessibilityReduceMotion" in spoken_src
+        assert "onRetry: onReplayAudio" in cloze_src
+        assert "accessibilityReduceMotion" in cloze_src

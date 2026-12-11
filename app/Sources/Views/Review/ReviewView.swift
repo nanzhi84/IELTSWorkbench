@@ -544,7 +544,6 @@ public struct ReviewView: View {
                     )
                     verificationToolbarControl
                 }
-                .fixedSize()
             }
         case .speaking:
             if let session = speakingStore.selected {
@@ -558,7 +557,6 @@ public struct ReviewView: View {
                     )
                     verificationToolbarControl
                 }
-                .fixedSize()
             }
         }
     }
@@ -742,7 +740,7 @@ public struct ReviewView: View {
             if loadedSegments.contains(segment) {
                 content()
             } else if failedSegments.contains(segment) {
-                DSEmptyState("加载记录列表失败", actionTitle: "重试") { reloadSegmentDataAsync(segment, autoFocusErrorFilter: true) }
+                DSEmptyState("加载\(segment.title)记录列表失败", actionTitle: "重试") { reloadSegmentDataAsync(segment, autoFocusErrorFilter: true) }
             } else {
                 DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -978,14 +976,14 @@ private struct ReviewToolbarLayout: Layout {
         let rightBudget = hasRight
             ? min(rightIdeal.width, canTrueCenter ? symmetricBudget : max(0, totalW - centerSize.width - gap * 2 - 120))
             : 0
+        let rightSize = hasRight ? subviews[2].sizeThatFits(.init(width: rightBudget, height: bounds.height)) : .init(width: 0, height: 1)
+        let placedRightW = hasRight ? min(rightSize.width, rightBudget) : 0
         let leftBudget = canTrueCenter
             ? min(maxSideWidth, symmetricBudget)
-            : max(0, min(maxSideWidth, totalW - centerSize.width - rightBudget - gap * 2))
+            : max(0, min(maxSideWidth, totalW - centerSize.width - placedRightW - gap * 2))
 
         let leftSize = subviews[0].sizeThatFits(.init(width: leftBudget, height: bounds.height))
         let placedLeftW = min(leftSize.width, leftBudget)
-        let rightSize = hasRight ? subviews[2].sizeThatFits(.init(width: rightBudget, height: bounds.height)) : .init(width: 0, height: 1)
-        let placedRightW = hasRight ? min(rightSize.width, rightBudget) : 0
         func place(_ idx: Int, x: CGFloat, anchor: UnitPoint, w: CGFloat, h: CGFloat) {
             subviews[idx].place(at: CGPoint(x: x, y: bounds.midY), anchor: anchor, proposal: .init(width: w, height: h))
         }
@@ -1013,6 +1011,5 @@ private struct ReviewSubjectiveScoreStripLeaf: View {
             isDiagnosisActive: canTap && rightTabStore.selectedTab == .diagnosis,
             onTap: canTap ? { rightTabStore.toggle() } : nil
         )
-        .fixedSize()
     }
 }

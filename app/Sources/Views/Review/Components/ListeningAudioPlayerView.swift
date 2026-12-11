@@ -135,7 +135,7 @@ final class ListeningAudioController: ObservableObject {
             flushActiveSpan()
             activeLogId = logId
         }
-        let sorted = parts.sorted { $0.part < $1.part }
+        let sorted = parts.sortedByKeyIfNeeded(\.part)
         if configuredParts != sorted { configuredParts = sorted }
         guard let chosen = initialPart.flatMap({ p in sorted.first { $0.part == p } })
             ?? sorted.first(where: { $0.part == activePart }) ?? sorted.first else {
@@ -312,6 +312,12 @@ final class ListeningAudioController: ObservableObject {
 
     func flushActiveSpanForTermination() { flushActiveSpan() }
     func setPlaybackRate(_ rate: Float) { playbackRate = LocalAudioPlaybackEngine.closestRate(rate, in: allowedRates) }
+
+    func retryLoad() {
+        let targetURL = configuredParts.first(where: { $0.part == activePart }).flatMap(targetAudioURL(for:)) ?? loadedURL
+        guard targetURL != nil else { return }
+        load(localURL: targetURL, part: activePart)
+    }
 
     func cleanup() {
         teardownPlayer()
@@ -528,7 +534,8 @@ struct ListeningAudioPlayerView: View {
                 guard let marker = currentMarkers.first(where: { $0.id == scrubberMarker.id }) else { return }
                 controller.playFrom(part: marker.part, seconds: marker.startSec, leadIn: 3.0, trigger: "marker_tick")
                 onSelectMarker?(marker)
-            }
+            },
+            onRetry: { controller.retryLoad() }
         ) {
             if parts.count > 1 { FlatTabs(items: parts, selection: partSelectionBinding, title: { "P\($0.part)" }) }
         }
