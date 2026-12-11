@@ -1865,3 +1865,40 @@ class TestClipsStage3ViewPerfContracts:
             assert "cancelSearchCoalesce()" in extract_method_body(src, method)
 
 
+class TestClipsStage2ObservabilityWiringContracts:
+    def test_clips_browse_and_sprint_wire_stage2_observability_apis_cleanly(self) -> None:
+        vocab_src = (VIEWS_DIR / "Clips" / "VocabClipsView.swift").read_text(encoding="utf-8")
+        sprint_src = (VIEWS_DIR / "Clips" / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
+        detail_src = (VIEWS_DIR / "Clips" / "ClipDetailPaneView.swift").read_text(encoding="utf-8")
+
+        for tok in (
+            "private final class ClipsBrowseObsBox",
+            "recordScreenImpression(",
+            "recordFunnelTransition(",
+            "recordOptimisticUpdate(",
+            "recordEdgeState(",
+            "recordErrorAndRecovery(",
+            "recordViewRender(",
+            'view: "VocabClipsView.filter"',
+            "minThresholdMs: 16.0",
+            'detail: "speech_voice_unavailable"',
+        ):
+            assert tok in vocab_src
+        assert "ObservableObject" not in vocab_src.split("private final class ClipsBrowseObsBox", 1)[1].split("{", 1)[0]
+
+        for tok in (
+            "recordScreenImpression(",
+            "recordFunnelTransition(",
+            "recordOptimisticUpdate(",
+            "recordEdgeState(",
+            "recordErrorAndRecovery(",
+            'trigger: "sprint_completed"',
+            'action: "sprint_quick_note"',
+        ):
+            assert tok in sprint_src
+
+        assert "onNoteErrorRecovery?(.retry, errorMessage)" in detail_src
+        assert "onNoteErrorRecovery?(.dismiss, errorMessage)" in detail_src
+
+
+

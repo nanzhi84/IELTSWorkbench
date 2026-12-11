@@ -59,6 +59,11 @@ enum ClipsHelpers {
         return true
     }
 
+    static func elapsedMs(since startNs: UInt64) -> Double {
+        let now = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        return Double(now >= startNs ? (now - startNs) : 0) / 1_000_000.0
+    }
+
     static func proseText(
         _ text: String, font: Font = DS.Font.body, color: Color = DS.Color.inkSecondary,
         lineSpacing: CGFloat = DS.Font.lineSpacingBodyMultiline

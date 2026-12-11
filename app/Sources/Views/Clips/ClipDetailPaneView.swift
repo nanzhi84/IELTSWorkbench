@@ -97,6 +97,7 @@ struct ClipDetailPaneView: View, Equatable {
     let onPlayTerm: (String, Bool) -> Void
     let onPlaySentence: (String) -> Void
     let onSaveNote: (_ clipId: Int64, _ note: String, _ isDetached: Bool) -> Void
+    var onNoteErrorRecovery: ((_ recovery: ObsRecoveryAction, _ message: String) -> Void)? = nil
     let actions: ClipItemActions
 
     static func == (lhs: ClipDetailPaneView, rhs: ClipDetailPaneView) -> Bool {
@@ -400,9 +401,11 @@ struct ClipDetailPaneView: View, Equatable {
 
             if let errorMessage = noteSaveError {
                 ClipsHelpers.errorBanner(errorMessage, onRetry: {
+                    onNoteErrorRecovery?(.retry, errorMessage)
                     cancelNoteDebounce()
                     flushPendingNoteIfNeeded(for: loadedClipId, force: true)
                 }) {
+                    onNoteErrorRecovery?(.dismiss, errorMessage)
                     noteSaveError = nil
                     noteFlusher.clearFailedDraft(for: loadedClipId)
                 }
