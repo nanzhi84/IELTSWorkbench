@@ -420,11 +420,33 @@ public enum KoolearnCaptureParser {
 
     public static func parse(payloadData: Data) throws -> CaptureDraft { parseWithDiagnostics(payloadData: payloadData).draft }
 
-    public static func parseWithDiagnostics(payloadData: Data) -> CaptureParseResult {
+    public static func parseWithDiagnostics(
+        payloadData: Data,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        trace: ObsTraceContext? = nil,
+        runId: String? = nil
+    ) -> CaptureParseResult {
+        let parseSpan = observabilityRecorder?.startSpan(
+            name: "capture_parse", kind: .captureStage, parent: trace, persistPerfSample: false
+        )
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let collector = ParseDiagnosticCollector()
         let rejects = BranchRejectReasons()
         func elapsedMs() -> Double { Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0 }
+        func finish(_ result: CaptureParseResult, status: ObsSpanStatus) -> CaptureParseResult {
+            if let recorder = observabilityRecorder {
+                var attrs: [String: String] = ["page_kind": result.pageKind]
+                if let src = result.parseSource, !src.isEmpty { attrs["parse_source"] = src }
+                if let err = result.errorCode, !err.isEmpty { attrs["error_code"] = err }
+                let spanTrace = parseSpan?.context ?? trace
+                _ = parseSpan?.end(status: status, attributes: attrs)
+                recorder.recordCaptureStage(
+                    stage: .parse, durationMs: result.parseMs, runId: runId, pageKind: result.pageKind,
+                    attemptGroupId: result.bridgeTelemetry?.attemptGroupID, trace: spanTrace, extra: attrs
+                )
+            }
+            return result
+        }
         func failSnapshot(
             code: String, detail: String, url: String = "", title: String = "", skill: String = "unknown",
             pageKind: String = "snapshot", fp: String = "", telemetry: CaptureBridgeTelemetry? = nil,
@@ -443,7 +465,7 @@ public enum KoolearnCaptureParser {
         func failInvalidJSON(_ code: String, _ detail: String) -> CaptureParseResult {
             collector.add(code: code, severity: "error", message: detail)
             logger.warning("Capture parse failed (\(code, privacy: .public)): \(ObsSanitizer.sanitizeText(detail, maxLength: 200), privacy: .public)")
-            return failSnapshot(code: code, detail: detail)
+            return finish(failSnapshot(code: code, detail: detail), status: .error)
         }
         let decodedAny: Any
         do { decodedAny = try JSONSerialization.jsonObject(with: payloadData) } catch {
@@ -483,12 +505,15 @@ public enum KoolearnCaptureParser {
             orderedCache: orderedCache, diagnostics: collector, rejectReasons: rejects
         )
         func successResult(_ draft: CaptureDraft, parseSource: String) -> CaptureParseResult {
-            CaptureParseResult(
-                draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
-                outerFingerprint: sourceFingerprint, diagnostics: collector.items,
-                bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
-                parseSource: parseSource, parseMeta: [:],
-                canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+            finish(
+                CaptureParseResult(
+                    draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
+                    outerFingerprint: sourceFingerprint, diagnostics: collector.items,
+                    bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
+                    parseSource: parseSource, parseMeta: [:],
+                    canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+                ),
+                status: .ok
             )
         }
         if let writing = parseStructuredWriting(envelope: envelope) { return successResult(.writing(writing.draft), parseSource: writing.parseSource) }
@@ -506,10 +531,13 @@ public enum KoolearnCaptureParser {
         if !endpointSummary.isEmpty { fallbackMeta["cached_endpoints"] = endpointSummary }
         collector.add(code: "snapshot_fallback", severity: "warning", message: fallbackDetail, details: fallbackMeta)
         logger.warning("Capture downgraded to snapshot_fallback (skill=\(resolvedSkillHint, privacy: .public), cache=\(networkCache.count), w=\(rejects.writing, privacy: .public), o=\(rejects.objective, privacy: .public), s=\(rejects.speaking, privacy: .public))")
-        return failSnapshot(
-            code: "snapshot_fallback", detail: fallbackDetail, url: sourceUrl, title: pageTitle, skill: resolvedSkillHint,
-            pageKind: resolvedSkillHint.isEmpty ? "snapshot" : resolvedSkillHint, fp: sourceFingerprint,
-            telemetry: bridgeTelemetry, parseMeta: fallbackMeta
+        return finish(
+            failSnapshot(
+                code: "snapshot_fallback", detail: fallbackDetail, url: sourceUrl, title: pageTitle, skill: resolvedSkillHint,
+                pageKind: resolvedSkillHint.isEmpty ? "snapshot" : resolvedSkillHint, fp: sourceFingerprint,
+                telemetry: bridgeTelemetry, parseMeta: fallbackMeta
+            ),
+            status: .error
         )
     }
 

@@ -22,6 +22,7 @@ public enum KoolearnMediaDownloader {
         private let lock = NSLock()
         private weak var recorderStorage: ObservabilityRecorder?
         func setRecorder(_ recorder: ObservabilityRecorder?) { lock.withLock { recorderStorage = recorder } }
+        func currentRecorder() -> ObservabilityRecorder? { lock.withLock { recorderStorage } }
         func emitGateEvent(entityId: String, meta: [String: String], errorMessage: String) {
             let recorder = lock.withLock { recorderStorage }
             recorder?.recordUIEvent(type: .mediaGate, entityType: "media_gate", entityId: entityId, meta: meta)
@@ -179,8 +180,11 @@ public enum KoolearnMediaDownloader {
         var seen = Set<String>()
         let uniqueJobs: [(url: URL, kind: AttachmentKind)] = urls.compactMap { entry in
             guard let url = normalizedDownloadURL(from: entry.url, sourceUrl: sourceUrl),
-                  seen.insert("\(entry.kind.rawValue):\(url.absoluteString)").inserted,
-                  attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) == nil else { return nil }
+                  seen.insert("\(entry.kind.rawValue):\(url.absoluteString)").inserted else { return nil }
+            if attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) != nil {
+                ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
+                return nil
+            }
             return (url, entry.kind)
         }
         guard !uniqueJobs.isEmpty, !(await downloadGate.shouldSkipProactiveBatch()) else { return }
@@ -253,7 +257,10 @@ public enum KoolearnMediaDownloader {
     }
 
     public static func cacheMediaIfNeeded(
-        for draft: CaptureDraft, attachmentStore: AttachmentStore, observabilityRecorder: ObservabilityRecorder? = nil
+        for draft: CaptureDraft, attachmentStore: AttachmentStore,
+        observabilityRecorder: ObservabilityRecorder? = nil,
+        trace: ObsTraceContext? = nil,
+        runId: String? = nil
     ) async -> MediaCacheOutcome {
         if let observabilityRecorder { observabilityBox.setRecorder(observabilityRecorder) }
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
@@ -261,11 +268,36 @@ public enum KoolearnMediaDownloader {
         var tally = Tally()
 
         func makeOutcome(_ d: CaptureDraft, diag: String? = nil) -> MediaCacheOutcome {
-            MediaCacheOutcome(
+            let durationMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            let outcome = MediaCacheOutcome(
                 draft: d, cachedCount: tally.hits + tally.downloaded, failedCount: tally.failed, diagnosticMessage: diag,
-                durationMs: Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0,
-                rejectedHostCount: tally.rejected, cacheHitCount: tally.hits, downloadedCount: tally.downloaded, failures: tally.failures
+                durationMs: durationMs, rejectedHostCount: tally.rejected, cacheHitCount: tally.hits,
+                downloadedCount: tally.downloaded, failures: tally.failures
             )
+            let totalOps = tally.hits + tally.downloaded + tally.failed + tally.rejected
+            if totalOps > 0, let recorder = observabilityRecorder ?? observabilityBox.currentRecorder() {
+                let pageKind = KoolearnCaptureParser.canonicalPageKind(for: d)
+                recorder.recordCaptureStage(
+                    stage: .mediaDownload, durationMs: outcome.durationMs, runId: runId, pageKind: pageKind,
+                    trace: trace, extra: outcome.summaryMeta(maxFailures: 5)
+                )
+                let cacheMisses = tally.downloaded + tally.failed
+                if tally.hits + cacheMisses > 0 {
+                    recorder.recordCacheHitRate(
+                        cacheName: "media_cache", hits: Int64(tally.hits), misses: Int64(cacheMisses)
+                    )
+                }
+                if tally.failed > 0 {
+                    recorder.recordErrorAndRecovery(
+                        category: .media, source: "KoolearnMediaDownloader",
+                        code: outcome.failures.first?.errorCode ?? "media_download_failed",
+                        message: diag ?? "Media cache failed for \(tally.failed) asset(s)",
+                        recovery: .fallback, trace: trace,
+                        extra: ["failed_count": "\(tally.failed)", "cached_count": "\(outcome.cachedCount)", "page_kind": pageKind]
+                    )
+                }
+            }
+            return outcome
         }
 
         func recordRejectedHost(rawURL: String, sourceUrl: String, kind: AttachmentKind, rejectNotice: String, tally: inout Tally) {
@@ -292,6 +324,7 @@ public enum KoolearnMediaDownloader {
                 return nil
             }
             if let cached = attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) {
+                ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                 onCacheHit(cached); tally.hits += 1; return cached
             }
             jobs.append((tag, url, kind))
@@ -374,6 +407,7 @@ public enum KoolearnMediaDownloader {
                             continue
                         }
                         if let cached = attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) {
+                            ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                             slots[urlIdx] = cached
                             if !seenExisting.contains(cached) { tally.hits += 1 }
                         } else if let positionalLocal { slots[urlIdx] = positionalLocal }
@@ -837,32 +871,40 @@ public enum KoolearnMediaDownloader {
         let flightKey = "\(context.store.attachmentsDirectoryURL.path)|\(url.absoluteString)"
         if let memoized = resolvedURLCache.get(key: flightKey) {
             if context.store.existingFileURL(forRelativePath: memoized) != nil {
+                ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                 return MediaResolveResult(path: memoized, fromCache: true)
             }
             resolvedURLCache.remove(key: flightKey)
         }
         if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
-            resolvedURLCache.set(key: flightKey, value: existing)
+            let evicted = resolvedURLCache.set(key: flightKey, value: existing)
+            ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true, eviction: evicted > 0)
             return MediaResolveResult(path: existing, fromCache: true)
         }
         let host = sanitizedHostAndPath(from: url).host
-        let resolved = try await runSingleFlightWithModeUpgrade(coordinator: singleFlight, key: flightKey, mode: mode) {
-            effectiveMode, initialAttempt in
-            if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
-                return MediaResolveResult(path: existing, fromCache: true)
-            }
-            return try await downloadGate.withGate(mode: effectiveMode, host: host) {
+        do {
+            let resolved = try await runSingleFlightWithModeUpgrade(coordinator: singleFlight, key: flightKey, mode: mode) {
+                effectiveMode, initialAttempt in
                 if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
                     return MediaResolveResult(path: existing, fromCache: true)
                 }
-                let savedPath = try await downloadAndStore(
-                    url: url, kind: kind, context: context, mode: effectiveMode, initialAttempt: initialAttempt
-                )
-                return MediaResolveResult(path: savedPath, fromCache: false)
+                return try await downloadGate.withGate(mode: effectiveMode, host: host) {
+                    if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
+                        return MediaResolveResult(path: existing, fromCache: true)
+                    }
+                    let savedPath = try await downloadAndStore(
+                        url: url, kind: kind, context: context, mode: effectiveMode, initialAttempt: initialAttempt
+                    )
+                    return MediaResolveResult(path: savedPath, fromCache: false)
+                }
             }
+            let evicted = resolvedURLCache.set(key: flightKey, value: resolved.path)
+            ObsQueryRuntimeTracker.shared.recordMediaCache(hit: resolved.fromCache, eviction: evicted > 0)
+            return resolved
+        } catch {
+            ObsQueryRuntimeTracker.shared.recordMediaCache(hit: false)
+            throw error
         }
-        resolvedURLCache.set(key: flightKey, value: resolved.path)
-        return resolved
     }
 
     private static func downloadAndStore(
@@ -964,16 +1006,20 @@ public enum KoolearnMediaDownloader {
         private var storage: [String: String] = [:], insertionOrder: [String] = [], orderHead = 0
 
         func get(key: String) -> String? { lock.withLock { storage[key] } }
-        func set(key: String, value: String) {
+        @discardableResult
+        func set(key: String, value: String) -> Int {
             lock.withLock {
                 if storage[key] == nil { insertionOrder.append(key) }
                 storage[key] = value
+                var evicted = 0
                 while storage.count > 512, orderHead < insertionOrder.count {
-                    storage.removeValue(forKey: insertionOrder[orderHead]); orderHead += 1
+                    if storage.removeValue(forKey: insertionOrder[orderHead]) != nil { evicted += 1 }
+                    orderHead += 1
                 }
                 if orderHead > 128 && orderHead * 2 >= insertionOrder.count {
                     insertionOrder.removeFirst(orderHead); orderHead = 0
                 }
+                return evicted
             }
         }
         func remove(key: String) { lock.withLock { _ = storage.removeValue(forKey: key) } }

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 from pathlib import Path
 
 from conftest import (
@@ -13,10 +14,13 @@ from conftest import (
     compile_and_run_swift,
     create_attachment,
     init_db,
+    open_conn,
     run_bridge_harness,
+    run_cli_json,
 )
 
 PARSER_SWIFT = APP_SOURCES / "Web" / "KoolearnCaptureParser.swift"
+MEDIA_DOWNLOADER_SWIFT = APP_SOURCES / "Web" / "KoolearnMediaDownloader.swift"
 PRACTICE_VIEW_SWIFT = APP_SOURCES / "Views" / "Practice" / "PracticeStudioView.swift"
 CAPTURE_SHEET_SWIFT = APP_SOURCES / "Views" / "Practice" / "CaptureSheetView.swift"
 APP_SWIFT = APP_SOURCES / "App" / "IELTSWorkbenchApp.swift"
@@ -806,3 +810,270 @@ struct Stage3IdempotencyProbe {
         if isinstance(stats, dict):
             assert int(stats.get("ringCount", 0)) <= 15
             assert int(stats.get("totalApproxBytes", 0)) <= int(stats.get("maxTotalBytes", 16 * 1024 * 1024))
+
+
+class TestStage2WebObservabilityWiring:
+    def test_stage2_web_observability_wiring_contracts(self) -> None:
+        webview = WEBVIEW_SWIFT.read_text(encoding="utf-8")
+        parser = PARSER_SWIFT.read_text(encoding="utf-8")
+        media = MEDIA_DOWNLOADER_SWIFT.read_text(encoding="utf-8")
+
+        for token in (
+            "observabilityRecorder: ObservabilityRecorder? = nil",
+            'startSpan(\n            name: "capture_parse"',
+            "stage: .parse",
+        ):
+            assert token in parser
+
+        for token in (
+            "public let traceContext: ObsTraceContext?",
+            'startTrace(\n            name: "auto_capture"',
+            'startSpan(\n            name: "capture_dedup_check"',
+            "stage: .bridgeExtract",
+            "recordCaptureDedup(",
+            "recordErrorAndRecovery(",
+            "web_process_manual_recovery",
+            "web_process_auto_recovery",
+            "auto_capture_retry",
+            "recovery: .reauth",
+        ):
+            assert token in webview
+
+        for token in (
+            "ObsQueryRuntimeTracker.shared.recordMediaCache(",
+            "stage: .mediaDownload",
+            'recordCacheHitRate(\n                        cacheName: "media_cache"',
+        ):
+            assert token in media
+
+        for src in (webview, parser, media):
+            assert "Timer.scheduledTimer" not in src
+            assert "Timer.publish" not in src
+            for line in src.splitlines():
+                stripped = line.strip()
+                assert not stripped.startswith("//"), f"Unexpected comment line: {stripped}"
+
+    def test_stage2_web_capture_trace_dedup_media_and_recovery_runtime(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "stage2_web_obs.db"
+        init_db(db_path, timeout=15.0)
+        cached_audio_url = "https://chuguo-cos.koocdn.com/audio/stage2_obs_p1.mp3"
+
+        swift_src = f"""
+import Foundation
+import IELTSData
+@testable import IELTSWeb
+
+@main
+struct Stage2WebObsProbe {{
+    static func makePayload(
+        sourceUrl: String,
+        fingerprint: String,
+        resultId: String,
+        partCount: Int
+    ) throws -> String {{
+        var items: [[String: Any]] = []
+        for p in 1...partCount {{
+            let startQ = (p - 1) * 10 + 1
+            for offset in 0..<10 {{
+                let q = startQ + offset
+                items.append([
+                    "q_num": q,
+                    "part": p,
+                    "question_text": "<p>Question \\(q)</p>",
+                    "user_answer": "ans\\(q)",
+                    "correct_answer": "ans\\(q)",
+                ])
+            }}
+        }}
+        let envelope: [String: Any] = [
+            "source_fingerprint": fingerprint,
+            "bridge_telemetry": [
+                "trigger_source": "network:objective_result",
+                "completeness_tier": partCount >= 2 ? 3 : 2,
+                "payload_bytes": 2048,
+                "js_capture_ms": 4.25,
+                "attempt_group_id": "ag-stage2-\\(resultId)",
+            ],
+            "payload": [
+                "source_url": sourceUrl,
+                "page_title": "剑19 Test 4 Listening",
+                "skill_hint": "listening",
+                "dom": ["title": "剑19 Test 4", "question_rows": [], "transcripts": []],
+                "pinned_cache": [],
+                "network_cache": [[
+                    "url": "https://liuxue.koolearn.com/api/ielts/listen/result?recordId=\\(resultId)",
+                    "method": "GET",
+                    "status": 200,
+                    "body": [
+                        "code": 0,
+                        "data": [
+                            "recordId": resultId,
+                            "paperName": "剑19 Test 4",
+                            "skill": "listening",
+                            "audio_src": {json.dumps(cached_audio_url)},
+                            "items": items,
+                        ],
+                    ],
+                ]],
+            ],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: envelope)
+        return String(decoding: data, as: UTF8.self)
+    }}
+
+    @MainActor
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-stage2-web-obs", flushBatchSize: 200, flushIntervalSeconds: 60.0
+        )
+        _ = try db.attachmentStore.saveAndRecordCachedMedia(
+            data: Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01]),
+            kind: .audio,
+            preferredExtension: "mp3",
+            remoteURL: {json.dumps(cached_audio_url)}
+        )
+
+        let suite = "Stage2WebObsProbe.\\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer {{ ud.removePersistentDomain(forName: suite) }}
+
+        let controller = KoolearnWebController(userDefaults: ud)
+        controller.configureDatabaseManager(db)
+        controller.configureAttachmentStore(db.attachmentStore)
+        controller.observabilityRecorder = recorder
+
+        var contexts: [CaptureRunContext] = []
+        var drafts: [CaptureDraft] = []
+        controller.onAutoCaptureDetectedWithContext = {{ draft, _, ctx in
+            drafts.append(draft)
+            contexts.append(ctx)
+        }}
+
+        func sendAndWait(_ jsonStr: String) async {{
+            controller.receiveAutoCaptureMessage(jsonStr)
+            try? await Task.sleep(nanoseconds: 140_000_000)
+        }}
+
+        let p1 = try makePayload(
+            sourceUrl: "https://ielts.koolearn.com/ielts/listen/result?test=99501",
+            fingerprint: "koolearn:listening:result:99501",
+            resultId: "99501",
+            partCount: 1
+        )
+        let p1Alias = try makePayload(
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/report?examId=99501",
+            fingerprint: "koolearn:listening:report:99501",
+            resultId: "99501",
+            partCount: 1
+        )
+        let p2Full = try makePayload(
+            sourceUrl: "https://liuxue.koolearn.com/ielts/listen/analysis?attemptId=99501",
+            fingerprint: "koolearn:listening:result:99501",
+            resultId: "99501",
+            partCount: 2
+        )
+
+        await sendAndWait(p1)
+        await sendAndWait(p1Alias)
+        await sendAndWait(p2Full)
+        await sendAndWait(p1)
+
+        precondition(contexts.count == 2, "Expected 2 accepted captures (initial + upgrade), got \\(contexts.count)")
+        guard let firstTrace = contexts[0].traceContext else {{
+            preconditionFailure("Expected non-nil traceContext on first CaptureRunContext")
+        }}
+
+        ObsQueryRuntimeTracker.shared.reset()
+        let mediaOutcome = await controller.cacheRemoteMediaWithDiagnostics(
+            drafts[0], attachmentStore: db.attachmentStore, trace: firstTrace, runId: contexts[0].runId
+        )
+        precondition(mediaOutcome.cacheHitCount == 1 && mediaOutcome.failedCount == 0)
+        let cacheSnap = ObsQueryRuntimeTracker.shared.snapshot().caches.first {{ $0.cache_name == "media_cache" }}
+        precondition((cacheSnap?.hits ?? 0) >= 1, "Expected media_cache hit recorded in ObsQueryRuntimeTracker")
+
+        controller.retryAutoCapture()
+        controller.recoverFromWebProcessTermination()
+        _ = controller.applyLoginStateSignal(
+            loggedIn: false, confidence: .authoritative, source: "api", reason: "api_401"
+        )
+        _ = controller.applyLoginStateSignal(
+            loggedIn: true, confidence: .authoritative, source: "api", reason: "api_ok"
+        )
+
+        _ = await recorder.flushNow()
+        let out: [String: Any] = [
+            "first_trace_id": firstTrace.traceId,
+            "media_cache_hits": cacheSnap?.hits ?? 0,
+        ]
+        let outData = try JSONSerialization.data(withJSONObject: out)
+        print(String(decoding: outData, as: UTF8.self))
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path, "stage2_web_obs_probe", swift_src,
+            modules=("IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+        )
+        probe_out = json.loads(stdout.strip())
+        first_trace_id = probe_out["first_trace_id"]
+        assert first_trace_id.startswith("tr_")
+        assert probe_out["media_cache_hits"] >= 1
+
+        with open_conn(db_path, row_factory=sqlite3.Row) as conn:
+            ui_events = [dict(r) for r in conn.execute("SELECT * FROM obs_ui_events ORDER BY id ASC;").fetchall()]
+            perf_rows = [dict(r) for r in conn.execute("SELECT * FROM obs_perf_samples ORDER BY id ASC;").fetchall()]
+            cap_runs = [dict(r) for r in conn.execute("SELECT * FROM obs_capture_runs ORDER BY id ASC;").fetchall()]
+
+        dedup_outcomes = {
+            json.loads(e["meta_json"])["outcome"]
+            for e in ui_events
+            if e["event_type"] == "capture_dedup"
+        }
+        assert dedup_outcomes == {
+            "new_record", "skipped_duplicate", "upgraded_in_place", "rejected_lower_quality"
+        }
+
+        recoveries = {
+            (json.loads(e["meta_json"]).get("category"), json.loads(e["meta_json"]).get("recovery"))
+            for e in ui_events
+            if e["event_type"] == "error_recovery"
+        }
+        assert ("capture", "retry") in recoveries
+        assert ("network", "reload_web") in recoveries
+        assert ("auth", "reauth") in recoveries
+
+        auth_errors = [
+            json.loads(e["meta_json"])
+            for e in ui_events
+            if e["event_type"] == "ui_error" and json.loads(e["meta_json"]).get("category") == "auth"
+        ]
+        assert any(m.get("code") == "api_401" for m in auth_errors)
+
+        metric_names = {r["metric_name"] for r in perf_rows}
+        for expected in (
+            "bridge_extract_ms",
+            "parse_ms",
+            "dedup_check_ms",
+            "media_download_ms",
+            "media_cache_hit_rate",
+            "capture_dup_suppressed_count",
+            "capture_upgrade_count",
+        ):
+            assert expected in metric_names, f"Missing perf metric {expected}; saw {sorted(metric_names)}"
+
+        skipped_runs = [r for r in cap_runs if r["outcome"] == "skipped_duplicate"]
+        assert len(skipped_runs) == 2
+        dup_trace_id = json.loads(skipped_runs[0]["meta_json"]).get("trace_id")
+        assert isinstance(dup_trace_id, str) and dup_trace_id.startswith("tr_")
+
+        first_timeline = run_cli_json(["obs-trace", "--db", str(db_path), "--trace-id", first_trace_id], db_path=db_path)
+        assert first_timeline["trace_id"] == first_trace_id
+        first_metrics = {e.get("name") for e in first_timeline["entries"] if e["source"] == "perf_sample"}
+        assert {"bridge_extract_ms", "parse_ms", "dedup_check_ms", "media_download_ms"}.issubset(first_metrics)
+        assert any(e["source"] == "ui_event" and e.get("name") == "capture_dedup" for e in first_timeline["entries"])
+
+        dup_timeline = run_cli_json(["obs-trace", "--db", str(db_path), "--trace-id", dup_trace_id], db_path=db_path)
+        assert dup_timeline["trace_id"] == dup_trace_id
+        dup_sources = {e["source"] for e in dup_timeline["entries"]}
+        assert dup_sources == {"ui_event", "perf_sample", "capture_run"}
