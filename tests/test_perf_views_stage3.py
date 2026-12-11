@@ -315,6 +315,20 @@ class TestStage3ViewsStaticContracts:
 
         _, col_code = _read(VIEWS_DIR / "Review" / "Components" / "ObjectiveReviewQuestionsColumn.swift")
         assert "final class ObjectiveReviewActionBox" in col_code and "let actionBox = ObjectiveReviewActionBox()" in col_code
+        assert "hosts.surfaceController.updateActions(" in col_code
+        left_ver_block = extract_brace_block(col_code, re.search(r"\bstruct\s+ObjectiveLeftPaneVersion\b[^{]*\{", col_code).end() - 1)
+        assert "onlyWrong" in left_ver_block and "errorType" in left_ver_block and "dataEpoch" in left_ver_block
+
+        _, surf_code = _read(VIEWS_DIR / "Review" / "Components" / "SourceTextSurface.swift")
+        for token in (
+            "final class SourceTextSurfaceActionBox",
+            "let actions = SourceTextSurfaceActionBox()",
+            "func updateActions(",
+        ):
+            assert token in surf_code
+        surf_eq = extract_method_body(surf_code, r"\bstatic\s+func\s+==\s*\([^)]*Self[^)]*\)\s*->\s*Bool\s*\{")
+        assert "!= nil" not in surf_eq
+        assert "fallbackSurfaceController.updateActions(" in _read(VIEWS_DIR / "Review" / "Writing" / "WritingDraftPaperView.swift")[1]
 
         for rel, decl in (
             ("Review/Components/SourceTextSurface.swift", "struct SourceTextSurface: NSViewRepresentable, Equatable"),

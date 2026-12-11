@@ -26,7 +26,8 @@ struct WritingBenchmarkPaperView: View, Equatable {
     let onScrollDismissOverlay: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.submission.id == rhs.submission.id && lhs.submission.status == rhs.submission.status
+        lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
+            && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.status == rhs.submission.status
             && lhs.submission.taskType == rhs.submission.taskType && lhs.submission.wordCount == rhs.submission.wordCount
             && lhs.submission.feedbackMd == rhs.submission.feedbackMd && lhs.dataEpoch == rhs.dataEpoch
             && lhs.review == rhs.review && lhs.rightTabStore === rhs.rightTabStore

@@ -18,7 +18,9 @@ struct WritingDraftPaperView: View, Equatable {
     let onScrollDismissOverlay: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.submission.id == rhs.submission.id && lhs.dataEpoch == rhs.dataEpoch && lhs.review == rhs.review
+        lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
+            && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.taskType == rhs.submission.taskType
+            && lhs.dataEpoch == rhs.dataEpoch && lhs.review == rhs.review
             && lhs.fallbackEssayBlocks == rhs.fallbackEssayBlocks && lhs.hasPromptOrChart == rhs.hasPromptOrChart
             && lhs.promptPopoverStore === rhs.promptPopoverStore && lhs.expansionStore === rhs.expansionStore
             && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
@@ -142,16 +144,18 @@ struct WritingDraftPaperView: View, Equatable {
     }
 
     private var fallbackEssaySurface: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        fallbackSurfaceController.updateActions(
+            onSelectionChanged: onClipFromFallbackSelection,
+            onQuickClipShortcut: onQuickClipFromFallbackSelection
+        )
+        return VStack(alignment: .leading, spacing: 0) {
             draftHeaderRow(showCollapseAllSlot: false)
                 .padding(.top, DS.Space.splitInset)
                 .padding(.horizontal, DS.Space.splitInset)
             SourceTextSurface(
                 title: nil, blocks: fallbackEssayBlocks,
                 highlightState: SourceTextHighlightState(clippedTexts: clipContext.clippedTexts),
-                scrollRequest: nil, controller: fallbackSurfaceController, topContentInset: DS.Space.s6,
-                onSelectionChanged: onClipFromFallbackSelection,
-                onQuickClipShortcut: onQuickClipFromFallbackSelection, onTapBlock: nil
+                scrollRequest: nil, controller: fallbackSurfaceController, topContentInset: DS.Space.s6
             )
             .equatable()
             .frame(maxWidth: .infinity, maxHeight: .infinity)

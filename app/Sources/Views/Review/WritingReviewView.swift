@@ -125,6 +125,7 @@ struct WritingReviewView: View {
             rightTabStore.onTabSwitched = nil
             auxLoadGate.cancel()
             dismissAllOverlaysAndSelections()
+            fallbackSurfaceController.clearActions()
             promptPopoverStore.resetCharts(isResolving: false)
             clipState.reset(clearTexts: true)
             derivedDataEpoch &+= 1

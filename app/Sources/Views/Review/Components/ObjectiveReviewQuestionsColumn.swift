@@ -32,6 +32,17 @@ final class ObjectiveReviewActionBox {
         self.onQuickClipParaphrase = onQuickClipParaphrase
         self.onPreviewImage = onPreviewImage
     }
+
+    func clear() {
+        onSelectQuestion = { _ in }
+        onSelectQuestionNumber = { _ in }
+        onToggleGuessed = { _ in }
+        onUpdateErrorType = { _, _ in }
+        onPlayAudio = nil
+        onTapParaphrase = nil
+        onQuickClipParaphrase = { _, _ in }
+        onPreviewImage = { _, _ in }
+    }
 }
 
 struct ObjectiveReviewColumnContext: Equatable {
@@ -188,6 +199,9 @@ private struct ObjectiveLeftPaneVersion: Hashable {
     let testName: String
     let sourceUrl: String
     let sourceDataEpoch: UInt64
+    let dataEpoch: UInt64
+    let onlyWrong: Bool
+    let errorType: String?
     let hasLocalAudio: Bool
     let activePart: Int
     let selectedQId: Int64?
@@ -300,6 +314,8 @@ struct ObjectiveReviewCoreState {
         hosts.loadGate.cancel()
         hosts.dismissAllTransientOverlays()
         hosts.focusCoordinator.reset()
+        hosts.actionBox.clear()
+        hosts.surfaceController.clearActions()
         clips.reset()
         derivedListState = .empty
         hosts.mutationCoordinator.resetGenerations()
@@ -678,7 +694,8 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                 } else if hasDualPane {
                     let leftVersion = ObjectiveLeftPaneVersion(
                         logId: log.id, testName: log.testName, sourceUrl: log.sourceUrl,
-                        sourceDataEpoch: state.sourceDataEpoch, hasLocalAudio: hasLocalAudio,
+                        sourceDataEpoch: state.sourceDataEpoch, dataEpoch: dataEpoch,
+                        onlyWrong: onlyWrong, errorType: selectedErrorType, hasLocalAudio: hasLocalAudio,
                         activePart: activePartForTranscript, selectedQId: activeSelectedQuestionId,
                         focusedQuote: state.focusedQuoteOverride, scrollToken: state.scrollRequest?.token,
                         clipsVersion: state.clips.version
@@ -903,7 +920,28 @@ struct ObjectiveReviewSourceClipHost: View {
     let onTapBlock: (String) -> Void
 
     var body: some View {
-        ReviewClipPaneHost(
+        hosts.surfaceController.updateActions(
+            onTapTimestamp: onTapTimestamp,
+            onSelectionChanged: { [weak hosts] selection in
+                guard let hosts else { return }
+                if let selection {
+                    hosts.dismissQuestionOverlays()
+                    hosts.sourceClipController.present(
+                        selection.toSelectionClipDraft(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl)
+                    )
+                } else { hosts.sourceClipController.dismiss() }
+            },
+            onQuickClipShortcut: { [weak hosts] in
+                guard let hosts else { return }
+                hosts.dismissQuestionOverlays()
+                hosts.clips.quickSaveSelection(
+                    in: .source, payload: $0, skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl,
+                    save: clipSave, clearSelection: { [weak hosts] in hosts?.surfaceController.clearSelection() }
+                )
+            },
+            onTapBlock: onTapBlock
+        )
+        return ReviewClipPaneHost(
             coordinator: hosts.clips, pane: .source,
             clipTargetContext: ReviewClipTargetContext(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl),
             save: clipSave,
@@ -915,23 +953,7 @@ struct ObjectiveReviewSourceClipHost: View {
         ) {
             SourceTextSurface(
                 title: title, blocks: blocks, highlightState: highlightState, scrollRequest: scrollRequest,
-                controller: hosts.surfaceController, topContentInset: topContentInset, onTapTimestamp: onTapTimestamp,
-                onSelectionChanged: { selection in
-                    if let selection {
-                        hosts.dismissQuestionOverlays()
-                        hosts.sourceClipController.present(
-                            selection.toSelectionClipDraft(skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl)
-                        )
-                    } else { hosts.sourceClipController.dismiss() }
-                },
-                onQuickClipShortcut: {
-                    hosts.dismissQuestionOverlays()
-                    hosts.clips.quickSaveSelection(
-                        in: .source, payload: $0, skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl,
-                        save: clipSave, clearSelection: { hosts.surfaceController.clearSelection() }
-                    )
-                },
-                onTapBlock: onTapBlock
+                controller: hosts.surfaceController, topContentInset: topContentInset
             )
             .equatable()
         }

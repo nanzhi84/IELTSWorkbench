@@ -40,7 +40,8 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     let onScrollDismissOverlay: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.session.id == rhs.session.id && lhs.session.status == rhs.session.status
+        lhs.session.id == rhs.session.id && lhs.session.topicTitle == rhs.session.topicTitle
+            && lhs.session.status == rhs.session.status
             && lhs.session.summaryMd == rhs.session.summaryMd && lhs.dataEpoch == rhs.dataEpoch
             && lhs.isLoadingInitial == rhs.isLoadingInitial && lhs.activeTurn?.id == rhs.activeTurn?.id
             && lhs.recordedTurnCount == rhs.recordedTurnCount && lhs.totalTurnCount == rhs.totalTurnCount
