@@ -471,7 +471,6 @@ class TestSchemaIndexPruningAndQueryPlans:
                 assert expected_index in joined, f"Query did not use {expected_index}: {sql}\nPlan: {joined}"
                 assert "USE TEMP B-TREE" not in joined, f"Unexpected TEMP B-TREE for: {sql}\nPlan: {joined}"
 
-            # Verify obs_ui_events entity summary queries hit idx_obs_ui_events_type_ts after idx_obs_ui_events_entity removal
             for agg_sql in (
                 "SELECT entity_id, COUNT(*) FROM obs_ui_events "
                 "WHERE event_type IN ('test_open', 'test_leave') AND entity_id IS NOT NULL AND entity_id != '' GROUP BY entity_id;",
@@ -914,3 +913,226 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
             "external_dedup_after_obs_ok", "non_dash_setting_ok", "dash_setting_invalidated_ok",
         ):
             assert res[k] is True, f"Wave2 parity failed: {k}={res[k]}"
+
+    def test_stage3_covering_index_split_dashboard_core_and_fstat_checkpoint_invalidation(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "stage3_core_fstat.db"
+        init_db(db_path, timeout=15.0)
+        with open_conn(db_path) as conn:
+            conn.executescript(
+                """
+                INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score, total_questions)
+                VALUES (1, '2026-12-10', 'reading', '剑18 Test 1 Reading', 30, 7.0, 40);
+                INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed, auto_error_type, agy_diagnosis)
+                VALUES
+                    (1, 1, 1, 'FALSE', 'TRUE', 0, 0, 'detail_miss', 'Detailed diagnosis'),
+                    (1, 2, 1, 'TRUE', 'TRUE', 1, 1, 'guessed_lucky', '');
+                INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test)
+                VALUES ('mitigate', 'Policies mitigate urban flooding.', '缓解', 'reading', '剑18 Test 1 Reading');
+                """
+            )
+            conn.commit()
+            plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT log_id, is_correct, is_guessed, agy_error_type, auto_error_type, "
+                    "(CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END) "
+                    "FROM question_items WHERE is_correct = 0 OR is_guessed = 1;"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_qitems_wrong_or_guessed_cover" in plan, f"Missing covering index: {plan}"
+
+        probe_code = """
+import Foundation
+import IELTSData
+import SQLite3
+
+let dbPath = CommandLine.arguments[1]
+let db = try DatabaseManager(path: dbPath)
+let snap1 = try db.fetchDashboardSnapshot()
+let initialTotal = snap1.closedLoop.clipLoop.totalCount
+
+_ = try db.upsertStudyClip(
+    selectedText: "resilient", contextSentence: "Coastal cities build resilient wetlands.",
+    note: "有韧性的", skill: .reading, sourceTest: "剑18 Test 1 Reading"
+)
+let snap2 = try db.fetchDashboardSnapshot()
+let clipDeltaOk = snap2.closedLoop.clipLoop.totalCount == initialTotal + 1
+    && snap2.overallResult.skills.reading == snap1.overallResult.skills.reading
+
+func runExternalSQL(_ sql: String) -> Int32 {
+    var ext: OpaquePointer?
+    guard sqlite3_open_v2(dbPath, &ext, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let h = ext else { return -1 }
+    defer { sqlite3_close(h) }
+    sqlite3_busy_timeout(h, 5000)
+    return sqlite3_exec(h, sql, nil, nil, nil)
+}
+
+let rc1 = runExternalSQL("UPDATE settings SET value = '7.5' WHERE key = 'stage1_overall';")
+let snap3 = try db.fetchDashboardSnapshot()
+let extWalChangeOk = rc1 == SQLITE_OK && snap3.config.stage1Overall == 7.5
+
+let rc2 = runExternalSQL("PRAGMA wal_checkpoint(TRUNCATE); UPDATE settings SET value = '8.0' WHERE key = 'stage1_overall'; PRAGMA wal_checkpoint(TRUNCATE);")
+let snap4 = try db.fetchDashboardSnapshot()
+let extPostTruncateOk = rc2 == SQLITE_OK && snap4.config.stage1Overall == 8.0
+
+let tokenBefore = db.databaseChangeToken()
+let rc3 = runExternalSQL("INSERT INTO study_clips (selected_text, context_sentence, note, skill, source_test) VALUES ('unprecedented', 'Unprecedented urban growth.', '空前的', 'reading', 'Ext');")
+let tokenAfter = db.databaseChangeToken()
+let tokenChangedOk = rc3 == SQLITE_OK && tokenAfter != tokenBefore
+
+let out: [String: Any] = [
+    "clip_delta_ok": clipDeltaOk,
+    "ext_wal_change_ok": extWalChangeOk,
+    "ext_post_truncate_ok": extPostTruncateOk,
+    "token_changed_ok": tokenChangedOk,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+"""
+        res = _run_swift_data_probe(tmp_path, "stage3_core_fstat_probe", probe_code, [str(db_path)])
+        for k in ("clip_delta_ok", "ext_wal_change_ok", "ext_post_truncate_ok", "token_changed_ok"):
+            assert res[k] is True, f"Stage3 core/fstat probe failed: {k}={res[k]}"
+
+    def test_stage3_fast_hash_bounds_dst_rollover_and_external_write_stamp_order(
+        self, tmp_path: Path
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        util_src = (repo_root / "app" / "Sources" / "Data" / "DataDomainUtilities.swift").read_text(encoding="utf-8")
+        assert "fromByteOffset: (n - 8) >> 1" in util_src
+        assert "fromByteOffset: n >> 1" not in util_src
+
+        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        esw_start = db_src.index("private func executeSerializedWrite<T>(")
+        esw_end = db_src.index("private func ensureVersionProbeLocked()", esw_start)
+        esw_body = db_src[esw_start:esw_end]
+        p_stamp = esw_body.index("let stampBefore = probeExternalFileStampLocked()")
+        p_probe = esw_body.index("try probeConn.queryDataVersion()")
+        p_writer = esw_body.index("let writerDV = try? conn.queryDataVersion()")
+        assert p_stamp < p_probe < p_writer
+
+        ref_start = db_src.index("private func refreshExternalDataVersionLocked() -> Bool")
+        ref_end = db_src.index("private enum CacheCheck<T>", ref_start)
+        ref_body = db_src[ref_start:ref_end]
+        assert ref_body.index("let stampBefore = probeExternalFileStampLocked()") < ref_body.index("currentDV = try probeConn.queryDataVersion()")
+
+        tok_start = db_src.index("public func databaseChangeToken() -> String")
+        tok_end = db_src.index("public static func hasExternalChange(", tok_start)
+        tok_body = db_src[tok_start:tok_end]
+        assert tok_body.index("let stampBefore = probeExternalFileStampLocked()") < tok_body.index("guard let dv = try probeConn.queryDataVersion()")
+
+        probe_code = """
+import Darwin
+import Foundation
+import IELTSData
+
+var hashParityOk = true
+WritingInlineDiffEngine.clearCache()
+for len in 8...14 {
+    let base = String(repeating: "a", count: len - 2) + "bc"
+    let s1 = String((base + "XXXXXXXX").prefix(len))
+    let s2 = String((base + "YYYYYYYY").prefix(len))
+    let r1 = String((base + "11111111").prefix(len))
+    let r2 = String((base + "99999999").prefix(len))
+    let d1 = WritingInlineDiffEngine.attributedSentence(original: s1, revised: r1)
+    let d2 = WritingInlineDiffEngine.attributedSentence(original: s2, revised: r2)
+    let f1 = LocalDictionaryFormatter.parse(definition: s1, queriedTerm: s1)
+    let f2 = LocalDictionaryFormatter.parse(definition: s2, queriedTerm: s2)
+    if d1 != d2 || f1 != f2 { hashParityOk = false }
+}
+
+setenv("TZ", "America/Los_Angeles", 1)
+tzset()
+var cal = Calendar(identifier: .gregorian)
+cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+let dstProbeEpochs: [(Int64, String)] = [
+    (1772989200, "2026-03-08"),
+    (1772955000, "2026-03-07"),
+    (1772962200, "2026-03-08"),
+    (1772965800, "2026-03-08"),
+    (1773039599, "2026-03-08"),
+    (1773039600, "2026-03-09"),
+    (1793518200, "2026-11-01"),
+    (1793514600, "2026-10-31"),
+    (1793556000, "2026-11-01"),
+    (1793606399, "2026-11-01"),
+    (1793606400, "2026-11-02"),
+]
+var dstMismatches: [String] = []
+for (epoch, expected) in dstProbeEpochs {
+    let dt = Date(timeIntervalSince1970: Double(epoch))
+    let got = DateFormatting.todayISODate(date: dt)
+    let comps = cal.dateComponents([.year, .month, .day], from: dt)
+    let calYMD = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+    if got != expected || got != calYMD {
+        dstMismatches.append("\\(epoch): got=\\(got) expected=\\(expected) cal=\\(calYMD)")
+    }
+}
+
+let out: [String: Any] = [
+    "hash_parity_ok": hashParityOk,
+    "dst_mismatches": dstMismatches,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+"""
+        res = _run_swift_data_probe(tmp_path, "stage3_hash_dst_probe", probe_code, [])
+        assert res["hash_parity_ok"] is True
+        assert res["dst_mismatches"] == [], f"DST localYMD mismatches: {res['dst_mismatches']}"
+
+    def test_stage2_db_observability_wiring_and_unified_canonical_identity(
+        self, tmp_path: Path
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        auditor_src = (repo_root / "app" / "Sources" / "Data" / "CaptureQualityAuditor.swift").read_text(encoding="utf-8")
+        assert "CaptureDedupIdentity" not in db_src
+        assert "CaptureCanonicalIdentity." in db_src
+        assert "public struct CaptureCanonicalIdentity" in auditor_src
+        assert "ObsQueryRuntimeTracker.shared.recordPreparedStatement" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordReadCache" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordQuery" in db_src
+        assert "ObsQueryRuntimeTracker.shared.recordTransaction" in db_src
+
+        db_path = tmp_path / "stage2_obs_wiring.db"
+        init_db(db_path, timeout=15.0)
+
+        probe_code = """
+import Foundation
+import IELTSData
+
+let dbPath = CommandLine.arguments[1]
+let db = try DatabaseManager(path: dbPath)
+ObsQueryRuntimeTracker.shared.reset()
+
+_ = try db.fetchDashboardSnapshot()
+_ = try db.fetchDashboardSnapshot()
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.upsertStudyClip(
+    selectedText: "coherent", contextSentence: "A coherent argument persuades the reader.",
+    note: "连贯的", skill: .writing, sourceTest: "剑18 Test 1 Writing"
+)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+_ = try db.fetchStudyClips(mastered: .all, filter: .all)
+
+let snap = ObsQueryRuntimeTracker.shared.snapshot()
+let cacheByName = Dictionary(uniqueKeysWithValues: snap.caches.map { ($0.cache_name, $0) })
+let stmt = cacheByName["prepared_statement"]
+let read = cacheByName["read_cache"]
+
+let out: [String: Any] = [
+    "total_queries": snap.total_queries,
+    "total_transactions": snap.total_transactions,
+    "stmt_hits": stmt?.hits ?? 0,
+    "stmt_misses": stmt?.misses ?? 0,
+    "read_hits": read?.hits ?? 0,
+    "read_misses": read?.misses ?? 0,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+"""
+        res = _run_swift_data_probe(tmp_path, "stage2_db_obs_probe", probe_code, [str(db_path)])
+        assert res["total_queries"] > 0
+        assert res["total_transactions"] >= 1
+        assert res["stmt_hits"] > 0 and res["stmt_misses"] > 0
+        assert res["read_hits"] >= 3 and res["read_misses"] >= 3

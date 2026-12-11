@@ -996,7 +996,6 @@ class TestSchemaV10PlanRetirementMigration:
             assert indexes == EXPECTED_INDEXES
             assert "idx_plans_active_id" not in indexes and "idx_plan_tasks_plan_sort" not in indexes
             assert conn.execute("SELECT test_name FROM practice_logs WHERE id = 55;").fetchone() == ("剑16 Test 2 Passage 1",)
-            # Historical observability rows (including legacy plan_task_click) stay 100% intact
             assert conn.execute(
                 "SELECT event_type, entity_id FROM obs_ui_events WHERE session_id = 'sess-legacy-plan';"
             ).fetchall() == [("plan_task_click", "17")]
@@ -1255,7 +1254,6 @@ class TestSchemaV91SlimMigration:
             ):
                 assert removed_idx not in indexes
 
-            # Lossless transcript_excerpt -> official_explanation backfill
             q_expl = dict(
                 conn.execute("SELECT id, official_explanation FROM question_items WHERE log_id = 10 ORDER BY id;").fetchall()
             )
@@ -1265,7 +1263,6 @@ class TestSchemaV91SlimMigration:
                 103: "kept whitespace fallback",
             }
 
-            # Existing cloze review_drills rows survive intact with mapped review_status while legacy spoken_short_answer is purged
             drills = conn.execute(
                 "SELECT id, skill, drill_kind, log_id, question_item_id, writing_submission_id, "
                 "speaking_session_id, speaking_turn_id, explanation, review_status, is_passed, passed_at, attempt_count "
@@ -1424,7 +1421,6 @@ class TestSchemaV11SpokenRetellMigration:
             assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
             assert db_indexes(conn) == EXPECTED_INDEXES
 
-            # Verify cloze rows preserved with exact review_status mapping and clean default v11 columns
             rows = conn.execute(
                 """
                 SELECT id, skill, drill_kind, review_status, is_passed, passed_at, attempt_count, last_attempt_at,
@@ -1439,15 +1435,12 @@ class TestSchemaV11SpokenRetellMigration:
                 (503, "writing", "cloze", "pending", 0, None, 0, None, "", None, "", ""),
             ]
 
-            # Legacy speaking sessions & turns remain untouched; only spoken_short_answer drills were purged
             assert conn.execute("SELECT COUNT(*) FROM speaking_sessions WHERE id = 30;").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM speaking_turns WHERE session_id = 30;").fetchone()[0] == 2
 
-            # sqlite_sequence for review_drills MUST stay >= 505 so purged IDs are never reused
             seq_val = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_drills';").fetchone()
             assert seq_val is not None and seq_val[0] >= 505
 
-            # New CHECK constraint rejects spoken_short_answer and accepts spoken_retell with id > 505
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, payload_json) "
@@ -1462,7 +1455,6 @@ class TestSchemaV11SpokenRetellMigration:
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
 
     def test_v10_to_v11_and_fresh_init_python_and_swift_produce_identical_schema_parity(self, tmp_path: Path) -> None:
-        # 1. Migrated v10 -> v11 parity
         mig_py = tmp_path / "v11_mig_py.db"
         mig_sw = tmp_path / "v11_mig_sw.db"
         self._build_v10_database(mig_py)
@@ -1472,7 +1464,6 @@ class TestSchemaV11SpokenRetellMigration:
         res_mig = run_cli_raw("practice-logs", raw_input="", db_path=mig_sw)
         assert res_mig.returncode == 0, f"Swift v10->v11 migration failed: {res_mig.stdout}\n{res_mig.stderr}"
 
-        # 2. Fresh v11 initialization parity
         fresh_py = tmp_path / "v11_fresh_py.db"
         fresh_sw = tmp_path / "v11_fresh_sw.db"
         init_db(fresh_py)
@@ -1493,7 +1484,6 @@ class TestSchemaV11SpokenRetellMigration:
         assert schema_snapshot(fresh_py) == schema_snapshot(fresh_sw)
         assert schema_snapshot(mig_py) == schema_snapshot(fresh_py)
 
-        # Verify identical migrated rows & sqlite_sequence between Python and Swift
         with _open(mig_py) as c_py, _open(mig_sw) as c_sw:
             q = (
                 "SELECT id, skill, drill_kind, review_status, is_passed, passed_at, attempt_count, "
@@ -1621,3 +1611,231 @@ struct DBPathProbe {{
 """
         out = compile_and_run_swift(tmp_path, "db_path_probe", swift_code, modules=("IELTSData",), parse_as_library=True)
         assert out.strip() == "OK", f"DBPathProbe failed:\n{out}"
+
+
+class TestStage3CaptureIdempotencyAndIndexUpgrade:
+    @pytest.mark.parametrize("runner", ["python", "swift"])
+    def test_upgraded_wrong_or_guessed_cover_index_migrates_idempotently_in_python_and_swift(
+        self, tmp_path: Path, runner: str
+    ) -> None:
+        db_path = tmp_path / f"cover_idx_upgrade_{runner}.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.executescript(
+                """
+                DROP INDEX IF EXISTS idx_qitems_wrong_or_guessed_cover;
+                CREATE INDEX idx_qitems_wrong_or_guessed_cover
+                    ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type)
+                    WHERE is_correct = 0 OR is_guessed = 1;
+                """
+            )
+            conn.commit()
+            old_ddl = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_qitems_wrong_or_guessed_cover';"
+            ).fetchone()[0]
+            assert "TRIM(agy_diagnosis)" not in old_ddl
+
+        if runner == "python":
+            init_db(db_path)
+            init_db(db_path)
+        else:
+            res1 = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res1.returncode == 0, f"Swift index upgrade pass 1 failed: {res1.stdout}\n{res1.stderr}"
+            res2 = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res2.returncode == 0, f"Swift index upgrade pass 2 failed: {res2.stdout}\n{res2.stderr}"
+
+        with _open(db_path) as conn:
+            assert db_indexes(conn) == EXPECTED_INDEXES and len(EXPECTED_INDEXES) == 40
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            new_ddl = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_qitems_wrong_or_guessed_cover';"
+            ).fetchone()[0]
+            assert "TRIM(agy_diagnosis)" in new_ddl and "evidence_anchor_json" in new_ddl
+            plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT log_id, is_correct, is_guessed, agy_error_type, auto_error_type, "
+                    "(CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END) "
+                    "FROM question_items WHERE is_correct = 0 OR is_guessed = 1;"
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_qitems_wrong_or_guessed_cover" in plan, f"Unexpected plan: {plan}"
+
+    def test_four_layer_db_capture_idempotency_and_retake_preservation(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "four_layer_idempotency.db"
+        init_db(db_path)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+
+func makeItems(_ count: Int, prefix: String) -> [CapturedQuestionDraft] {{
+    (1...count).map {{ q in
+        CapturedQuestionDraft(
+            qNum: q, part: q <= 13 ? 1 : 2, questionType: "tfng", questionText: "Stem \\(q)",
+            userAnswer: q % 3 == 0 ? "\\(prefix)_wrong_\\(q)" : "\\(prefix)_ok_\\(q)",
+            correctAnswer: "\\(prefix)_ok_\\(q)", isCorrect: q % 3 != 0
+        )
+    }}
+}}
+
+let objBase = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 2 Passage 1", practicedDate: "2026-12-11",
+    rawScore: 8, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 8],
+    items: makeItems(12, prefix: "r1"), captureFingerprint: "koolearn:reading:result:99001",
+    sourceUrl: "https://example.test/ielts/report/99001.html?from=list"
+)
+let objId1 = try db.saveCaptureDraft(.objectiveTest(objBase))
+
+let objAlias = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 2 Passage 1", practicedDate: "2026-12-11",
+    rawScore: 8, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 8],
+    items: makeItems(12, prefix: "r1"), captureFingerprint: "koolearn:reading:report:99001",
+    sourceUrl: "https://example.test/ielts/result?testResultId=99001"
+)
+let richAlias = try db.fetchPersistedCaptureRichness(
+    forFingerprint: objAlias.captureFingerprint, fallbackDraft: .objectiveTest(objAlias)
+)
+precondition(richAlias?.dedupMatchKind == .authoritativeAlias, "Expected authoritativeAlias, got \\(String(describing: richAlias?.dedupMatchKind))")
+let objIdAlias = try db.saveCaptureDraft(.objectiveTest(objAlias))
+precondition(objIdAlias == objId1, "Authoritative alias created duplicate row: \\(objIdAlias) vs \\(objId1)")
+
+let objHashPartial = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 3 Passage 1", practicedDate: "2026-12-11",
+    rawScore: 4, bandScore: nil, totalQuestions: 6, partBreakdown: ["p1": 4],
+    items: makeItems(6, prefix: "r2"), captureFingerprint: "koolearn:reading:hash:partial99002",
+    sourceUrl: "https://example.test/ielts/answer/?id=501"
+)
+let objId2 = try db.saveCaptureDraft(.objectiveTest(objHashPartial))
+precondition(objId2 != objId1, "Distinct test collided with objId1")
+
+let objAuthFull = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 3 Passage 1", practicedDate: "2026-12-11",
+    rawScore: 8, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 8],
+    items: makeItems(12, prefix: "r2"), captureFingerprint: "koolearn:reading:result:99002",
+    sourceUrl: "https://example.test/ielts/report/99002"
+)
+let richContent = try db.fetchPersistedCaptureRichness(
+    forFingerprint: objAuthFull.captureFingerprint, fallbackDraft: .objectiveTest(objAuthFull)
+)
+precondition(richContent?.dedupMatchKind == .objectiveContentFallback, "Expected objectiveContentFallback, got \\(String(describing: richContent?.dedupMatchKind))")
+let objId2Upgraded = try db.saveCaptureDraft(.objectiveTest(objAuthFull))
+precondition(objId2Upgraded == objId2, "Partial-to-full content fallback failed to merge: \\(objId2Upgraded) vs \\(objId2)")
+let upgradedLog = try db.fetchPracticeLogs(skill: .reading).first {{ $0.id == objId2 }}
+precondition(upgradedLog?.captureFingerprint == "koolearn:reading:result:99002", "Expected fingerprint promotion to authoritative ID, got \\(String(describing: upgradedLog?.captureFingerprint))")
+
+let objRetake = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 3 Passage 1", practicedDate: "2026-12-11",
+    rawScore: 8, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 8],
+    items: makeItems(12, prefix: "r2"), captureFingerprint: "koolearn:reading:result:99003",
+    sourceUrl: "https://example.test/ielts/report/99003"
+)
+let objId3 = try db.saveCaptureDraft(.objectiveTest(objRetake))
+precondition(objId3 != objId2 && objId3 != objId1, "Genuine retake with distinct authoritative ID must create a new row")
+let readingCount = try db.fetchPracticeLogs(skill: .reading).count
+precondition(readingCount == 3, "Expected 3 reading rows after alias+upgrade+retake")
+
+let blank1 = CapturedObjectiveTestDraft(
+    skill: .listening, testName: "剑18 Test 4 Part 1", practicedDate: "2026-12-11",
+    rawScore: 0, bandScore: nil, totalQuestions: 5, partBreakdown: [:],
+    items: (1...5).map {{ q in CapturedQuestionDraft(qNum: q, part: 1, questionType: "gap", questionText: "Blank \\(q)", userAnswer: "", correctAnswer: "", isCorrect: false) }},
+    captureFingerprint: "koolearn:listening:hash:blank_a", sourceUrl: "https://example.test/ielts/listen/?id=1"
+)
+let blank2 = CapturedObjectiveTestDraft(
+    skill: .listening, testName: "剑18 Test 4 Part 1", practicedDate: "2026-12-11",
+    rawScore: 0, bandScore: nil, totalQuestions: 5, partBreakdown: [:],
+    items: (1...5).map {{ q in CapturedQuestionDraft(qNum: q, part: 1, questionType: "gap", questionText: "Blank \\(q)", userAnswer: "", correctAnswer: "", isCorrect: false) }},
+    captureFingerprint: "koolearn:listening:hash:blank_b", sourceUrl: "https://example.test/ielts/listen/?id=2"
+)
+let bId1 = try db.saveCaptureDraft(.objectiveTest(blank1))
+let bId2 = try db.saveCaptureDraft(.objectiveTest(blank2))
+precondition(bId1 != bId2, "Empty unkeyed shells with distinct fingerprints must not content-merge")
+
+let wTask1 = CapturedWritingDraft(
+    taskType: .task1, testName: "剑18 Test 2 Writing", promptText: "Describe the chart showing solar output.",
+    essayText: "The bar chart illustrates solar generation across four regions from 2010 to 2020 with clear upward trends.",
+    wordCount: 18, durationSec: 1200, captureFingerprint: "koolearn:writing:note:77001:task1",
+    sourceUrl: "https://example.test/ielts/write/report/77001"
+)
+let wTask2 = CapturedWritingDraft(
+    taskType: .task2, testName: "剑18 Test 2 Writing", promptText: "Discuss urban green spaces.",
+    essayText: "Expanding urban parks strengthens community wellbeing and moderates city heat islands across dense neighborhoods.",
+    wordCount: 14, durationSec: 2100, captureFingerprint: "koolearn:writing:note:77001:task2",
+    sourceUrl: "https://example.test/ielts/write/report/77001"
+)
+let wId1 = try db.saveCaptureDraft(.writing(wTask1))
+let wId2 = try db.saveCaptureDraft(.writing(wTask2))
+precondition(wId1 != wId2, "Task 1 and Task 2 sharing mock test note ID must remain separate rows")
+
+let wTask1Alias = CapturedWritingDraft(
+    taskType: .task1, testName: "剑18 Test 2 Writing", promptText: "Describe the chart showing solar output.",
+    essayText: "The bar chart illustrates solar generation across four regions from 2010 to 2020 with clear upward trends.",
+    wordCount: 18, durationSec: 1200, captureFingerprint: "koolearn:writing:record:77001:task1",
+    sourceUrl: "https://example.test/ielts/write/result?writingNoteId=77001"
+)
+let wId1Alias = try db.saveCaptureDraft(.writing(wTask1Alias))
+precondition(wId1Alias == wId1, "Writing alias failed to merge into Task 1 row")
+
+let wTask2Retake = CapturedWritingDraft(
+    taskType: .task2, testName: "剑18 Test 2 Writing", promptText: "Discuss urban green spaces.",
+    essayText: "Expanding urban parks strengthens community wellbeing and moderates city heat islands across dense neighborhoods.",
+    wordCount: 14, durationSec: 2100, captureFingerprint: "koolearn:writing:note:77002:task2",
+    sourceUrl: "https://example.test/ielts/write/report/77002"
+)
+let wId3 = try db.saveCaptureDraft(.writing(wTask2Retake))
+precondition(wId3 != wId2, "Genuine writing retake with distinct authoritative ID must not collide")
+let writingCount = try db.fetchWritingSubmissions().count
+precondition(writingCount == 3, "Expected 3 writing submissions")
+
+let sBase = CapturedSpeakingDraft(
+    topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+    questions: [CapturedSpeakingQuestionDraft(
+        part: 1, turnOrder: 1, sourceQuestionKey: "c18_t2_p1_1", examinerQuestion: "Do you enjoy museums?",
+        userAudioUrl: "https://cdn.example.test/audio/s88001.mp3?Expires=100&Signature=sigA"
+    )],
+    captureFingerprint: "koolearn:speaking:record:88001", sourceUrl: "https://example.test/ielts/speak/record/88001"
+)
+let sId1 = try db.saveCaptureDraft(.speaking(sBase))
+
+let sAlias = CapturedSpeakingDraft(
+    topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+    questions: [CapturedSpeakingQuestionDraft(
+        part: 1, turnOrder: 1, sourceQuestionKey: "c18_t2_p1_1", examinerQuestion: "Do you enjoy museums?",
+        userAudioUrl: "https://cdn.example.test/audio/s88001.mp3?Expires=200&Signature=sigB"
+    )],
+    captureFingerprint: "koolearn:speaking:report:88001", sourceUrl: "https://example.test/ielts/speak/report/88001"
+)
+let sId1Alias = try db.saveCaptureDraft(.speaking(sAlias))
+precondition(sId1Alias == sId1, "Speaking alias failed to merge")
+
+let sAudioFallback = CapturedSpeakingDraft(
+    topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+    questions: [CapturedSpeakingQuestionDraft(
+        part: 1, turnOrder: 1, sourceQuestionKey: "c18_t2_p1_1", examinerQuestion: "Do you enjoy museums?",
+        userAudioUrl: "https://cdn.example.test/audio/s88001.mp3?Expires=999&Signature=sigZ"
+    )],
+    captureFingerprint: "koolearn:speaking:hash:domfallback88001", sourceUrl: "https://example.test/ielts/speak/practice/?id=701"
+)
+let sId1Audio = try db.saveCaptureDraft(.speaking(sAudioFallback))
+precondition(sId1Audio == sId1, "Speaking signed-token audio fallback failed to merge")
+
+let sRetake = CapturedSpeakingDraft(
+    topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+    questions: [CapturedSpeakingQuestionDraft(
+        part: 1, turnOrder: 1, sourceQuestionKey: "c18_t2_p1_1", examinerQuestion: "Do you enjoy museums?",
+        userAudioUrl: "https://cdn.example.test/audio/s88001.mp3?Expires=999&Signature=sigZ"
+    )],
+    captureFingerprint: "koolearn:speaking:record:88002", sourceUrl: "https://example.test/ielts/speak/record/88002"
+)
+let sId2 = try db.saveCaptureDraft(.speaking(sRetake))
+precondition(sId2 != sId1, "Genuine speaking retake with distinct authoritative ID must create a new row")
+let speakingCount = try db.fetchSpeakingSessions().count
+precondition(speakingCount == 2, "Expected 2 speaking sessions")
+print("OK")
+"""
+        out = compile_and_run_swift(tmp_path, "four_layer_idempotency_probe", swift_code, modules=("IELTSData",))
+        assert out.strip() == "OK", f"Four-layer capture idempotency probe failed:\n{out}"

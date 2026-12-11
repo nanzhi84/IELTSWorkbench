@@ -186,6 +186,13 @@ public enum ReviewVerificationEngine {
         contour contours detour detours velour troubadour downpour outpour
         """)
 
+    private static let ourTails = [
+        "ourhoods", "ourhood", "ourites", "ourite", "ourable", "ouring", "ourful",
+        "ourless", "ourous", "ourally", "oural", "oured", "ours", "our",
+    ]
+    private static let iseTails = ["isations", "isation", "isable", "ising", "ised", "ises", "iser", "isers", "ise"]
+    private static let yseTails = ["ysing", "ysed", "yses", "yse"]
+
     public static func canonicalizeEnglishSpelling(_ rawWord: String) -> String {
         var w = rawWord.lowercased()
         guard !w.isEmpty else { return "" }
@@ -195,21 +202,15 @@ public enum ReviewVerificationEngine {
             break
         }
         if !ourExceptions.contains(w) {
-            let ourTails = [
-                "ourhoods", "ourhood", "ourites", "ourite", "ourable", "ouring", "ourful",
-                "ourless", "ourous", "ourally", "oural", "oured", "ours", "our",
-            ]
             for tail in ourTails where w.hasSuffix(tail) && w.count > tail.count + 1 {
                 w = String(w.dropLast(tail.count)) + "or" + String(tail.dropFirst(3))
                 break
             }
         }
-        let iseTails = ["isations", "isation", "isable", "ising", "ised", "ises", "iser", "isers", "ise"]
         for tail in iseTails where w.hasSuffix(tail) && w.count > tail.count + 1 {
             w = String(w.dropLast(tail.count)) + "iz" + String(tail.dropFirst(2))
             break
         }
-        let yseTails = ["ysing", "ysed", "yses", "yse"]
         for tail in yseTails where w.hasSuffix(tail) && w.count > tail.count + 2 {
             w = String(w.dropLast(tail.count)) + "yz" + String(tail.dropFirst(2))
             break

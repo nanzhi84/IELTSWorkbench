@@ -105,37 +105,42 @@ public enum ErrorClassifier {
         let order: [Int]? = (1..<count).contains { items[$0].qNum < items[$0 - 1].qNum }
             ? items.indices.sorted { items[$0].qNum < items[$1].qNum } : nil
 
-        var outputs = [ListeningClassificationOutput](repeating: .init(qNum: 0, autoErrorType: ""), count: count)
-        var prevBlankIdx = -1
-        var prevBlankQNum = Int.min
-        var runLen = 0
-        for step in 0..<count {
-            let idx = order?[step] ?? step
-            let item = items[idx]
-            let err: String
-            if item.isCorrect {
-                runLen = 0
-                err = item.isGuessed ? ListeningErrorType.guessedLucky.rawValue : ""
-            } else if DataDomainUtil.isBlank(item.userAnswer) {
-                if runLen > 0 && item.qNum == prevBlankQNum + 1 {
-                    runLen += 1
-                    if runLen == 2 {
-                        outputs[prevBlankIdx] = .init(qNum: items[prevBlankIdx].qNum, autoErrorType: ListeningErrorType.lostTrack.rawValue)
-                    }
-                    err = ListeningErrorType.lostTrack.rawValue
-                } else {
-                    runLen = 1
-                    err = ListeningErrorType.missedBlank.rawValue
-                }
-                prevBlankIdx = idx
-                prevBlankQNum = item.qNum
-            } else {
-                runLen = 0
-                err = classifyNonBlankWrongItem(item)
+        return Array<ListeningClassificationOutput>(unsafeUninitializedCapacity: count) { outBuf, initializedCount in
+            guard let outBase = outBuf.baseAddress else {
+                initializedCount = 0
+                return
             }
-            outputs[idx] = .init(qNum: item.qNum, autoErrorType: err)
+            var prevBlankIdx = -1
+            var prevBlankQNum = Int.min
+            var runLen = 0
+            for step in 0..<count {
+                let idx = order?[step] ?? step
+                let item = items[idx]
+                let err: String
+                if item.isCorrect {
+                    runLen = 0
+                    err = item.isGuessed ? ListeningErrorType.guessedLucky.rawValue : ""
+                } else if DataDomainUtil.isBlank(item.userAnswer) {
+                    if runLen > 0 && item.qNum == prevBlankQNum + 1 {
+                        runLen += 1
+                        if runLen == 2 {
+                            outBase[prevBlankIdx] = .init(qNum: items[prevBlankIdx].qNum, autoErrorType: ListeningErrorType.lostTrack.rawValue)
+                        }
+                        err = ListeningErrorType.lostTrack.rawValue
+                    } else {
+                        runLen = 1
+                        err = ListeningErrorType.missedBlank.rawValue
+                    }
+                    prevBlankIdx = idx
+                    prevBlankQNum = item.qNum
+                } else {
+                    runLen = 0
+                    err = classifyNonBlankWrongItem(item)
+                }
+                outBase.advanced(by: idx).initialize(to: .init(qNum: item.qNum, autoErrorType: err))
+            }
+            initializedCount = count
         }
-        return outputs
     }
 
     public static func classifyDrafts(_ drafts: [CapturedQuestionDraft]) -> [CapturedQuestionDraft] {
@@ -153,63 +158,84 @@ public enum ErrorClassifier {
     }
 
     private static func classifyNonBlankWrongItem(_ item: ListeningClassificationInput) -> String {
-        let normalizedUser = normalizeAnswer(item.userAnswer)
+        let (normalizedUser, userASCII) = normalizeAnswerWithASCII(item.userAnswer)
         let isSpelling: Bool
         if isSimpleSingleVariantASCII(item.correctAnswer) {
-            isSpelling = isSpellingOrFormError(user: normalizedUser, correct: normalizeAnswer(item.correctAnswer))
+            let (normCorrect, correctASCII) = normalizeAnswerWithASCII(item.correctAnswer)
+            isSpelling = isSpellingOrFormError(user: normalizedUser, correct: normCorrect, knownPureASCII: userASCII && correctASCII)
         } else {
             let variants = normalizedAnswerVariants(from: item.correctAnswer)
             let candidates = variants.isEmpty ? [normalizeAnswer(item.correctAnswer)] : variants
             isSpelling = candidates.contains { isSpellingOrFormError(user: normalizedUser, correct: $0) }
         }
         if isSpelling { return ListeningErrorType.spellingForm.rawValue }
-        return isDistractorTrap(normalizedUser: normalizedUser, referenceText: item.officialExplanation)
+        return isDistractorTrap(normalizedUser: normalizedUser, referenceText: item.officialExplanation, knownUserASCII: userASCII)
             ? ListeningErrorType.distractorTrap.rawValue
             : ListeningErrorType.needsReview.rawValue
     }
 
+    @inline(__always)
     private static func normalizeAnswer(_ raw: String) -> String {
-        guard !raw.isEmpty else { return "" }
+        normalizeAnswerWithASCII(raw).value
+    }
+
+    private static func normalizeAnswerWithASCII(_ raw: String) -> (value: String, isASCII: Bool) {
+        guard !raw.isEmpty else { return ("", true) }
         var copy = raw
         if let fast: String = copy.withUTF8({ buf in
             let count = buf.count
-            for i in 0..<count where buf[i] >= 128 { return nil }
+            guard let base = buf.baseAddress else { return "" }
             var start = 0
+            while start < count {
+                let b = base[start]
+                if b >= 128 { return nil }
+                if !isASCIITrimByte(b) { break }
+                start += 1
+            }
             var end = count
-            while start < end && isASCIITrimByte(buf[start]) { start += 1 }
-            while end > start && isASCIITrimByte(buf[end - 1]) { end -= 1 }
+            while end > start {
+                let b = base[end - 1]
+                if b >= 128 { return nil }
+                if !isASCIITrimByte(b) { break }
+                end -= 1
+            }
             guard start < end else { return "" }
 
-            var alreadyNorm = (start == 0 && end == count)
-            if alreadyNorm {
-                var prevSpace = false
-                for i in start..<end {
-                    let b = buf[i]
+            var needsRewrite = (start != 0 || end != count)
+            var prevSpace = false
+            for i in start..<end {
+                let b = base[i]
+                if b >= 128 { return nil }
+                if !needsRewrite {
                     if (b >= 65 && b <= 90) || (b == 32 && prevSpace) || (b != 32 && DataDomainUtil.isASCIIWhitespace(b)) {
-                        alreadyNorm = false
-                        break
+                        needsRewrite = true
                     }
                     prevSpace = (b == 32)
                 }
             }
-            if alreadyNorm { return raw }
+            if !needsRewrite { return raw }
 
-            var out: [UInt8] = []
-            out.reserveCapacity(end - start)
-            var inWS = false
-            for i in start..<end {
-                let b = buf[i]
-                if DataDomainUtil.isASCIIWhitespace(b) {
-                    if !inWS { out.append(32) }
-                    inWS = true
-                } else {
-                    inWS = false
-                    out.append(DataDomainUtil.lowerASCII(b))
+            return String(unsafeUninitializedCapacity: end - start) { outBuf in
+                var outLen = 0
+                var inWS = false
+                for i in start..<end {
+                    let b = base[i]
+                    if DataDomainUtil.isASCIIWhitespace(b) {
+                        if !inWS {
+                            outBuf[outLen] = 32
+                            outLen += 1
+                        }
+                        inWS = true
+                    } else {
+                        inWS = false
+                        outBuf[outLen] = DataDomainUtil.lowerASCII(b)
+                        outLen += 1
+                    }
                 }
+                return outLen
             }
-            return String(decoding: out, as: UTF8.self)
-        }) { return fast }
-        return raw.trimmingCharacters(in: answerTrimSet).lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }) { return (fast, true) }
+        return (raw.trimmingCharacters(in: answerTrimSet).lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " "), false)
     }
 
     public static func normalizedAnswerVariants(from raw: String) -> [String] {
@@ -288,7 +314,7 @@ public enum ErrorClassifier {
         return variants.map { $0 + suffix }
     }
 
-    private static func isSpellingOrFormError(user: String, correct: String) -> Bool {
+    private static func isSpellingOrFormError(user: String, correct: String, knownPureASCII: Bool = false) -> Bool {
         guard !user.isEmpty, !correct.isEmpty else { return false }
         if user == correct { return true }
 
@@ -322,7 +348,7 @@ public enum ErrorClassifier {
             return dist == 1 || (dist == 2 && (a[0] == b[0] || (a[0] == b[1] && a[1] == b[0])))
         }
 
-        if DataDomainUtil.isPureASCII(user) && DataDomainUtil.isPureASCII(correct) {
+        if knownPureASCII || (DataDomainUtil.isPureASCII(user) && DataDomainUtil.isPureASCII(correct)) {
             var uCopy = user
             var cCopy = correct
             return uCopy.withUTF8 { uBuf in cCopy.withUTF8 { cBuf in matchesOSA(uBuf, cBuf) } }
@@ -400,10 +426,10 @@ public enum ErrorClassifier {
         }
     }
 
-    private static func isDistractorTrap(normalizedUser: String, referenceText: String) -> Bool {
+    private static func isDistractorTrap(normalizedUser: String, referenceText: String, knownUserASCII: Bool = false) -> Bool {
         guard !referenceText.isEmpty else { return false }
 
-        if DataDomainUtil.isPureASCII(normalizedUser) {
+        if knownUserASCII || DataDomainUtil.isPureASCII(normalizedUser) {
             let nLen = normalizedUser.utf8.count
             guard nLen >= 3, nLen <= maxEditDistanceLength else { return false }
             var uCopy = normalizedUser
@@ -411,31 +437,35 @@ public enum ErrorClassifier {
             let asciiOutcome: Bool? = uCopy.withUTF8 { uBuf in
                 tCopy.withUTF8 { tBuf in
                     let tLen = tBuf.count
-                    guard nLen <= tLen else { return false }
-                    let firstLo = uBuf[0]
+                    guard nLen <= tLen, let uBase = uBuf.baseAddress, let tBase = tBuf.baseAddress else { return false }
+                    let firstLo = uBase[0]
                     let firstHi = (firstLo >= 97 && firstLo <= 122) ? (firstLo &- 32) : firstLo
-                    for i in 0...(tLen - nLen) {
-                        let tb = tBuf[i]
+                    let limit = tLen - nLen
+                    var i = 0
+                    while i <= limit {
+                        let tb = tBase[i]
                         if tb >= 128 { return nil }
-                        guard (tb == firstLo || tb == firstHi) && (i == 0 || !DataDomainUtil.isASCIIAlnum(tBuf[i - 1])) else {
-                            continue
-                        }
-                        var matched = true
-                        for j in 1..<nLen {
-                            let cj = tBuf[i + j]
-                            if cj >= 128 { return nil }
-                            if DataDomainUtil.lowerASCII(cj) != uBuf[j] {
-                                matched = false
-                                break
+                        if (tb == firstLo || tb == firstHi) && (i == 0 || !DataDomainUtil.isASCIIAlnum(tBase[i - 1])) {
+                            var matched = true
+                            var j = 1
+                            while j < nLen {
+                                let cj = tBase[i + j]
+                                if cj >= 128 { return nil }
+                                if DataDomainUtil.lowerASCII(cj) != uBase[j] {
+                                    matched = false
+                                    break
+                                }
+                                j += 1
+                            }
+                            if matched {
+                                let afterIdx = i + nLen
+                                if afterIdx == tLen { return true }
+                                let afterByte = tBase[afterIdx]
+                                if afterByte >= 128 { return nil }
+                                if !DataDomainUtil.isASCIIAlnum(afterByte) { return true }
                             }
                         }
-                        if matched {
-                            let afterIdx = i + nLen
-                            if afterIdx == tLen { return true }
-                            let afterByte = tBuf[afterIdx]
-                            if afterByte >= 128 { return nil }
-                            if !DataDomainUtil.isASCIIAlnum(afterByte) { return true }
-                        }
+                        i += 1
                     }
                     return false
                 }

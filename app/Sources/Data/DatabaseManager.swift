@@ -6,54 +6,37 @@ public enum DatabaseError: Error, LocalizedError, Sendable {
     case openFailed(path: String, message: String, extendedCode: Int32 = 0)
     case prepareFailed(sql: String, message: String, extendedCode: Int32 = 0)
     case executionFailed(sql: String, message: String, extendedCode: Int32 = 0)
-    case invalidData(String)
-    case readOnlyDatabase
+    case invalidData(String), readOnlyDatabase
 
     public var sqliteExtendedCode: Int32? {
         switch self {
-        case .openFailed(_, _, let code), .prepareFailed(_, _, let code), .executionFailed(_, _, let code):
-            return code != 0 ? code : nil
-        case .invalidData, .readOnlyDatabase:
-            return nil
+        case .openFailed(_, _, let code), .prepareFailed(_, _, let code), .executionFailed(_, _, let code): return code != 0 ? code : nil
+        case .invalidData, .readOnlyDatabase: return nil
         }
     }
 
     public var errorDescription: String? {
-        func codeTag(_ code: Int32) -> String { code != 0 ? " [sqlite=\(code)]" : "" }
+        func tag(_ c: Int32) -> String { c != 0 ? " [sqlite=\(c)]" : "" }
         switch self {
-        case .openFailed(let path, let message, let code):
-            return "Failed to open SQLite database at \(path)\(codeTag(code)): \(message)"
-        case .prepareFailed(let sql, let message, let code):
-            return "SQLite prepare failed\(codeTag(code)) (\(message)): \(sql)"
-        case .executionFailed(let sql, let message, let code):
-            return "SQLite execution failed\(codeTag(code)) (\(message)): \(sql)"
-        case .invalidData(let reason):
-            return "Invalid database data: \(reason)"
-        case .readOnlyDatabase:
-            return "Database is opened in read-only mode; write operations are forbidden."
+        case .openFailed(let p, let m, let c): return "Failed to open SQLite database at \(p)\(tag(c)): \(m)"
+        case .prepareFailed(let s, let m, let c): return "SQLite prepare failed\(tag(c)) (\(m)): \(s)"
+        case .executionFailed(let s, let m, let c): return "SQLite execution failed\(tag(c)) (\(m)): \(s)"
+        case .invalidData(let reason): return "Invalid database data: \(reason)"
+        case .readOnlyDatabase: return "Database is opened in read-only mode; write operations are forbidden."
         }
     }
 }
 
 public struct WorkbenchRefreshBundle: Sendable {
-    public let snapshot: DashboardSnapshot
-    public let changeToken: String
-    public let mutationEpoch: UInt64
+    public let snapshot: DashboardSnapshot, changeToken: String, mutationEpoch: UInt64
 }
 
 public struct ObjectiveLogReviewBundle: Sendable {
-    public let logId: Int64
-    public let items: [QuestionItem]
-    public let materials: [PracticeMaterial]
-    public let recoveredGroups: RecoveredQuestionGroupBundle
+    public let logId: Int64, items: [QuestionItem], materials: [PracticeMaterial], recoveredGroups: RecoveredQuestionGroupBundle
 }
 
 public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
-    public let partCount: Int
-    public let tier: Int
-    public let itemCount: Int
-    public let cachedMediaCount: Int
-    public let detailScore: Int
+    public let partCount: Int, tier: Int, itemCount: Int, cachedMediaCount: Int, detailScore: Int
 
     public static func < (lhs: CaptureRichnessScore, rhs: CaptureRichnessScore) -> Bool {
         (lhs.partCount, lhs.tier, lhs.itemCount, lhs.cachedMediaCount, lhs.detailScore)
@@ -61,40 +44,24 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     }
 
     internal struct ObjectiveAccumulator {
-        let skill: Skill?
-        let validRange: ClosedRange<Int>
-        var blockCount = 0
-        var groupCount = 0
-        var audioParts = Set<Int>()
-        var extraAudioCount = 0
-        var imageCount = 0
-        var cachedMediaCount = 0
-        var hasUncachedMedia = false
-        var hasAnyRow = false
-        var materialParts = Set<Int>()
+        let skill: Skill?, validRange: ClosedRange<Int>
+        var blockCount = 0, groupCount = 0, extraAudioCount = 0, imageCount = 0, cachedMediaCount = 0
+        var hasUncachedMedia = false, hasAnyRow = false
+        var audioParts = Set<Int>(), materialParts = Set<Int>()
         var partState: [Int: (hasBlocks: Bool, hasAudio: Bool)] = [:]
-
         var audioCount: Int { audioParts.count + extraAudioCount }
 
-        init(skill: Skill?) {
-            self.skill = skill
-            self.validRange = (skill == .reading) ? 1...3 : 1...4
-        }
+        init(skill: Skill?) { self.skill = skill; self.validRange = (skill == .reading) ? 1...3 : 1...4 }
 
         mutating func addMaterial(
             part: Int, blocks: Int, groups: Int, audioUrl: String, audioLocal: String, isCached: (String) -> Bool
         ) {
             hasAnyRow = true
             if validRange.contains(part) { materialParts.insert(part) }
-            blockCount += blocks
-            groupCount += groups
+            blockCount += blocks; groupCount += groups
             let hasAudio = !audioUrl.isEmpty || !audioLocal.isEmpty
             if hasAudio {
-                if skill == .listening && validRange.contains(part) {
-                    audioParts.insert(part)
-                } else {
-                    extraAudioCount += 1
-                }
+                if skill == .listening && validRange.contains(part) { audioParts.insert(part) } else { extraAudioCount += 1 }
                 if isCached(audioLocal) { cachedMediaCount += 1 } else { hasUncachedMedia = true }
             }
             let prev = partState[part] ?? (false, false)
@@ -121,13 +88,11 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             }
             let covered = expectedParts.union(materialParts)
             let partCount = !covered.isEmpty ? covered.count : ((itemCount > 0 || hasAnyRow) ? 1 : 0)
-            let hasMaterials = blockCount > 0 || groupCount > 0
-            let hasMedia = audioCount > 0 || imageCount > 0
+            let hasMaterials = blockCount > 0 || groupCount > 0, hasMedia = audioCount > 0 || imageCount > 0
             let rawTier = (hasMaterials && hasMedia) ? 3 : ((hasMaterials || hasMedia) ? 2 : (itemCount == 0 ? 0 : 1))
             let score = CaptureRichnessScore(
-                partCount: partCount, tier: incomplete ? min(rawTier, 2) : rawTier,
-                itemCount: itemCount, cachedMediaCount: cachedMediaCount,
-                detailScore: itemCount + blockCount * 4 + groupCount * 8 + (audioCount + imageCount) * 20
+                partCount: partCount, tier: incomplete ? min(rawTier, 2) : rawTier, itemCount: itemCount,
+                cachedMediaCount: cachedMediaCount, detailScore: itemCount + blockCount * 4 + groupCount * 8 + (audioCount + imageCount) * 20
             )
             return (score, hasUncachedMedia || incomplete, incomplete)
         }
@@ -136,33 +101,29 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
     public static func evaluate(_ draft: CaptureDraft, attachmentStore: AttachmentStore? = nil) -> CaptureRichnessScore {
         let isCached: (String) -> Bool = { DataDomainUtil.isLocalCachedPath($0, in: attachmentStore) }
         switch draft {
-        case .objectiveTest(let objective):
-            var acc = ObjectiveAccumulator(skill: objective.skill)
-            let itemParts = Set(objective.items.map(\.part).filter { acc.validRange.contains($0) })
-            for m in objective.materials {
+        case .objectiveTest(let o):
+            var acc = ObjectiveAccumulator(skill: o.skill)
+            let itemParts = Set(o.items.map(\.part).filter { acc.validRange.contains($0) })
+            for m in o.materials {
                 acc.addMaterial(
                     part: m.part, blocks: m.contentBlocks.count, groups: m.questionGroups.count,
                     audioUrl: m.audioUrl.trimmed, audioLocal: m.audioLocalPath.trimmed, isCached: isCached
                 )
                 for g in m.questionGroups { acc.addGroupImages(urls: g.imageUrls, locals: g.imageLocalPaths, isCached: isCached) }
             }
-            return acc.finalize(itemCount: objective.items.count, expectedParts: itemParts).score
-
+            return acc.finalize(itemCount: o.items.count, expectedParts: itemParts).score
         case .writing(let w):
             let remoteUrls = LenientJSON.dedupTrimmedStrings([w.imageUrl] + w.extraImageUrls)
             let localPaths = LenientJSON.dedupTrimmedStrings([w.imagePath] + w.extraImagePaths)
-            let imageCount = max(remoteUrls.count, localPaths.count)
             return Self.writingScore(
                 hasPrompt: !w.promptText.trimmed.isEmpty, hasEssay: !w.essayText.trimmed.isEmpty,
-                wordCount: max(0, w.wordCount), imageCount: imageCount,
+                wordCount: max(0, w.wordCount), imageCount: max(remoteUrls.count, localPaths.count),
                 cachedMediaCount: localPaths.filter(isCached).count
             )
-
         case .speaking(let s):
             return Self.evaluateSpeakingItems(s.questions, isCached: isCached) {
                 ($0.part, $0.examinerQuestion, $0.questionAudioUrl, $0.questionAudioLocalPath, $0.userAudioUrl, $0.userAudioLocalPath)
             }.score
-
         case .snapshot:
             return CaptureRichnessScore(partCount: 0, tier: 0, itemCount: 0, cachedMediaCount: 0, detailScore: 0)
         }
@@ -172,14 +133,7 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
         _ items: S, isCached: (String) -> Bool,
         extract: (S.Element) -> (part: Int, question: String, qUrl: String, qLocal: String, uUrl: String, uLocal: String)
     ) -> (score: CaptureRichnessScore, hasUncachedMedia: Bool) {
-        var distinctParts = Set<Int>()
-        var turnCount = 0
-        var recorded = 0
-        var qAudio = 0
-        var prompts = 0
-        var cached = 0
-        var hasUncached = false
-
+        var distinctParts = Set<Int>(), turnCount = 0, recorded = 0, qAudio = 0, prompts = 0, cached = 0, hasUncached = false
         func trackAudio(_ url: String, _ local: String, count: inout Int) {
             let trimmedLocal = local.trimmed
             guard !url.trimmed.isEmpty || !trimmedLocal.isEmpty else { return }
@@ -191,83 +145,57 @@ public struct CaptureRichnessScore: Comparable, Equatable, Hashable, Sendable {
             let f = extract(item)
             if (1...3).contains(f.part) { distinctParts.insert(f.part) }
             if !f.question.trimmed.isEmpty { prompts += 1 }
-            trackAudio(f.qUrl, f.qLocal, count: &qAudio)
-            trackAudio(f.uUrl, f.uLocal, count: &recorded)
+            trackAudio(f.qUrl, f.qLocal, count: &qAudio); trackAudio(f.uUrl, f.uLocal, count: &recorded)
         }
         let partCount = !distinctParts.isEmpty ? distinctParts.count : (turnCount == 0 ? 0 : 1)
-        let tier = (recorded > 0 && qAudio > 0 && prompts > 0) ? 3
-            : (recorded > 0 && prompts > 0) ? 2 : (turnCount > 0 ? 1 : 0)
-        let score = CaptureRichnessScore(
+        let tier = (recorded > 0 && qAudio > 0 && prompts > 0) ? 3 : ((recorded > 0 && prompts > 0) ? 2 : (turnCount > 0 ? 1 : 0))
+        return (CaptureRichnessScore(
             partCount: partCount, tier: tier, itemCount: turnCount, cachedMediaCount: cached,
             detailScore: turnCount * 10 + recorded * 40 + qAudio * 20 + prompts * 5
-        )
-        return (score, hasUncached)
+        ), hasUncached)
     }
 
     internal static func writingScore(
         hasPrompt: Bool, hasEssay: Bool, wordCount: Int, imageCount: Int, cachedMediaCount: Int
     ) -> CaptureRichnessScore {
         let clampedWords = max(0, wordCount)
-        let tier = (hasPrompt && hasEssay && imageCount > 0) ? 3
-            : ((hasPrompt && hasEssay) ? 2 : ((hasPrompt || hasEssay) ? 1 : 0))
-        let partCount = (hasPrompt || hasEssay || imageCount > 0 || clampedWords > 0) ? 1 : 0
+        let tier = (hasPrompt && hasEssay && imageCount > 0) ? 3 : ((hasPrompt && hasEssay) ? 2 : ((hasPrompt || hasEssay) ? 1 : 0))
         return CaptureRichnessScore(
-            partCount: partCount, tier: tier, itemCount: clampedWords, cachedMediaCount: cachedMediaCount,
+            partCount: (hasPrompt || hasEssay || imageCount > 0 || clampedWords > 0) ? 1 : 0, tier: tier,
+            itemCount: clampedWords, cachedMediaCount: cachedMediaCount,
             detailScore: clampedWords + imageCount * 50 + (hasPrompt ? 20 : 0)
         )
     }
 }
 
 public enum PersistedCaptureMatchKind: String, Equatable, Sendable {
-    case exactFingerprint = "exact_fingerprint"
-    case writingContentFallback = "writing_content_fallback"
+    case exactFingerprint = "exact_fingerprint", authoritativeAlias = "authoritative_alias"
+    case objectiveContentFallback = "objective_content_fallback", writingContentFallback = "writing_content_fallback"
     case speakingAudioFallback = "speaking_audio_fallback"
 }
 
 public struct PersistedCaptureRichness: Equatable, Sendable {
-    public let tier: Int
-    public let detailScore: Int
-    public let essayNormalizedText: String?
-    public let hasUncachedMedia: Bool
-    public let partCount: Int
-    public let itemCount: Int
-    public let cachedMediaCount: Int
-    public let hasIncompletePartMaterials: Bool
-    public let speakingTurnStamps: [String: PersistedSpeakingTurnStamp]?
-    public let dedupMatchKind: PersistedCaptureMatchKind
-    public let matchedRecordId: Int64?
-    public let matchedFingerprint: String?
-    public let speakingFallbackNeedsCacheBackfill: Bool
+    public let tier: Int, detailScore: Int, essayNormalizedText: String?, hasUncachedMedia: Bool
+    public let partCount: Int, itemCount: Int, cachedMediaCount: Int, hasIncompletePartMaterials: Bool
+    public let speakingTurnStamps: [String: PersistedSpeakingTurnStamp]?, dedupMatchKind: PersistedCaptureMatchKind
+    public let matchedRecordId: Int64?, matchedFingerprint: String?, speakingFallbackNeedsCacheBackfill: Bool
 
     public var isIncomplete: Bool { hasUncachedMedia || hasIncompletePartMaterials }
-
     public var richnessScore: CaptureRichnessScore {
-        CaptureRichnessScore(
-            partCount: partCount, tier: tier, itemCount: itemCount,
-            cachedMediaCount: cachedMediaCount, detailScore: detailScore
-        )
+        CaptureRichnessScore(partCount: partCount, tier: tier, itemCount: itemCount, cachedMediaCount: cachedMediaCount, detailScore: detailScore)
     }
 
     public init(
         tier: Int, detailScore: Int, essayNormalizedText: String? = nil, hasUncachedMedia: Bool = false,
-        partCount: Int = 0, itemCount: Int = 0, cachedMediaCount: Int = 0,
-        hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil,
-        dedupMatchKind: PersistedCaptureMatchKind = .exactFingerprint,
-        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil,
-        speakingFallbackNeedsCacheBackfill: Bool = false
+        partCount: Int = 0, itemCount: Int = 0, cachedMediaCount: Int = 0, hasIncompletePartMaterials: Bool = false,
+        speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil, dedupMatchKind: PersistedCaptureMatchKind = .exactFingerprint,
+        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil, speakingFallbackNeedsCacheBackfill: Bool = false
     ) {
-        self.tier = tier
-        self.detailScore = detailScore
-        self.essayNormalizedText = essayNormalizedText
-        self.hasUncachedMedia = hasUncachedMedia
-        self.partCount = partCount
-        self.itemCount = itemCount
-        self.cachedMediaCount = cachedMediaCount
-        self.hasIncompletePartMaterials = hasIncompletePartMaterials
-        self.speakingTurnStamps = speakingTurnStamps
-        self.dedupMatchKind = dedupMatchKind
-        self.matchedRecordId = matchedRecordId
-        self.matchedFingerprint = matchedFingerprint
+        self.tier = tier; self.detailScore = detailScore; self.essayNormalizedText = essayNormalizedText
+        self.hasUncachedMedia = hasUncachedMedia; self.partCount = partCount; self.itemCount = itemCount
+        self.cachedMediaCount = cachedMediaCount; self.hasIncompletePartMaterials = hasIncompletePartMaterials
+        self.speakingTurnStamps = speakingTurnStamps; self.dedupMatchKind = dedupMatchKind
+        self.matchedRecordId = matchedRecordId; self.matchedFingerprint = matchedFingerprint
         self.speakingFallbackNeedsCacheBackfill = speakingFallbackNeedsCacheBackfill
     }
 
@@ -275,8 +203,7 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
         score: CaptureRichnessScore, essayNormalizedText: String? = nil, hasUncachedMedia: Bool = false,
         hasIncompletePartMaterials: Bool = false, speakingTurnStamps: [String: PersistedSpeakingTurnStamp]? = nil,
         dedupMatchKind: PersistedCaptureMatchKind = .exactFingerprint,
-        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil,
-        speakingFallbackNeedsCacheBackfill: Bool = false
+        matchedRecordId: Int64? = nil, matchedFingerprint: String? = nil, speakingFallbackNeedsCacheBackfill: Bool = false
     ) {
         self.init(
             tier: score.tier, detailScore: score.detailScore, essayNormalizedText: essayNormalizedText,
@@ -294,23 +221,19 @@ public struct PersistedCaptureRichness: Equatable, Sendable {
     }
 
     public func shouldUpgrade(for incoming: CaptureDraft, attachmentStore: AttachmentStore? = nil) -> Bool {
-        if case .speaking = incoming, dedupMatchKind == .speakingAudioFallback {
-            return speakingFallbackNeedsCacheBackfill
-        }
+        if case .speaking = incoming, dedupMatchKind == .speakingAudioFallback { return speakingFallbackNeedsCacheBackfill }
         if isIncomplete || CaptureRichnessScore.evaluate(incoming, attachmentStore: attachmentStore) > richnessScore { return true }
-        if case .writing(let writing) = incoming {
-            let incomingEssay = DatabaseManager.canonicalWritingComparisonText(writing.essayText)
-            let persistedEssay = DatabaseManager.canonicalWritingComparisonText(essayNormalizedText ?? "")
-            if !incomingEssay.isEmpty && incomingEssay != persistedEssay { return true }
+        if case .writing(let w) = incoming {
+            let incomingEssay = DatabaseManager.canonicalWritingComparisonText(w.essayText)
+            if !incomingEssay.isEmpty && incomingEssay != DatabaseManager.canonicalWritingComparisonText(essayNormalizedText ?? "") { return true }
         }
-        if case .speaking(let speaking) = incoming {
+        if case .speaking(let s) = incoming {
             let persistedMap = speakingTurnStamps ?? [:]
-            for q in speaking.questions {
+            for q in s.questions {
                 guard let stamp = persistedMap[q.normalizedMergeKey] else { return true }
                 if DatabaseManager.isSameSpeakingUserAudio(
                     existingUrl: stamp.userAudioUrl, existingLocal: stamp.userAudioLocalPath,
-                    incomingUrl: q.userAudioUrl, incomingLocal: q.userAudioLocalPath,
-                    attachmentStore: attachmentStore
+                    incomingUrl: q.userAudioUrl, incomingLocal: q.userAudioLocalPath, attachmentStore: attachmentStore
                 ) {
                     let userNeedsLocal = stamp.userAudioLocalPath.trimmed.isEmpty && q.hasUserAudio
                     let qNeedsUpgrade = PersistedSpeakingTurnStamp(
@@ -350,6 +273,7 @@ public final class DatabaseManager: @unchecked Sendable {
         private var useTick: UInt64 = 0
         private var controlStmts: [OpaquePointer?] = Array(repeating: nil, count: 5)
         private var isClosed = false
+        var reviewDrillsSchemaProbe: (hasTable: Bool, hasV11: Bool)?
 
         init(handle: OpaquePointer, isReadOnly: Bool, databasePath: String, owner: DatabaseManager? = nil) {
             self.handle = handle
@@ -374,6 +298,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 if let s = controlStmts[idx] { sqlite3_finalize(s) }
                 controlStmts[idx] = nil
             }
+            reviewDrillsSchemaProbe = nil
         }
 
         func lastErrorMessage() -> String { isClosed ? "Database closed" : String(cString: sqlite3_errmsg(handle)) }
@@ -413,19 +338,25 @@ public final class DatabaseManager: @unchecked Sendable {
                 statementCache[sql] = entry
                 stmt = entry.stmt
                 cachedKey = sql
+                ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: true)
             } else {
                 stmt = try prepareRaw(sql)
                 if cacheable, statementCache[sql] == nil {
-                    if statementCache.count >= 128,
+                    var didEvict = false
+                    if statementCache.count >= 256,
                        let evictKey = statementCache.filter({ !$0.value.inUse })
                            .min(by: { $0.value.lastUsedTick < $1.value.lastUsedTick })?.key,
                        let evicted = statementCache.removeValue(forKey: evictKey)
                     {
                         sqlite3_finalize(evicted.stmt)
+                        didEvict = true
                     }
                     useTick &+= 1
                     statementCache[sql] = CachedStatement(stmt: stmt, inUse: true, lastUsedTick: useTick)
                     cachedKey = sql
+                    ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: false, eviction: didEvict)
+                } else if cacheable {
+                    ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: false)
                 }
             }
 
@@ -440,8 +371,14 @@ public final class DatabaseManager: @unchecked Sendable {
                 let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 if endNs > startNs {
                     let elapsedNs = endNs - startNs
+                    let elapsedMs = Double(elapsedNs) / 1_000_000.0
+                    if owner?.isReadyForQueryTelemetry == true {
+                        ObsQueryRuntimeTracker.shared.recordQuery(
+                            durationMs: elapsedMs, sql: sql, slowThresholdMs: Double(DatabaseManager.slowQueryThresholdNs) / 1_000_000.0
+                        )
+                    }
                     if elapsedNs >= DatabaseManager.slowQueryThresholdNs {
-                        owner?.recordSlowQuery(elapsedMs: Double(elapsedNs) / 1_000_000.0, sql: sql)
+                        owner?.recordSlowQuery(elapsedMs: elapsedMs, sql: sql)
                     }
                 }
             }
@@ -570,6 +507,10 @@ public final class DatabaseManager: @unchecked Sendable {
             .settings, .dashboard, .objectiveLogs, .questionItems, .materials,
             .studyClips, .writing, .speaking, .rawCaptures, .reviewDrills,
         ]
+        static let dashboardCoreReadDomains: CacheDomain = [
+            .dashboard, .objectiveLogs, .questionItems, .writing, .speaking,
+            .rawCaptures, .reviewDrills,
+        ]
         static let dashboardReadDomains: CacheDomain = [
             .dashboard, .objectiveLogs, .questionItems, .writing, .speaking,
             .rawCaptures, .reviewDrills, .studyClips,
@@ -646,17 +587,10 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct StudyClipsNavKey: Hashable {
-        let mastered: ClipMasteredFilter
-        let filter: ClipNavigationFilter
-        let priorityFilter: ClipPriorityFilter
-        let sortOrder: ClipSortOrder
+        let mastered: ClipMasteredFilter, filter: ClipNavigationFilter, priorityFilter: ClipPriorityFilter, sortOrder: ClipSortOrder
     }
     private struct StudyClipsLegacyKey: Hashable {
-        let mastered: ClipMasteredFilter
-        let skill: Skill?
-        let sourceTest: String
-        let priorityFilter: ClipPriorityFilter
-        let sortOrder: ClipSortOrder
+        let mastered: ClipMasteredFilter, skill: Skill?, sourceTest: String, priorityFilter: ClipPriorityFilter, sortOrder: ClipSortOrder
     }
     private typealias QuestionGroupImageBackfillState = (remoteImageCount: Int, localImagePaths: [String], requiresVisualDiagram: Bool)
     private typealias MaterialPartBackfillState = (hasBlocks: Bool, audioLocalPath: String, groupImages: [QuestionGroupImageBackfillState])
@@ -664,42 +598,23 @@ public final class DatabaseManager: @unchecked Sendable {
     private typealias WritingClipLightEntry = (selectedText: String, createdAt: String, id: Int64)
     private typealias WritingClipSourceBucket = (sourceTest: String, entries: [WritingClipLightEntry])
     private struct WritingClipMatchCacheKey: Hashable {
-        let taskType: WritingTaskType
-        let testName: String
-        let rawStoredTestName: String
-        let promptText: String
+        let taskType: WritingTaskType, testName: String, rawStoredTestName: String, promptText: String
     }
-    private typealias CachedCaptureRichnessEntry = (
-        value: PersistedCaptureRichness?, dbAttachmentEpoch: UInt64, storeMutationEpoch: UInt64
-    )
+    private typealias CachedCaptureRichnessEntry = (value: PersistedCaptureRichness?, dbAttachmentEpoch: UInt64, storeMutationEpoch: UInt64)
 
     private struct ReadCache {
-        static let maxKeyedEntries = 64
-        static let maxHeavyClipEntries = 12
-        static let maxReviewLogEntries = 24
-        static let maxDashboardEntries = 4
-
-        var settings: [String: String]?
-        var dashboardSnapshots: [Int: DashboardSnapshot] = [:]
-        var dashboardDiagnostics: DashboardDiagnostics?
-        var officialBandRecords: [OfficialBandRecord]?
+        static let maxKeyedEntries = 64, maxHeavyClipEntries = 12, maxReviewLogEntries = 24, maxDashboardEntries = 4
+        var settings: [String: String]?, dashboardDiagnostics: DashboardDiagnostics?, officialBandRecords: [OfficialBandRecord]?
+        var dashboardSnapshots: [Int: DashboardSnapshot] = [:], dashboardCoreSnapshots: [Int: DashboardSnapshot] = [:]
         var practiceLogs: [String: [PracticeLog]] = [:]
-        var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:]
-        var studyClipsLegacy: [StudyClipsLegacyKey: ClipListResult] = [:]
-        var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:]
-        var clipCounts: [ClipNavigationFilter: Int] = [:]
-        var studyClipById: [Int64: StudyClip] = [:]
-        var writingClipsBySource: [WritingClipSourceBucket]?
-        var writingClippedTexts: [WritingClipMatchCacheKey: [String]] = [:]
-        var persistedCaptureRichness: [String: CachedCaptureRichnessEntry] = [:]
-        var questionItems: [Int64: [QuestionItem]] = [:]
-        var practiceMaterials: [Int64: [PracticeMaterial]] = [:]
+        var studyClipsNav: [StudyClipsNavKey: ClipListResult] = [:], studyClipsLegacy: [StudyClipsLegacyKey: ClipListResult] = [:]
+        var clipsForConsolidation: [ClipNavigationFilter: [StudyClip]] = [:], clipCounts: [ClipNavigationFilter: Int] = [:]
+        var studyClipById: [Int64: StudyClip] = [:], writingClipsBySource: [WritingClipSourceBucket]?
+        var writingClippedTexts: [WritingClipMatchCacheKey: [String]] = [:], persistedCaptureRichness: [String: CachedCaptureRichnessEntry] = [:]
+        var questionItems: [Int64: [QuestionItem]] = [:], practiceMaterials: [Int64: [PracticeMaterial]] = [:]
         var materialBackfillSummary: [Int64: LogMaterialBackfillSummary]?
-        var writingSubmissions: [WritingSubmission]?
-        var writingSubmissionById: [Int64: WritingSubmission] = [:]
-        var speakingSessions: [SpeakingSession]?
-        var speakingSessionById: [Int64: SpeakingSession] = [:]
-        var speakingTurns: [Int64: [SpeakingTurn]] = [:]
+        var writingSubmissions: [WritingSubmission]?, writingSubmissionById: [Int64: WritingSubmission] = [:]
+        var speakingSessions: [SpeakingSession]?, speakingSessionById: [Int64: SpeakingSession] = [:], speakingTurns: [Int64: [SpeakingTurn]] = [:]
         var pendingRawCaptureCount: Int?
         var reviewDrillsByTarget: [ReviewDrillTarget: [ReviewDrillRecord]] = [:]
         var reviewDrillProgressMap: [ReviewDrillSkill: [Int64: ReviewDrillProgressSummary]] = [:]
@@ -707,12 +622,10 @@ public final class DatabaseManager: @unchecked Sendable {
         mutating func clearAll() { self = ReadCache() }
 
         mutating func clear(_ domains: CacheDomain) {
-            if domains == .all {
-                self = ReadCache()
-                return
-            }
+            if domains == .all { self = ReadCache(); return }
             if domains.contains(.settings) { settings = nil }
             if !domains.isDisjoint(with: .dashboardReadDomains) { dashboardSnapshots = [:] }
+            if !domains.isDisjoint(with: .dashboardCoreReadDomains) { dashboardCoreSnapshots = [:] }
             if !domains.isDisjoint(with: .diagnosticsReadDomains) { dashboardDiagnostics = nil }
             if !domains.isDisjoint(with: .officialRecordsReadDomains) { officialBandRecords = nil }
             if !domains.isDisjoint(with: .objectiveLogReadDomains) { practiceLogs = [:] }
@@ -720,33 +633,21 @@ public final class DatabaseManager: @unchecked Sendable {
             if domains.contains(.materials) { practiceMaterials = [:] }
             if !domains.isDisjoint(with: .materialBackfillReadDomains) { materialBackfillSummary = nil }
             if domains.contains(.studyClips) {
-                studyClipsNav = [:]
-                studyClipsLegacy = [:]
-                clipsForConsolidation = [:]
-                clipCounts = [:]
-                studyClipById = [:]
-                writingClipsBySource = nil
-                writingClippedTexts = [:]
+                studyClipsNav = [:]; studyClipsLegacy = [:]; clipsForConsolidation = [:]; clipCounts = [:]
+                studyClipById = [:]; writingClipsBySource = nil; writingClippedTexts = [:]
             }
-            if !domains.isDisjoint(with: .writingReadDomains) {
-                writingSubmissions = nil
-                writingSubmissionById = [:]
-            }
+            if !domains.isDisjoint(with: .writingReadDomains) { writingSubmissions = nil; writingSubmissionById = [:] }
             if !domains.isDisjoint(with: .captureRichnessReadDomains) { persistedCaptureRichness = [:] }
-            if domains.contains(.speaking) {
-                speakingSessions = nil
-                speakingSessionById = [:]
-                speakingTurns = [:]
-            }
+            if domains.contains(.speaking) { speakingSessions = nil; speakingSessionById = [:]; speakingTurns = [:] }
             if domains.contains(.rawCaptures) { pendingRawCaptureCount = nil }
-            if !domains.isDisjoint(with: .reviewDrillsReadDomains) {
-                reviewDrillsByTarget = [:]
-                reviewDrillProgressMap = [:]
-            }
+            if !domains.isDisjoint(with: .reviewDrillsReadDomains) { reviewDrillsByTarget = [:]; reviewDrillProgressMap = [:] }
         }
 
         static func insertBounded<K: Hashable, V>(_ value: V, forKey key: K, into dict: inout [K: V], limit: Int = maxKeyedEntries) {
-            if dict.count >= limit && dict[key] == nil { dict.removeAll(keepingCapacity: true) }
+            if dict.count >= limit && dict[key] == nil {
+                dict.removeAll(keepingCapacity: true)
+                ObsQueryRuntimeTracker.shared.recordReadCache(hit: false, eviction: true)
+            }
             dict[key] = value
         }
     }
@@ -842,6 +743,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private var lastWriteConnDataVersion: Int64 = 0
     private var hasWriteConnDataVersion: Bool = false
     private let isInMemoryDatabase: Bool
+    private var isReadyForQueryTelemetry = false
 
     private struct StudyClipDedupKey: Hashable {
         let selected: String
@@ -860,8 +762,17 @@ public final class DatabaseManager: @unchecked Sendable {
     private let readPoolLock = UnfairLock()
     private var idleReadConnections: [SQLiteConnection] = []
 
+    private struct ExternalFileStamp: Equatable {
+        let walIno: ino_t
+        let walSize: off_t
+        let walMtimeSec: Int
+        let walMtimeNsec: Int
+    }
+
     private let cacheLock = UnfairLock()
     private var versionCheckConn: SQLiteConnection?
+    private var walStatFd: Int32 = -1
+    private var cachedFileStamp: ExternalFileStamp?
     private var externalChangeEpoch: Int64 = 0
     private var lastObservedDataVersion: Int64? = nil
     private var readCache = ReadCache()
@@ -1020,6 +931,7 @@ public final class DatabaseManager: @unchecked Sendable {
         } else {
             try openAndInitialize()
         }
+        self.isReadyForQueryTelemetry = true
     }
 
     deinit {
@@ -1030,6 +942,11 @@ public final class DatabaseManager: @unchecked Sendable {
         cacheLock.withLock {
             versionCheckConn?.close()
             versionCheckConn = nil
+            if walStatFd >= 0 {
+                close(walStatFd)
+                walStatFd = -1
+            }
+            cachedFileStamp = nil
             readCache.clearAll()
         }
         writeConn?.close()
@@ -1038,14 +955,14 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private static let readSessionPragmasSQL = """
     PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY;
-    PRAGMA cache_size = -4096; PRAGMA mmap_size = 67108864;
+    PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;
     """
     private static let versionProbePragmasSQL = """
     PRAGMA busy_timeout = 5000; PRAGMA query_only = ON; PRAGMA cache_size = 16; PRAGMA mmap_size = 0;
     """
     private static let writeSessionPragmasSQL = """
     PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;
-    PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4096; PRAGMA mmap_size = 67108864;
+    PRAGMA temp_store = MEMORY; PRAGMA cache_size = -16000; PRAGMA mmap_size = 67108864;
     """
 
     private func openSQLiteHandle(flags: Int32, pathOverride: String? = nil) throws -> OpaquePointer {
@@ -1114,12 +1031,6 @@ public final class DatabaseManager: @unchecked Sendable {
             )
         }
         let conn = try openReadOnlyConnection(pragmasSQL: Self.readSessionPragmasSQL)
-        do {
-            _ = try conn.queryInt64("SELECT 1 FROM sqlite_master LIMIT 1;", cacheable: false)
-        } catch {
-            conn.close()
-            throw error
-        }
         readPoolLock.withLock { idleReadConnections.append(conn) }
     }
 
@@ -1303,6 +1214,19 @@ public final class DatabaseManager: @unchecked Sendable {
                 cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
                     guard committed else { return }
+                    var syncedProbeDV: Int64?
+                    var syncedFileStamp: ExternalFileStamp?
+                    if !isInMemoryDatabase, let probeConn = versionCheckConn {
+                        let stampBefore = probeExternalFileStampLocked()
+                        do {
+                            if let probeDV = try probeConn.queryDataVersion() {
+                                syncedProbeDV = probeDV
+                                syncedFileStamp = stampBefore
+                            }
+                        } catch {
+                            handleVersionProbeErrorLocked(error, probeConn: probeConn, label: "Post-write data_version sync failed")
+                        }
+                    }
                     let writerDV = try? conn.queryDataVersion()
                     let externalChanged: Bool
                     if let writerDV {
@@ -1339,21 +1263,11 @@ public final class DatabaseManager: @unchecked Sendable {
                         shouldInvalidateDedup = true
                         attachmentWriteEpoch &+= 1
                     }
-                    if !isInMemoryDatabase, let probeConn = versionCheckConn {
-                        do {
-                            if let probeDV = try probeConn.queryDataVersion() {
-                                lastObservedDataVersion = probeDV
-                            }
-                        } catch {
-                            ObsLog.database.error(
-                                "Post-write data_version sync failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
-                            )
-                            if Self.shouldDiscardConnection(for: error) {
-                                probeConn.close()
-                                versionCheckConn = nil
-                                lastObservedDataVersion = nil
-                            }
-                        }
+                    if let syncedProbeDV {
+                        lastObservedDataVersion = syncedProbeDV
+                        cachedFileStamp = syncedFileStamp
+                    } else {
+                        cachedFileStamp = nil
                     }
                 }
                 if shouldInvalidateDedup { invalidateStudyClipDedupCacheUnlocked() }
@@ -1380,35 +1294,66 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    private func handleVersionProbeErrorLocked(_ error: Error, probeConn: SQLiteConnection, label: String) {
+        ObsLog.database.error("\(label, privacy: .public): \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)")
+        cachedFileStamp = nil
+        if Self.shouldDiscardConnection(for: error) {
+            probeConn.close()
+            versionCheckConn = nil
+            lastObservedDataVersion = nil
+        }
+    }
+
+    private func probeExternalFileStampLocked() -> ExternalFileStamp? {
+        guard !isInMemoryDatabase else { return nil }
+        if walStatFd < 0 {
+            let fd = open(databasePath + "-wal", O_RDONLY | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            walStatFd = fd
+        }
+        var walSt = Darwin.stat()
+        guard fstat(walStatFd, &walSt) == 0, walSt.st_nlink > 0 else {
+            close(walStatFd)
+            walStatFd = -1
+            return nil
+        }
+        return ExternalFileStamp(
+            walIno: walSt.st_ino, walSize: walSt.st_size,
+            walMtimeSec: walSt.st_mtimespec.tv_sec, walMtimeNsec: walSt.st_mtimespec.tv_nsec
+        )
+    }
+
     @discardableResult
     private func refreshExternalDataVersionLocked() -> Bool {
         if isInMemoryDatabase || inFlightWrites > 0 || inFlightObservabilityWrites > 0 { return false }
+        if lastObservedDataVersion != nil, let expected = cachedFileStamp,
+           let current = probeExternalFileStampLocked(), current == expected
+        {
+            return false
+        }
         guard let probeConn = ensureVersionProbeLocked() else {
+            cachedFileStamp = nil
             externalChangeEpoch &+= 1
             invalidateAllCacheLocked()
             return true
         }
+        let stampBefore = probeExternalFileStampLocked()
         let currentDV: Int64?
         do {
             currentDV = try probeConn.queryDataVersion()
         } catch {
-            ObsLog.database.error(
-                "Version probe PRAGMA data_version failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
-            )
-            if Self.shouldDiscardConnection(for: error) {
-                probeConn.close()
-                versionCheckConn = nil
-                lastObservedDataVersion = nil
-            }
+            handleVersionProbeErrorLocked(error, probeConn: probeConn, label: "Version probe PRAGMA data_version failed")
             externalChangeEpoch &+= 1
             invalidateAllCacheLocked()
             return true
         }
         guard let currentDV else {
+            cachedFileStamp = nil
             externalChangeEpoch &+= 1
             invalidateAllCacheLocked()
             return true
         }
+        cachedFileStamp = stampBefore
         guard let previousDV = lastObservedDataVersion else {
             lastObservedDataVersion = currentDV
             return false
@@ -1439,7 +1384,11 @@ public final class DatabaseManager: @unchecked Sendable {
     @inline(__always)
     private func checkCache<T>(domains: CacheDomain, _ lookup: (ReadCache) -> T?) -> CacheCheck<T> {
         let state = inspectCache(domains: domains) { cache, _ in lookup(cache) }
-        if let hit = state.value ?? nil { return .hit(hit) }
+        if let hit = state.value ?? nil {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+            return .hit(hit)
+        }
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
         return .miss(epochs: state.epochs, canCache: state.canCache)
     }
 
@@ -1568,6 +1517,12 @@ public final class DatabaseManager: @unchecked Sendable {
          "CREATE INDEX IF NOT EXISTS idx_logs_speaking_sess ON practice_logs(speaking_session_id) WHERE speaking_session_id IS NOT NULL;"),
         ("idx_qitems_log_part_qnum", "is_correct",
          "CREATE INDEX IF NOT EXISTS idx_qitems_log_part_qnum ON question_items(log_id, part, q_num, is_correct);"),
+        ("idx_qitems_wrong_or_guessed_cover", "agy_diagnosis",
+         "CREATE INDEX IF NOT EXISTS idx_qitems_wrong_or_guessed_cover "
+            + "ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, "
+            + "(CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' "
+            + "AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) "
+            + "WHERE is_correct = 0 OR is_guessed = 1;"),
         ("idx_writing_status_task", "band_overall",
          "CREATE INDEX IF NOT EXISTS idx_writing_status_task "
             + "ON writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score);"),
@@ -1909,13 +1864,20 @@ public final class DatabaseManager: @unchecked Sendable {
             if isInMemoryDatabase || inFlightWrites > 0 || inFlightObservabilityWrites > 0 {
                 return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
             }
+            if lastObservedDataVersion != nil, let expected = cachedFileStamp,
+               let current = probeExternalFileStampLocked(), current == expected
+            {
+                return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
+            }
             guard let probeConn = ensureVersionProbeLocked() else {
                 ObsLog.error("databaseChangeToken could not acquire version probe connection.", category: "Database")
                 return "me:\(mutationEpoch)|ext:fallback"
             }
             do {
+                let stampBefore = probeExternalFileStampLocked()
                 guard let dv = try probeConn.queryDataVersion() else {
                     ObsLog.error("databaseChangeToken received nil PRAGMA data_version.", category: "Database")
+                    cachedFileStamp = nil
                     return "me:\(mutationEpoch)|ext:fallback"
                 }
                 if let prev = lastObservedDataVersion, dv != prev {
@@ -1923,17 +1885,10 @@ public final class DatabaseManager: @unchecked Sendable {
                     invalidateAllCacheLocked()
                 }
                 lastObservedDataVersion = dv
+                cachedFileStamp = stampBefore
                 return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
             } catch {
-                ObsLog.error(
-                    "databaseChangeToken probe failed: \(ObsSanitizer.sanitizeText(error.localizedDescription))",
-                    category: "Database"
-                )
-                if Self.shouldDiscardConnection(for: error) {
-                    probeConn.close()
-                    versionCheckConn = nil
-                    lastObservedDataVersion = nil
-                }
+                handleVersionProbeErrorLocked(error, probeConn: probeConn, label: "databaseChangeToken probe failed")
                 return "me:\(mutationEpoch)|ext:fallback"
             }
         }
@@ -1994,23 +1949,29 @@ public final class DatabaseManager: @unchecked Sendable {
                 let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: 0, compactParts: nil, dashboardMode: false, on: conn0)
                 var logs = thin.logs
                 let parts: CompactItemPartsTable
-                if thin.needsItemParts {
-                    let extra = (parallel && thin.maxLogId >= 100) ? acquireExtraReadSlots(maxExtra: 2) : []
-                    if !extra.isEmpty {
-                        let cuts: [Int64] = extra.count == 2
-                            ? [thin.maxLogId / 3, thin.maxLogId - (thin.maxLogId / 3)] : [thin.maxLogId / 2]
-                        let chunks = try runParallelReadSlices(
-                            extraSlots: extra,
-                            local: { try fetchCompactItemPartsRangeUnlocked(minExclusive: nil, maxInclusive: cuts[0], on: conn0) },
-                            remote: { i, conn in
-                                try self.fetchCompactItemPartsRangeUnlocked(
-                                    minExclusive: cuts[i], maxInclusive: i + 1 < cuts.count ? cuts[i + 1] : nil, on: conn
-                                )
-                            }
+                if !thin.partMetaLogIds.isEmpty {
+                    if thin.partMetaLogIds.count <= 24 {
+                        parts = try fetchCompactItemPartsForLogsUnlocked(
+                            logIds: thin.partMetaLogIds, maxLogId: thin.maxLogId, on: conn0
                         )
-                        parts = chunks.map { Self.assembleCompactParts(maxLogId: thin.maxLogId, chunks: $0) } ?? .empty
                     } else {
-                        parts = try fetchCompactItemPartsTableUnlocked(maxLogId: thin.maxLogId, on: conn0)
+                        let extra = (parallel && thin.maxLogId >= 100) ? acquireExtraReadSlots(maxExtra: 2) : []
+                        if !extra.isEmpty {
+                            let cuts: [Int64] = extra.count == 2
+                                ? [thin.maxLogId / 3, thin.maxLogId - (thin.maxLogId / 3)] : [thin.maxLogId / 2]
+                            let chunks = try runParallelReadSlices(
+                                extraSlots: extra,
+                                local: { try fetchCompactItemPartsRangeUnlocked(minExclusive: nil, maxInclusive: cuts[0], on: conn0) },
+                                remote: { i, conn in
+                                    try self.fetchCompactItemPartsRangeUnlocked(
+                                        minExclusive: cuts[i], maxInclusive: i + 1 < cuts.count ? cuts[i + 1] : nil, on: conn
+                                    )
+                                }
+                            )
+                            parts = chunks.map { Self.assembleCompactParts(maxLogId: thin.maxLogId, chunks: $0) } ?? .empty
+                        } else {
+                            parts = try fetchCompactItemPartsTableUnlocked(maxLogId: thin.maxLogId, on: conn0)
+                        }
                     }
                     Self.backfillZeroTotalQuestions(&logs, from: parts)
                 } else {
@@ -2023,7 +1984,7 @@ public final class DatabaseManager: @unchecked Sendable {
                         logs: logs, compactItemParts: parts,
                         speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes
                     ),
-                    thin.needsItemParts || thin.hasLinkedSpeaking || thin.hasLinkedWritingWithoutInlineTask
+                    !thin.partMetaLogIds.isEmpty || thin.hasLinkedSpeaking || thin.hasLinkedWritingWithoutInlineTask
                 )
             }
             let result: [OfficialBandRecord] = try performRead { conn0 in
@@ -2053,9 +2014,11 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         let (items, materials): ([QuestionItem], [PracticeMaterial])
         if let cItems = state.value?.0, let cMats = state.value?.1 {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
             items = cItems
             materials = cMats
         } else {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
             let loaded = try performReadTx { conn in
                 (try state.value?.0 ?? fetchQuestionItemsUnlocked(logId: logId, on: conn),
                  try state.value?.1 ?? fetchPracticeMaterialsUnlocked(logId: logId, on: conn))
@@ -2086,6 +2049,7 @@ public final class DatabaseManager: @unchecked Sendable {
     ) -> Bool {
         commitCache(domains: domains, readEpochs: readEpochs) { cache in
             ReadCache.insertBounded(snapshot, forKey: dayKey, into: &cache.dashboardSnapshots, limit: ReadCache.maxDashboardEntries)
+            ReadCache.insertBounded(snapshot, forKey: dayKey, into: &cache.dashboardCoreSnapshots, limit: ReadCache.maxDashboardEntries)
             if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = settings }
             cache.officialBandRecords = officialRecords
             cache.dashboardDiagnostics = snapshot.diagnostics
@@ -2094,74 +2058,59 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct WritingClosedLoopRow: Sendable {
-        let id: Int64
-        let taskType: WritingTaskType
-        let rawTestName: String
-        let promptText: String
-        let status: WritingStatus
-        let hasReviewJSON: Bool
-        let createdAt: String
-        let captureFingerprint: String
+        let id: Int64, taskType: WritingTaskType, rawTestName: String, promptText: String
+        let status: WritingStatus, hasReviewJSON: Bool, createdAt: String, captureFingerprint: String
     }
-
     private struct SpeakingClosedLoopRow: Sendable {
-        let id: Int64
-        let practicedDate: String
-        let topicTitle: String
-        let partScope: String
-        let status: SpeakingStatus
-        let hasReviewJSON: Bool
+        let id: Int64, practicedDate: String, topicTitle: String, partScope: String, status: SpeakingStatus, hasReviewJSON: Bool
     }
-
     private struct WritingLogHintTable: Sendable {
-        var nameBySubId: [Int64: (id: Int64, testName: String)] = [:]
-        var nameByFP: [String: (id: Int64, testName: String)] = [:]
-        var dateBySubId: [Int64: (id: Int64, date: String)] = [:]
-        var dateByFP: [String: (id: Int64, date: String)] = [:]
+        var nameBySubId: [Int64: (id: Int64, testName: String)] = [:], nameByFP: [String: (id: Int64, testName: String)] = [:]
+        var dateBySubId: [Int64: (id: Int64, date: String)] = [:], dateByFP: [String: (id: Int64, date: String)] = [:]
 
         mutating func record(logId: Int64, subId: Int64?, fingerprint: String, testName: String, practicedDate: String) {
-            let trimmedName = testName.trimmed
-            let trimmedFP = fingerprint.trimmed
-            let trimmedDate = practicedDate.trimmed
+            let name = testName.trimmed, fp = fingerprint.trimmed, date = practicedDate.trimmed
             if let subId {
-                if !trimmedName.isEmpty, (nameBySubId[subId]?.id ?? Int64.min) < logId {
-                    nameBySubId[subId] = (logId, trimmedName)
-                }
-                if !trimmedDate.isEmpty, (dateBySubId[subId]?.id ?? Int64.min) < logId {
-                    dateBySubId[subId] = (logId, trimmedDate)
-                }
+                if !name.isEmpty, (nameBySubId[subId]?.id ?? Int64.min) < logId { nameBySubId[subId] = (logId, name) }
+                if !date.isEmpty, (dateBySubId[subId]?.id ?? Int64.min) < logId { dateBySubId[subId] = (logId, date) }
             }
-            if !trimmedFP.isEmpty {
-                if !trimmedName.isEmpty, (nameByFP[trimmedFP]?.id ?? Int64.min) < logId {
-                    nameByFP[trimmedFP] = (logId, trimmedName)
-                }
-                if !trimmedDate.isEmpty, (dateByFP[trimmedFP]?.id ?? Int64.min) < logId {
-                    dateByFP[trimmedFP] = (logId, trimmedDate)
-                }
+            if !fp.isEmpty {
+                if !name.isEmpty, (nameByFP[fp]?.id ?? Int64.min) < logId { nameByFP[fp] = (logId, name) }
+                if !date.isEmpty, (dateByFP[fp]?.id ?? Int64.min) < logId { dateByFP[fp] = (logId, date) }
             }
         }
     }
-
     private struct ReviewDrillCountsByTarget: Sendable {
         var byLog: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
         var byWriting: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
         var bySpeaking: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
     }
-
     private struct SpeakingTurnClosedLoopInfo: Sendable {
-        var turnPartsBySession: [Int64: Set<Int>] = [:]
-        var analyzedSessions: Set<Int64> = []
+        var turnPartsBySession: [Int64: Set<Int>] = [:], analyzedSessions: Set<Int64> = []
+    }
+    private struct DashboardClosedLoopInputs: Sendable {
+        let writingHints: WritingLogHintTable, writingRows: [WritingClosedLoopRow], speakingRows: [SpeakingClosedLoopRow]
+        let speakingTurnInfo: SpeakingTurnClosedLoopInfo, drillCounts: ReviewDrillCountsByTarget
+        let clipLoop: DashboardClipLoopSummary, pendingCaptureCount: Int
+    }
+    private struct DashboardAuxBundle: Sendable {
+        let settingsMap: [String: String]
+        let writing: (criteria: WritingCriteriaAverage, tasks: [WritingTaskAverageStat], rows: [WritingClosedLoopRow], taskTypes: [Int64: WritingTaskType])
+        let speaking: (criteria: SpeakingCriteriaAverage, recent: [SpeakingScorePoint], partScopes: [Int64: String], rows: [SpeakingClosedLoopRow])
+        let speakingTurnInfo: SpeakingTurnClosedLoopInfo, drillCounts: ReviewDrillCountsByTarget
+        let clipLoop: DashboardClipLoopSummary?, pendingCount: Int
     }
 
-    private struct DashboardClosedLoopInputs: Sendable {
-        let writingHints: WritingLogHintTable
-        let writingRows: [WritingClosedLoopRow]
-        let speakingRows: [SpeakingClosedLoopRow]
-        let speakingTurnInfo: SpeakingTurnClosedLoopInfo
-        let drillCounts: ReviewDrillCountsByTarget
-        let clipProjections: [StudyClipLoopProjection]
-        let pendingCaptureCount: Int
-        let extraReviewedObjectiveLogIds: Set<Int64>
+    private func fetchDashboardAuxUnlocked(now: Date, includeClipLoop: Bool, on conn: SQLiteConnection) throws -> DashboardAuxBundle {
+        DashboardAuxBundle(
+            settingsMap: try fetchSettingsUnlocked(on: conn),
+            writing: try fetchWritingDiagnosticsAndRowsUnlocked(includeRows: true, on: conn),
+            speaking: try fetchSpeakingDiagnosticsAndRowsUnlocked(limit: 5, includeRows: true, on: conn),
+            speakingTurnInfo: try fetchSpeakingTurnClosedLoopInfoUnlocked(on: conn),
+            drillCounts: try fetchReviewDrillCountsByTargetUnlocked(on: conn),
+            clipLoop: includeClipLoop ? try fetchDashboardClipLoopSummaryUnlocked(now: now, on: conn) : nil,
+            pendingCount: try countPendingRawCapturesUnlocked(on: conn)
+        )
     }
 
     private func buildDashboardBundle(
@@ -2208,44 +2157,6 @@ public final class DatabaseManager: @unchecked Sendable {
             trendPoints: trendPoints, diagnostics: diag, closedLoop: closedLoop
         )
         return (snap, records)
-    }
-
-    private static func objectiveReviewCheckCandidateLogIds(
-        logs: [PracticeLog], errorAcc: ObjectiveErrorAccumulator, drillCounts: ReviewDrillCountsByTarget
-    ) -> [Int64] {
-        var ids: [Int64] = []
-        for log in logs where log.skill == .listening || log.skill == .reading {
-            let drillTotal = drillCounts.byLog[log.id]?.total ?? 0
-            if drillTotal > 0 { continue }
-            guard (errorAcc.wrongOrGuessedByLog[log.id] ?? 0) > 0 else { continue }
-            if (errorAcc.agyTypedByLog[log.id] ?? 0) > 0 { continue }
-            ids.append(log.id)
-        }
-        return ids
-    }
-
-    private func fetchExtraReviewedObjectiveLogIdsUnlocked(
-        candidateLogIds: [Int64], on conn: SQLiteConnection
-    ) throws -> Set<Int64> {
-        guard !candidateLogIds.isEmpty else { return [] }
-        var reviewed = Set<Int64>()
-        let chunkSize = 400
-        var offset = 0
-        while offset < candidateLogIds.count {
-            let end = min(offset + chunkSize, candidateLogIds.count)
-            let slice = Array(candidateLogIds[offset..<end])
-            let placeholders = Array(repeating: "?", count: slice.count).joined(separator: ",")
-            let sql = """
-            SELECT DISTINCT log_id FROM question_items
-            WHERE log_id IN (\(placeholders)) AND (is_correct = 0 OR is_guessed = 1)
-              AND (TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}'));
-            """
-            try conn.forEachRow(sql, slice, cacheable: false) { r in
-                reviewed.insert(r.i64(0))
-            }
-            offset = end
-        }
-        return reviewed
     }
 
     private func fetchSpeakingTurnClosedLoopInfoUnlocked(on conn: SQLiteConnection) throws -> SpeakingTurnClosedLoopInfo {
@@ -2298,20 +2209,55 @@ public final class DatabaseManager: @unchecked Sendable {
         return counts
     }
 
-    private func fetchStudyClipLoopProjectionsUnlocked(on conn: SQLiteConnection) throws -> [StudyClipLoopProjection] {
-        let sql = """
-        SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at
-        FROM study_clips;
-        """
-        return try conn.queryRows(sql) { r in
-            StudyClipLoopProjection(
-                isMastered: r.bool(0),
-                recallStreak: r.i(1),
-                lastRecalledAt: r.optStr(2),
-                masteredAt: r.optStr(3),
-                updatedAt: r.str(4)
-            )
+    private static let clipLoopSummarySQL = """
+    SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at FROM study_clips;
+    """
+
+    private func fetchDashboardClipLoopSummaryUnlocked(
+        now: Date, on conn: SQLiteConnection
+    ) throws -> DashboardClipLoopSummary {
+        guard let nowDay = StudyClipConsolidationEngine.currentLocalGregorianCivilDay(for: now) else {
+            let cal = Calendar.current
+            let projs = try conn.queryRows(Self.clipLoopSummarySQL) { r in
+                StudyClipLoopProjection(
+                    isMastered: r.bool(0), recallStreak: r.i(1),
+                    lastRecalledAt: r.optStr(2), masteredAt: r.optStr(3), updatedAt: r.str(4)
+                )
+            }
+            return StudyClipConsolidationEngine.computeLoopSummary(from: projs, now: now, calendar: cal)
         }
+        var total = 0
+        var mastered = 0
+        var unmastered = 0
+        var readyDue = 0
+        @inline(__always) func elapsedFromCol(_ stmt: OpaquePointer, _ col: Int32) -> Int? {
+            guard let ptr = sqlite3_column_text(stmt, col) else { return nil }
+            let len = Int(sqlite3_column_bytes(stmt, col))
+            return StudyClipConsolidationEngine.parseLocalGregorianCivilDay(utf8: ptr, count: len)
+                .map { max(0, nowDay - $0) }
+        }
+        try conn.forEachRow(Self.clipLoopSummarySQL) { r in
+            total += 1
+            if r.bool(0) {
+                mastered += 1
+                let el = elapsedFromCol(r.stmt, 2) ?? elapsedFromCol(r.stmt, 3) ?? elapsedFromCol(r.stmt, 4)
+                if let el, el >= StudyClipConsolidationEngine.longTermSpotCheckDays { readyDue += 1 }
+            } else {
+                unmastered += 1
+                let streak = r.i(1)
+                if streak <= 0 {
+                    readyDue += 1
+                } else {
+                    let required = (streak == 1 ? 2 : 7)
+                    let col: Int32 = sqlite3_column_type(r.stmt, 2) != SQLITE_NULL ? 2 : 4
+                    let el = elapsedFromCol(r.stmt, col)
+                    if el == nil || (el ?? 0) >= required { readyDue += 1 }
+                }
+            }
+        }
+        return DashboardClipLoopSummary(
+            readyDueCount: readyDue, unmasteredCount: unmastered, masteredCount: mastered, totalCount: total
+        )
     }
 
     private static func buildDashboardClosedLoopSummary(
@@ -2319,406 +2265,226 @@ public final class DatabaseManager: @unchecked Sendable {
         errorAcc: ObjectiveErrorAccumulator, inputs: DashboardClosedLoopInputs, now: Date
     ) -> DashboardClosedLoopSummary {
         struct PendingMember {
-            let skill: Skill
-            let recordId: Int64
-            let practicedDate: String
-            let unitSortOrder: Int
-            let sectionPart: Int?
-            let fallbackTitle: String
-            let drillPassed: Int
-            let drillTotal: Int
-            let drillSubmitted: Int
+            let skill: Skill, recordId: Int64, practicedDate: String, unitSortOrder: Int, sectionPart: Int?
+            let fallbackTitle: String, drillPassed: Int, drillTotal: Int, drillSubmitted: Int
             let pendingKind: DashboardPendingReviewKind?
         }
-        struct PendingGroupKey: Hashable {
-            let skill: Skill
-            let groupId: String
+        struct PendingGroupKey: Hashable { let skill: Skill, groupId: String }
+        struct PendingGroupBucket { let skill: Skill, groupId: String, title: String; var members: [PendingMember] = [] }
+        struct SkillVolumeAcc {
+            var named: [String: UInt8] = [:], complete = 0, standalone = 0
+            mutating func record(groupId: String?, mask: UInt8, required: UInt8, forceComplete: Bool = false) {
+                if let gid = groupId { named[gid, default: 0] |= mask }
+                else if forceComplete || (mask & required) == required { complete += 1 }
+                else { standalone += 1 }
+            }
+            func finish(skill: Skill, required: UInt8) -> DashboardSkillPracticeVolume {
+                var c = complete, ip = 0
+                for m in named.values { if (m & required) == required { c += 1 } else { ip += 1 } }
+                return DashboardSkillPracticeVolume(skill: skill, completeTestCount: c, inProgressTestCount: ip, standaloneCount: standalone)
+            }
         }
-        struct PendingGroupBucket {
-            let skill: Skill
-            let groupId: String
-            let title: String
-            var members: [PendingMember] = []
+        @inline(__always) func resolvePendingKind(
+            drill: (total: Int, passed: Int, submitted: Int), isGraded: Bool
+        ) -> DashboardPendingReviewKind? {
+            if drill.total > 0 { return drill.passed == drill.total ? nil : .pendingDrills }
+            return isGraded ? .missingDrills : .pendingGrading
         }
 
-        var listeningNamed: [String: UInt8] = [:]
-        var readingNamed: [String: UInt8] = [:]
-        var writingNamed: [String: UInt8] = [:]
-        var speakingNamed: [String: UInt8] = [:]
+        var lVol = SkillVolumeAcc(), rVol = SkillVolumeAcc(), wVol = SkillVolumeAcc(), sVol = SkillVolumeAcc()
+        var pendingGroups: [PendingGroupKey: PendingGroupBucket] = [:], standalonePending: [PendingMember] = []
 
-        var listeningComplete = 0, listeningStandalone = 0
-        var readingComplete = 0, readingStandalone = 0
-        var writingComplete = 0, writingStandalone = 0
-        var speakingComplete = 0, speakingStandalone = 0
-
-        var pendingGroups: [PendingGroupKey: PendingGroupBucket] = [:]
-        var standalonePending: [PendingMember] = []
-
-        func recordPendingMember(_ member: PendingMember, groupId: String?, groupTitle: String?) {
+        func addPending(
+            skill: Skill, recordId: Int64, practicedDate: String, unitSortOrder: Int, sectionPart: Int?,
+            fallbackTitle: String, groupId: String?, groupTitle: String?,
+            drill: (total: Int, passed: Int, submitted: Int), pendingKind: DashboardPendingReviewKind?
+        ) {
+            let m = PendingMember(
+                skill: skill, recordId: recordId, practicedDate: practicedDate, unitSortOrder: unitSortOrder,
+                sectionPart: sectionPart, fallbackTitle: fallbackTitle,
+                drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted, pendingKind: pendingKind
+            )
             if let groupId, let groupTitle {
-                let key = PendingGroupKey(skill: member.skill, groupId: groupId)
-                var bucket = pendingGroups[key] ?? PendingGroupBucket(skill: member.skill, groupId: groupId, title: groupTitle)
-                bucket.members.append(member)
+                let key = PendingGroupKey(skill: skill, groupId: groupId)
+                var bucket = pendingGroups[key] ?? PendingGroupBucket(skill: skill, groupId: groupId, title: groupTitle)
+                bucket.members.append(m)
                 pendingGroups[key] = bucket
-            } else if member.pendingKind != nil {
-                standalonePending.append(member)
+            } else if pendingKind != nil {
+                standalonePending.append(m)
             }
         }
 
-        // 1. Listening & Reading
         for log in chronologicalLogs where log.skill == .listening || log.skill == .reading {
-            let skill = log.skill
-            let requiredRange = (skill == .listening) ? 1...4 : 1...3
+            let skill = log.skill, requiredRange = (skill == .listening) ? 1...4 : 1...3
             let requiredMask: UInt8 = (skill == .listening) ? 0b1111 : 0b0111
             let info = ReviewRecordHierarchy.objectiveTestGroupInfo(testName: log.testName, skill: skill)
-
-            let coveredMask: UInt8
-            if !log.isSingleSectionDrill {
-                coveredMask = requiredMask
-            } else {
-                var mask: UInt8 = 0
+            var coveredMask: UInt8 = !log.isSingleSectionDrill ? requiredMask : 0
+            if log.isSingleSectionDrill {
                 if let compact = compactParts.counts(forLogId: log.id), compact.mask != 0 {
-                    for p in requiredRange {
-                        if let perf = compact.performance(forPart: p), perf.totalCount > 0 { mask |= UInt8(1 << (p - 1)) }
-                    }
+                    for p in requiredRange where (compact.performance(forPart: p)?.totalCount ?? 0) > 0 { coveredMask |= UInt8(1 << (p - 1)) }
                 }
-                if mask == 0 {
+                if coveredMask == 0 {
                     let breakdown = log.partBreakdown
                     let present = requiredRange.filter { breakdown["p\($0)"] != nil }
                     if !present.isEmpty && present.count < requiredRange.count {
-                        for p in present { mask |= UInt8(1 << (p - 1)) }
+                        for p in present { coveredMask |= UInt8(1 << (p - 1)) }
                     } else if present.count == requiredRange.count {
-                        if let sp = info.sectionPart, requiredRange.contains(sp) {
-                            mask |= UInt8(1 << (sp - 1))
-                        } else {
+                        if let sp = info.sectionPart, requiredRange.contains(sp) { coveredMask |= UInt8(1 << (sp - 1)) }
+                        else {
                             let nonZero = present.filter { (breakdown["p\($0)"] ?? 0) > 0 }
-                            for p in (nonZero.isEmpty ? present : nonZero) { mask |= UInt8(1 << (p - 1)) }
+                            for p in (nonZero.isEmpty ? present : nonZero) { coveredMask |= UInt8(1 << (p - 1)) }
                         }
-                    } else if let sp = info.sectionPart, requiredRange.contains(sp) {
-                        mask |= UInt8(1 << (sp - 1))
-                    }
+                    } else if let sp = info.sectionPart, requiredRange.contains(sp) { coveredMask |= UInt8(1 << (sp - 1)) }
                 }
-                coveredMask = mask
             }
-
-            if let gid = info.groupId {
-                if skill == .listening {
-                    listeningNamed[gid, default: 0] |= coveredMask
-                } else {
-                    readingNamed[gid, default: 0] |= coveredMask
-                }
-            } else if !log.isSingleSectionDrill || (coveredMask & requiredMask) == requiredMask {
-                if skill == .listening { listeningComplete += 1 } else { readingComplete += 1 }
+            if skill == .listening {
+                lVol.record(groupId: info.groupId, mask: coveredMask, required: requiredMask, forceComplete: !log.isSingleSectionDrill)
             } else {
-                if skill == .listening { listeningStandalone += 1 } else { readingStandalone += 1 }
+                rVol.record(groupId: info.groupId, mask: coveredMask, required: requiredMask, forceComplete: !log.isSingleSectionDrill)
             }
-
-            let drill = inputs.drillCounts.byLog[log.id] ?? (0, 0, 0)
-            let wrong = errorAcc.wrongOrGuessedByLog[log.id] ?? 0
-            let pendingKind: DashboardPendingReviewKind?
-            if drill.total > 0 && drill.passed == drill.total {
-                pendingKind = nil
-            } else if drill.total > 0 {
-                pendingKind = .pendingDrills
-            } else if wrong == 0 {
-                pendingKind = nil
-            } else {
-                let reviewed = (errorAcc.agyTypedByLog[log.id] ?? 0) > 0
-                    || inputs.extraReviewedObjectiveLogIds.contains(log.id)
-                pendingKind = reviewed ? .missingDrills : .pendingGrading
-            }
-            let targetPart = info.sectionPart.flatMap { requiredRange.contains($0) ? $0 : nil }
-            recordPendingMember(
-                PendingMember(
-                    skill: skill, recordId: log.id, practicedDate: log.practicedDate,
-                    unitSortOrder: info.unitSortOrder, sectionPart: targetPart, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
-                    pendingKind: pendingKind
-                ),
-                groupId: info.groupId, groupTitle: info.groupTitle
+            let drill = inputs.drillCounts.byLog[log.id] ?? (0, 0, 0), wrong = errorAcc.wrongOrGuessedByLog[log.id] ?? 0
+            let reviewed = (errorAcc.agyTypedByLog[log.id] ?? 0) > 0 || errorAcc.extraReviewedLogIds.contains(log.id)
+            addPending(
+                skill: skill, recordId: log.id, practicedDate: log.practicedDate, unitSortOrder: info.unitSortOrder,
+                sectionPart: info.sectionPart.flatMap { requiredRange.contains($0) ? $0 : nil },
+                fallbackTitle: info.fallbackTitle, groupId: info.groupId, groupTitle: info.groupTitle, drill: drill,
+                pendingKind: (drill.total == 0 && wrong == 0) ? nil : resolvePendingKind(drill: drill, isGraded: reviewed)
             )
         }
 
-        // 2. Writing
         for row in inputs.writingRows {
             let fp = row.captureFingerprint.trimmed
-            let linkedName = inputs.writingHints.nameBySubId[row.id]?.testName
-                ?? (!fp.isEmpty ? inputs.writingHints.nameByFP[fp]?.testName : nil)
+            let linkedName = inputs.writingHints.nameBySubId[row.id]?.testName ?? (!fp.isEmpty ? inputs.writingHints.nameByFP[fp]?.testName : nil)
             let reconciledName = ReviewRecordHierarchy.reconcileWritingTestName(
                 submissionTestName: row.rawTestName, linkedLogTestName: linkedName, taskType: row.taskType
             )
             let practicedDate = inputs.writingHints.dateBySubId[row.id]?.date
-                ?? (!fp.isEmpty ? inputs.writingHints.dateByFP[fp]?.date : nil)
-                ?? String(row.createdAt.prefix(10))
-            let info = ReviewRecordHierarchy.writingTestGroupInfo(
-                reconciledTestName: reconciledName, taskType: row.taskType, promptText: row.promptText
-            )
-
-            let bit: UInt8 = (row.taskType == .task1) ? 0b01 : 0b10
-            if let gid = info.groupId {
-                writingNamed[gid, default: 0] |= bit
-            } else {
-                writingStandalone += 1
-            }
-
+                ?? (!fp.isEmpty ? inputs.writingHints.dateByFP[fp]?.date : nil) ?? String(row.createdAt.prefix(10))
+            let info = ReviewRecordHierarchy.writingTestGroupInfo(reconciledTestName: reconciledName, taskType: row.taskType, promptText: row.promptText)
+            wVol.record(groupId: info.groupId, mask: row.taskType == .task1 ? 0b01 : 0b10, required: 0b11)
             let drill = inputs.drillCounts.byWriting[row.id] ?? (0, 0, 0)
-            let isGraded = row.status == .graded || row.hasReviewJSON || drill.total > 0
-            let pendingKind: DashboardPendingReviewKind?
-            if drill.total > 0 && drill.passed == drill.total {
-                pendingKind = nil
-            } else if drill.total > 0 {
-                pendingKind = .pendingDrills
-            } else if !isGraded {
-                pendingKind = .pendingGrading
-            } else {
-                pendingKind = .missingDrills
-            }
-            recordPendingMember(
-                PendingMember(
-                    skill: .writing, recordId: row.id, practicedDate: practicedDate,
-                    unitSortOrder: info.unitSortOrder, sectionPart: nil, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
-                    pendingKind: pendingKind
-                ),
-                groupId: info.groupId, groupTitle: info.groupTitle
+            addPending(
+                skill: .writing, recordId: row.id, practicedDate: practicedDate, unitSortOrder: info.unitSortOrder,
+                sectionPart: nil, fallbackTitle: info.fallbackTitle, groupId: info.groupId, groupTitle: info.groupTitle,
+                drill: drill, pendingKind: resolvePendingKind(drill: drill, isGraded: row.status == .graded || row.hasReviewJSON || drill.total > 0)
             )
         }
 
-        // 3. Speaking
         for row in inputs.speakingRows {
-            let (info, parsedSlots) = ReviewRecordHierarchy.speakingTestGroupInfo(
-                topicTitle: row.topicTitle, partScope: row.partScope
-            )
-            let turnParts = inputs.speakingTurnInfo.turnPartsBySession[row.id] ?? []
-            let coveredSlots = parsedSlots.union(turnParts)
+            let (info, parsedSlots) = ReviewRecordHierarchy.speakingTestGroupInfo(topicTitle: row.topicTitle, partScope: row.partScope)
+            let coveredSlots = parsedSlots.union(inputs.speakingTurnInfo.turnPartsBySession[row.id] ?? [])
             var coveredMask: UInt8 = 0
             for p in 1...3 where coveredSlots.contains(p) { coveredMask |= UInt8(1 << (p - 1)) }
-
-            if let gid = info.groupId {
-                speakingNamed[gid, default: 0] |= coveredMask
-            } else if (coveredMask & 0b111) == 0b111 {
-                speakingComplete += 1
-            } else {
-                speakingStandalone += 1
-            }
-
+            sVol.record(groupId: info.groupId, mask: coveredMask, required: 0b111)
             let drill = inputs.drillCounts.bySpeaking[row.id] ?? (0, 0, 0)
-            let isGraded = row.status == .graded || row.hasReviewJSON
-                || inputs.speakingTurnInfo.analyzedSessions.contains(row.id) || drill.total > 0
-            let pendingKind: DashboardPendingReviewKind?
-            if drill.total > 0 && drill.passed == drill.total {
-                pendingKind = nil
-            } else if drill.total > 0 {
-                pendingKind = .pendingDrills
-            } else if !isGraded {
-                pendingKind = .pendingGrading
-            } else {
-                pendingKind = .missingDrills
-            }
-            recordPendingMember(
-                PendingMember(
-                    skill: .speaking, recordId: row.id, practicedDate: row.practicedDate,
-                    unitSortOrder: info.unitSortOrder, sectionPart: nil, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
-                    pendingKind: pendingKind
-                ),
-                groupId: info.groupId, groupTitle: info.groupTitle
+            let isGraded = row.status == .graded || row.hasReviewJSON || inputs.speakingTurnInfo.analyzedSessions.contains(row.id) || drill.total > 0
+            addPending(
+                skill: .speaking, recordId: row.id, practicedDate: row.practicedDate, unitSortOrder: info.unitSortOrder,
+                sectionPart: nil, fallbackTitle: info.fallbackTitle, groupId: info.groupId, groupTitle: info.groupTitle,
+                drill: drill, pendingKind: resolvePendingKind(drill: drill, isGraded: isGraded)
             )
         }
 
-        // Finalize per-skill practice volume
-        func tallyNamed(_ masks: [String: UInt8], requiredMask: UInt8) -> (complete: Int, inProgress: Int) {
-            var complete = 0
-            var inProgress = 0
-            for mask in masks.values {
-                if (mask & requiredMask) == requiredMask { complete += 1 } else { inProgress += 1 }
-            }
-            return (complete, inProgress)
+        let bySkill = [
+            lVol.finish(skill: .listening, required: 0b1111), rVol.finish(skill: .reading, required: 0b0111),
+            wVol.finish(skill: .writing, required: 0b0011), sVol.finish(skill: .speaking, required: 0b0111),
+        ]
+        let volume = DashboardPracticeVolume(totalCompleteTests: bySkill.reduce(0) { $0 + $1.completeTestCount }, bySkill: bySkill)
+
+        @inline(__always) func kindRank(_ k: DashboardPendingReviewKind) -> Int {
+            k == .pendingDrills ? 0 : (k == .pendingGrading ? 1 : 2)
         }
-
-        let lTally = tallyNamed(listeningNamed, requiredMask: 0b1111)
-        let rTally = tallyNamed(readingNamed, requiredMask: 0b0111)
-        let wTally = tallyNamed(writingNamed, requiredMask: 0b0011)
-        let sTally = tallyNamed(speakingNamed, requiredMask: 0b0111)
-
-        listeningComplete += lTally.complete
-        readingComplete += rTally.complete
-        writingComplete += wTally.complete
-        speakingComplete += sTally.complete
-
-        let volume = DashboardPracticeVolume(
-            totalCompleteTests: listeningComplete + readingComplete + writingComplete + speakingComplete,
-            bySkill: [
-                DashboardSkillPracticeVolume(
-                    skill: .listening, completeTestCount: listeningComplete,
-                    inProgressTestCount: lTally.inProgress, standaloneCount: listeningStandalone
-                ),
-                DashboardSkillPracticeVolume(
-                    skill: .reading, completeTestCount: readingComplete,
-                    inProgressTestCount: rTally.inProgress, standaloneCount: readingStandalone
-                ),
-                DashboardSkillPracticeVolume(
-                    skill: .writing, completeTestCount: writingComplete,
-                    inProgressTestCount: wTally.inProgress, standaloneCount: writingStandalone
-                ),
-                DashboardSkillPracticeVolume(
-                    skill: .speaking, completeTestCount: speakingComplete,
-                    inProgressTestCount: sTally.inProgress, standaloneCount: speakingStandalone
-                ),
-            ]
-        )
-
-        // Finalize Option B pending review queue (zero truncation)
-        @inline(__always) func kindRank(_ kind: DashboardPendingReviewKind) -> Int {
-            switch kind {
-            case .pendingDrills: return 0
-            case .pendingGrading: return 1
-            case .missingDrills: return 2
-            }
-        }
-        @inline(__always) func skillOrder(_ skill: Skill) -> Int {
-            switch skill {
-            case .listening: return 0
-            case .reading: return 1
-            case .writing: return 2
-            case .speaking: return 3
-            }
+        @inline(__always) func skillOrder(_ s: Skill) -> Int {
+            switch s { case .listening: return 0; case .reading: return 1; case .writing: return 2; case .speaking: return 3 }
         }
 
         var sortablePending: [(item: DashboardPendingReviewItem, latestRecordId: Int64)] = []
         sortablePending.reserveCapacity(pendingGroups.count + standalonePending.count)
 
         for bucket in pendingGroups.values {
-            let pendingMembers = bucket.members.filter { $0.pendingKind != nil }.sorted { lhs, rhs in
-                if lhs.unitSortOrder != rhs.unitSortOrder { return lhs.unitSortOrder < rhs.unitSortOrder }
-                if lhs.practicedDate != rhs.practicedDate { return lhs.practicedDate > rhs.practicedDate }
-                return lhs.recordId > rhs.recordId
+            let pendingMembers = bucket.members.filter { $0.pendingKind != nil }.sorted { l, r in
+                if l.unitSortOrder != r.unitSortOrder { return l.unitSortOrder < r.unitSortOrder }
+                if l.practicedDate != r.practicedDate { return l.practicedDate > r.practicedDate }
+                return l.recordId > r.recordId
             }
             guard !pendingMembers.isEmpty,
                   let winningKind = pendingMembers.compactMap(\.pendingKind).min(by: { kindRank($0) < kindRank($1) }),
                   let target = pendingMembers.first(where: { $0.pendingKind == winningKind })
             else { continue }
-
-            let passedDrills = bucket.members.reduce(0) { $0 + $1.drillPassed }
-            let totalDrills = bucket.members.reduce(0) { $0 + $1.drillTotal }
-            let submittedDrills = bucket.members.reduce(0) { $0 + $1.drillSubmitted }
-            var latestDate = target.practicedDate
-            var latestRecordId = target.recordId
+            var passed = 0, total = 0, submitted = 0, latestDate = target.practicedDate, latestId = target.recordId
             for m in bucket.members {
-                if m.practicedDate > latestDate || (m.practicedDate == latestDate && m.recordId > latestRecordId) {
-                    latestDate = m.practicedDate
-                    latestRecordId = m.recordId
+                passed += m.drillPassed; total += m.drillTotal; submitted += m.drillSubmitted
+                if m.practicedDate > latestDate || (m.practicedDate == latestDate && m.recordId > latestId) {
+                    latestDate = m.practicedDate; latestId = m.recordId
                 }
             }
-            let item = DashboardPendingReviewItem(
-                id: "\(bucket.skill.rawValue)::\(bucket.groupId)",
-                skill: bucket.skill,
-                title: bucket.title,
-                kind: winningKind,
-                passedDrillCount: passedDrills,
-                totalDrillCount: totalDrills,
-                submittedDrillCount: submittedDrills,
-                pendingUnitCount: pendingMembers.count,
-                totalUnitCount: bucket.members.count,
-                latestPracticedDate: latestDate,
-                targetRecordId: target.recordId,
-                targetPreferredPart: target.sectionPart
-            )
-            sortablePending.append((item, latestRecordId))
+            sortablePending.append((DashboardPendingReviewItem(
+                id: "\(bucket.skill.rawValue)::\(bucket.groupId)", skill: bucket.skill, title: bucket.title, kind: winningKind,
+                passedDrillCount: passed, totalDrillCount: total, submittedDrillCount: submitted,
+                pendingUnitCount: pendingMembers.count, totalUnitCount: bucket.members.count,
+                latestPracticedDate: latestDate, targetRecordId: target.recordId, targetPreferredPart: target.sectionPart
+            ), latestId))
         }
 
         for m in standalonePending {
             guard let kind = m.pendingKind else { continue }
-            let item = DashboardPendingReviewItem(
-                id: "\(m.skill.rawValue)::record:\(m.recordId)",
-                skill: m.skill,
-                title: m.fallbackTitle,
-                kind: kind,
-                passedDrillCount: m.drillPassed,
-                totalDrillCount: m.drillTotal,
-                submittedDrillCount: m.drillSubmitted,
-                pendingUnitCount: 1,
-                totalUnitCount: 1,
-                latestPracticedDate: m.practicedDate,
-                targetRecordId: m.recordId,
-                targetPreferredPart: m.sectionPart
-            )
-            sortablePending.append((item, m.recordId))
+            sortablePending.append((DashboardPendingReviewItem(
+                id: "\(m.skill.rawValue)::record:\(m.recordId)", skill: m.skill, title: m.fallbackTitle, kind: kind,
+                passedDrillCount: m.drillPassed, totalDrillCount: m.drillTotal, submittedDrillCount: m.drillSubmitted,
+                pendingUnitCount: 1, totalUnitCount: 1, latestPracticedDate: m.practicedDate,
+                targetRecordId: m.recordId, targetPreferredPart: m.sectionPart
+            ), m.recordId))
         }
 
-        sortablePending.sort { lhs, rhs in
-            let lr = kindRank(lhs.item.kind), rr = kindRank(rhs.item.kind)
+        sortablePending.sort { l, r in
+            let lr = kindRank(l.item.kind), rr = kindRank(r.item.kind)
             if lr != rr { return lr < rr }
-            if lhs.item.latestPracticedDate != rhs.item.latestPracticedDate {
-                return lhs.item.latestPracticedDate > rhs.item.latestPracticedDate
-            }
-            if lhs.latestRecordId != rhs.latestRecordId { return lhs.latestRecordId > rhs.latestRecordId }
-            let ls = skillOrder(lhs.item.skill), rs = skillOrder(rhs.item.skill)
-            if ls != rs { return ls < rs }
-            return lhs.item.id < rhs.item.id
+            if l.item.latestPracticedDate != r.item.latestPracticedDate { return l.item.latestPracticedDate > r.item.latestPracticedDate }
+            if l.latestRecordId != r.latestRecordId { return l.latestRecordId > r.latestRecordId }
+            let ls = skillOrder(l.item.skill), rs = skillOrder(r.item.skill)
+            return ls != rs ? ls < rs : l.item.id < r.item.id
         }
 
-        let clipLoop = StudyClipConsolidationEngine.computeLoopSummary(from: inputs.clipProjections, now: now)
         return DashboardClosedLoopSummary(
-            practiceVolume: volume,
-            pendingReviews: sortablePending.map(\.item),
-            pendingCaptureCount: inputs.pendingCaptureCount,
-            clipLoop: clipLoop
+            practiceVolume: volume, pendingReviews: sortablePending.map(\.item),
+            pendingCaptureCount: inputs.pendingCaptureCount, clipLoop: inputs.clipLoop
         )
     }
 
     private func loadDashboardSerialUnlocked(
         now: Date, includeClosedLoop: Bool, on conn: SQLiteConnection
     ) throws -> (snapshot: DashboardSnapshot, settings: [String: String], records: [OfficialBandRecord]) {
-        let settingsMap = try fetchSettingsUnlocked(on: conn)
         let maxLogId = (try? conn.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
         let compactParts = try fetchCompactItemPartsTableUnlocked(maxLogId: maxLogId, on: conn)
         let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: maxLogId, compactParts: compactParts, dashboardMode: true, on: conn)
-        let errorAcc = try accumulateObjectiveErrorCountsUnlocked(
-            minExclusive: nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn
-        )
-        let writing = try fetchWritingDiagnosticsAndRowsUnlocked(includeRows: includeClosedLoop, on: conn)
-        let speaking = try fetchSpeakingDiagnosticsAndRowsUnlocked(limit: 5, includeRows: includeClosedLoop, on: conn)
-        let speakingPartScopes = includeClosedLoop
-            ? speaking.partScopes
-            : try resolveSpeakingPartScopesUnlocked(
-                for: thin.logs, preloaded: speaking.partScopes, hasLinkedSpeaking: thin.hasLinkedSpeaking, on: conn
-            )
-        let writingTaskTypes: [Int64: WritingTaskType] = if includeClosedLoop {
-            writing.taskTypes
-        } else if thin.hasLinkedWritingWithoutInlineTask {
-            try fetchWritingTaskTypesUnlocked(on: conn)
-        } else {
-            [:]
-        }
-        let closedLoopInputs: DashboardClosedLoopInputs?
+        let errorAcc = try accumulateObjectiveErrorCountsUnlocked(minExclusive: nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn)
         if includeClosedLoop {
-            let speakingTurnInfo = try fetchSpeakingTurnClosedLoopInfoUnlocked(on: conn)
-            let drillCounts = try fetchReviewDrillCountsByTargetUnlocked(on: conn)
-            let clipProjections = try fetchStudyClipLoopProjectionsUnlocked(on: conn)
-            let pending = try countPendingRawCapturesUnlocked(on: conn)
-            let candidateLogIds = Self.objectiveReviewCheckCandidateLogIds(
-                logs: thin.logs, errorAcc: errorAcc, drillCounts: drillCounts
+            let aux = try fetchDashboardAuxUnlocked(now: now, includeClipLoop: true, on: conn)
+            let closedLoopInputs = DashboardClosedLoopInputs(
+                writingHints: thin.writingHints, writingRows: aux.writing.rows, speakingRows: aux.speaking.rows,
+                speakingTurnInfo: aux.speakingTurnInfo, drillCounts: aux.drillCounts,
+                clipLoop: aux.clipLoop ?? .empty, pendingCaptureCount: aux.pendingCount
             )
-            let extraReviewed = try fetchExtraReviewedObjectiveLogIdsUnlocked(candidateLogIds: candidateLogIds, on: conn)
-            closedLoopInputs = DashboardClosedLoopInputs(
-                writingHints: thin.writingHints,
-                writingRows: writing.rows,
-                speakingRows: speaking.rows,
-                speakingTurnInfo: speakingTurnInfo,
-                drillCounts: drillCounts,
-                clipProjections: clipProjections,
-                pendingCaptureCount: pending,
-                extraReviewedObjectiveLogIds: extraReviewed
+            let built = try buildDashboardBundle(
+                settingsMap: aux.settingsMap, chronologicalLogs: thin.logs, compactParts: compactParts,
+                speakingPartScopes: aux.speaking.partScopes, writingTaskTypes: aux.writing.taskTypes, errorAcc: errorAcc,
+                writing: (aux.writing.criteria, aux.writing.tasks), speaking: (aux.speaking.criteria, aux.speaking.recent),
+                closedLoopInputs: closedLoopInputs, now: now
             )
-        } else {
-            closedLoopInputs = nil
+            return (built.snapshot, aux.settingsMap, built.records)
         }
+        let settingsMap = try fetchSettingsUnlocked(on: conn)
+        let writing = try fetchWritingDiagnosticsAndRowsUnlocked(includeRows: false, on: conn)
+        let speaking = try fetchSpeakingDiagnosticsAndRowsUnlocked(limit: 5, includeRows: false, on: conn)
+        let speakingPartScopes = try resolveSpeakingPartScopesUnlocked(
+            for: thin.logs, preloaded: speaking.partScopes, hasLinkedSpeaking: thin.hasLinkedSpeaking, on: conn
+        )
+        let writingTaskTypes = thin.hasLinkedWritingWithoutInlineTask ? try fetchWritingTaskTypesUnlocked(on: conn) : [:]
         let built = try buildDashboardBundle(
             settingsMap: settingsMap, chronologicalLogs: thin.logs, compactParts: compactParts,
             speakingPartScopes: speakingPartScopes, writingTaskTypes: writingTaskTypes, errorAcc: errorAcc,
             writing: (writing.criteria, writing.tasks), speaking: (speaking.criteria, speaking.recent),
-            closedLoopInputs: closedLoopInputs, now: now
+            closedLoopInputs: nil, now: now
         )
         return (built.snapshot, settingsMap, built.records)
     }
@@ -2726,33 +2492,51 @@ public final class DatabaseManager: @unchecked Sendable {
     public func fetchDashboardSnapshot(now: Date = Date()) throws -> DashboardSnapshot {
         let dayKey = Self.localDayBucket(for: now)
         let domains = CacheDomain.dashboardReadDomains
-        switch checkCache(domains: domains, { $0.dashboardSnapshots[dayKey] }) {
-        case .hit(let cached): return cached
-        case .miss(let readEpochs, let canCache):
-            if canCache && !isInMemoryDatabase,
-               let parallel = try fetchDashboardSnapshotParallelIfEligible(
-                   now: now, dayKey: dayKey, domains: domains, readEpochs: readEpochs
-               )
-            {
-                return parallel
-            }
-            let payload = try performReadTx { try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, on: $0) }
-            if canCache {
-                commitDashboardCache(
-                    snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
-                    dayKey: dayKey, domains: domains, readEpochs: readEpochs
+        let state = inspectCache(domains: domains) { cache, _ in
+            (cache.dashboardSnapshots[dayKey], cache.dashboardCoreSnapshots[dayKey])
+        }
+        if let hit = state.value?.0 {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+            return hit
+        }
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
+        if let core = state.value?.1 {
+            let clipLoop = try performRead { try fetchDashboardClipLoopSummaryUnlocked(now: now, on: $0) }
+            let merged = DashboardSnapshot(
+                config: core.config, countdownDays: core.countdownDays,
+                overallResult: core.overallResult, trendPoints: core.trendPoints,
+                diagnostics: core.diagnostics,
+                closedLoop: DashboardClosedLoopSummary(
+                    practiceVolume: core.closedLoop.practiceVolume,
+                    pendingReviews: core.closedLoop.pendingReviews,
+                    pendingCaptureCount: core.closedLoop.pendingCaptureCount,
+                    clipLoop: clipLoop
                 )
+            )
+            if state.canCache {
+                commitCache(domains: domains, readEpochs: state.epochs) { cache in
+                    ReadCache.insertBounded(merged, forKey: dayKey, into: &cache.dashboardSnapshots, limit: ReadCache.maxDashboardEntries)
+                }
             }
-            return payload.snapshot
+            return merged
         }
-    }
-
-    private func fetchCompactLogSkillTableUnlocked(maxLogId: Int64, on conn: SQLiteConnection) throws -> CompactLogSkillTable {
-        var table = CompactLogSkillTable(maxLogId: maxLogId)
-        try conn.forEachRow("SELECT id, skill FROM practice_logs;") {
-            if let skill = $0.skill(1) { table.set(skill, forLogId: $0.i64(0)) }
+        let readEpochs = state.epochs
+        let canCache = state.canCache
+        if canCache && !isInMemoryDatabase,
+           let parallel = try fetchDashboardSnapshotParallelIfEligible(
+               now: now, dayKey: dayKey, domains: domains, readEpochs: readEpochs
+           )
+        {
+            return parallel
         }
-        return table
+        let payload = try performReadTx { try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, on: $0) }
+        if canCache {
+            commitDashboardCache(
+                snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
+                dayKey: dayKey, domains: domains, readEpochs: readEpochs
+            )
+        }
+        return payload.snapshot
     }
 
     private func fetchDashboardSnapshotParallelIfEligible(
@@ -2760,92 +2544,62 @@ public final class DatabaseManager: @unchecked Sendable {
     ) throws -> DashboardSnapshot? {
         try performRead { conn0 -> DashboardSnapshot? in
             let maxLogId = (try? conn0.queryInt64(Self.maxPracticeLogIdSQL)) ?? 0
-            guard maxLogId >= 30 else { return nil }
-            let slots = acquireExtraReadSlots(maxExtra: maxLogId >= 100 ? 3 : 2)
-            guard !slots.isEmpty else { return nil }
-            let group = DispatchGroup()
-            let mid = maxLogId / 2
-            let splitParts = maxLogId >= 100 && slots.count >= 2
-            let partSlots = Array(slots.prefix(splitParts ? 2 : 1))
-            let partBoxes = fanOutReadSlots(partSlots, group: group) { idx, conn in
-                try self.fetchCompactItemPartsRangeUnlocked(
-                    minExclusive: splitParts && idx == 1 ? mid : nil, maxInclusive: splitParts && idx == 0 ? mid : nil, on: conn
+            let slots = maxLogId >= 30 ? acquireExtraReadSlots(maxExtra: 3) : []
+            if slots.isEmpty {
+                let payload = try inReadTransaction(on: conn0) { try loadDashboardSerialUnlocked(now: now, includeClosedLoop: true, on: conn0) }
+                commitDashboardCache(
+                    snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
+                    dayKey: dayKey, domains: domains, readEpochs: readEpochs
                 )
+                return payload.snapshot
             }
-            let splitErrors = slots.count >= 3
-            let errSlot: ReadPoolSlot? = splitErrors ? slots[2] : (!splitParts && slots.count >= 2 ? slots[1] : nil)
-            let errorsBox = errSlot.map { slot in
+            let group = DispatchGroup()
+            let partsBox = dispatchReadSlot(slots[0], group: group) { conn in
+                try self.fetchCompactItemPartsTableUnlocked(maxLogId: maxLogId, on: conn)
+            }
+            let auxSlot: ReadPoolSlot? = slots.count >= 2 ? slots[1] : nil
+            let clipSlot: ReadPoolSlot? = slots.count >= 3 ? slots[2] : nil
+            let clipBox = clipSlot.map { slot in
                 dispatchReadSlot(slot, group: group) { conn in
-                    try self.inReadTransaction(on: conn) {
-                        let skills = try self.fetchCompactLogSkillTableUnlocked(maxLogId: maxLogId, on: conn)
-                        return try self.accumulateObjectiveErrorCountsUnlocked(
-                            minExclusive: nil, maxInclusive: splitErrors ? mid : nil, logSkillTable: skills, on: conn
-                        )
-                    }
+                    try self.fetchDashboardClipLoopSummaryUnlocked(now: now, on: conn)
+                }
+            }
+            let auxBox = auxSlot.map { slot in
+                dispatchReadSlot(slot, group: group) { conn in
+                    try self.inReadTransaction(on: conn) { try self.fetchDashboardAuxUnlocked(now: now, includeClipLoop: clipSlot == nil, on: conn) }
                 }
             }
             let conn0Outcome = Result {
                 try inReadTransaction(on: conn0) {
-                    let settingsMap = try fetchSettingsUnlocked(on: conn0)
-                    let thin = try fetchThinPracticeLogsAscUnlocked(
-                        maxLogIdHint: maxLogId, compactParts: nil, dashboardMode: true, on: conn0
-                    )
-                    let localErr = (splitErrors || errSlot == nil)
-                        ? try accumulateObjectiveErrorCountsUnlocked(
-                            minExclusive: splitErrors ? mid : nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn0
-                        ) : nil
-                    let writing = try fetchWritingDiagnosticsAndRowsUnlocked(includeRows: true, on: conn0)
-                    let speaking = try fetchSpeakingDiagnosticsAndRowsUnlocked(limit: 5, includeRows: true, on: conn0)
-                    let speakingTurnInfo = try fetchSpeakingTurnClosedLoopInfoUnlocked(on: conn0)
-                    let drillCounts = try fetchReviewDrillCountsByTargetUnlocked(on: conn0)
-                    let clipProjections = try fetchStudyClipLoopProjectionsUnlocked(on: conn0)
-                    let pendingCount = try countPendingRawCapturesUnlocked(on: conn0)
-                    return (
-                        settingsMap: settingsMap, rawLogs: thin.logs, writingHints: thin.writingHints,
-                        localErrors: localErr,
-                        speakingPartScopes: speaking.partScopes, writingTaskTypes: writing.taskTypes,
-                        writing: (writing.criteria, writing.tasks), writingRows: writing.rows,
-                        speaking: (speaking.criteria, speaking.recent), speakingRows: speaking.rows,
-                        speakingTurnInfo: speakingTurnInfo, drillCounts: drillCounts,
-                        clipProjections: clipProjections, pendingCount: pendingCount
-                    )
+                    let thin = try fetchThinPracticeLogsAscUnlocked(maxLogIdHint: maxLogId, compactParts: nil, dashboardMode: true, on: conn0)
+                    let errorAcc = try accumulateObjectiveErrorCountsUnlocked(minExclusive: nil, maxInclusive: nil, logSkillTable: thin.skillTable, on: conn0)
+                    let inlineAux = auxSlot == nil ? try fetchDashboardAuxUnlocked(now: now, includeClipLoop: true, on: conn0) : nil
+                    return (thin: thin, errorAcc: errorAcc, aux: inlineAux)
                 }
             }
             group.wait()
 
             let main = try conn0Outcome.get()
-            guard let partChunks = try Self.unwrapReadBoxes(partBoxes) else { return nil }
-            let compactParts = Self.assembleCompactParts(maxLogId: maxLogId, chunks: partChunks)
-            var errorAcc = main.localErrors ?? ObjectiveErrorAccumulator()
-            if let errorsBox {
-                guard let v = errorsBox.value else { return nil }
-                if main.localErrors != nil { errorAcc.merge(try v.get()) } else { errorAcc = try v.get() }
-            } else if main.localErrors == nil {
-                return nil
-            }
-            var logs = main.rawLogs
+            guard let compactParts = try partsBox.value?.get(),
+                  let aux = try auxBox?.value?.get() ?? main.aux,
+                  let clipLoop = try clipBox?.value?.get() ?? aux.clipLoop
+            else { return nil }
+
+            var logs = main.thin.logs
             Self.backfillZeroTotalQuestions(&logs, from: compactParts)
-            let candidateLogIds = Self.objectiveReviewCheckCandidateLogIds(
-                logs: logs, errorAcc: errorAcc, drillCounts: main.drillCounts
-            )
-            let extraReviewed = try fetchExtraReviewedObjectiveLogIdsUnlocked(candidateLogIds: candidateLogIds, on: conn0)
             let closedLoopInputs = DashboardClosedLoopInputs(
-                writingHints: main.writingHints,
-                writingRows: main.writingRows,
-                speakingRows: main.speakingRows,
-                speakingTurnInfo: main.speakingTurnInfo,
-                drillCounts: main.drillCounts,
-                clipProjections: main.clipProjections,
-                pendingCaptureCount: main.pendingCount,
-                extraReviewedObjectiveLogIds: extraReviewed
+                writingHints: main.thin.writingHints, writingRows: aux.writing.rows, speakingRows: aux.speaking.rows,
+                speakingTurnInfo: aux.speakingTurnInfo, drillCounts: aux.drillCounts,
+                clipLoop: clipLoop, pendingCaptureCount: aux.pendingCount
             )
             let built = try buildDashboardBundle(
-                settingsMap: main.settingsMap, chronologicalLogs: logs, compactParts: compactParts,
-                speakingPartScopes: main.speakingPartScopes, writingTaskTypes: main.writingTaskTypes, errorAcc: errorAcc,
-                writing: main.writing, speaking: main.speaking, closedLoopInputs: closedLoopInputs, now: now
+                settingsMap: aux.settingsMap, chronologicalLogs: logs, compactParts: compactParts,
+                speakingPartScopes: aux.speaking.partScopes, writingTaskTypes: aux.writing.taskTypes, errorAcc: main.errorAcc,
+                writing: (aux.writing.criteria, aux.writing.tasks), speaking: (aux.speaking.criteria, aux.speaking.recent),
+                closedLoopInputs: closedLoopInputs, now: now
             )
             return commitDashboardCache(
-                snapshot: built.snapshot, settings: main.settingsMap, officialRecords: built.records,
+                snapshot: built.snapshot, settings: aux.settingsMap, officialRecords: built.records,
                 dayKey: dayKey, domains: domains, readEpochs: readEpochs
             ) ? built.snapshot : nil
         }
@@ -2906,6 +2660,34 @@ public final class DatabaseManager: @unchecked Sendable {
     private static let itemPartPerformancesLowerSQL = "\(itemPartBaseSQL) WHERE log_id <= ? GROUP BY log_id, part;"
     private static let itemPartPerformancesMidSQL = "\(itemPartBaseSQL) WHERE log_id > ? AND log_id <= ? GROUP BY log_id, part;"
     private static let itemPartPerformancesUpperSQL = "\(itemPartBaseSQL) WHERE log_id > ? GROUP BY log_id, part;"
+    private static let itemPartForSingleLogSQL = "SELECT part, COUNT(*), SUM(is_correct) FROM question_items WHERE log_id = ? GROUP BY part;"
+
+    private func fetchCompactItemPartsForLogsUnlocked(
+        logIds: [Int64], maxLogId: Int64, on conn: SQLiteConnection
+    ) throws -> CompactItemPartsTable {
+        var table = CompactItemPartsTable(maxLogId: maxLogId)
+        try conn.withStatement(Self.itemPartForSingleLogSQL) { stmt in
+            let r = SQLiteRow(stmt: stmt)
+            for lid in logIds {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                bindParams(stmt, lid)
+                var counts = CompactPartCounts()
+                while true {
+                    let rc = Self.stepWithRetry(stmt, owner: self, sql: Self.itemPartForSingleLogSQL)
+                    if rc == SQLITE_ROW { counts.add(part: r.i(0), correct: r.i(2), total: r.i(1)) }
+                    else if rc == SQLITE_DONE { break }
+                    else {
+                        throw DatabaseError.executionFailed(
+                            sql: Self.itemPartForSingleLogSQL, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode()
+                        )
+                    }
+                }
+                if !counts.isEmpty { table.set(counts, forLogId: lid) }
+            }
+        }
+        return table
+    }
 
     private func fetchCompactItemPartsTableUnlocked(maxLogId: Int64, on conn: SQLiteConnection) throws -> CompactItemPartsTable {
         Self.assembleCompactParts(
@@ -2990,8 +2772,11 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    private static let wrongOrGuessedBaseSQL =
-        "SELECT log_id, is_guessed, agy_error_type, auto_error_type FROM question_items WHERE (is_correct = 0 OR is_guessed = 1)"
+    private static let wrongOrGuessedBaseSQL = """
+    SELECT log_id, is_guessed, agy_error_type, auto_error_type,
+           (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)
+    FROM question_items WHERE (is_correct = 0 OR is_guessed = 1)
+    """
     private static let partialWrongOrGuessedErrorsSQL = "\(wrongOrGuessedBaseSQL);"
     private static let partialWrongOrGuessedErrorsLowerSQL = "\(wrongOrGuessedBaseSQL) AND log_id <= ?;"
     private static let partialWrongOrGuessedErrorsUpperSQL = "\(wrongOrGuessedBaseSQL) AND log_id > ?;"
@@ -3038,12 +2823,14 @@ public final class DatabaseManager: @unchecked Sendable {
         var reading = Bucket()
         var wrongOrGuessedByLog: [Int64: Int] = [:]
         var agyTypedByLog: [Int64: Int] = [:]
+        var extraReviewedLogIds: Set<Int64> = []
 
         mutating func merge(_ other: ObjectiveErrorAccumulator) {
             listening.merge(other.listening)
             reading.merge(other.reading)
             for (k, v) in other.wrongOrGuessedByLog { wrongOrGuessedByLog[k, default: 0] += v }
             for (k, v) in other.agyTypedByLog { agyTypedByLog[k, default: 0] += v }
+            extraReviewedLogIds.formUnion(other.extraReviewedLogIds)
         }
     }
 
@@ -3070,6 +2857,7 @@ public final class DatabaseManager: @unchecked Sendable {
             }
             guard lastSkillCode == 1 || lastSkillCode == 2 else { return }
             acc.wrongOrGuessedByLog[logId, default: 0] += 1
+            if r.bool(4) { acc.extraReviewedLogIds.insert(logId) }
             let agySlot = Self.trimmedSQLiteErrorCodeSlot(r.stmt, index: 2)
             if agySlot != nil { acc.agyTypedByLog[logId, default: 0] += 1 }
             let resolved = agySlot
@@ -3122,6 +2910,14 @@ public final class DatabaseManager: @unchecked Sendable {
         (0..<4).map { counts[$0] > 0 ? sums[$0] / Double(counts[$0]) : 0.0 }
     }
 
+    @inline(__always)
+    private static func accumulateFourCriteria(_ vals: (Double?, Double?, Double?, Double?), sums: inout [Double], counts: inout [Int]) {
+        if let v = vals.0, v.isFinite { sums[0] += v; counts[0] += 1 }
+        if let v = vals.1, v.isFinite { sums[1] += v; counts[1] += 1 }
+        if let v = vals.2, v.isFinite { sums[2] += v; counts[2] += 1 }
+        if let v = vals.3, v.isFinite { sums[3] += v; counts[3] += 1 }
+    }
+
     private func fetchWritingDiagnosticsAndRowsUnlocked(
         includeRows: Bool, on conn: SQLiteConnection
     ) throws -> (
@@ -3133,20 +2929,13 @@ public final class DatabaseManager: @unchecked Sendable {
             return (diag.criteria, diag.tasks, [], [:])
         }
         let sql = """
-        SELECT id, task_type, test_name, prompt_text, status,
-               band_overall, tr_score, cc_score, lr_score, gra_score,
-               CASE WHEN TRIM(review_json) NOT IN ('', '{}') THEN 1 ELSE 0 END,
-               created_at, capture_fingerprint
-        FROM writing_submissions
-        ORDER BY created_at DESC, id DESC;
+        SELECT id, task_type, test_name, prompt_text, status, band_overall, tr_score, cc_score, lr_score, gra_score,
+               CASE WHEN TRIM(review_json) NOT IN ('', '{}') THEN 1 ELSE 0 END, created_at, capture_fingerprint
+        FROM writing_submissions ORDER BY created_at DESC, id DESC;
         """
-        var totalGraded = 0
-        var sums = [0.0, 0.0, 0.0, 0.0]
-        var counts = [0, 0, 0, 0]
-        var bandSums: [WritingTaskType: Double] = [:]
-        var bandCounts: [WritingTaskType: Int] = [:]
-        var rows: [WritingClosedLoopRow] = []
-        var taskTypes: [Int64: WritingTaskType] = [:]
+        var totalGraded = 0, sums = [0.0, 0.0, 0.0, 0.0], counts = [0, 0, 0, 0]
+        var bandSums: [WritingTaskType: Double] = [:], bandCounts: [WritingTaskType: Int] = [:]
+        var rows: [WritingClosedLoopRow] = [], taskTypes: [Int64: WritingTaskType] = [:]
 
         try conn.forEachRow(sql) { r in
             let id = r.i64(0)
@@ -3155,16 +2944,9 @@ public final class DatabaseManager: @unchecked Sendable {
             taskTypes[id] = taskType
             if status == .graded {
                 totalGraded += 1
-                let scores = [r.optDbl(6), r.optDbl(7), r.optDbl(8), r.optDbl(9)]
-                for k in 0..<4 {
-                    if let v = scores[k], v.isFinite {
-                        sums[k] += v
-                        counts[k] += 1
-                    }
-                }
+                Self.accumulateFourCriteria((r.optDbl(6), r.optDbl(7), r.optDbl(8), r.optDbl(9)), sums: &sums, counts: &counts)
                 if let band = r.optDbl(5), band.isFinite {
-                    bandSums[taskType, default: 0.0] += band
-                    bandCounts[taskType, default: 0] += 1
+                    bandSums[taskType, default: 0.0] += band; bandCounts[taskType, default: 0] += 1
                 }
             }
             rows.append(WritingClosedLoopRow(
@@ -3173,8 +2955,7 @@ public final class DatabaseManager: @unchecked Sendable {
             ))
         }
         let a = Self.averageFourCriteria(sums, counts)
-        let criteria = totalGraded > 0
-            ? WritingCriteriaAverage(tr: a[0], cc: a[1], lr: a[2], gra: a[3], gradedCount: totalGraded) : .empty
+        let criteria = totalGraded > 0 ? WritingCriteriaAverage(tr: a[0], cc: a[1], lr: a[2], gra: a[3], gradedCount: totalGraded) : .empty
         let tasks = [WritingTaskType.task1, .task2].map { t -> WritingTaskAverageStat in
             let c = bandCounts[t] ?? 0
             return WritingTaskAverageStat(taskType: t, averageBand: c > 0 ? (bandSums[t] ?? 0.0) / Double(c) : 0.0, count: c)
@@ -3191,22 +2972,16 @@ public final class DatabaseManager: @unchecked Sendable {
                COALESCE(SUM(gra_score), 0.0), COUNT(gra_score), COALESCE(SUM(band_overall), 0.0), COUNT(band_overall)
         FROM writing_submissions WHERE status = 'graded' GROUP BY task_type;
         """
-        var totalGraded = 0
-        var sums = [0.0, 0.0, 0.0, 0.0]
-        var counts = [0, 0, 0, 0]
+        var totalGraded = 0, sums = [0.0, 0.0, 0.0, 0.0], counts = [0, 0, 0, 0]
         var byTask: [WritingTaskType: (count: Int, avg: Double)] = [:]
         try conn.forEachRow(sql) { r in
             totalGraded += r.i(1)
-            for k in 0..<4 {
-                sums[k] += r.dbl(Int32(2 + k * 2))
-                counts[k] += r.i(Int32(3 + k * 2))
-            }
+            for k in 0..<4 { sums[k] += r.dbl(Int32(2 + k * 2)); counts[k] += r.i(Int32(3 + k * 2)) }
             let bc = r.i(11)
             if let t = WritingTaskType(rawValue: r.str(0)), bc > 0 { byTask[t] = (bc, r.dbl(10) / Double(bc)) }
         }
         let a = Self.averageFourCriteria(sums, counts)
-        let criteria = totalGraded > 0
-            ? WritingCriteriaAverage(tr: a[0], cc: a[1], lr: a[2], gra: a[3], gradedCount: totalGraded) : .empty
+        let criteria = totalGraded > 0 ? WritingCriteriaAverage(tr: a[0], cc: a[1], lr: a[2], gra: a[3], gradedCount: totalGraded) : .empty
         let tasks = [WritingTaskType.task1, .task2].map {
             WritingTaskAverageStat(taskType: $0, averageBand: byTask[$0]?.avg ?? 0, count: byTask[$0]?.count ?? 0)
         }
@@ -3224,89 +2999,52 @@ public final class DatabaseManager: @unchecked Sendable {
             if weakest == nil || gap < (weakest?.gap ?? 0) - 1e-9 { weakest = (skill, gap) }
         }
         if let weakest { return weakest.skill }
-        let fallbacks: [(Skill, Bool)] = [
-            (.listening, listeningHasData), (.reading, readingHasData), (.writing, writingHasData), (.speaking, speakingHasData),
-        ]
-        return fallbacks.first(where: \.1)?.0 ?? .listening
+        return [(Skill.listening, listeningHasData), (.reading, readingHasData), (.writing, writingHasData), (.speaking, speakingHasData)]
+            .first(where: \.1)?.0 ?? .listening
     }
 
     private struct SpeakingDiagnosticSessionRow {
-        let id: Int64
-        let practicedDate: String
-        let createdAt: String
-        let bandOverall: Double
-        let topicTitle: String
-        let fc: Double?
-        let lr: Double?
-        let gra: Double?
-        let p: Double?
+        let id: Int64, practicedDate: String, createdAt: String, bandOverall: Double, topicTitle: String
+        let fc: Double?, lr: Double?, gra: Double?, p: Double?
     }
 
     private struct SpeakingDiagnosticPartialBucket {
         var displayTitle: String
-        var p1: SpeakingDiagnosticSessionRow?
-        var p2: SpeakingDiagnosticSessionRow?
-        var p3: SpeakingDiagnosticSessionRow?
+        var p1: SpeakingDiagnosticSessionRow? = nil, p2: SpeakingDiagnosticSessionRow? = nil, p3: SpeakingDiagnosticSessionRow? = nil
 
         @inline(__always)
         private static func isLater(_ lhs: SpeakingDiagnosticSessionRow, than rhs: SpeakingDiagnosticSessionRow) -> Bool {
-            if lhs.practicedDate != rhs.practicedDate { return lhs.practicedDate > rhs.practicedDate }
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
-            return lhs.id > rhs.id
-        }
-
-        @inline(__always)
-        private static func updateSlot(_ slot: inout SpeakingDiagnosticSessionRow?, with row: SpeakingDiagnosticSessionRow) {
-            if slot.map({ isLater(row, than: $0) }) ?? true { slot = row }
+            lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate
+                : (lhs.createdAt != rhs.createdAt ? lhs.createdAt > rhs.createdAt : lhs.id > rhs.id)
         }
 
         mutating func update(slots: Set<Int>, with row: SpeakingDiagnosticSessionRow) {
-            if slots.contains(1) { Self.updateSlot(&p1, with: row) }
-            if slots.contains(2) { Self.updateSlot(&p2, with: row) }
-            if slots.contains(3) { Self.updateSlot(&p3, with: row) }
+            func put(_ slot: inout SpeakingDiagnosticSessionRow?) { if slot.map({ Self.isLater(row, than: $0) }) ?? true { slot = row } }
+            if slots.contains(1) { put(&p1) }; if slots.contains(2) { put(&p2) }; if slots.contains(3) { put(&p3) }
         }
 
-        var populatedSlots: [SpeakingDiagnosticSessionRow] {
-            var out: [SpeakingDiagnosticSessionRow] = []
-            out.reserveCapacity(3)
-            if let p1 { out.append(p1) }
-            if let p2 { out.append(p2) }
-            if let p3 { out.append(p3) }
-            return out
-        }
-
-        var latestSlot: SpeakingDiagnosticSessionRow? {
-            populatedSlots.reduce(nil) { best, row in
-                best.map { Self.isLater(row, than: $0) ? row : $0 } ?? row
-            }
-        }
+        var populatedSlots: [SpeakingDiagnosticSessionRow] { [p1, p2, p3].compactMap { $0 } }
+        var latestSlot: SpeakingDiagnosticSessionRow? { populatedSlots.reduce(nil) { b, r in b.map { Self.isLater(r, than: $0) ? r : $0 } ?? r } }
 
         func completedPoint() -> (point: SpeakingScorePoint, createdAt: String)? {
             guard let s1 = p1, let s2 = p2, let s3 = p3, let latest = latestSlot else { return nil }
             let band = BandCalculator.roundToHalfBand((s1.bandOverall + s2.bandOverall + s3.bandOverall) / 3.0)
-            return (
-                SpeakingScorePoint(id: latest.id, practicedDate: latest.practicedDate, bandOverall: band, topicTitle: displayTitle),
-                latest.createdAt
-            )
+            return (SpeakingScorePoint(id: latest.id, practicedDate: latest.practicedDate, bandOverall: band, topicTitle: displayTitle), latest.createdAt)
         }
     }
 
     private func fetchSpeakingPartScopesUnlocked(on conn: SQLiteConnection) throws -> [Int64: String] {
         var scopes: [Int64: String] = [:]
-        try conn.forEachRow("SELECT id, part_scope FROM speaking_sessions WHERE part_scope != '';") { r in
-            scopes[r.i64(0)] = r.str(1)
-        }
+        try conn.forEachRow("SELECT id, part_scope FROM speaking_sessions WHERE part_scope != '';") { scopes[$0.i64(0)] = $0.str(1) }
         return scopes
     }
 
     private func resolveSpeakingPartScopesUnlocked(
         for logs: [PracticeLog], preloaded: [Int64: String], hasLinkedSpeaking: Bool, on conn: SQLiteConnection
     ) throws -> [Int64: String] {
-        guard hasLinkedSpeaking else { return preloaded }
-        let needsFallback = logs.contains { log in
-            log.skill == .speaking && log.speakingSessionId.map { preloaded[$0] == nil } == true
+        guard hasLinkedSpeaking, logs.contains(where: { $0.skill == .speaking && $0.speakingSessionId.map { preloaded[$0] == nil } == true }) else {
+            return preloaded
         }
-        guard needsFallback else { return preloaded }
         var merged = preloaded
         for (k, v) in try fetchSpeakingPartScopesUnlocked(on: conn) where merged[k] == nil { merged[k] = v }
         return merged
@@ -3314,9 +3052,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func fetchWritingTaskTypesUnlocked(on conn: SQLiteConnection) throws -> [Int64: WritingTaskType] {
         var types: [Int64: WritingTaskType] = [:]
-        try conn.forEachRow("SELECT id, task_type FROM writing_submissions;") { r in
-            if let t = WritingTaskType(rawValue: r.str(1)) { types[r.i64(0)] = t }
-        }
+        try conn.forEachRow("SELECT id, task_type FROM writing_submissions;") { if let t = WritingTaskType(rawValue: $0.str(1)) { types[$0.i64(0)] = t } }
         return types
     }
 
@@ -3337,39 +3073,22 @@ public final class DatabaseManager: @unchecked Sendable {
               FROM speaking_sessions WHERE status = 'graded' AND band_overall IS NOT NULL ORDER BY practiced_date DESC, id DESC;
               """
         let capped = max(0, limit)
-        var partScopes: [Int64: String] = [:]
-        var closedLoopRows: [SpeakingClosedLoopRow] = []
-        var directSessions: [SpeakingDiagnosticSessionRow] = []
-        var fullTestMaxDateByKey: [String: String] = [:]
-        var partialBuckets: [String: SpeakingDiagnosticPartialBucket] = [:]
+        var partScopes: [Int64: String] = [:], closedLoopRows: [SpeakingClosedLoopRow] = [], directSessions: [SpeakingDiagnosticSessionRow] = []
+        var fullTestMaxDateByKey: [String: String] = [:], partialBuckets: [String: SpeakingDiagnosticPartialBucket] = [:]
 
         try conn.forEachRow(sql) { r in
-            let id = r.i64(0)
-            let practicedDate = r.str(1)
-            let topicTitle = r.str(3)
-            let partScope = r.str(4)
+            let id = r.i64(0), practicedDate = r.str(1), topicTitle = r.str(3), partScope = r.str(4)
             partScopes[id] = partScope
-            let status: SpeakingStatus
+            let status: SpeakingStatus = includeRows ? (SpeakingStatus(rawValue: r.str(10)) ?? .graded) : .graded
             if includeRows {
-                status = SpeakingStatus(rawValue: r.str(10)) ?? .graded
                 closedLoopRows.append(SpeakingClosedLoopRow(
-                    id: id, practicedDate: practicedDate, topicTitle: topicTitle,
-                    partScope: partScope, status: status, hasReviewJSON: r.bool(11)
+                    id: id, practicedDate: practicedDate, topicTitle: topicTitle, partScope: partScope, status: status, hasReviewJSON: r.bool(11)
                 ))
-            } else {
-                status = .graded
             }
             guard status == .graded, let band = r.optDbl(2), band.isFinite else { return }
             let row = SpeakingDiagnosticSessionRow(
-                id: id,
-                practicedDate: practicedDate,
-                createdAt: r.str(9),
-                bandOverall: band,
-                topicTitle: topicTitle,
-                fc: r.optDbl(5).flatMap { $0.isFinite ? $0 : nil },
-                lr: r.optDbl(6).flatMap { $0.isFinite ? $0 : nil },
-                gra: r.optDbl(7).flatMap { $0.isFinite ? $0 : nil },
-                p: r.optDbl(8).flatMap { $0.isFinite ? $0 : nil }
+                id: id, practicedDate: practicedDate, createdAt: r.str(9), bandOverall: band, topicTitle: topicTitle,
+                fc: r.optDbl(5), lr: r.optDbl(6), gra: r.optDbl(7), p: r.optDbl(8)
             )
             let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: row.topicTitle, partScope: partScope)
             if let canonicalTest = parsed.canonicalTestTitle {
@@ -3380,67 +3099,38 @@ public final class DatabaseManager: @unchecked Sendable {
                     partialBuckets[key] = bucket
                     return
                 }
-                if fullTestMaxDateByKey[key].map({ row.practicedDate > $0 }) ?? true {
-                    fullTestMaxDateByKey[key] = row.practicedDate
-                }
+                if fullTestMaxDateByKey[key].map({ row.practicedDate > $0 }) ?? true { fullTestMaxDateByKey[key] = row.practicedDate }
             }
             directSessions.append(row)
         }
 
-        var testUnitCount = 0
-        var sums = [0.0, 0.0, 0.0, 0.0]
-        var counts = [0, 0, 0, 0]
+        var testUnitCount = 0, sums = [0.0, 0.0, 0.0, 0.0], counts = [0, 0, 0, 0]
         var completedTests: [(point: SpeakingScorePoint, createdAt: String)] = []
         completedTests.reserveCapacity(directSessions.count + partialBuckets.count)
 
         for row in directSessions {
             testUnitCount += 1
-            let vals = [row.fc, row.lr, row.gra, row.p]
-            for k in 0..<4 {
-                if let v = vals[k] {
-                    sums[k] += v
-                    counts[k] += 1
-                }
-            }
-            completedTests.append((
-                SpeakingScorePoint(id: row.id, practicedDate: row.practicedDate, bandOverall: row.bandOverall, topicTitle: row.topicTitle),
-                row.createdAt
-            ))
+            Self.accumulateFourCriteria((row.fc, row.lr, row.gra, row.p), sums: &sums, counts: &counts)
+            completedTests.append((SpeakingScorePoint(id: row.id, practicedDate: row.practicedDate, bandOverall: row.bandOverall, topicTitle: row.topicTitle), row.createdAt))
         }
-
         for (key, bucket) in partialBuckets {
             guard let latest = bucket.latestSlot else { continue }
             if let fullDate = fullTestMaxDateByKey[key], fullDate >= latest.practicedDate { continue }
             testUnitCount += 1
-            var testSums = [0.0, 0.0, 0.0, 0.0]
-            var testCounts = [0, 0, 0, 0]
+            var testSums = [0.0, 0.0, 0.0, 0.0], testCounts = [0, 0, 0, 0]
             for slot in bucket.populatedSlots {
-                let vals = [slot.fc, slot.lr, slot.gra, slot.p]
-                for k in 0..<4 {
-                    if let v = vals[k] {
-                        testSums[k] += v
-                        testCounts[k] += 1
-                    }
-                }
+                Self.accumulateFourCriteria((slot.fc, slot.lr, slot.gra, slot.p), sums: &testSums, counts: &testCounts)
             }
-            for k in 0..<4 where testCounts[k] > 0 {
-                sums[k] += testSums[k] / Double(testCounts[k])
-                counts[k] += 1
-            }
-            if let completed = bucket.completedPoint() {
-                completedTests.append(completed)
-            }
+            for k in 0..<4 where testCounts[k] > 0 { sums[k] += testSums[k] / Double(testCounts[k]); counts[k] += 1 }
+            if let completed = bucket.completedPoint() { completedTests.append(completed) }
         }
-
         completedTests.sort { lhs, rhs in
-            if lhs.point.practicedDate != rhs.point.practicedDate { return lhs.point.practicedDate < rhs.point.practicedDate }
-            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
-            return lhs.point.id < rhs.point.id
+            lhs.point.practicedDate != rhs.point.practicedDate ? lhs.point.practicedDate < rhs.point.practicedDate
+                : (lhs.createdAt != rhs.createdAt ? lhs.createdAt < rhs.createdAt : lhs.point.id < rhs.point.id)
         }
         let recent = capped > 0 ? Array(completedTests.suffix(capped).map(\.point)) : []
         let a = Self.averageFourCriteria(sums, counts)
-        let criteria = testUnitCount > 0
-            ? SpeakingCriteriaAverage(fc: a[0], lr: a[1], gra: a[2], p: a[3], sessionCount: testUnitCount) : .empty
+        let criteria = testUnitCount > 0 ? SpeakingCriteriaAverage(fc: a[0], lr: a[1], gra: a[2], p: a[3], sessionCount: testUnitCount) : .empty
         return (criteria, recent, partScopes, closedLoopRows)
     }
 
@@ -3463,7 +3153,7 @@ public final class DatabaseManager: @unchecked Sendable {
     private func fetchThinPracticeLogsAscUnlocked(
         maxLogIdHint: Int64, compactParts: CompactItemPartsTable?, dashboardMode: Bool, on conn: SQLiteConnection
     ) throws -> (
-        logs: [PracticeLog], needsItemParts: Bool, hasLinkedSpeaking: Bool,
+        logs: [PracticeLog], partMetaLogIds: [Int64], hasLinkedSpeaking: Bool,
         hasLinkedWritingWithoutInlineTask: Bool, maxLogId: Int64, skillTable: CompactLogSkillTable,
         writingHints: WritingLogHintTable
     ) {
@@ -3471,7 +3161,7 @@ public final class DatabaseManager: @unchecked Sendable {
         logs.reserveCapacity(dashboardMode ? max(64, min(Int(maxLogIdHint), 2048)) : 64)
         var skillTable = CompactLogSkillTable(maxLogId: dashboardMode ? maxLogIdHint : 0)
         var writingHints = WritingLogHintTable()
-        var needsItemParts = false
+        var partMetaLogIds: [Int64] = []
         var hasLinkedSpeaking = false
         var hasLinkedWritingWithoutInlineTask = false
         var maxLogId: Int64 = 0
@@ -3493,7 +3183,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let isObjective = parsedSkill == .listening || parsedSkill == .reading
             let needsPartMeta = !dashboardMode && isObjective
                 && (rawTotal == 0 || rawTotal < BandCalculator.fullTestMinimumQuestions || bandScore == nil)
-            if needsPartMeta { needsItemParts = true }
+            if needsPartMeta { partMetaLogIds.append(logId) }
             let effectiveTotal = (dashboardMode && rawTotal == 0)
                 ? (compactParts?.counts(forLogId: logId)?.totalQuestionsSum ?? 0) : rawTotal
             let (testName, _, _) = testNamePool.intern(r.stmt, index: 3)
@@ -3522,7 +3212,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 createdAt: lastCreated.columnString(r.stmt, index: 8), captureFingerprint: "", sourceUrl: ""
             ))
         }
-        return (logs, needsItemParts, hasLinkedSpeaking, hasLinkedWritingWithoutInlineTask, maxLogId, skillTable, writingHints)
+        return (logs, partMetaLogIds, hasLinkedSpeaking, hasLinkedWritingWithoutInlineTask, maxLogId, skillTable, writingHints)
     }
 
     private static func backfillZeroTotalQuestions(
@@ -3795,9 +3485,6 @@ public final class DatabaseManager: @unchecked Sendable {
             || (lower.count <= 4 && (lower.hasPrefix("剑") || lower.hasPrefix("c")))
     }
 
-    private static let writingPromptTimingBoilerplateRegex = DataDomainUtil.rx(
-        #"^\s*you\s+should\s+spend\s+about\s+\d+\s+minutes?\s+on\s+this\s+task\.?\s*"#, [.caseInsensitive]
-    )
     private static let koolearnWriteHtmlIdRegex = DataDomainUtil.rx(
         #"/ielts/write/([^/?#]+?)(?:\.(?:html\.json|html|json))$"#, [.caseInsensitive]
     )
@@ -3820,11 +3507,15 @@ public final class DatabaseManager: @unchecked Sendable {
         comps.scheme = comps.scheme?.lowercased()
         comps.host = comps.host?.lowercased()
         let normPath = DataDomainUtil.replaceMatches(speakingMultiSlashRegex, in: comps.path, with: "/")
+        let lowerPath = normPath.lowercased()
         let hasUniqueRecordingToken = speakingRecordFilenameRegex?.firstMatch(
             in: normPath, options: [], range: NSRange(normPath.startIndex..., in: normPath)
         ) != nil
-        if hasUniqueRecordingToken, let host = comps.host, !host.isEmpty {
-            return "\(host)\(normPath.lowercased())"
+        let hasAudioFileExt = lowerPath.hasSuffix(".mp3") || lowerPath.hasSuffix(".m4a")
+            || lowerPath.hasSuffix(".wav") || lowerPath.hasSuffix(".aac")
+            || lowerPath.hasSuffix(".ogg") || lowerPath.hasSuffix(".webm")
+        if (hasUniqueRecordingToken || hasAudioFileExt), let host = comps.host, !host.isEmpty {
+            return "\(host)\(lowerPath)"
         }
         comps.path = normPath
         return DataDomainUtil.nonEmpty(comps.string) ?? AttachmentStore.canonicalRemoteURLKey(trimmed) ?? trimmed
@@ -3846,26 +3537,32 @@ public final class DatabaseManager: @unchecked Sendable {
         return !exUrlKey.isEmpty && !inUrlKey.isEmpty && exUrlKey == inUrlKey
     }
 
-    private static func extractSpeakingEntityId(fingerprint: String, sourceUrl: String) -> String? {
-        if let hit = DataDomainUtil.nonEmpty(DataDomainUtil.firstCapture(speakingFingerprintEntityRegex, in: fingerprint.trimmed)) {
-            return hit.lowercased()
-        }
+    private static func extractURLEntityId(
+        from sourceUrl: String, pathTokens: [String], queryKeys: [String], nonEntity: Set<String>, htmlRegex: NSRegularExpression?
+    ) -> String? {
         guard let trimmed = DataDomainUtil.nonEmpty(sourceUrl), let comps = URLComponents(string: trimmed) else { return nil }
         let lowerPath = comps.path.lowercased()
-        guard lowerPath.contains("/speak") else { return nil }
-        let nonEntity: Set<String> = ["answer", "result", "list", "index", "practice", "part2", "part3", "part23"]
+        guard pathTokens.contains(where: lowerPath.contains) else { return nil }
         func validId(_ raw: String?) -> String? {
             let norm = (raw ?? "").trimmed.lowercased()
             return (!norm.isEmpty && !nonEntity.contains(norm)) ? norm : nil
         }
         if let items = comps.queryItems {
-            for key in ["id", "questionId", "question_id", "parentLabelId"] {
-                if let hit = validId(items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value) {
-                    return hit
-                }
+            for key in queryKeys {
+                if let hit = validId(items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value) { return hit }
             }
         }
-        return validId(DataDomainUtil.firstCapture(speakingHtmlIdRegex, in: lowerPath))
+        return validId(DataDomainUtil.firstCapture(htmlRegex, in: lowerPath))
+    }
+
+    private static func extractSpeakingEntityId(fingerprint: String, sourceUrl: String) -> String? {
+        if let hit = DataDomainUtil.nonEmpty(DataDomainUtil.firstCapture(speakingFingerprintEntityRegex, in: fingerprint.trimmed)) {
+            return hit.lowercased()
+        }
+        return extractURLEntityId(
+            from: sourceUrl, pathTokens: ["/speak"], queryKeys: ["id", "questionId", "question_id", "parentLabelId"],
+            nonEntity: ["answer", "result", "list", "index", "practice", "part2", "part3", "part23"], htmlRegex: speakingHtmlIdRegex
+        )
     }
 
     public static func canonicalWritingComparisonText(_ raw: String) -> String {
@@ -3873,11 +3570,7 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static func canonicalWritingPromptKey(_ raw: String) -> String {
-        let collapsed = DataDomainUtil.collapseWhitespace(raw)
-        guard !collapsed.isEmpty else { return "" }
-        return DataDomainUtil.collapseWhitespace(
-            DataDomainUtil.replaceMatches(writingPromptTimingBoilerplateRegex, in: collapsed, with: "")
-        ).lowercased()
+        CaptureCanonicalIdentity.stripTimingPrefix(raw).lowercased()
     }
 
     private static func writingParagraphCount(_ raw: String) -> Int {
@@ -3885,25 +3578,14 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private static func extractKoolearnWritingQuestionId(from sourceUrl: String) -> String? {
-        guard let trimmed = DataDomainUtil.nonEmpty(sourceUrl), let comps = URLComponents(string: trimmed) else { return nil }
-        let lowerPath = comps.path.lowercased()
-        guard lowerPath.contains("/write") || lowerPath.contains("/writing") else { return nil }
-        let nonEntity: Set<String> = [
-            "answer", "result", "end", "lyric", "index", "list",
-            "practice", "report", "analysis", "test", "mock", "newmock", "paper", "practical",
-        ]
-        func validId(_ raw: String?) -> String? {
-            let norm = (raw ?? "").trimmed.lowercased()
-            return (!norm.isEmpty && !nonEntity.contains(norm)) ? norm : nil
-        }
-        if let items = comps.queryItems {
-            for key in ["id", "questionId", "question_id"] {
-                if let hit = validId(items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value) {
-                    return hit
-                }
-            }
-        }
-        return validId(DataDomainUtil.firstCapture(koolearnWriteHtmlIdRegex, in: lowerPath))
+        extractURLEntityId(
+            from: sourceUrl, pathTokens: ["/write", "/writing"], queryKeys: ["id", "questionId", "question_id"],
+            nonEntity: [
+                "answer", "result", "end", "lyric", "index", "list", "practice",
+                "report", "analysis", "test", "mock", "newmock", "paper", "practical",
+            ],
+            htmlRegex: koolearnWriteHtmlIdRegex
+        )
     }
 
     private static func pickRicherTitle(existing: String, incoming: String) -> String {
@@ -4208,7 +3890,11 @@ public final class DatabaseManager: @unchecked Sendable {
         let state = inspectCache(domains: .studyClips) { cache, _ in
             (cache.writingClippedTexts[key], cache.writingClipsBySource)
         }
-        if let hit = state.value?.0 { return hit }
+        if let hit = state.value?.0 {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+            return hit
+        }
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
         let cachedBuckets = state.value?.1
         let buckets = try cachedBuckets ?? performRead(fetchWritingClipsBySourceUnlocked(on:))
 
@@ -4365,10 +4051,27 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     public func fetchSpeakingSessionBundle(id: Int64) throws -> (session: SpeakingSession, turns: [SpeakingTurn])? {
-        try performReadTx { conn in
-            guard let session = try fetchSpeakingSessionUnlocked(id: id, on: conn) else { return nil }
-            return (session, try fetchSpeakingTurnsUnlocked(sessionId: id, on: conn))
+        let state = inspectCache(domains: .speaking) { cache, _ in
+            (cache.speakingSessionById[id], cache.speakingTurns[id])
         }
+        if let s = state.value?.0, let t = state.value?.1 {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+            return (s, t)
+        }
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
+        let loaded: (SpeakingSession, [SpeakingTurn])? = try performReadTx { conn in
+            let session = try state.value?.0 ?? fetchSpeakingSessionUnlocked(id: id, on: conn)
+            guard let session else { return nil }
+            let turns = try state.value?.1 ?? fetchSpeakingTurnsUnlocked(sessionId: id, on: conn)
+            return (session, turns)
+        }
+        if state.canCache, let loaded {
+            commitCache(domains: .speaking, readEpochs: state.epochs) { cache in
+                ReadCache.insertBounded(loaded.0, forKey: id, into: &cache.speakingSessionById)
+                ReadCache.insertBounded(loaded.1, forKey: id, into: &cache.speakingTurns)
+            }
+        }
+        return loaded
     }
 
     private static func preferNonEmpty(_ incoming: String?, fallback: String) -> String {
@@ -4518,46 +4221,29 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func updateSpeakingReview(sessionId: Int64, update: SpeakingSessionReviewUpdate) throws -> SpeakingReviewUpdateResult {
-        let resolvedReviewJSON = try update.resolvedReviewJSON()
-        let resolvedTurnAnalyses = try update.turns.map { try $0.resolvedAnalysisJSON() }
-        let bands = try Self.validateSpeakingBandScores(update)
-
-        return try performWriteTx(invalidating: [.speaking, .objectiveLogs, .dashboard], invalidateAttachments: true) { conn in
-            try updateSpeakingReviewUnlocked(
-                sessionId: sessionId, update: update, resolvedReviewJSON: resolvedReviewJSON,
-                resolvedTurnAnalyses: resolvedTurnAnalyses, bands: bands, on: conn
-            )
-        }
+        try updateSpeakingReviewWithDrills(sessionId: sessionId, update: update, drills: nil).review
     }
 
     @discardableResult
     public func updateSpeakingReviewWithDrills(
-        sessionId: Int64,
-        update: SpeakingSessionReviewUpdate,
-        drills: [ReviewDrillDraft]?,
-        strictDrills: Bool = true,
-        resetDrillProgress: Bool = false
+        sessionId: Int64, update: SpeakingSessionReviewUpdate, drills: [ReviewDrillDraft]?,
+        strictDrills: Bool = true, resetDrillProgress: Bool = false
     ) throws -> (review: SpeakingReviewUpdateResult, drillSync: ReviewDrillSyncResult?) {
         let resolvedReviewJSON = try update.resolvedReviewJSON()
         let resolvedTurnAnalyses = try update.turns.map { try $0.resolvedAnalysisJSON() }
         let bands = try Self.validateSpeakingBandScores(update)
-
         let domains: CacheDomain = drills != nil
-            ? [.speaking, .objectiveLogs, .dashboard, .reviewDrills]
-            : [.speaking, .objectiveLogs, .dashboard]
+            ? [.speaking, .objectiveLogs, .dashboard, .reviewDrills] : [.speaking, .objectiveLogs, .dashboard]
         return try performWriteTx(invalidating: domains, invalidateAttachments: true) { conn in
             let review = try updateSpeakingReviewUnlocked(
                 sessionId: sessionId, update: update, resolvedReviewJSON: resolvedReviewJSON,
                 resolvedTurnAnalyses: resolvedTurnAnalyses, bands: bands, on: conn
             )
-            let drillSync: ReviewDrillSyncResult?
-            if let drills {
-                drillSync = try syncReviewDrillsUnlocked(
-                    target: .speakingSession(sessionId), drills: drills, strict: strictDrills,
+            let drillSync = try drills.map {
+                try syncReviewDrillsUnlocked(
+                    target: .speakingSession(sessionId), drills: $0, strict: strictDrills,
                     resetProgress: resetDrillProgress, on: conn
                 )
-            } else {
-                drillSync = nil
             }
             return (review, drillSync)
         }
@@ -4658,93 +4344,68 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    // MARK: - Review Drills (Schema v11.0)
-
     private static let reviewDrillSelectColumnsSQL = """
     id, skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id,
     speaking_turn_id, sort_order, payload_json, explanation,
     review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback,
     is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
     """
-
     private static let reviewDrillSelectColumnsLegacySQL = """
     id, skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id,
     speaking_turn_id, sort_order, payload_json, explanation,
     CASE WHEN is_passed = 1 THEN 'passed' WHEN attempt_count > 0 THEN 'retry' ELSE 'pending' END,
-    '', NULL, '', '',
-    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
+    '', NULL, '', '', is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
     """
 
-    private func hasReviewDrillsTableUnlocked(on conn: SQLiteConnection) throws -> Bool {
-        try conn.exists("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_drills' LIMIT 1;", cacheable: false)
-    }
-
-    private func hasV11ReviewDrillColumnsUnlocked(on conn: SQLiteConnection) throws -> Bool {
-        if !isReadOnly { return true }
-        var hasStatus = false
-        try conn.forEachRow("PRAGMA table_info(review_drills);", cacheable: false) { r in
-            if r.str(1) == "review_status" { hasStatus = true }
+    private func probeReviewDrillsSchemaUnlocked(on conn: SQLiteConnection) throws -> (hasTable: Bool, hasV11: Bool) {
+        if !isReadOnly { return (true, true) }
+        if let cached = conn.reviewDrillsSchemaProbe { return cached }
+        let hasTable = try conn.exists(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_drills' LIMIT 1;", cacheable: false
+        )
+        var hasV11 = false
+        if hasTable {
+            try conn.forEachRow("PRAGMA table_info(review_drills);", cacheable: false) { if $0.str(1) == "review_status" { hasV11 = true } }
         }
-        return hasStatus
+        conn.reviewDrillsSchemaProbe = (hasTable, hasV11)
+        return (hasTable, hasV11)
     }
 
-    private static func reviewDrillSelectSQL(hasV11: Bool) -> String {
-        hasV11 ? reviewDrillSelectColumnsSQL : reviewDrillSelectColumnsLegacySQL
+    private func hasReviewDrillsTableUnlocked(on conn: SQLiteConnection) throws -> Bool { try probeReviewDrillsSchemaUnlocked(on: conn).hasTable }
+    private func hasV11ReviewDrillColumnsUnlocked(on conn: SQLiteConnection) throws -> Bool { try probeReviewDrillsSchemaUnlocked(on: conn).hasV11 }
+    private static func reviewDrillSelectSQL(hasV11: Bool) -> String { hasV11 ? reviewDrillSelectColumnsSQL : reviewDrillSelectColumnsLegacySQL }
+    private static func reviewDrillSubmittedExpr(hasV11: Bool) -> String {
+        hasV11 ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)" : "0"
     }
 
     private func readReviewDrillRow(_ r: SQLiteRow) -> ReviewDrillRecord? {
-        guard let skill = ReviewDrillSkill(rawValue: r.str(1)),
-              let kind = ReviewDrillKind(rawValue: r.str(2))
-        else { return nil }
+        guard let skill = ReviewDrillSkill(rawValue: r.str(1)), let kind = ReviewDrillKind(rawValue: r.str(2)) else { return nil }
         let rawPayload = r.str(9)
-        let status = ReviewDrillStatus(rawValue: r.str(11))
         return ReviewDrillRecord(
-            id: r.i64(0),
-            skill: skill,
-            drillKind: kind,
-            logId: r.optI64(3),
-            questionItemId: r.optI64(4),
-            writingSubmissionId: r.optI64(5),
-            speakingSessionId: r.optI64(6),
-            speakingTurnId: r.optI64(7),
-            sortOrder: r.i(8),
-            payloadJSON: rawPayload.trimmed.isEmpty ? "{}" : rawPayload,
-            explanation: r.str(10),
-            reviewStatus: status,
-            userAudioLocalPath: r.str(12),
-            userAudioDurationSec: r.optDbl(13),
-            userTranscript: r.str(14),
-            agyFeedback: r.str(15),
-            isPassed: r.bool(16),
-            passedAt: r.optStr(17),
-            attemptCount: r.i(18),
-            lastAttemptAt: r.optStr(19),
-            createdAt: r.str(20),
-            updatedAt: r.str(21)
+            id: r.i64(0), skill: skill, drillKind: kind,
+            logId: r.optI64(3), questionItemId: r.optI64(4), writingSubmissionId: r.optI64(5),
+            speakingSessionId: r.optI64(6), speakingTurnId: r.optI64(7), sortOrder: r.i(8),
+            payloadJSON: rawPayload.trimmed.isEmpty ? "{}" : rawPayload, explanation: r.str(10),
+            reviewStatus: ReviewDrillStatus(rawValue: r.str(11)), userAudioLocalPath: r.str(12),
+            userAudioDurationSec: r.optDbl(13), userTranscript: r.str(14), agyFeedback: r.str(15),
+            isPassed: r.bool(16), passedAt: r.optStr(17), attemptCount: r.i(18),
+            lastAttemptAt: r.optStr(19), createdAt: r.str(20), updatedAt: r.str(21)
         )
     }
 
     private static func reviewDrillWhereClause(for target: ReviewDrillTarget) -> String {
         switch target {
-        case .practiceLog:
-            return "log_id IS NOT NULL AND log_id = ?"
-        case .writingSubmission:
-            return "writing_submission_id IS NOT NULL AND writing_submission_id = ?"
-        case .speakingSession:
-            return "speaking_session_id IS NOT NULL AND speaking_session_id = ?"
+        case .practiceLog: return "log_id IS NOT NULL AND log_id = ?"
+        case .writingSubmission: return "writing_submission_id IS NOT NULL AND writing_submission_id = ?"
+        case .speakingSession: return "speaking_session_id IS NOT NULL AND speaking_session_id = ?"
         }
     }
 
     private func fetchReviewDrillsUnlocked(target: ReviewDrillTarget, on conn: SQLiteConnection) throws -> [ReviewDrillRecord] {
-        guard try hasReviewDrillsTableUnlocked(on: conn) else { return [] }
-        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
-        let sql = """
-        SELECT \(Self.reviewDrillSelectSQL(hasV11: hasV11))
-        FROM review_drills
-        WHERE \(Self.reviewDrillWhereClause(for: target))
-        ORDER BY sort_order ASC, id ASC;
-        """
-        return try conn.queryRows(sql, target.recordId, cacheable: hasV11, map: readReviewDrillRow)
+        let probe = try probeReviewDrillsSchemaUnlocked(on: conn)
+        guard probe.hasTable else { return [] }
+        let sql = "SELECT \(Self.reviewDrillSelectSQL(hasV11: probe.hasV11)) FROM review_drills WHERE \(Self.reviewDrillWhereClause(for: target)) ORDER BY sort_order ASC, id ASC;"
+        return try conn.queryRows(sql, target.recordId, cacheable: probe.hasV11, map: readReviewDrillRow)
     }
 
     public func fetchReviewDrills(target: ReviewDrillTarget) throws -> [ReviewDrillRecord] {
@@ -4759,130 +4420,57 @@ public final class DatabaseManager: @unchecked Sendable {
     private func fetchReviewDrillProgressUnlocked(
         target: ReviewDrillTarget, knownSkill: ReviewDrillSkill? = nil, on conn: SQLiteConnection
     ) throws -> ReviewDrillProgressSummary {
-        let inferredSkill: ReviewDrillSkill? = knownSkill ?? {
-            switch target {
-            case .practiceLog: return nil
-            case .writingSubmission: return .writing
-            case .speakingSession: return .speaking
-            }
+        let inferred: ReviewDrillSkill? = knownSkill ?? {
+            switch target { case .practiceLog: return nil; case .writingSubmission: return .writing; case .speakingSession: return .speaking }
         }()
-        guard try hasReviewDrillsTableUnlocked(on: conn) else {
-            return .empty(target: target, skill: inferredSkill)
-        }
-        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
-        let submittedExpr = hasV11
-            ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)"
-            : "0"
+        let probe = try probeReviewDrillsSchemaUnlocked(on: conn)
+        guard probe.hasTable else { return .empty(target: target, skill: inferred) }
         let sql = """
-        SELECT COUNT(*),
-               COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
-               \(submittedExpr),
-               COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
-               MAX(last_attempt_at),
-               MAX(passed_at),
-               MIN(skill)
-        FROM review_drills
-        WHERE \(Self.reviewDrillWhereClause(for: target));
+        SELECT COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0), \(Self.reviewDrillSubmittedExpr(hasV11: probe.hasV11)),
+               COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0), MAX(last_attempt_at), MAX(passed_at), MIN(skill)
+        FROM review_drills WHERE \(Self.reviewDrillWhereClause(for: target));
         """
-        guard let row = try conn.queryOne(sql, target.recordId, cacheable: hasV11, map: { r in
-            (r.i(0), r.i(1), r.i(2), r.i(3), r.optStr(4), r.optStr(5), r.optStr(6).flatMap(ReviewDrillSkill.init(rawValue:)))
-        }) else {
-            return .empty(target: target, skill: inferredSkill)
-        }
-        return ReviewDrillProgressSummary(
-            targetType: target.targetType,
-            recordId: target.recordId,
-            skill: row.6 ?? inferredSkill,
-            totalCount: row.0,
-            passedCount: row.1,
-            submittedCount: row.2,
-            attemptedCount: row.3,
-            lastAttemptAt: row.4,
-            latestPassedAt: row.5
-        )
-    }
-
-    public func fetchReviewDrillProgress(target: ReviewDrillTarget) throws -> ReviewDrillProgressSummary {
-        try performRead { conn in
-            try fetchReviewDrillProgressUnlocked(target: target, on: conn)
-        }
+        guard let row = try conn.queryOne(sql, target.recordId, cacheable: probe.hasV11, map: { r in
+            ReviewDrillProgressSummary(
+                targetType: target.targetType, recordId: target.recordId,
+                skill: r.optStr(6).flatMap(ReviewDrillSkill.init(rawValue:)) ?? inferred,
+                totalCount: r.i(0), passedCount: r.i(1), submittedCount: r.i(2), attemptedCount: r.i(3),
+                lastAttemptAt: r.optStr(4), latestPassedAt: r.optStr(5)
+            )
+        }) else { return .empty(target: target, skill: inferred) }
+        return row
     }
 
     private func fetchReviewDrillProgressMapUnlocked(
         skill: ReviewDrillSkill, on conn: SQLiteConnection
     ) throws -> [Int64: ReviewDrillProgressSummary] {
-        guard try hasReviewDrillsTableUnlocked(on: conn) else { return [:] }
-        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
-        let submittedExpr = hasV11
-            ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)"
-            : "0"
-        let targetType = ReviewDrillTarget.forSkill(skill, recordId: 0).targetType
-        var map: [Int64: ReviewDrillProgressSummary] = [:]
+        let probe = try probeReviewDrillsSchemaUnlocked(on: conn)
+        guard probe.hasTable else { return [:] }
+        let col: String
+        let filterSkill: Bool
         switch skill {
-        case .listening, .reading:
-            let sql = """
-            SELECT log_id,
-                   COUNT(*),
-                   COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
-                   \(submittedExpr),
-                   COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
-                   MAX(last_attempt_at),
-                   MAX(passed_at)
-            FROM review_drills
-            WHERE log_id IS NOT NULL AND skill = ?
-            GROUP BY log_id;
-            """
-            try conn.forEachRow(sql, skill.rawValue, cacheable: hasV11) { r in
-                let rid = r.i64(0)
-                map[rid] = ReviewDrillProgressSummary(
-                    targetType: targetType, recordId: rid, skill: skill,
-                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
-                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
-                )
-            }
-        case .writing:
-            let sql = """
-            SELECT writing_submission_id,
-                   COUNT(*),
-                   COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
-                   \(submittedExpr),
-                   COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
-                   MAX(last_attempt_at),
-                   MAX(passed_at)
-            FROM review_drills
-            WHERE writing_submission_id IS NOT NULL
-            GROUP BY writing_submission_id;
-            """
-            try conn.forEachRow(sql, cacheable: hasV11) { r in
-                let rid = r.i64(0)
-                map[rid] = ReviewDrillProgressSummary(
-                    targetType: targetType, recordId: rid, skill: .writing,
-                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
-                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
-                )
-            }
-        case .speaking:
-            let sql = """
-            SELECT speaking_session_id,
-                   COUNT(*),
-                   COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
-                   \(submittedExpr),
-                   COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
-                   MAX(last_attempt_at),
-                   MAX(passed_at)
-            FROM review_drills
-            WHERE speaking_session_id IS NOT NULL
-            GROUP BY speaking_session_id;
-            """
-            try conn.forEachRow(sql, cacheable: hasV11) { r in
-                let rid = r.i64(0)
-                map[rid] = ReviewDrillProgressSummary(
-                    targetType: targetType, recordId: rid, skill: .speaking,
-                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
-                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
-                )
-            }
+        case .listening, .reading: (col, filterSkill) = ("log_id", true)
+        case .writing: (col, filterSkill) = ("writing_submission_id", false)
+        case .speaking: (col, filterSkill) = ("speaking_session_id", false)
         }
+        let targetType = ReviewDrillTarget.forSkill(skill, recordId: 0).targetType
+        let sql = """
+        SELECT \(col), COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
+               \(Self.reviewDrillSubmittedExpr(hasV11: probe.hasV11)),
+               COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0), MAX(last_attempt_at), MAX(passed_at)
+        FROM review_drills WHERE \(col) IS NOT NULL\(filterSkill ? " AND skill = ?" : "") GROUP BY \(col);
+        """
+        var map: [Int64: ReviewDrillProgressSummary] = [:]
+        let handleRow: (SQLiteRow) -> Void = { r in
+            let rid = r.i64(0)
+            map[rid] = ReviewDrillProgressSummary(
+                targetType: targetType, recordId: rid, skill: skill,
+                totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
+                lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
+            )
+        }
+        if filterSkill { try conn.forEachRow(sql, skill.rawValue, cacheable: probe.hasV11, handleRow) }
+        else { try conn.forEachRow(sql, cacheable: probe.hasV11, handleRow) }
         return map
     }
 
@@ -4900,147 +4488,84 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct ResolvedDrillTargetContext {
-        let skill: ReviewDrillSkill
-        let alignment: ReviewDrillAlignmentContext
-        let title: String
-        let practicedDate: String
-        let isGraded: Bool
-        let wrongOrGuessedCount: Int?
+        let skill: ReviewDrillSkill, alignment: ReviewDrillAlignmentContext
+        let title: String, practicedDate: String, isGraded: Bool, wrongOrGuessedCount: Int?
     }
-
     private struct SpeakingTurnDrillMeta {
-        let part: Int
-        let examinerQuestion: String
-        let modelAnswerText: String
-        let originalUserTranscript: String
+        let part: Int, examinerQuestion: String, modelAnswerText: String, originalUserTranscript: String
     }
 
-    private func enrichSpeakingDrills(
-        _ drills: [ReviewDrillRecord],
-        turnMetaById: [Int64: SpeakingTurnDrillMeta]
-    ) -> [ReviewDrillRecord] {
+    private func enrichSpeakingDrills(_ drills: [ReviewDrillRecord], turnMetaById: [Int64: SpeakingTurnDrillMeta]) -> [ReviewDrillRecord] {
         drills.map { drill in
             guard drill.skill == .speaking else { return drill }
             let turn = drill.speakingTurnId.flatMap { turnMetaById[$0] }
             let trimmedAudio = drill.userAudioLocalPath.trimmed
             let existingURL = trimmedAudio.isEmpty ? nil : attachmentStore.existingFileURL(forRelativePath: trimmedAudio)
-            let absPath = trimmedAudio.isEmpty
-                ? nil
-                : (existingURL ?? attachmentStore.resolveAbsoluteURL(forRelativePath: trimmedAudio))?.path
+            let absPath = trimmedAudio.isEmpty ? nil : (existingURL ?? attachmentStore.resolveAbsoluteURL(forRelativePath: trimmedAudio))?.path
             return drill.withSpeakingContext(ReviewDrillSpeakingContext(
-                speakingTurnPart: turn?.part,
-                examinerQuestion: turn?.examinerQuestion ?? "",
-                modelAnswerText: turn?.modelAnswerText ?? "",
-                originalUserTranscript: turn?.originalUserTranscript ?? "",
-                userAudioAbsPath: absPath,
-                userAudioExists: existingURL != nil
+                speakingTurnPart: turn?.part, examinerQuestion: turn?.examinerQuestion ?? "",
+                modelAnswerText: turn?.modelAnswerText ?? "", originalUserTranscript: turn?.originalUserTranscript ?? "",
+                userAudioAbsPath: absPath, userAudioExists: existingURL != nil
             ))
         }
     }
 
-    private func loadDrillTargetContextUnlocked(
-        target: ReviewDrillTarget, on conn: SQLiteConnection
-    ) throws -> ResolvedDrillTargetContext {
+    private func loadDrillTargetContextUnlocked(target: ReviewDrillTarget, on conn: SQLiteConnection) throws -> ResolvedDrillTargetContext {
         switch target {
         case .practiceLog(let logId):
             guard let row = try conn.queryOne(
                 "SELECT skill, test_name, practiced_date FROM practice_logs WHERE id = ? LIMIT 1;", logId,
                 map: { ($0.str(0), $0.str(1), $0.str(2)) }
-            ) else {
-                throw DatabaseError.invalidData("Practice log \(logId) not found.")
-            }
+            ) else { throw DatabaseError.invalidData("Practice log \(logId) not found.") }
             guard let skill = ReviewDrillSkill(rawValue: row.0), skill == .listening || skill == .reading else {
-                throw DatabaseError.invalidData(
-                    "Practice log \(logId) has skill '\(row.0)'; use writing_submission or speaking_session target instead."
-                )
+                throw DatabaseError.invalidData("Practice log \(logId) has skill '\(row.0)'; use writing_submission or speaking_session target instead.")
             }
-            var qItemIds = Set<Int64>()
-            var wrongOrGuessed = 0
-            var reviewedWrongOrGuessed = 0
+            var qItemIds = Set<Int64>(), wrongOrGuessed = 0, reviewed = 0
             try conn.forEachRow(
-                """
-                SELECT id, is_correct, is_guessed, agy_error_type, agy_diagnosis, evidence_anchor_json
-                FROM question_items WHERE log_id = ?;
-                """,
+                "SELECT id, is_correct, is_guessed, agy_error_type, agy_diagnosis, evidence_anchor_json FROM question_items WHERE log_id = ?;",
                 logId
             ) { r in
                 qItemIds.insert(r.i64(0))
                 if !r.bool(1) || r.bool(2) {
                     wrongOrGuessed += 1
                     let anchor = r.str(5).trimmed
-                    if !r.str(3).trimmed.isEmpty || !r.str(4).trimmed.isEmpty || (!anchor.isEmpty && anchor != "{}") {
-                        reviewedWrongOrGuessed += 1
-                    }
+                    if !r.str(3).trimmed.isEmpty || !r.str(4).trimmed.isEmpty || (!anchor.isEmpty && anchor != "{}") { reviewed += 1 }
                 }
             }
-            var blocksByPart: [Int: [ContentBlock]]? = nil
-            if skill == .reading {
-                let materials = try fetchPracticeMaterialsUnlocked(logId: logId, on: conn)
-                var byPart: [Int: [ContentBlock]] = [:]
-                for m in materials { byPart[m.part] = m.contentBlocks }
-                blocksByPart = byPart
-            }
-            let ctx = ReviewDrillAlignmentContext(
-                contentBlocksByPart: blocksByPart,
-                validQuestionItemIds: qItemIds
-            )
+            let blocksByPart: [Int: [ContentBlock]]? = skill == .reading
+                ? Dictionary(uniqueKeysWithValues: try fetchPracticeMaterialsUnlocked(logId: logId, on: conn).map { ($0.part, $0.contentBlocks) })
+                : nil
             return ResolvedDrillTargetContext(
-                skill: skill,
-                alignment: ctx,
-                title: row.1,
-                practicedDate: row.2,
-                isGraded: reviewedWrongOrGuessed > 0,
-                wrongOrGuessedCount: wrongOrGuessed
+                skill: skill, alignment: ReviewDrillAlignmentContext(contentBlocksByPart: blocksByPart, validQuestionItemIds: qItemIds),
+                title: row.1, practicedDate: row.2, isGraded: reviewed > 0, wrongOrGuessedCount: wrongOrGuessed
             )
-
         case .writingSubmission(let subId):
             guard let row = try conn.queryOne(
-                "SELECT test_name, essay_text, status, review_json, created_at FROM writing_submissions WHERE id = ? LIMIT 1;",
-                subId,
+                "SELECT test_name, essay_text, status, review_json, created_at FROM writing_submissions WHERE id = ? LIMIT 1;", subId,
                 map: { ($0.str(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4)) }
-            ) else {
-                throw DatabaseError.invalidData("Writing submission \(subId) not found.")
-            }
-            let reviewTrim = row.3.trimmed
-            let isGraded = row.2 == WritingStatus.graded.rawValue || (!reviewTrim.isEmpty && reviewTrim != "{}")
-            let ctx = ReviewDrillAlignmentContext(essayText: row.1)
+            ) else { throw DatabaseError.invalidData("Writing submission \(subId) not found.") }
+            let revTrim = row.3.trimmed
             return ResolvedDrillTargetContext(
-                skill: .writing,
-                alignment: ctx,
-                title: row.0.trimmed.isEmpty ? "Writing #\(subId)" : row.0,
-                practicedDate: String(row.4.prefix(10)),
-                isGraded: isGraded,
-                wrongOrGuessedCount: nil
+                skill: .writing, alignment: ReviewDrillAlignmentContext(essayText: row.1),
+                title: row.0.trimmed.isEmpty ? "Writing #\(subId)" : row.0, practicedDate: String(row.4.prefix(10)),
+                isGraded: row.2 == WritingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}"), wrongOrGuessedCount: nil
             )
-
         case .speakingSession(let sessId):
             guard let row = try conn.queryOne(
-                "SELECT topic_title, practiced_date, status, review_json FROM speaking_sessions WHERE id = ? LIMIT 1;",
-                sessId,
+                "SELECT topic_title, practiced_date, status, review_json FROM speaking_sessions WHERE id = ? LIMIT 1;", sessId,
                 map: { ($0.str(0), $0.str(1), $0.str(2), $0.str(3)) }
-            ) else {
-                throw DatabaseError.invalidData("Speaking session \(sessId) not found.")
-            }
-            var turnIds = Set<Int64>()
-            var hasAnalyzedTurn = false
-            try conn.forEachRow(
-                "SELECT id, turn_feedback, analysis_json FROM speaking_turns WHERE session_id = ?;", sessId
-            ) { r in
+            ) else { throw DatabaseError.invalidData("Speaking session \(sessId) not found.") }
+            var turnIds = Set<Int64>(), hasAnalyzed = false
+            try conn.forEachRow("SELECT id, turn_feedback, analysis_json FROM speaking_turns WHERE session_id = ?;", sessId) { r in
                 turnIds.insert(r.i64(0))
-                let analysisTrim = r.str(2).trimmed
-                if !r.str(1).trimmed.isEmpty || (!analysisTrim.isEmpty && analysisTrim != "{}") {
-                    hasAnalyzedTurn = true
-                }
+                let a = r.str(2).trimmed
+                if !r.str(1).trimmed.isEmpty || (!a.isEmpty && a != "{}") { hasAnalyzed = true }
             }
-            let reviewTrim = row.3.trimmed
-            let isGraded = row.2 == SpeakingStatus.graded.rawValue || (!reviewTrim.isEmpty && reviewTrim != "{}") || hasAnalyzedTurn
-            let ctx = ReviewDrillAlignmentContext(validSpeakingTurnIds: turnIds)
+            let revTrim = row.3.trimmed
             return ResolvedDrillTargetContext(
-                skill: .speaking,
-                alignment: ctx,
-                title: row.0,
-                practicedDate: row.1,
-                isGraded: isGraded,
+                skill: .speaking, alignment: ReviewDrillAlignmentContext(validSpeakingTurnIds: turnIds),
+                title: row.0, practicedDate: row.1,
+                isGraded: row.2 == SpeakingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}") || hasAnalyzed,
                 wrongOrGuessedCount: nil
             )
         }
@@ -5049,16 +4574,13 @@ public final class DatabaseManager: @unchecked Sendable {
     public func preflightReviewDrills(target: ReviewDrillTarget, drills: [ReviewDrillDraft]) throws -> [String] {
         try performReadTx { conn in
             let resolved = try loadDrillTargetContextUnlocked(target: target, on: conn)
-            var errors: [String] = []
-            var seenSpeakingTurnIds = Set<Int64>()
+            var errors: [String] = [], seenTurnIds = Set<Int64>()
             for (idx, draft) in drills.enumerated() {
                 let sortOrder = draft.sortOrder ?? idx
-                let itemErrors = draft.validateAlignment(expectedSkill: resolved.skill, context: resolved.alignment)
-                errors.append(contentsOf: itemErrors.map { "drill[\(idx)] (sort=\(sortOrder)): \($0)" })
-                if resolved.skill == .speaking, let tid = draft.speakingTurnId, !seenSpeakingTurnIds.insert(tid).inserted {
-                    errors.append(
-                        "drill[\(idx)] (sort=\(sortOrder)): duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
-                    )
+                errors.append(contentsOf: draft.validateAlignment(expectedSkill: resolved.skill, context: resolved.alignment)
+                    .map { "drill[\(idx)] (sort=\(sortOrder)): \($0)" })
+                if resolved.skill == .speaking, let tid = draft.speakingTurnId, !seenTurnIds.insert(tid).inserted {
+                    errors.append("drill[\(idx)] (sort=\(sortOrder)): duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)")
                 }
             }
             return errors
@@ -5067,67 +4589,36 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func syncReviewDrills(
-        target: ReviewDrillTarget,
-        drills: [ReviewDrillDraft],
-        strict: Bool = true,
-        resetProgress: Bool = false
+        target: ReviewDrillTarget, drills: [ReviewDrillDraft], strict: Bool = true, resetProgress: Bool = false
     ) throws -> ReviewDrillSyncResult {
-        let touchesSpeakingAttachments: Bool
-        if case .speakingSession = target { touchesSpeakingAttachments = true } else { touchesSpeakingAttachments = false }
-        return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: touchesSpeakingAttachments) { conn in
-            try syncReviewDrillsUnlocked(
-                target: target, drills: drills, strict: strict, resetProgress: resetProgress, on: conn
-            )
+        let touchesAudio: Bool = { if case .speakingSession = target { return true }; return false }()
+        return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: touchesAudio) { conn in
+            try syncReviewDrillsUnlocked(target: target, drills: drills, strict: strict, resetProgress: resetProgress, on: conn)
         }
     }
 
     private struct PreparedReviewDrillRow {
-        let skill: ReviewDrillSkill
-        let drillKind: ReviewDrillKind
-        let logId: Int64?
-        let questionItemId: Int64?
-        let writingSubmissionId: Int64?
-        let speakingSessionId: Int64?
-        let speakingTurnId: Int64?
-        let sortOrder: Int
-        let payloadJSON: String
-        let signature: String
-        let explanation: String
+        let skill: ReviewDrillSkill, drillKind: ReviewDrillKind
+        let logId: Int64?, questionItemId: Int64?, writingSubmissionId: Int64?, speakingSessionId: Int64?, speakingTurnId: Int64?
+        let sortOrder: Int, payloadJSON: String, signature: String, explanation: String
     }
-
-    private struct ReviewDrillSemanticKey: Hashable {
-        let sortOrder: Int
-        let speakingTurnId: Int64?
-        let signature: String
-    }
+    private struct ReviewDrillSemanticKey: Hashable { let sortOrder: Int, speakingTurnId: Int64?, signature: String }
 
     private func syncReviewDrillsUnlocked(
-        target: ReviewDrillTarget,
-        drills: [ReviewDrillDraft],
-        strict: Bool,
-        resetProgress: Bool,
-        on conn: SQLiteConnection
+        target: ReviewDrillTarget, drills: [ReviewDrillDraft], strict: Bool, resetProgress: Bool, on conn: SQLiteConnection
     ) throws -> ReviewDrillSyncResult {
         let resolved = try loadDrillTargetContextUnlocked(target: target, on: conn)
-        let skill = resolved.skill
-        let expectedKind = skill.expectedDrillKind
-
-        var prepared: [PreparedReviewDrillRow] = []
+        let skill = resolved.skill, expectedKind = skill.expectedDrillKind
+        var prepared: [PreparedReviewDrillRow] = [], alignmentErrors: [String] = [], seenTurnIds = Set<Int64>()
         prepared.reserveCapacity(drills.count)
-        var alignmentErrors: [String] = []
-        var seenSpeakingTurnIds = Set<Int64>()
 
         for (idx, draft) in drills.enumerated() {
             let sortOrder = draft.sortOrder ?? idx
-            if let declaredSkill = draft.skill, declaredSkill != skill {
-                throw DatabaseError.invalidData(
-                    "drill[\(idx)] skill '\(declaredSkill.rawValue)' does not match target skill '\(skill.rawValue)'."
-                )
+            if let s = draft.skill, s != skill {
+                throw DatabaseError.invalidData("drill[\(idx)] skill '\(s.rawValue)' does not match target skill '\(skill.rawValue)'.")
             }
-            if let declaredKind = draft.drillKind, declaredKind != expectedKind {
-                throw DatabaseError.invalidData(
-                    "drill[\(idx)] drill_kind '\(declaredKind.rawValue)' does not match expected '\(expectedKind.rawValue)'."
-                )
+            if let k = draft.drillKind, k != expectedKind {
+                throw DatabaseError.invalidData("drill[\(idx)] drill_kind '\(k.rawValue)' does not match expected '\(expectedKind.rawValue)'.")
             }
             if skill == .writing && (draft.questionItemId != nil || draft.speakingTurnId != nil) {
                 throw DatabaseError.invalidData("drill[\(idx)] writing drill cannot set question_item_id or speaking_turn_id.")
@@ -5139,163 +4630,99 @@ public final class DatabaseManager: @unchecked Sendable {
                 throw DatabaseError.invalidData("drill[\(idx)] speaking drill cannot set question_item_id.")
             }
             if let qid = draft.questionItemId, let validQ = resolved.alignment.validQuestionItemIds, !validQ.contains(qid) {
-                throw DatabaseError.invalidData(
-                    "drill[\(idx)] question_item_id \(qid) does not belong to practice_log \(target.recordId)."
-                )
+                throw DatabaseError.invalidData("drill[\(idx)] question_item_id \(qid) does not belong to practice_log \(target.recordId).")
             }
             if skill == .speaking {
                 guard let tid = draft.speakingTurnId else {
-                    throw DatabaseError.invalidData(
-                        "drill[\(idx)] speaking drill requires a non-null speaking_turn_id."
-                    )
+                    throw DatabaseError.invalidData("drill[\(idx)] speaking drill requires a non-null speaking_turn_id.")
                 }
                 if let validT = resolved.alignment.validSpeakingTurnIds, !validT.contains(tid) {
-                    throw DatabaseError.invalidData(
-                        "drill[\(idx)] speaking_turn_id \(tid) does not belong to speaking_session \(target.recordId)."
-                    )
+                    throw DatabaseError.invalidData("drill[\(idx)] speaking_turn_id \(tid) does not belong to speaking_session \(target.recordId).")
                 }
-                if !seenSpeakingTurnIds.insert(tid).inserted {
-                    throw DatabaseError.invalidData(
-                        "drill[\(idx)] duplicate speaking_turn_id \(tid): each speaking_turn supports at most 1 drill."
-                    )
+                if !seenTurnIds.insert(tid).inserted {
+                    throw DatabaseError.invalidData("drill[\(idx)] duplicate speaking_turn_id \(tid): each speaking_turn supports at most 1 drill.")
                 }
             }
-
             let payloadJSON = try draft.resolvedPayloadJSON(expectedKind: expectedKind)
-            let signature = ReviewDrillAlignmentValidation.canonicalPayloadSignature(kind: expectedKind, rawJSON: payloadJSON)
-            let itemErrors = draft.validateAlignment(expectedSkill: skill, context: resolved.alignment)
-            alignmentErrors.append(contentsOf: itemErrors.map { "drill[\(idx)] (sort=\(sortOrder)): \($0)" })
-
-            let logId: Int64? = (skill == .listening || skill == .reading) ? target.recordId : nil
-            let writingId: Int64? = (skill == .writing) ? target.recordId : nil
-            let speakingId: Int64? = (skill == .speaking) ? target.recordId : nil
-
+            let sig = ReviewDrillAlignmentValidation.canonicalPayloadSignature(kind: expectedKind, rawJSON: payloadJSON)
+            alignmentErrors.append(contentsOf: draft.validateAlignment(expectedSkill: skill, context: resolved.alignment)
+                .map { "drill[\(idx)] (sort=\(sortOrder)): \($0)" })
             prepared.append(PreparedReviewDrillRow(
-                skill: skill,
-                drillKind: expectedKind,
-                logId: logId,
+                skill: skill, drillKind: expectedKind,
+                logId: (skill == .listening || skill == .reading) ? target.recordId : nil,
                 questionItemId: draft.questionItemId,
-                writingSubmissionId: writingId,
-                speakingSessionId: speakingId,
-                speakingTurnId: draft.speakingTurnId,
-                sortOrder: sortOrder,
-                payloadJSON: payloadJSON,
-                signature: signature,
-                explanation: draft.explanation.trimmed
+                writingSubmissionId: skill == .writing ? target.recordId : nil,
+                speakingSessionId: skill == .speaking ? target.recordId : nil,
+                speakingTurnId: draft.speakingTurnId, sortOrder: sortOrder,
+                payloadJSON: payloadJSON, signature: sig, explanation: draft.explanation.trimmed
             ))
         }
-
         if strict && !alignmentErrors.isEmpty {
-            throw DatabaseError.invalidData(
-                "Review drill alignment validation failed (\(alignmentErrors.count) error(s)): "
-                    + alignmentErrors.joined(separator: "; ")
-            )
+            throw DatabaseError.invalidData("Review drill alignment validation failed (\(alignmentErrors.count) error(s)): " + alignmentErrors.joined(separator: "; "))
         }
 
         let existing = try fetchReviewDrillsUnlocked(target: target, on: conn)
         let insertSQL = """
         INSERT INTO review_drills (
-            skill, drill_kind, log_id, question_item_id, writing_submission_id,
-            speaking_session_id, speaking_turn_id, sort_order,
-            payload_json, explanation,
-            review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback,
-            is_passed, passed_at, attempt_count, last_attempt_at
+            skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id, speaking_turn_id,
+            sort_order, payload_json, explanation, review_status, user_audio_local_path, user_audio_duration_sec,
+            user_transcript, agy_feedback, is_passed, passed_at, attempt_count, last_attempt_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', NULL, '', '', 0, NULL, 0, NULL);
         """
         let updateSQL = """
-        UPDATE review_drills
-        SET question_item_id = ?, speaking_turn_id = ?, payload_json = ?,
-            explanation = ?, updated_at = datetime('now', 'localtime')
-        WHERE id = ?;
+        UPDATE review_drills SET question_item_id = ?, speaking_turn_id = ?, payload_json = ?, explanation = ?,
+            updated_at = datetime('now', 'localtime') WHERE id = ?;
         """
+        func insertRows(_ rows: [PreparedReviewDrillRow]) throws {
+            guard !rows.isEmpty else { return }
+            try conn.execBatch(insertSQL, items: rows) { stmt, item in
+                bindParams(
+                    stmt, item.skill.rawValue, item.drillKind.rawValue, item.logId, item.questionItemId,
+                    item.writingSubmissionId, item.speakingSessionId, item.speakingTurnId, item.sortOrder,
+                    item.payloadJSON, item.explanation
+                )
+            }
+        }
 
-        var insertedCount = 0
-        var updatedCount = 0
-        var deletedCount = 0
-        var preservedPassedCount = 0
-
+        var insertedCount = 0, updatedCount = 0, deletedCount = 0, preservedPassedCount = 0
         if resetProgress {
             if !existing.isEmpty {
-                try conn.exec(
-                    "DELETE FROM review_drills WHERE \(Self.reviewDrillWhereClause(for: target));",
-                    target.recordId
-                )
+                try conn.exec("DELETE FROM review_drills WHERE \(Self.reviewDrillWhereClause(for: target));", target.recordId)
                 deletedCount = existing.count
             }
-            if !prepared.isEmpty {
-                try conn.execBatch(insertSQL, items: prepared) { stmt, item in
-                    bindParams(
-                        stmt, item.skill.rawValue, item.drillKind.rawValue, item.logId, item.questionItemId,
-                        item.writingSubmissionId, item.speakingSessionId, item.speakingTurnId, item.sortOrder,
-                        item.payloadJSON, item.explanation
-                    )
-                }
-                insertedCount = prepared.count
-            }
+            try insertRows(prepared)
+            insertedCount = prepared.count
         } else {
             var buckets: [ReviewDrillSemanticKey: [ReviewDrillRecord]] = [:]
             for row in existing {
-                let key = ReviewDrillSemanticKey(
-                    sortOrder: row.sortOrder,
-                    speakingTurnId: row.speakingTurnId,
-                    signature: row.canonicalPayloadSignature()
-                )
-                buckets[key, default: []].append(row)
+                buckets[.init(sortOrder: row.sortOrder, speakingTurnId: row.speakingTurnId, signature: row.canonicalPayloadSignature()), default: []].append(row)
             }
-            var matchedIds = Set<Int64>()
-            var toInsert: [PreparedReviewDrillRow] = []
-            var toUpdate: [(id: Int64, item: PreparedReviewDrillRow)] = []
-
+            var matchedIds = Set<Int64>(), toInsert: [PreparedReviewDrillRow] = [], toUpdate: [(id: Int64, item: PreparedReviewDrillRow)] = []
             for item in prepared {
-                let key = ReviewDrillSemanticKey(
-                    sortOrder: item.sortOrder,
-                    speakingTurnId: item.speakingTurnId,
-                    signature: item.signature
-                )
+                let key = ReviewDrillSemanticKey(sortOrder: item.sortOrder, speakingTurnId: item.speakingTurnId, signature: item.signature)
                 if var list = buckets[key], !list.isEmpty {
                     let reused = list.removeFirst()
                     buckets[key] = list
                     matchedIds.insert(reused.id)
                     if reused.isPassed { preservedPassedCount += 1 }
-                    if reused.questionItemId != item.questionItemId
-                        || reused.speakingTurnId != item.speakingTurnId
-                        || reused.payloadJSON != item.payloadJSON
-                        || reused.explanation != item.explanation
-                    {
-                        toUpdate.append((reused.id, item))
-                    }
-                } else {
-                    toInsert.append(item)
-                }
+                    if reused.questionItemId != item.questionItemId || reused.speakingTurnId != item.speakingTurnId
+                        || reused.payloadJSON != item.payloadJSON || reused.explanation != item.explanation
+                    { toUpdate.append((reused.id, item)) }
+                } else { toInsert.append(item) }
             }
-
             let toDeleteIds = existing.map(\.id).filter { !matchedIds.contains($0) }
             if !toDeleteIds.isEmpty {
-                try conn.execBatch("DELETE FROM review_drills WHERE id = ?;", items: toDeleteIds) { stmt, id in
-                    bindParams(stmt, id)
-                }
+                try conn.execBatch("DELETE FROM review_drills WHERE id = ?;", items: toDeleteIds) { bindParams($0, $1) }
                 deletedCount = toDeleteIds.count
             }
             if !toUpdate.isEmpty {
                 try conn.execBatch(updateSQL, items: toUpdate) { stmt, pair in
-                    let item = pair.item
-                    bindParams(
-                        stmt, item.questionItemId, item.speakingTurnId,
-                        item.payloadJSON, item.explanation, pair.id
-                    )
+                    bindParams(stmt, pair.item.questionItemId, pair.item.speakingTurnId, pair.item.payloadJSON, pair.item.explanation, pair.id)
                 }
                 updatedCount = toUpdate.count
             }
-            if !toInsert.isEmpty {
-                try conn.execBatch(insertSQL, items: toInsert) { stmt, item in
-                    bindParams(
-                        stmt, item.skill.rawValue, item.drillKind.rawValue, item.logId, item.questionItemId,
-                        item.writingSubmissionId, item.speakingSessionId, item.speakingTurnId, item.sortOrder,
-                        item.payloadJSON, item.explanation
-                    )
-                }
-                insertedCount = toInsert.count
-            }
+            try insertRows(toInsert)
+            insertedCount = toInsert.count
         }
 
         let synced = try fetchReviewDrillsUnlocked(target: target, on: conn)
@@ -5304,48 +4731,27 @@ public final class DatabaseManager: @unchecked Sendable {
             "Synced review_drills target=\(target.targetType, privacy: .public)#\(target.recordId) skill=\(skill.rawValue, privacy: .public) total=\(synced.count) ins=\(insertedCount) upd=\(updatedCount) del=\(deletedCount) preservedPassed=\(preservedPassedCount) reset=\(resetProgress)"
         )
         return ReviewDrillSyncResult(
-            targetType: target.targetType,
-            recordId: target.recordId,
-            skill: skill,
-            totalCount: synced.count,
-            insertedCount: insertedCount,
-            updatedCount: updatedCount,
-            deletedCount: deletedCount,
-            preservedPassedCount: preservedPassedCount,
-            resetProgress: resetProgress,
-            alignmentErrors: alignmentErrors,
-            progress: progress,
-            drills: synced
+            targetType: target.targetType, recordId: target.recordId, skill: skill, totalCount: synced.count,
+            insertedCount: insertedCount, updatedCount: updatedCount, deletedCount: deletedCount,
+            preservedPassedCount: preservedPassedCount, resetProgress: resetProgress,
+            alignmentErrors: alignmentErrors, progress: progress, drills: synced
         )
     }
 
     @discardableResult
     public func recordReviewDrillAttempt(drillID: Int64, passed: Bool) throws -> ReviewDrillRecord {
         try performWriteTx(invalidating: .reviewDrills) { conn in
-            let sql: String
-            if passed {
-                sql = """
-                UPDATE review_drills
-                SET attempt_count = attempt_count + 1,
-                    last_attempt_at = datetime('now', 'localtime'),
-                    review_status = 'passed',
-                    is_passed = 1,
-                    passed_at = COALESCE(passed_at, datetime('now', 'localtime')),
-                    updated_at = datetime('now', 'localtime')
-                WHERE id = ?
-                RETURNING \(Self.reviewDrillSelectColumnsSQL);
+            let sql = passed
+                ? """
+                UPDATE review_drills SET attempt_count = attempt_count + 1, last_attempt_at = datetime('now', 'localtime'),
+                    review_status = 'passed', is_passed = 1, passed_at = COALESCE(passed_at, datetime('now', 'localtime')),
+                    updated_at = datetime('now', 'localtime') WHERE id = ? RETURNING \(Self.reviewDrillSelectColumnsSQL);
                 """
-            } else {
-                sql = """
-                UPDATE review_drills
-                SET attempt_count = attempt_count + 1,
-                    last_attempt_at = datetime('now', 'localtime'),
+                : """
+                UPDATE review_drills SET attempt_count = attempt_count + 1, last_attempt_at = datetime('now', 'localtime'),
                     review_status = CASE WHEN is_passed = 1 THEN 'passed' ELSE 'retry' END,
-                    updated_at = datetime('now', 'localtime')
-                WHERE id = ?
-                RETURNING \(Self.reviewDrillSelectColumnsSQL);
+                    updated_at = datetime('now', 'localtime') WHERE id = ? RETURNING \(Self.reviewDrillSelectColumnsSQL);
                 """
-            }
             guard let updated = try conn.queryOne(sql, drillID, map: readReviewDrillRow) ?? nil else {
                 throw DatabaseError.invalidData("Review drill \(drillID) not found.")
             }
@@ -5355,9 +4761,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func submitSpokenReviewDrillRecording(
-        drillID: Int64,
-        audioLocalPath: String,
-        audioDurationSec: Double? = nil
+        drillID: Int64, audioLocalPath: String, audioDurationSec: Double? = nil
     ) throws -> ReviewDrillRecord {
         guard let cleanPath = DataDomainUtil.nonEmpty(audioLocalPath) else {
             throw DatabaseError.invalidData("audioLocalPath must not be empty.")
@@ -5365,31 +4769,17 @@ public final class DatabaseManager: @unchecked Sendable {
         let cleanDuration = audioDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
         return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: true) { conn in
             guard let existing = try conn.queryOne(
-                "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;",
-                drillID,
-                map: readReviewDrillRow
-            ) ?? nil else {
-                throw DatabaseError.invalidData("Review drill \(drillID) not found.")
-            }
+                "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;", drillID, map: readReviewDrillRow
+            ) ?? nil else { throw DatabaseError.invalidData("Review drill \(drillID) not found.") }
             guard existing.drillKind == .spokenRetell else {
-                throw DatabaseError.invalidData(
-                    "Review drill \(drillID) has drill_kind '\(existing.drillKind.rawValue)'; expected 'spoken_retell'."
-                )
+                throw DatabaseError.invalidData("Review drill \(drillID) has drill_kind '\(existing.drillKind.rawValue)'; expected 'spoken_retell'.")
             }
             let updateSQL = """
-            UPDATE review_drills
-            SET review_status = 'submitted',
-                user_audio_local_path = ?,
-                user_audio_duration_sec = ?,
-                attempt_count = attempt_count + 1,
-                last_attempt_at = datetime('now', 'localtime'),
-                updated_at = datetime('now', 'localtime')
-            WHERE id = ?
-            RETURNING \(Self.reviewDrillSelectColumnsSQL);
+            UPDATE review_drills SET review_status = 'submitted', user_audio_local_path = ?, user_audio_duration_sec = ?,
+                attempt_count = attempt_count + 1, last_attempt_at = datetime('now', 'localtime'),
+                updated_at = datetime('now', 'localtime') WHERE id = ? RETURNING \(Self.reviewDrillSelectColumnsSQL);
             """
-            guard let updated = try conn.queryOne(
-                updateSQL, cleanPath, cleanDuration, drillID, map: readReviewDrillRow
-            ) ?? nil else {
+            guard let updated = try conn.queryOne(updateSQL, cleanPath, cleanDuration, drillID, map: readReviewDrillRow) ?? nil else {
                 throw DatabaseError.invalidData("Review drill \(drillID) not found after update.")
             }
             ObsLog.drills.info(
@@ -5401,9 +4791,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     @discardableResult
     public func gradeReviewDrills(grades: [ReviewDrillGradeInput]) throws -> ReviewDrillGradeResult {
-        guard !grades.isEmpty else {
-            throw DatabaseError.invalidData("grades must not be empty.")
-        }
+        guard !grades.isEmpty else { throw DatabaseError.invalidData("grades must not be empty.") }
         var seenIds = Set<Int64>()
         var normalizedGrades: [(drillId: Int64, passed: Bool, transcript: String, feedback: String)] = []
         normalizedGrades.reserveCapacity(grades.count)
@@ -5421,65 +4809,51 @@ public final class DatabaseManager: @unchecked Sendable {
         }
 
         return try performWriteTx(invalidating: .reviewDrills) { conn in
-            var existingById: [Int64: ReviewDrillRecord] = [:]
+            var existingById: [Int64: (drillKind: ReviewDrillKind, hasAudio: Bool)] = [:]
             existingById.reserveCapacity(normalizedGrades.count)
+            let placeholders = Array(repeating: "?", count: normalizedGrades.count).joined(separator: ",")
+            try conn.forEachRow(
+                "SELECT id, drill_kind, user_audio_local_path FROM review_drills WHERE id IN (\(placeholders));",
+                normalizedGrades.map(\.drillId), cacheable: false
+            ) { r in
+                if let kind = ReviewDrillKind(rawValue: r.str(1)) { existingById[r.i64(0)] = (kind, !r.str(2).trimmed.isEmpty) }
+            }
             for item in normalizedGrades {
-                guard let existing = try conn.queryOne(
-                    "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;",
-                    item.drillId,
-                    map: readReviewDrillRow
-                ) ?? nil else {
+                guard let existing = existingById[item.drillId] else {
                     throw DatabaseError.invalidData("Review drill \(item.drillId) not found.")
                 }
                 guard existing.drillKind == .spokenRetell else {
-                    throw DatabaseError.invalidData(
-                        "Review drill \(item.drillId) has drill_kind '\(existing.drillKind.rawValue)'; only 'spoken_retell' drills can be graded."
-                    )
+                    throw DatabaseError.invalidData("Review drill \(item.drillId) has drill_kind '\(existing.drillKind.rawValue)'; only 'spoken_retell' drills can be graded.")
                 }
-                guard !existing.userAudioLocalPath.trimmed.isEmpty else {
-                    throw DatabaseError.invalidData(
-                        "Review drill \(item.drillId) has no submitted audio recording (user_audio_local_path is empty)."
-                    )
+                guard existing.hasAudio else {
+                    throw DatabaseError.invalidData("Review drill \(item.drillId) has no submitted audio recording (user_audio_local_path is empty).")
                 }
-                existingById[item.drillId] = existing
             }
 
             let updateSQL = """
-            UPDATE review_drills
-            SET review_status = ?,
-                is_passed = CASE WHEN ? = 1 THEN 1 ELSE is_passed END,
+            UPDATE review_drills SET review_status = ?, is_passed = CASE WHEN ? = 1 THEN 1 ELSE is_passed END,
                 passed_at = CASE WHEN ? = 1 THEN COALESCE(passed_at, datetime('now', 'localtime')) ELSE passed_at END,
-                user_transcript = ?,
-                agy_feedback = ?,
-                updated_at = datetime('now', 'localtime')
-            WHERE id = ?
-            RETURNING \(Self.reviewDrillSelectColumnsSQL);
+                user_transcript = ?, agy_feedback = ?, updated_at = datetime('now', 'localtime')
+            WHERE id = ? RETURNING \(Self.reviewDrillSelectColumnsSQL);
             """
-
-            var gradedDrills: [ReviewDrillRecord] = []
+            var gradedDrills: [ReviewDrillRecord] = [], affectedSessionIds: [Int64] = [], seenSessionIds = Set<Int64>()
             gradedDrills.reserveCapacity(normalizedGrades.count)
-            var affectedSessionIds: [Int64] = []
-            var seenSessionIds = Set<Int64>()
-
             for item in normalizedGrades {
-                let status = item.passed ? ReviewDrillStatus.passed.rawValue : ReviewDrillStatus.retry.rawValue
                 let passFlag = item.passed ? 1 : 0
                 guard let updated = try conn.queryOne(
-                    updateSQL, status, passFlag, passFlag, item.transcript, item.feedback, item.drillId,
-                    map: readReviewDrillRow
-                ) ?? nil else {
-                    throw DatabaseError.invalidData("Review drill \(item.drillId) not found after grading.")
-                }
+                    updateSQL, (item.passed ? ReviewDrillStatus.passed : .retry).rawValue,
+                    passFlag, passFlag, item.transcript, item.feedback, item.drillId, map: readReviewDrillRow
+                ) ?? nil else { throw DatabaseError.invalidData("Review drill \(item.drillId) not found after grading.") }
                 gradedDrills.append(updated)
-                if let sid = updated.speakingSessionId, seenSessionIds.insert(sid).inserted {
-                    affectedSessionIds.append(sid)
-                }
+                if let sid = updated.speakingSessionId, seenSessionIds.insert(sid).inserted { affectedSessionIds.append(sid) }
             }
 
-            let sessionProgress = try affectedSessionIds.map { sid in
-                try fetchReviewDrillProgressUnlocked(
-                    target: .speakingSession(sid), knownSkill: .speaking, on: conn
-                )
+            let sessionProgress: [ReviewDrillProgressSummary]
+            if affectedSessionIds.count <= 1 {
+                sessionProgress = try affectedSessionIds.map { try fetchReviewDrillProgressUnlocked(target: .speakingSession($0), knownSkill: .speaking, on: conn) }
+            } else {
+                let spMap = try fetchReviewDrillProgressMapUnlocked(skill: .speaking, on: conn)
+                sessionProgress = affectedSessionIds.map { spMap[$0] ?? .empty(target: .speakingSession($0), skill: .speaking) }
             }
             let result = ReviewDrillGradeResult(drills: gradedDrills, sessionProgress: sessionProgress)
             ObsLog.drills.info(
@@ -5489,341 +4863,210 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    private func buildInspectDrillItem(
+        skill: ReviewDrillSkill, targetType: String, recordId: Int64, title: String, practicedDate: String,
+        isGraded: Bool, wrongOrGuessedCount: Int?, drills: [ReviewDrillRecord],
+        context: ReviewDrillAlignmentContext?, speakingTurnMeta: [Int64: SpeakingTurnDrillMeta],
+        includeDrillsWhenNotSubmittedOnly: Bool, submittedOnly: Bool,
+        allAlignmentErrors: inout [String]?
+    ) -> ReviewDrillInspectItem {
+        var errors: [String] = []
+        if !drills.isEmpty, let ctx = context {
+            var seenTurnIds = Set<Int64>()
+            for d in drills {
+                let dErrs = d.validateAlignment(context: ctx)
+                for msg in dErrs {
+                    errors.append("drill#\(d.id) (sort=\(d.sortOrder)): \(msg)")
+                    allAlignmentErrors?.append("\(targetType)#\(recordId) drill#\(d.id): \(msg)")
+                }
+                if skill == .speaking, let tid = d.speakingTurnId, !seenTurnIds.insert(tid).inserted {
+                    let dup = "duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
+                    errors.append("drill#\(d.id) (sort=\(d.sortOrder)): \(dup)")
+                    allAlignmentErrors?.append("\(targetType)#\(recordId) drill#\(d.id): \(dup)")
+                }
+            }
+        }
+        var passedCount = 0, submittedCount = 0
+        for d in drills {
+            if d.isPassed { passedCount += 1 }
+            else if d.reviewStatus == .submitted { submittedCount += 1 }
+        }
+        let missingDrills = (skill == .listening || skill == .reading)
+            ? (isGraded && (wrongOrGuessedCount ?? 0) > 0 && drills.isEmpty) : (isGraded && drills.isEmpty)
+        let selected: [ReviewDrillRecord] = submittedOnly
+            ? drills.filter { $0.reviewStatus == .submitted }
+            : (includeDrillsWhenNotSubmittedOnly ? drills : [])
+        let outputDrills = (skill == .speaking && !selected.isEmpty)
+            ? enrichSpeakingDrills(selected, turnMetaById: speakingTurnMeta) : selected
+        return ReviewDrillInspectItem(
+            skill: skill, targetType: targetType, recordId: recordId, title: title, practicedDate: practicedDate,
+            isGraded: isGraded, wrongOrGuessedCount: wrongOrGuessedCount, totalCount: drills.count,
+            passedCount: passedCount, submittedCount: submittedCount, isMissingDrills: missingDrills,
+            alignmentErrors: errors, drills: outputDrills
+        )
+    }
+
     public func inspectReviewDrills(
-        skill: ReviewDrillSkill? = nil,
-        target: ReviewDrillTarget? = nil,
-        pendingOnly: Bool = false,
-        submittedOnly: Bool = false
+        skill: ReviewDrillSkill? = nil, target: ReviewDrillTarget? = nil, pendingOnly: Bool = false, submittedOnly: Bool = false
     ) throws -> ReviewDrillInspectReport {
         try performReadTx { conn in
+            func makeReport(
+                skillFilter: ReviewDrillSkill?, targetType: String?, recordId: Int64?,
+                scanned: [ReviewDrillInspectItem], alignmentErrors: [String]
+            ) -> ReviewDrillInspectReport {
+                var withDrills = 0, passedRecs = 0, pendingRecs = 0, totalD = 0, passedD = 0, submittedD = 0
+                var missing: [ReviewDrillInspectItem] = [], visible: [ReviewDrillInspectItem] = []
+                for it in scanned {
+                    if it.totalCount > 0 { withDrills += 1 }
+                    if it.isRecordPassed { passedRecs += 1 } else if it.totalCount > 0 { pendingRecs += 1 }
+                    totalD += it.totalCount; passedD += it.passedCount; submittedD += it.submittedCount
+                    if it.isMissingDrills { missing.append(it) }
+                    let okSub = !submittedOnly || !it.drills.isEmpty
+                    let okPend = !pendingOnly || (it.isMissingDrills || (it.totalCount > 0 && !it.isRecordPassed) || !it.alignmentErrors.isEmpty)
+                    if okSub && okPend { visible.append(it) }
+                }
+                return ReviewDrillInspectReport(
+                    skillFilter: skillFilter, targetType: targetType, recordId: recordId,
+                    pendingOnly: pendingOnly, submittedOnly: submittedOnly, scannedRecordCount: scanned.count,
+                    totalRecordsWithDrills: withDrills, passedRecordCount: passedRecs, pendingRecordCount: pendingRecs,
+                    missingDrillsRecordCount: missing.count, totalDrillCount: totalD, totalPassedDrillCount: passedD,
+                    totalSubmittedDrillCount: submittedD, alignmentErrors: alignmentErrors,
+                    missingDrillsRecords: missing, items: visible
+                )
+            }
+
             if let target {
                 let resolved = try loadDrillTargetContextUnlocked(target: target, on: conn)
                 if let skill, resolved.skill != skill {
-                    throw DatabaseError.invalidData(
-                        "Target \(target.targetType)#\(target.recordId) has skill '\(resolved.skill.rawValue)', expected '\(skill.rawValue)'."
-                    )
+                    throw DatabaseError.invalidData("Target \(target.targetType)#\(target.recordId) has skill '\(resolved.skill.rawValue)', expected '\(skill.rawValue)'.")
                 }
                 let drills = try fetchReviewDrillsUnlocked(target: target, on: conn)
-                var errors: [String] = []
-                var seenTurnIds = Set<Int64>()
-                for drill in drills {
-                    let drillErrors = drill.validateAlignment(context: resolved.alignment)
-                    errors.append(contentsOf: drillErrors.map { "drill#\(drill.id) (sort=\(drill.sortOrder)): \($0)" })
-                    if resolved.skill == .speaking, let tid = drill.speakingTurnId, !seenTurnIds.insert(tid).inserted {
-                        errors.append(
-                            "drill#\(drill.id) (sort=\(drill.sortOrder)): duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
-                        )
-                    }
-                }
-                var turnMetaById: [Int64: SpeakingTurnDrillMeta] = [:]
+                var turnMeta: [Int64: SpeakingTurnDrillMeta] = [:]
                 if resolved.skill == .speaking {
                     try conn.forEachRow(
                         "SELECT id, part, examiner_question, model_answer_text, user_transcript FROM speaking_turns WHERE session_id = ?;",
                         target.recordId
-                    ) { r in
-                        turnMetaById[r.i64(0)] = SpeakingTurnDrillMeta(
-                            part: r.i(1),
-                            examinerQuestion: r.str(2),
-                            modelAnswerText: r.str(3),
-                            originalUserTranscript: r.str(4)
-                        )
-                    }
+                    ) { turnMeta[$0.i64(0)] = SpeakingTurnDrillMeta(part: $0.i(1), examinerQuestion: $0.str(2), modelAnswerText: $0.str(3), originalUserTranscript: $0.str(4)) }
                 }
-                let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
-                let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
-                let wrongCount = resolved.wrongOrGuessedCount
-                let missingDrills: Bool
-                if resolved.skill == .listening || resolved.skill == .reading {
-                    missingDrills = resolved.isGraded && (wrongCount ?? 0) > 0 && drills.isEmpty
-                } else {
-                    missingDrills = resolved.isGraded && drills.isEmpty
-                }
-                let selectedDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : drills
-                let outputDrills = resolved.skill == .speaking
-                    ? enrichSpeakingDrills(selectedDrills, turnMetaById: turnMetaById)
-                    : selectedDrills
-                let item = ReviewDrillInspectItem(
-                    skill: resolved.skill,
-                    targetType: target.targetType,
-                    recordId: target.recordId,
-                    title: resolved.title,
-                    practicedDate: resolved.practicedDate,
-                    isGraded: resolved.isGraded,
-                    wrongOrGuessedCount: wrongCount,
-                    totalCount: drills.count,
-                    passedCount: passedCount,
-                    submittedCount: submittedCount,
-                    isMissingDrills: missingDrills,
-                    alignmentErrors: errors,
-                    drills: outputDrills
+                var unusedAll: [String]? = nil
+                let item = buildInspectDrillItem(
+                    skill: resolved.skill, targetType: target.targetType, recordId: target.recordId,
+                    title: resolved.title, practicedDate: resolved.practicedDate, isGraded: resolved.isGraded,
+                    wrongOrGuessedCount: resolved.wrongOrGuessedCount, drills: drills, context: resolved.alignment,
+                    speakingTurnMeta: turnMeta, includeDrillsWhenNotSubmittedOnly: true, submittedOnly: submittedOnly,
+                    allAlignmentErrors: &unusedAll
                 )
-                let passesSubmitted = !submittedOnly || !outputDrills.isEmpty
-                let passesPending = !pendingOnly
-                    || (item.isMissingDrills || (item.totalCount > 0 && !item.isRecordPassed) || !item.alignmentErrors.isEmpty)
-                let visibleItems = (passesSubmitted && passesPending) ? [item] : []
-                return ReviewDrillInspectReport(
-                    skillFilter: skill ?? resolved.skill,
-                    targetType: target.targetType,
-                    recordId: target.recordId,
-                    pendingOnly: pendingOnly,
-                    submittedOnly: submittedOnly,
-                    scannedRecordCount: 1,
-                    totalRecordsWithDrills: drills.isEmpty ? 0 : 1,
-                    passedRecordCount: item.isRecordPassed ? 1 : 0,
-                    pendingRecordCount: (drills.count > 0 && !item.isRecordPassed) ? 1 : 0,
-                    missingDrillsRecordCount: missingDrills ? 1 : 0,
-                    totalDrillCount: drills.count,
-                    totalPassedDrillCount: passedCount,
-                    totalSubmittedDrillCount: submittedCount,
-                    alignmentErrors: errors,
-                    missingDrillsRecords: missingDrills ? [item] : [],
-                    items: visibleItems
-                )
+                return makeReport(skillFilter: skill ?? resolved.skill, targetType: target.targetType, recordId: target.recordId, scanned: [item], alignmentErrors: item.alignmentErrors)
             }
 
             let targetSkills = skill.map { [$0] } ?? ReviewDrillSkill.allCases
-            var allDrillsByLog: [Int64: [ReviewDrillRecord]] = [:]
-            var allDrillsByWriting: [Int64: [ReviewDrillRecord]] = [:]
-            var allDrillsBySpeaking: [Int64: [ReviewDrillRecord]] = [:]
-            if try hasReviewDrillsTableUnlocked(on: conn) {
-                let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
-                let selectCols = Self.reviewDrillSelectSQL(hasV11: hasV11)
+            var byLog: [Int64: [ReviewDrillRecord]] = [:], byWriting: [Int64: [ReviewDrillRecord]] = [:], bySpeaking: [Int64: [ReviewDrillRecord]] = [:]
+            let probe = try probeReviewDrillsSchemaUnlocked(on: conn)
+            if probe.hasTable {
+                let cols = Self.reviewDrillSelectSQL(hasV11: probe.hasV11)
+                let bucketRow: (SQLiteRow) -> Void = { r in
+                    guard let d = self.readReviewDrillRow(r) else { return }
+                    if let lid = d.logId { byLog[lid, default: []].append(d) }
+                    else if let wid = d.writingSubmissionId { byWriting[wid, default: []].append(d) }
+                    else if let sid = d.speakingSessionId { bySpeaking[sid, default: []].append(d) }
+                }
                 if let skill {
-                    let drillSQL = "SELECT \(selectCols) FROM review_drills WHERE skill = ? ORDER BY sort_order ASC, id ASC;"
-                    try conn.forEachRow(drillSQL, skill.rawValue, cacheable: hasV11) { r in
-                        guard let d = readReviewDrillRow(r) else { return }
-                        if let lid = d.logId { allDrillsByLog[lid, default: []].append(d) }
-                        else if let wid = d.writingSubmissionId { allDrillsByWriting[wid, default: []].append(d) }
-                        else if let sid = d.speakingSessionId { allDrillsBySpeaking[sid, default: []].append(d) }
-                    }
+                    try conn.forEachRow("SELECT \(cols) FROM review_drills WHERE skill = ? ORDER BY sort_order ASC, id ASC;", skill.rawValue, cacheable: probe.hasV11, bucketRow)
                 } else {
-                    let drillSQL = "SELECT \(selectCols) FROM review_drills ORDER BY sort_order ASC, id ASC;"
-                    try conn.forEachRow(drillSQL, cacheable: hasV11) { r in
-                        guard let d = readReviewDrillRow(r) else { return }
-                        if let lid = d.logId { allDrillsByLog[lid, default: []].append(d) }
-                        else if let wid = d.writingSubmissionId { allDrillsByWriting[wid, default: []].append(d) }
-                        else if let sid = d.speakingSessionId { allDrillsBySpeaking[sid, default: []].append(d) }
-                    }
+                    try conn.forEachRow("SELECT \(cols) FROM review_drills ORDER BY sort_order ASC, id ASC;", cacheable: probe.hasV11, bucketRow)
                 }
             }
 
-            var scannedItems: [ReviewDrillInspectItem] = []
-            var allAlignmentErrors: [String] = []
-
+            var scanned: [ReviewDrillInspectItem] = [], allErrors: [String]? = []
             for sk in targetSkills {
                 switch sk {
                 case .listening, .reading:
-                    var wrongStatsByLog: [Int64: (wrongOrGuessed: Int, reviewed: Int)] = [:]
+                    var wrongStats: [Int64: (wrongOrGuessed: Int, reviewed: Int)] = [:]
                     try conn.forEachRow(
                         """
-                        SELECT qi.log_id,
-                               COUNT(*),
-                               SUM(CASE WHEN TRIM(qi.agy_error_type) != ''
-                                          OR TRIM(qi.agy_diagnosis) != ''
+                        SELECT qi.log_id, COUNT(*),
+                               SUM(CASE WHEN TRIM(qi.agy_error_type) != '' OR TRIM(qi.agy_diagnosis) != ''
                                           OR (TRIM(qi.evidence_anchor_json) != '' AND TRIM(qi.evidence_anchor_json) != '{}')
                                         THEN 1 ELSE 0 END)
-                        FROM question_items qi
-                        INNER JOIN practice_logs pl ON pl.id = qi.log_id
-                        WHERE pl.skill = ? AND (qi.is_correct = 0 OR qi.is_guessed = 1)
-                        GROUP BY qi.log_id;
-                        """,
-                        sk.rawValue
-                    ) { r in
-                        wrongStatsByLog[r.i64(0)] = (r.i(1), r.i(2))
-                    }
-
+                        FROM question_items qi INNER JOIN practice_logs pl ON pl.id = qi.log_id
+                        WHERE pl.skill = ? AND (qi.is_correct = 0 OR qi.is_guessed = 1) GROUP BY qi.log_id;
+                        """, sk.rawValue
+                    ) { wrongStats[$0.i64(0)] = ($0.i(1), $0.i(2)) }
                     let logs: [(id: Int64, title: String, date: String)] = try conn.queryRows(
-                        "SELECT id, test_name, practiced_date FROM practice_logs WHERE skill = ? ORDER BY practiced_date DESC, id DESC;",
-                        sk.rawValue
+                        "SELECT id, test_name, practiced_date FROM practice_logs WHERE skill = ? ORDER BY practiced_date DESC, id DESC;", sk.rawValue
                     ) { ($0.i64(0), $0.str(1), $0.str(2)) }
-
-                    for log in logs {
-                        let drills = allDrillsByLog[log.id] ?? []
-                        let st = wrongStatsByLog[log.id] ?? (0, 0)
-                        let isGraded = st.reviewed > 0 || !drills.isEmpty
-                        var errors: [String] = []
-                        if !drills.isEmpty {
-                            let resolved = try loadDrillTargetContextUnlocked(target: .practiceLog(log.id), on: conn)
-                            for d in drills {
-                                let dErrs = d.validateAlignment(context: resolved.alignment)
-                                errors.append(contentsOf: dErrs.map { "drill#\(d.id) (sort=\(d.sortOrder)): \($0)" })
-                                allAlignmentErrors.append(contentsOf: dErrs.map {
-                                    "practice_log#\(log.id) drill#\(d.id): \($0)"
-                                })
+                    let withDrills = logs.map(\.id).filter { !(byLog[$0]?.isEmpty ?? true) }
+                    var qItemIdsByLog: [Int64: Set<Int64>] = [:], blocksByLogPart: [Int64: [Int: [ContentBlock]]] = [:]
+                    if !withDrills.isEmpty {
+                        qItemIdsByLog.reserveCapacity(withDrills.count)
+                        for off in stride(from: 0, to: withDrills.count, by: 400) {
+                            let slice = Array(withDrills[off..<min(off + 400, withDrills.count)])
+                            let ph = Array(repeating: "?", count: slice.count).joined(separator: ",")
+                            try conn.forEachRow("SELECT log_id, id FROM question_items WHERE log_id IN (\(ph));", slice, cacheable: false) {
+                                qItemIdsByLog[$0.i64(0), default: []].insert($0.i64(1))
                             }
-                        }
-                        let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
-                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
-                        let missingDrills = isGraded && st.wrongOrGuessed > 0 && drills.isEmpty
-                        let outputDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : []
-                        scannedItems.append(ReviewDrillInspectItem(
-                            skill: sk,
-                            targetType: ReviewDrillTarget.practiceLog(log.id).targetType,
-                            recordId: log.id,
-                            title: log.title,
-                            practicedDate: log.date,
-                            isGraded: isGraded,
-                            wrongOrGuessedCount: st.wrongOrGuessed,
-                            totalCount: drills.count,
-                            passedCount: passedCount,
-                            submittedCount: submittedCount,
-                            isMissingDrills: missingDrills,
-                            alignmentErrors: errors,
-                            drills: outputDrills
-                        ))
-                    }
-
-                case .writing:
-                    let subs: [(id: Int64, title: String, essay: String, status: String, reviewJSON: String, date: String)] =
-                        try conn.queryRows(
-                            "SELECT id, test_name, essay_text, status, review_json, created_at FROM writing_submissions ORDER BY created_at DESC, id DESC;"
-                        ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4), String($0.str(5).prefix(10))) }
-
-                    for sub in subs {
-                        let drills = allDrillsByWriting[sub.id] ?? []
-                        let revTrim = sub.reviewJSON.trimmed
-                        let isGraded = sub.status == WritingStatus.graded.rawValue
-                            || (!revTrim.isEmpty && revTrim != "{}") || !drills.isEmpty
-                        var errors: [String] = []
-                        if !drills.isEmpty {
-                            let ctx = ReviewDrillAlignmentContext(essayText: sub.essay)
-                            for d in drills {
-                                let dErrs = d.validateAlignment(context: ctx)
-                                errors.append(contentsOf: dErrs.map { "drill#\(d.id) (sort=\(d.sortOrder)): \($0)" })
-                                allAlignmentErrors.append(contentsOf: dErrs.map {
-                                    "writing_submission#\(sub.id) drill#\(d.id): \($0)"
-                                })
-                            }
-                        }
-                        let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
-                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
-                        let missingDrills = isGraded && drills.isEmpty
-                        let outputDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : []
-                        scannedItems.append(ReviewDrillInspectItem(
-                            skill: .writing,
-                            targetType: ReviewDrillTarget.writingSubmission(sub.id).targetType,
-                            recordId: sub.id,
-                            title: sub.title.trimmed.isEmpty ? "Writing #\(sub.id)" : sub.title,
-                            practicedDate: sub.date,
-                            isGraded: isGraded,
-                            wrongOrGuessedCount: nil,
-                            totalCount: drills.count,
-                            passedCount: passedCount,
-                            submittedCount: submittedCount,
-                            isMissingDrills: missingDrills,
-                            alignmentErrors: errors,
-                            drills: outputDrills
-                        ))
-                    }
-
-                case .speaking:
-                    var turnIdsBySession: [Int64: Set<Int64>] = [:]
-                    var analyzedSessions = Set<Int64>()
-                    var turnMetaById: [Int64: SpeakingTurnDrillMeta] = [:]
-                    try conn.forEachRow(
-                        """
-                        SELECT id, session_id, part, examiner_question, model_answer_text,
-                               user_transcript, turn_feedback, analysis_json
-                        FROM speaking_turns;
-                        """
-                    ) { r in
-                        let tid = r.i64(0)
-                        let sid = r.i64(1)
-                        turnIdsBySession[sid, default: []].insert(tid)
-                        turnMetaById[tid] = SpeakingTurnDrillMeta(
-                            part: r.i(2),
-                            examinerQuestion: r.str(3),
-                            modelAnswerText: r.str(4),
-                            originalUserTranscript: r.str(5)
-                        )
-                        let analysisTrim = r.str(7).trimmed
-                        if !r.str(6).trimmed.isEmpty || (!analysisTrim.isEmpty && analysisTrim != "{}") {
-                            analyzedSessions.insert(sid)
-                        }
-                    }
-
-                    let sessions: [(id: Int64, title: String, date: String, status: String, reviewJSON: String)] =
-                        try conn.queryRows(
-                            "SELECT id, topic_title, practiced_date, status, review_json FROM speaking_sessions ORDER BY practiced_date DESC, id DESC;"
-                        ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4)) }
-
-                    for sess in sessions {
-                        let drills = allDrillsBySpeaking[sess.id] ?? []
-                        let revTrim = sess.reviewJSON.trimmed
-                        let isGraded = sess.status == SpeakingStatus.graded.rawValue
-                            || (!revTrim.isEmpty && revTrim != "{}")
-                            || analyzedSessions.contains(sess.id) || !drills.isEmpty
-                        var errors: [String] = []
-                        if !drills.isEmpty {
-                            let ctx = ReviewDrillAlignmentContext(validSpeakingTurnIds: turnIdsBySession[sess.id] ?? [])
-                            var seenTurnIds = Set<Int64>()
-                            for d in drills {
-                                let dErrs = d.validateAlignment(context: ctx)
-                                errors.append(contentsOf: dErrs.map { "drill#\(d.id) (sort=\(d.sortOrder)): \($0)" })
-                                allAlignmentErrors.append(contentsOf: dErrs.map {
-                                    "speaking_session#\(sess.id) drill#\(d.id): \($0)"
-                                })
-                                if let tid = d.speakingTurnId, !seenTurnIds.insert(tid).inserted {
-                                    let dupMsg = "duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
-                                    errors.append("drill#\(d.id) (sort=\(d.sortOrder)): \(dupMsg)")
-                                    allAlignmentErrors.append("speaking_session#\(sess.id) drill#\(d.id): \(dupMsg)")
+                            if sk == .reading {
+                                try conn.forEachRow("SELECT log_id, part, content_blocks_json FROM practice_materials WHERE log_id IN (\(ph));", slice, cacheable: false) {
+                                    blocksByLogPart[$0.i64(0), default: [:]][$0.i(1)] = PracticeMaterial.decodeContentBlocks(from: $0.str(2))
                                 }
                             }
                         }
-                        let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
-                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
-                        let missingDrills = isGraded && drills.isEmpty
-                        let outputDrills = submittedOnly
-                            ? enrichSpeakingDrills(drills.filter { $0.reviewStatus == .submitted }, turnMetaById: turnMetaById)
-                            : []
-                        scannedItems.append(ReviewDrillInspectItem(
-                            skill: .speaking,
-                            targetType: ReviewDrillTarget.speakingSession(sess.id).targetType,
-                            recordId: sess.id,
-                            title: sess.title,
-                            practicedDate: sess.date,
-                            isGraded: isGraded,
-                            wrongOrGuessedCount: nil,
-                            totalCount: drills.count,
-                            passedCount: passedCount,
-                            submittedCount: submittedCount,
-                            isMissingDrills: missingDrills,
-                            alignmentErrors: errors,
-                            drills: outputDrills
+                    }
+                    for log in logs {
+                        let drills = byLog[log.id] ?? [], st = wrongStats[log.id] ?? (0, 0)
+                        let ctx = drills.isEmpty ? nil : ReviewDrillAlignmentContext(
+                            contentBlocksByPart: sk == .reading ? (blocksByLogPart[log.id] ?? [:]) : nil,
+                            validQuestionItemIds: qItemIdsByLog[log.id] ?? []
+                        )
+                        scanned.append(buildInspectDrillItem(
+                            skill: sk, targetType: "practice_log", recordId: log.id, title: log.title, practicedDate: log.date,
+                            isGraded: st.reviewed > 0 || !drills.isEmpty, wrongOrGuessedCount: st.wrongOrGuessed,
+                            drills: drills, context: ctx, speakingTurnMeta: [:],
+                            includeDrillsWhenNotSubmittedOnly: false, submittedOnly: submittedOnly, allAlignmentErrors: &allErrors
+                        ))
+                    }
+                case .writing:
+                    let subs: [(id: Int64, title: String, essay: String, status: String, reviewJSON: String, date: String)] = try conn.queryRows(
+                        "SELECT id, test_name, essay_text, status, review_json, created_at FROM writing_submissions ORDER BY created_at DESC, id DESC;"
+                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4), String($0.str(5).prefix(10))) }
+                    for sub in subs {
+                        let drills = byWriting[sub.id] ?? [], revTrim = sub.reviewJSON.trimmed
+                        let isGraded = sub.status == WritingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}") || !drills.isEmpty
+                        scanned.append(buildInspectDrillItem(
+                            skill: .writing, targetType: "writing_submission", recordId: sub.id,
+                            title: sub.title.trimmed.isEmpty ? "Writing #\(sub.id)" : sub.title, practicedDate: sub.date,
+                            isGraded: isGraded, wrongOrGuessedCount: nil, drills: drills,
+                            context: drills.isEmpty ? nil : ReviewDrillAlignmentContext(essayText: sub.essay),
+                            speakingTurnMeta: [:], includeDrillsWhenNotSubmittedOnly: false, submittedOnly: submittedOnly,
+                            allAlignmentErrors: &allErrors
+                        ))
+                    }
+                case .speaking:
+                    var turnIdsBySession: [Int64: Set<Int64>] = [:], analyzed = Set<Int64>(), turnMeta: [Int64: SpeakingTurnDrillMeta] = [:]
+                    try conn.forEachRow("SELECT id, session_id, part, examiner_question, model_answer_text, user_transcript, turn_feedback, analysis_json FROM speaking_turns;") { r in
+                        let tid = r.i64(0), sid = r.i64(1)
+                        turnIdsBySession[sid, default: []].insert(tid)
+                        turnMeta[tid] = SpeakingTurnDrillMeta(part: r.i(2), examinerQuestion: r.str(3), modelAnswerText: r.str(4), originalUserTranscript: r.str(5))
+                        let a = r.str(7).trimmed
+                        if !r.str(6).trimmed.isEmpty || (!a.isEmpty && a != "{}") { analyzed.insert(sid) }
+                    }
+                    let sessions: [(id: Int64, title: String, date: String, status: String, reviewJSON: String)] = try conn.queryRows(
+                        "SELECT id, topic_title, practiced_date, status, review_json FROM speaking_sessions ORDER BY practiced_date DESC, id DESC;"
+                    ) { ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4)) }
+                    for sess in sessions {
+                        let drills = bySpeaking[sess.id] ?? [], revTrim = sess.reviewJSON.trimmed
+                        let isGraded = sess.status == SpeakingStatus.graded.rawValue || (!revTrim.isEmpty && revTrim != "{}") || analyzed.contains(sess.id) || !drills.isEmpty
+                        scanned.append(buildInspectDrillItem(
+                            skill: .speaking, targetType: "speaking_session", recordId: sess.id, title: sess.title, practicedDate: sess.date,
+                            isGraded: isGraded, wrongOrGuessedCount: nil, drills: drills,
+                            context: drills.isEmpty ? nil : ReviewDrillAlignmentContext(validSpeakingTurnIds: turnIdsBySession[sess.id] ?? []),
+                            speakingTurnMeta: turnMeta, includeDrillsWhenNotSubmittedOnly: false, submittedOnly: submittedOnly,
+                            allAlignmentErrors: &allErrors
                         ))
                     }
                 }
             }
-
-            let missingRecords = scannedItems.filter(\.isMissingDrills)
-            var visibleItems = scannedItems
-            if submittedOnly {
-                visibleItems = visibleItems.filter { !$0.drills.isEmpty }
-            }
-            if pendingOnly {
-                visibleItems = visibleItems.filter {
-                    $0.isMissingDrills || ($0.totalCount > 0 && !$0.isRecordPassed) || !$0.alignmentErrors.isEmpty
-                }
-            }
-
-            return ReviewDrillInspectReport(
-                skillFilter: skill,
-                targetType: nil,
-                recordId: nil,
-                pendingOnly: pendingOnly,
-                submittedOnly: submittedOnly,
-                scannedRecordCount: scannedItems.count,
-                totalRecordsWithDrills: scannedItems.reduce(into: 0) { if $1.totalCount > 0 { $0 += 1 } },
-                passedRecordCount: scannedItems.reduce(into: 0) { if $1.isRecordPassed { $0 += 1 } },
-                pendingRecordCount: scannedItems.reduce(into: 0) { if $1.totalCount > 0 && !$1.isRecordPassed { $0 += 1 } },
-                missingDrillsRecordCount: missingRecords.count,
-                totalDrillCount: scannedItems.reduce(0) { $0 + $1.totalCount },
-                totalPassedDrillCount: scannedItems.reduce(0) { $0 + $1.passedCount },
-                totalSubmittedDrillCount: scannedItems.reduce(0) { $0 + $1.submittedCount },
-                alignmentErrors: allAlignmentErrors,
-                missingDrillsRecords: missingRecords,
-                items: visibleItems
-            )
+            return makeReport(skillFilter: skill, targetType: nil, recordId: nil, scanned: scanned, alignmentErrors: allErrors ?? [])
         }
     }
 
@@ -5936,7 +5179,20 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private func ensureStudyClipDedupCacheUnlocked(on conn: SQLiteConnection) throws -> Bool {
-        let resetEpoch = cacheLock.withLock { studyClipDedupResetEpoch }
+        let (resetEpoch, fileStampUnchanged): (UInt64, Bool) = cacheLock.withLock {
+            let unchanged: Bool
+            if !isInMemoryDatabase, let expected = cachedFileStamp,
+               let cur = probeExternalFileStampLocked(), cur == expected
+            {
+                unchanged = true
+            } else {
+                unchanged = false
+            }
+            return (studyClipDedupResetEpoch, unchanged)
+        }
+        if studyClipDedupCache != nil && resetEpoch == studyClipDedupBuiltResetEpoch && fileStampUnchanged {
+            return true
+        }
         let writerDV: Int64? = isInMemoryDatabase ? nil : (try? conn.queryDataVersion())
         if studyClipDedupCache != nil {
             if resetEpoch == studyClipDedupBuiltResetEpoch
@@ -5992,8 +5248,8 @@ public final class DatabaseManager: @unchecked Sendable {
         let cleanSelected = resolved.selectedText.isEmpty ? rawSelected : resolved.selectedText
         let cleanNote = note.trimmed
         let cleanMeaning = meaning.trimmed
-        let normSelected = cleanSelected.lowercased()
-        let normContext = cleanContext.lowercased()
+        let normSelected = Self.sqliteLowerTrim(cleanSelected)
+        let normContext = Self.sqliteLowerTrim(cleanContext)
 
         return try performWrite(invalidating: .studyClips) { conn in
             let result: ClipUpsertResult = try inTransaction(on: conn) {
@@ -6098,14 +5354,15 @@ public final class DatabaseManager: @unchecked Sendable {
             {
                 return parallel
             }
-            let loaded = try performReadTx { conn -> ClipListResult in
-                let (clipClauses, clipParams) = Self.clipFilterClauses(for: filter)
-                return try fetchStudyClipsCoreUnlocked(
+            let (clipClauses, clipParams) = Self.clipFilterClauses(for: filter)
+            let loadClips: (SQLiteConnection) throws -> ClipListResult = { conn in
+                try self.fetchStudyClipsCoreUnlocked(
                     baseClauses: Self.masteredClauses(for: mastered), baseParams: [],
                     extraClauses: clipClauses, extraParams: clipParams, includeLegacyGroups: false,
                     priorityFilter: priorityFilter, sortOrder: sortOrder, on: conn
                 )
             }
+            let loaded = clipClauses.isEmpty ? try performRead(loadClips) : try performReadTx(loadClips)
             if canCache { commitCache(domains: .studyClips, readEpochs: readEpochs) { storeResult(&$0, loaded) } }
             return loaded
         }
@@ -6400,11 +5657,26 @@ public final class DatabaseManager: @unchecked Sendable {
                 guard let lo = r.optI64(0), let hi = r.optI64(1) else { return nil }
                 return (lo, hi)
             } ?? nil
-            guard let bounds, bounds.maxId >= bounds.minId else { return nil }
+            guard let bounds, bounds.maxId >= bounds.minId else {
+                let empty = ClipListResult(clips: [], totalCount: 0, testGroups: [], skillSourceGroups: [])
+                _ = commitCache(domains: .studyClips, readEpochs: readEpochs) { cache in
+                    lastAllStudyClipCountHint = 256
+                    store(&cache, empty)
+                }
+                return empty
+            }
             let span = UInt64(bitPattern: bounds.maxId &- bounds.minId)
-            guard span >= 400 else { return nil }
-            let extraSlots = acquireExtraReadSlots(maxExtra: span >= 1_000 ? 3 : 2)
-            guard !extraSlots.isEmpty else { return nil }
+            let extraSlots = span >= 350 ? acquireExtraReadSlots(maxExtra: 3) : []
+            if extraSlots.isEmpty {
+                let single = try fetchStudyClipsFusedUnlocked(
+                    clauses: [], params: [], priorityFilter: priorityFilter, sortOrder: sortOrder, on: conn0
+                )
+                _ = commitCache(domains: .studyClips, readEpochs: readEpochs) { cache in
+                    lastAllStudyClipCountHint = max(256, single.totalCount)
+                    store(&cache, single)
+                }
+                return single
+            }
 
             let workers = extraSlots.count + 1
             let perSliceHint = max(256, Int(min(span, 65_536)) / workers + 32)
@@ -6576,21 +5848,9 @@ public final class DatabaseManager: @unchecked Sendable {
     private func execReturningStudyClip<each P: SQLiteBindable>(
         _ sql: String, notFoundId: Int64?, on conn: SQLiteConnection, _ params: repeat each P
     ) throws -> StudyClip {
-        try conn.withStatement(sql) { stmt in
-            bindParams(stmt, repeat each params)
-            let rc = Self.stepWithRetry(stmt, owner: self, sql: sql)
-            guard rc == SQLITE_ROW else {
-                if rc == SQLITE_DONE, let notFoundId { throw DatabaseError.invalidData("Study clip \(notFoundId) not found.") }
-                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
-            }
-            let clip = try readStudyClipRow(SQLiteRow(stmt: stmt))
-            var drainRC = Self.stepWithRetry(stmt, owner: self, sql: sql)
-            while drainRC == SQLITE_ROW { drainRC = Self.stepWithRetry(stmt, owner: self, sql: sql) }
-            guard drainRC == SQLITE_DONE else {
-                throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
-            }
-            return clip
-        }
+        if let clip = try conn.queryOne(sql, repeat each params, map: readStudyClipRow) { return clip }
+        if let notFoundId { throw DatabaseError.invalidData("Study clip \(notFoundId) not found.") }
+        throw DatabaseError.executionFailed(sql: sql, message: conn.lastErrorMessage(), extendedCode: conn.lastExtendedErrorCode())
     }
 
     private func fetchOptionalStudyClipByIdUnlocked(_ id: Int64, on conn: SQLiteConnection) throws -> StudyClip? {
@@ -6614,14 +5874,23 @@ public final class DatabaseManager: @unchecked Sendable {
 
     public func captureFingerprintExists(_ fingerprint: String) throws -> Bool {
         guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return false }
+        let state = inspectCache(domains: CacheDomain.captureRichnessReadDomains) { cache, _ in
+            cache.persistedCaptureRichness[trimmed]
+        }
+        if let entry = state.value ?? nil, entry.value != nil {
+            ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+            return true
+        }
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
+        let norm = CaptureCanonicalIdentity.normalizeLookupFingerprint(trimmed)
         let sql = """
         SELECT EXISTS(
-            SELECT 1 FROM practice_logs WHERE capture_fingerprint = ?1
-            UNION ALL SELECT 1 FROM writing_submissions WHERE capture_fingerprint = ?1
-            UNION ALL SELECT 1 FROM speaking_sessions WHERE capture_fingerprint = ?1
+            SELECT 1 FROM practice_logs WHERE capture_fingerprint IN (?1, ?2)
+            UNION ALL SELECT 1 FROM writing_submissions WHERE capture_fingerprint IN (?1, ?2)
+            UNION ALL SELECT 1 FROM speaking_sessions WHERE capture_fingerprint IN (?1, ?2)
         );
         """
-        return try performRead { conn in try conn.queryOne(sql, trimmed) { $0.bool(0) } ?? false }
+        return try performRead { conn in try conn.queryOne(sql, trimmed, norm) { $0.bool(0) } ?? false }
     }
 
     private struct RichnessGroupMediaLite: Decodable {
@@ -6659,28 +5928,33 @@ public final class DatabaseManager: @unchecked Sendable {
                 return c
             }
             if let cached = state.value ?? nil {
+                ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
                 if let val = cached.value { return val }
             } else {
+                ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
                 let loaded: PersistedCaptureRichness? = try performReadTx { conn in
-                    if let wId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: trimmed, on: conn) {
-                        return try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn)
-                    }
-                    if let sId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: trimmed, on: conn) {
-                        return try fetchSpeakingPersistedRichnessUnlocked(sessionId: sId, on: conn)
-                    }
-                    let logSQL = """
-                        SELECT id, skill, writing_submission_id FROM practice_logs
-                        WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;
-                        """
-                    if let log: (Int64, Skill?, Int64?) = try conn.queryOne(
-                        logSQL, trimmed, map: { ($0.i64(0), $0.skill(1), $0.optI64(2)) }
+                    if let w = try findByExactOrNormalizedFingerprintUnlocked(
+                        table: "writing_submissions", fingerprint: trimmed, on: conn
                     ) {
-                        if log.1 == .writing, let wId = log.2,
+                        return try fetchWritingPersistedRichnessUnlocked(submissionId: w.id, on: conn)
+                    }
+                    if let s = try findByExactOrNormalizedFingerprintUnlocked(
+                        table: "speaking_sessions", fingerprint: trimmed, on: conn
+                    ) {
+                        return try fetchSpeakingPersistedRichnessUnlocked(
+                            sessionId: s.id, matchedFingerprint: DataDomainUtil.nonEmpty(s.fingerprint), on: conn
+                        )
+                    }
+                    if let log = try findPracticeLogByExactOrNormalizedFingerprintUnlocked(fingerprint: trimmed, on: conn) {
+                        if log.skill == .writing, let wId = log.writingSubmissionId,
                            let wr = try fetchWritingPersistedRichnessUnlocked(submissionId: wId, on: conn)
                         {
                             return wr
                         }
-                        return try fetchObjectivePersistedRichnessUnlocked(logId: log.0, skill: log.1, on: conn)
+                        return try fetchObjectivePersistedRichnessUnlocked(
+                            logId: log.id, skill: log.skill, matchKind: .exactFingerprint,
+                            matchedFingerprint: DataDomainUtil.nonEmpty(log.fingerprint), on: conn
+                        )
                     }
                     return nil
                 }
@@ -6695,8 +5969,23 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
         switch draft {
+        case .objectiveTest(let objective)?:
+            return try performReadTx { conn in
+                guard let match = try findExistingObjectiveLogUnlocked(
+                    for: objective, skipExactFingerprint: true, on: conn
+                ) else { return nil }
+                return try fetchObjectivePersistedRichnessUnlocked(
+                    logId: match.logId, skill: objective.skill, matchKind: match.matchKind,
+                    matchedFingerprint: DataDomainUtil.nonEmpty(match.fingerprint), on: conn
+                )
+            }
         case .writing(let writing)?:
             return try performReadTx { conn in
+                if let alias = try findAuthoritativeWritingAliasUnlocked(for: writing, on: conn) {
+                    return try fetchWritingPersistedRichnessUnlocked(
+                        submissionId: alias.id, matchKind: .authoritativeAlias, on: conn
+                    )
+                }
                 guard let id = try findDuplicateWritingSubmissionIdUnlocked(for: writing, on: conn) else { return nil }
                 return try fetchWritingPersistedRichnessUnlocked(
                     submissionId: id, matchKind: .writingContentFallback, on: conn
@@ -6704,6 +5993,12 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         case .speaking(let speaking)?:
             return try performReadTx { conn in
+                if let alias = try findAuthoritativeSpeakingAliasUnlocked(for: speaking, on: conn) {
+                    return try fetchSpeakingPersistedRichnessUnlocked(
+                        sessionId: alias.id, matchKind: .authoritativeAlias,
+                        matchedFingerprint: DataDomainUtil.nonEmpty(alias.fingerprint), on: conn
+                    )
+                }
                 guard let match = try findDuplicateSpeakingSessionMatchUnlocked(for: speaking, on: conn) else { return nil }
                 return try fetchSpeakingPersistedRichnessUnlocked(
                     sessionId: match.sessionId,
@@ -6718,9 +6013,205 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
-    private func findIdByFingerprintUnlocked(table: String, fingerprint: String, on conn: SQLiteConnection) throws -> Int64? {
-        guard !fingerprint.isEmpty else { return nil }
-        return try conn.queryInt64("SELECT id FROM \(table) WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;", fingerprint)
+    private func findByExactOrNormalizedFingerprintUnlocked(
+        table: String, fingerprint: String, on conn: SQLiteConnection
+    ) throws -> (id: Int64, fingerprint: String)? {
+        let trimmed = fingerprint.trimmed
+        guard !trimmed.isEmpty else { return nil }
+        let exactSQL = "SELECT id, capture_fingerprint FROM \(table) WHERE capture_fingerprint = ? ORDER BY id ASC LIMIT 1;"
+        if let hit = try conn.queryOne(exactSQL, trimmed, map: { (id: $0.i64(0), fingerprint: $0.str(1)) }) { return hit }
+        let norm = CaptureCanonicalIdentity.normalizeLookupFingerprint(trimmed)
+        guard !norm.isEmpty else { return nil }
+        if norm != trimmed,
+           let hit = try conn.queryOne(exactSQL, norm, map: { (id: $0.i64(0), fingerprint: $0.str(1)) })
+        {
+            return hit
+        }
+        let scanSQL = """
+            SELECT id, capture_fingerprint FROM \(table)
+            WHERE capture_fingerprint != '' AND INSTR(LOWER(capture_fingerprint), ?) > 0
+            ORDER BY id ASC;
+            """
+        var found: (id: Int64, fingerprint: String)?
+        try conn.forEachRow(scanSQL, norm) { r in
+            guard found == nil else { return }
+            let rowFp = r.str(1)
+            if CaptureCanonicalIdentity.normalizeLookupFingerprint(rowFp) == norm { found = (r.i64(0), rowFp) }
+        }
+        return found
+    }
+
+    private func findPracticeLogByExactOrNormalizedFingerprintUnlocked(
+        fingerprint: String, on conn: SQLiteConnection
+    ) throws -> (id: Int64, skill: Skill?, writingSubmissionId: Int64?, fingerprint: String)? {
+        guard let hit = try findByExactOrNormalizedFingerprintUnlocked(
+            table: "practice_logs", fingerprint: fingerprint, on: conn
+        ) else { return nil }
+        return try conn.queryOne(
+            "SELECT id, skill, writing_submission_id, capture_fingerprint FROM practice_logs WHERE id = ? LIMIT 1;", hit.id
+        ) { ($0.i64(0), $0.skill(1), $0.optI64(2), $0.str(3)) }
+    }
+
+    private func promotedCaptureFingerprintUnlocked(
+        table: String, rowId: Int64, existing: String, incoming: String, skill: Skill, on conn: SQLiteConnection
+    ) throws -> String {
+        let ex = existing.trimmed
+        let inc = incoming.trimmed
+        guard !inc.isEmpty, ex != inc else { return existing }
+        let canPromote = ex.isEmpty
+            || (!CaptureCanonicalIdentity.isAuthoritativeFingerprint(ex, skill: skill)
+                && CaptureCanonicalIdentity.isAuthoritativeFingerprint(inc, skill: skill))
+        guard canPromote else { return existing }
+        let taken = try conn.queryInt64(
+            "SELECT id FROM \(table) WHERE capture_fingerprint = ? AND id != ? LIMIT 1;", inc, rowId
+        ) != nil
+        return taken ? existing : inc
+    }
+
+    private func findAuthoritativeAliasUnlocked(
+        table: String, scopeColumn: String?, scopeValue: String?, orderBy: String,
+        skill: Skill, taskType: WritingTaskType? = nil, fingerprint: String, sourceUrl: String, on conn: SQLiteConnection
+    ) throws -> (id: Int64, fingerprint: String)? {
+        guard let authId = CaptureCanonicalIdentity.authoritativeId(fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill),
+              let authKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                  fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill, taskType: taskType
+              )
+        else { return nil }
+        let matchExpr = "(INSTR(LOWER(capture_fingerprint), ?) > 0 OR INSTR(LOWER(source_url), ?) > 0)"
+        let whereSQL = scopeColumn.map { "\($0) = ? AND \(matchExpr)" } ?? matchExpr
+        let sql = "SELECT id, capture_fingerprint, source_url FROM \(table) WHERE \(whereSQL) ORDER BY \(orderBy);"
+        var found: (id: Int64, fingerprint: String)?
+        let handleRow: (SQLiteRow) -> Void = { r in
+            guard found == nil else { return }
+            let rowFp = r.str(1)
+            if CaptureCanonicalIdentity.authoritativeRecordKey(
+                fingerprint: rowFp, sourceUrl: r.str(2), skill: skill, taskType: taskType
+            ) == authKey { found = (r.i64(0), rowFp) }
+        }
+        if let scopeValue { try conn.forEachRow(sql, scopeValue, authId, authId) { handleRow($0) } }
+        else { try conn.forEachRow(sql, authId, authId) { handleRow($0) } }
+        return found
+    }
+
+    private func findAuthoritativeObjectiveAliasUnlocked(
+        skill: Skill, fingerprint: String, sourceUrl: String, on conn: SQLiteConnection
+    ) throws -> (id: Int64, fingerprint: String)? {
+        try findAuthoritativeAliasUnlocked(
+            table: "practice_logs", scopeColumn: "skill", scopeValue: skill.rawValue, orderBy: "total_questions DESC, id ASC",
+            skill: skill, fingerprint: fingerprint, sourceUrl: sourceUrl, on: conn
+        )
+    }
+
+    private func findAuthoritativeWritingAliasUnlocked(
+        for draft: CapturedWritingDraft, on conn: SQLiteConnection
+    ) throws -> (id: Int64, fingerprint: String)? {
+        try findAuthoritativeAliasUnlocked(
+            table: "writing_submissions", scopeColumn: "task_type", scopeValue: draft.taskType.rawValue,
+            orderBy: "CASE WHEN status = 'graded' THEN 0 ELSE 1 END ASC, id ASC",
+            skill: .writing, taskType: draft.taskType, fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, on: conn
+        )
+    }
+
+    private func findAuthoritativeSpeakingAliasUnlocked(
+        for draft: CapturedSpeakingDraft, on conn: SQLiteConnection
+    ) throws -> (id: Int64, fingerprint: String)? {
+        try findAuthoritativeAliasUnlocked(
+            table: "speaking_sessions", scopeColumn: nil, scopeValue: nil,
+            orderBy: "CASE WHEN status = 'graded' THEN 0 ELSE 1 END ASC, id ASC",
+            skill: .speaking, fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, on: conn
+        )
+    }
+
+    private static func hasConflictingAuthoritativeKey(
+        incomingKey: String?, rowFingerprint: String, rowUrl: String, skill: Skill, taskType: WritingTaskType? = nil
+    ) -> Bool {
+        guard let incomingKey,
+              let rowKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+                  fingerprint: rowFingerprint, sourceUrl: rowUrl, skill: skill, taskType: taskType
+              )
+        else { return false }
+        return incomingKey != rowKey
+    }
+
+    private struct ObjectiveLogMatch { let logId: Int64, matchKind: PersistedCaptureMatchKind, fingerprint: String }
+
+    private func findExistingObjectiveLogUnlocked(
+        for draft: CapturedObjectiveTestDraft, skipExactFingerprint: Bool, on conn: SQLiteConnection
+    ) throws -> ObjectiveLogMatch? {
+        if !skipExactFingerprint,
+           let exact = try findByExactOrNormalizedFingerprintUnlocked(table: "practice_logs", fingerprint: draft.captureFingerprint, on: conn)
+        { return ObjectiveLogMatch(logId: exact.id, matchKind: .exactFingerprint, fingerprint: exact.fingerprint) }
+        if let alias = try findAuthoritativeObjectiveAliasUnlocked(
+            skill: draft.skill, fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, on: conn
+        ) { return ObjectiveLogMatch(logId: alias.id, matchKind: .authoritativeAlias, fingerprint: alias.fingerprint) }
+        guard !draft.items.isEmpty else { return nil }
+        let practicedDate = draft.practicedDate.trimmed.isEmpty ? DateFormatting.todayISODate() : draft.practicedDate.trimmed
+        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: draft.skill
+        )
+        let candSQL = """
+        SELECT id, test_name, capture_fingerprint, source_url, total_questions FROM practice_logs
+        WHERE skill = ? AND practiced_date = ? ORDER BY total_questions DESC, id ASC;
+        """
+        var candidates: [(id: Int64, testName: String, fingerprint: String)] = []
+        try conn.forEachRow(candSQL, draft.skill.rawValue, practicedDate) { r in
+            let rowFp = r.str(2)
+            if !Self.hasConflictingAuthoritativeKey(incomingKey: inAuthKey, rowFingerprint: rowFp, rowUrl: r.str(3), skill: draft.skill) {
+                candidates.append((r.i64(0), r.str(1), rowFp))
+            }
+        }
+        guard !candidates.isEmpty else { return nil }
+
+        var incomingMap: [Int: (user: String, correct: String)] = [:]
+        incomingMap.reserveCapacity(draft.items.count)
+        for item in draft.items where item.qNum > 0 {
+            incomingMap[item.qNum] = (
+                CaptureCanonicalIdentity.normalizeAnswerToken(item.userAnswer),
+                CaptureCanonicalIdentity.normalizeAnswerToken(item.correctAnswer)
+            )
+        }
+        guard !incomingMap.isEmpty else { return nil }
+        let incomingDigest = CaptureCanonicalIdentity.objectiveContentDigest(skill: draft.skill, normalizedItemsByQNum: incomingMap)
+
+        let placeholders = Array(repeating: "?", count: candidates.count).joined(separator: ",")
+        var candItemsByLog: [Int64: [Int: (user: String, correct: String)]] = [:]
+        candItemsByLog.reserveCapacity(candidates.count)
+        try conn.forEachRow(
+            "SELECT log_id, q_num, user_answer, correct_answer FROM question_items WHERE log_id IN (\(placeholders));",
+            candidates.map(\.id), cacheable: false
+        ) { r in
+            let qNum = r.i(1)
+            guard qNum > 0 else { return }
+            candItemsByLog[r.i64(0), default: [:]][qNum] = (
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(2)),
+                CaptureCanonicalIdentity.normalizeAnswerToken(r.str(3))
+            )
+        }
+
+        var bestPartial: ObjectiveLogMatch?
+        for cand in candidates {
+            guard let candMap = candItemsByLog[cand.id], !candMap.isEmpty else { continue }
+            let smaller = incomingMap.count <= candMap.count ? incomingMap : candMap
+            let larger = incomingMap.count <= candMap.count ? candMap : incomingMap
+            var allOverlapMatch = true, nonEmptyUser = 0, nonEmptyCorrect = 0
+            for (qNum, sVal) in smaller {
+                guard let lVal = larger[qNum], lVal.user == sVal.user, lVal.correct == sVal.correct else { allOverlapMatch = false; break }
+                if !sVal.user.isEmpty { nonEmptyUser += 1 }
+                if !sVal.correct.isEmpty { nonEmptyCorrect += 1 }
+            }
+            guard allOverlapMatch, nonEmptyUser > 0 || (smaller.count >= 4 && nonEmptyCorrect * 2 >= smaller.count),
+                  CaptureCanonicalIdentity.areObjectiveTitlesCompatible(
+                      incoming: draft.testName, existing: cand.testName,
+                      overlapCount: smaller.count, hasNonEmptyUserAnswer: nonEmptyUser > 0, isGenericName: Self.isGenericTestName
+                  )
+            else { continue }
+            let match = ObjectiveLogMatch(logId: cand.id, matchKind: .objectiveContentFallback, fingerprint: cand.fingerprint)
+            if incomingMap.count == candMap.count
+                && CaptureCanonicalIdentity.objectiveContentDigest(skill: draft.skill, normalizedItemsByQNum: candMap) == incomingDigest
+            { return match }
+            if bestPartial == nil { bestPartial = match }
+        }
+        return bestPartial
     }
 
     private static let objectiveRichnessItemsByPartSQL = "SELECT part, COUNT(*) FROM question_items WHERE log_id = ? GROUP BY part;"
@@ -6738,7 +6229,8 @@ public final class DatabaseManager: @unchecked Sendable {
     """
 
     private func fetchObjectivePersistedRichnessUnlocked(
-        logId: Int64, skill: Skill?, on conn: SQLiteConnection
+        logId: Int64, skill: Skill?, matchKind: PersistedCaptureMatchKind = .exactFingerprint,
+        matchedFingerprint: String? = nil, on conn: SQLiteConnection
     ) throws -> PersistedCaptureRichness {
         var acc = CaptureRichnessScore.ObjectiveAccumulator(skill: skill)
         var itemCount = 0
@@ -6765,7 +6257,10 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
         let fin = acc.finalize(itemCount: itemCount, expectedParts: expectedParts)
-        return PersistedCaptureRichness(score: fin.score, hasUncachedMedia: fin.hasUncached, hasIncompletePartMaterials: fin.incomplete)
+        return PersistedCaptureRichness(
+            score: fin.score, hasUncachedMedia: fin.hasUncached, hasIncompletePartMaterials: fin.incomplete,
+            dedupMatchKind: matchKind, matchedRecordId: logId, matchedFingerprint: matchedFingerprint
+        )
     }
 
     private func fetchWritingPersistedRichnessUnlocked(
@@ -6797,9 +6292,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public func fetchExistingGuessedMap(forFingerprint fingerprint: String) throws -> [Int: Bool]? {
         guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return nil }
         return try performRead { conn in
-            guard let logId = try findIdByFingerprintUnlocked(table: "practice_logs", fingerprint: trimmed, on: conn) else { return nil }
+            guard let log = try findByExactOrNormalizedFingerprintUnlocked(
+                table: "practice_logs", fingerprint: trimmed, on: conn
+            ) else { return nil }
             var map: [Int: Bool] = [:]
-            try conn.forEachRow("SELECT q_num, is_guessed FROM question_items WHERE log_id = ?;", logId) { map[$0.i(0)] = $0.bool(1) }
+            try conn.forEachRow("SELECT q_num, is_guessed FROM question_items WHERE log_id = ?;", log.id) { map[$0.i(0)] = $0.bool(1) }
             return map
         }
     }
@@ -6807,17 +6304,24 @@ public final class DatabaseManager: @unchecked Sendable {
     private func findDuplicateWritingSubmissionIdUnlocked(for draft: CapturedWritingDraft, on conn: SQLiteConnection) throws -> Int64? {
         let inEssay = Self.canonicalWritingComparisonText(draft.essayText)
         guard !inEssay.isEmpty else { return nil }
+        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: .writing, taskType: draft.taskType
+        )
         let inQId = Self.extractKoolearnWritingQuestionId(from: draft.sourceUrl)
         let inPrompt = Self.canonicalWritingPromptKey(draft.promptText)
         let inTitle = ReviewRecordHierarchy.parseTestIdentity(from: draft.testName, allowWritingTaskStrip: true)
         let sql = """
-        SELECT id, test_name, prompt_text, essay_text, source_url FROM writing_submissions
+        SELECT id, test_name, prompt_text, essay_text, source_url, capture_fingerprint FROM writing_submissions
         WHERE task_type = ? ORDER BY CASE WHEN status = 'graded' THEN 1 ELSE 0 END ASC, id DESC;
         """
         var foundId: Int64?
         try conn.forEachRow(sql, draft.taskType.rawValue) { r in
             guard foundId == nil, Self.canonicalWritingComparisonText(r.str(3)) == inEssay else { return }
-            let rowQId = Self.extractKoolearnWritingQuestionId(from: r.str(4))
+            let rowUrl = r.str(4)
+            guard !Self.hasConflictingAuthoritativeKey(
+                incomingKey: inAuthKey, rowFingerprint: r.str(5), rowUrl: rowUrl, skill: .writing, taskType: draft.taskType
+            ) else { return }
+            let rowQId = Self.extractKoolearnWritingQuestionId(from: rowUrl)
             if let iq = inQId, let eq = rowQId, iq != eq { return }
             let hasQMatch = (inQId != nil && rowQId != nil)
             let rowPrompt = Self.canonicalWritingPromptKey(r.str(2))
@@ -6834,132 +6338,79 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct SpeakingDuplicateMatch {
-        let sessionId: Int64
-        let fingerprint: String
-        let allMatchedAudioCached: Bool
-        let singleSessionCovered: Bool
+        let sessionId: Int64, fingerprint: String, allMatchedAudioCached: Bool, singleSessionCovered: Bool
     }
 
     private func findDuplicateSpeakingSessionMatchUnlocked(
         for draft: CapturedSpeakingDraft, on conn: SQLiteConnection
     ) throws -> SpeakingDuplicateMatch? {
-        let recordedQuestions = draft.questions.filter(\.hasUserAudio)
-        guard !recordedQuestions.isEmpty else { return nil }
-
-        struct IncomingTarget {
-            let sourceKeyLower: String
-            let part: Int
-            let audioUrl: String
-            let audioLocal: String
+        let targets = draft.questions.filter(\.hasUserAudio).map { q in
+            (sourceKeyLower: q.sourceQuestionKey.trimmed.lowercased(), part: min(3, max(1, q.part)),
+             audioUrl: q.userAudioUrl.trimmed, audioLocal: q.userAudioLocalPath.trimmed)
         }
-        let targets: [IncomingTarget] = recordedQuestions.map { q in
-            IncomingTarget(
-                sourceKeyLower: q.sourceQuestionKey.trimmed.lowercased(),
-                part: min(3, max(1, q.part)),
-                audioUrl: q.userAudioUrl.trimmed,
-                audioLocal: q.userAudioLocalPath.trimmed
-            )
-        }
-        let incomingEntityId = Self.extractSpeakingEntityId(
-            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl
+        guard !targets.isEmpty else { return nil }
+        let incomingEntityId = Self.extractSpeakingEntityId(fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl)
+        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
+            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: .speaking
         )
-
         struct SessionAccum {
-            let sessionId: Int64
-            let isGraded: Bool
-            let fingerprint: String
-            var matchedIndices: Set<Int> = []
-            var matchedCachedIndices: Set<Int> = []
-            var totalRecordedTurns: Int = 0
+            let sessionId: Int64, isGraded: Bool, fingerprint: String
+            var matchedIndices: Set<Int> = [], matchedCachedIndices: Set<Int> = [], totalRecordedTurns = 0
         }
-
-        var bySession: [Int64: SessionAccum] = [:]
-        var coveredGlobally = Set<Int>()
-        var cachedGlobally = Set<Int>()
-
+        var bySession: [Int64: SessionAccum] = [:], coveredGlobally = Set<Int>(), cachedGlobally = Set<Int>()
         let sql = """
         SELECT t.session_id, s.status, s.capture_fingerprint, s.source_url,
                t.part, t.source_question_key, t.user_audio_url, t.user_audio_local_path
-        FROM speaking_turns t
-        JOIN speaking_sessions s ON s.id = t.session_id
+        FROM speaking_turns t JOIN speaking_sessions s ON s.id = t.session_id
         WHERE TRIM(t.user_audio_url) != '' OR TRIM(t.user_audio_local_path) != '';
         """
         try conn.forEachRow(sql) { r in
-            let sid = r.i64(0)
-            let isGraded = r.str(1).trimmed.lowercased() == "graded"
-            let sessFp = r.str(2).trimmed
-            let sessUrl = r.str(3).trimmed
-            let turnPart = r.i(4)
-            let turnKeyLower = r.str(5).trimmed.lowercased()
-            let turnAudioUrl = r.str(6).trimmed
-            let turnAudioLocal = r.str(7).trimmed
-
-            var acc = bySession[sid] ?? SessionAccum(sessionId: sid, isGraded: isGraded, fingerprint: sessFp)
+            let sid = r.i64(0), sessFp = r.str(2).trimmed, sessUrl = r.str(3).trimmed
+            guard !Self.hasConflictingAuthoritativeKey(incomingKey: inAuthKey, rowFingerprint: sessFp, rowUrl: sessUrl, skill: .speaking) else { return }
+            let turnPart = r.i(4), turnKeyLower = r.str(5).trimmed.lowercased()
+            let turnAudioUrl = r.str(6).trimmed, turnAudioLocal = r.str(7).trimmed
+            var acc = bySession[sid] ?? SessionAccum(sessionId: sid, isGraded: r.str(1).trimmed.lowercased() == "graded", fingerprint: sessFp)
             acc.totalRecordedTurns += 1
-
             let turnLocalCached = !turnAudioLocal.isEmpty && isLocalAttachmentPresent(turnAudioLocal)
             var sessEntityIdCache: String??
-            func resolvedSessEntityId() -> String? {
-                if let cached = sessEntityIdCache { return cached }
-                let computed = Self.extractSpeakingEntityId(fingerprint: sessFp, sourceUrl: sessUrl)
-                sessEntityIdCache = computed
-                return computed
-            }
-
             for (idx, target) in targets.enumerated() {
                 guard Self.isSameSpeakingUserAudio(
                     existingUrl: turnAudioUrl, existingLocal: turnAudioLocal,
-                    incomingUrl: target.audioUrl, incomingLocal: target.audioLocal,
-                    attachmentStore: attachmentStore
+                    incomingUrl: target.audioUrl, incomingLocal: target.audioLocal, attachmentStore: attachmentStore
                 ) else { continue }
-
                 if !target.sourceKeyLower.isEmpty && !turnKeyLower.isEmpty {
                     guard target.sourceKeyLower == turnKeyLower else { continue }
                 } else {
                     guard target.part == turnPart else { continue }
-                    if let inEnt = incomingEntityId, let rowEnt = resolvedSessEntityId(), inEnt != rowEnt { continue }
+                    let rowEnt = sessEntityIdCache ?? {
+                        let computed = Self.extractSpeakingEntityId(fingerprint: sessFp, sourceUrl: sessUrl)
+                        sessEntityIdCache = computed
+                        return computed
+                    }()
+                    if let inEnt = incomingEntityId, let rowEnt, inEnt != rowEnt { continue }
                 }
-
-                acc.matchedIndices.insert(idx)
-                coveredGlobally.insert(idx)
-                if turnLocalCached {
-                    acc.matchedCachedIndices.insert(idx)
-                    cachedGlobally.insert(idx)
-                }
+                acc.matchedIndices.insert(idx); coveredGlobally.insert(idx)
+                if turnLocalCached { acc.matchedCachedIndices.insert(idx); cachedGlobally.insert(idx) }
             }
             bySession[sid] = acc
         }
-
-        // Strict invariant: EVERY incoming recorded question must already exist in DB.
         guard coveredGlobally.count == targets.count else { return nil }
-
         func rank(_ a: SessionAccum, _ b: SessionAccum) -> Bool {
             if a.isGraded != b.isGraded { return a.isGraded }
             if a.matchedIndices.count != b.matchedIndices.count { return a.matchedIndices.count > b.matchedIndices.count }
-            if a.matchedCachedIndices.count != b.matchedCachedIndices.count {
-                return a.matchedCachedIndices.count > b.matchedCachedIndices.count
-            }
-            if a.totalRecordedTurns != b.totalRecordedTurns { return a.totalRecordedTurns > b.totalRecordedTurns }
-            return a.sessionId > b.sessionId
+            if a.matchedCachedIndices.count != b.matchedCachedIndices.count { return a.matchedCachedIndices.count > b.matchedCachedIndices.count }
+            return a.totalRecordedTurns != b.totalRecordedTurns ? a.totalRecordedTurns > b.totalRecordedTurns : a.sessionId > b.sessionId
         }
-
-        let fullSessions = bySession.values.filter { $0.matchedIndices.count == targets.count }
-        if let best = fullSessions.sorted(by: rank).first {
+        if let best = bySession.values.filter({ $0.matchedIndices.count == targets.count }).sorted(by: rank).first {
             return SpeakingDuplicateMatch(
-                sessionId: best.sessionId,
-                fingerprint: best.fingerprint,
-                allMatchedAudioCached: best.matchedCachedIndices.count == targets.count,
-                singleSessionCovered: true
+                sessionId: best.sessionId, fingerprint: best.fingerprint,
+                allMatchedAudioCached: best.matchedCachedIndices.count == targets.count, singleSessionCovered: true
             )
         }
-
-        let partialSessions = bySession.values.filter { !$0.matchedIndices.isEmpty }
-        guard let bestPartial = partialSessions.sorted(by: rank).first else { return nil }
+        guard let bestPartial = bySession.values.filter({ !$0.matchedIndices.isEmpty }).sorted(by: rank).first else { return nil }
         return SpeakingDuplicateMatch(
-            sessionId: bestPartial.sessionId,
-            fingerprint: bestPartial.fingerprint,
-            allMatchedAudioCached: cachedGlobally.count == targets.count,
-            singleSessionCovered: false
+            sessionId: bestPartial.sessionId, fingerprint: bestPartial.fingerprint,
+            allMatchedAudioCached: cachedGlobally.count == targets.count, singleSessionCovered: false
         )
     }
 
@@ -7046,12 +6497,12 @@ public final class DatabaseManager: @unchecked Sendable {
 
         let writeDomains: CacheDomain = [.objectiveLogs, .questionItems, .materials, .dashboard]
         return try performWriteTx(invalidating: writeDomains, invalidateAttachments: true) { conn in
-            if let existingLogId = try findIdByFingerprintUnlocked(table: "practice_logs", fingerprint: fp, on: conn) {
+            if let existing = try findExistingObjectiveLogUnlocked(for: draft, skipExactFingerprint: false, on: conn) {
                 try mergeObjectiveTestIntoExistingLogUnlocked(
-                    logId: existingLogId, draft: draft, preparedItems: preparedItems, totalQuestions: totalQuestions,
+                    logId: existing.logId, draft: draft, preparedItems: preparedItems, totalQuestions: totalQuestions,
                     persistedBandScore: persistedBand, breakdownJSON: breakdownJSON, allowClearGuessed: allowClearGuessed, on: conn
                 )
-                return existingLogId
+                return existing.logId
             }
             let logSQL = """
             INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score,
@@ -7076,13 +6527,13 @@ public final class DatabaseManager: @unchecked Sendable {
     ) throws {
         let headerSQL = """
             SELECT test_name, raw_score, band_score, total_questions,
-                   part_breakdown_json, notes, source_url FROM practice_logs WHERE id = ?;
+                   part_breakdown_json, notes, source_url, capture_fingerprint FROM practice_logs WHERE id = ?;
             """
         let h = try conn.queryOne(headerSQL, logId) { r in
             (testName: r.str(0), rawScore: r.optInt(1), bandScore: r.optDbl(2),
-             totalQuestions: r.i(3), breakdownJSON: r.str(4), notes: r.str(5), sourceUrl: r.str(6))
+             totalQuestions: r.i(3), breakdownJSON: r.str(4), notes: r.str(5), sourceUrl: r.str(6), fingerprint: r.str(7))
         } ?? (
-            testName: "", rawScore: nil, bandScore: nil, totalQuestions: 0, breakdownJSON: "{}", notes: "", sourceUrl: ""
+            testName: "", rawScore: nil, bandScore: nil, totalQuestions: 0, breakdownJSON: "{}", notes: "", sourceUrl: "", fingerprint: ""
         )
 
         let incomingCovers = totalQuestions >= h.totalQuestions && (totalQuestions > 0 || h.totalQuestions == 0)
@@ -7094,15 +6545,19 @@ public final class DatabaseManager: @unchecked Sendable {
         let resolvedNotes = (h.notes.trimmed.isEmpty || (allowClearGuessed && !draft.notes.trimmed.isEmpty)) ? draft.notes : h.notes
         let trimmedUrl = draft.sourceUrl.trimmed
         let resolvedUrl = (h.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : h.sourceUrl
+        let resolvedFp = try promotedCaptureFingerprintUnlocked(
+            table: "practice_logs", rowId: logId, existing: h.fingerprint,
+            incoming: draft.captureFingerprint, skill: draft.skill, on: conn
+        )
 
         let updateLogSQL = """
         UPDATE practice_logs SET test_name = ?, raw_score = ?, band_score = ?,
-            total_questions = ?, part_breakdown_json = ?, notes = ?, source_url = ? WHERE id = ?;
+            total_questions = ?, part_breakdown_json = ?, notes = ?, source_url = ?, capture_fingerprint = ? WHERE id = ?;
         """
         try conn.exec(
             updateLogSQL, Self.pickRicherTitle(existing: h.testName, incoming: draft.testName),
             incomingCovers ? draft.rawScore : h.rawScore, resolvedBand, incomingCovers ? totalQuestions : h.totalQuestions,
-            resolvedBreakdown, resolvedNotes, resolvedUrl, logId
+            resolvedBreakdown, resolvedNotes, resolvedUrl, resolvedFp, logId
         )
 
         let guessedClause = allowClearGuessed
@@ -7157,7 +6612,10 @@ public final class DatabaseManager: @unchecked Sendable {
         )
 
         return try performWriteTx(invalidating: [.writing, .dashboard], invalidateAttachments: true) { conn in
-            let matchedId = try findIdByFingerprintUnlocked(table: "writing_submissions", fingerprint: fp, on: conn)
+            let matchedId = try findByExactOrNormalizedFingerprintUnlocked(
+                table: "writing_submissions", fingerprint: fp, on: conn
+            )?.id
+                ?? findAuthoritativeWritingAliasUnlocked(for: draft, on: conn)?.id
                 ?? findDuplicateWritingSubmissionIdUnlocked(for: draft, on: conn)
             if let existingId = matchedId,
                let ex = try conn.queryOne(
@@ -7203,13 +6661,17 @@ public final class DatabaseManager: @unchecked Sendable {
                     existing: ex.extraImagePaths, incoming: incomingExtras, excludingPrimary: imagePath
                 )
                 let sourceUrl = (ex.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : ex.sourceUrl
+                let resolvedFp = try promotedCaptureFingerprintUnlocked(
+                    table: "writing_submissions", rowId: existingId, existing: ex.captureFingerprint,
+                    incoming: fp, skill: .writing, on: conn
+                )
                 let updateSQL = """
                 UPDATE writing_submissions SET test_name = ?, prompt_text = ?, image_path = ?, extra_image_paths_json = ?,
-                    essay_text = ?, word_count = ?, duration_sec = ?, source_url = ? WHERE id = ?;
+                    essay_text = ?, word_count = ?, duration_sec = ?, source_url = ?, capture_fingerprint = ? WHERE id = ?;
                 """
                 try conn.exec(
                     updateSQL, testName, prompt, imagePath, WritingSubmission.encodeExtraImagePaths(mergedExtras),
-                    essay, wordCount, durationSec, sourceUrl, existingId
+                    essay, wordCount, durationSec, sourceUrl, resolvedFp, existingId
                 )
                 return existingId
             }
@@ -7336,7 +6798,9 @@ public final class DatabaseManager: @unchecked Sendable {
         let partScope = DataDomainUtil.nonEmpty(draft.partScope) ?? Self.deriveSpeakingPartScope(parts: incomingParts)
 
         return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
-            var matchedSessId = try findIdByFingerprintUnlocked(table: "speaking_sessions", fingerprint: fp, on: conn)
+            var matchedSessId = try findByExactOrNormalizedFingerprintUnlocked(
+                table: "speaking_sessions", fingerprint: fp, on: conn
+            )?.id ?? findAuthoritativeSpeakingAliasUnlocked(for: draft, on: conn)?.id
             if matchedSessId == nil,
                let dup = try findDuplicateSpeakingSessionMatchUnlocked(for: draft, on: conn),
                dup.singleSessionCovered
@@ -7356,11 +6820,15 @@ public final class DatabaseManager: @unchecked Sendable {
                     parts: mergedParts, fallback: exSess.partScope.isEmpty ? partScope : exSess.partScope
                 )
                 let resolvedUrl = (exSess.sourceUrl.trimmed.isEmpty && !trimmedUrl.isEmpty) ? trimmedUrl : exSess.sourceUrl
+                let resolvedFp = try promotedCaptureFingerprintUnlocked(
+                    table: "speaking_sessions", rowId: exSessId, existing: exSess.captureFingerprint,
+                    incoming: fp, skill: .speaking, on: conn
+                )
                 let updateSessSQL = """
-                UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, source_url = ?,
+                UPDATE speaking_sessions SET topic_title = ?, part_scope = ?, source_url = ?, capture_fingerprint = ?,
                     updated_at = datetime('now', 'localtime') WHERE id = ?;
                 """
-                try conn.exec(updateSessSQL, resolvedTitle, resolvedScope, resolvedUrl, exSessId)
+                try conn.exec(updateSessSQL, resolvedTitle, resolvedScope, resolvedUrl, resolvedFp, exSessId)
                 return exSessId
             }
 
@@ -7427,10 +6895,23 @@ public final class DatabaseManager: @unchecked Sendable {
 
     internal func inTransaction<T>(on conn: SQLiteConnection, _ body: () throws -> T) throws -> T {
         let depth = conn.transactionDepth
+        let startNs: UInt64 = depth == 0 ? RuntimePerfSampler.monotonicUptimeNanoseconds() : 0
         let sp = "sp_\(depth)"
         if depth == 0 { try conn.beginImmediate() } else { try executeRaw("SAVEPOINT \(sp);", on: conn) }
         conn.transactionDepth = depth + 1
-        defer { conn.transactionDepth = depth }
+        defer {
+            conn.transactionDepth = depth
+            if depth == 0 && isReadyForQueryTelemetry {
+                let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                if endNs > startNs {
+                    ObsQueryRuntimeTracker.shared.recordTransaction(
+                        durationMs: Double(endNs - startNs) / 1_000_000.0,
+                        label: "write_tx",
+                        slowThresholdMs: Double(Self.slowQueryThresholdNs) / 1_000_000.0
+                    )
+                }
+            }
+        }
         do {
             let value = try body()
             if depth == 0 { try conn.commitTransaction() } else { try executeRaw("RELEASE SAVEPOINT \(sp);", on: conn) }
@@ -7860,9 +7341,6 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private static let coveringIndexSQL = """
     CREATE INDEX IF NOT EXISTS idx_logs_date_id ON practice_logs(practiced_date DESC, id DESC);
-    CREATE INDEX IF NOT EXISTS idx_qitems_wrong_or_guessed_cover
-        ON question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type)
-        WHERE is_correct = 0 OR is_guessed = 1;
     CREATE INDEX IF NOT EXISTS idx_writing_created_id ON writing_submissions(created_at DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_speaking_date_id ON speaking_sessions(practiced_date DESC, id DESC);
     CREATE INDEX IF NOT EXISTS idx_speaking_capture_fingerprint ON speaking_sessions(capture_fingerprint);
@@ -7875,62 +7353,43 @@ public final class DatabaseManager: @unchecked Sendable {
 }
 
 internal protocol SQLiteBindable { func bindSQLite(to stmt: OpaquePointer, index: inout Int32) }
+@inline(__always)
+private func finishBind(_ rc: Int32, _ kind: StaticString, _ index: inout Int32) {
+    if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_\(kind) failed (rc=\(rc)) at parameter index \(index).") }
+    index += 1
+}
 extension String: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         let rc: Int32
-        if isEmpty {
-            rc = sqlite3_bind_text(stmt, index, "", 0, transient)
-        } else {
+        if isEmpty { rc = sqlite3_bind_text(stmt, index, "", 0, nil) }
+        else {
             var mutable = self
             rc = mutable.withUTF8 { buf in
                 guard let base = buf.baseAddress else { return sqlite3_bind_text(stmt, index, "", 0, transient) }
-                return base.withMemoryRebound(to: CChar.self, capacity: buf.count) {
-                    sqlite3_bind_text(stmt, index, $0, Int32(buf.count), transient)
-                }
+                return base.withMemoryRebound(to: CChar.self, capacity: buf.count) { sqlite3_bind_text(stmt, index, $0, Int32(buf.count), transient) }
             }
         }
-        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_text failed (rc=\(rc)) at parameter index \(index).") }
-        index += 1
+        finishBind(rc, "text", &index)
     }
 }
 extension Int64: SQLiteBindable {
-    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        let rc = sqlite3_bind_int64(stmt, index, self)
-        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64 failed (rc=\(rc)) at parameter index \(index).") }
-        index += 1
-    }
+    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) { finishBind(sqlite3_bind_int64(stmt, index, self), "int64", &index) }
 }
 extension Int: SQLiteBindable {
-    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        let rc = sqlite3_bind_int64(stmt, index, Int64(self))
-        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64(Int) failed (rc=\(rc)) at parameter index \(index).") }
-        index += 1
-    }
+    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) { finishBind(sqlite3_bind_int64(stmt, index, Int64(self)), "int64(Int)", &index) }
 }
 extension Double: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        let rc = isFinite ? sqlite3_bind_double(stmt, index, self) : sqlite3_bind_null(stmt, index)
-        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_double failed (rc=\(rc)) at parameter index \(index).") }
-        index += 1
+        finishBind(isFinite ? sqlite3_bind_double(stmt, index, self) : sqlite3_bind_null(stmt, index), "double", &index)
     }
 }
 extension Bool: SQLiteBindable {
-    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        let rc = sqlite3_bind_int64(stmt, index, self ? 1 : 0)
-        if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_int64(Bool) failed (rc=\(rc)) at parameter index \(index).") }
-        index += 1
-    }
+    @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) { finishBind(sqlite3_bind_int64(stmt, index, self ? 1 : 0), "int64(Bool)", &index) }
 }
 extension Optional: SQLiteBindable where Wrapped: SQLiteBindable {
     @inline(__always) func bindSQLite(to stmt: OpaquePointer, index: inout Int32) {
-        if let v = self {
-            v.bindSQLite(to: stmt, index: &index)
-        } else {
-            let rc = sqlite3_bind_null(stmt, index)
-            if rc != SQLITE_OK { DatabaseManager.logWarning("sqlite3_bind_null failed (rc=\(rc)) at parameter index \(index).") }
-            index += 1
-        }
+        if let v = self { v.bindSQLite(to: stmt, index: &index) } else { finishBind(sqlite3_bind_null(stmt, index), "null", &index) }
     }
 }
 extension Array: SQLiteBindable where Element: SQLiteBindable {

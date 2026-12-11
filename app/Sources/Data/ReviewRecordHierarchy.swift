@@ -571,10 +571,13 @@ public enum ReviewRecordHierarchy {
     }
 
     private static func matchSpeakingPart(in text: String) -> (label: String, sortOrder: Int)? {
+        let hasP = text.utf8.contains { $0 == 0x50 || $0 == 0x70 }
+        let hasFull = text.contains("全套")
+        guard hasP || hasFull else { return nil }
         for (regex, label, order) in speakingMultiPartRules where DataDomainUtil.firstMatch(regex, in: text) != nil {
             return (label, order)
         }
-        if let num = DataDomainUtil.firstIntCapture(speakingSinglePartRegex, in: text), (1...3).contains(num) {
+        if hasP, let num = DataDomainUtil.firstIntCapture(speakingSinglePartRegex, in: text), (1...3).contains(num) {
             return ("Part \(num)", num * 10)
         }
         return nil
@@ -666,26 +669,77 @@ public enum ReviewRecordHierarchy {
         return DataDomainUtil.collapseWhitespace(result)
     }
 
+    private static let utf8ZuoWen = Array("作文".utf8)
+    private static let utf8Jian = Array("剑".utf8)
+    private static let utf8ZhenJing = Array("真经".utf8)
+    private static let utf8MoKao = Array("模考".utf8)
+    private static let utf8MoNi = Array("模拟".utf8)
+
     public static func parseTestIdentity(from raw: String, allowWritingTaskStrip: Bool) -> ParsedTestIdentity {
         let trimmed = DataDomainUtil.collapseWhitespace(raw)
         guard !trimmed.isEmpty else { return ParsedTestIdentity() }
         if let fast = fastParseCambridgeTestIdentity(trimmed) { return fast }
 
         let cleaned = normalizeCompactCambridgeCode(trimmed)
+        var copy = cleaned
+        let flags: (
+            mayTask: Bool, mayBook: Bool, mayTest: Bool, hasDigit: Bool,
+            hasZuoWen: Bool, hasJian: Bool, hasZhenJing: Bool, hasMoKao: Bool, hasMoNi: Bool
+        ) = copy.withUTF8 { buf in
+            let n = buf.count
+            var mayTask = false, mayBook = false, mayTest = false, hasDigit = false, hasNonASCII = false
+            var i = 0
+            while i < n {
+                let b = buf[i]
+                if b >= 0x80 {
+                    hasNonASCII = true
+                } else if b >= 0x30 && b <= 0x39 {
+                    hasDigit = true
+                } else if b == 0x54 || b == 0x74 {
+                    if i + 1 < n {
+                        let nb = buf[i + 1]
+                        if nb == 0x31 || nb == 0x32 { mayTask = true }
+                        else if (nb | 0x20) == 0x61 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "task") { mayTask = true }
+                        else if (nb | 0x20) == 0x65 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "test") { mayTest = true }
+                    }
+                } else if b == 0x43 || b == 0x63 {
+                    if i + 1 < n {
+                        let nb = buf[i + 1]
+                        if DataDomainUtil.isASCIIDigit(nb)
+                            || ((nb | 0x20) == 0x61 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "cambridge"))
+                        { mayBook = true }
+                    }
+                }
+                i += 1
+            }
+            if !hasNonASCII { return (mayTask, mayBook, mayTest, hasDigit, false, false, false, false, false) }
+            return (
+                mayTask, mayBook, mayTest, hasDigit,
+                DataDomainUtil.containsUTF8Bytes(buf, utf8ZuoWen),
+                DataDomainUtil.containsUTF8Bytes(buf, utf8Jian),
+                DataDomainUtil.containsUTF8Bytes(buf, utf8ZhenJing),
+                DataDomainUtil.containsUTF8Bytes(buf, utf8MoKao),
+                DataDomainUtil.containsUTF8Bytes(buf, utf8MoNi)
+            )
+        }
         var inlineTask: WritingTaskType?
-        if let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: cleaned) {
+        if flags.mayTask || flags.hasZuoWen,
+           let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: cleaned)
+        {
             if let num = DataDomainUtil.capture(m, 1, in: cleaned) ?? DataDomainUtil.capture(m, 2, in: cleaned) {
                 inlineTask = num == "1" ? .task1 : .task2
             } else if m.range(at: 3).location != NSNotFound { inlineTask = .task1 }
             else if m.range(at: 4).location != NSNotFound { inlineTask = .task2 }
         }
-        let bookNum = DataDomainUtil.firstIntCapture(cambridgeBookRegex, in: cleaned)
+        let bookNum: Int? = (flags.hasDigit && (flags.mayBook || flags.hasJian))
+            ? DataDomainUtil.firstIntCapture(cambridgeBookRegex, in: cleaned) : nil
         let bookLabel: String? = bookNum.map { "剑\($0)" }
-            ?? (cleaned.contains("真经") ? "真经" : (cleaned.contains("模考") || cleaned.contains("模拟") ? "模考" : nil))
+            ?? (flags.hasZhenJing ? "真经" : (flags.hasMoKao || flags.hasMoNi ? "模考" : nil))
 
         var testNum: Int?
         var customTestPrefix: String?
-        if let m = DataDomainUtil.firstMatch(testNumberRegex, in: cleaned),
+        if flags.mayTest && flags.hasDigit,
+           let m = DataDomainUtil.firstMatch(testNumberRegex, in: cleaned),
            let parsedTest = DataDomainUtil.capture(m, 1, in: cleaned).flatMap(Int.init)
         {
             testNum = parsedTest
@@ -696,7 +750,8 @@ public enum ReviewRecordHierarchy {
                 if !prefix.isEmpty { customTestPrefix = prefix }
             }
         }
-        let mockNum = (testNum == nil && bookNum == nil) ? DataDomainUtil.firstIntCapture(mockNumberRegex, in: cleaned) : nil
+        let mockNum = (testNum == nil && bookNum == nil && flags.hasDigit && flags.hasMoKao)
+            ? DataDomainUtil.firstIntCapture(mockNumberRegex, in: cleaned) : nil
         return ParsedTestIdentity(
             bookNumber: bookNum, bookLabel: bookLabel, testNumber: testNum,
             customTestPrefix: customTestPrefix, mockNumber: mockNum, inlineTaskType: inlineTask

@@ -741,7 +741,6 @@ class TestSubjectivePerTestUnitAssembly:
         assert sc["session_count"] == 1
         assert sc["fc"] == pytest.approx(6.5, abs=1e-6)
 
-        # Even if practice_logs.test_name omits "Part 1", linked speaking_sessions.part_scope='part1' still marks it partial!
         with _open(db_path) as conn:
             _insert_speaking(
                 conn,
@@ -787,7 +786,6 @@ class TestSubjectivePerTestUnitAssembly:
             conn.commit()
 
         snap1 = _cli("dashboard-snapshot", {}, db_path)
-        # Slot-weighted mean: (5.0 + 6.0 + 6.0) / 3 = 5.6667 -> 5.5
         assert snap1["skills"]["speaking"] == pytest.approx(5.5, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap1["trend_points"]] == [
             (p23_lid, "2026-12-08", 5.5, "剑16 Test 1"),
@@ -811,7 +809,6 @@ class TestSubjectivePerTestUnitAssembly:
             conn.commit()
 
         snap2 = _cli("dashboard-snapshot", {}, db_path)
-        # Slot 2 updated: (5.0 + 6.5 + 6.0) / 3 = 5.8333 -> 6.0, still a single Test unit!
         assert snap2["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap2["trend_points"]] == [
             (retake_lid, "2026-12-09", 6.0, "剑16 Test 1"),
@@ -828,7 +825,6 @@ class TestSubjectivePerTestUnitAssembly:
         db_path = tmp_path / "speaking_full_vs_partial.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            # Same-day full session supersedes partial slots for 剑16 Test 1
             for part, ts in (("part1", "09:00:00"), ("part2", "09:30:00"), ("part3", "10:00:00")):
                 _insert_speaking(
                     conn, practiced_date="2026-12-08", topic_title=f"剑16 Test 1 Part {part[-1]}",
@@ -838,7 +834,6 @@ class TestSubjectivePerTestUnitAssembly:
                 conn, practiced_date="2026-12-08", topic_title="剑16 Test 1",
                 part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0), created_at="2026-12-08 15:00:00",
             )
-            # Earlier full session + later partial retake for 剑16 Test 2 coexist chronologically
             full_t2_sid, full_t2_lid = _insert_speaking(
                 conn, practiced_date="2026-12-01", topic_title="剑16 Test 2",
                 part_scope="full", band=6.0, criteria=(6.0, 6.0, 6.0, 6.0), created_at="2026-12-01 10:00:00",
@@ -892,19 +887,16 @@ class TestSubjectivePerTestUnitAssembly:
             conn.commit()
 
         snap_complete = _cli("dashboard-snapshot", {}, db_path)
-        # Official Writing weighted band: roundToHalfBand((5.0 + 2 * 6.5) / 3.0) = 6.0
         assert snap_complete["skills"]["writing"] == pytest.approx(6.0, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap_complete["trend_points"]] == [
             (t2_id, "2026-12-07", 6.0, "剑16 Test 1"),
         ]
 
-        # Re-attempt Task 1 updates slot 1 without duplicating the Test
         with _open(db_path) as conn:
             retake_t1_id = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
                 "VALUES ('2026-12-08', 'writing', '剑16 Test 1 Task 1', 6.5, '2026-12-08 09:00:00');"
             ).lastrowid)
-            # Also test linked writing_submission_id where test_name omits "Task 1"
             sub_id = int(conn.execute(
                 "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) "
                 "VALUES ('task1', '剑16 Test 2', 'Chart', 'Essay', 160, 'graded', 5.5);"
@@ -922,7 +914,6 @@ class TestSubjectivePerTestUnitAssembly:
             (retake_t1_id, "2026-12-08", 6.5, "剑16 Test 1"),
         ]
 
-        # Same-day full Writing Test supersedes assembled Task 1 + Task 2 pair
         with _open(db_path) as conn:
             full_w_id = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "

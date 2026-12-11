@@ -664,3 +664,122 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         assert "from the list of headings below" in group["instruction"]
         assert "on your answer sheet" in group["instruction"]
         assert [o["key"] for o in group["options"]] == ["i", "ii"]
+
+    def test_concurrent_multi_instance_capture_idempotency_zero_duplicates(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "concurrent_capture_idem.db"
+        init_db(db_path)
+
+        swift_code = f"""
+import Dispatch
+import Foundation
+import IELTSData
+
+let dbPath = {json.dumps(str(db_path))}
+let dbA = try DatabaseManager(path: dbPath)
+let dbB = try DatabaseManager(path: dbPath)
+
+let items: [CapturedQuestionDraft] = (1...20).map {{ q in
+    CapturedQuestionDraft(
+        qNum: q, part: q <= 10 ? 1 : 2, questionType: "gap_fill", questionText: "Stem \\(q)",
+        userAnswer: q % 4 == 0 ? "miss\\(q)" : "ok\\(q)", correctAnswer: "ok\\(q)", isCorrect: q % 4 != 0
+    )
+}}
+let objVariants: [CapturedObjectiveTestDraft] = [
+    CapturedObjectiveTestDraft(
+        skill: .listening, testName: "剑17 Test 3 Listening", practicedDate: "2026-12-11",
+        rawScore: 15, bandScore: nil, totalQuestions: 20, partBreakdown: ["p1": 8, "p2": 7],
+        items: items, captureFingerprint: "koolearn:listening:result:88441",
+        sourceUrl: "https://example.test/ielts/listen/result/?test=88441"
+    ),
+    CapturedObjectiveTestDraft(
+        skill: .listening, testName: "剑17 Test 3 Listening", practicedDate: "2026-12-11",
+        rawScore: 15, bandScore: nil, totalQuestions: 20, partBreakdown: ["p1": 8, "p2": 7],
+        items: items, captureFingerprint: "koolearn:listening:report:88441",
+        sourceUrl: "https://example.test/ielts/listen/report/88441.html"
+    ),
+    CapturedObjectiveTestDraft(
+        skill: .listening, testName: "IELTS Listening Practice", practicedDate: "2026-12-11",
+        rawScore: 15, bandScore: nil, totalQuestions: 20, partBreakdown: ["p1": 8, "p2": 7],
+        items: items, captureFingerprint: "koolearn:listening:hash:concurrentdom88441",
+        sourceUrl: "https://example.test/ielts/listen/answer/?id=301"
+    ),
+    CapturedObjectiveTestDraft(
+        skill: .listening, testName: "剑17 Test 3 Listening", practicedDate: "2026-12-11",
+        rawScore: 15, bandScore: nil, totalQuestions: 20, partBreakdown: ["p1": 8, "p2": 7],
+        items: items, captureFingerprint: "koolearn:listening:record:88441",
+        sourceUrl: "https://example.test/ielts/listen/detail/88441"
+    ),
+]
+
+let wVariants: [CapturedWritingDraft] = [
+    CapturedWritingDraft(
+        taskType: .task2, testName: "剑17 Test 3 Task 2", promptText: "Discuss renewable grids.",
+        essayText: "Renewable grids improve energy resilience while steadily decreasing carbon emissions.",
+        wordCount: 10, durationSec: 900, captureFingerprint: "koolearn:writing:result:88442",
+        sourceUrl: "https://example.test/ielts/write/result/?id=302&test=88442"
+    ),
+    CapturedWritingDraft(
+        taskType: .task2, testName: "剑17 Test 3 Task 2", promptText: "Discuss renewable grids.",
+        essayText: "Renewable grids improve energy resilience while steadily decreasing carbon emissions.",
+        wordCount: 10, durationSec: 900, captureFingerprint: "koolearn:writing:note:88442",
+        sourceUrl: "https://example.test/ielts/write/report/88442.html"
+    ),
+]
+
+let sVariants: [CapturedSpeakingDraft] = [
+    CapturedSpeakingDraft(
+        topicTitle: "剑17 Test 3 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+        questions: [CapturedSpeakingQuestionDraft(
+            part: 1, turnOrder: 1, sourceQuestionKey: "c17_t3_p1_1", examinerQuestion: "Do you cycle?",
+            userAudioUrl: "https://cdn.example.test/rec_88443.mp3?token=a"
+        )],
+        captureFingerprint: "koolearn:speaking:result:88443", sourceUrl: "https://example.test/ielts/speak/result/?test=88443"
+    ),
+    CapturedSpeakingDraft(
+        topicTitle: "剑17 Test 3 Part 1", partScope: "part1", practicedDate: "2026-12-11",
+        questions: [CapturedSpeakingQuestionDraft(
+            part: 1, turnOrder: 1, sourceQuestionKey: "c17_t3_p1_1", examinerQuestion: "Do you cycle?",
+            userAudioUrl: "https://cdn.example.test/rec_88443.mp3?token=b"
+        )],
+        captureFingerprint: "koolearn:speaking:record:88443", sourceUrl: "https://example.test/ielts/speak/record/88443"
+    ),
+]
+
+let lock = NSLock()
+var errors: [String] = []
+var objIds = Set<Int64>()
+var wIds = Set<Int64>()
+var sIds = Set<Int64>()
+
+DispatchQueue.concurrentPerform(iterations: 8) {{ idx in
+    let db = idx % 2 == 0 ? dbA : dbB
+    do {{
+        let oid = try db.saveCaptureDraft(.objectiveTest(objVariants[idx % objVariants.count]))
+        let wid = try db.saveCaptureDraft(.writing(wVariants[idx % wVariants.count]))
+        let sid = try db.saveCaptureDraft(.speaking(sVariants[idx % sVariants.count]))
+        lock.lock()
+        objIds.insert(oid)
+        wIds.insert(wid)
+        sIds.insert(sid)
+        lock.unlock()
+    }} catch {{
+        lock.lock()
+        errors.append("worker \\(idx): \\(error)")
+        lock.unlock()
+    }}
+}}
+
+precondition(errors.isEmpty, "Concurrent capture errors: \\(errors)")
+precondition(objIds.count == 1, "Expected 1 unique listening log id, got \\(objIds)")
+precondition(wIds.count == 1, "Expected 1 unique writing submission id, got \\(wIds)")
+precondition(sIds.count == 1, "Expected 1 unique speaking session id, got \\(sIds)")
+let finalListenCount = try dbA.fetchPracticeLogs(skill: .listening).count
+let finalWritingCount = try dbA.fetchWritingSubmissions().count
+let finalSpeakingCount = try dbA.fetchSpeakingSessions().count
+precondition(finalListenCount == 1, "Expected exactly 1 listening row in DB, got \\(finalListenCount)")
+precondition(finalWritingCount == 1, "Expected exactly 1 writing row in DB, got \\(finalWritingCount)")
+precondition(finalSpeakingCount == 1, "Expected exactly 1 speaking row in DB, got \\(finalSpeakingCount)")
+print("OK")
+"""
+        out = compile_and_run_swift(tmp_path, "concurrent_capture_idem_probe", swift_code, modules=("IELTSData",))
+        assert out.strip() == "OK", f"Concurrent idempotency probe failed:\n{out}"
