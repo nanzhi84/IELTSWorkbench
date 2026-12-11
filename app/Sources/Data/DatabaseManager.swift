@@ -2492,15 +2492,26 @@ public final class DatabaseManager: @unchecked Sendable {
     public func fetchDashboardSnapshot(now: Date = Date()) throws -> DashboardSnapshot {
         let dayKey = Self.localDayBucket(for: now)
         let domains = CacheDomain.dashboardReadDomains
-        let state = inspectCache(domains: domains) { cache, _ in
-            (cache.dashboardSnapshots[dayKey], cache.dashboardCoreSnapshots[dayKey])
+        let coreDomains = CacheDomain.dashboardCoreReadDomains
+        let (fullHit, coreHit, readEpochs, canCache, canCacheCore) = cacheLock.withLock {
+            () -> (DashboardSnapshot?, DashboardSnapshot?, DomainEpochs, Bool, Bool) in
+            _ = refreshExternalDataVersionLocked()
+            let fullBlocked = domainInFlight.hasAny(in: domains)
+            let coreBlocked = domainInFlight.hasAny(in: coreDomains)
+            return (
+                fullBlocked ? nil : readCache.dashboardSnapshots[dayKey],
+                coreBlocked ? nil : readCache.dashboardCoreSnapshots[dayKey],
+                domainEpochs,
+                !fullBlocked,
+                !coreBlocked
+            )
         }
-        if let hit = state.value?.0 {
+        if let hit = fullHit {
             ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
             return hit
         }
         ObsQueryRuntimeTracker.shared.recordReadCache(hit: false)
-        if let core = state.value?.1 {
+        if let core = coreHit {
             let clipLoop = try performRead { try fetchDashboardClipLoopSummaryUnlocked(now: now, on: $0) }
             let merged = DashboardSnapshot(
                 config: core.config, countdownDays: core.countdownDays,
@@ -2513,15 +2524,13 @@ public final class DatabaseManager: @unchecked Sendable {
                     clipLoop: clipLoop
                 )
             )
-            if state.canCache {
-                commitCache(domains: domains, readEpochs: state.epochs) { cache in
+            if canCache {
+                commitCache(domains: domains, readEpochs: readEpochs) { cache in
                     ReadCache.insertBounded(merged, forKey: dayKey, into: &cache.dashboardSnapshots, limit: ReadCache.maxDashboardEntries)
                 }
             }
             return merged
         }
-        let readEpochs = state.epochs
-        let canCache = state.canCache
         if canCache && !isInMemoryDatabase,
            let parallel = try fetchDashboardSnapshotParallelIfEligible(
                now: now, dayKey: dayKey, domains: domains, readEpochs: readEpochs
@@ -2535,6 +2544,14 @@ public final class DatabaseManager: @unchecked Sendable {
                 snapshot: payload.snapshot, settings: payload.settings, officialRecords: payload.records,
                 dayKey: dayKey, domains: domains, readEpochs: readEpochs
             )
+        } else if canCacheCore {
+            commitCache(domains: coreDomains, readEpochs: readEpochs) { cache in
+                ReadCache.insertBounded(payload.snapshot, forKey: dayKey, into: &cache.dashboardCoreSnapshots, limit: ReadCache.maxDashboardEntries)
+                if !domainInFlight.hasAny(in: .settings) && domainEpochs.matches(readEpochs, for: .settings) { cache.settings = payload.settings }
+                cache.officialBandRecords = payload.records
+                cache.dashboardDiagnostics = payload.snapshot.diagnostics
+                cache.pendingRawCaptureCount = payload.snapshot.pendingCaptureCount
+            }
         }
         return payload.snapshot
     }

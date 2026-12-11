@@ -570,12 +570,22 @@ public struct ObsQueryAndCacheSnapshot: Codable, Equatable, Hashable, Sendable {
 public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     public static let shared = ObsQueryRuntimeTracker()
 
-    private struct CacheCounter { var hits: Int64 = 0, misses: Int64 = 0, evictions: Int64 = 0 }
+    private struct CacheCounter {
+        var hits: Int64 = 0, misses: Int64 = 0, evictions: Int64 = 0
+        var touched = false
+        @inline(__always) mutating func record(hit: Bool, eviction: Bool) {
+            touched = true
+            if hit { hits += 1 } else { misses += 1 }
+            if eviction { evictions += 1 }
+        }
+    }
 
-    private let lock = UnfairLock(), maxSlowQueries: Int
+    private let queryLock = UnfairLock(), cacheLock = UnfairLock(), maxSlowQueries: Int
     private var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
     private var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
-    private var caches: [String: CacheCounter] = [:], slowQueries: [ObsSlowQueryRecord] = []
+    private var slowQueries: [ObsSlowQueryRecord] = []
+    private var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
+    private var extraCaches: [String: CacheCounter] = [:]
 
     public init(maxSlowQueries: Int = 32) { self.maxSlowQueries = max(4, min(maxSlowQueries, 256)) }
 
@@ -583,7 +593,7 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         guard durationMs.isFinite, durationMs >= 0 else { return }
         let record = durationMs >= slowThresholdMs
             ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: preview, is_transaction: isTransaction, trace_id: traceId) : nil
-        lock.withLock {
+        queryLock.withLock {
             if isTransaction {
                 totalTransactions += 1
                 if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
@@ -610,40 +620,74 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     }
 
     public func recordCache(name: String, hit: Bool, eviction: Bool = false) {
-        lock.withLock {
-            var entry = caches[name] ?? CacheCounter()
-            if hit { entry.hits += 1 } else { entry.misses += 1 }
-            if eviction { entry.evictions += 1 }
-            caches[name] = entry
+        cacheLock.withLock {
+            switch name {
+            case "prepared_statement": preparedStmtCache.record(hit: hit, eviction: eviction)
+            case "read_cache": readCache.record(hit: hit, eviction: eviction)
+            case "media_cache": mediaCache.record(hit: hit, eviction: eviction)
+            default:
+                var entry = extraCaches[name] ?? CacheCounter()
+                entry.record(hit: hit, eviction: eviction)
+                extraCaches[name] = entry
+            }
         }
     }
 
-    public func recordPreparedStatement(hit: Bool, eviction: Bool = false) { recordCache(name: "prepared_statement", hit: hit, eviction: eviction) }
-    public func recordReadCache(hit: Bool, eviction: Bool = false) { recordCache(name: "read_cache", hit: hit, eviction: eviction) }
-    public func recordMediaCache(hit: Bool, eviction: Bool = false) { recordCache(name: "media_cache", hit: hit, eviction: eviction) }
+    public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
+        cacheLock.withLock { preparedStmtCache.record(hit: hit, eviction: eviction) }
+    }
+
+    public func recordReadCache(hit: Bool, eviction: Bool = false) {
+        cacheLock.withLock { readCache.record(hit: hit, eviction: eviction) }
+    }
+
+    public func recordMediaCache(hit: Bool, eviction: Bool = false) {
+        cacheLock.withLock { mediaCache.record(hit: hit, eviction: eviction) }
+    }
 
     public func snapshot() -> ObsQueryAndCacheSnapshot {
-        lock.withLock {
-            let avgMs = totalQueries > 0 ? ((totalQueryMs / Double(totalQueries)) * 1000.0).rounded() / 1000.0 : 0
-            let cacheSnaps = caches.keys.sorted().map { name in
-                let c = caches[name] ?? CacheCounter()
-                return ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions)
-            }
-            return ObsQueryAndCacheSnapshot(
-                total_queries: totalQueries, slow_query_count: slowQueryCount,
-                max_query_ms: (maxQueryMs * 1000.0).rounded() / 1000.0, avg_query_ms: avgMs,
-                total_transactions: totalTransactions, slow_transaction_count: slowTransactionCount,
-                max_transaction_ms: (maxTransactionMs * 1000.0).rounded() / 1000.0,
-                caches: cacheSnaps, recent_slow_queries: Array(slowQueries.reversed())
-            )
+        let q = queryLock.withLock {
+            (totalQueries, totalQueryMs, slowQueryCount, maxQueryMs, totalTransactions, slowTransactionCount, maxTransactionMs, slowQueries)
         }
+        let cacheSnaps: [ObsCacheTelemetrySnapshot] = cacheLock.withLock {
+            var snaps: [ObsCacheTelemetrySnapshot] = []
+            snaps.reserveCapacity(3 + extraCaches.count)
+            if mediaCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: mediaCache.hits, misses: mediaCache.misses, evictions: mediaCache.evictions))
+            }
+            if preparedStmtCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "prepared_statement", hits: preparedStmtCache.hits, misses: preparedStmtCache.misses, evictions: preparedStmtCache.evictions))
+            }
+            if readCache.touched {
+                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: readCache.hits, misses: readCache.misses, evictions: readCache.evictions))
+            }
+            if !extraCaches.isEmpty {
+                for (name, c) in extraCaches {
+                    snaps.append(ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions))
+                }
+                snaps.sort { $0.cache_name < $1.cache_name }
+            }
+            return snaps
+        }
+        let avgMs = q.0 > 0 ? ((q.1 / Double(q.0)) * 1000.0).rounded() / 1000.0 : 0
+        return ObsQueryAndCacheSnapshot(
+            total_queries: q.0, slow_query_count: q.2,
+            max_query_ms: (q.3 * 1000.0).rounded() / 1000.0, avg_query_ms: avgMs,
+            total_transactions: q.4, slow_transaction_count: q.5,
+            max_transaction_ms: (q.6 * 1000.0).rounded() / 1000.0,
+            caches: cacheSnaps, recent_slow_queries: Array(q.7.reversed())
+        )
     }
 
     public func reset() {
-        lock.withLock {
+        queryLock.withLock {
             totalQueries = 0; totalQueryMs = 0; slowQueryCount = 0; maxQueryMs = 0
             totalTransactions = 0; slowTransactionCount = 0; maxTransactionMs = 0
-            caches.removeAll(keepingCapacity: false); slowQueries.removeAll(keepingCapacity: false)
+            slowQueries.removeAll(keepingCapacity: false)
+        }
+        cacheLock.withLock {
+            preparedStmtCache = CacheCounter(); readCache = CacheCounter(); mediaCache = CacheCounter()
+            extraCaches.removeAll(keepingCapacity: false)
         }
     }
 }

@@ -28,7 +28,6 @@ from conftest import (
 )
 from test_design_system_lint import strip_swift_comments_and_strings
 
-
 def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16_000, seed: int = 1) -> Path:
     n_frames = max(160, int(duration_sec * sample_rate))
     frame = bytes([(seed & 0xFF), ((seed >> 8) & 0x7F)])
@@ -38,7 +37,6 @@ def _write_test_wav(path: Path, duration_sec: float = 0.4, sample_rate: int = 16
         wf.setframerate(sample_rate)
         wf.writeframes(frame * n_frames)
     return path
-
 
 def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str] | None = None) -> dict[str, Any]:
     out = compile_and_run_swift(
@@ -51,7 +49,6 @@ def _run_swift_data_json(tmp_path: Path, name: str, source: str, args: list[str]
         run_timeout=30.0,
     )
     return json.loads(out)
-
 
 def _seed_listening_log(db_path: Path) -> tuple[int, int]:
     with open_conn(db_path) as conn:
@@ -78,7 +75,6 @@ def _seed_listening_log(db_path: Path) -> tuple[int, int]:
         )
         conn.commit()
     return log_id, qitem_id
-
 
 def _seed_reading_log(db_path: Path) -> tuple[int, int]:
     blocks = [
@@ -116,13 +112,11 @@ def _seed_reading_log(db_path: Path) -> tuple[int, int]:
         conn.commit()
     return log_id, qitem_id
 
-
 SAMPLE_WRITING_ESSAY = (
     "Public transportation funding is rising very fast in modern cities today. "
     "Many citizens believe that free subway systems can reduce traffic congestion significantly. "
     "However, local governments often struggle with huge maintenance costs over time."
 )
-
 
 def _seed_writing_submission(db_path: Path, *, review_json: str = "{}", status: str = "graded") -> int:
     with open_conn(db_path) as conn:
@@ -138,7 +132,6 @@ def _seed_writing_submission(db_path: Path, *, review_json: str = "{}", status: 
         )
         conn.commit()
     return sub_id
-
 
 def _build_valid_writing_review() -> dict[str, Any]:
     s1_rw = "Investment in urban public transit has expanded rapidly across contemporary cities."
@@ -183,7 +176,6 @@ def _build_valid_writing_review() -> dict[str, Any]:
         "next_rules": [{"title": "替换口语程度副词", "detail": "避免 very fast，改用 markedly / rapidly。"}],
     }
 
-
 def _seed_speaking_session(
     db_path: Path, *, status: str = "recorded", model_answer_text: str = ""
 ) -> tuple[int, int, str]:
@@ -208,7 +200,6 @@ def _seed_speaking_session(
         conn.commit()
     return sid, tid, qkey
 
-
 def _seed_speaking_turn(
     db_path: Path,
     *,
@@ -231,7 +222,6 @@ def _seed_speaking_turn(
         )
         conn.commit()
     return tid
-
 
 def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
@@ -256,7 +246,6 @@ def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> 
         d["question_item_id"] = qitem_id
     return d
 
-
 def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
     d: dict[str, Any] = {
         "sort_order": sort_order,
@@ -280,7 +269,6 @@ def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> di
         d["question_item_id"] = qitem_id
     return d
 
-
 def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
     return {
         "sort_order": sort_order,
@@ -303,7 +291,6 @@ def _valid_writing_drill(sort_order: int = 0) -> dict[str, Any]:
         },
         "explanation": "在新语境中用 expanded rapidly 替代口语化 rising very fast。",
     }
-
 
 def _valid_speaking_drill(
     turn_id: int | None = None,
@@ -329,7 +316,6 @@ def _valid_speaking_drill(
     if turn_id is not None:
         d["speaking_turn_id"] = turn_id
     return d
-
 
 class TestFourSkillStrictValidation:
     def test_listening_audio_clip_validation_and_buffered_window(self, tmp_path: Path) -> None:
@@ -465,7 +451,6 @@ struct ListeningValidationProbe {
         init_db(db_path)
         log_id, qitem_id = _seed_reading_log(db_path)
 
-        # Positive: case-insensitive verbatim word-boundary match across 2 real blocks (including smart apostrophe)
         valid_payload = {
             "log_id": log_id,
             "drills": [
@@ -508,7 +493,6 @@ struct ListeningValidationProbe {
             (
                 "partial_word_boundary_rejected",
                 {
-                    # "art" appears inside "starting" in p1-b, must NOT pass full word-boundary validation!
                     "log_id": log_id,
                     "drills": [{
                         "sort_order": 0,
@@ -585,7 +569,6 @@ struct ListeningValidationProbe {
         init_db(db_path)
         sub_id = _seed_writing_submission(db_path)
 
-        # Positive: clean transfer prompt with low Jaccard and non-spoiler semantic cue
         ok = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
@@ -593,7 +576,6 @@ struct ListeningValidationProbe {
         )
         assert ok["total_count"] == 1 and ok["alignment_errors"] == []
 
-        # Negative 1: high Jaccard (>= 0.70) against original essay sentence
         near_copy = {
             "writing_submission_id": sub_id,
             "drills": [{
@@ -611,7 +593,6 @@ struct ListeningValidationProbe {
         err_j = json.loads(res_jaccard.stderr)
         assert any("Jaccard" in e for e in err_j["alignment_errors"]), err_j
 
-        # Negative 2: all cue spoiler categories must be rejected
         bad_cues = [
             "首字母 e",
             "以 e 开头",
@@ -625,7 +606,7 @@ struct ListeningValidationProbe {
             "e_______",
             "e _ _ _ _",
             "e...",
-            "请填入 expanded 动词",  # leaks target answer verbatim
+            "请填入 expanded 动词",
         ]
         for cue in bad_cues:
             bad_cue_payload = {
@@ -645,7 +626,6 @@ struct ListeningValidationProbe {
             err = json.loads(res.stderr)
             assert any("no-hint rule" in e for e in err["alignment_errors"]), f"Cue {cue!r} error: {err}"
 
-        # Negative 3: writing drill must not attach question_item_id or speaking_turn_id
         for bad_fk in ({"question_item_id": 1}, {"speaking_turn_id": 1}):
             drill = _valid_writing_drill()
             drill.update(bad_fk)
@@ -664,7 +644,6 @@ struct ListeningValidationProbe {
         sid2, tid2, _ = _seed_speaking_session(db_path, status="graded")
         assert sid1 != sid2 and tid1 != tid1_b and tid1 != tid2
 
-        # Positive boundary checks: 1 cue (with short allowed acronym "AI") and 6 cues, unique speaking_turn_id per drill
         boundary_drills = [
             {
                 "speaking_turn_id": tid1,
@@ -791,7 +770,6 @@ struct ListeningValidationProbe {
             joined = " | ".join(err.get("alignment_errors", [])) + " | " + str(err.get("error", ""))
             assert expected_fragment in joined, f"Case {label} expected {expected_fragment!r} in {err}"
 
-        # Legacy drill_kind='spoken_short_answer' must be rejected cleanly
         legacy_kind_payload = {
             "speaking_session_id": sid1,
             "drills": [{
@@ -806,7 +784,6 @@ struct ListeningValidationProbe {
         )
         assert res_legacy.returncode == 1, f"Legacy spoken_short_answer drill_kind unexpectedly succeeded: {res_legacy.stdout}"
 
-        # Verify direct Swift SpokenRetellPayload.validateAlignment parity
         swift_probe = r"""
 import Foundation
 import IELTSData
@@ -837,7 +814,6 @@ struct SpokenRetellValidationProbe {
         assert any("multi-word English phrase" in e for e in probe_res["phrase_leak"])
         assert any("4+ letters" in e for e in probe_res["word_leak"])
         assert any("Chinese character" in e for e in probe_res["no_cjk"])
-
 
 class TestDeterministicLocalGradingEngine:
     def test_evaluate_cloze_multi_blank_uk_us_punctuation_diff_and_eval_ms(self, tmp_path: Path) -> None:
@@ -936,7 +912,6 @@ struct ClozeEvalProbe {
         assert res["pass_correct"] == 4 and res["pass_total"] == 4
         assert res["pass_fail_reason_nil"] is True
         assert res["pass_eval_ms_valid"] is True
-        # First 3 matched via US/UK spelling equivalence, 4th via exact punctuation/dash normalization
         assert res["pass_spelling_flags"] == [True, True, True, False]
 
         assert res["smart_quote_passed"] is True
@@ -948,7 +923,7 @@ struct ClozeEvalProbe {
 
         assert res["mismatch_passed"] is False
         assert res["mismatch_fail_reason"] == "mismatch"
-        assert res["mismatch_b1_expected"] == "viable"  # min edit distance over "sustainable"
+        assert res["mismatch_b1_expected"] == "viable"
         assert res["mismatch_b1_dist"] == 1
         assert "matched" in res["mismatch_b1_diff_kinds"] and "missing" in res["mismatch_b1_diff_kinds"]
         assert "matched" in res["mismatch_b2_diff_kinds"] and "extra" in res["mismatch_b2_diff_kinds"]
@@ -987,7 +962,6 @@ struct ClozeEvalProbe {
             model_answer_text="Modern cities are overstimulating, so quiet retreats are essential for mental recovery.",
         )
 
-        # Sync 1 listening cloze drill (to test non-speaking guard) and 3 spoken_retell drills
         l_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
@@ -1014,7 +988,6 @@ struct ClozeEvalProbe {
         d2_id = int(s_sync["drills"][1]["id"])
         d3_id = int(s_sync["drills"][2]["id"])
 
-        # Prepare fake .m4a recordings to ingest via AttachmentStore
         rec1_src = tmp_path / "retell_turn1.m4a"
         rec2_src = tmp_path / "retell_turn2.m4a"
         rec1_retest_src = tmp_path / "retell_turn1_retest.m4a"
@@ -1024,7 +997,6 @@ struct ClozeEvalProbe {
         rec1_retest_src.write_bytes(b"FAKE-M4A-TURN1-RETEST-0003")
         orphan_src.write_bytes(b"FAKE-M4A-ORPHAN-PAYLOAD-9999")
 
-        # 1. Swift probe: submitSpokenReviewDrillRecording + AttachmentStore orphan pruning whitelist + error guards
         submit_probe = f"""
 import Foundation
 import IELTSData
@@ -1120,9 +1092,8 @@ struct SpokenSubmitProbe {{
         assert sub_res["empty_path_rejected"] is True and sub_res["cloze_rejected"] is True
         assert sub_res["ro_submit_rejected"] is True and sub_res["ro_grade_rejected"] is True
         assert sub_res["prog_total"] == 3 and sub_res["prog_passed"] == 0 and sub_res["prog_submitted"] == 2
-        assert sub_res["prog_awaiting_agy"] is False  # d3 is still pending
+        assert sub_res["prog_awaiting_agy"] is False
 
-        # 2. review-drills-inspect --submitted enriches speaking_turn_context and filters out pending d3
         insp_sub = run_cli_json(
             ["review-drills-inspect", "--db", str(db_path), "--skill", "speaking", "--submitted"],
             db_path=db_path,
@@ -1143,7 +1114,6 @@ struct SpokenSubmitProbe {{
         assert ctx2["speaking_turn_part"] == 2 and "Describe a quiet place" in ctx2["examiner_question"]
         assert ctx2["user_audio_exists"] is True
 
-        # Missing audio file on disk must report user_audio_exists == False accurately
         abs_audio_2 = Path(ctx2["user_audio_abs_path"])
         backup_audio_2 = abs_audio_2.read_bytes()
         abs_audio_2.unlink()
@@ -1156,34 +1126,27 @@ struct SpokenSubmitProbe {{
         finally:
             abs_audio_2.write_bytes(backup_audio_2)
 
-        # 3. review-drills-grade atomic rollback checks (valid item + invalid item -> ZERO rows mutated!)
         rollback_batches = [
-            # Invalid: unrecorded drill d3 (empty user_audio_local_path)
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
                 {"drill_id": d3_id, "passed": True, "user_transcript": "Cities are noisy.", "agy_feedback": "Good!"},
             ],
-            # Invalid: non-existent drill_id
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
                 {"drill_id": 999999, "passed": True, "user_transcript": "Missing.", "agy_feedback": "Missing."},
             ],
-            # Invalid: cloze drill_id
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "I prefer studying solo.", "agy_feedback": "Good!"},
                 {"drill_id": cloze_drill_id, "passed": True, "user_transcript": "Cloze.", "agy_feedback": "Cloze."},
             ],
-            # Invalid: duplicate drill_id
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "First.", "agy_feedback": "Good!"},
                 {"drill_id": d1_id, "passed": False, "user_transcript": "Second.", "agy_feedback": "Retry!"},
             ],
-            # Invalid: empty user_transcript
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "Valid.", "agy_feedback": "Good!"},
                 {"drill_id": d2_id, "passed": False, "user_transcript": "   ", "agy_feedback": "Need more detail."},
             ],
-            # Invalid: empty agy_feedback
             [
                 {"drill_id": d1_id, "passed": True, "user_transcript": "Valid.", "agy_feedback": "Good!"},
                 {"drill_id": d2_id, "passed": False, "user_transcript": "I go to library.", "agy_feedback": ""},
@@ -1204,7 +1167,6 @@ struct SpokenSubmitProbe {{
                 ).fetchone()
                 assert d1_state == ("submitted", 0, "", ""), f"Rollback case #{idx} leaked partial write: {d1_state}"
 
-        # 4. Atomic batch grade via --input-file: d1 passed=true, d2 passed=false (retry) + drill_grade telemetry
         grade_file = tmp_path / "grades_batch.json"
         grade_file.write_text(
             json.dumps(
@@ -1255,7 +1217,6 @@ struct SpokenSubmitProbe {{
         assert g_meta["drill_ids"] == [d1_id, d2_id] and g_meta["session_ids"] == [sid]
         assert g_meta["source"] == "review-drills-grade"
 
-        # 5. Non-reset re-sync preserves review_status, audio, transcript, feedback, is_passed, passed_at
         resync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
@@ -1268,7 +1229,6 @@ struct SpokenSubmitProbe {{
         assert resync["drills"][1]["id"] == d2_id and resync["drills"][1]["review_status"] == "retry"
         assert "漏掉了" in resync["drills"][1]["agy_feedback"]
 
-        # 6. Retest preservation: re-recording & even failing a previously passed drill MUST keep is_passed=1 & original passed_at!
         original_passed_at = grade_res["drills"][0]["passed_at"]
         retest_probe = f"""
 import Foundation
@@ -1330,7 +1290,6 @@ struct SpokenRetestProbe {{
         assert rt["retest_fail_status"] == "retry"
         assert rt["retest_fail_is_passed"] is True and rt["retest_fail_passed_at"] == original_passed_at
 
-
 class TestDrillSyncLifecycleAndAtomicBackfill:
     def test_review_drills_sync_strict_rollback_retest_preserve_and_reset_progress(self, tmp_path: Path) -> None:
         db_path = tmp_path / "sync_lifecycle.db"
@@ -1362,7 +1321,6 @@ class TestDrillSyncLifecycleAndAtomicBackfill:
         drill0_id = sync1["drills"][0]["id"]
         drill1_id = sync1["drills"][1]["id"]
 
-        # Exercise recordReviewDrillAttempt (pass + retest failure must NEVER clear is_passed=1 / passed_at) + read-only guard
         swift_attempt_probe = f"""
 import Foundation
 import IELTSData
@@ -1427,7 +1385,6 @@ struct AttemptProbe {{
         assert attempt_res["prog_is_record_passed"] is False
         assert attempt_res["ro_blocked_attempt"] is True and attempt_res["ro_blocked_sync"] is True
 
-        # Strict sync with invalid payload must rollback cleanly and emit structured alignment_errors JSON
         bad_sync = run_cli_raw(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
@@ -1452,7 +1409,6 @@ struct AttemptProbe {{
             rows = conn.execute("SELECT id, is_passed, attempt_count FROM review_drills ORDER BY sort_order;").fetchall()
             assert rows == [(drill0_id, 1, 2), (drill1_id, 0, 1)]
 
-        # Re-sync with identical semantic payload (updated explanation & legacy ignored focus_label) preserves id & is_passed=1
         d0_meta_updated = json.loads(json.dumps(d0))
         d0_meta_updated["focus_label"] = "已下线字段应被静默忽略"
         d0_meta_updated["explanation"] = "更新后的解析不影响已通关状态。"
@@ -1469,7 +1425,6 @@ struct AttemptProbe {{
         assert sync2["drills"][0]["attempt_count"] == 2
         assert all("focus_label" not in drill for drill in sync2["drills"])
 
-        # Semantic change on drill #1 resets ONLY drill #1 while preserving unchanged passed drill #0
         d1_changed = json.loads(json.dumps(d1))
         d1_changed["payload"]["blanks"][0]["answer"] = "sixteen"
         d1_changed["payload"]["blanks"][0]["accepted_answers"] = ["sixteen", "16"]
@@ -1483,7 +1438,6 @@ struct AttemptProbe {{
         assert sync_partial_change["drills"][0]["id"] == drill0_id and sync_partial_change["drills"][0]["is_passed"] is True
         assert sync_partial_change["drills"][1]["id"] != drill1_id and sync_partial_change["drills"][1]["is_passed"] is False
 
-        # --reset-progress wipes all prior progress
         sync_reset = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict", "--reset-progress"],
             db_path=db_path,
@@ -1499,7 +1453,6 @@ struct AttemptProbe {{
         init_db(db_path)
         sub_id = _seed_writing_submission(db_path, review_json='{"sentinel":"original"}')
 
-        # 1. Invalid review_drills (high Jaccard) must roll back BOTH review_json AND review_drills!
         bad_payload = {
             **_build_valid_writing_review(),
             "review_drills": [{
@@ -1528,7 +1481,6 @@ struct AttemptProbe {{
             )
             assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 0
 
-        # 2. Valid review_drills syncs atomically and strips "review_drills" from writing_submissions.review_json
         good_payload = {
             **_build_valid_writing_review(),
             "review_drills": [_valid_writing_drill()],
@@ -1580,7 +1532,6 @@ struct AttemptProbe {{
             }],
         }
 
-        # 1. Invalid review_drills (English leak in semantic_points_zh) must fail BEFORE ingesting audio & roll back DB!
         bad_update = {
             **base_update,
             "review_drills": [{
@@ -1610,7 +1561,6 @@ struct AttemptProbe {{
             )
             assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 0
 
-        # 2. Valid review_drills commits session + turns + audio + drills in one transaction
         good_update = {
             **base_update,
             "review_drills": [_valid_speaking_drill(turn_id=tid)],
@@ -1634,11 +1584,6 @@ struct AttemptProbe {{
         db_path = ro_dir / "inspect_ro.db"
         init_db(db_path)
 
-        # Seed 4 records:
-        # - listening log: synced & 100% passed
-        # - reading log: graded (has agy_diagnosis) but MISSING drills
-        # - writing sub: synced & pending (0/1 passed)
-        # - speaking session: synced non-strict with an alignment error
         l_log_id, l_qitem_id = _seed_listening_log(db_path)
         r_log_id, _ = _seed_reading_log(db_path)
         w_sub_id = _seed_writing_submission(db_path)
@@ -1662,7 +1607,6 @@ struct AttemptProbe {{
             db_path=db_path,
             payload={"writing_submission_id": w_sub_id, "drills": [_valid_writing_drill()]},
         )
-        # Non-strict sync with English phrase leak produces an alignment_error captured by inspect
         s_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path)],
             db_path=db_path,
@@ -1679,7 +1623,6 @@ struct AttemptProbe {{
             },
         )
         s_drill_id = int(s_sync["drills"][0]["id"])
-        # Mark speaking drill as submitted with a real attachment so --submitted can also be verified on true read-only WAL
         submitted_audio = db_path.parent / "attachments" / "audio" / "ro_submitted_retell.m4a"
         submitted_audio.parent.mkdir(parents=True, exist_ok=True)
         submitted_audio.write_bytes(b"FAKE-M4A-READONLY-WAL")
@@ -1692,7 +1635,6 @@ struct AttemptProbe {{
             )
             conn.commit()
 
-        # Full inspect
         full = run_cli_json(["review-drills-inspect", "--db", str(db_path)], db_path=db_path)
         assert full["scanned_record_count"] == 4
         assert full["total_records_with_drills"] == 3
@@ -1702,7 +1644,6 @@ struct AttemptProbe {{
         assert full["alignment_error_count"] >= 1
         assert [m["record_id"] for m in full["missing_drills_records"]] == [r_log_id]
 
-        # --pending hides fully passed listening record, keeps reading (missing) + writing (pending) + speaking (pending+err)
         pending = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--pending"], db_path=db_path)
         assert pending["pending_only"] is True
         pending_keys = {(it["target_type"], it["record_id"]) for it in pending["items"]}
@@ -1711,14 +1652,11 @@ struct AttemptProbe {{
         assert ("writing_submission", w_sub_id) in pending_keys
         assert ("speaking_session", s_sess_id) in pending_keys
 
-        # Single-target inspect
         single_l = run_cli_json(["review-drills-inspect", "--db", str(db_path), "--log-id", str(l_log_id)], db_path=db_path)
         assert single_l["is_record_passed"] is True and single_l["total_count"] == 1 and single_l["passed_count"] == 1
 
-        # True read-only WAL test #1: ACTIVE non-empty -wal and -shm under chmod 444 files + chmod 555 directory
         wal_path = Path(str(db_path) + "-wal")
         shm_path = Path(str(db_path) + "-shm")
-        # Keep an open connection with autocheckpoint disabled so -wal has live committed frames & -shm stays present
         live_conn = sqlite3.connect(str(db_path), timeout=5.0)
         try:
             live_conn.execute("PRAGMA journal_mode = WAL;")
@@ -1766,7 +1704,6 @@ struct AttemptProbe {{
         finally:
             live_conn.close()
 
-        # True read-only WAL test #2: SEALED DB (no sidecars) under chmod 444 + chmod 555 (immutable fallback)
         with open_conn(db_path) as conn:
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             conn.commit()
@@ -1793,13 +1730,11 @@ struct AttemptProbe {{
         assert not Path(str(missing_db) + "-wal").exists()
         assert not Path(str(missing_db) + "-shm").exists()
 
-
 class TestReviewVerificationObservabilitySpeechAndUI:
     def test_drill_telemetry_obs_summary_omission_aggregation_events_and_perf_metrics(self, tmp_path: Path) -> None:
         db_path = tmp_path / "drill_obs.db"
         init_db(db_path)
 
-        # 1. Without any drill events, obs-summary MUST omit review_drills_summary
         run_cli_json(
             ["obs-record-batch", "--db", str(db_path)],
             db_path=db_path,
@@ -1813,7 +1748,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         summary_empty = run_cli_json(["obs-summary", "--db", str(db_path)], db_path=db_path)
         assert "review_drills_summary" not in summary_empty
 
-        # 2. Emit drill_sync automatically via review-drills-sync CLI
         sub_id = _seed_writing_submission(db_path)
         run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
@@ -1832,8 +1766,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         assert sync_meta["total"] == 1 and sync_meta["inserted"] == 1
         assert sync_meta["strict"] is True and sync_meta["source"] == "review-drills-sync"
 
-        # 3. Record drill_session (including submitted), drill_attempt, audio_recording, legacy speech_recognition fold,
-        #    drill_grade & all 3 fluidity perf metrics (drill_eval_ms, recording_start_ms, recording_stop_ms)
         run_cli_json(
             ["obs-record-batch", "--db", str(db_path)],
             db_path=db_path,
@@ -1885,7 +1817,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                         "entity_type": "review_drill", "entity_id": "5",
                         "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "awaiting_agy_review"}),
                     },
-                    # New audio_recording events (recorded, mic_denied, too_short, error, cancelled)
                     {
                         "ts": "2026-12-10T02:00:41.000Z", "event_type": "audio_recording",
                         "entity_type": "review_drill", "entity_id": "4", "duration_ms": 18200,
@@ -1911,7 +1842,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                         "entity_type": "review_drill", "entity_id": "4",
                         "meta_json": json.dumps({"outcome": "cancelled", "stage": "cancelled"}),
                     },
-                    # Legacy speech_recognition rows MUST fold cleanly into recording_* counts
                     {
                         "ts": "2026-12-10T02:00:46.000Z", "event_type": "speech_recognition",
                         "entity_type": "review_drill", "entity_id": "4", "duration_ms": 220,
@@ -1932,7 +1862,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                         "entity_type": "review_drill", "entity_id": "4",
                         "meta_json": json.dumps({"outcome": "error"}),
                     },
-                    # AGY drill_grade telemetry events
                     {
                         "ts": "2026-12-10T02:05:00.000Z", "event_type": "drill_grade",
                         "entity_type": "speaking_sessions", "entity_id": "8", "duration_ms": 14,
@@ -1953,7 +1882,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             },
         )
 
-        # Verify obs-summary review_drills_summary complete v11 aggregation (including legacy speech_recognition fold)
         summary = run_cli_json(["obs-summary", "--db", str(db_path)], db_path=db_path)
         rds = summary["review_drills_summary"]
         assert rds["session_total"] == 3
@@ -1981,11 +1909,11 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             "skill": "speaking", "attempt_count": 2, "passed_count": 0, "failed_count": 0, "submitted_count": 2, "pass_rate": 0.0,
         }
         assert rds["attempt_fail_reasons"] == {"mismatch": 1}
-        assert rds["recording_total"] == 9  # 5 audio_recording + 4 folded legacy speech_recognition
-        assert rds["recording_success_count"] == 2  # recorded + success
-        assert rds["recording_mic_denied_count"] == 2  # mic_denied + speech_denied
-        assert rds["recording_too_short_count"] == 2  # too_short + no_speech
-        assert rds["recording_failed_count"] == 2  # 2 error (cancelled is non-error)
+        assert rds["recording_total"] == 9
+        assert rds["recording_success_count"] == 2
+        assert rds["recording_mic_denied_count"] == 2
+        assert rds["recording_too_short_count"] == 2
+        assert rds["recording_failed_count"] == 2
         assert rds["recording_by_outcome"] == {
             "recorded": 1, "mic_denied": 1, "too_short": 1, "error": 2, "cancelled": 1,
             "success": 1, "speech_denied": 1, "no_speech": 1,
@@ -1997,7 +1925,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         for removed_key in ("speech_total", "speech_success_count", "speech_permission_denied_count", "speech_no_speech_count", "speech_failed_count"):
             assert removed_key not in rds
 
-        # Verify obs-events --event-type supports all 5 drill event types
         expected_counts = {
             "drill_session": 4,
             "drill_attempt": 5,
@@ -2013,7 +1940,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             assert ev_res["count"] == exp_count
             assert all(e["event_type"] == ev_type for e in ev_res["events"])
 
-        # Verify speaking-only ungraded submission session does not divide by zero or inflate failures
         run_cli_json(
             ["obs-record-batch", "--db", str(db_path)],
             db_path=db_path,
@@ -2041,7 +1967,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             {"skill": "speaking", "attempt_count": 1, "passed_count": 0, "failed_count": 0, "submitted_count": 1, "pass_rate": 0.0}
         ]
 
-        # Verify obs-perf --metric supports all 3 review drill fluidity metrics
         for metric, exp_n in (
             ("drill_eval_ms", 2),
             ("recording_start_ms", 1),
@@ -2056,7 +1981,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             assert len(fluidity) == 1 and fluidity[0]["metric_name"] == metric and fluidity[0]["count"] == exp_n
 
     def test_local_audio_recorder_m4a_encoding_and_packaging_contracts(self, tmp_path: Path) -> None:
-        # Old offline ASR file must be completely removed
         assert not (VIEWS_DIR / "Shared" / "LocalOfflineSpeechRecognizer.swift").exists(), (
             "Legacy LocalOfflineSpeechRecognizer.swift must be deleted"
         )
@@ -2066,25 +1990,20 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         raw = recorder_path.read_text(encoding="utf-8")
         code = strip_swift_comments_and_strings(raw)
 
-        # Strictly zero Speech framework imports or SFSpeech* API usage
         assert not re.search(r"\bimport\s+Speech\b", raw), "LocalAudioRecorder must NOT import Speech"
         assert "SFSpeech" not in raw, "LocalAudioRecorder must NOT reference SFSpeech APIs"
         assert "kAudioFormatMPEG4AAC" in code
 
-        # Zero idle polling timers
         forbidden_timers = re.compile(
             r"\b(?:Timer\.scheduledTimer|Timer\.publish|DispatchSource\.makeTimerSource|CADisplayLink)\b"
         )
         assert not forbidden_timers.search(code), "LocalAudioRecorder must not use polling timers"
 
-        # Lifecycle & observability contracts
         assert "ObservabilityLifecycleBridge.shared.register(" in code
         assert "ObsLog.audioRecorder" in code
         assert "ObsSignposter.audioRecorder" in code
         assert "ObsSignposter.beginAudioRecorderInterval(" in code
 
-        # Packaging contract: build_app.sh Info.plist MUST declare NSMicrophoneUsageDescription
-        # and MUST NOT declare NSSpeechRecognitionUsageDescription
         build_sh = (REPO_ROOT / "app" / "scripts" / "build_app.sh").read_text(encoding="utf-8")
         plist_match = re.search(r"cat > \"\$CONTENTS_DIR/Info\.plist\" <<EOF\n(.*?)\nEOF", build_sh, re.DOTALL)
         assert plist_match is not None, "Could not locate Info.plist heredoc in build_app.sh"
@@ -2096,7 +2015,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             "Info.plist must NOT declare NSSpeechRecognitionUsageDescription after removing offline ASR"
         )
 
-        # Runtime Swift probe: .m4a encoding/flush/readback across formats, RMS level, telemetry sanitization & discardTempFile
         out_dir = tmp_path / "m4a_probe_outputs"
         out_dir.mkdir()
         swift_recorder_probe = f"""
@@ -2391,7 +2309,7 @@ struct TeardownRecordingTelemetryProbe {{
         assert meta["drill_kind"] == "spoken_retell"
         assert meta["drill_id"] == str(drill_id)
         assert meta["speaking_turn_id"] == str(tid)
-        assert res["sess_event_count"] == 2  # started + abandoned
+        assert res["sess_event_count"] == 2
         assert res["summary_recording_total"] == 1
         assert res["summary_recording_failed"] == 0
         assert res["summary_recording_by_outcome"] == {"cancelled": 1}
@@ -2446,7 +2364,6 @@ struct TeardownRecordingTelemetryProbe {{
         inline_cloze_code = strip_swift_comments_and_strings(inline_cloze_raw)
         clips_sprint_code = strip_swift_comments_and_strings(clips_sprint_raw)
 
-        # 1. Zero hint buttons / hint state across all sprint, component & stage views
         hint_pat = re.compile(r'"[^"]*(?:显示提示|看提示|首字母提示|给我提示|提示字母)[^"]*"|\bhintLevel\b|\brevealHint\b')
         for label, raw_src in (
             ("sprint", sprint_raw),
@@ -2458,7 +2375,6 @@ struct TeardownRecordingTelemetryProbe {{
         ):
             assert not hint_pat.search(raw_src), f"Forbidden hint UI found in {label} view"
 
-        # 2. source_mistake_ref MUST ONLY be rendered post-grading (inside evaluationFeedbackSection), NEVER pre-grading
         assert "sourceMistakeRef" in cloze_code
         assert "sourceMistakeRef" not in components_code and "sourceMistakeRef" not in inline_cloze_code
         eval_feedback_body = extract_method_body(cloze_code, r"\bfunc\s+evaluationFeedbackSection\b[^{]*\{")
@@ -2472,8 +2388,6 @@ struct TeardownRecordingTelemetryProbe {{
                 f"sourceMistakeRef leaked into pre-grading section {pre_grade_prop}"
             )
 
-        # 3. Speaking stage: pure Chinese retell prompt, zero English hints / reference_answer,
-        #    and "上轮 AGY 反馈" strictly gated to reviewStatus == .retry
         for forbidden_spoken_token in (
             "必用表达",
             "避开旧错",
@@ -2508,7 +2422,6 @@ struct TeardownRecordingTelemetryProbe {{
         assert '"待 AGY 验收"' in review_raw and '"继续录制' in review_raw and '"重录"' in review_raw
         assert "summary.isRecordPassed && summary.submittedCount > 0" not in review_raw
 
-        # 4. Zero idle polling timers & non-observed tracker / recorder discipline
         recorder_path = shared_dir / "LocalAudioRecorder.swift"
         recorder_code = strip_swift_comments_and_strings(recorder_path.read_text(encoding="utf-8"))
         forbidden_timers = re.compile(
@@ -2535,7 +2448,6 @@ struct TeardownRecordingTelemetryProbe {{
         assert "ObservableObject" not in tracker_header.group(1)
         assert "@Published" not in extract_class_body(session_code, "ReviewVerificationSessionTracker")
 
-        # 5. Full telemetry, shared scaffold & design system wiring contracts
         for token in (
             ".drillSession",
             ".drillAttempt",
@@ -2582,15 +2494,10 @@ struct TeardownRecordingTelemetryProbe {{
                 "Verification & shared views must exclusively use DS design system color/font tokens"
             )
 
-        # 6. Zero domain redlines (background CLI / external paid LLM APIs)
         redline_pat = re.compile(r"(?:agy\s+-p|openai\.com|anthropic\.com|generativelanguage\.googleapis\.com)")
         for raw_src in (sprint_raw, components_raw, cloze_raw, spoken_raw, session_raw, audio_raw, scaffold_raw, inline_cloze_raw):
             assert not redline_pat.search(raw_src)
 
-        # 7. Standardized shared & verification component contracts:
-        #    - Listening verification reuses Shared AudioPlayerBar (zero duplicated slice audio structs)
-        #    - InlineClozeEditor lives in Shared/ with horizontally centered InlineBlankSlot
-        #    - SprintActionRow & VerificationStageComponents reused cleanly across stages
         assert "AudioPlayerBar(" in cloze_code, "ClozeDrillStageView must reuse shared AudioPlayerBar for Listening"
         assert "secondaryControls: .persistent" in cloze_code
         assert "audioController.skip(by:" in cloze_code
@@ -2685,7 +2592,6 @@ struct TeardownRecordingTelemetryProbe {{
             "InlineClozeFlowLayout.sizeThatFits must guard against non-finite (.infinity) width proposals"
         )
 
-        # 8. Runtime unit probe of InlineClozeTokenizer, ClozeKeyboardRouting & DrillClipAudioController.skip(by:)
         probe_wav = _write_test_wav(tmp_path / "drill_slice_30s.wav", duration_sec=30.0, sample_rate=8_000, seed=3)
         tokenizer_probe = f"""
 import Foundation
@@ -2828,7 +2734,6 @@ struct InlineClozeTokenizerProbe {{
         raw = inline_cloze_path.read_text(encoding="utf-8")
         code = strip_swift_comments_and_strings(raw)
 
-        # Static geometry-sync contracts for InlineBlankTextField & ClozeSlotNSTextField
         for required_symbol in (
             "private final class ClozeSlotNSTextField: NSTextField",
             "private struct InlineBlankTextField: NSViewRepresentable",
@@ -2847,8 +2752,6 @@ struct InlineClozeTokenizerProbe {{
         ):
             assert required_symbol in code, f"InlineClozeEditor.swift missing required caret-fix contract: {required_symbol}"
 
-        # Live AppKit runtime regression probe: verifies field-editor width, clipView origin, and centered
-        # empty-caret X have zero right-shift across focus transfers and post-delete shrink.
         caret_probe = r"""
 import AppKit
 import Foundation

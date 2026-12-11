@@ -396,7 +396,6 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
 
         diag_after = _cli(["dashboard-diagnostics"], db_path)
         assert diag_after["speaking_criteria"]["session_count"] == 2
-        # C16-T1-P1 is only Part 1 of 剑16 Test 1, so recent_speaking only lists the completed Legacy mock until Parts 2 & 3 finish.
         assert len(diag_after["recent_speaking"]) == 1
         assert diag_after["recent_speaking"][0]["topic_title"] == "Legacy AGY Voice Mock"
         assert _inspect(db_path, "--pending")["count"] == 0
