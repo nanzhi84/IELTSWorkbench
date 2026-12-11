@@ -1878,7 +1878,12 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                     {
                         "ts": "2026-12-10T02:00:40.000Z", "event_type": "drill_attempt",
                         "entity_type": "review_drill", "entity_id": "4",
-                        "meta_json": json.dumps({"skill": "speaking", "outcome": "submitted"}),
+                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}),
+                    },
+                    {
+                        "ts": "2026-12-10T02:00:40.500Z", "event_type": "drill_attempt",
+                        "entity_type": "review_drill", "entity_id": "5",
+                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "awaiting_agy_review"}),
                     },
                     # New audio_recording events (recorded, mic_denied, too_short, error, cancelled)
                     {
@@ -1956,11 +1961,25 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         assert rds["session_submitted_count"] == 1
         assert rds["session_abandoned_count"] == 1
         assert rds["session_by_outcome"] == {"started": 1, "passed": 1, "submitted": 1, "abandoned": 1}
-        assert rds["attempt_total"] == 4
+        assert rds["attempt_total"] == 5
         assert rds["attempt_passed_count"] == 2
-        assert rds["attempt_failed_count"] == 2
-        assert rds["attempt_pass_rate"] == pytest.approx(0.5, abs=1e-4)
+        assert rds["attempt_failed_count"] == 1
+        assert rds["attempt_submitted_count"] == 2
+        assert rds["attempt_pass_rate"] == pytest.approx(2.0 / 3.0, abs=1e-4)
         assert [s["skill"] for s in rds["attempt_by_skill"]] == ["listening", "reading", "writing", "speaking"]
+        by_skill = {s["skill"]: s for s in rds["attempt_by_skill"]}
+        assert by_skill["listening"] == {
+            "skill": "listening", "attempt_count": 1, "passed_count": 1, "failed_count": 0, "submitted_count": 0, "pass_rate": 1.0,
+        }
+        assert by_skill["reading"] == {
+            "skill": "reading", "attempt_count": 1, "passed_count": 0, "failed_count": 1, "submitted_count": 0, "pass_rate": 0.0,
+        }
+        assert by_skill["writing"] == {
+            "skill": "writing", "attempt_count": 1, "passed_count": 1, "failed_count": 0, "submitted_count": 0, "pass_rate": 1.0,
+        }
+        assert by_skill["speaking"] == {
+            "skill": "speaking", "attempt_count": 2, "passed_count": 0, "failed_count": 0, "submitted_count": 2, "pass_rate": 0.0,
+        }
         assert rds["attempt_fail_reasons"] == {"mismatch": 1}
         assert rds["recording_total"] == 9  # 5 audio_recording + 4 folded legacy speech_recognition
         assert rds["recording_success_count"] == 2  # recorded + success
@@ -1981,7 +2000,7 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         # Verify obs-events --event-type supports all 5 drill event types
         expected_counts = {
             "drill_session": 4,
-            "drill_attempt": 4,
+            "drill_attempt": 5,
             "audio_recording": 5,
             "drill_sync": 1,
             "drill_grade": 2,
@@ -1993,6 +2012,34 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             )
             assert ev_res["count"] == exp_count
             assert all(e["event_type"] == ev_type for e in ev_res["events"])
+
+        # Verify speaking-only ungraded submission session does not divide by zero or inflate failures
+        run_cli_json(
+            ["obs-record-batch", "--db", str(db_path)],
+            db_path=db_path,
+            payload={
+                "session_id": "sess-speaking-only",
+                "ui_events": [
+                    {
+                        "ts": "2026-12-10T03:00:00.000Z", "event_type": "drill_attempt",
+                        "entity_type": "review_drill", "entity_id": "99",
+                        "meta_json": json.dumps({"skill": "speaking", "drill_kind": "spoken_retell", "outcome": "submitted"}),
+                    },
+                ],
+            },
+        )
+        sp_summary = run_cli_json(
+            ["obs-summary", "--db", str(db_path), "--session-id", "sess-speaking-only"],
+            db_path=db_path,
+        )["review_drills_summary"]
+        assert sp_summary["attempt_total"] == 1
+        assert sp_summary["attempt_passed_count"] == 0
+        assert sp_summary["attempt_failed_count"] == 0
+        assert sp_summary["attempt_submitted_count"] == 1
+        assert sp_summary["attempt_pass_rate"] == pytest.approx(0.0)
+        assert sp_summary["attempt_by_skill"] == [
+            {"skill": "speaking", "attempt_count": 1, "passed_count": 0, "failed_count": 0, "submitted_count": 1, "pass_rate": 0.0}
+        ]
 
         # Verify obs-perf --metric supports all 3 review drill fluidity metrics
         for metric, exp_n in (
@@ -2222,6 +2269,134 @@ struct LocalAudioRecorderProbe {{
         assert "REDACTED" in probe["err_meta_message"]
         assert probe["existed_before_discard"] is True and probe["exists_after_discard"] is False
 
+    def test_session_model_teardown_while_recording_emits_cancelled_telemetry(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "teardown_recording_obs.db"
+        init_db(db_path)
+        sid, tid, _ = _seed_speaking_session(db_path, status="graded")
+        synced = run_cli_json(
+            ["review-drills-sync", "--db", str(db_path), "--strict"],
+            db_path=db_path,
+            payload={"speaking_session_id": sid, "drills": [_valid_speaking_drill(turn_id=tid)]},
+        )
+        drill_id = int(synced["drills"][0]["id"])
+        temp_rec = tmp_path / "in_progress_spoken.m4a"
+        temp_rec.write_bytes(b"fake-m4a-in-progress")
+
+        swift_probe = f"""
+import Foundation
+import IELTSData
+@testable import IELTSViews
+
+@main
+struct TeardownRecordingTelemetryProbe {{
+    @MainActor
+    static func main() throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let sessionId = "sess-teardown-recording"
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: sessionId,
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+        let req = ReviewVerificationRequest(
+            segment: .speaking,
+            target: .speakingSession({sid}),
+            recordTitle: "C18-T1-P1 Daily Routine",
+            isRetest: false
+        )
+        let model = ReviewVerificationSessionModel(
+            databaseManager: db,
+            request: req,
+            isActive: true,
+            observabilityRecorder: recorder,
+            onProgressChanged: {{}},
+            onShowNotice: nil
+        )
+        model.attachAndStart()
+
+        let deadline = Date(timeIntervalSinceNow: 5.0)
+        while model.phase == .loading && Date() < deadline {{
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02))
+        }}
+        precondition(model.phase == .active, "Expected .active phase, got \\(model.phase)")
+        let audioRec = model.audioRecorder!
+        let tempURL = URL(fileURLWithPath: {json.dumps(str(temp_rec))})
+        audioRec.activateSimulatedRecordingForTesting(runId: "rec-teardown-run-1", tempFileURL: tempURL)
+        let wasRecordingBeforeTeardown = audioRec.isRecording
+
+        model.teardown(exitReason: "user_back")
+        _ = recorder.flushSynchronouslyForTermination()
+
+        let recEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "audio_recording")
+        let sessEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "drill_session")
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        let rds = summary.reviewDrillsSummary
+
+        var firstMeta: [String: Any] = [:]
+        if let raw = recEvents.first?.meta_json,
+           let data = raw.data(using: .utf8),
+           let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] {{
+            firstMeta = obj
+        }}
+
+        let out: [String: Any] = [
+            "was_recording_before": wasRecordingBeforeTeardown,
+            "is_recording_after": audioRec.isRecording,
+            "on_telemetry_cleared": audioRec.onTelemetryEvent == nil,
+            "on_finished_cleared": audioRec.onRecordingFinished == nil,
+            "on_too_short_cleared": audioRec.onRecordingTooShort == nil,
+            "temp_exists_after": FileManager.default.fileExists(atPath: tempURL.path),
+            "rec_event_count": recEvents.count,
+            "rec_entity_type": recEvents.first?.entity_type ?? "",
+            "rec_entity_id": recEvents.first?.entity_id ?? "",
+            "rec_meta": firstMeta,
+            "sess_event_count": sessEvents.count,
+            "summary_recording_total": rds?.recording_total ?? -1,
+            "summary_recording_failed": rds?.recording_failed_count ?? -1,
+            "summary_recording_by_outcome": rds?.recording_by_outcome ?? [:],
+            "summary_session_abandoned": rds?.session_abandoned_count ?? -1,
+        ]
+        print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "teardown_recording_telemetry_probe",
+            swift_probe,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "CoreText", "SwiftUI"),
+            parse_as_library=True,
+            symlink_views_bundle=True,
+            compile_timeout=60.0,
+            run_timeout=30.0,
+        )
+        res = json.loads(stdout)
+        assert res["was_recording_before"] is True
+        assert res["is_recording_after"] is False
+        assert res["on_telemetry_cleared"] is True
+        assert res["on_finished_cleared"] is True
+        assert res["on_too_short_cleared"] is True
+        assert res["temp_exists_after"] is False
+        assert res["rec_event_count"] == 1
+        assert res["rec_entity_type"] == "review_drill"
+        assert res["rec_entity_id"] == str(drill_id)
+        meta = res["rec_meta"]
+        assert meta["stage"] == "cancelled"
+        assert meta["outcome"] == "cancelled"
+        assert meta["reason"] == "user_back"
+        assert meta["run_id"] == "rec-teardown-run-1"
+        assert meta["skill"] == "speaking"
+        assert meta["drill_kind"] == "spoken_retell"
+        assert meta["drill_id"] == str(drill_id)
+        assert meta["speaking_turn_id"] == str(tid)
+        assert res["sess_event_count"] == 2  # started + abandoned
+        assert res["summary_recording_total"] == 1
+        assert res["summary_recording_failed"] == 0
+        assert res["summary_recording_by_outcome"] == {"cancelled": 1}
+        assert res["summary_session_abandoned"] == 1
+
     def test_review_verification_ui_no_hint_post_grade_reveal_and_design_system_contracts(self, tmp_path: Path) -> None:
         verification_dir = VIEWS_DIR / "Review" / "Verification"
         shared_dir = VIEWS_DIR / "Shared"
@@ -2331,6 +2506,7 @@ struct LocalAudioRecorderProbe {{
         assert '"等待 AGY 验收"' in sprint_raw and '"重录待评题"' in sprint_raw
         assert '"录音已保存，待 AGY 验收"' in sprint_raw
         assert '"待 AGY 验收"' in review_raw and '"继续录制' in review_raw and '"重录"' in review_raw
+        assert "summary.isRecordPassed && summary.submittedCount > 0" not in review_raw
 
         # 4. Zero idle polling timers & non-observed tracker / recorder discipline
         recorder_path = shared_dir / "LocalAudioRecorder.swift"

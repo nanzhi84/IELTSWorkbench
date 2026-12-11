@@ -847,6 +847,29 @@ public final class LocalAudioRecorder: ObservableObject {
         NSWorkspace.shared.open(url)
     }
 
+#if DEBUG
+    internal func activateSimulatedRecordingForTesting(
+        runId: String,
+        tempFileURL: URL,
+        sampleRate: Double = 48_000,
+        channelCount: Int = 1
+    ) {
+        runGeneration &+= 1
+        let gen = runGeneration
+        cleanupBox.activeTempFileURL = tempFileURL
+        activeRun = ActiveRunContext(
+            runId: runId,
+            generation: gen,
+            tempFileURL: tempFileURL,
+            sampleRate: sampleRate,
+            channelCount: channelCount,
+            startMs: 12.5,
+            recordingStartUptimeNs: RuntimePerfSampler.monotonicUptimeNanoseconds()
+        )
+        state = .recording
+    }
+#endif
+
     private func registerLifecycleObservers() {
         guard cleanupBox.lifecycleToken == nil else { return }
         cleanupBox.lifecycleToken = ObservabilityLifecycleBridge.shared.register(

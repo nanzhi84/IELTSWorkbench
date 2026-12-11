@@ -95,6 +95,7 @@ public struct ObsReviewDrillSkillStat: Codable, Hashable, Sendable {
     public let attempt_count: Int
     public let passed_count: Int
     public let failed_count: Int
+    public let submitted_count: Int
     public let pass_rate: Double
 }
 
@@ -107,6 +108,7 @@ public struct ObsReviewDrillsSummary: Codable, Hashable, Sendable {
     public let attempt_total: Int
     public let attempt_passed_count: Int
     public let attempt_failed_count: Int
+    public let attempt_submitted_count: Int
     public let attempt_pass_rate: Double
     public let attempt_by_skill: [ObsReviewDrillSkillStat]
     public let attempt_fail_reasons: [String: Int]
@@ -992,7 +994,8 @@ extension DatabaseManager {
         var attemptTotal = 0
         var attemptPassed = 0
         var attemptFailed = 0
-        var attemptBySkillRaw: [String: (passed: Int, failed: Int)] = [:]
+        var attemptSubmitted = 0
+        var attemptBySkillRaw: [String: (passed: Int, failed: Int, submitted: Int)] = [:]
         var attemptFailReasons: [String: Int] = [:]
 
         var recordingTotal = 0
@@ -1080,18 +1083,24 @@ extension DatabaseManager {
 
             case ObsUIEventType.drillAttempt.rawValue:
                 attemptTotal += 1
+                let explicitPassed = metaBool(meta, key: "passed")
+                let outcome = (metaString(meta, keys: ["outcome", "result"]) ?? "").lowercased()
+                let isSubmitted = explicitPassed == nil
+                    && (outcome == "submitted" || outcome == "awaiting_agy_review")
                 let passed: Bool
-                if let explicit = metaBool(meta, key: "passed") {
+                if let explicit = explicitPassed {
                     passed = explicit
                 } else {
-                    let outcome = (metaString(meta, keys: ["outcome", "result"]) ?? "").lowercased()
                     passed = (outcome == "passed" || outcome == "pass" || outcome == "correct")
                 }
                 let rawSkill = (metaString(meta, keys: ["skill"]) ?? "").lowercased()
                 let resolvedSkill = validSkills.contains(rawSkill)
                     ? rawSkill : (validSkills.contains(entityType) ? entityType : (rawSkill.isEmpty ? "unknown" : rawSkill))
-                var bucket = attemptBySkillRaw[resolvedSkill] ?? (0, 0)
-                if passed {
+                var bucket = attemptBySkillRaw[resolvedSkill] ?? (0, 0, 0)
+                if isSubmitted {
+                    attemptSubmitted += 1
+                    bucket.submitted += 1
+                } else if passed {
                     attemptPassed += 1
                     bucket.passed += 1
                 } else {
@@ -1143,13 +1152,15 @@ extension DatabaseManager {
 
         let skillOrder: [String: Int] = ["listening": 0, "reading": 1, "writing": 2, "speaking": 3]
         let bySkill = attemptBySkillRaw.map { skill, counts -> ObsReviewDrillSkillStat in
-            let total = counts.passed + counts.failed
+            let total = counts.passed + counts.failed + counts.submitted
+            let graded = counts.passed + counts.failed
             return ObsReviewDrillSkillStat(
                 skill: skill,
                 attempt_count: total,
                 passed_count: counts.passed,
                 failed_count: counts.failed,
-                pass_rate: total > 0 ? Self.roundScale(Double(counts.passed) / Double(total), scale: 10_000) : 0
+                submitted_count: counts.submitted,
+                pass_rate: graded > 0 ? Self.roundScale(Double(counts.passed) / Double(graded), scale: 10_000) : 0
             )
         }.sorted { lhs, rhs in
             let lr = skillOrder[lhs.skill] ?? 99
@@ -1157,6 +1168,7 @@ extension DatabaseManager {
             return lr != rr ? lr < rr : lhs.skill < rhs.skill
         }
 
+        let attemptGraded = attemptPassed + attemptFailed
         return ObsReviewDrillsSummary(
             session_total: sessionTerminalTotal > 0 ? sessionTerminalTotal : sessionRawRows,
             session_passed_count: sessionPassed,
@@ -1166,7 +1178,8 @@ extension DatabaseManager {
             attempt_total: attemptTotal,
             attempt_passed_count: attemptPassed,
             attempt_failed_count: attemptFailed,
-            attempt_pass_rate: attemptTotal > 0 ? Self.roundScale(Double(attemptPassed) / Double(attemptTotal), scale: 10_000) : 0,
+            attempt_submitted_count: attemptSubmitted,
+            attempt_pass_rate: attemptGraded > 0 ? Self.roundScale(Double(attemptPassed) / Double(attemptGraded), scale: 10_000) : 0,
             attempt_by_skill: bySkill,
             attempt_fail_reasons: attemptFailReasons,
             recording_total: recordingTotal,

@@ -474,8 +474,8 @@ final class ReviewVerificationSessionModel: ObservableObject {
         loadTask = nil
         audioRecorder?.onRecordingFinished = nil
         audioRecorder?.onRecordingTooShort = nil
-        audioRecorder?.onTelemetryEvent = nil
         audioRecorder?.cancelRecording(reason: exitReason)
+        audioRecorder?.onTelemetryEvent = nil
         discardPendingSpokenDraft(stopAudio: false)
         audioController.cleanup()
         sessionTracker.detach(exitReason: exitReason)

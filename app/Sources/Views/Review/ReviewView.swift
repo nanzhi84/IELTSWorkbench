@@ -566,7 +566,7 @@ public struct ReviewView: View {
     @ViewBuilder
     private var verificationToolbarControl: some View {
         if let summary = currentDrillProgress, summary.totalCount > 0 {
-            if summary.isRecordPassed && summary.submittedCount == 0 {
+            if summary.isRecordPassed {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     HStack(alignment: .center, spacing: DS.Space.s1) {
                         Reicon(.tickCircle, size: .inline, color: DS.Color.inkSecondary)
@@ -583,7 +583,7 @@ public struct ReviewView: View {
                     }
                 }
                 .fixedSize()
-            } else if summary.isAwaitingAgyReview || (summary.isRecordPassed && summary.submittedCount > 0) {
+            } else if summary.isAwaitingAgyReview {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     HStack(alignment: .center, spacing: DS.Space.s1) {
                         Reicon(.clock2, size: .inline, color: DS.Color.inkSecondary)
@@ -596,10 +596,7 @@ public struct ReviewView: View {
                     .accessibilityLabel("复盘验收待 AGY 评判（已通过 \(summary.passedCount)，待评判 \(summary.submittedCount)，共 \(summary.totalCount) 题）")
 
                     DSTextButton("重录", muted: true, flushRail: .trailing, tooltip: "重新录制待评判题目") {
-                        enterVerification(
-                            isRetest: summary.isRecordPassed,
-                            scope: summary.isRecordPassed ? .allDrills : .unpassedOnly
-                        )
+                        enterVerification(isRetest: false, scope: .unpassedOnly)
                     }
                 }
                 .fixedSize()

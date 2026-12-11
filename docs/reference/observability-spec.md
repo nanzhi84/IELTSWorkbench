@@ -265,7 +265,7 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 | `memory_purge` | 内存治理 | `memory` / `warning` 或 `critical` | 响应系统内存压力执行 `ViewsMemoryCacheRegistry.purgeAll()` 的处理器数量、耗时与前后足迹变化 |
 | `hotkey_action` | 快捷操作 | `hotkey` / 快捷键标识 | `WindowKeyDownMonitor` 快捷键命中记录 |
 | `drill_session` | 复盘验收 | `practice_log` / `writing_submission` / `speaking_session` 与记录 ID | **v9.0 新增 / v11.0 扩展**：四科验收会话起止、通关/提交待批/中途退出/重测结算；接入 `ObservabilityLifecycleBridge` 暂停/恢复统计净前台时长 `duration_ms`；`meta_json` 含 `skill`、`target_table`、`target_id`、`outcome`（`started`/`passed`/`completed`/`cleared`/`submitted`/`awaiting_agy_review`/`abandoned`/`cancelled`）、`total_count`、`passed_count`、`attempts`、`all_passed`、`is_retest`、`exit_reason` |
-| `drill_attempt` | 复盘验收 | `review_drill` 或科目名 / `drill_id` | **v9.0 新增**：听/读/写单题填空本地自动判分记录；`meta_json` 含 `skill`、`drill_kind`（`cloze`）、`drill_id`、`attempt_number`、`passed`、`fail_reason`（`empty_input`/`incomplete_and_mismatch`/`mismatch`/`no_blanks`）、`blank_count`、`correct_blanks`、`eval_ms`、`is_requeue_retry` |
+| `drill_attempt` | 复盘验收 | `review_drill` 或科目名 / `drill_id` | **v9.0 新增 / v11.0 扩展**：听/读/写单题填空本地自动判分记录与口语复述录音提交记录；听/读/写 `meta_json` 含 `skill`、`drill_kind`（`cloze`）、`drill_id`、`attempt_number`、`passed`、`fail_reason`（`empty_input`/`incomplete_and_mismatch`/`mismatch`/`no_blanks`）、`blank_count`、`correct_blanks`、`eval_ms`、`is_requeue_retry`；口语提交 `meta_json` 含 `skill`（`"speaking"`）、`drill_kind`（`"spoken_retell"`）、`drill_id`、`speaking_turn_id`、`attempt_number`、`outcome`（`"submitted"`，无 `passed` 键，待 AGY 评判）、`audio_duration_ms`、`file_bytes`、`run_id`、`is_requeue_retry`（`duration_ms` 记录录音毫秒数） |
 | `audio_recording` | 本地录音 | `audio_recorder` 或 `review_drill` / `run_id` 或 `drill_id` | **v11.0 新增**：`LocalAudioRecorder` 纯本地 `.m4a` 录音阶段遥测（`LocalAudioRecordingTelemetryStage`：`auth_request`/`mic_denied`/`recording_start`/`recorded`/`too_short`/`cancelled`/`error`）；`meta_json` 由 `LocalAudioRecordingTelemetryEvent.toObservabilityMeta` 生成（`run_id`、`stage`、`outcome`、`reason`、`start_ms`、`stop_ms`、`audio_duration_ms`、`file_bytes`、`sample_rate`、`channel_count`、`error_domain`、`error_code`、`error_message`），仅含聚合计量与脱敏错误元数据。历史库中残存的旧 `speech_recognition` 行在 `obs-summary` 读路径仍自动折叠计入 `recording_*` 统计桶 |
 | `drill_sync` | 复盘验收 | `practice_logs` / `writing_submissions` / `speaking_sessions` 与记录 ID | **v9.0 新增**：`ielts-cli review-drills-sync` 与 `writing-review-update`/`speaking-review-update` 同步验收题落库审计；`meta_json` 含 `skill`、`target_table`、`target_id`、`total`、`inserted`、`updated`、`preserved_passed`、`deleted`、`strict`、`reset_progress`、`source` |
 | `drill_grade` | 复盘验收 | `speaking_sessions` / `<session_id>` 或 `<id1,id2,...>` | **v11.0 新增**：`ielts-cli review-drills-grade` 单事务原子评判口语复述录音后的落库审计；`duration_ms` 为批改写库耗时，`meta_json` 含 `graded_count`、`passed_count`、`retry_count`、`drill_ids`、`session_ids`、`source`（`"review-drills-grade"`） |
@@ -412,11 +412,12 @@ WHERE datetime(rc.created_at, 'utc') >= datetime('2026-12-08T00:00:00.000Z');
 | `session_submitted_count` | `Int` | **v11.0 新增**：`outcome`/`status`/`action` 为 `submitted`、`awaiting_agy_review` 的会话数（口语复述完成录音提交、等待 AGY 批改） |
 | `session_abandoned_count` | `Int` | `outcome`/`status`/`action` 为 `abandoned`、`cancelled`、`canceled`、`exited`、`quit` 的会话数 |
 | `session_by_outcome` | `[String: Int]` | `drill_session` 原始终态/动作分布字典 |
-| `attempt_total` | `Int` | `drill_attempt` 总判分次数 |
-| `attempt_passed_count` / `attempt_failed_count` | `Int` | 通过次数与失败次数（优先读 `meta.passed`，回退 `meta.outcome`/`result`） |
-| `attempt_pass_rate` | `Double` | `attempt_passed_count / attempt_total`（保留 4 位小数） |
-| `attempt_by_skill` | `[ObsReviewDrillSkillStat]` | 按 `listening → reading → writing → speaking` 固定顺序输出各科 `attempt_count`、`passed_count`、`failed_count`、`pass_rate` |
-| `attempt_fail_reasons` | `[String: Int]` | 失败尝试的 `fail_reason` / `reason` / `error_code` 计数分布 |
+| `attempt_total` | `Int` | `drill_attempt` 总尝试次数（`attempt_passed_count + attempt_failed_count + attempt_submitted_count`） |
+| `attempt_passed_count` / `attempt_failed_count` | `Int` | 已判分尝试的通过次数与失败次数（优先读 `meta.passed`，回退 `meta.outcome`/`result`；未带 `passed` 且 `outcome` 为 `submitted` / `awaiting_agy_review` 的口语待评提交不计入 `attempt_failed_count`） |
+| `attempt_submitted_count` | `Int` | **v11.0 新增**：未带 `meta.passed` 且 `meta.outcome`/`result` 为 `submitted` 或 `awaiting_agy_review` 的口语提交待评次数 |
+| `attempt_pass_rate` | `Double` | 已判分通过率：`attempt_passed_count / (attempt_passed_count + attempt_failed_count)`（排除未评判的 `submitted` 行，无已判分样本时为 `0`，保留 4 位小数） |
+| `attempt_by_skill` | `[ObsReviewDrillSkillStat]` | 按 `listening → reading → writing → speaking` 固定顺序输出各科 `attempt_count`（`passed_count + failed_count + submitted_count`）、`passed_count`、`failed_count`、`submitted_count`、`pass_rate`（`passed_count / (passed_count + failed_count)`） |
+| `attempt_fail_reasons` | `[String: Int]` | 失败尝试的 `fail_reason` / `reason` / `error_code` 计数分布（排除未评判的 `submitted` 行） |
 | `recording_total` | `Int` | **v11.0 新增**：`audio_recording` 遥测事件总数（同时向后兼容折叠历史 `speech_recognition` 行） |
 | `recording_success_count` | `Int` | **v11.0 新增**：`outcome`/`stage`/`status`/`error_code` 为 `recorded`、`submitted`、`success`、`ok`、`recognized`、`finalized` 的次数 |
 | `recording_failed_count` | `Int` | **v11.0 新增**：其余异常或失败终态次数（已排除 `cancelled`/`canceled`/`auth_request`/`authrequest`/`recording_start`/`recordingstart` 中间态与主动取消态） |
