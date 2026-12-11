@@ -1452,6 +1452,28 @@ private func handleObsRecordBatch(args: [String]) throws {
             unit: try s.reqStr("unit"), metaJSON: s.str("meta_json")
         ))
     }
+    for sp in inp.dicts("spans") {
+        let attrsDict: [String: String]? = sp.dict("attributes").map { d in
+            var out: [String: String] = [:]
+            for (k, v) in d.raw {
+                if let sv = v as? String { out[k] = sv }
+                else if let nv = v as? NSNumber { out[k] = nv.stringValue }
+            }
+            return out
+        }
+        let span = ObsCompletedSpan(
+            trace_id: sp.str("trace_id") ?? ObsTraceID.newTraceId(),
+            span_id: sp.str("span_id") ?? ObsTraceID.newSpanId(),
+            parent_span_id: sp.str("parent_span_id"),
+            name: try sp.reqStr("name"),
+            kind: sp.str("kind") ?? ObsSpanKind.custom.rawValue,
+            status: sp.str("status") ?? ObsSpanStatus.ok.rawValue,
+            started_at: sp.str("started_at") ?? ObsTimestamp.nowISO8601(),
+            duration_ms: try sp.reqDbl("duration_ms"),
+            attributes: attrsDict
+        )
+        recorder.recordSpan(span, metricName: sp.str("metric_name"), persistPerfSample: sp.bool("persist_perf_sample") ?? true)
+    }
 
     let stopLock = NSLock()
     let stopped = SendableBox(false)
@@ -1529,13 +1551,19 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Read-only capture quality audit across obs_capture_runs with SQL-pushed issue filtering."),
     .init("obs-summary", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--top <n>"],
-          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics, and optional review_drills_summary telemetry."),
+          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics (incl. p99, dedup_hit_rate, parse_source), optional review_drills_summary, and optional ux_telemetry."),
     .init("obs-perf", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability>", "--metric <name>", "--live-sample"],
-          description: "Read-only aggregated obs_perf_samples report (including drill_eval_ms, recording_start_ms, recording_stop_ms) with optional live ielts-cli process sample."),
+          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability|database|capture|cache|trace>", "--metric <name>", "--live-sample"],
+          description: "Read-only aggregated obs_perf_samples report (min/max/avg/p50/p95/p99/latest) with optional live ielts-cli process sample."),
+    .init("obs-slo", category: "observability", mode: "read_only",
+          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>"],
+          description: "Read-only SLO budget evaluation, p50/p95/p99 latency highlights, capture dedup/success rates, cache hit rates, recorder drop counters, and SQLite/WAL health."),
+    .init("obs-trace", category: "observability", mode: "read_only",
+          flags: ["--db <path>", "--trace-id <id>", "--limit <n>"],
+          description: "Read-only chronological trace timeline correlating UI events, perf spans, and capture runs sharing a trace_id."),
     .init("obs-events", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--limit <n>"],
-          description: "Read-only drill-down query for obs_ui_events (including drill_session, drill_attempt, audio_recording, drill_sync, drill_grade)."),
+          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--trace-id <id>", "--limit <n>"],
+          description: "Read-only drill-down query for obs_ui_events with optional event_type and trace_id filters."),
     .init("obs-runs", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
           description: "Read-only drill-down query for obs_capture_runs."),
@@ -1787,7 +1815,37 @@ private func handleDbHealth(args: [String]) throws {
         "db_busy_retries": j(report.db_busy_retries),
         "slow_query_count": j(report.slow_query_count),
         "runtime_metrics": j(rt),
+        "wal_within_budget": j(report.wal_file_bytes <= 2_097_152),
+        "obs_within_budget": j(totalRows < 100 || (obsBytesRatio ?? obsRowRatio) <= 0.40),
     ])
+}
+
+private func handleObsSLO(args: [String]) throws {
+    let f = try CLIFlags.parse(
+        args: args, subcommand: "obs-slo",
+        valueFlags: ["db", "since", "until", "session-id"]
+    )
+    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
+    try writeJSON(try db.fetchSLOReport(
+        sinceTS: f.str("since"),
+        untilTS: f.str("until"),
+        sessionID: f.str("session-id")
+    ))
+}
+
+private func handleObsTrace(args: [String]) throws {
+    let f = try CLIFlags.parse(
+        args: args, subcommand: "obs-trace",
+        valueFlags: ["db", "trace-id", "limit"],
+        allowPositional: true
+    )
+    let traceId = f.str("trace-id") ?? f.positionals.first
+    guard let resolvedTrace = traceId.map(trim), !resolvedTrace.isEmpty else {
+        throw CLIError.invalidArgument("obs-trace requires --trace-id <id>")
+    }
+    let limit = try f.int("limit", min: 1) ?? 200
+    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
+    try writeJSON(try db.fetchTraceTimeline(traceID: resolvedTrace, limit: limit))
 }
 
 private func handleObsRawCapture(args: [String]) throws {
@@ -1805,13 +1863,14 @@ private func handleObsRawCapture(args: [String]) throws {
 private func handleObsEvents(args: [String]) throws {
     let f = try CLIFlags.parse(
         args: args, subcommand: "obs-events",
-        valueFlags: ["db", "since", "until", "session-id", "event-type", "limit"]
+        valueFlags: ["db", "since", "until", "session-id", "event-type", "trace-id", "limit"]
     )
     let limit = try f.int("limit", min: 1) ?? 200
     let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
     let events = try db.fetchObservabilityEvents(
         since: f.str("since"), until: f.str("until"),
-        sessionID: f.str("session-id"), eventType: f.str("event-type"), limit: limit
+        sessionID: f.str("session-id"), eventType: f.str("event-type"),
+        traceID: f.str("trace-id"), limit: limit
     )
     try writeObj(["count": j(events.count), "limit": j(limit), "events": j(events)])
 }
@@ -2699,6 +2758,12 @@ private func runCLI() throws {
             "by_category": j(report.by_category),
             "live_sample": report.live_sample.map(liveSampleJSON) ?? .null,
         ])
+
+    case "obs-slo":
+        try handleObsSLO(args: args)
+
+    case "obs-trace":
+        try handleObsTrace(args: args)
 
     case "obs-raw-capture":
         try handleObsRawCapture(args: args)

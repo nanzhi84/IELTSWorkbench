@@ -15,6 +15,8 @@ public enum ObsLog {
     public static let lifecycle = logger(category: "Lifecycle")
     public static let drills = logger(category: "ReviewDrills")
     public static let audioRecorder = logger(category: "LocalAudioRecorder")
+    public static let trace = logger(category: "Trace")
+    public static let cache = logger(category: "Cache")
 
     public static func logger(category: String) -> Logger {
         Logger(subsystem: subsystem, category: category)
@@ -272,6 +274,21 @@ public enum ObsCompactJSON {
         return encode(dict)
     }
 
+    public static func mergingMeta(
+        _ base: [String: String]?,
+        trace: ObsTraceContext? = nil,
+        extra: [String: String]? = nil
+    ) -> [String: String]? {
+        var merged = base ?? [:]
+        if let extra {
+            for (k, v) in extra { merged[k] = v }
+        }
+        if let trace {
+            for (k, v) in trace.metaFields() { merged[k] = v }
+        }
+        return merged.isEmpty ? nil : merged
+    }
+
     public static func normalizeOptionalMetaJSON(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = DataDomainUtil.trimWS(raw)
@@ -361,11 +378,23 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case audioRecording = "audio_recording"
     case drillSync = "drill_sync"
     case drillGrade = "drill_grade"
+    case screenImpression = "screen_impression"
+    case funnelTransition = "funnel_transition"
+    case optimisticUpdate = "optimistic_update"
+    case edgeState = "edge_state"
+    case errorRecovery = "error_recovery"
+    case captureDedup = "capture_dedup"
+    case spanEvent = "span_event"
+    case settingsChange = "settings_change"
 }
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
     case playButton = "play_button"
     case seek, replay
+    case questionReplay = "question_replay"
+    case markerTick = "marker_tick"
+    case blockClick = "block_click"
+    case rateChange = "rate_change"
 }
 
 public enum ObsCaptureOutcome: String, Codable, CaseIterable, Hashable, Sendable {
@@ -381,6 +410,7 @@ public enum ObsCaptureOutcome: String, Codable, CaseIterable, Hashable, Sendable
 
 public enum ObsPerfSampleKind: String, Codable, CaseIterable, Hashable, Sendable {
     case launch, fluidity, memory, cpu, energy, disk, stability
+    case database, capture, cache, trace
 }
 
 public enum ObsPerfMetricName {
@@ -392,6 +422,14 @@ public enum ObsPerfMetricName {
     public static let ttiMs = "tti_ms"
     public static let warmResumeMs = "warm_resume_ms"
     public static let hangMs = "hang_ms"
+    public static let hitchMs = "hitch_ms"
+    public static let hitchCount = "hitch_count"
+    public static let navSwitchMs = "nav_switch_ms"
+    public static let viewRenderMs = "view_render_ms"
+    public static let scrollHitchMs = "scroll_hitch_ms"
+    public static let optimisticCommitMs = "optimistic_commit_ms"
+    public static let optimisticRollbackMs = "optimistic_rollback_ms"
+    public static let optimisticRollbackCount = "optimistic_rollback_count"
     public static let physFootprintBytes = "phys_footprint_bytes"
     public static let compressedBytes = "compressed_bytes"
     public static let peakFootprintBytes = "peak_footprint_bytes"
@@ -409,8 +447,28 @@ public enum ObsPerfMetricName {
     public static let webkitPhysFootprintBytes = "webkit_phys_footprint_bytes"
     public static let slowQueryMs = "slow_query_ms"
     public static let dbBusyRetries = "db_busy_retries"
+    public static let dbQueryMs = "db_query_ms"
+    public static let dbTransactionMs = "db_transaction_ms"
+    public static let dbCheckpointMs = "db_checkpoint_ms"
+    public static let dbWalGrowthBytes = "db_wal_growth_bytes"
+    public static let dbFileGrowthBytes = "db_file_growth_bytes"
+    public static let preparedStmtHitRate = "prepared_stmt_hit_rate"
+    public static let readCacheHitRate = "read_cache_hit_rate"
+    public static let mediaCacheHitRate = "media_cache_hit_rate"
+    public static let bridgeExtractMs = "bridge_extract_ms"
+    public static let parseMs = "parse_ms"
+    public static let mediaDownloadMs = "media_download_ms"
+    public static let dedupCheckMs = "dedup_check_ms"
+    public static let dbCommitMs = "db_commit_ms"
+    public static let captureTotalMs = "capture_total_ms"
+    public static let captureDupSuppressedCount = "capture_dup_suppressed_count"
+    public static let captureUpgradeCount = "capture_upgrade_count"
     public static let obsDroppedOverflow = "obs_dropped_overflow"
     public static let obsFailedFlush = "obs_failed_flush"
+    public static let obsFlushMs = "obs_flush_ms"
+    public static let obsQueueDepth = "obs_queue_depth"
+    public static let obsBackpressureCount = "obs_backpressure_count"
+    public static let spanDurationMs = "span_duration_ms"
     public static let renderMs = "render_ms"
     public static let audioLoadMs = "audio_load_ms"
     public static let imageLoadMs = "image_load_ms"
@@ -422,6 +480,368 @@ public enum ObsPerfMetricName {
     public static let reviewDrillMetrics: [String] = [
         drillEvalMs, recordingStartMs, recordingStopMs,
     ]
+    public static let navigationMetrics: [String] = [
+        navSwitchMs, viewRenderMs, scrollHitchMs, hitchMs, optimisticCommitMs, optimisticRollbackMs,
+    ]
+    public static let captureStageMetrics: [String] = [
+        bridgeExtractMs, parseMs, dedupCheckMs, mediaDownloadMs, dbCommitMs, captureTotalMs,
+    ]
+    public static let databasePerfMetrics: [String] = [
+        dbQueryMs, dbTransactionMs, dbCheckpointMs, slowQueryMs,
+    ]
+    public static let cacheRateMetrics: [String] = [
+        preparedStmtHitRate, readCacheHitRate, mediaCacheHitRate,
+    ]
+}
+
+public enum ObsTraceID {
+    private static let hexChars: [UInt8] = Array("0123456789abcdef".utf8)
+
+    public static func newTraceId() -> String {
+        "tr_" + randomHex(bytes: 8)
+    }
+
+    public static func newSpanId() -> String {
+        "sp_" + randomHex(bytes: 6)
+    }
+
+    private static func randomHex(bytes count: Int) -> String {
+        var value = UInt64.random(in: 0...UInt64.max)
+        var out = [UInt8]()
+        out.reserveCapacity(count * 2)
+        for _ in 0..<count {
+            let b = UInt8(value & 0xFF)
+            out.append(hexChars[Int(b >> 4)])
+            out.append(hexChars[Int(b & 0x0F)])
+            value >>= 8
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
+public struct ObsTraceContext: Codable, Equatable, Hashable, Sendable {
+    public let traceId: String
+    public let spanId: String
+    public let parentSpanId: String?
+
+    public init(traceId: String = ObsTraceID.newTraceId(), spanId: String = ObsTraceID.newSpanId(), parentSpanId: String? = nil) {
+        self.traceId = DataDomainUtil.nonEmpty(traceId) ?? ObsTraceID.newTraceId()
+        self.spanId = DataDomainUtil.nonEmpty(spanId) ?? ObsTraceID.newSpanId()
+        self.parentSpanId = DataDomainUtil.nonEmpty(parentSpanId)
+    }
+
+    public static func root() -> ObsTraceContext {
+        ObsTraceContext(traceId: ObsTraceID.newTraceId(), spanId: ObsTraceID.newSpanId(), parentSpanId: nil)
+    }
+
+    public func child() -> ObsTraceContext {
+        ObsTraceContext(traceId: traceId, spanId: ObsTraceID.newSpanId(), parentSpanId: spanId)
+    }
+
+    public func metaFields() -> [String: String] {
+        var out: [String: String] = ["trace_id": traceId, "span_id": spanId]
+        if let parentSpanId, !parentSpanId.isEmpty { out["parent_span_id"] = parentSpanId }
+        return out
+    }
+}
+
+public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case uiAction = "ui_action"
+    case navigation
+    case viewRender = "view_render"
+    case dbQuery = "db_query"
+    case dbTransaction = "db_transaction"
+    case captureStage = "capture_stage"
+    case media, audio, drill
+    case optimisticUpdate = "optimistic_update"
+    case cache, custom
+
+    public var defaultPerfSampleKind: ObsPerfSampleKind {
+        switch self {
+        case .uiAction, .navigation, .viewRender, .audio, .drill, .optimisticUpdate:
+            return .fluidity
+        case .dbQuery, .dbTransaction:
+            return .database
+        case .captureStage, .media:
+            return .capture
+        case .cache:
+            return .cache
+        case .custom:
+            return .trace
+        }
+    }
+}
+
+public enum ObsSpanStatus: String, Codable, CaseIterable, Hashable, Sendable {
+    case ok, error, cancelled
+    case rolledBack = "rolled_back"
+    case skippedDuplicate = "skipped_duplicate"
+}
+
+public struct ObsCompletedSpan: Codable, Equatable, Hashable, Sendable {
+    public let trace_id: String
+    public let span_id: String
+    public let parent_span_id: String?
+    public let name: String
+    public let kind: String
+    public let status: String
+    public let started_at: String
+    public let duration_ms: Double
+    public let attributes: [String: String]?
+
+    public init(
+        trace_id: String, span_id: String, parent_span_id: String? = nil,
+        name: String, kind: String, status: String = ObsSpanStatus.ok.rawValue,
+        started_at: String = ObsTimestamp.nowISO8601(), duration_ms: Double,
+        attributes: [String: String]? = nil
+    ) {
+        self.trace_id = trace_id
+        self.span_id = span_id
+        self.parent_span_id = parent_span_id
+        self.name = name
+        self.kind = kind
+        self.status = status
+        self.started_at = started_at
+        self.duration_ms = duration_ms.isFinite ? max(0, (duration_ms * 1000.0).rounded() / 1000.0) : 0
+        self.attributes = attributes
+    }
+}
+
+public enum ObsFunnelStage: String, Codable, CaseIterable, Hashable, Sendable {
+    case dashboard, practice, capture, review, drill, clips, settings
+    case clipSprint = "clip_sprint"
+}
+
+public enum ObsEdgeStateKind: String, Codable, CaseIterable, Hashable, Sendable {
+    case emptyDB = "empty_db"
+    case emptyFilter = "empty_filter"
+    case untestedSkill = "untested_skill"
+    case zeroPendingReview = "zero_pending_review"
+    case allGoalsMet = "all_goals_met"
+    case ungradedWaiting = "ungraded_waiting"
+    case offlineOrNetwork = "offline_or_network"
+    case authRequired = "auth_required"
+    case permissionDenied = "permission_denied"
+    case mediaMissing = "media_missing"
+    case mediaFallback = "media_fallback"
+    case capturePartial = "capture_partial"
+    case captureDuplicate = "capture_duplicate"
+    case recordingTooShort = "recording_too_short"
+}
+
+public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable {
+    case database, capture, network, auth, media, audio, permission, validation, render, storage, unknown
+    case optimisticRollback = "optimistic_rollback"
+}
+
+public enum ObsRecoveryAction: String, Codable, CaseIterable, Hashable, Sendable {
+    case retry, dismiss, rollback, reauth, fallback
+    case reloadWeb = "reload_web"
+    case openSettings = "open_settings"
+    case resetFilter = "reset_filter"
+    case manualInspect = "manual_inspect"
+}
+
+public enum ObsOptimisticOutcome: String, Codable, CaseIterable, Hashable, Sendable {
+    case committed, superseded
+    case rolledBack = "rolled_back"
+}
+
+public enum ObsCaptureStage: String, Codable, CaseIterable, Hashable, Sendable {
+    case bridgeExtract = "bridge_extract"
+    case parse
+    case dedupCheck = "dedup_check"
+    case mediaDownload = "media_download"
+    case dbCommit = "db_commit"
+    case total
+
+    public var metricName: String {
+        switch self {
+        case .bridgeExtract: ObsPerfMetricName.bridgeExtractMs
+        case .parse: ObsPerfMetricName.parseMs
+        case .dedupCheck: ObsPerfMetricName.dedupCheckMs
+        case .mediaDownload: ObsPerfMetricName.mediaDownloadMs
+        case .dbCommit: ObsPerfMetricName.dbCommitMs
+        case .total: ObsPerfMetricName.captureTotalMs
+        }
+    }
+}
+
+public enum ObsDedupOutcome: String, Codable, CaseIterable, Hashable, Sendable {
+    case newRecord = "new_record"
+    case skippedDuplicate = "skipped_duplicate"
+    case upgradedInPlace = "upgraded_in_place"
+    case rejectedLowerQuality = "rejected_lower_quality"
+    case retakeDistinct = "retake_distinct"
+}
+
+public struct ObsSlowQueryRecord: Codable, Equatable, Hashable, Sendable {
+    public let ts: String
+    public let duration_ms: Double
+    public let sql_preview: String
+    public let is_transaction: Bool
+    public let trace_id: String?
+
+    public init(
+        ts: String = ObsTimestamp.nowISO8601(), duration_ms: Double,
+        sql_preview: String, is_transaction: Bool = false, trace_id: String? = nil
+    ) {
+        self.ts = ts
+        self.duration_ms = duration_ms.isFinite ? max(0, (duration_ms * 1000.0).rounded() / 1000.0) : 0
+        self.sql_preview = ObsSanitizer.sanitizeText(DataDomainUtil.collapseWhitespace(sql_preview), maxLength: 160)
+        self.is_transaction = is_transaction
+        self.trace_id = trace_id
+    }
+}
+
+public struct ObsCacheTelemetrySnapshot: Codable, Equatable, Hashable, Sendable {
+    public let cache_name: String
+    public let hits: Int64
+    public let misses: Int64
+    public let evictions: Int64
+    public let hit_rate: Double
+
+    public init(cache_name: String, hits: Int64, misses: Int64, evictions: Int64 = 0) {
+        self.cache_name = cache_name
+        self.hits = max(0, hits)
+        self.misses = max(0, misses)
+        self.evictions = max(0, evictions)
+        let total = self.hits + self.misses
+        self.hit_rate = total > 0 ? ((Double(self.hits) / Double(total)) * 10_000.0).rounded() / 10_000.0 : 0
+    }
+}
+
+public struct ObsQueryAndCacheSnapshot: Codable, Equatable, Hashable, Sendable {
+    public let total_queries: Int64
+    public let slow_query_count: Int64
+    public let max_query_ms: Double
+    public let avg_query_ms: Double
+    public let total_transactions: Int64
+    public let slow_transaction_count: Int64
+    public let max_transaction_ms: Double
+    public let caches: [ObsCacheTelemetrySnapshot]
+    public let recent_slow_queries: [ObsSlowQueryRecord]
+}
+
+public final class ObsQueryRuntimeTracker: @unchecked Sendable {
+    public static let shared = ObsQueryRuntimeTracker()
+
+    private struct CacheCounter {
+        var hits: Int64 = 0
+        var misses: Int64 = 0
+        var evictions: Int64 = 0
+    }
+
+    private let lock = UnfairLock()
+    private let maxSlowQueries: Int
+    private var totalQueries: Int64 = 0
+    private var totalQueryMs: Double = 0
+    private var slowQueryCount: Int64 = 0
+    private var maxQueryMs: Double = 0
+    private var totalTransactions: Int64 = 0
+    private var slowTransactionCount: Int64 = 0
+    private var maxTransactionMs: Double = 0
+    private var caches: [String: CacheCounter] = [:]
+    private var slowQueries: [ObsSlowQueryRecord] = []
+
+    public init(maxSlowQueries: Int = 32) {
+        self.maxSlowQueries = max(4, min(maxSlowQueries, 256))
+    }
+
+    public func recordQuery(
+        durationMs: Double, sql: String, slowThresholdMs: Double = 100.0, traceId: String? = nil
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let isSlow = durationMs >= slowThresholdMs
+        let record = isSlow ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: sql, is_transaction: false, trace_id: traceId) : nil
+        lock.withLock {
+            totalQueries += 1
+            totalQueryMs += durationMs
+            if durationMs > maxQueryMs { maxQueryMs = durationMs }
+            if let record {
+                slowQueryCount += 1
+                slowQueries.append(record)
+                if slowQueries.count > maxSlowQueries {
+                    slowQueries.removeFirst(slowQueries.count - maxSlowQueries)
+                }
+            }
+        }
+    }
+
+    public func recordTransaction(
+        durationMs: Double, label: String, slowThresholdMs: Double = 100.0, traceId: String? = nil
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let isSlow = durationMs >= slowThresholdMs
+        let record = isSlow ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: label, is_transaction: true, trace_id: traceId) : nil
+        lock.withLock {
+            totalTransactions += 1
+            if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
+            if let record {
+                slowTransactionCount += 1
+                slowQueries.append(record)
+                if slowQueries.count > maxSlowQueries {
+                    slowQueries.removeFirst(slowQueries.count - maxSlowQueries)
+                }
+            }
+        }
+    }
+
+    public func recordCache(name: String, hit: Bool, eviction: Bool = false) {
+        lock.withLock {
+            var entry = caches[name] ?? CacheCounter()
+            if hit { entry.hits += 1 } else { entry.misses += 1 }
+            if eviction { entry.evictions += 1 }
+            caches[name] = entry
+        }
+    }
+
+    public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
+        recordCache(name: "prepared_statement", hit: hit, eviction: eviction)
+    }
+
+    public func recordReadCache(hit: Bool, eviction: Bool = false) {
+        recordCache(name: "read_cache", hit: hit, eviction: eviction)
+    }
+
+    public func recordMediaCache(hit: Bool, eviction: Bool = false) {
+        recordCache(name: "media_cache", hit: hit, eviction: eviction)
+    }
+
+    public func snapshot() -> ObsQueryAndCacheSnapshot {
+        lock.withLock {
+            let avgMs = totalQueries > 0 ? ((totalQueryMs / Double(totalQueries)) * 1000.0).rounded() / 1000.0 : 0
+            let cacheSnaps = caches.keys.sorted().map { name -> ObsCacheTelemetrySnapshot in
+                let c = caches[name] ?? CacheCounter()
+                return ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions)
+            }
+            return ObsQueryAndCacheSnapshot(
+                total_queries: totalQueries,
+                slow_query_count: slowQueryCount,
+                max_query_ms: (maxQueryMs * 1000.0).rounded() / 1000.0,
+                avg_query_ms: avgMs,
+                total_transactions: totalTransactions,
+                slow_transaction_count: slowTransactionCount,
+                max_transaction_ms: (maxTransactionMs * 1000.0).rounded() / 1000.0,
+                caches: cacheSnaps,
+                recent_slow_queries: Array(slowQueries.reversed())
+            )
+        }
+    }
+
+    public func reset() {
+        lock.withLock {
+            totalQueries = 0
+            totalQueryMs = 0
+            slowQueryCount = 0
+            maxQueryMs = 0
+            totalTransactions = 0
+            slowTransactionCount = 0
+            maxTransactionMs = 0
+            caches.removeAll(keepingCapacity: false)
+            slowQueries.removeAll(keepingCapacity: false)
+        }
+    }
 }
 
 public struct ObsSignpostHandle: @unchecked Sendable {
@@ -441,6 +861,10 @@ public struct ObsSignpostHandle: @unchecked Sendable {
 public extension ObsSignposter {
     static let drills = ObsSignposter(category: "ReviewDrills")
     static let audioRecorder = ObsSignposter(category: "LocalAudioRecorder")
+    static let database = ObsSignposter(category: "Database")
+    static let capture = ObsSignposter(category: "Capture")
+    static let navigation = ObsSignposter(category: "Navigation")
+    static let render = ObsSignposter(category: "Render")
 
     static func beginDrillsInterval(_ name: StaticString) -> ObsSignpostHandle {
         beginInterval(category: "ReviewDrills", name: name)
@@ -450,7 +874,7 @@ public extension ObsSignposter {
         beginInterval(category: "LocalAudioRecorder", name: name)
     }
 
-    private static func beginInterval(category: String, name: StaticString) -> ObsSignpostHandle {
+    static func beginInterval(category: String, name: StaticString) -> ObsSignpostHandle {
         let sp = OSSignposter(subsystem: ObsLog.subsystem, category: category)
         let state = sp.beginInterval(name, id: sp.makeSignpostID())
         return ObsSignpostHandle(

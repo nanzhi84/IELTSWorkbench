@@ -258,8 +258,14 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         let thermalState: Int
     }
 
+    private struct PreviousDBStorage {
+        let dbBytes: Int64
+        let walBytes: Int64
+    }
+
     private let stateLock = UnfairLock()
     private var previousSample: PreviousSample?
+    private var previousDBStorageByPath: [String: PreviousDBStorage] = [:]
 
     private init() {}
 
@@ -428,25 +434,221 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         @unknown default: return (-1, "unknown")
         }
     }
+
+    public func sampleDatabaseStorage(
+        databasePath: String,
+        sessionId: String = ""
+    ) -> (snapshot: ObsDiskGrowthSnapshot, drafts: [ObsPerfSampleDraft]) {
+        func statBytes(_ path: String) -> Int64 {
+            var st = Darwin.stat()
+            return stat(path, &st) == 0 ? Int64(st.st_size) : 0
+        }
+        let dbBytes = statBytes(databasePath)
+        let walBytes = statBytes(databasePath + "-wal")
+        let (dbDelta, walDelta): (Int64?, Int64?) = stateLock.withLock {
+            defer { previousDBStorageByPath[databasePath] = PreviousDBStorage(dbBytes: dbBytes, walBytes: walBytes) }
+            guard let prev = previousDBStorageByPath[databasePath] else { return (nil, nil) }
+            return (dbBytes - prev.dbBytes, walBytes - prev.walBytes)
+        }
+        let ts = ObsTimestamp.nowISO8601()
+        var drafts: [ObsPerfSampleDraft] = [
+            ObsPerfSampleDraft(sessionId: sessionId, ts: ts, sampleKind: .disk, metricName: "db_file_bytes", value: Double(dbBytes), unit: "bytes"),
+            ObsPerfSampleDraft(sessionId: sessionId, ts: ts, sampleKind: .disk, metricName: "db_wal_bytes", value: Double(walBytes), unit: "bytes"),
+        ]
+        if let dbDelta, dbDelta != 0 {
+            drafts.append(ObsPerfSampleDraft(
+                sessionId: sessionId, ts: ts, sampleKind: .database,
+                metricName: ObsPerfMetricName.dbFileGrowthBytes, value: Double(dbDelta), unit: "bytes"
+            ))
+        }
+        if let walDelta, walDelta != 0 {
+            drafts.append(ObsPerfSampleDraft(
+                sessionId: sessionId, ts: ts, sampleKind: .database,
+                metricName: ObsPerfMetricName.dbWalGrowthBytes, value: Double(walDelta), unit: "bytes"
+            ))
+        }
+        let snap = ObsDiskGrowthSnapshot(
+            db_file_bytes: dbBytes,
+            wal_file_bytes: walBytes,
+            db_growth_bytes: dbDelta,
+            wal_growth_bytes: walDelta
+        )
+        return (snap, drafts)
+    }
+}
+
+public struct ObsDiskGrowthSnapshot: Codable, Equatable, Hashable, Sendable {
+    public let db_file_bytes: Int64
+    public let wal_file_bytes: Int64
+    public let db_growth_bytes: Int64?
+    public let wal_growth_bytes: Int64?
+}
+
+public struct MainThreadFluidityStats: Codable, Equatable, Hashable, Sendable {
+    public let hang_count: Int
+    public let hitch_count: Int
+    public let max_turn_ms: Double
+    public let last_hang_ms: Double?
+    public let last_hitch_ms: Double?
+    public let hitch_threshold_ms: Double?
+    public let hang_threshold_ms: Double
+}
+
+public final class ObsActiveSpan: @unchecked Sendable {
+    public let context: ObsTraceContext
+    public let name: String
+    public let kind: ObsSpanKind
+    public let startedAt: String
+    public let startUptimeNs: UInt64
+
+    private let lock = UnfairLock()
+    private var attributes: [String: String]
+    private var ended = false
+    private var completed: ObsCompletedSpan?
+    private let signpostHandle: ObsSignpostHandle?
+    private let metricName: String?
+    private let persistPerfSample: Bool
+    private let minPersistMs: Double
+    private weak var recorder: ObservabilityRecorder?
+
+    public init(
+        context: ObsTraceContext,
+        name: String,
+        kind: ObsSpanKind,
+        metricName: String? = nil,
+        attributes: [String: String]? = nil,
+        signpostHandle: ObsSignpostHandle? = nil,
+        persistPerfSample: Bool = true,
+        minPersistMs: Double = 0,
+        recorder: ObservabilityRecorder? = nil
+    ) {
+        self.context = context
+        self.name = name
+        self.kind = kind
+        self.startedAt = ObsTimestamp.nowISO8601()
+        self.startUptimeNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        self.attributes = attributes ?? [:]
+        self.signpostHandle = signpostHandle
+        self.metricName = metricName
+        self.persistPerfSample = persistPerfSample
+        self.minPersistMs = max(0, minPersistMs)
+        self.recorder = recorder
+    }
+
+    public func setAttribute(_ key: String, _ value: String) {
+        lock.withLock {
+            guard !ended else { return }
+            attributes[key] = value
+        }
+    }
+
+    public func child(
+        name: String,
+        kind: ObsSpanKind,
+        metricName: String? = nil,
+        attributes: [String: String]? = nil,
+        persistPerfSample: Bool = true,
+        minPersistMs: Double = 0
+    ) -> ObsActiveSpan {
+        ObsActiveSpan(
+            context: context.child(),
+            name: name,
+            kind: kind,
+            metricName: metricName,
+            attributes: attributes,
+            persistPerfSample: persistPerfSample,
+            minPersistMs: minPersistMs,
+            recorder: recorder
+        )
+    }
+
+    @discardableResult
+    public func end(status: ObsSpanStatus = .ok, attributes extra: [String: String]? = nil) -> ObsCompletedSpan {
+        let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let result: (span: ObsCompletedSpan, firstEnd: Bool) = lock.withLock {
+            if let existing = completed { return (existing, false) }
+            ended = true
+            if let extra {
+                for (k, v) in extra { attributes[k] = v }
+            }
+            let elapsedMs = Double(nowNs >= startUptimeNs ? (nowNs - startUptimeNs) : 0) / 1_000_000.0
+            let sanitized = ObsSanitizer.sanitizeMetaDictionary(attributes)
+            let span = ObsCompletedSpan(
+                trace_id: context.traceId,
+                span_id: context.spanId,
+                parent_span_id: context.parentSpanId,
+                name: name,
+                kind: kind.rawValue,
+                status: status.rawValue,
+                started_at: startedAt,
+                duration_ms: elapsedMs,
+                attributes: (sanitized?.isEmpty == false) ? sanitized : nil
+            )
+            completed = span
+            return (span, true)
+        }
+        if result.firstEnd {
+            _ = signpostHandle?.end()
+            recorder?.recordSpan(
+                result.span,
+                metricName: metricName,
+                persistPerfSample: persistPerfSample,
+                minPersistMs: minPersistMs
+            )
+        }
+        return result.span
+    }
 }
 
 public final class MainThreadHangObserver: @unchecked Sendable {
     public let thresholdMs: Double
+    public let hitchThresholdMs: Double?
 
     private final class ObserverHolder: @unchecked Sendable {
         var startObserver: CFRunLoopObserver?
         var endObserver: CFRunLoopObserver?
         var turnStartActiveNs: UInt64 = 0
         var isRunning = false
+        var hangCount = 0
+        var hitchCount = 0
+        var maxTurnMs: Double = 0
+        var lastHangMs: Double?
+        var lastHitchMs: Double?
+        var lastHitchEmitNs: UInt64 = 0
     }
 
     private let lock = UnfairLock()
     private let holder = ObserverHolder()
+    private let hitchCooldownNs: UInt64
     private let onHang: @Sendable (Double) -> Void
+    private let onHitch: (@Sendable (Double) -> Void)?
 
     public init(thresholdMs: Double = 250.0, onHang: @escaping @Sendable (Double) -> Void) {
         self.thresholdMs = max(16.0, thresholdMs)
+        self.hitchThresholdMs = nil
+        self.hitchCooldownNs = 1_000_000_000
         self.onHang = onHang
+        self.onHitch = nil
+    }
+
+    public init(
+        thresholdMs: Double = 250.0,
+        hitchThresholdMs: Double?,
+        hitchCooldownSeconds: TimeInterval = 1.0,
+        onHang: @escaping @Sendable (Double) -> Void,
+        onHitch: (@Sendable (Double) -> Void)? = nil
+    ) {
+        let resolvedHang = max(16.0, thresholdMs)
+        self.thresholdMs = resolvedHang
+        if let rawHitch = hitchThresholdMs, rawHitch.isFinite {
+            let clampedHitch = max(16.0, rawHitch)
+            self.hitchThresholdMs = clampedHitch < resolvedHang ? clampedHitch : nil
+        } else {
+            self.hitchThresholdMs = nil
+        }
+        self.hitchCooldownNs = UInt64(max(0, hitchCooldownSeconds) * 1_000_000_000.0)
+        self.onHang = onHang
+        self.onHitch = onHitch
     }
 
     public convenience init(
@@ -467,6 +669,63 @@ public final class MainThreadHangObserver: @unchecked Sendable {
                 meta: meta
             )
             ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", hangMs), privacy: .public)ms")
+        }
+    }
+
+    public convenience init(
+        hitchThresholdMs: Double = 32.0,
+        hangThresholdMs: Double = 250.0,
+        hitchCooldownSeconds: TimeInterval = 1.0,
+        recorder: ObservabilityRecorder,
+        metaProvider: (@Sendable () -> [String: String])? = nil
+    ) {
+        let clampedHang = max(16.0, hangThresholdMs)
+        let clampedHitch = max(16.0, hitchThresholdMs)
+        self.init(
+            thresholdMs: clampedHang,
+            hitchThresholdMs: clampedHitch,
+            hitchCooldownSeconds: hitchCooldownSeconds,
+            onHang: { [weak recorder] hangMs in
+                guard let recorder else { return }
+                var meta = metaProvider?() ?? [:]
+                meta["source"] = "runloop_observer"
+                meta["threshold_ms"] = String(format: "%.0f", clampedHang)
+                recorder.recordPerfSample(
+                    kind: .fluidity,
+                    metricName: ObsPerfMetricName.hangMs,
+                    value: (hangMs * 1000.0).rounded() / 1000.0,
+                    unit: "ms",
+                    meta: meta
+                )
+                ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", hangMs), privacy: .public)ms")
+            },
+            onHitch: { [weak recorder] hitchMs in
+                guard let recorder else { return }
+                var meta = metaProvider?() ?? [:]
+                meta["source"] = "runloop_observer"
+                meta["threshold_ms"] = String(format: "%.0f", clampedHitch)
+                recorder.recordPerfSample(
+                    kind: .fluidity,
+                    metricName: ObsPerfMetricName.hitchMs,
+                    value: (hitchMs * 1000.0).rounded() / 1000.0,
+                    unit: "ms",
+                    meta: meta
+                )
+            }
+        )
+    }
+
+    public func fluidityStats() -> MainThreadFluidityStats {
+        lock.withLock {
+            MainThreadFluidityStats(
+                hang_count: holder.hangCount,
+                hitch_count: holder.hitchCount,
+                max_turn_ms: (holder.maxTurnMs * 1000.0).rounded() / 1000.0,
+                last_hang_ms: holder.lastHangMs.map { ($0 * 1000.0).rounded() / 1000.0 },
+                last_hitch_ms: holder.lastHitchMs.map { ($0 * 1000.0).rounded() / 1000.0 },
+                hitch_threshold_ms: hitchThresholdMs,
+                hang_threshold_ms: thresholdMs
+            )
         }
     }
 
@@ -583,26 +842,35 @@ public final class MainThreadHangObserver: @unchecked Sendable {
     private func handleRunLoopActivity(_ activity: CFRunLoopActivity, isEndPhase: Bool) {
         let nowNs = RuntimePerfSampler.activeUptimeNanoseconds()
         var detectedHangMs: Double?
+        var detectedHitchMs: Double?
         lock.withLock {
             guard holder.isRunning else {
                 holder.turnStartActiveNs = 0
                 return
             }
-            if isEndPhase {
-                if holder.turnStartActiveNs > 0 && nowNs > holder.turnStartActiveNs {
-                    let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
-                    if elapsedMs >= thresholdMs && elapsedMs.isFinite {
-                        detectedHangMs = elapsedMs
+            func evaluateTurnLocked() {
+                guard holder.turnStartActiveNs > 0, nowNs > holder.turnStartActiveNs else { return }
+                let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
+                guard elapsedMs.isFinite else { return }
+                if elapsedMs > holder.maxTurnMs { holder.maxTurnMs = elapsedMs }
+                if elapsedMs >= thresholdMs {
+                    holder.hangCount += 1
+                    holder.lastHangMs = elapsedMs
+                    detectedHangMs = elapsedMs
+                } else if let hitchMin = hitchThresholdMs, elapsedMs >= hitchMin {
+                    holder.hitchCount += 1
+                    holder.lastHitchMs = elapsedMs
+                    if hitchCooldownNs == 0 || holder.lastHitchEmitNs == 0 || (nowNs &- holder.lastHitchEmitNs) >= hitchCooldownNs {
+                        holder.lastHitchEmitNs = nowNs
+                        detectedHitchMs = elapsedMs
                     }
                 }
+            }
+            if isEndPhase {
+                evaluateTurnLocked()
                 holder.turnStartActiveNs = 0
             } else if activity.contains(.beforeTimers) {
-                if holder.turnStartActiveNs > 0 && nowNs > holder.turnStartActiveNs {
-                    let elapsedMs = Double(nowNs - holder.turnStartActiveNs) / 1_000_000.0
-                    if elapsedMs >= thresholdMs && elapsedMs.isFinite {
-                        detectedHangMs = elapsedMs
-                    }
-                }
+                evaluateTurnLocked()
                 holder.turnStartActiveNs = nowNs
             } else if holder.turnStartActiveNs == 0 {
                 holder.turnStartActiveNs = nowNs
@@ -610,6 +878,8 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         }
         if let hangMs = detectedHangMs {
             onHang(hangMs)
+        } else if let hitchMs = detectedHitchMs {
+            onHitch?(hitchMs)
         }
     }
 }
