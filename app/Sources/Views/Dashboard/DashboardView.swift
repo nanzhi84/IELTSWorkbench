@@ -18,7 +18,7 @@ public struct DashboardView: View {
     @State private var hasManualSkillSelection = false
     @State private var localPreparedModel: DashboardPreparedModel?
     @State private var showDelayedSkeleton = false
-    @State private var reportedEdgeStateKeys: Set<String> = []
+    @State private var edgeStateBox = UnobservedBox(Set<String>())
     @Namespace private var skillIndicatorNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -127,10 +127,11 @@ public struct DashboardView: View {
             active.append(("all_goals_met", .allGoalsMet, nil))
         }
         let nextKeys = Set(active.map(\.key))
-        for item in active where !reportedEdgeStateKeys.contains(item.key) {
+        let previousKeys = edgeStateBox.value
+        for item in active where !previousKeys.contains(item.key) {
             recorder.recordEdgeState(kind: item.kind, screen: "dashboard", detail: item.detail)
         }
-        if reportedEdgeStateKeys != nextKeys { reportedEdgeStateKeys = nextKeys }
+        if previousKeys != nextKeys { edgeStateBox.value = nextKeys }
     }
 
     private func refreshLocalPreparedIfNeeded() {

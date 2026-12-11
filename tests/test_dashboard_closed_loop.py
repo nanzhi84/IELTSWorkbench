@@ -777,7 +777,7 @@ struct SkillJumpProbe {{
             "recordViewRender(",
         ):
             assert tok in ctrl_raw, f"WorkbenchController missing Stage 2 observability hook: {tok}"
-        for tok in ("recordEdgeState(", "recordViewRender(", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
+        for tok in ("recordEdgeState(", "recordViewRender(", "UnobservedBox(Set<String>())", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
             assert tok in dv_raw, f"DashboardView missing Stage 2 observability hook: {tok}"
         for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
             assert tok in practice_raw, f"PracticeStudioView missing Stage 2 observability hook: {tok}"
