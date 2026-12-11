@@ -1,121 +1,85 @@
 import Foundation
 
 public struct ObservabilityRecorderStats: Codable, Equatable, Hashable, Sendable {
-    public let buffered_count: Int
-    public let total_flushed_count: Int
-    public let flush_count: Int
-    public let dropped_overflow_count: Int
-    public let dropped_short_audio_span_count: Int
-    public let failed_flush_count: Int
+    public let buffered_count, total_flushed_count, flush_count, dropped_overflow_count: Int
+    public let dropped_short_audio_span_count, failed_flush_count: Int
     public let is_timer_scheduled: Bool
-    public let total_enqueued_count: Int
-    public let backpressure_events_count: Int
-    public let peak_buffered_count: Int
-    public let last_flush_duration_ms: Double
-    public let max_flush_duration_ms: Double
+    public let total_enqueued_count, backpressure_events_count, peak_buffered_count: Int
+    public let last_flush_duration_ms, max_flush_duration_ms: Double
     public let recent_spans_count: Int
 
     public init(
-        buffered_count: Int,
-        total_flushed_count: Int,
-        flush_count: Int,
-        dropped_overflow_count: Int,
-        dropped_short_audio_span_count: Int,
-        failed_flush_count: Int,
-        is_timer_scheduled: Bool,
-        total_enqueued_count: Int = 0,
-        backpressure_events_count: Int = 0,
-        peak_buffered_count: Int = 0,
-        last_flush_duration_ms: Double = 0,
-        max_flush_duration_ms: Double = 0,
-        recent_spans_count: Int = 0
+        buffered_count: Int, total_flushed_count: Int, flush_count: Int, dropped_overflow_count: Int,
+        dropped_short_audio_span_count: Int, failed_flush_count: Int, is_timer_scheduled: Bool,
+        total_enqueued_count: Int = 0, backpressure_events_count: Int = 0, peak_buffered_count: Int = 0,
+        last_flush_duration_ms: Double = 0, max_flush_duration_ms: Double = 0, recent_spans_count: Int = 0
     ) {
-        self.buffered_count = buffered_count
-        self.total_flushed_count = total_flushed_count
-        self.flush_count = flush_count
-        self.dropped_overflow_count = dropped_overflow_count
-        self.dropped_short_audio_span_count = dropped_short_audio_span_count
-        self.failed_flush_count = failed_flush_count
-        self.is_timer_scheduled = is_timer_scheduled
-        self.total_enqueued_count = total_enqueued_count
-        self.backpressure_events_count = backpressure_events_count
-        self.peak_buffered_count = peak_buffered_count
-        self.last_flush_duration_ms = last_flush_duration_ms
-        self.max_flush_duration_ms = max_flush_duration_ms
-        self.recent_spans_count = recent_spans_count
+        (self.buffered_count, self.total_flushed_count, self.flush_count, self.dropped_overflow_count) =
+            (buffered_count, total_flushed_count, flush_count, dropped_overflow_count)
+        (self.dropped_short_audio_span_count, self.failed_flush_count, self.is_timer_scheduled) =
+            (dropped_short_audio_span_count, failed_flush_count, is_timer_scheduled)
+        (self.total_enqueued_count, self.backpressure_events_count, self.peak_buffered_count) =
+            (total_enqueued_count, backpressure_events_count, peak_buffered_count)
+        (self.last_flush_duration_ms, self.max_flush_duration_ms, self.recent_spans_count) =
+            (last_flush_duration_ms, max_flush_duration_ms, recent_spans_count)
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.buffered_count = try c.decode(Int.self, forKey: .buffered_count)
-        self.total_flushed_count = try c.decode(Int.self, forKey: .total_flushed_count)
-        self.flush_count = try c.decode(Int.self, forKey: .flush_count)
-        self.dropped_overflow_count = try c.decode(Int.self, forKey: .dropped_overflow_count)
-        self.dropped_short_audio_span_count = try c.decode(Int.self, forKey: .dropped_short_audio_span_count)
-        self.failed_flush_count = try c.decode(Int.self, forKey: .failed_flush_count)
-        self.is_timer_scheduled = try c.decode(Bool.self, forKey: .is_timer_scheduled)
-        self.total_enqueued_count = try c.decodeIfPresent(Int.self, forKey: .total_enqueued_count) ?? 0
-        self.backpressure_events_count = try c.decodeIfPresent(Int.self, forKey: .backpressure_events_count) ?? 0
-        self.peak_buffered_count = try c.decodeIfPresent(Int.self, forKey: .peak_buffered_count) ?? 0
-        self.last_flush_duration_ms = try c.decodeIfPresent(Double.self, forKey: .last_flush_duration_ms) ?? 0
-        self.max_flush_duration_ms = try c.decodeIfPresent(Double.self, forKey: .max_flush_duration_ms) ?? 0
-        self.recent_spans_count = try c.decodeIfPresent(Int.self, forKey: .recent_spans_count) ?? 0
+        self.init(
+            buffered_count: try c.decode(Int.self, forKey: .buffered_count),
+            total_flushed_count: try c.decode(Int.self, forKey: .total_flushed_count),
+            flush_count: try c.decode(Int.self, forKey: .flush_count),
+            dropped_overflow_count: try c.decode(Int.self, forKey: .dropped_overflow_count),
+            dropped_short_audio_span_count: try c.decode(Int.self, forKey: .dropped_short_audio_span_count),
+            failed_flush_count: try c.decode(Int.self, forKey: .failed_flush_count),
+            is_timer_scheduled: try c.decode(Bool.self, forKey: .is_timer_scheduled),
+            total_enqueued_count: try c.decodeIfPresent(Int.self, forKey: .total_enqueued_count) ?? 0,
+            backpressure_events_count: try c.decodeIfPresent(Int.self, forKey: .backpressure_events_count) ?? 0,
+            peak_buffered_count: try c.decodeIfPresent(Int.self, forKey: .peak_buffered_count) ?? 0,
+            last_flush_duration_ms: try c.decodeIfPresent(Double.self, forKey: .last_flush_duration_ms) ?? 0,
+            max_flush_duration_ms: try c.decodeIfPresent(Double.self, forKey: .max_flush_duration_ms) ?? 0,
+            recent_spans_count: try c.decodeIfPresent(Int.self, forKey: .recent_spans_count) ?? 0
+        )
     }
 }
 
 public actor ObservabilityRecorder {
     public nonisolated let sessionId: String
-    private let flushBatchSize: Int
-    private let maxBufferedItems: Int
-    private let flushIntervalSeconds: TimeInterval
-    private let database: DatabaseManager
-
-    private static let maxRecentErrorEvents = 30
-    private static let maxRecentSpans = 64
-    private static let maxRecentSlowOperations = 32
-    private static let slowOperationThresholdMs: Double = 50.0
-    private static let slowFlushThresholdMs: Double = 25.0
-    private static let maxBackoffSeconds: TimeInterval = 60.0
-    private static let baseBackoffSeconds: TimeInterval = 2.0
+    private let flushBatchSize: Int, maxBufferedItems: Int, flushIntervalSeconds: TimeInterval, database: DatabaseManager
+    private static let maxRecentErrorEvents = 30, maxRecentSpans = 64, maxRecentSlowOperations = 32
+    private static let slowOperationThresholdMs = 50.0, slowFlushThresholdMs = 25.0
+    private static let maxBackoffSeconds: TimeInterval = 60.0, baseBackoffSeconds: TimeInterval = 2.0
 
     private final class StagingBox: @unchecked Sendable {
         var batch = ObsBatch()
-        var totalEnqueuedCount = 0
-        var droppedOverflowCount = 0
-        var backpressureEventsCount = 0
-        var peakBufferedCount = 0
-        var droppedShortAudioSpanCount = 0
-        var schedulePending = false
-        var immediateFlushPending = false
+        var totalEnqueuedCount = 0, droppedOverflowCount = 0, backpressureEventsCount = 0
+        var peakBufferedCount = 0, droppedShortAudioSpanCount = 0
+        var schedulePending = false, immediateFlushPending = false
         var nextRetryAllowedNs: UInt64 = 0
-        var recentErrors: [ObsRecentErrorEvent] = []
-        var recentSpans: [ObsCompletedSpan] = []
-        var recentSlowOperations: [ObsCompletedSpan] = []
+        var recentErrors: [ObsRecentErrorEvent] = [], recentSpans: [ObsCompletedSpan] = [], recentSlowOperations: [ObsCompletedSpan] = []
     }
 
-    private let stagingLock = UnfairLock()
-    private let staging = StagingBox()
-    private var delayedFlushTask: Task<Void, Never>?
-    private var delayedFlushGeneration: UInt64 = 0
-    private var isFlushing = false
-    private var flushWaiters: [CheckedContinuation<Void, Never>] = []
-    private var consecutiveFailures = 0
-    private var totalFlushedCount = 0
-    private var flushCount = 0
-    private var failedFlushCount = 0
-    private var lastFlushDurationMs: Double = 0
-    private var maxFlushDurationMs: Double = 0
-    private var pendingSlowFlushMs: Double?
-    private var lastReportedDroppedOverflow = 0
-    private var lastReportedFailedFlush = 0
-    private var lastReportedBackpressure = 0
+    private let stagingLock = UnfairLock(), staging = StagingBox()
+    private var delayedFlushTask: Task<Void, Never>?, delayedFlushGeneration: UInt64 = 0
+    private var isFlushing = false, flushWaiters: [CheckedContinuation<Void, Never>] = []
+    private var consecutiveFailures = 0, totalFlushedCount = 0, flushCount = 0, failedFlushCount = 0
+    private var lastFlushDurationMs = 0.0, maxFlushDurationMs = 0.0, pendingSlowFlushMs: Double?
+    private var lastReportedDroppedOverflow = 0, lastReportedFailedFlush = 0, lastReportedBackpressure = 0
+
+    private static func roundMs(_ v: Double) -> Double { (v * 1000.0).rounded() / 1000.0 }
+    private static func appendRing<T>(_ list: inout [T], _ item: T, cap: Int) {
+        list.append(item)
+        if list.count > cap { list.removeFirst(list.count - cap) }
+    }
+    private nonisolated func readRing<T>(_ kp: KeyPath<StagingBox, [T]>, limit: Int, cap: Int) -> [T] {
+        let clamped = max(1, min(limit, cap))
+        return stagingLock.withLock { Array(staging[keyPath: kp].suffix(clamped).reversed()) }
+    }
 
     public init(
-        database: DatabaseManager,
-        sessionId: String = UUID().uuidString.lowercased(),
-        flushBatchSize: Int = 20,
-        flushIntervalSeconds: TimeInterval = 8.0,
-        maxBufferedItems: Int = 512
+        database: DatabaseManager, sessionId: String = UUID().uuidString.lowercased(),
+        flushBatchSize: Int = 20, flushIntervalSeconds: TimeInterval = 8.0, maxBufferedItems: Int = 512
     ) {
         self.database = database
         self.sessionId = DataDomainUtil.trimWS(sessionId).isEmpty ? UUID().uuidString.lowercased() : sessionId
@@ -233,468 +197,233 @@ public actor ObservabilityRecorder {
         }
     }
 
-    public nonisolated func recordRecentError(
-        source: String, code: String? = nil, message: String, ts: String? = nil
-    ) {
+    public nonisolated func recordRecentError(source: String, code: String? = nil, message: String, ts: String? = nil) {
         let entry = ObsRecentErrorEvent(
             ts: DataDomainUtil.nonEmpty(ts) ?? ObsTimestamp.nowISO8601(),
             source: ObsSanitizer.sanitizeText(source, maxLength: 64),
             code: ObsSanitizer.sanitizeOptionalText(code, maxLength: 64),
             message: ObsSanitizer.sanitizeText(message, maxLength: 256)
         )
-        stagingLock.withLock {
-            staging.recentErrors.append(entry)
-            if staging.recentErrors.count > Self.maxRecentErrorEvents {
-                staging.recentErrors.removeFirst(staging.recentErrors.count - Self.maxRecentErrorEvents)
-            }
-        }
+        stagingLock.withLock { Self.appendRing(&staging.recentErrors, entry, cap: Self.maxRecentErrorEvents) }
     }
 
-    public nonisolated func recentErrorEvents(limit: Int = 20) -> [ObsRecentErrorEvent] {
-        let clamped = max(1, min(limit, Self.maxRecentErrorEvents))
-        return stagingLock.withLock {
-            Array(staging.recentErrors.suffix(clamped).reversed())
-        }
-    }
-
-    public nonisolated func recentSpans(limit: Int = 30) -> [ObsCompletedSpan] {
-        let clamped = max(1, min(limit, Self.maxRecentSpans))
-        return stagingLock.withLock {
-            Array(staging.recentSpans.suffix(clamped).reversed())
-        }
-    }
-
-    public nonisolated func recentSlowOperations(limit: Int = 20) -> [ObsCompletedSpan] {
-        let clamped = max(1, min(limit, Self.maxRecentSlowOperations))
-        return stagingLock.withLock {
-            Array(staging.recentSlowOperations.suffix(clamped).reversed())
-        }
-    }
+    public nonisolated func recentErrorEvents(limit: Int = 20) -> [ObsRecentErrorEvent] { readRing(\.recentErrors, limit: limit, cap: Self.maxRecentErrorEvents) }
+    public nonisolated func recentSpans(limit: Int = 30) -> [ObsCompletedSpan] { readRing(\.recentSpans, limit: limit, cap: Self.maxRecentSpans) }
+    public nonisolated func recentSlowOperations(limit: Int = 20) -> [ObsCompletedSpan] { readRing(\.recentSlowOperations, limit: limit, cap: Self.maxRecentSlowOperations) }
 
     public nonisolated func startTrace(
-        name: String,
-        kind: ObsSpanKind = .uiAction,
-        metricName: String? = nil,
-        attributes: [String: String]? = nil,
-        persistPerfSample: Bool = true,
-        minPersistMs: Double = 0
+        name: String, kind: ObsSpanKind = .uiAction, metricName: String? = nil,
+        attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) -> ObsActiveSpan {
-        startSpan(
-            name: name, kind: kind, parent: nil, metricName: metricName,
-            attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs
-        )
+        startSpan(name: name, kind: kind, parent: nil, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
     }
 
     public nonisolated func startSpan(
-        name: String,
-        kind: ObsSpanKind,
-        parent: ObsTraceContext? = nil,
-        metricName: String? = nil,
-        attributes: [String: String]? = nil,
-        persistPerfSample: Bool = true,
-        minPersistMs: Double = 0
+        name: String, kind: ObsSpanKind, parent: ObsTraceContext? = nil, metricName: String? = nil,
+        attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) -> ObsActiveSpan {
-        let ctx = parent?.child() ?? ObsTraceContext.root()
-        return ObsActiveSpan(
-            context: ctx,
-            name: name,
-            kind: kind,
-            metricName: metricName,
-            attributes: attributes,
-            persistPerfSample: persistPerfSample,
-            minPersistMs: minPersistMs,
-            recorder: self
+        ObsActiveSpan(
+            context: parent?.child() ?? ObsTraceContext.root(), name: name, kind: kind,
+            metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample,
+            minPersistMs: minPersistMs, recorder: self
         )
     }
 
     public nonisolated func recordSpan(
-        _ span: ObsCompletedSpan,
-        metricName: String? = nil,
-        persistPerfSample: Bool = true,
-        minPersistMs: Double = 0
+        _ span: ObsCompletedSpan, metricName: String? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) {
-        let isSlowOrFailed = span.duration_ms >= Self.slowOperationThresholdMs
-            || span.status != ObsSpanStatus.ok.rawValue
+        let isSlowOrFailed = span.duration_ms >= Self.slowOperationThresholdMs || span.status != ObsSpanStatus.ok.rawValue
         stagingLock.withLock {
-            staging.recentSpans.append(span)
-            if staging.recentSpans.count > Self.maxRecentSpans {
-                staging.recentSpans.removeFirst(staging.recentSpans.count - Self.maxRecentSpans)
-            }
-            if isSlowOrFailed {
-                staging.recentSlowOperations.append(span)
-                if staging.recentSlowOperations.count > Self.maxRecentSlowOperations {
-                    staging.recentSlowOperations.removeFirst(staging.recentSlowOperations.count - Self.maxRecentSlowOperations)
-                }
-            }
+            Self.appendRing(&staging.recentSpans, span, cap: Self.maxRecentSpans)
+            if isSlowOrFailed { Self.appendRing(&staging.recentSlowOperations, span, cap: Self.maxRecentSlowOperations) }
         }
         guard persistPerfSample, span.duration_ms.isFinite, span.duration_ms >= max(0, minPersistMs) else { return }
         let kind = ObsSpanKind(rawValue: span.kind) ?? .custom
         var meta = span.attributes ?? [:]
-        meta["trace_id"] = span.trace_id
-        meta["span_id"] = span.span_id
+        meta["trace_id"] = span.trace_id; meta["span_id"] = span.span_id
         if let parentId = span.parent_span_id, !parentId.isEmpty { meta["parent_span_id"] = parentId }
-        meta["span_name"] = span.name
-        meta["span_kind"] = span.kind
+        meta["span_name"] = span.name; meta["span_kind"] = span.kind
         if span.status != ObsSpanStatus.ok.rawValue { meta["status"] = span.status }
-        recordPerfSample(
-            kind: kind.defaultPerfSampleKind,
-            metricName: metricName ?? ObsPerfMetricName.spanDurationMs,
-            value: span.duration_ms,
-            unit: "ms",
-            meta: meta,
-            ts: span.started_at
-        )
+        recordPerfSample(kind: kind.defaultPerfSampleKind, metricName: metricName ?? ObsPerfMetricName.spanDurationMs,
+                         value: span.duration_ms, unit: "ms", meta: meta, ts: span.started_at)
     }
 
     public nonisolated func measureSpan<T>(
-        _ name: String,
-        kind: ObsSpanKind,
-        metricName: String? = nil,
-        parent: ObsTraceContext? = nil,
-        attributes: [String: String]? = nil,
-        persistPerfSample: Bool = true,
-        minPersistMs: Double = 0,
-        _ body: () throws -> T
+        _ name: String, kind: ObsSpanKind, metricName: String? = nil, parent: ObsTraceContext? = nil,
+        attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0, _ body: () throws -> T
     ) rethrows -> T {
-        let span = startSpan(
-            name: name, kind: kind, parent: parent, metricName: metricName,
-            attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs
-        )
-        do {
-            let result = try body()
-            _ = span.end(status: .ok)
-            return result
-        } catch {
-            _ = span.end(status: .error, attributes: ["error": error.localizedDescription])
-            throw error
-        }
+        let span = startSpan(name: name, kind: kind, parent: parent, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
+        do { let res = try body(); _ = span.end(status: .ok); return res }
+        catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
     }
 
     public nonisolated func measureAsyncSpan<T>(
-        _ name: String,
-        kind: ObsSpanKind,
-        metricName: String? = nil,
-        parent: ObsTraceContext? = nil,
-        attributes: [String: String]? = nil,
-        persistPerfSample: Bool = true,
-        minPersistMs: Double = 0,
-        _ body: () async throws -> T
+        _ name: String, kind: ObsSpanKind, metricName: String? = nil, parent: ObsTraceContext? = nil,
+        attributes: [String: String]? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0, _ body: () async throws -> T
     ) async rethrows -> T {
-        let span = startSpan(
-            name: name, kind: kind, parent: parent, metricName: metricName,
-            attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs
-        )
-        do {
-            let result = try await body()
-            _ = span.end(status: .ok)
-            return result
-        } catch {
-            _ = span.end(status: .error, attributes: ["error": error.localizedDescription])
-            throw error
-        }
+        let span = startSpan(name: name, kind: kind, parent: parent, metricName: metricName, attributes: attributes, persistPerfSample: persistPerfSample, minPersistMs: minPersistMs)
+        do { let res = try await body(); _ = span.end(status: .ok); return res }
+        catch { _ = span.end(status: .error, attributes: ["error": error.localizedDescription]); throw error }
     }
 
     public nonisolated func recordUIEvent(
-        type: ObsUIEventType,
-        entityType: String? = nil,
-        entityId: String? = nil,
-        durationMs: Int? = nil,
-        trace: ObsTraceContext?,
-        meta: [String: String]? = nil,
-        ts: String? = nil
+        type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
+        durationMs: Int? = nil, trace: ObsTraceContext?, meta: [String: String]? = nil, ts: String? = nil
     ) {
-        recordUIEvent(
-            type: type,
-            entityType: entityType,
-            entityId: entityId,
-            durationMs: durationMs,
-            meta: ObsCompactJSON.mergingMeta(meta, trace: trace),
-            ts: ts
-        )
+        recordUIEvent(type: type, entityType: entityType, entityId: entityId, durationMs: durationMs,
+                      meta: ObsCompactJSON.mergingMeta(meta, trace: trace), ts: ts)
     }
 
     public nonisolated func recordScreenImpression(
-        screen: String,
-        tab: String? = nil,
-        segment: String? = nil,
-        dwellMs: Int? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        screen: String, tab: String? = nil, segment: String? = nil, dwellMs: Int? = nil,
+        trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         var meta: [String: String] = [:]
         if let tab, !tab.isEmpty { meta["tab"] = tab }
         if let segment, !segment.isEmpty { meta["segment"] = segment }
-        recordUIEvent(
-            type: .screenImpression,
-            entityType: "screen",
-            entityId: screen,
-            durationMs: dwellMs,
-            meta: ObsCompactJSON.mergingMeta(meta, trace: trace, extra: extra)
-        )
+        recordUIEvent(type: .screenImpression, entityType: "screen", entityId: screen, durationMs: dwellMs,
+                      meta: ObsCompactJSON.mergingMeta(meta.isEmpty ? nil : meta, trace: trace, extra: extra))
     }
 
     public nonisolated func recordFunnelTransition(
-        from: ObsFunnelStage,
-        to: ObsFunnelStage,
-        trigger: String,
-        entityId: String? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        from: ObsFunnelStage, to: ObsFunnelStage, trigger: String, entityId: String? = nil,
+        trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
-        let base: [String: String] = ["from": from.rawValue, "to": to.rawValue, "trigger": trigger]
         recordUIEvent(
-            type: .funnelTransition,
-            entityType: "funnel",
-            entityId: entityId ?? "\(from.rawValue)->\(to.rawValue)",
-            meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
+            type: .funnelTransition, entityType: "funnel", entityId: entityId ?? "\(from.rawValue)->\(to.rawValue)",
+            meta: ObsCompactJSON.mergingMeta(["from": from.rawValue, "to": to.rawValue, "trigger": trigger], trace: trace, extra: extra)
         )
     }
 
     public nonisolated func recordOptimisticUpdate(
-        action: String,
-        entityType: String,
-        entityId: String? = nil,
-        outcome: ObsOptimisticOutcome,
-        durationMs: Double? = nil,
-        errorCategory: ObsErrorCategory? = nil,
-        errorMessage: String? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        action: String, entityType: String, entityId: String? = nil, outcome: ObsOptimisticOutcome,
+        durationMs: Double? = nil, errorCategory: ObsErrorCategory? = nil, errorMessage: String? = nil,
+        trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         var base: [String: String] = ["action": action, "outcome": outcome.rawValue]
         if let errorCategory { base["error_category"] = errorCategory.rawValue }
         if let errorMessage, !errorMessage.isEmpty { base["error"] = errorMessage }
         let merged = ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
-        recordUIEvent(
-            type: .optimisticUpdate,
-            entityType: entityType,
-            entityId: entityId ?? action,
-            durationMs: durationMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil },
-            meta: merged
-        )
+        recordUIEvent(type: .optimisticUpdate, entityType: entityType, entityId: entityId ?? action,
+                      durationMs: durationMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil }, meta: merged)
         if let durationMs, durationMs.isFinite, durationMs >= 0 {
-            let rounded = (durationMs * 1000.0).rounded() / 1000.0
-            let metric = outcome == .rolledBack
-                ? ObsPerfMetricName.optimisticRollbackMs
-                : ObsPerfMetricName.optimisticCommitMs
-            recordPerfSample(kind: .fluidity, metricName: metric, value: rounded, unit: "ms", meta: merged)
+            let metric = outcome == .rolledBack ? ObsPerfMetricName.optimisticRollbackMs : ObsPerfMetricName.optimisticCommitMs
+            recordPerfSample(kind: .fluidity, metricName: metric, value: Self.roundMs(durationMs), unit: "ms", meta: merged)
         }
         if outcome == .rolledBack {
-            recordPerfSample(
-                kind: .stability,
-                metricName: ObsPerfMetricName.optimisticRollbackCount,
-                value: 1,
-                unit: "count",
-                meta: ObsCompactJSON.mergingMeta(["action": action, "entity_type": entityType], trace: trace)
-            )
-            recordRecentError(
-                source: "optimistic:\(entityType)",
-                code: errorCategory?.rawValue ?? ObsErrorCategory.optimisticRollback.rawValue,
-                message: errorMessage ?? "Optimistic update rolled back for \(action)"
-            )
+            recordPerfSample(kind: .stability, metricName: ObsPerfMetricName.optimisticRollbackCount, value: 1, unit: "count",
+                             meta: ObsCompactJSON.mergingMeta(["action": action, "entity_type": entityType], trace: trace))
+            recordRecentError(source: "optimistic:\(entityType)", code: errorCategory?.rawValue ?? ObsErrorCategory.optimisticRollback.rawValue,
+                              message: errorMessage ?? "Optimistic update rolled back for \(action)")
         }
     }
 
     public nonisolated func recordEdgeState(
-        kind: ObsEdgeStateKind,
-        screen: String,
-        detail: String? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        kind: ObsEdgeStateKind, screen: String, detail: String? = nil,
+        trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
-        var base: [String: String] = ["kind": kind.rawValue, "screen": screen]
+        var base = ["kind": kind.rawValue, "screen": screen]
         if let detail, !detail.isEmpty { base["detail"] = detail }
-        recordUIEvent(
-            type: .edgeState,
-            entityType: "edge_state",
-            entityId: kind.rawValue,
-            meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
-        )
+        recordUIEvent(type: .edgeState, entityType: "edge_state", entityId: kind.rawValue,
+                      meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
     }
 
     public nonisolated func recordErrorAndRecovery(
-        category: ObsErrorCategory,
-        source: String,
-        code: String? = nil,
-        message: String,
-        recovery: ObsRecoveryAction? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        category: ObsErrorCategory, source: String, code: String? = nil, message: String,
+        recovery: ObsRecoveryAction? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
-        var base: [String: String] = ["category": category.rawValue, "source": source, "message": message]
+        var base = ["category": category.rawValue, "source": source, "message": message]
         if let code, !code.isEmpty { base["code"] = code }
         if let recovery { base["recovery"] = recovery.rawValue }
-        let merged = ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
-        recordUIEvent(
-            type: recovery != nil ? .errorRecovery : .uiError,
-            entityType: source,
-            entityId: code ?? category.rawValue,
-            meta: merged
-        )
+        recordUIEvent(type: recovery != nil ? .errorRecovery : .uiError, entityType: source, entityId: code ?? category.rawValue,
+                      meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
         if recovery == nil {
             ObsLog.ui.error("[\(source, privacy: .public)] [\(category.rawValue, privacy: .public)] \(ObsSanitizer.sanitizeText(message, maxLength: 256), privacy: .public)")
         }
     }
 
-    public nonisolated func recordNavigationLatency(
-        from: String,
-        to: String,
-        durationMs: Double,
-        trace: ObsTraceContext? = nil
-    ) {
+    public nonisolated func recordNavigationLatency(from: String, to: String, durationMs: Double, trace: ObsTraceContext? = nil) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
-        recordPerfSample(
-            kind: .fluidity,
-            metricName: ObsPerfMetricName.navSwitchMs,
-            value: (durationMs * 1000.0).rounded() / 1000.0,
-            unit: "ms",
-            meta: ObsCompactJSON.mergingMeta(["from": from, "to": to], trace: trace)
-        )
+        recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.navSwitchMs, value: Self.roundMs(durationMs),
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["from": from, "to": to], trace: trace))
     }
 
     public nonisolated func recordViewRender(
-        view: String,
-        durationMs: Double,
-        minThresholdMs: Double = 16.0,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        view: String, durationMs: Double, minThresholdMs: Double = 16.0,
+        trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         guard durationMs.isFinite, durationMs >= max(0, minThresholdMs) else { return }
-        recordPerfSample(
-            kind: .fluidity,
-            metricName: ObsPerfMetricName.viewRenderMs,
-            value: (durationMs * 1000.0).rounded() / 1000.0,
-            unit: "ms",
-            meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace, extra: extra)
-        )
+        recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.viewRenderMs, value: Self.roundMs(durationMs),
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace, extra: extra))
     }
 
-    public nonisolated func recordScrollHitch(
-        view: String,
-        durationMs: Double,
-        trace: ObsTraceContext? = nil
-    ) {
+    public nonisolated func recordScrollHitch(view: String, durationMs: Double, trace: ObsTraceContext? = nil) {
         guard durationMs.isFinite, durationMs >= 16.0 else { return }
-        recordPerfSample(
-            kind: .fluidity,
-            metricName: ObsPerfMetricName.scrollHitchMs,
-            value: (durationMs * 1000.0).rounded() / 1000.0,
-            unit: "ms",
-            meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace)
-        )
+        recordPerfSample(kind: .fluidity, metricName: ObsPerfMetricName.scrollHitchMs, value: Self.roundMs(durationMs),
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(["view": view], trace: trace))
     }
 
     public nonisolated func recordCaptureStage(
-        stage: ObsCaptureStage,
-        durationMs: Double,
-        runId: String? = nil,
-        pageKind: String? = nil,
-        attemptGroupId: String? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        stage: ObsCaptureStage, durationMs: Double, runId: String? = nil, pageKind: String? = nil,
+        attemptGroupId: String? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
-        var base: [String: String] = ["stage": stage.rawValue]
+        var base = ["stage": stage.rawValue]
         if let runId, !runId.isEmpty { base["run_id"] = runId }
         if let pageKind, !pageKind.isEmpty { base["page_kind"] = pageKind }
         if let attemptGroupId, !attemptGroupId.isEmpty { base["attempt_group_id"] = attemptGroupId }
-        recordPerfSample(
-            kind: .capture,
-            metricName: stage.metricName,
-            value: (durationMs * 1000.0).rounded() / 1000.0,
-            unit: "ms",
-            meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
-        )
+        recordPerfSample(kind: .capture, metricName: stage.metricName, value: Self.roundMs(durationMs),
+                         unit: "ms", meta: ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra))
     }
 
     public nonisolated func recordCaptureDedup(
-        outcome: ObsDedupOutcome,
-        pageKind: String,
-        fingerprint: String? = nil,
-        matchKind: String? = nil,
-        checkMs: Double? = nil,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        outcome: ObsDedupOutcome, pageKind: String, fingerprint: String? = nil, matchKind: String? = nil,
+        checkMs: Double? = nil, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) {
-        var base: [String: String] = ["outcome": outcome.rawValue, "page_kind": pageKind]
+        var base = ["outcome": outcome.rawValue, "page_kind": pageKind]
         if let matchKind, !matchKind.isEmpty { base["match_kind"] = matchKind }
         let merged = ObsCompactJSON.mergingMeta(base, trace: trace, extra: extra)
-        recordUIEvent(
-            type: .captureDedup,
-            entityType: pageKind,
-            entityId: fingerprint ?? outcome.rawValue,
-            durationMs: checkMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil },
-            meta: merged
-        )
+        recordUIEvent(type: .captureDedup, entityType: pageKind, entityId: fingerprint ?? outcome.rawValue,
+                      durationMs: checkMs.flatMap { $0.isFinite ? Int(max(0, $0).rounded()) : nil }, meta: merged)
         if let checkMs, checkMs.isFinite, checkMs >= 0 {
             recordCaptureStage(stage: .dedupCheck, durationMs: checkMs, pageKind: pageKind, trace: trace, extra: base)
         }
         if outcome == .skippedDuplicate || outcome == .rejectedLowerQuality {
-            recordPerfSample(
-                kind: .capture,
-                metricName: ObsPerfMetricName.captureDupSuppressedCount,
-                value: 1,
-                unit: "count",
-                meta: merged
-            )
+            recordPerfSample(kind: .capture, metricName: ObsPerfMetricName.captureDupSuppressedCount, value: 1, unit: "count", meta: merged)
         } else if outcome == .upgradedInPlace {
-            recordPerfSample(
-                kind: .capture,
-                metricName: ObsPerfMetricName.captureUpgradeCount,
-                value: 1,
-                unit: "count",
-                meta: merged
-            )
+            recordPerfSample(kind: .capture, metricName: ObsPerfMetricName.captureUpgradeCount, value: 1, unit: "count", meta: merged)
         }
     }
 
     public nonisolated func recordDatabaseQuery(
-        operation: String,
-        durationMs: Double,
-        isTransaction: Bool = false,
-        slowThresholdMs: Double = 100.0,
-        trace: ObsTraceContext? = nil
+        operation: String, durationMs: Double, isTransaction: Bool = false,
+        slowThresholdMs: Double = 100.0, trace: ObsTraceContext? = nil
     ) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
         if isTransaction {
-            ObsQueryRuntimeTracker.shared.recordTransaction(
-                durationMs: durationMs, label: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId
-            )
+            ObsQueryRuntimeTracker.shared.recordTransaction(durationMs: durationMs, label: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId)
         } else {
-            ObsQueryRuntimeTracker.shared.recordQuery(
-                durationMs: durationMs, sql: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId
-            )
+            ObsQueryRuntimeTracker.shared.recordQuery(durationMs: durationMs, sql: operation, slowThresholdMs: slowThresholdMs, traceId: trace?.traceId)
         }
-        let rounded = (durationMs * 1000.0).rounded() / 1000.0
-        let meta = ObsCompactJSON.mergingMeta(["op": operation], trace: trace)
-        recordPerfSample(
-            kind: .database,
-            metricName: isTransaction ? ObsPerfMetricName.dbTransactionMs : ObsPerfMetricName.dbQueryMs,
-            value: rounded,
-            unit: "ms",
-            meta: meta
-        )
+        let rounded = Self.roundMs(durationMs), meta = ObsCompactJSON.mergingMeta(["op": operation], trace: trace)
+        recordPerfSample(kind: .database, metricName: isTransaction ? ObsPerfMetricName.dbTransactionMs : ObsPerfMetricName.dbQueryMs,
+                         value: rounded, unit: "ms", meta: meta)
         if durationMs >= slowThresholdMs {
             recordPerfSample(kind: .cpu, metricName: ObsPerfMetricName.slowQueryMs, value: rounded, unit: "ms", meta: meta)
         }
     }
 
-    public nonisolated func recordCacheHitRate(
-        cacheName: String,
-        hits: Int64,
-        misses: Int64,
-        evictions: Int64 = 0
-    ) {
-        let total = max(0, hits) + max(0, misses)
+    public nonisolated func recordCacheHitRate(cacheName: String, hits: Int64, misses: Int64, evictions: Int64 = 0) {
+        let clampedHits = max(0, hits), clampedMisses = max(0, misses), total = clampedHits + clampedMisses
         guard total > 0 else { return }
-        let rate = ((Double(max(0, hits)) / Double(total)) * 10_000.0).rounded() / 10_000.0
+        let rate = ((Double(clampedHits) / Double(total)) * 10_000.0).rounded() / 10_000.0
         let metric: String = switch cacheName {
         case "prepared_statement": ObsPerfMetricName.preparedStmtHitRate
         case "read_cache": ObsPerfMetricName.readCacheHitRate
         case "media_cache": ObsPerfMetricName.mediaCacheHitRate
         default: "\(cacheName)_hit_rate"
         }
-        var meta: [String: String] = ["hits": "\(max(0, hits))", "misses": "\(max(0, misses))"]
+        var meta = ["hits": "\(clampedHits)", "misses": "\(clampedMisses)"]
         if evictions > 0 { meta["evictions"] = "\(evictions)" }
         recordPerfSample(kind: .cache, metricName: metric, value: rate, unit: "ratio", meta: meta)
     }
@@ -702,73 +431,39 @@ public actor ObservabilityRecorder {
     public nonisolated func recordWALCheckpoint(result: WALCheckpointResult, durationMs: Double) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
         recordPerfSample(
-            kind: .database,
-            metricName: ObsPerfMetricName.dbCheckpointMs,
-            value: (durationMs * 1000.0).rounded() / 1000.0,
-            unit: "ms",
-            meta: [
-                "busy": "\(result.busy)",
-                "log_frames": "\(result.log_frames)",
-                "checkpointed_frames": "\(result.checkpointed_frames)",
-                "wal_before": "\(result.wal_bytes_before)",
-                "wal_after": "\(result.wal_bytes_after)",
-            ]
+            kind: .database, metricName: ObsPerfMetricName.dbCheckpointMs, value: Self.roundMs(durationMs), unit: "ms",
+            meta: ["busy": "\(result.busy)", "log_frames": "\(result.log_frames)", "checkpointed_frames": "\(result.checkpointed_frames)",
+                   "wal_before": "\(result.wal_bytes_before)", "wal_after": "\(result.wal_bytes_after)"]
         )
         recordPerfSample(kind: .disk, metricName: "db_wal_bytes", value: Double(result.wal_bytes_after), unit: "bytes")
     }
 
     public func recordSelfHealthIfNeeded() {
-        let (currentOverflow, currentBackpressure) = stagingLock.withLock {
-            (staging.droppedOverflowCount, staging.backpressureEventsCount)
-        }
-        let deltaOverflow = max(0, currentOverflow - lastReportedDroppedOverflow)
-        let deltaFailed = max(0, failedFlushCount - lastReportedFailedFlush)
-        let deltaBackpressure = max(0, currentBackpressure - lastReportedBackpressure)
+        let (curOverflow, curBackpressure) = stagingLock.withLock { (staging.droppedOverflowCount, staging.backpressureEventsCount) }
+        let dOver = max(0, curOverflow - lastReportedDroppedOverflow)
+        let dFail = max(0, failedFlushCount - lastReportedFailedFlush)
+        let dBack = max(0, curBackpressure - lastReportedBackpressure)
         let slowFlush = pendingSlowFlushMs
-        guard deltaOverflow > 0 || deltaFailed > 0 || deltaBackpressure > 0 || slowFlush != nil else { return }
+        guard dOver > 0 || dFail > 0 || dBack > 0 || slowFlush != nil else { return }
         let now = ObsTimestamp.nowISO8601()
         stagingLock.withLock {
-            func upsertSelfHealthSample(metric: String, delta: Int, metaKey: String, total: Int) {
+            func upsert(_ metric: String, delta: Int, key: String, total: Int) {
                 var combined = Double(delta)
-                if let existingIdx = staging.batch.perfSamples.firstIndex(where: {
-                    $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric
-                }) {
-                    combined += staging.batch.perfSamples[existingIdx].value
-                    staging.batch.perfSamples.remove(at: existingIdx)
+                if let idx = staging.batch.perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric }) {
+                    combined += staging.batch.perfSamples[idx].value
+                    staging.batch.perfSamples.remove(at: idx)
                 }
                 staging.batch.perfSamples.append(ObsPerfSampleDraft(
-                    sessionId: sessionId, ts: now, sampleKind: .stability,
-                    metricName: metric, value: combined, unit: "count",
-                    metaJSON: ObsCompactJSON.encodeDictionary([metaKey: "\(total)"])
+                    sessionId: sessionId, ts: now, sampleKind: .stability, metricName: metric,
+                    value: combined, unit: "count", metaJSON: ObsCompactJSON.encodeDictionary([key: "\(total)"])
                 ))
             }
-            if deltaOverflow > 0 {
-                lastReportedDroppedOverflow = currentOverflow
-                upsertSelfHealthSample(
-                    metric: ObsPerfMetricName.obsDroppedOverflow, delta: deltaOverflow,
-                    metaKey: "total_dropped", total: currentOverflow
-                )
-            }
-            if deltaFailed > 0 {
-                lastReportedFailedFlush = failedFlushCount
-                upsertSelfHealthSample(
-                    metric: ObsPerfMetricName.obsFailedFlush, delta: deltaFailed,
-                    metaKey: "total_failed", total: failedFlushCount
-                )
-            }
-            if deltaBackpressure > 0 {
-                lastReportedBackpressure = currentBackpressure
-                upsertSelfHealthSample(
-                    metric: ObsPerfMetricName.obsBackpressureCount, delta: deltaBackpressure,
-                    metaKey: "total_backpressure", total: currentBackpressure
-                )
-            }
+            if dOver > 0 { lastReportedDroppedOverflow = curOverflow; upsert(ObsPerfMetricName.obsDroppedOverflow, delta: dOver, key: "total_dropped", total: curOverflow) }
+            if dFail > 0 { lastReportedFailedFlush = failedFlushCount; upsert(ObsPerfMetricName.obsFailedFlush, delta: dFail, key: "total_failed", total: failedFlushCount) }
+            if dBack > 0 { lastReportedBackpressure = curBackpressure; upsert(ObsPerfMetricName.obsBackpressureCount, delta: dBack, key: "total_backpressure", total: curBackpressure) }
             if let flushMs = slowFlush {
                 pendingSlowFlushMs = nil
-                staging.batch.perfSamples.append(ObsPerfSampleDraft(
-                    sessionId: sessionId, ts: now, sampleKind: .stability,
-                    metricName: ObsPerfMetricName.obsFlushMs, value: flushMs, unit: "ms"
-                ))
+                staging.batch.perfSamples.append(ObsPerfSampleDraft(sessionId: sessionId, ts: now, sampleKind: .stability, metricName: ObsPerfMetricName.obsFlushMs, value: flushMs, unit: "ms"))
             }
             enforceBufferCapLocked()
         }
@@ -795,31 +490,18 @@ public actor ObservabilityRecorder {
     }
 
     public func stats() -> ObservabilityRecorderStats {
-        let snap = stagingLock.withLock {
-            (
-                buffered: staging.batch.totalCount,
-                overflow: staging.droppedOverflowCount,
-                shortSpans: staging.droppedShortAudioSpanCount,
-                enqueued: staging.totalEnqueuedCount,
-                backpressure: staging.backpressureEventsCount,
-                peak: staging.peakBufferedCount,
-                spans: staging.recentSpans.count
-            )
+        let s = stagingLock.withLock {
+            (buffered: staging.batch.totalCount, overflow: staging.droppedOverflowCount,
+             shortSpans: staging.droppedShortAudioSpanCount, enqueued: staging.totalEnqueuedCount,
+             backpressure: staging.backpressureEventsCount, peak: staging.peakBufferedCount, spans: staging.recentSpans.count)
         }
         return ObservabilityRecorderStats(
-            buffered_count: snap.buffered,
-            total_flushed_count: totalFlushedCount,
-            flush_count: flushCount,
-            dropped_overflow_count: snap.overflow,
-            dropped_short_audio_span_count: snap.shortSpans,
-            failed_flush_count: failedFlushCount,
-            is_timer_scheduled: delayedFlushTask != nil,
-            total_enqueued_count: snap.enqueued,
-            backpressure_events_count: snap.backpressure,
-            peak_buffered_count: snap.peak,
-            last_flush_duration_ms: (lastFlushDurationMs * 1000.0).rounded() / 1000.0,
-            max_flush_duration_ms: (maxFlushDurationMs * 1000.0).rounded() / 1000.0,
-            recent_spans_count: snap.spans
+            buffered_count: s.buffered, total_flushed_count: totalFlushedCount, flush_count: flushCount,
+            dropped_overflow_count: s.overflow, dropped_short_audio_span_count: s.shortSpans,
+            failed_flush_count: failedFlushCount, is_timer_scheduled: delayedFlushTask != nil,
+            total_enqueued_count: s.enqueued, backpressure_events_count: s.backpressure, peak_buffered_count: s.peak,
+            last_flush_duration_ms: Self.roundMs(lastFlushDurationMs), max_flush_duration_ms: Self.roundMs(maxFlushDurationMs),
+            recent_spans_count: s.spans
         )
     }
 

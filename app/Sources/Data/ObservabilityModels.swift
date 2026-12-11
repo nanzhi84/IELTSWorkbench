@@ -4,39 +4,18 @@ import os
 
 public enum ObsLog {
     public static let subsystem = "io.github.nanzhi84.IELTSWorkbench"
+    public static let database = logger(category: "Database"), observability = logger(category: "Observability")
+    public static let attachments = logger(category: "Attachments"), performance = logger(category: "Performance")
+    public static let capture = logger(category: "Capture"), ui = logger(category: "UI")
+    public static let web = logger(category: "Web"), lifecycle = logger(category: "Lifecycle")
+    public static let drills = logger(category: "ReviewDrills"), audioRecorder = logger(category: "LocalAudioRecorder")
+    public static let trace = logger(category: "Trace"), cache = logger(category: "Cache")
 
-    public static let database = logger(category: "Database")
-    public static let observability = logger(category: "Observability")
-    public static let attachments = logger(category: "Attachments")
-    public static let performance = logger(category: "Performance")
-    public static let capture = logger(category: "Capture")
-    public static let ui = logger(category: "UI")
-    public static let web = logger(category: "Web")
-    public static let lifecycle = logger(category: "Lifecycle")
-    public static let drills = logger(category: "ReviewDrills")
-    public static let audioRecorder = logger(category: "LocalAudioRecorder")
-    public static let trace = logger(category: "Trace")
-    public static let cache = logger(category: "Cache")
-
-    public static func logger(category: String) -> Logger {
-        Logger(subsystem: subsystem, category: category)
-    }
-
-    public static func debug(_ message: String, category: String = "General") {
-        logger(category: category).debug("\(message, privacy: .public)")
-    }
-
-    public static func info(_ message: String, category: String = "General") {
-        logger(category: category).info("\(message, privacy: .public)")
-    }
-
-    public static func warning(_ message: String, category: String = "General") {
-        logger(category: category).warning("\(message, privacy: .public)")
-    }
-
-    public static func error(_ message: String, category: String = "General") {
-        logger(category: category).error("\(message, privacy: .public)")
-    }
+    public static func logger(category: String) -> Logger { Logger(subsystem: subsystem, category: category) }
+    public static func debug(_ message: String, category: String = "General") { logger(category: category).debug("\(message, privacy: .public)") }
+    public static func info(_ message: String, category: String = "General") { logger(category: category).info("\(message, privacy: .public)") }
+    public static func warning(_ message: String, category: String = "General") { logger(category: category).warning("\(message, privacy: .public)") }
+    public static func error(_ message: String, category: String = "General") { logger(category: category).error("\(message, privacy: .public)") }
 }
 
 public enum ObsSanitizer {
@@ -202,24 +181,25 @@ public enum ObsSanitizer {
     }
 
     public static func sanitizeOptionalText(_ text: String?, maxLength: Int = 512) -> String? {
-        guard let text else { return nil }
-        return sanitizeText(text, maxLength: maxLength)
+        text.map { sanitizeText($0, maxLength: maxLength) }
     }
 
     internal static func sanitizeMetaDictionary(_ meta: [String: String]?) -> [String: String]? {
         guard let meta, !meta.isEmpty else { return meta }
-        var out = meta
+        var out: [String: String]?
         for (k, v) in meta {
             let lower = k.lowercased()
-            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") {
-                out[k] = sanitizeURL(v)
-            } else if isSensitiveParameterName(k) {
-                out[k] = redactedPlaceholder
-            } else if lower.contains("error") || lower.contains("detail") || lower.contains("message") {
-                out[k] = sanitizeText(v, maxLength: 512)
+            let replacement: String
+            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") { replacement = sanitizeURL(v) }
+            else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
+            else if lower.contains("error") || lower.contains("detail") || lower.contains("message") { replacement = sanitizeText(v, maxLength: 512) }
+            else { continue }
+            if replacement != v {
+                if out == nil { out = meta }
+                out?[k] = replacement
             }
         }
-        return out
+        return out ?? meta
     }
 }
 
@@ -275,72 +255,53 @@ public enum ObsCompactJSON {
     }
 
     public static func mergingMeta(
-        _ base: [String: String]?,
-        trace: ObsTraceContext? = nil,
-        extra: [String: String]? = nil
+        _ base: [String: String]?, trace: ObsTraceContext? = nil, extra: [String: String]? = nil
     ) -> [String: String]? {
+        let hasExtra = extra?.isEmpty == false
+        if !hasExtra && trace == nil { return base?.isEmpty == true ? nil : base }
+        if base?.isEmpty != false && !hasExtra { return trace?.metaFields() }
         var merged = base ?? [:]
-        if let extra {
-            for (k, v) in extra { merged[k] = v }
-        }
-        if let trace {
-            for (k, v) in trace.metaFields() { merged[k] = v }
-        }
+        if let extra { for (k, v) in extra { merged[k] = v } }
+        if let trace { for (k, v) in trace.metaFields() { merged[k] = v } }
         return merged.isEmpty ? nil : merged
     }
 
     public static func normalizeOptionalMetaJSON(_ raw: String?) -> String? {
         guard let raw else { return nil }
-        let trimmed = DataDomainUtil.trimWS(raw)
-        guard !trimmed.isEmpty, trimmed != "{}" else { return nil }
-        if trimmed.first == "{", trimmed.last == "}" {
-            let inner = DataDomainUtil.trimWS(String(trimmed.dropFirst().dropLast()))
-            if inner.isEmpty { return nil }
-        }
-        return trimmed
+        let t = DataDomainUtil.trimWS(raw)
+        guard !t.isEmpty, t != "{}" else { return nil }
+        if t.first == "{", t.last == "}", DataDomainUtil.trimWS(String(t.dropFirst().dropLast())).isEmpty { return nil }
+        return t
     }
 
     public static func redundantUIEventMetaKeys(for eventType: String) -> Set<String> {
         switch eventType {
-        case ObsUIEventType.tabSwitch.rawValue:
-            return ["prev_duration_ms", "dwell_ms", "last_tab"]
-        case ObsUIEventType.clipRecall.rawValue:
-            return ["clip_id"]
-        case ObsUIEventType.dictLookup.rawValue:
-            return ["lookup_ms"]
-        case ObsUIEventType.testOpen.rawValue, ObsUIEventType.testLeave.rawValue:
-            return ["record_id"]
-        default:
-            return []
+        case ObsUIEventType.tabSwitch.rawValue: ["prev_duration_ms", "dwell_ms", "last_tab"]
+        case ObsUIEventType.clipRecall.rawValue: ["clip_id"]
+        case ObsUIEventType.dictLookup.rawValue: ["lookup_ms"]
+        case ObsUIEventType.testOpen.rawValue, ObsUIEventType.testLeave.rawValue: ["record_id"]
+        default: []
         }
     }
 
     public static func sanitizeUIEventMetaDictionary(_ dict: [String: String]?, eventType: String) -> [String: String]? {
         guard var dict, !dict.isEmpty else { return nil }
-        let redundant = redundantUIEventMetaKeys(for: eventType)
-        if !redundant.isEmpty {
-            for key in redundant { dict.removeValue(forKey: key) }
-        }
+        for key in redundantUIEventMetaKeys(for: eventType) { dict.removeValue(forKey: key) }
         return dict.isEmpty ? nil : dict
     }
 
     public static func normalizeUIEventMetaJSON(_ raw: String?, eventType: String) -> String? {
         guard let normalized = normalizeOptionalMetaJSON(raw) else { return nil }
         let redundant = redundantUIEventMetaKeys(for: eventType)
-        guard !redundant.isEmpty,
-              let data = normalized.data(using: .utf8),
+        guard !redundant.isEmpty, let data = normalized.data(using: .utf8),
               var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return normalized }
         var removedAny = false
-        for key in redundant where obj.removeValue(forKey: key) != nil {
-            removedAny = true
-        }
+        for key in redundant where obj.removeValue(forKey: key) != nil { removedAny = true }
         guard removedAny else { return normalized }
         if obj.isEmpty { return nil }
         guard JSONSerialization.isValidJSONObject(obj),
-              let compact = try? JSONSerialization.data(
-                  withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]
-              ),
+              let compact = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]),
               let encoded = String(data: compact, encoding: .utf8)
         else { return normalized }
         return encoded
@@ -348,150 +309,73 @@ public enum ObsCompactJSON {
 }
 
 public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
-    case tabSwitch = "tab_switch"
-    case testOpen = "test_open"
-    case testLeave = "test_leave"
-    case partSwitch = "part_switch"
-    case questionClick = "question_click"
-    case transcriptBlockClick = "transcript_block_click"
-    case clipOpen = "clip_open"
-    case clipRecall = "clip_recall"
-    case dictLookup = "dict_lookup"
-    case planTaskClick = "plan_task_click"
-    case practiceNav = "practice_nav"
-    case windowFocus = "window_focus"
-    case captureSheetOpen = "capture_sheet_open"
-    case captureQueued = "capture_queued"
-    case clipSave = "clip_save"
-    case clipAction = "clip_action"
-    case sprintSession = "sprint_session"
-    case reviewAction = "review_action"
-    case dashboardAction = "dashboard_action"
-    case uiError = "ui_error"
-    case webHealth = "web_health"
-    case authState = "auth_state"
-    case mediaGate = "media_gate"
-    case memoryPurge = "memory_purge"
-    case hotkeyAction = "hotkey_action"
-    case drillSession = "drill_session"
-    case drillAttempt = "drill_attempt"
-    case audioRecording = "audio_recording"
-    case drillSync = "drill_sync"
-    case drillGrade = "drill_grade"
-    case screenImpression = "screen_impression"
-    case funnelTransition = "funnel_transition"
-    case optimisticUpdate = "optimistic_update"
-    case edgeState = "edge_state"
-    case errorRecovery = "error_recovery"
-    case captureDedup = "capture_dedup"
-    case spanEvent = "span_event"
-    case settingsChange = "settings_change"
+    case tabSwitch = "tab_switch", testOpen = "test_open", testLeave = "test_leave", partSwitch = "part_switch"
+    case questionClick = "question_click", transcriptBlockClick = "transcript_block_click"
+    case clipOpen = "clip_open", clipRecall = "clip_recall", dictLookup = "dict_lookup"
+    case planTaskClick = "plan_task_click", practiceNav = "practice_nav", windowFocus = "window_focus"
+    case captureSheetOpen = "capture_sheet_open", captureQueued = "capture_queued"
+    case clipSave = "clip_save", clipAction = "clip_action", sprintSession = "sprint_session"
+    case reviewAction = "review_action", dashboardAction = "dashboard_action", uiError = "ui_error"
+    case webHealth = "web_health", authState = "auth_state", mediaGate = "media_gate"
+    case memoryPurge = "memory_purge", hotkeyAction = "hotkey_action"
+    case drillSession = "drill_session", drillAttempt = "drill_attempt", audioRecording = "audio_recording"
+    case drillSync = "drill_sync", drillGrade = "drill_grade"
+    case screenImpression = "screen_impression", funnelTransition = "funnel_transition"
+    case optimisticUpdate = "optimistic_update", edgeState = "edge_state", errorRecovery = "error_recovery"
+    case captureDedup = "capture_dedup", spanEvent = "span_event", settingsChange = "settings_change"
 }
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
-    case playButton = "play_button"
-    case seek, replay
-    case questionReplay = "question_replay"
-    case markerTick = "marker_tick"
-    case blockClick = "block_click"
-    case rateChange = "rate_change"
+    case playButton = "play_button", seek, replay, questionReplay = "question_replay"
+    case markerTick = "marker_tick", blockClick = "block_click", rateChange = "rate_change"
 }
 
 public enum ObsCaptureOutcome: String, Codable, CaseIterable, Hashable, Sendable {
-    case saved, upgraded, incomplete
-    case skippedDuplicate = "skipped_duplicate"
-    case parseError = "parse_error"
-    case mediaFailed = "media_failed"
-    case cancelledSuperseded = "cancelled_superseded"
-    case userDismissed = "user_dismissed"
-
+    case saved, upgraded, incomplete, skippedDuplicate = "skipped_duplicate"
+    case parseError = "parse_error", mediaFailed = "media_failed"
+    case cancelledSuperseded = "cancelled_superseded", userDismissed = "user_dismissed"
     public var isFailure: Bool { self == .incomplete || self == .parseError || self == .mediaFailed }
 }
 
 public enum ObsPerfSampleKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case launch, fluidity, memory, cpu, energy, disk, stability
-    case database, capture, cache, trace
+    case launch, fluidity, memory, cpu, energy, disk, stability, database, capture, cache, trace
 }
 
 public enum ObsPerfMetricName {
-    public static let preMainMs = "pre_main_ms"
-    public static let didFinishLaunchingMs = "did_finish_launching_ms"
-    public static let dbOpenMs = "db_open_ms"
-    public static let initialQueryMs = "initial_query_ms"
-    public static let firstFrameMs = "first_frame_ms"
-    public static let ttiMs = "tti_ms"
-    public static let warmResumeMs = "warm_resume_ms"
-    public static let hangMs = "hang_ms"
-    public static let hitchMs = "hitch_ms"
-    public static let hitchCount = "hitch_count"
-    public static let navSwitchMs = "nav_switch_ms"
-    public static let viewRenderMs = "view_render_ms"
-    public static let scrollHitchMs = "scroll_hitch_ms"
-    public static let optimisticCommitMs = "optimistic_commit_ms"
-    public static let optimisticRollbackMs = "optimistic_rollback_ms"
+    public static let preMainMs = "pre_main_ms", didFinishLaunchingMs = "did_finish_launching_ms"
+    public static let dbOpenMs = "db_open_ms", initialQueryMs = "initial_query_ms"
+    public static let firstFrameMs = "first_frame_ms", ttiMs = "tti_ms", warmResumeMs = "warm_resume_ms"
+    public static let hangMs = "hang_ms", hitchMs = "hitch_ms", hitchCount = "hitch_count"
+    public static let navSwitchMs = "nav_switch_ms", viewRenderMs = "view_render_ms", scrollHitchMs = "scroll_hitch_ms"
+    public static let optimisticCommitMs = "optimistic_commit_ms", optimisticRollbackMs = "optimistic_rollback_ms"
     public static let optimisticRollbackCount = "optimistic_rollback_count"
-    public static let physFootprintBytes = "phys_footprint_bytes"
-    public static let compressedBytes = "compressed_bytes"
-    public static let peakFootprintBytes = "peak_footprint_bytes"
-    public static let activeCpuPct = "active_cpu_pct"
-    public static let threadCount = "thread_count"
-    public static let idleWakeupsPerS = "idle_wakeups_per_s"
-    public static let thermalState = "thermal_state"
-    public static let diskWritesBytes = "disk_writes_bytes"
-    public static let crashCount = "crash_count"
-    public static let hangCount = "hang_count"
-    public static let abnormalExitCount = "abnormal_exit_count"
+    public static let physFootprintBytes = "phys_footprint_bytes", compressedBytes = "compressed_bytes"
+    public static let peakFootprintBytes = "peak_footprint_bytes", activeCpuPct = "active_cpu_pct"
+    public static let threadCount = "thread_count", idleWakeupsPerS = "idle_wakeups_per_s"
+    public static let thermalState = "thermal_state", diskWritesBytes = "disk_writes_bytes"
+    public static let crashCount = "crash_count", hangCount = "hang_count", abnormalExitCount = "abnormal_exit_count"
     public static let metrickitPeakFootprintBytes = "metrickit_peak_footprint_bytes"
     public static let metrickitDiskWritesBytes = "metrickit_disk_writes_bytes"
-    public static let diskWritesDeltaBytes = "disk_writes_delta_bytes"
-    public static let webkitPhysFootprintBytes = "webkit_phys_footprint_bytes"
-    public static let slowQueryMs = "slow_query_ms"
-    public static let dbBusyRetries = "db_busy_retries"
-    public static let dbQueryMs = "db_query_ms"
-    public static let dbTransactionMs = "db_transaction_ms"
-    public static let dbCheckpointMs = "db_checkpoint_ms"
-    public static let dbWalGrowthBytes = "db_wal_growth_bytes"
-    public static let dbFileGrowthBytes = "db_file_growth_bytes"
-    public static let preparedStmtHitRate = "prepared_stmt_hit_rate"
-    public static let readCacheHitRate = "read_cache_hit_rate"
+    public static let diskWritesDeltaBytes = "disk_writes_delta_bytes", webkitPhysFootprintBytes = "webkit_phys_footprint_bytes"
+    public static let slowQueryMs = "slow_query_ms", dbBusyRetries = "db_busy_retries"
+    public static let dbQueryMs = "db_query_ms", dbTransactionMs = "db_transaction_ms", dbCheckpointMs = "db_checkpoint_ms"
+    public static let dbWalGrowthBytes = "db_wal_growth_bytes", dbFileGrowthBytes = "db_file_growth_bytes"
+    public static let preparedStmtHitRate = "prepared_stmt_hit_rate", readCacheHitRate = "read_cache_hit_rate"
     public static let mediaCacheHitRate = "media_cache_hit_rate"
-    public static let bridgeExtractMs = "bridge_extract_ms"
-    public static let parseMs = "parse_ms"
-    public static let mediaDownloadMs = "media_download_ms"
-    public static let dedupCheckMs = "dedup_check_ms"
-    public static let dbCommitMs = "db_commit_ms"
-    public static let captureTotalMs = "capture_total_ms"
-    public static let captureDupSuppressedCount = "capture_dup_suppressed_count"
-    public static let captureUpgradeCount = "capture_upgrade_count"
-    public static let obsDroppedOverflow = "obs_dropped_overflow"
-    public static let obsFailedFlush = "obs_failed_flush"
-    public static let obsFlushMs = "obs_flush_ms"
-    public static let obsQueueDepth = "obs_queue_depth"
-    public static let obsBackpressureCount = "obs_backpressure_count"
-    public static let spanDurationMs = "span_duration_ms"
-    public static let renderMs = "render_ms"
-    public static let audioLoadMs = "audio_load_ms"
-    public static let imageLoadMs = "image_load_ms"
-    public static let purgeReclaimedBytes = "purge_reclaimed_bytes"
-    public static let drillEvalMs = "drill_eval_ms"
-    public static let recordingStartMs = "recording_start_ms"
-    public static let recordingStopMs = "recording_stop_ms"
+    public static let bridgeExtractMs = "bridge_extract_ms", parseMs = "parse_ms", mediaDownloadMs = "media_download_ms"
+    public static let dedupCheckMs = "dedup_check_ms", dbCommitMs = "db_commit_ms", captureTotalMs = "capture_total_ms"
+    public static let captureDupSuppressedCount = "capture_dup_suppressed_count", captureUpgradeCount = "capture_upgrade_count"
+    public static let obsDroppedOverflow = "obs_dropped_overflow", obsFailedFlush = "obs_failed_flush"
+    public static let obsFlushMs = "obs_flush_ms", obsQueueDepth = "obs_queue_depth", obsBackpressureCount = "obs_backpressure_count"
+    public static let spanDurationMs = "span_duration_ms", renderMs = "render_ms"
+    public static let audioLoadMs = "audio_load_ms", imageLoadMs = "image_load_ms", purgeReclaimedBytes = "purge_reclaimed_bytes"
+    public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
 
-    public static let reviewDrillMetrics: [String] = [
-        drillEvalMs, recordingStartMs, recordingStopMs,
-    ]
-    public static let navigationMetrics: [String] = [
-        navSwitchMs, viewRenderMs, scrollHitchMs, hitchMs, optimisticCommitMs, optimisticRollbackMs,
-    ]
-    public static let captureStageMetrics: [String] = [
-        bridgeExtractMs, parseMs, dedupCheckMs, mediaDownloadMs, dbCommitMs, captureTotalMs,
-    ]
-    public static let databasePerfMetrics: [String] = [
-        dbQueryMs, dbTransactionMs, dbCheckpointMs, slowQueryMs,
-    ]
-    public static let cacheRateMetrics: [String] = [
-        preparedStmtHitRate, readCacheHitRate, mediaCacheHitRate,
-    ]
+    public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
+    public static let navigationMetrics = [navSwitchMs, viewRenderMs, scrollHitchMs, hitchMs, optimisticCommitMs, optimisticRollbackMs]
+    public static let captureStageMetrics = [bridgeExtractMs, parseMs, dedupCheckMs, mediaDownloadMs, dbCommitMs, captureTotalMs]
+    public static let databasePerfMetrics = [dbQueryMs, dbTransactionMs, dbCheckpointMs, slowQueryMs]
+    public static let cacheRateMetrics = [preparedStmtHitRate, readCacheHitRate, mediaCacheHitRate]
 }
 
 public enum ObsTraceID {
@@ -579,54 +463,33 @@ public enum ObsSpanStatus: String, Codable, CaseIterable, Hashable, Sendable {
 }
 
 public struct ObsCompletedSpan: Codable, Equatable, Hashable, Sendable {
-    public let trace_id: String
-    public let span_id: String
+    public let trace_id, span_id: String
     public let parent_span_id: String?
-    public let name: String
-    public let kind: String
-    public let status: String
-    public let started_at: String
+    public let name, kind, status, started_at: String
     public let duration_ms: Double
     public let attributes: [String: String]?
 
     public init(
-        trace_id: String, span_id: String, parent_span_id: String? = nil,
-        name: String, kind: String, status: String = ObsSpanStatus.ok.rawValue,
-        started_at: String = ObsTimestamp.nowISO8601(), duration_ms: Double,
-        attributes: [String: String]? = nil
+        trace_id: String, span_id: String, parent_span_id: String? = nil, name: String, kind: String,
+        status: String = ObsSpanStatus.ok.rawValue, started_at: String = ObsTimestamp.nowISO8601(),
+        duration_ms: Double, attributes: [String: String]? = nil
     ) {
-        self.trace_id = trace_id
-        self.span_id = span_id
-        self.parent_span_id = parent_span_id
-        self.name = name
-        self.kind = kind
-        self.status = status
-        self.started_at = started_at
+        (self.trace_id, self.span_id, self.parent_span_id, self.name, self.kind, self.status, self.started_at, self.attributes) =
+            (trace_id, span_id, parent_span_id, name, kind, status, started_at, attributes)
         self.duration_ms = duration_ms.isFinite ? max(0, (duration_ms * 1000.0).rounded() / 1000.0) : 0
-        self.attributes = attributes
     }
 }
 
 public enum ObsFunnelStage: String, Codable, CaseIterable, Hashable, Sendable {
-    case dashboard, practice, capture, review, drill, clips, settings
-    case clipSprint = "clip_sprint"
+    case dashboard, practice, capture, review, drill, clips, settings, clipSprint = "clip_sprint"
 }
 
 public enum ObsEdgeStateKind: String, Codable, CaseIterable, Hashable, Sendable {
-    case emptyDB = "empty_db"
-    case emptyFilter = "empty_filter"
-    case untestedSkill = "untested_skill"
-    case zeroPendingReview = "zero_pending_review"
-    case allGoalsMet = "all_goals_met"
-    case ungradedWaiting = "ungraded_waiting"
-    case offlineOrNetwork = "offline_or_network"
-    case authRequired = "auth_required"
-    case permissionDenied = "permission_denied"
-    case mediaMissing = "media_missing"
-    case mediaFallback = "media_fallback"
-    case capturePartial = "capture_partial"
-    case captureDuplicate = "capture_duplicate"
-    case recordingTooShort = "recording_too_short"
+    case emptyDB = "empty_db", emptyFilter = "empty_filter", untestedSkill = "untested_skill"
+    case zeroPendingReview = "zero_pending_review", allGoalsMet = "all_goals_met", ungradedWaiting = "ungraded_waiting"
+    case offlineOrNetwork = "offline_or_network", authRequired = "auth_required", permissionDenied = "permission_denied"
+    case mediaMissing = "media_missing", mediaFallback = "media_fallback", capturePartial = "capture_partial"
+    case captureDuplicate = "capture_duplicate", recordingTooShort = "recording_too_short"
 }
 
 public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable {
@@ -635,25 +498,17 @@ public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable 
 }
 
 public enum ObsRecoveryAction: String, Codable, CaseIterable, Hashable, Sendable {
-    case retry, dismiss, rollback, reauth, fallback
-    case reloadWeb = "reload_web"
-    case openSettings = "open_settings"
-    case resetFilter = "reset_filter"
-    case manualInspect = "manual_inspect"
+    case retry, dismiss, rollback, reauth, fallback, reloadWeb = "reload_web"
+    case openSettings = "open_settings", resetFilter = "reset_filter", manualInspect = "manual_inspect"
 }
 
 public enum ObsOptimisticOutcome: String, Codable, CaseIterable, Hashable, Sendable {
-    case committed, superseded
-    case rolledBack = "rolled_back"
+    case committed, superseded, rolledBack = "rolled_back"
 }
 
 public enum ObsCaptureStage: String, Codable, CaseIterable, Hashable, Sendable {
-    case bridgeExtract = "bridge_extract"
-    case parse
-    case dedupCheck = "dedup_check"
-    case mediaDownload = "media_download"
-    case dbCommit = "db_commit"
-    case total
+    case bridgeExtract = "bridge_extract", parse, dedupCheck = "dedup_check"
+    case mediaDownload = "media_download", dbCommit = "db_commit", total
 
     public var metricName: String {
         switch self {
@@ -668,11 +523,8 @@ public enum ObsCaptureStage: String, Codable, CaseIterable, Hashable, Sendable {
 }
 
 public enum ObsDedupOutcome: String, Codable, CaseIterable, Hashable, Sendable {
-    case newRecord = "new_record"
-    case skippedDuplicate = "skipped_duplicate"
-    case upgradedInPlace = "upgraded_in_place"
-    case rejectedLowerQuality = "rejected_lower_quality"
-    case retakeDistinct = "retake_distinct"
+    case newRecord = "new_record", skippedDuplicate = "skipped_duplicate", upgradedInPlace = "upgraded_in_place"
+    case rejectedLowerQuality = "rejected_lower_quality", retakeDistinct = "retake_distinct"
 }
 
 public struct ObsSlowQueryRecord: Codable, Equatable, Hashable, Sendable {
@@ -696,28 +548,20 @@ public struct ObsSlowQueryRecord: Codable, Equatable, Hashable, Sendable {
 
 public struct ObsCacheTelemetrySnapshot: Codable, Equatable, Hashable, Sendable {
     public let cache_name: String
-    public let hits: Int64
-    public let misses: Int64
-    public let evictions: Int64
+    public let hits, misses, evictions: Int64
     public let hit_rate: Double
 
     public init(cache_name: String, hits: Int64, misses: Int64, evictions: Int64 = 0) {
-        self.cache_name = cache_name
-        self.hits = max(0, hits)
-        self.misses = max(0, misses)
-        self.evictions = max(0, evictions)
+        (self.cache_name, self.hits, self.misses, self.evictions) = (cache_name, max(0, hits), max(0, misses), max(0, evictions))
         let total = self.hits + self.misses
         self.hit_rate = total > 0 ? ((Double(self.hits) / Double(total)) * 10_000.0).rounded() / 10_000.0 : 0
     }
 }
 
 public struct ObsQueryAndCacheSnapshot: Codable, Equatable, Hashable, Sendable {
-    public let total_queries: Int64
-    public let slow_query_count: Int64
-    public let max_query_ms: Double
-    public let avg_query_ms: Double
-    public let total_transactions: Int64
-    public let slow_transaction_count: Int64
+    public let total_queries, slow_query_count: Int64
+    public let max_query_ms, avg_query_ms: Double
+    public let total_transactions, slow_transaction_count: Int64
     public let max_transaction_ms: Double
     public let caches: [ObsCacheTelemetrySnapshot]
     public let recent_slow_queries: [ObsSlowQueryRecord]
@@ -726,65 +570,43 @@ public struct ObsQueryAndCacheSnapshot: Codable, Equatable, Hashable, Sendable {
 public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     public static let shared = ObsQueryRuntimeTracker()
 
-    private struct CacheCounter {
-        var hits: Int64 = 0
-        var misses: Int64 = 0
-        var evictions: Int64 = 0
-    }
+    private struct CacheCounter { var hits: Int64 = 0, misses: Int64 = 0, evictions: Int64 = 0 }
 
-    private let lock = UnfairLock()
-    private let maxSlowQueries: Int
-    private var totalQueries: Int64 = 0
-    private var totalQueryMs: Double = 0
-    private var slowQueryCount: Int64 = 0
-    private var maxQueryMs: Double = 0
-    private var totalTransactions: Int64 = 0
-    private var slowTransactionCount: Int64 = 0
-    private var maxTransactionMs: Double = 0
-    private var caches: [String: CacheCounter] = [:]
-    private var slowQueries: [ObsSlowQueryRecord] = []
+    private let lock = UnfairLock(), maxSlowQueries: Int
+    private var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
+    private var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
+    private var caches: [String: CacheCounter] = [:], slowQueries: [ObsSlowQueryRecord] = []
 
-    public init(maxSlowQueries: Int = 32) {
-        self.maxSlowQueries = max(4, min(maxSlowQueries, 256))
-    }
+    public init(maxSlowQueries: Int = 32) { self.maxSlowQueries = max(4, min(maxSlowQueries, 256)) }
 
-    public func recordQuery(
-        durationMs: Double, sql: String, slowThresholdMs: Double = 100.0, traceId: String? = nil
-    ) {
+    private func recordTimed(durationMs: Double, preview: String, isTransaction: Bool, slowThresholdMs: Double, traceId: String?) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
-        let isSlow = durationMs >= slowThresholdMs
-        let record = isSlow ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: sql, is_transaction: false, trace_id: traceId) : nil
+        let record = durationMs >= slowThresholdMs
+            ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: preview, is_transaction: isTransaction, trace_id: traceId) : nil
         lock.withLock {
-            totalQueries += 1
-            totalQueryMs += durationMs
-            if durationMs > maxQueryMs { maxQueryMs = durationMs }
+            if isTransaction {
+                totalTransactions += 1
+                if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
+                if record != nil { slowTransactionCount += 1 }
+            } else {
+                totalQueries += 1
+                totalQueryMs += durationMs
+                if durationMs > maxQueryMs { maxQueryMs = durationMs }
+                if record != nil { slowQueryCount += 1 }
+            }
             if let record {
-                slowQueryCount += 1
                 slowQueries.append(record)
-                if slowQueries.count > maxSlowQueries {
-                    slowQueries.removeFirst(slowQueries.count - maxSlowQueries)
-                }
+                if slowQueries.count > maxSlowQueries { slowQueries.removeFirst(slowQueries.count - maxSlowQueries) }
             }
         }
     }
 
-    public func recordTransaction(
-        durationMs: Double, label: String, slowThresholdMs: Double = 100.0, traceId: String? = nil
-    ) {
-        guard durationMs.isFinite, durationMs >= 0 else { return }
-        let isSlow = durationMs >= slowThresholdMs
-        let record = isSlow ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: label, is_transaction: true, trace_id: traceId) : nil
-        lock.withLock {
-            totalTransactions += 1
-            if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
-            if let record {
-                slowTransactionCount += 1
-                slowQueries.append(record)
-                if slowQueries.count > maxSlowQueries {
-                    slowQueries.removeFirst(slowQueries.count - maxSlowQueries)
-                }
-            }
-        }
+    public func recordQuery(durationMs: Double, sql: String, slowThresholdMs: Double = 100.0, traceId: String? = nil) {
+        recordTimed(durationMs: durationMs, preview: sql, isTransaction: false, slowThresholdMs: slowThresholdMs, traceId: traceId)
+    }
+
+    public func recordTransaction(durationMs: Double, label: String, slowThresholdMs: Double = 100.0, traceId: String? = nil) {
+        recordTimed(durationMs: durationMs, preview: label, isTransaction: true, slowThresholdMs: slowThresholdMs, traceId: traceId)
     }
 
     public func recordCache(name: String, hit: Bool, eviction: Bool = false) {
@@ -796,50 +618,32 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         }
     }
 
-    public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
-        recordCache(name: "prepared_statement", hit: hit, eviction: eviction)
-    }
-
-    public func recordReadCache(hit: Bool, eviction: Bool = false) {
-        recordCache(name: "read_cache", hit: hit, eviction: eviction)
-    }
-
-    public func recordMediaCache(hit: Bool, eviction: Bool = false) {
-        recordCache(name: "media_cache", hit: hit, eviction: eviction)
-    }
+    public func recordPreparedStatement(hit: Bool, eviction: Bool = false) { recordCache(name: "prepared_statement", hit: hit, eviction: eviction) }
+    public func recordReadCache(hit: Bool, eviction: Bool = false) { recordCache(name: "read_cache", hit: hit, eviction: eviction) }
+    public func recordMediaCache(hit: Bool, eviction: Bool = false) { recordCache(name: "media_cache", hit: hit, eviction: eviction) }
 
     public func snapshot() -> ObsQueryAndCacheSnapshot {
         lock.withLock {
             let avgMs = totalQueries > 0 ? ((totalQueryMs / Double(totalQueries)) * 1000.0).rounded() / 1000.0 : 0
-            let cacheSnaps = caches.keys.sorted().map { name -> ObsCacheTelemetrySnapshot in
+            let cacheSnaps = caches.keys.sorted().map { name in
                 let c = caches[name] ?? CacheCounter()
                 return ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions)
             }
             return ObsQueryAndCacheSnapshot(
-                total_queries: totalQueries,
-                slow_query_count: slowQueryCount,
-                max_query_ms: (maxQueryMs * 1000.0).rounded() / 1000.0,
-                avg_query_ms: avgMs,
-                total_transactions: totalTransactions,
-                slow_transaction_count: slowTransactionCount,
+                total_queries: totalQueries, slow_query_count: slowQueryCount,
+                max_query_ms: (maxQueryMs * 1000.0).rounded() / 1000.0, avg_query_ms: avgMs,
+                total_transactions: totalTransactions, slow_transaction_count: slowTransactionCount,
                 max_transaction_ms: (maxTransactionMs * 1000.0).rounded() / 1000.0,
-                caches: cacheSnaps,
-                recent_slow_queries: Array(slowQueries.reversed())
+                caches: cacheSnaps, recent_slow_queries: Array(slowQueries.reversed())
             )
         }
     }
 
     public func reset() {
         lock.withLock {
-            totalQueries = 0
-            totalQueryMs = 0
-            slowQueryCount = 0
-            maxQueryMs = 0
-            totalTransactions = 0
-            slowTransactionCount = 0
-            maxTransactionMs = 0
-            caches.removeAll(keepingCapacity: false)
-            slowQueries.removeAll(keepingCapacity: false)
+            totalQueries = 0; totalQueryMs = 0; slowQueryCount = 0; maxQueryMs = 0
+            totalTransactions = 0; slowTransactionCount = 0; maxTransactionMs = 0
+            caches.removeAll(keepingCapacity: false); slowQueries.removeAll(keepingCapacity: false)
         }
     }
 }
@@ -886,11 +690,9 @@ internal protocol ObsTimestampedDraft {
 }
 
 public struct ObsUIEventDraft: Hashable, Sendable, ObsTimestampedDraft {
-    public var sessionId: String
-    public var ts: String
+    public var sessionId, ts: String
     public let eventType: String
-    public let entityType: String?
-    public let entityId: String?
+    public let entityType, entityId: String?
     public let durationMs: Int?
     public var metaJSON: String?
 
@@ -898,39 +700,25 @@ public struct ObsUIEventDraft: Hashable, Sendable, ObsTimestampedDraft {
         sessionId: String = "", ts: String = "", rawEventType: String,
         entityType: String? = nil, entityId: String? = nil, durationMs: Int? = nil, metaJSON: String? = nil
     ) {
-        self.sessionId = sessionId
-        self.ts = ts
-        self.eventType = rawEventType
-        self.entityType = entityType
-        self.entityId = entityId
-        self.durationMs = durationMs
-        self.metaJSON = metaJSON
+        (self.sessionId, self.ts, self.eventType, self.entityType, self.entityId, self.durationMs, self.metaJSON) =
+            (sessionId, ts, rawEventType, entityType, entityId, durationMs, metaJSON)
     }
 }
 
 public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
     public static let minimumPersistedDurationSec: Double = 0.5
-    public var sessionId: String
-    public var ts: String
+    public var sessionId, ts: String
     public let logId: Int64
     public let partIndex: Int
-    public let startSec: Double
-    public let endSec: Double
-    public let playbackRate: Double
+    public let startSec, endSec, playbackRate: Double
     public let trigger: String
 
     public init(
         sessionId: String = "", ts: String = "", logId: Int64, partIndex: Int,
         startSec: Double, endSec: Double, playbackRate: Double = 1.0, trigger: String
     ) {
-        self.sessionId = sessionId
-        self.ts = ts
-        self.logId = logId
-        self.partIndex = partIndex
-        self.startSec = startSec
-        self.endSec = endSec
-        self.playbackRate = playbackRate
-        self.trigger = trigger
+        (self.sessionId, self.ts, self.logId, self.partIndex, self.startSec, self.endSec, self.playbackRate, self.trigger) =
+            (sessionId, ts, logId, partIndex, startSec, endSec, playbackRate, trigger)
     }
 
     public var isPersistable: Bool {
@@ -940,70 +728,43 @@ public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
 }
 
 public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
-    public var runId: String
-    public var sessionId: String
-    public var ts: String
-    public var sourceUrl: String
+    public var runId, sessionId, ts, sourceUrl: String
     public let pageKind: String
     public let captureFingerprint: String?
     public let outcome: String
-    public let parseMs: Double
-    public let mediaMs: Double
-    public let dbMs: Double
+    public let parseMs, mediaMs, dbMs: Double
     public let payloadBytes: Int
     public let errorCode: String?
     public var errorDetail: String?
     public let rawCaptureId: Int64?
-    public let qualityJSON: String?
-    public let anomaliesJSON: String?
-    public let richnessBefore: Int?
-    public let richnessAfter: Int?
+    public let qualityJSON, anomaliesJSON: String?
+    public let richnessBefore, richnessAfter: Int?
     public let metaJSON: String?
     public let savedLogID: Int64?
-    public let targetTable: String?
-    public let attemptGroupID: String?
-    public let parseSource: String?
+    public let targetTable, attemptGroupID, parseSource: String?
 
     public init(
-        runId: String = "", sessionId: String = "", ts: String = "",
-        sourceUrl: String, pageKind: String, captureFingerprint: String? = nil,
-        outcome: ObsCaptureOutcome, parseMs: Double = 0, mediaMs: Double = 0, dbMs: Double = 0,
-        payloadBytes: Int = 0, errorCode: String? = nil, errorDetail: String? = nil, rawCaptureId: Int64? = nil,
-        qualityJSON: String? = nil, anomaliesJSON: String? = nil,
+        runId: String = "", sessionId: String = "", ts: String = "", sourceUrl: String, pageKind: String,
+        captureFingerprint: String? = nil, outcome: ObsCaptureOutcome, parseMs: Double = 0, mediaMs: Double = 0,
+        dbMs: Double = 0, payloadBytes: Int = 0, errorCode: String? = nil, errorDetail: String? = nil,
+        rawCaptureId: Int64? = nil, qualityJSON: String? = nil, anomaliesJSON: String? = nil,
         richnessBefore: Int? = nil, richnessAfter: Int? = nil, metaJSON: String? = nil,
         savedLogID: Int64? = nil, targetTable: String? = nil, attemptGroupID: String? = nil, parseSource: String? = nil
     ) {
-        self.runId = runId
-        self.sessionId = sessionId
-        self.ts = ts
-        self.sourceUrl = sourceUrl
-        self.pageKind = pageKind
-        self.captureFingerprint = captureFingerprint
-        self.outcome = outcome.rawValue
-        self.parseMs = parseMs
-        self.mediaMs = mediaMs
-        self.dbMs = dbMs
-        self.payloadBytes = payloadBytes
-        self.errorCode = errorCode
-        self.errorDetail = errorDetail
-        self.rawCaptureId = rawCaptureId
-        self.qualityJSON = qualityJSON
-        self.anomaliesJSON = anomaliesJSON
-        self.richnessBefore = richnessBefore
-        self.richnessAfter = richnessAfter
-        self.metaJSON = metaJSON
-        self.savedLogID = savedLogID
-        self.targetTable = targetTable
-        self.attemptGroupID = attemptGroupID
-        self.parseSource = parseSource
+        (self.runId, self.sessionId, self.ts, self.sourceUrl, self.pageKind, self.captureFingerprint, self.outcome) =
+            (runId, sessionId, ts, sourceUrl, pageKind, captureFingerprint, outcome.rawValue)
+        (self.parseMs, self.mediaMs, self.dbMs, self.payloadBytes, self.errorCode, self.errorDetail, self.rawCaptureId) =
+            (parseMs, mediaMs, dbMs, payloadBytes, errorCode, errorDetail, rawCaptureId)
+        (self.qualityJSON, self.anomaliesJSON, self.richnessBefore, self.richnessAfter, self.metaJSON) =
+            (qualityJSON, anomaliesJSON, richnessBefore, richnessAfter, metaJSON)
+        (self.savedLogID, self.targetTable, self.attemptGroupID, self.parseSource) =
+            (savedLogID, targetTable, attemptGroupID, parseSource)
     }
 }
 
 public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
-    public var sessionId: String
-    public var ts: String
-    public let sampleKind: String
-    public let metricName: String
+    public var sessionId, ts: String
+    public let sampleKind, metricName: String
     public let value: Double
     public let unit: String
     public let metaJSON: String?
@@ -1012,13 +773,8 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,
         metricName: String, value: Double, unit: String, metaJSON: String? = nil
     ) {
-        self.sessionId = sessionId
-        self.ts = ts
-        self.sampleKind = sampleKind.rawValue
-        self.metricName = metricName
-        self.value = value
-        self.unit = unit
-        self.metaJSON = metaJSON
+        (self.sessionId, self.ts, self.sampleKind, self.metricName, self.value, self.unit, self.metaJSON) =
+            (sessionId, ts, sampleKind.rawValue, metricName, value, unit, metaJSON)
     }
 }
 
@@ -1032,10 +788,7 @@ public struct ObsBatch: Sendable {
         uiEvents: [ObsUIEventDraft] = [], audioSpans: [ObsAudioPlaySpanDraft] = [],
         captureRuns: [ObsCaptureRunDraft] = [], perfSamples: [ObsPerfSampleDraft] = []
     ) {
-        self.uiEvents = uiEvents
-        self.audioSpans = audioSpans
-        self.captureRuns = captureRuns
-        self.perfSamples = perfSamples
+        (self.uiEvents, self.audioSpans, self.captureRuns, self.perfSamples) = (uiEvents, audioSpans, captureRuns, perfSamples)
     }
 
     public var totalCount: Int { uiEvents.count + audioSpans.count + captureRuns.count + perfSamples.count }
@@ -1044,29 +797,18 @@ public struct ObsBatch: Sendable {
 
 public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
-    public let run_id: String
-    public let session_id: String
-    public let ts: String
-    public let source_url: String
-    public let page_kind: String
+    public let run_id, session_id, ts, source_url, page_kind: String
     public let capture_fingerprint: String?
     public let outcome: String
-    public let parse_ms: Double
-    public let media_ms: Double
-    public let db_ms: Double
+    public let parse_ms, media_ms, db_ms: Double
     public let payload_bytes: Int
-    public let error_code: String?
-    public let error_detail: String?
+    public let error_code, error_detail: String?
     public let raw_capture_id: Int64?
-    public let quality_json: String?
-    public let anomalies_json: String?
-    public let richness_before: Int?
-    public let richness_after: Int?
+    public let quality_json, anomalies_json: String?
+    public let richness_before, richness_after: Int?
     public let meta_json: String?
     public let saved_log_id: Int64?
-    public let target_table: String?
-    public let attempt_group_id: String?
-    public let parse_source: String?
+    public let target_table, attempt_group_id, parse_source: String?
 
     public init(
         id: Int64, run_id: String, session_id: String, ts: String, source_url: String, page_kind: String,
@@ -1075,99 +817,57 @@ public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {
         quality_json: String?, anomalies_json: String?, richness_before: Int?, richness_after: Int?, meta_json: String?,
         saved_log_id: Int64? = nil, target_table: String? = nil, attempt_group_id: String? = nil, parse_source: String? = nil
     ) {
-        self.id = id
-        self.run_id = run_id
-        self.session_id = session_id
-        self.ts = ts
-        self.source_url = source_url
-        self.page_kind = page_kind
-        self.capture_fingerprint = capture_fingerprint
-        self.outcome = outcome
-        self.parse_ms = parse_ms
-        self.media_ms = media_ms
-        self.db_ms = db_ms
-        self.payload_bytes = payload_bytes
-        self.error_code = error_code
-        self.error_detail = error_detail
-        self.raw_capture_id = raw_capture_id
-        self.quality_json = quality_json
-        self.anomalies_json = anomalies_json
-        self.richness_before = richness_before
-        self.richness_after = richness_after
-        self.meta_json = meta_json
-        self.saved_log_id = saved_log_id
-        self.target_table = target_table
-        self.attempt_group_id = attempt_group_id
-        self.parse_source = parse_source
+        (self.id, self.run_id, self.session_id, self.ts, self.source_url, self.page_kind, self.capture_fingerprint, self.outcome) =
+            (id, run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome)
+        (self.parse_ms, self.media_ms, self.db_ms, self.payload_bytes, self.error_code, self.error_detail, self.raw_capture_id) =
+            (parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id)
+        (self.quality_json, self.anomalies_json, self.richness_before, self.richness_after, self.meta_json) =
+            (quality_json, anomalies_json, richness_before, richness_after, meta_json)
+        (self.saved_log_id, self.target_table, self.attempt_group_id, self.parse_source) =
+            (saved_log_id, target_table, attempt_group_id, parse_source)
     }
 }
 
 public struct ObsUIEventRecord: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
-    public let session_id: String
-    public let ts: String
-    public let event_type: String
-    public let entity_type: String?
-    public let entity_id: String?
+    public let session_id, ts, event_type: String
+    public let entity_type, entity_id: String?
     public let duration_ms: Int?
     public let meta_json: String?
 }
 
 public struct ObsSessionRecord: Codable, Identifiable, Hashable, Sendable {
     public var id: String { session_id }
-    public let session_id: String
-    public let started_at: String
-    public let ended_at: String?
-    public let app_version: String?
-    public let build_version: String?
-    public let git_sha: String?
-    public let os_version: String?
-    public let schema_version: String?
+    public let session_id, started_at: String
+    public let ended_at, app_version, build_version, git_sha, os_version, schema_version: String?
 }
 
 public struct ObsRecentErrorEvent: Codable, Equatable, Hashable, Sendable {
-    public let ts: String
-    public let source: String
+    public let ts, source: String
     public let code: String?
     public let message: String
 
     public init(ts: String = ObsTimestamp.nowISO8601(), source: String, code: String? = nil, message: String) {
-        self.ts = ts
-        self.source = source
-        self.code = code
-        self.message = message
+        (self.ts, self.source, self.code, self.message) = (ts, source, code, message)
     }
 }
 
 public struct RawCapturePruneResult: Codable, Equatable, Hashable, Sendable {
-    public let pruned_count: Int
-    public let reclaimed_bytes: Int
-    public let preserved_anomalous_count: Int
-    public let kept_latest_clean_count: Int
+    public let pruned_count, reclaimed_bytes, preserved_anomalous_count, kept_latest_clean_count: Int
 }
 
 public struct ObsPruneResult: Codable, Equatable, Hashable, Sendable {
-    public let ui_events_deleted: Int
-    public let perf_samples_deleted: Int
-    public let audio_spans_deleted: Int
-    public let capture_runs_deleted: Int
-    public let total_deleted: Int
+    public let ui_events_deleted, perf_samples_deleted, audio_spans_deleted, capture_runs_deleted, total_deleted: Int
 }
 
 public struct WALCheckpointResult: Codable, Equatable, Hashable, Sendable {
-    public let busy: Int
-    public let log_frames: Int
-    public let checkpointed_frames: Int
-    public let wal_bytes_before: Int64
-    public let wal_bytes_after: Int64
+    public let busy, log_frames, checkpointed_frames: Int
+    public let wal_bytes_before, wal_bytes_after: Int64
 }
 
 public struct RawCaptureDetail: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
-    public let source_url: String
-    public let page_title: String
-    public let skill_hint: String
-    public let payload_json: String
+    public let source_url, page_title, skill_hint, payload_json: String
     public let payload_bytes: Int
     public let status: String
     public let linked_log_id: Int64?
@@ -1182,8 +882,7 @@ public struct DatabaseHealthTableStat: Codable, Hashable, Sendable {
 }
 
 public struct DatabaseRuntimeMetrics: Codable, Equatable, Hashable, Sendable {
-    public let busy_retry_count: Int64
-    public let slow_query_count: Int64
+    public let busy_retry_count, slow_query_count: Int64
     public let max_query_ms: Double
 }
 
@@ -1193,17 +892,11 @@ public struct DatabaseHealthReport: Codable, Hashable, Sendable {
     public let journal_mode: String
     public let user_version: Int64
     public let schema_version: String?
-    public let page_size: Int64
-    public let page_count: Int64
-    public let freelist_count: Int64
-    public let db_file_bytes: Int64
-    public let wal_file_bytes: Int64
-    public let shm_file_bytes: Int64
+    public let page_size, page_count, freelist_count, db_file_bytes, wal_file_bytes, shm_file_bytes: Int64
     public let quick_check_ok: Bool
     public let quick_check_messages: [String]
     public let foreign_key_violations: Int
     public let tables: [DatabaseHealthTableStat]
     public let raw_captures_by_status: [String: Int]
-    public let db_busy_retries: Int64
-    public let slow_query_count: Int64
+    public let db_busy_retries, slow_query_count: Int64
 }
