@@ -51,6 +51,10 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
         HStack(alignment: .top, spacing: DS.Space.s3) {
             headwordAndPhonetic
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .background(
+                    SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken)
+                        .allowsHitTesting(false)
+                )
             if actionsPlacement == .inline {
                 HStack(alignment: .center, spacing: DS.Space.s4) {
                     controls
@@ -88,10 +92,6 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
             .lineSpacing(DS.Font.lineSpacingTitle)
             .fixedSize(horizontal: singleLineCandidate, vertical: true)
             .textSelection(.enabled)
-            .background(
-                SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken)
-                    .allowsHitTesting(false)
-            )
     }
 
     private func phoneticButton(ipa: String) -> some View {

@@ -1225,10 +1225,15 @@ public struct VocabClipsView: View {
             : ClipsHelpers.updating(clip, isMastered: false, masteredAt: .some(nil), recallStreak: 0, lastRecalledAt: .some(nil))
         let ctx = beginScopedMutation(flushClipId: clip.id)
         if ctx.mastered == removeWhen { removeClipOptimistically(id: clip.id) } else { applyUpdatedClipInPlace(optimistic) }
-        let needsCheck = markMastered ? updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered) : (ctx.mastered != .all)
-        if !markMastered {
+        let needsCheck: Bool
+        if markMastered || ctx.mastered == .all {
+            needsCheck = updateOptimisticConsolidatableFlag(capturedMastered: ctx.mastered)
+        } else {
+            needsCheck = true
             data.hasConsolidatableClips = true
-            data.readyDueCount += 1
+            if !ClipConsolidationReadiness.evaluate(for: clip).isAccented {
+                data.readyDueCount += 1
+            }
         }
         let db = databaseManager
         ClipAsyncWriteQueue.shared.enqueueDetached({ () throws -> (saved: StudyClip, checked: ConsolidationSummarySnapshot?) in
