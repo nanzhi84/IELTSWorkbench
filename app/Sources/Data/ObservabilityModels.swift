@@ -866,10 +866,6 @@ public extension ObsSignposter {
     static let navigation = ObsSignposter(category: "Navigation")
     static let render = ObsSignposter(category: "Render")
 
-    static func beginDrillsInterval(_ name: StaticString) -> ObsSignpostHandle {
-        beginInterval(category: "ReviewDrills", name: name)
-    }
-
     static func beginAudioRecorderInterval(_ name: StaticString) -> ObsSignpostHandle {
         beginInterval(category: "LocalAudioRecorder", name: name)
     }

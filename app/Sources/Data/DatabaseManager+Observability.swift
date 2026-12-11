@@ -555,20 +555,6 @@ extension DatabaseManager {
         }
     }
 
-    public func fetchLatestCaptureRichnessScore(
-        forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft? = nil
-    ) throws -> Int? {
-        guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return nil }
-        if let persisted = try fetchPersistedCaptureRichness(forFingerprint: trimmed, fallbackDraft: draft) {
-            return persisted.detailScore
-        }
-        let sql = """
-        SELECT richness_after FROM obs_capture_runs
-        WHERE capture_fingerprint = ? AND richness_after IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1;
-        """
-        return try performRead { conn in try conn.queryOne(sql, trimmed) { $0.optInt(0) } ?? nil }
-    }
-
     public func pruneOldCleanRawCaptures(olderThanDays: Int = 14, keepLatestClean: Int = 20) throws -> RawCapturePruneResult {
         let clampedDays = max(0, olderThanDays)
         let clampedKeep = max(0, keepLatestClean)
@@ -1762,8 +1748,8 @@ extension DatabaseManager {
         let health = try fetchDatabaseHealth()
 
         var metricLookup: [String: ObsPerfMetricAggregate] = [:]
-        for (_, items) in perf.by_category {
-            for item in items {
+        for kind in perf.by_category.keys.sorted() {
+            for item in perf.by_category[kind] ?? [] {
                 metricLookup["\(item.sample_kind)/\(item.metric_name)"] = item
                 if metricLookup[item.metric_name] == nil {
                     metricLookup[item.metric_name] = item
