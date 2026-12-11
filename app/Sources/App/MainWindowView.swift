@@ -23,6 +23,9 @@ struct MainWindowView: View {
             detailSurface
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.Color.canvas)
+                .overlay(alignment: .top) {
+                    WorkbenchRefreshHairlineOverlay(refreshingStore: controller.refreshingStore)
+                }
                 .overlay(alignment: .bottomTrailing) {
                     WorkbenchToastOverlay(toastStore: controller.toastStore) { controller.dismissNotice() }
                 }
@@ -74,20 +77,14 @@ struct MainWindowView: View {
     @ViewBuilder
     private var detailSurface: some View {
         if let errorDetail = controller.dbInitError, controller.databaseManager == nil {
-            VStack(spacing: DS.Space.s6) {
-                Reicon(.warning, color: DS.Color.ink)
-                Text("无法打开本地数据库").font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                Text(errorDetail).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-                    .lineSpacing(DS.Font.lineSpacingBodyMultiline).multilineTextAlignment(.center).textSelection(.enabled)
-                HStack(spacing: DS.Space.s3) {
-                    DSPrimaryButton(controller.isDatabaseLoading ? "重试中" : "重试", isDisabled: controller.isDatabaseLoading) {
-                        controller.retryDatabaseInitialization()
-                    }
-                    DSTextButton("打开数据目录") { controller.revealDataDirectoryInFinder() }
-                }
-            }
-            .frame(maxWidth: 480).padding(DS.Space.pageInset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
+            DatabaseInitErrorView(
+                errorDetail: errorDetail,
+                databasePath: controller.databasePath,
+                isRetrying: controller.isDatabaseLoading,
+                onRetry: { controller.retryDatabaseInitialization() },
+                onRevealDirectory: { controller.revealDataDirectoryInFinder() },
+                onCopyPath: { controller.copyDatabasePathToPasteboard() }
+            )
         } else {
             persistentTabsContainer
         }
@@ -123,7 +120,7 @@ struct MainWindowView: View {
                         .tabSurface(isActive: active == .clips)
                 }
             } else if active != .dashboard && active != .settings {
-                DSLoadingState().background(DS.Color.canvas).zIndex(1)
+                DSLoadingState("正在载入本地数据…").background(DS.Color.canvas).zIndex(1)
             }
         }
     }
@@ -154,6 +151,69 @@ private struct WorkbenchDiagnosticsSheetHost: View {
     }
 }
 
+private struct WorkbenchRefreshHairlineOverlay: View {
+    @ObservedObject var refreshingStore: WorkbenchValueStore<Bool>
+
+    var body: some View {
+        DSIndeterminateHairline(isActive: refreshingStore.value)
+    }
+}
+
+private struct DatabaseInitErrorView: View {
+    let errorDetail: String
+    let databasePath: String
+    let isRetrying: Bool
+    let onRetry: () -> Void
+    let onRevealDirectory: () -> Void
+    let onCopyPath: () -> Void
+
+    var body: some View {
+        VStack(spacing: DS.Space.s6) {
+            Reicon(.warning, size: .standard, color: DS.Color.ink)
+            VStack(spacing: DS.Space.s2) {
+                Text("无法打开本地数据库").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+                Text("本地数据文件暂不可访问，已有练习记录不会被删除。可重试打开，或前往数据目录检查文件权限。")
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                    .multilineTextAlignment(.center)
+            }
+            HStack(spacing: DS.Space.s3) {
+                DSPrimaryButton(isRetrying ? "重试中…" : "重试", isDisabled: isRetrying, action: onRetry)
+                DSTextButton("打开数据目录", action: onRevealDirectory)
+            }
+            DSInlineDisclosure("查看错误详情") {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    Text(errorDetail)
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: DS.Space.s3) {
+                        Text(databasePath)
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        DSTextButton("复制路径", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: onCopyPath)
+                            .fixedSize()
+                    }
+                }
+                .padding(.top, DS.Space.s1)
+            }
+            .frame(maxWidth: 440, alignment: .leading)
+        }
+        .frame(maxWidth: 480)
+        .padding(DS.Space.pageInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DS.Color.canvas)
+        .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isRetrying) }
+    }
+}
+
 private struct WorkbenchToastOverlay: View {
     @ObservedObject var toastStore: WorkbenchToastStore
     let onDismiss: () -> Void
@@ -162,10 +222,20 @@ private struct WorkbenchToastOverlay: View {
     var body: some View {
         Group {
             if let toast = toastStore.activeToast {
-                DSStatusPill(message: toast.message, kind: toast.kind, onDismiss: onDismiss)
-                    .padding(.trailing, DS.Space.s6)
-                    .padding(.bottom, DS.Space.s6)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                DSStatusPill(
+                    message: toast.message, kind: toast.kind,
+                    actionTitle: toast.actionTitle,
+                    onAction: toast.onAction.map { handler in
+                        {
+                            onDismiss()
+                            handler()
+                        }
+                    },
+                    onDismiss: onDismiss
+                )
+                .padding(.trailing, DS.Space.s6)
+                .padding(.bottom, DS.Space.s6)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: toastStore.activeToast)
@@ -177,7 +247,16 @@ private struct PracticeSidebarIndicatorDot: View {
 
     var body: some View {
         if badgeStore.value > 0 {
-            Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2).accessibilityLabel("有待确认抓取")
+            HStack(spacing: DS.Space.s1) {
+                if badgeStore.value > 1 {
+                    Text("\(badgeStore.value)")
+                        .font(DS.Font.bodyStrongTabular)
+                        .foregroundStyle(DS.Color.accent)
+                }
+                Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
+            }
+            .fixedSize()
+            .accessibilityLabel("有 \(badgeStore.value) 条待确认抓取")
         }
     }
 }
@@ -189,9 +268,11 @@ private struct DashboardTabHost: View {
     var body: some View {
         DashboardView(
             snapshot: dashboardStore.snapshot, preparedModel: dashboardStore.preparedModel,
+            isLoading: dashboardStore.isLoadingInitial,
             observabilityRecorder: controller.observabilityRecorder,
             onOpenPractice: { controller.openPracticeFromDashboard(skill: $0) },
             onOpenPendingReview: { controller.openPendingReviewItem($0) },
+            onOpenPendingCaptures: { controller.openPracticePendingCaptures() },
             onOpenClips: { controller.openClipsFromDashboard() }
         )
     }
@@ -278,7 +359,19 @@ private struct SidebarRowButton: View {
                 Text(tab.title).font(isSelected ? DS.Font.bodyStrong : DS.Font.body)
                     .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
                 Spacer(minLength: 0)
-                if let captureBadgeStore { PracticeSidebarIndicatorDot(badgeStore: captureBadgeStore) }
+                if let captureBadgeStore {
+                    SidebarPracticeTrailingView(
+                        badgeStore: captureBadgeStore,
+                        shortcutHint: tab.shortcutHint,
+                        showsShortcut: isHovered && !isSelected
+                    )
+                } else {
+                    Text(tab.shortcutHint)
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .fixedSize()
+                        .intentReveal(isVisible: isHovered && !isSelected)
+                }
             }
             .padding(.horizontal, DS.Space.s3)
             .frame(height: DS.Space.sidebarRowHeight)
@@ -296,8 +389,28 @@ private struct SidebarRowButton: View {
             .contentShape(shape)
         }
         .onHover { if isHovered != $0 { isHovered = $0 } }
+        .help("\(tab.title) \(tab.shortcutHint)")
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+private struct SidebarPracticeTrailingView: View {
+    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
+    let shortcutHint: String
+    let showsShortcut: Bool
+
+    var body: some View {
+        if badgeStore.value > 0 {
+            PracticeSidebarIndicatorDot(badgeStore: badgeStore)
+                .help("有 \(badgeStore.value) 份练习待确认存入")
+        } else {
+            Text(shortcutHint)
+                .font(DS.Font.bodyTabular)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .fixedSize()
+                .intentReveal(isVisible: showsShortcut)
+        }
     }
 }
 

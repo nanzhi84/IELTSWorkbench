@@ -48,6 +48,15 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .settings: .setting2
         }
     }
+    var shortcutHint: String {
+        switch self {
+        case .dashboard: "⌘1"
+        case .practice: "⌘2"
+        case .review: "⌘3"
+        case .clips: "⌘4"
+        case .settings: "⌘,"
+        }
+    }
 }
 
 enum AppAppearancePreference: String, Sendable {
@@ -60,6 +69,12 @@ struct WorkbenchToast: Identifiable, Equatable, Sendable {
     var id = UUID()
     let message: String
     var kind: DSStatusPill.Kind = .info
+    var actionTitle: String? = nil
+    var onAction: (@MainActor @Sendable () -> Void)? = nil
+
+    static func == (lhs: WorkbenchToast, rhs: WorkbenchToast) -> Bool {
+        lhs.id == rhs.id && lhs.message == rhs.message && lhs.kind == rhs.kind && lhs.actionTitle == rhs.actionTitle
+    }
 }
 
 @MainActor
@@ -81,13 +96,16 @@ final class WorkbenchToastStore: ObservableObject {
     private var dismissTask: Task<Void, Never>?
     deinit { dismissTask?.cancel() }
 
-    func showNotice(_ message: String, kind: DSStatusPill.Kind) {
+    func showNotice(
+        _ message: String, kind: DSStatusPill.Kind,
+        actionTitle: String? = nil, onAction: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         dismissTask?.cancel()
-        let toast = WorkbenchToast(message: trimmed, kind: kind)
+        let toast = WorkbenchToast(message: trimmed, kind: kind, actionTitle: actionTitle, onAction: onAction)
         activeToast = toast
-        let delayNs: UInt64 = (kind == .error) ? 7_000_000_000 : 4_500_000_000
+        let delayNs: UInt64 = (kind == .error || actionTitle != nil) ? 7_000_000_000 : 4_500_000_000
         dismissTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: delayNs)
             guard !Task.isCancelled, let self, self.activeToast?.id == toast.id else { return }
@@ -107,27 +125,41 @@ final class WorkbenchDashboardStore: ObservableObject {
     private typealias StatePair = (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)
     private var published: StatePair
     private var latest: StatePair
+    private(set) var isLoadingInitial: Bool
 
     var snapshot: DashboardSnapshot { published.snapshot }
     var preparedModel: DashboardPreparedModel { published.prepared }
 
-    init(snapshot: DashboardSnapshot) {
+    init(snapshot: DashboardSnapshot, isLoadingInitial: Bool = false) {
         let pair = (snapshot, DashboardPreparedModel(snapshot: snapshot))
         self.published = pair
         self.latest = pair
+        self.isLoadingInitial = isLoadingInitial
     }
 
     func apply(snapshot next: DashboardSnapshot, preparedModel nextPrepared: DashboardPreparedModel? = nil, publishImmediately: Bool) {
         let resolvedPrepared = nextPrepared ?? latest.prepared
-        guard latest != (next, resolvedPrepared) else { return }
-        latest = (next, resolvedPrepared)
-        if publishImmediately { flushIfNeeded() }
+        let changed = latest != (next, resolvedPrepared)
+        if changed { latest = (next, resolvedPrepared) }
+        if publishImmediately { flushIfNeeded(clearInitialLoading: true) }
+        else if isLoadingInitial {
+            objectWillChange.send()
+            isLoadingInitial = false
+        }
     }
 
-    func flushIfNeeded() {
-        guard published != latest else { return }
+    func markInitialLoadComplete() {
+        guard isLoadingInitial else { return }
+        objectWillChange.send()
+        isLoadingInitial = false
+    }
+
+    func flushIfNeeded(clearInitialLoading: Bool = false) {
+        let shouldClear = clearInitialLoading && isLoadingInitial
+        guard published != latest || shouldClear else { return }
         objectWillChange.send()
         published = latest
+        if shouldClear { isLoadingInitial = false }
     }
 }
 
@@ -330,6 +362,7 @@ public final class WorkbenchController: ObservableObject {
     var onObservabilityRecorderReady: ((ObservabilityRecorder) -> Void)?
 
     let toastStore = WorkbenchToastStore()
+    let refreshingStore = WorkbenchValueStore<Bool>(false)
     let captureBadgeStore = WorkbenchValueStore<Int>(0)
     let diagnosticsSheetStore = WorkbenchValueStore<Bool>(false)
     let dashboardStore: WorkbenchDashboardStore
@@ -450,7 +483,8 @@ public final class WorkbenchController: ObservableObject {
         resolvedWeb.isPracticeSurfaceVisible = (resolvedInitialTab == .practice)
 
         self.dashboardStore = WorkbenchDashboardStore(
-            snapshot: Self.applyingDashboardSkillOverride(parsedDashboardSkill, to: Self.emptySnapshot())
+            snapshot: Self.applyingDashboardSkillOverride(parsedDashboardSkill, to: Self.emptySnapshot()),
+            isLoadingInitial: databaseManager == nil
         )
         self.reviewStore = WorkbenchReviewStore(selectedSegment: resolvedInitialSegment)
         self.practiceStore = WorkbenchValueStore<CaptureDraft?>(previewDraft)
@@ -1000,11 +1034,16 @@ public final class WorkbenchController: ObservableObject {
         lastKnownChangeToken = outcome.token
         recordSlowRenderIfNeeded(component: "dashboard_prepared_model", elapsedMs: outcome.preparedBuildMs)
         if let payload = outcome.payload { applyLoadedPayload(payload) }
-        else if !fetchedDashboard {
+        else if fetchedDashboard { dashboardStore.markInitialLoadComplete() }
+        else {
             if _selectedTab == .dashboard { refreshDashboardSnapshotOnly(using: db) } else { needsDashboardRefreshOnActivation = true }
         }
         bumpReviewAndClips(bumpClips: bumpClips)
-        if let err = outcome.readError { showNotice("\(errorPrefix)：\(err)", kind: .error, sourceModule: "database_refresh") }
+        if let err = outcome.readError {
+            showNotice("\(errorPrefix)：\(err)", kind: .error, sourceModule: "database_refresh", actionTitle: "重试") { [weak self] in
+                self?.refreshActiveSurface()
+            }
+        }
     }
 
     private func bumpReviewAndClips(bumpClips: Bool = true) {
@@ -1023,6 +1062,12 @@ public final class WorkbenchController: ObservableObject {
         let dataDir = dbURL.deletingLastPathComponent()
         if FileManager.default.fileExists(atPath: dbURL.path) { NSWorkspace.shared.activateFileViewerSelecting([dbURL]) }
         else { NSWorkspace.shared.open(FileManager.default.fileExists(atPath: dataDir.path) ? dataDir : dataDir.deletingLastPathComponent()) }
+    }
+
+    func copyDatabasePathToPasteboard() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(databasePath, forType: .string)
+        showNotice("已复制数据库路径", kind: .info, sourceModule: "database_init")
     }
 
     private func startInitialDatabaseLoad(existingDB: DatabaseManager?) {
@@ -1047,6 +1092,7 @@ public final class WorkbenchController: ObservableObject {
                     await MainActor.run { [weak self] in
                         if let self, !Task.isCancelled {
                             self.recordFallbackError(source: "database_init", code: "db_open_failed", message: sanitized, ts: ObsTimestamp.nowISO8601())
+                            self.dashboardStore.markInitialLoadComplete()
                             self.setDatabaseLifecycle(manager: nil, error: msg, isLoading: false)
                             if self.isObsSmokeMode {
                                 Task { @MainActor in
@@ -1082,7 +1128,10 @@ public final class WorkbenchController: ObservableObject {
         })
     }
 
-    func showNotice(_ message: String, kind: DSStatusPill.Kind = .info, sourceModule: String = "workbench") {
+    func showNotice(
+        _ message: String, kind: DSStatusPill.Kind = .info, sourceModule: String = "workbench",
+        actionTitle: String? = nil, onAction: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind == .error, !trimmed.isEmpty {
             let sanitized = ObsSanitizer.sanitizeText(trimmed, maxLength: 256)
@@ -1092,7 +1141,7 @@ public final class WorkbenchController: ObservableObject {
                 meta: ["source_module": sourceModule, "source": sourceModule, "code": "notice_error", "message": sanitized]
             )
         }
-        toastStore.showNotice(message, kind: kind)
+        toastStore.showNotice(message, kind: kind, actionTitle: actionTitle, onAction: onAction)
     }
     func dismissNotice() { toastStore.dismissNotice() }
 
@@ -1136,13 +1185,19 @@ public final class WorkbenchController: ObservableObject {
         let generation = refreshGeneration
         let forcedSkill = forcedDashboardSkill
         isStrongRefreshInFlight = true
+        refreshingStore.set(true)
         if fetchDashboardNow { needsDashboardRefreshOnActivation = false }
         replaceTask(.foreground, with: nil)
         replaceTask(.tokenSync, with: nil)
 
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         replaceTask(.refresh, with: Task { @MainActor [weak self] in
-            defer { if let self, self.refreshGeneration == generation { self.isStrongRefreshInFlight = false } }
+            defer {
+                if let self, self.refreshGeneration == generation {
+                    self.isStrongRefreshInFlight = false
+                    self.refreshingStore.set(false)
+                }
+            }
             guard let outcome = try? await db.performAsync(qos: .userInitiated, { db in
                 fetchDashboardNow ? Self.fetchDashboardBundle(from: db, forcedSkill: forcedSkill) : RefreshFetchOutcome(token: db.databaseChangeToken())
             }), let self, !Task.isCancelled, self.refreshGeneration == generation else { return }
@@ -1153,6 +1208,7 @@ public final class WorkbenchController: ObservableObject {
                 extra: ["mode": "strong", "fetched_dashboard": fetchDashboardNow ? "1" : "0"]
             )
             self.isStrongRefreshInFlight = false
+            self.refreshingStore.set(false)
             self.finishRefresh(
                 outcome, fetchedDashboard: fetchDashboardNow, alwaysBumpClips: alwaysBumpClips, errorPrefix: errorPrefix, db: db
             )
@@ -1255,6 +1311,14 @@ public final class WorkbenchController: ObservableObject {
             meta: ["action": "open_practice", "skill": skill.rawValue]
         )
         webController.openCambridgePractice(skill: skill)
+        selectedTab = .practice
+    }
+
+    public func openPracticePendingCaptures() {
+        recordUI(
+            .dashboardAction, entityType: "dashboard_practice", entityId: "pending_captures",
+            meta: ["action": "open_pending_captures"]
+        )
         selectedTab = .practice
     }
 

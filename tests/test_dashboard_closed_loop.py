@@ -798,3 +798,24 @@ struct SkillJumpProbe {{
             "/ielts/practice/write",
         ]
         assert all(json.loads(r["meta_json"]).get("tab") == "cambridge" for r in skill_events)
+
+    def test_stage1_shell_dashboard_and_practice_polish_contracts(self) -> None:
+        dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
+        dc = (VIEWS_DIR / "Dashboard" / "DashboardCharts.swift").read_text(encoding="utf-8")
+        main_win = MAIN_WINDOW_VIEW_SWIFT.read_text(encoding="utf-8")
+        ctrl = WORKBENCH_CONTROLLER_SWIFT.read_text(encoding="utf-8")
+        practice = (VIEWS_DIR / "Practice" / "PracticeStudioView.swift").read_text(encoding="utf-8")
+        capture_sheet = (VIEWS_DIR / "Practice" / "CaptureSheetView.swift").read_text(encoding="utf-8")
+
+        for tok in ("showDelayedSkeleton", "DSSkeletonBar(", "DSIndeterminateHairline(", "PendingCaptureNoticeRow(", "已达标", "目标日已到"):
+            assert tok in dv, f"DashboardView missing Stage 1 polish token: {tok}"
+        for tok in ("虚线为底线", "暂无分数走势", "fullLabel", "emptyDetail"):
+            assert tok in dc, f"DashboardCharts missing Stage 1 polish token: {tok}"
+        for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure(", "tab.shortcutHint"):
+            assert tok in main_win, f"MainWindowView missing Stage 1 polish token: {tok}"
+        for tok in ("refreshingStore", "isLoadingInitial", "openPracticePendingCaptures()", "copyDatabasePathToPasteboard()"):
+            assert tok in ctrl, f"WorkbenchController missing Stage 1 polish token: {tok}"
+        for tok in ("PracticeLoginNoticeBar", "PracticeOfflineFallbackHost", "handlePureModeToggle", "DSIndeterminateHairline("):
+            assert tok in practice, f"PracticeStudioView missing Stage 1 polish token: {tok}"
+        for tok in ("showOnlyAttentionItems", "updateStatusBadge", "查看快照来源信息", "重试存入", "DSIndeterminateHairline("):
+            assert tok in capture_sheet, f"CaptureSheetView missing Stage 1 polish token: {tok}"

@@ -7,30 +7,37 @@ public struct DashboardView: View {
 
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?
+    private let isLoading: Bool
     private let observabilityRecorder: ObservabilityRecorder?
     private let onOpenPractice: (Skill) -> Void
     private let onOpenPendingReview: (DashboardPendingReviewItem) -> Void
+    private let onOpenPendingCaptures: (() -> Void)?
     private let onOpenClips: () -> Void
 
     @State private var selectedSkill: Skill
     @State private var hasManualSkillSelection = false
     @State private var localPreparedModel: DashboardPreparedModel?
+    @State private var showDelayedSkeleton = false
     @Namespace private var skillIndicatorNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
         snapshot: DashboardSnapshot,
         preparedModel: DashboardPreparedModel? = nil,
+        isLoading: Bool = false,
         observabilityRecorder: ObservabilityRecorder? = nil,
         onOpenPractice: @escaping (Skill) -> Void = { _ in },
         onOpenPendingReview: @escaping (DashboardPendingReviewItem) -> Void = { _ in },
+        onOpenPendingCaptures: (() -> Void)? = nil,
         onOpenClips: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.externalPreparedModel = preparedModel
+        self.isLoading = isLoading
         self.observabilityRecorder = observabilityRecorder
         self.onOpenPractice = onOpenPractice
         self.onOpenPendingReview = onOpenPendingReview
+        self.onOpenPendingCaptures = onOpenPendingCaptures
         self.onOpenClips = onOpenClips
         _selectedSkill = State(initialValue: snapshot.diagnostics.weakestSkill)
         _localPreparedModel = State(initialValue: preparedModel == nil ? DashboardPreparedModel(snapshot: snapshot) : nil)
@@ -48,18 +55,37 @@ public struct DashboardView: View {
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: DS.Space.s12) {
-                    topMetricRow(detailWidth: detailWidth)
-                    HStack(alignment: .top, spacing: DS.Space.s12) {
-                        leftPrimaryArea(mainColumnWidth: mainColumnWidth, prepared: prepared)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                        closedLoopColumn.frame(width: 280, alignment: .topLeading)
+                    if isLoading {
+                        if showDelayedSkeleton {
+                            loadingSkeletonContent(detailWidth: detailWidth, mainColumnWidth: mainColumnWidth)
+                                .transition(.opacity)
+                        }
+                    } else {
+                        topMetricRow(detailWidth: detailWidth)
+                        HStack(alignment: .top, spacing: DS.Space.s12) {
+                            leftPrimaryArea(mainColumnWidth: mainColumnWidth, prepared: prepared)
+                                .frame(maxWidth: .infinity, alignment: .topLeading)
+                            closedLoopColumn.frame(width: 280, alignment: .topLeading)
+                        }
                     }
                 }
                 .padding(DS.Space.pageInset)
                 .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isLoading && showDelayedSkeleton) }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(DS.Color.canvas)
+            .task(id: isLoading) {
+                guard isLoading else {
+                    showDelayedSkeleton = false
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                guard !Task.isCancelled, isLoading else { return }
+                dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) {
+                    showDelayedSkeleton = true
+                }
+            }
         }
         .onChange(of: snapshot.diagnostics.weakestSkill) { _, newWeakest in
             if !hasManualSkillSelection && selectedSkill != newWeakest { selectedSkill = newWeakest }
@@ -84,21 +110,112 @@ public struct DashboardView: View {
         }
     }
 
+    private func loadingSkeletonContent(detailWidth: CGFloat, mainColumnWidth: CGFloat) -> some View {
+        let diagLayout = mainColumnWidth < 560
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.s12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.s12))
+        return VStack(alignment: .leading, spacing: DS.Space.s12) {
+            HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
+                ForEach(0..<5, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        DSSkeletonBar(width: 36, height: DS.Space.s4)
+                        DSSkeletonBar(width: 56, height: DS.Space.s6)
+                        DSSkeletonBar(width: 64, height: DS.Space.s4)
+                    }
+                }
+                Spacer(minLength: DS.Space.s4)
+                VStack(alignment: .trailing, spacing: DS.Space.s2) {
+                    DSSkeletonBar(width: 36, height: DS.Space.s4)
+                    DSSkeletonBar(width: 56, height: DS.Space.s6)
+                    DSSkeletonBar(width: 80, height: DS.Space.s4)
+                }
+            }
+            HStack(alignment: .top, spacing: DS.Space.s12) {
+                VStack(alignment: .leading, spacing: DS.Space.s12) {
+                    VStack(alignment: .leading, spacing: DS.Space.s6) {
+                        DSSkeletonBar(width: 140, height: DS.Space.s6)
+                        DSSkeletonBar(height: 240, cornerRadius: DS.Radius.r12)
+                    }
+                    diagLayout {
+                        ForEach(0..<2, id: \.self) { _ in
+                            VStack(alignment: .leading, spacing: DS.Space.s4) {
+                                DSSkeletonBar(width: 96, height: DS.Space.s6)
+                                ForEach(0..<4, id: \.self) { _ in
+                                    DSSkeletonBar(height: DS.Space.s4)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: DS.Space.s9) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        VStack(alignment: .leading, spacing: DS.Space.s3) {
+                            DSSkeletonBar(width: 112, height: DS.Space.s6)
+                            ForEach(0..<(idx == 2 ? 1 : 4), id: \.self) { _ in
+                                DSSkeletonBar(height: DS.Space.s6)
+                            }
+                        }
+                    }
+                }
+                .frame(width: 280, alignment: .topLeading)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("正在载入总览数据")
+    }
+
     private func topMetricRow(detailWidth: CGFloat) -> some View {
         let overall = snapshot.overallResult.overall.flatMap { $0.isFinite ? $0 : nil }
+        let overallTarget = snapshot.config.activeStage == .stage2 ? snapshot.config.stage2Overall : snapshot.config.stage1Overall
         let minTarget = snapshot.config.currentMinTarget
+        let overallTargetText = DashboardChartStyle.formatOneDecimal(overallTarget)
+        let minTargetText = DashboardChartStyle.formatOneDecimal(minTarget)
+        let overallDetail: String = {
+            guard let overall else { return "目标 \(overallTargetText)" }
+            let delta = overallTarget - overall
+            return delta <= 1e-9 ? "已达 \(overallTargetText)" : "差 \(DashboardChartStyle.formatOneDecimal(delta))"
+        }()
+        let overallHelp: String = {
+            let stageLabel = snapshot.config.activeStage == .stage2 ? "第二阶段" : "第一阶段"
+            guard let overall else {
+                return "\(stageLabel)总分目标 \(overallTargetText)，完成四科测验后自动计算综合均分"
+            }
+            let delta = overallTarget - overall
+            return delta <= 1e-9
+                ? "当前总分 \(DashboardChartStyle.formatOneDecimal(overall))，已达\(stageLabel)目标 \(overallTargetText)"
+                : "当前总分 \(DashboardChartStyle.formatOneDecimal(overall))，距\(stageLabel)目标 \(overallTargetText) 还差 \(DashboardChartStyle.formatOneDecimal(delta))"
+        }()
+
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
-                label: "总分", value: Self.formatBand(overall), emphasis: .focal,
+                label: "总分", value: Self.formatBand(overall), detail: overallDetail, emphasis: .focal,
                 valueTone: overall != nil ? DS.Color.accent : DS.Color.inkSecondary, alignment: .leading
             )
             .fixedSize(horizontal: true, vertical: false)
+            .help(overallHelp)
 
             ForEach(Skill.allCases) { skill in
                 let score = snapshot.overallResult.skills[skill].flatMap { $0.isFinite ? $0 : nil }
+                let metTarget = score.map { $0 + 1e-9 >= minTarget } ?? false
                 let scoreColor: Color = score.map { $0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink } ?? DS.Color.inkSecondary
+                let detailText: String = {
+                    guard let score else { return "底线 \(minTargetText)" }
+                    return metTarget ? "已达标" : "差 \(DashboardChartStyle.formatOneDecimal(minTarget - score))"
+                }()
+                let tooltipText: String = {
+                    guard let score else {
+                        return "切换至\(skill.displayName)诊断 · 暂无成绩，阶段底线 \(minTargetText)"
+                    }
+                    let formatted = DashboardChartStyle.formatOneDecimal(score)
+                    return metTarget
+                        ? "切换至\(skill.displayName)诊断 · 当前 \(formatted) 已达底线 \(minTargetText)"
+                        : "切换至\(skill.displayName)诊断 · 当前 \(formatted)，距底线 \(minTargetText) 差 \(DashboardChartStyle.formatOneDecimal(minTarget - score))"
+                }()
                 SkillMetricSelectorColumn(
-                    skill: skill, scoreText: Self.formatBand(score), scoreColor: scoreColor,
+                    skill: skill, scoreText: Self.formatBand(score), detailText: detailText,
+                    tooltipText: tooltipText, scoreColor: scoreColor,
                     isSelected: selectedSkill == skill, indicatorNamespace: skillIndicatorNamespace
                 ) {
                     guard selectedSkill != skill || !hasManualSkillSelection else { return }
@@ -116,8 +233,16 @@ public struct DashboardView: View {
             Spacer(minLength: DS.Space.s4)
 
             if let days = snapshot.countdownDays {
-                DSMetricColumn(label: "考试", value: "\(days) 天", emphasis: .title, valueTone: DS.Color.ink, alignment: .trailing)
-                    .fixedSize(horizontal: true, vertical: false)
+                let dateDetail = days == 0 ? "目标日已到" : snapshot.config.returnDate
+                let examHelp = days == 0
+                    ? "目标考试日 \(snapshot.config.returnDate) 已到"
+                    : "距离目标考试日 \(snapshot.config.returnDate) 还有 \(days) 天"
+                DSMetricColumn(
+                    label: "考试", value: "\(days) 天", detail: dateDetail,
+                    emphasis: .title, valueTone: DS.Color.ink, alignment: .trailing
+                )
+                .fixedSize(horizontal: true, vertical: false)
+                .help(examHelp)
             }
         }
         .animation(DS.Motion.tabIndicatorAnimation(reduceMotion: reduceMotion), value: selectedSkill)
@@ -128,13 +253,18 @@ public struct DashboardView: View {
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.s12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.s12))
         return VStack(alignment: .leading, spacing: DS.Space.s12) {
-            DashboardTrendChartView(prepared: prepared.trend, selectedSkill: selectedSkill).equatable()
+            DashboardTrendChartView(
+                prepared: prepared.trend,
+                selectedSkill: selectedSkill,
+                onStartPractice: { onOpenPractice(selectedSkill) }
+            )
+            .equatable()
             layout { diagnosticChartPair(prepared: prepared) }
         }
     }
 
-    private func barChart(_ title: String, model: DashboardPreparedBarChart) -> some View {
-        DashboardPreparedBarChartView(title: title, model: model, scopeSkill: selectedSkill)
+    private func barChart(_ title: String, model: DashboardPreparedBarChart, emptyDetail: String) -> some View {
+        DashboardPreparedBarChartView(title: title, model: model, scopeSkill: selectedSkill, emptyDetail: emptyDetail)
             .equatable().frame(maxWidth: .infinity, alignment: .topLeading)
     }
 
@@ -142,17 +272,17 @@ public struct DashboardView: View {
     private func diagnosticChartPair(prepared: DashboardPreparedModel) -> some View {
         switch selectedSkill {
         case .listening:
-            barChart("听力错因", model: prepared.listeningErrors)
-            barChart("Part 正确率", model: prepared.listeningParts)
+            barChart("听力错因", model: prepared.listeningErrors, emptyDetail: "在听力复盘中归因错题后自动统计占比")
+            barChart("Part 正确率", model: prepared.listeningParts, emptyDetail: "存入听力练习后按 Part 汇总正确率")
         case .reading:
-            barChart("阅读错因", model: prepared.readingErrors)
-            barChart("Passage 正确率", model: prepared.readingPassages)
+            barChart("阅读错因", model: prepared.readingErrors, emptyDetail: "在阅读复盘中归因错题后自动统计占比")
+            barChart("Passage 正确率", model: prepared.readingPassages, emptyDetail: "存入阅读练习后按篇汇总正确率")
         case .writing:
-            barChart("四项小分", model: prepared.writingCriteria)
-            barChart("题型均分", model: prepared.writingTasks)
+            barChart("四项小分", model: prepared.writingCriteria, emptyDetail: "完成作文批改后展示四项评分维度均分")
+            barChart("题型均分", model: prepared.writingTasks, emptyDetail: "批改 Task 1 / Task 2 后对比两类题型均分")
         case .speaking:
-            barChart("四项小分", model: prepared.speakingCriteria)
-            barChart("近期口语", model: prepared.recentSpeaking)
+            barChart("四项小分", model: prepared.speakingCriteria, emptyDetail: "完成口语评分后展示四项维度均分")
+            barChart("近期口语", model: prepared.recentSpeaking, emptyDetail: "完成口语测评并评分后展示最近 5 次走势")
         }
     }
 
@@ -205,9 +335,19 @@ public struct DashboardView: View {
 
             if pending.isEmpty {
                 if hasAnyPractice {
-                    Text("全部已验收").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                    VStack(alignment: .leading, spacing: DS.Space.s1) {
+                        HStack(spacing: DS.Space.s2) {
+                            Reicon(.check, size: .inline, color: DS.Color.accent)
+                            Text("全部已验收").font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink)
+                        }
+                        Text("所有已刷套题均已完成复盘与验收")
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                    }
+                    .padding(.vertical, DS.Space.s1)
                 } else {
-                    DSEmptyState("暂无待复盘", layout: .compact)
+                    DSEmptyState("暂无待复盘", detail: "在上方任选一科刷题，存入后将自动进入复盘队列", layout: .compact)
                 }
             } else {
                 ScrollView(.vertical, showsIndicators: false) {
@@ -220,12 +360,20 @@ public struct DashboardView: View {
                 .frame(height: Self.pendingReviewsScrollHeight, alignment: .top)
                 .padding(.leading, -DS.Space.s3)
                 .padding(.trailing, -Self.trailingArrowOverhang)
+
+                if pending.count > 5 {
+                    Text("上下滚动查看全部 \(pending.count) 项")
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
             }
 
             if pendingCaptureCount > 0 {
-                Text("另有 \(pendingCaptureCount) 条待确认抓取")
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(DS.Color.inkSecondary)
+                PendingCaptureNoticeRow(count: pendingCaptureCount) {
+                    if let onOpenPendingCaptures { onOpenPendingCaptures() }
+                    else { onOpenPractice(selectedSkill) }
+                }
+                .equatable()
             }
         }
     }
@@ -261,6 +409,8 @@ public struct DashboardView: View {
 private struct SkillMetricSelectorColumn: View {
     let skill: Skill
     let scoreText: String
+    let detailText: String
+    let tooltipText: String
     let scoreColor: Color
     let isSelected: Bool
     let indicatorNamespace: Namespace.ID
@@ -272,7 +422,7 @@ private struct SkillMetricSelectorColumn: View {
         DSPressableButton(action: onSelect) { isPressed in
             VStack(alignment: .leading, spacing: 0) {
                 DSMetricColumn(
-                    label: skill.displayName, value: scoreText,
+                    label: skill.displayName, value: scoreText, detail: detailText,
                     emphasis: .title, valueTone: scoreColor, alignment: .leading
                 )
                 ZStack(alignment: .leading) {
@@ -291,7 +441,8 @@ private struct SkillMetricSelectorColumn: View {
             .contentShape(Rectangle())
         }
         .dsTrackHover($isHovered)
-        .accessibilityLabel(skill.displayName)
+        .help(tooltipText)
+        .accessibilityLabel("\(skill.displayName)，\(scoreText)，\(detailText)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
@@ -355,8 +506,51 @@ private struct PracticeSkillRow: View, Equatable {
             .contentShape(shape)
         }
         .dsTrackHover($isHovered)
-        .help("前往雅思真题：\(item.skill.displayName)")
+        .help("前往雅思真题：\(item.skill.displayName)（\(accessibilityStatus)）")
         .accessibilityLabel("\(item.skill.displayName)，\(accessibilityStatus)")
+    }
+}
+
+private struct PendingCaptureNoticeRow: View, Equatable {
+    let count: Int
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: PendingCaptureNoticeRow, rhs: PendingCaptureNoticeRow) -> Bool { lhs.count == rhs.count }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
+        DSPressableButton(action: action) { isPressed in
+            let engaged = isHovered || isPressed
+            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
+            HStack(alignment: .center, spacing: DS.Space.s2) {
+                Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
+                Text("另有 \(count) 条待确认抓取")
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
+                    .lineLimit(1)
+                Spacer(minLength: DS.Space.s2)
+                Reicon(.arrowRight5, size: .chevron, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
+                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
+                    .padding(.leading, -DS.Space.s1)
+                    .intentReveal(isVisible: engaged)
+            }
+            .padding(.leading, DS.Space.s3)
+            .padding(.trailing, DS.Space.s2)
+            .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
+            .background(
+                shape.fill(fill)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
+            )
+            .contentShape(shape)
+        }
+        .padding(.leading, -DS.Space.s3)
+        .padding(.trailing, -DashboardView.trailingArrowOverhang)
+        .dsTrackHover($isHovered)
+        .help("前往刷题页确认并存入待处理的抓取记录")
+        .accessibilityLabel("另有 \(count) 条待确认抓取，点击前往刷题页处理")
     }
 }
 
@@ -380,6 +574,26 @@ private struct PendingReviewRow: View, Equatable {
             return "\(item.passedDrillCount)/\(item.totalDrillCount)"
         case .pendingGrading: return (item.skill == .listening || item.skill == .reading) ? "待分析" : "待批改"
         case .missingDrills: return "待补题"
+        }
+    }
+
+    private var tooltipText: String {
+        let base = "前往复盘：\(item.skill.displayName) · \(item.title)"
+        switch item.kind {
+        case .pendingDrills:
+            if item.submittedDrillCount > 0 && (item.passedDrillCount + item.submittedDrillCount) >= item.totalDrillCount {
+                return "\(base)（已录完 \(item.submittedDrillCount) 题，待在本地 AI Agent 中复核）"
+            }
+            if item.submittedDrillCount > 0 {
+                return "\(base)（已通过 \(item.passedDrillCount) 题、待复核 \(item.submittedDrillCount) 题，共 \(item.totalDrillCount) 题）"
+            }
+            return "\(base)（验收进度 \(item.passedDrillCount)/\(item.totalDrillCount) 题）"
+        case .pendingGrading:
+            return (item.skill == .listening || item.skill == .reading)
+                ? "\(base)（有错题或蒙对题待本地 AI Agent 分析诊断）"
+                : "\(base)（作答已存入，待本地 AI Agent 批改评分）"
+        case .missingDrills:
+            return "\(base)（已完成分析，待补充针对性验收题）"
         }
     }
 
@@ -418,7 +632,7 @@ private struct PendingReviewRow: View, Equatable {
             .contentShape(shape)
         }
         .dsTrackHover($isHovered)
-        .help("前往复盘：\(item.skill.displayName) · \(item.title)")
+        .help(tooltipText)
         .accessibilityLabel("\(item.skill.displayName) \(item.title)，\(statusText)")
     }
 }
@@ -473,6 +687,13 @@ private struct ClipLoopActionRow: View, Equatable {
         }
     }
 
+    private var tooltipText: String {
+        if clipLoop.totalCount == 0 {
+            return "前往词句页面 · 在刷题或复盘中划选单词与句子即可统一收藏"
+        }
+        return "前往词句页面 · 共 \(clipLoop.totalCount) 条词句，已掌握 \(clipLoop.masteredCount) 条"
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         DSPressableButton(action: action) { isPressed in
@@ -502,7 +723,7 @@ private struct ClipLoopActionRow: View, Equatable {
         .padding(.leading, -DS.Space.s3)
         .padding(.trailing, -DashboardView.trailingArrowOverhang)
         .dsTrackHover($isHovered)
-        .help("前往词句页面")
+        .help(tooltipText)
         .accessibilityLabel("词句巩固，\(accessibilityStatus)")
     }
 }

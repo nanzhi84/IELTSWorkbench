@@ -5,20 +5,26 @@ import SwiftUI
 public struct SettingsView: View {
     private enum RecorderNotice: Equatable {
         case conflict(action: WorkbenchShortcutAction, binding: ShortcutBinding, conflicts: [WorkbenchShortcutAction])
-        case rejected(String)
+        case rejected(action: WorkbenchShortcutAction, message: String)
+        case applied(message: String, undoConfiguration: WorkbenchShortcutConfiguration?)
+        case info(String)
     }
 
     private let isActive: Bool
     @ObservedObject private var preferences: WorkbenchPreferencesStore
     @State private var recordingAction: WorkbenchShortcutAction?
     @State private var notice: RecorderNotice?
+    @State private var noticeDismissTask: Task<Void, Never>?
     @Namespace private var accentNamespace
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @MainActor
     public init(isActive: Bool = true, preferences: WorkbenchPreferencesStore? = nil) {
         self.isActive = isActive
         self._preferences = ObservedObject(wrappedValue: preferences ?? .shared)
     }
+
+    private var customizedCount: Int { preferences.shortcuts.overrides.count }
 
     public var body: some View {
         ScrollView(.vertical) {
@@ -48,12 +54,12 @@ public struct SettingsView: View {
         .onChange(of: isActive) { _, active in
             if !active {
                 recordingAction = nil
-                notice = nil
+                clearNotice()
             }
         }
         .onDisappear {
             recordingAction = nil
-            notice = nil
+            clearNotice()
         }
     }
 
@@ -68,9 +74,11 @@ public struct SettingsView: View {
                     Text("朗读与音标口音")
                         .font(DS.Font.bodyStrong)
                         .foregroundStyle(DS.Color.ink)
-                    Text("同步应用于词句朗读、巩固冲刺与本地词典音标")
+                    Text("同步应用于词句朗读、巩固冲刺与本地词典音标（当前 \(preferences.speechAccent.rawValue)）")
                         .font(DS.Font.body)
                         .foregroundStyle(DS.Color.inkSecondary)
+                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: DS.Space.s4)
                 FlatTabs(
@@ -78,6 +86,7 @@ public struct SettingsView: View {
                     selection: $preferences.speechAccent,
                     namespace: accentNamespace,
                     indicatorID: "settings-accent-pill",
+                    tooltip: Self.accentTooltip,
                     title: \.displayName
                 )
                 .fixedSize()
@@ -97,27 +106,67 @@ public struct SettingsView: View {
                         .foregroundStyle(DS.Color.inkSecondary)
                 }
                 Spacer(minLength: DS.Space.s4)
-                DSTextButton(
-                    "恢复默认",
-                    icon: .rotateRight,
-                    muted: true,
-                    flushRail: .trailing,
-                    isDisabled: !preferences.shortcuts.hasCustomizations
-                ) {
-                    recordingAction = nil
-                    notice = nil
-                    preferences.resetAllShortcuts()
+                HStack(alignment: .center, spacing: DS.Space.s3) {
+                    if customizedCount > 0 {
+                        Text("已改 \(customizedCount) 项")
+                            .font(DS.Font.bodyTabular)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .fixedSize()
+                    }
+                    DSTextButton(
+                        "恢复默认",
+                        icon: .rotateRight,
+                        muted: true,
+                        flushRail: .trailing,
+                        isDisabled: !preferences.shortcuts.hasCustomizations,
+                        tooltip: customizedCount > 0 ? "将全部 \(customizedCount) 项自定义键位恢复为默认" : "当前均使用默认快捷键"
+                    ) {
+                        let previous = preferences.shortcuts
+                        recordingAction = nil
+                        preferences.resetAllShortcuts()
+                        setNotice(.applied(message: "已恢复全部默认快捷键", undoConfiguration: previous), autoDismissSeconds: 6.0)
+                    }
                 }
+                .fixedSize()
             }
 
-            if let notice {
+            if let activeRecording = recordingAction {
+                recordingGuidanceBanner(for: activeRecording)
+                    .transition(reduceMotion ? .identity : .opacity)
+            } else if let notice {
                 noticeBanner(for: notice)
+                    .transition(reduceMotion ? .identity : .opacity)
             }
 
             VStack(alignment: .leading, spacing: DS.Space.s6) {
                 ForEach(ShortcutGroup.allCases) { group in
                     shortcutGroupBlock(group)
                 }
+            }
+
+            DSInlineDisclosure("键位规则说明") {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    Text("正在输入文本时，单键操作会自动配合 ⌘ 或 ⌥ 触发，避免干扰正常打字。")
+                    Text("不同场景（例如听力复盘与词句巩固）允许复用同一按键；仅同场景冲突时会提示交换。")
+                    Text("⌘1–4、⌘,、⌘R 及系统复制粘贴等快捷键保留为固定键位，不可覆盖。")
+                }
+                .font(DS.Font.body)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                .padding(.top, DS.Space.s1)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: recordingAction)
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: notice)
+    }
+
+    private func recordingGuidanceBanner(for action: WorkbenchShortcutAction) -> some View {
+        let message = action.requiresTypingSafeBinding
+            ? "正在录制「\(action.title)」：输入文本时也会生效，请按 ⌘/⌥/⌃ 组合键、Tab 或功能键（Esc 取消）"
+            : "正在录制「\(action.title)」：请直接按下新的快捷键（按 Esc 取消）"
+        return DSInlineBanner(message, icon: .infoCircle3, style: .compact) {
+            DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20) {
+                recordingAction = nil
             }
         }
     }
@@ -129,20 +178,45 @@ public struct SettingsView: View {
             let conflictNames = conflicts.map(\.title).joined(separator: "、")
             DSInlineBanner("「\(binding.displayText)」与「\(conflictNames)」存在冲突", icon: .warning, style: .compact) {
                 DSTextButton("交换", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
+                    let previous = preferences.shortcuts
                     if preferences.assignShortcutResolvingConflicts(binding, for: action) {
-                        self.notice = nil
+                        setNotice(
+                            .applied(message: "已将「\(action.title)」设为 \(binding.displayText) 并调整冲突键位", undoConfiguration: previous),
+                            autoDismissSeconds: 6.0
+                        )
                     } else {
-                        self.notice = .rejected("该快捷键存在多重冲突，请换用其他按键")
+                        setNotice(.rejected(action: action, message: "该快捷键存在多重冲突，请换用其他按键"))
                     }
                 }
                 DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20) {
-                    self.notice = nil
+                    clearNotice()
                 }
             }
-        case .rejected(let message):
+        case .rejected(let action, let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
+                DSTextButton("重新录制", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
+                    clearNotice()
+                    recordingAction = action
+                }
                 DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                    self.notice = nil
+                    clearNotice()
+                }
+            }
+        case .applied(let message, let undoConfiguration):
+            DSInlineBanner(message, icon: .check, style: .compact) {
+                if let undoConfiguration {
+                    DSTextButton("撤销", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
+                        restoreShortcutConfiguration(undoConfiguration)
+                    }
+                }
+                DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
+                    clearNotice()
+                }
+            }
+        case .info(let message):
+            DSInlineBanner(message, icon: .infoCircle3, style: .compact) {
+                DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
+                    clearNotice()
                 }
             }
         }
@@ -163,13 +237,17 @@ public struct SettingsView: View {
                         isCustomized: preferences.shortcuts.isCustomized(action),
                         isRecording: recordingAction == action,
                         onToggleRecording: {
-                            notice = nil
+                            clearNotice()
                             recordingAction = (recordingAction == action) ? nil : action
                         },
                         onReset: {
+                            let previous = preferences.shortcuts
                             if recordingAction == action { recordingAction = nil }
-                            notice = nil
                             preferences.resetShortcut(action)
+                            setNotice(
+                                .applied(message: "已恢复「\(action.title)」为默认 \(action.defaultBinding.displayText)", undoConfiguration: previous),
+                                autoDismissSeconds: 5.0
+                            )
                         }
                     )
                     if idx < actions.count - 1 {
@@ -193,18 +271,84 @@ public struct SettingsView: View {
             return true
         case .rejected(let message):
             recordingAction = nil
-            notice = .rejected(message)
+            setNotice(.rejected(action: action, message: message))
             return true
         case .captured(let candidate):
             recordingAction = nil
+            if candidate == preferences.binding(for: action) {
+                setNotice(.info("「\(action.title)」当前已是 \(candidate.displayText)"), autoDismissSeconds: 3.0)
+                return true
+            }
             let conflicts = preferences.conflicts(for: candidate, assigningTo: action)
             if conflicts.isEmpty {
-                notice = nil
-                _ = preferences.setShortcut(candidate, for: action)
+                let previous = preferences.shortcuts
+                if preferences.setShortcut(candidate, for: action) {
+                    setNotice(
+                        .applied(message: "已将「\(action.title)」设为 \(candidate.displayText)", undoConfiguration: previous),
+                        autoDismissSeconds: 5.0
+                    )
+                } else {
+                    setNotice(.rejected(action: action, message: "未能应用该按键，请重试或换用其他按键"))
+                }
             } else {
-                notice = .conflict(action: action, binding: candidate, conflicts: conflicts)
+                setNotice(.conflict(action: action, binding: candidate, conflicts: conflicts))
             }
             return true
+        }
+    }
+
+    private func restoreShortcutConfiguration(_ target: WorkbenchShortcutConfiguration) {
+        recordingAction = nil
+        preferences.resetAllShortcuts()
+        let desired = WorkbenchShortcutAction.allCases.compactMap { action -> (WorkbenchShortcutAction, ShortcutBinding)? in
+            guard target.isCustomized(action) else { return nil }
+            return (action, target.binding(for: action))
+        }
+        var remaining = desired
+        for _ in 0..<2 where !remaining.isEmpty {
+            var deferred: [(WorkbenchShortcutAction, ShortcutBinding)] = []
+            for (action, binding) in remaining {
+                if !preferences.setShortcut(binding, for: action) {
+                    deferred.append((action, binding))
+                }
+            }
+            remaining = deferred
+        }
+        for (action, binding) in remaining {
+            _ = preferences.assignShortcutResolvingConflicts(binding, for: action)
+        }
+        if preferences.shortcuts == target {
+            setNotice(.info("已撤销上次快捷键修改"), autoDismissSeconds: 3.0)
+        } else {
+            setNotice(.info("已尽可能恢复原快捷键配置"), autoDismissSeconds: 4.0)
+        }
+    }
+
+    private func setNotice(_ next: RecorderNotice, autoDismissSeconds: Double? = nil) {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        notice = next
+        guard let seconds = autoDismissSeconds, seconds > 0 else { return }
+        let delayNs = UInt64(seconds * 1_000_000_000)
+        noticeDismissTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, notice == next else { return }
+            notice = nil
+            noticeDismissTask = nil
+        }
+    }
+
+    private func clearNotice() {
+        noticeDismissTask?.cancel()
+        noticeDismissTask = nil
+        if notice != nil { notice = nil }
+    }
+
+    private static func accentTooltip(for accent: ClipSpeechAccent) -> String {
+        switch accent {
+        case .british: "英式发音与 IPA 音标（en-GB）"
+        case .american: "美式发音与 IPA 音标（en-US）"
+        case .australian: "澳式发音与音标（en-AU）"
         }
     }
 }
@@ -221,6 +365,14 @@ private struct ShortcutSettingRow: View {
     @State private var isRowHovered = false
     @State private var isPillHovered = false
 
+    private var pillTooltip: String {
+        if isRecording { return "按下目标按键完成录制，按 Esc 取消" }
+        var parts = ["点击修改「\(action.title)」快捷键"]
+        if isCustomized { parts.append("默认 \(action.defaultBinding.displayText)") }
+        if action.requiresTypingSafeBinding { parts.append("输入时生效，需组合键或 Tab/功能键") }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         HStack(alignment: .center, spacing: DS.Space.s4) {
@@ -233,6 +385,7 @@ private struct ShortcutSettingRow: View {
                     .font(DS.Font.body)
                     .foregroundStyle(DS.Color.inkSecondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
             Spacer(minLength: DS.Space.s4)
@@ -242,7 +395,7 @@ private struct ShortcutSettingRow: View {
                     DSIconButton(
                         .rotateRight,
                         label: "恢复「\(action.title)」默认快捷键",
-                        tooltip: "恢复默认",
+                        tooltip: "恢复默认（\(action.defaultBinding.displayText)）",
                         layout: .compactSlot,
                         iconSize: .inline,
                         action: onReset
@@ -259,18 +412,26 @@ private struct ShortcutSettingRow: View {
                     let borderColor: Color = isRecording ? DS.Color.accent : DS.Color.hairline
                     let borderWidth: CGFloat = isRecording ? 1.5 : 1
 
-                    Text(isRecording ? "按下按键…" : binding.displayText)
-                        .font(isRecording ? DS.Font.bodyStrong : DS.Font.bodyStrongTabular)
-                        .foregroundStyle(isRecording ? DS.Color.accent : DS.Color.ink)
-                        .lineLimit(1)
-                        .padding(.horizontal, DS.Space.s3)
-                        .frame(minWidth: 72, minHeight: DS.Space.buttonHeight)
-                        .background(shape.fill(fill))
-                        .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
-                        .contentShape(shape)
-                        .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPillHovered)
+                    HStack(spacing: DS.Space.s1) {
+                        if isCustomized && !isRecording {
+                            Circle()
+                                .fill(DS.Color.accent)
+                                .frame(width: DS.Space.s1, height: DS.Space.s1)
+                        }
+                        Text(isRecording ? "按下按键…" : binding.displayText)
+                            .font(isRecording ? DS.Font.bodyStrong : DS.Font.bodyStrongTabular)
+                            .foregroundStyle(isRecording ? DS.Color.accent : DS.Color.ink)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, DS.Space.s3)
+                    .frame(minWidth: 96, minHeight: DS.Space.buttonHeight)
+                    .background(shape.fill(fill))
+                    .overlay(shape.strokeBorder(borderColor, lineWidth: borderWidth))
+                    .contentShape(shape)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPillHovered)
                 }
                 .dsTrackHover($isPillHovered)
+                .help(pillTooltip)
                 .accessibilityLabel(isRecording ? "正在录制「\(action.title)」快捷键" : "\(action.title)，当前快捷键 \(binding.displayText)")
             }
             .fixedSize()

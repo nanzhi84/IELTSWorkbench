@@ -390,6 +390,17 @@ class TestSettingsAndShortcutContracts:
         # Verify all typing-sensitive callers pass isTextInputFocused defensively and SettingsView passes `for: action`.
         settings_raw = (SETTINGS_DIR / "SettingsView.swift").read_text(encoding="utf-8")
         assert "captureBinding(from: event, for: action)" in settings_raw
+        for tok in (
+            "recordingGuidanceBanner(",
+            "键位规则说明",
+            "DSInlineDisclosure(",
+            "restoreShortcutConfiguration(",
+            '"撤销"',
+            '"重新录制"',
+            "minWidth: 96",
+            "accentTooltip",
+        ):
+            assert tok in settings_raw, f"SettingsView missing Stage 1 UX token: {tok}"
         assert "matchesCancel(event, isTextInputFocused:" in verification_sprint
         assert "matchesBlankSwitch(event, isTextInputFocused:" in verification_sprint
         assert "matchesCancel(event, isTextInputFocused:" in (CLIPS_DIR / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
