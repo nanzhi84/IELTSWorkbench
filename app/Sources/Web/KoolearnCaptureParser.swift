@@ -16,6 +16,11 @@ internal enum WebSharedJSON {
         return host == "koolearn.com" || host.hasSuffix(".koolearn.com")
     }
 
+    static func canonicalPracticeHost(_ rawHost: String) -> String {
+        let h = rawHost.lowercased()
+        return h == "ielts.koolearn.com" ? "liuxue.koolearn.com" : h
+    }
+
     static func isHTTPURL(_ url: URL) -> Bool { ["https", "http"].contains(url.scheme?.lowercased() ?? "") }
     static func isURLCancelledError(_ error: Error) -> Bool {
         let ns = error as NSError
@@ -189,6 +194,7 @@ public struct CaptureParseResult: Sendable {
     public var parseMs: Double = 0
     public var parseSource: String? = nil
     public var parseMeta: [String: String] = [:]
+    public var canonicalIdentity: CaptureCanonicalIdentity? = nil
 }
 
 public enum KoolearnCaptureParser {
@@ -220,6 +226,11 @@ public enum KoolearnCaptureParser {
         let requestPassageKey: String
         let entityId: String
         let resultId: String
+        let queryParams: [String: String]
+
+        func query(_ keys: [String]) -> String? {
+            keys.firstMapped { queryParams[$0.lowercased()] }
+        }
     }
 
     private struct Envelope {
@@ -244,9 +255,6 @@ public enum KoolearnCaptureParser {
         "agent", "customer", "officer", "librarian", "speaker 1", "speaker 2", "speaker a", "speaker b",
     ]
     private static let sharedPoolTypes: Set<String> = ["heading", "matching", "summary_word_bank", "multi_mcq", "map"]
-    private static let inlineFormattingTagNames: Set<String> = [
-        "strong", "b", "em", "i", "u", "span", "sub", "sup", "mark", "font", "a", "small", "label",
-    ]
     private static let sensitiveHeaderKeys: Set<String> = [
         "cookie", "set-cookie", "authorization", "proxy-authorization",
     ]
@@ -272,9 +280,25 @@ public enum KoolearnCaptureParser {
     private static let objectiveImageHTMLKeys = ["stem", "content", "description", "describe", "questionStem", "materialStem", "prompt"]
     private static let objectiveDirectImageURLKeys = [
         "imageUrl", "image_url", "picUrl", "pic_url", "imgUrl", "img_url", "chartUrl", "chart_url",
+        "pictureUrl", "picture_url", "diagramUrl", "diagram_url",
     ]
     private static let objectiveImageArrayKeys = ["imageUrls", "image_urls"]
-    private static let resultIdQueryKeys = ["testResultId", "resultId", "test", "reportId"]
+    private static let resultIdQueryKeys = [
+        "testResultId", "test_result_id", "resultId", "result_id", "test", "reportId", "report_id",
+        "recordId", "record_id", "examId", "exam_id", "attemptId", "attempt_id",
+    ]
+    private static let bodyResultIdKeys = [
+        "testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id",
+        "recordId", "record_id", "examId", "exam_id", "attemptId", "attempt_id",
+    ]
+    private static let audioUrlKeys = [
+        "audioUrl", "audio_url", "audio", "audioSrc", "audio_src", "mp3Url", "mp3_url", "mp3",
+        "mediaUrl", "voiceUrl", "voice_url", "listenUrl", "listen_url",
+    ]
+    private static let nonEntityRouteSlugs: Set<String> = [
+        "answer", "result", "end", "lyric", "index", "list", "practice", "report",
+        "analysis", "detail", "test", "mock", "newmock", "paper", "practical",
+    ]
     private static let durationSecKeys = ["useTime", "use_time", "durationSec", "duration_sec"]
     private static let wordCountKeys = ["wordCount", "word_count"]
     private static let urlSkillTokens: [(String, [String])] = [
@@ -322,10 +346,6 @@ public enum KoolearnCaptureParser {
     private static let listeningPartRegex = rx("(?:(?:part|section)\\s*([1-4])|_[ps]([1-4])\\b)", .caseInsensitive)
     private static let headingTagRegex = rx(#"<h([1-3])\b[^>]*>([\s\S]*?)</h\1>"#, .caseInsensitive)
     private static let sectionLabelHeadingRegex = rx(#"^(?:reading\s+)?passage\s*\d+\s*[:.\-–—]?$"#, .caseInsensitive)
-    private static let blockSplitRegexes: [NSRegularExpression] = [
-        #"<br\s*/?>"#, #"</(?:p|div|li|blockquote|tr|h[1-6]|section|article)>"#,
-        #"<(?:p|div|li|blockquote|tr|h[1-6]|section|article)\b[^>]*>"#,
-    ].compactMap { rx($0, .caseInsensitive) }
     private static let boldParagraphLabelRegex = rx(
         #"^\s*(?:<(?:strong|b|span|em)\b[^>]*>\s*)+(?:(?:Paragraph|Section)\s+)?([A-Z])(?:\s*[.\):–—])?\s*(?:</(?:strong|b|span|em)>\s*)+([\s\S]*)$"#
     )
@@ -339,7 +359,7 @@ public enum KoolearnCaptureParser {
     private static let audioUrlExtRegex = rx(#"\.(mp3|m4a|aac|wav|ogg)(\?|#|$)"#, .caseInsensitive)
     private static let audioSrcTagRegex = rx(#"<(?:audio|source)\b[^>]*\bsrc\s*=\s*["']([^"']+)["']"#, .caseInsensitive)
     private static let imgTagFullRegex = rx(#"<img\b[^>]*>"#, .caseInsensitive)
-    private static let imgDataSrcAttrRegex = rx(#"(?:[\s/"'])data-(?:src|original)\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
+    private static let imgDataSrcAttrRegex = rx(#"(?:[\s/"'])data-(?:src|original|lazy-src)\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
     private static let imgSrcAttrRegex = rx(#"(?:[\s/"'])src\s*=\s*(?:"([^"]+)"|'([^']+)'|((?:[^\s"'<>`/]|/(?!>))+))"#, .caseInsensitive)
     private static let imgAltJunkRegex = rx(#"\balt\s*=\s*["'][^"']*(?:vip|会员|二维码|扫码|icon|logo)[^"']*["']"#, .caseInsensitive)
     private static let junkImageUrlRegex = rx(
@@ -347,11 +367,11 @@ public enum KoolearnCaptureParser {
         .caseInsensitive
     )
     private static let writeReportIdRegex = rx("/write/report/([a-zA-Z0-9_-]+)", .caseInsensitive)
+    private static let objectivePathResultIdRegex = rx(#"/ielts/(?:listen|read)/(?:result|report|analysis|detail)/([a-zA-Z0-9_-]+)(?:\.(?:html|json))?(?:/|$)"#, .caseInsensitive)
     private static let trailingQuestionAnchorRegex = rx(#"\s+\d{1,2}\s+(?:Paragraph|Section|[A-Z])"#)
     private static let scriptStyleBlockRegex = rx(#"<(script|style|noscript|template)\b[\s\S]*?</\1>"#, .caseInsensitive)
     private static let tableCellSeparatorRegex = rx(#"</t[dh]>\s*<t[dh]\b[^>]*>"#, .caseInsensitive)
     private static let tableRowEndRegex = rx(#"</tr>"#, .caseInsensitive)
-    private static let htmlBreakTagRegex = rx(#"<br\s*/?>|</(?:p|div|li|blockquote|h[1-6]|tr)>"#, .caseInsensitive)
     private static let writingCodeNormalizeRegex = rx(
         #"(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?(?:ielts[-_]+(?:app[-_]+)?)?(?<![A-Za-z0-9])C0*(\d{1,2})[-_\s]*(?:(?:xz|writ(?:e|ing))[-_\s]+)?T0*(\d{1,2})[-_\s]*(?:Task\s*|T)([12])(?![A-Za-z0-9])"#,
         .caseInsensitive
@@ -505,9 +525,9 @@ public enum KoolearnCaptureParser {
         )
         let resolvedSkillHint = resolveSkillHint(explicit: root.lower("skill_hint"), sourceUrl: sourceUrl, pageTitle: pageTitle, dom: dom)
         let routeCtx = root.dict("route_context")
-        let routeComps = URLComponents(string: sourceUrl)
+        let routeQuery = parseQueryParams(from: sourceUrl)
         func routeToken(_ ctxKey: String, _ queryKeys: [String] = []) -> String {
-            let fb = queryKeys.isEmpty ? nil : routeComps.flatMap { extractQueryValue(from: $0, keys: queryKeys) }
+            let fb = queryKeys.isEmpty ? nil : queryKeys.firstMapped { routeQuery[$0.lowercased()] }
             return (routeCtx?.str(ctxKey) ?? fb ?? "").webLowerTrimmed
         }
         let routePassageKey = (routeCtx?.str("passage_key") ?? "").lowercased()
@@ -528,7 +548,8 @@ public enum KoolearnCaptureParser {
                 draft: draft, sourceUrl: sourceUrl, pageKind: canonicalPageKind(for: draft, fallback: resolvedSkillHint),
                 outerFingerprint: sourceFingerprint, diagnostics: collector.items,
                 bridgeTelemetry: bridgeTelemetry, parseMs: elapsedMs(),
-                parseSource: parseSource, parseMeta: [:]
+                parseSource: parseSource, parseMeta: [:],
+                canonicalIdentity: CaptureCanonicalIdentity.compute(for: draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
             )
         }
         if let writing = parseStructuredWriting(envelope: envelope) {
@@ -746,7 +767,11 @@ public enum KoolearnCaptureParser {
     }
 
     private static func parseStructuredObjective(envelope: Envelope) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
-        if let direct = envelope.networkCache.reversed().firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) }) {
+        if let direct = envelope.orderedCache.firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) })
+            ?? envelope.networkCache.reversed().firstMapped({ entry in
+                if !envelope.routeResultId.isEmpty && !entry.resultId.isEmpty && entry.resultId != envelope.routeResultId { return nil }
+                return parseDirectObjectiveEntry(entry: entry, envelope: envelope)
+            }) {
             return (direct, "api_direct")
         }
         var splitReject = "unknown"
@@ -811,7 +836,9 @@ public enum KoolearnCaptureParser {
 
     private static func parseDirectObjectiveEntry(entry: CacheEntry, envelope: Envelope) -> CapturedObjectiveTestDraft? {
         guard let bodyDict = entry.bodyDict else { return nil }
-        let payload = unwrapDataObject(bodyDict)
+        let basePayload = unwrapDataObject(bodyDict)
+        let nestedPayload = ["testResultInfo", "resultInfo", "result", "report"].firstMapped { basePayload.dict($0) }
+        let payload = extractQuestionArray(from: basePayload) != nil ? basePayload : (nestedPayload ?? basePayload)
         guard let rawQuestions = extractQuestionArray(from: payload), !rawQuestions.isEmpty,
               let skill = resolveObjectiveSkill(
                   explicit: payload.firstStr(["skill", "subject"]) ?? bodyDict.str("skill"),
@@ -1154,9 +1181,10 @@ public enum KoolearnCaptureParser {
         let maxPart = skill == .listening ? 4 : 3
         var breakdown: [String: Int] = [:]
         for item in classified where (1...maxPart).contains(item.part) { breakdown["p\(item.part)", default: 0] += item.isCorrect ? 1 : 0 }
-        let digest = classified.map { "\($0.qNum):\($0.userAnswer):\($0.correctAnswer)" }.joined(separator: "|")
+        let digest = CaptureCanonicalIdentity.objectiveContentDigest(skill: skill, items: classified)
+        let normTitle = (cleanTestNameCandidate(testName) ?? cleanWhitespace(testName)).lowercased()
         let fp = resolveCaptureFingerprint(
-            envelope: envelope, skillTag: skill.rawValue, fallbackSeed: "\(skill.rawValue)::\(testName)::\(rawScore)::\(digest)"
+            envelope: envelope, skillTag: skill.rawValue, fallbackSeed: "\(skill.rawValue)::\(normTitle)::\(digest)"
         )
         return CapturedObjectiveTestDraft(
             skill: skill, testName: testName, practicedDate: todayISODateFast(),
@@ -1250,7 +1278,7 @@ public enum KoolearnCaptureParser {
             }
             if entry.lowerURL.contains("recordingwall/studentlist") {
                 let qKeys = ["childQuestionCode", "questionCode", "parentQuestionCode"]
-                let childCode = cleanWhitespace(queryValue(in: entry.url, keys: qKeys) ?? entry.requestBody?.firstNonEmpty(qKeys) ?? "")
+                let childCode = cleanWhitespace(entry.query(qKeys) ?? entry.requestBody?.firstNonEmpty(qKeys) ?? "")
                 guard !childCode.isEmpty, let resultList = bodyDict.dict("data")?.dictArray("resultList"),
                       let sel = selectBestStudentListItem(
                           from: resultList, preferredLocalDate: fingerprintDateHint, baseURL: envelope.sourceUrl
@@ -1307,7 +1335,7 @@ public enum KoolearnCaptureParser {
         var orderLabelName: String?
         for entry in orderedCache where entry.lowerURL.contains("orderquestionlist") {
             guard !hasSpeakingPassageConflict(entry, envelope: envelope) else { continue }
-            let parentLabelId = (queryValue(in: entry.url, keys: ["parentLabelId", "labelId", "id"]) ?? entry.entityId).webLowerTrimmed
+            let parentLabelId = (entry.query(["parentLabelId", "labelId", "id"]) ?? entry.entityId).webLowerTrimmed
             guard (envelope.routeEntityId.isEmpty || parentLabelId.isEmpty || parentLabelId == envelope.routeEntityId),
                   let bodyDict = entry.bodyDict, statusOK(bodyDict), let dataArr = bodyDict.dictArray("data") else { continue }
             for group in dataArr {
@@ -1560,7 +1588,7 @@ public enum KoolearnCaptureParser {
         let entityId = !envelope.routeEntityId.isEmpty ? envelope.routeEntityId
             : (seeds.first(where: { !$0.meta.questionId.isEmpty })?.meta.questionId
                 ?? seeds.first(where: { !$0.meta.parentCode.isEmpty })?.meta.parentCode.lowercased()
-                ?? "h\(fnv1a64Hex(envelope.sourceUrl))")
+                ?? "h\(CaptureCanonicalIdentity.fnv1a64Hex(CaptureCanonicalIdentity.canonicalSourceURL(envelope.sourceUrl, normalizeHost: WebSharedJSON.canonicalPracticeHost)))")
         let captureFingerprint = fpTrimmed.lowercased().hasPrefix("koolearn:speaking:")
             ? fpTrimmed : "koolearn:speaking:\(isPart23 ? "part23" : "q"):\(entityId):\(practicedDate)"
         let speakingParseSource: String = (recordingSource == "dom_fallback" || seedSource == "dom_fallback")
@@ -1643,13 +1671,57 @@ public enum KoolearnCaptureParser {
 
     private static func parseISO8601EpochMilliseconds(_ raw: String) -> Int64? {
         let trimmed = raw.webTrimmed
-        guard !trimmed.isEmpty else { return nil }
-        let fmt = ISO8601DateFormatter()
-        for opts: ISO8601DateFormatter.Options in [[.withInternetDateTime, .withFractionalSeconds], [.withInternetDateTime]] {
-            fmt.formatOptions = opts
-            if let date = fmt.date(from: trimmed) { return Int64((date.timeIntervalSince1970 * 1000.0).rounded()) }
+        let b = Array(trimmed.utf8)
+        let n = b.count
+        guard n >= 19, b[4] == 0x2D, b[7] == 0x2D, (b[10] == 0x54 || b[10] == 0x74 || b[10] == 0x20),
+              b[13] == 0x3A, b[16] == 0x3A else { return nil }
+        @inline(__always) func d2(_ i: Int) -> Int? {
+            let a = Int(b[i]) - 48, c = Int(b[i + 1]) - 48
+            return (0...9).contains(a) && (0...9).contains(c) ? (a * 10 + c) : nil
         }
-        return nil
+        guard let yHi = d2(0), let yLo = d2(2), let mo = d2(5), let day = d2(8),
+              let hr = d2(11), let mn = d2(14), let sc = d2(17) else { return nil }
+        let yr = yHi * 100 + yLo
+        guard (1970...9999).contains(yr), (1...12).contains(mo), (1...31).contains(day),
+              (0...23).contains(hr), (0...59).contains(mn), (0...60).contains(sc) else { return nil }
+        var idx = 19
+        var fracMs: Int64 = 0
+        if idx < n && (b[idx] == 0x2E || b[idx] == 0x2C) {
+            idx += 1
+            var mul: Int64 = 100
+            var sawDigit = false
+            while idx < n && (0x30...0x39).contains(b[idx]) {
+                sawDigit = true
+                if mul > 0 { fracMs += Int64(b[idx] - 48) * mul; mul /= 10 }
+                idx += 1
+            }
+            if !sawDigit { return nil }
+        }
+        var tzOffsetSec: Int64 = 0
+        if idx < n {
+            if b[idx] == 0x5A || b[idx] == 0x7A {
+                idx += 1
+            } else if b[idx] == 0x2B || b[idx] == 0x2D {
+                let sign: Int64 = b[idx] == 0x2B ? 1 : -1
+                idx += 1
+                guard idx + 2 <= n, let tzh = d2(idx) else { return nil }
+                idx += 2
+                if idx < n && b[idx] == 0x3A { idx += 1 }
+                let tzm: Int
+                if idx + 2 <= n, let m = d2(idx) { tzm = m; idx += 2 } else { tzm = 0 }
+                guard (0...23).contains(tzh), (0...59).contains(tzm) else { return nil }
+                tzOffsetSec = sign * Int64(tzh * 3600 + tzm * 60)
+            } else { return nil }
+        }
+        guard idx == n else { return nil }
+        let y = Int64(yr) - (mo <= 2 ? 1 : 0)
+        let era = (y >= 0 ? y : y - 399) / 400
+        let yoe = y - era * 400
+        let doy = (153 * Int64(mo + (mo > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        let days = era * 146_097 + doe - 719_468
+        let totalSec = days * 86_400 + Int64(hr * 3600 + mn * 60 + min(sc, 59)) - tzOffsetSec
+        return totalSec * 1000 + fracMs
     }
 
     private static func selectBestStudentListItem(
@@ -1905,12 +1977,8 @@ public enum KoolearnCaptureParser {
     private static func writingFallbackFingerprintSeed(
         envelope: Envelope, promptText: String, essayText: String, testName: String
     ) -> String {
-        let nonEntitySlugs: Set<String> = [
-            "answer", "result", "end", "lyric", "index", "list", "practice", "report",
-            "analysis", "test", "mock", "newmock", "paper", "practical",
-        ]
         let questionKey: String
-        if !envelope.routeEntityId.isEmpty && !nonEntitySlugs.contains(envelope.routeEntityId) {
+        if !envelope.routeEntityId.isEmpty && !nonEntityRouteSlugs.contains(envelope.routeEntityId) {
             questionKey = "q:\(envelope.routeEntityId)"
         } else if !envelope.routeSerialNumber.isEmpty {
             questionKey = "code:\(envelope.routeSerialNumber)"
@@ -2068,7 +2136,7 @@ public enum KoolearnCaptureParser {
             if titleSerialNumber == nil {
                 let entitySerial = (!entry.entityId.isEmpty
                     && (entry.entityId.contains("ielts") || entry.entityId.contains("_"))) ? entry.entityId : nil
-                titleSerialNumber = queryValue(in: entry.url, keys: ["questionCode", "serialNumber"]) ?? entitySerial
+                titleSerialNumber = entry.query(["questionCode", "serialNumber"]) ?? entitySerial
             }
             guard let body = entry.bodyDict else { continue }
             if isQ { absorbAndExtract(unwrapDataObject(body)) }
@@ -2200,7 +2268,7 @@ public enum KoolearnCaptureParser {
                 let uCheck = unwrapDataObject(body)
                 let qCheck = uCheck.dict("questionInfo") ?? uCheck
                 let entryCode = (qCheck.firstStr(["serialNumber", "questionCode"])
-                    ?? queryValue(in: entry.url, keys: ["questionCode"]) ?? "").webLowerTrimmed
+                    ?? entry.query(["questionCode"]) ?? "").webLowerTrimmed
                 if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber {
                     conflictingSerialFiltered += 1
                     continue
@@ -2432,9 +2500,13 @@ public enum KoolearnCaptureParser {
     }
 
     private static func extractResultGroupArray(from body: [String: Any]) -> [[String: Any]] {
-        let keys = ["testResultProcessVos", "list", "results", "resultList", "childResults", "items"]
-        return body.dictArray("data")
-            ?? [body.dict("data"), body].compactMap { $0 }.firstMapped { $0.firstDictArray(keys) } ?? []
+        let keys = ["testResultProcessVos", "userResultList", "list", "results", "resultList", "childResults", "items"]
+        if let arr = body.dictArray("data") { return arr }
+        let data = body.dict("data")
+        let containers = [
+            data, data?.dict("testResultInfo"), data?.dict("resultInfo"), data?.dict("result"), data?.dict("report"), body,
+        ].compactMap { $0 }
+        return containers.firstMapped { $0.firstDictArray(keys) } ?? []
     }
 
     private static func extractKoolearnChildren(from root: [String: Any]) -> [[String: Any]] {
@@ -2764,9 +2836,68 @@ public enum KoolearnCaptureParser {
         )
     }
 
+    private static func replaceBlockTagsWithNewlines(_ html: String) -> String {
+        guard html.utf8.contains(0x3C) else { return html }
+        func run(_ buf: UnsafeBufferPointer<UInt8>) -> String {
+            let n = buf.count
+            var out: [UInt8] = []
+            out.reserveCapacity(n)
+            var i = 0
+            while i < n {
+                if buf[i] != 0x3C {
+                    out.append(buf[i])
+                    i += 1
+                    continue
+                }
+                var close = i + 1
+                while close < n && buf[close] != 0x3E { close += 1 }
+                if close == n {
+                    out.append(contentsOf: buf[i..<n])
+                    break
+                }
+                let isClosing = (i + 1 < close && buf[i + 1] == 0x2F)
+                let nameStart = isClosing ? i + 2 : i + 1
+                var p = nameStart
+                var packed: UInt64 = 0
+                var len = 0
+                while p < close {
+                    let c = buf[p]
+                    let isAlpha = (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c)
+                    let isDigit = (0x30...0x39).contains(c)
+                    if isAlpha || (len == 1 && isDigit) {
+                        if len < 8 { packed = (packed << 8) | UInt64(isAlpha ? (c | 0x20) : c) }
+                        len += 1
+                        p += 1
+                    } else { break }
+                }
+                let boundary = p == close || !isASCIIWordByte(buf[p])
+                let isBlock: Bool
+                if boundary && len > 0 {
+                    if len == 10 && packed == 0x626C6F636B71756F && buf[nameStart + 8] | 0x20 == 0x74 && buf[nameStart + 9] | 0x20 == 0x65 {
+                        isBlock = true
+                    } else if len <= 7 {
+                        switch packed {
+                        case 0x6272: isBlock = !isClosing
+                        case 0x70, 0x646976, 0x6C69, 0x7472, 0x6831, 0x6832, 0x6833, 0x6834, 0x6835, 0x6836,
+                             0x73656374696F6E, 0x61727469636C65:
+                            isBlock = true
+                        default:
+                            isBlock = false
+                        }
+                    } else { isBlock = false }
+                } else { isBlock = false }
+                if isBlock { out.append(0x0A) } else { out.append(contentsOf: buf[i...close]) }
+                i = close + 1
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+        if let res = html.utf8.withContiguousStorageIfAvailable(run) { return res }
+        let arr = Array(html.utf8)
+        return arr.withUnsafeBufferPointer(run)
+    }
+
     private static func splitHTMLIntoPreservedLines(_ html: String) -> [(explicitLabel: String?, text: String)] {
-        var normalized = normalizeNewlines(html)
-        for regex in blockSplitRegexes { normalized = regexReplace(regex, in: normalized, with: "\n") }
+        let normalized = replaceBlockTagsWithNewlines(normalizeNewlines(html))
         return normalized.components(separatedBy: "\n").compactMap { chunk in
             let trimmedChunk = chunk.webTrimmed
             guard !trimmedChunk.isEmpty else { return nil }
@@ -2932,10 +3063,9 @@ public enum KoolearnCaptureParser {
     }
 
     private static func extractAudioUrl(from obj: [String: Any], baseURL: String? = nil) -> String {
-        let audioKeys = ["audioUrl", "audio_url", "audio", "mp3Url", "mp3_url", "mediaUrl", "voiceUrl", "listenUrl"]
         let containers = nestedMaterialContainers(from: obj, includeAudioInfo: true)
         var foundUrl = containers.firstMapped { c -> String? in
-            if let hit = audioKeys.firstMapped({ normalizeAudioURL(c.str($0), baseURL: baseURL) }) { return hit }
+            if let hit = audioUrlKeys.firstMapped({ normalizeAudioURL(c.str($0), baseURL: baseURL) }) { return hit }
             if let cand = normalizeAudioURL(c.firstStr(["url", "src"]), baseURL: baseURL),
                regexMatches(audioUrlExtRegex, in: cand) { return cand }
             return nil
@@ -2943,7 +3073,7 @@ public enum KoolearnCaptureParser {
         if foundUrl.isEmpty {
             let roots = [obj, obj.dict("question"), obj.dict("material")].compactMap { $0 }
             foundUrl = roots.firstMapped {
-                $0.dict("audioInfo").flatMap { normalizeAudioURL($0.firstStr(["url", "src", "audioUrl", "mp3Url"]), baseURL: baseURL) }
+                $0.dict("audioInfo").flatMap { normalizeAudioURL($0.firstStr(["url", "src", "audioUrl", "audio_url", "mp3Url", "mp3_url"]), baseURL: baseURL) }
             }
                 ?? obj.strArr("audio_urls").firstMapped { normalizeAudioURL($0, baseURL: baseURL) }
                 ?? roots.firstMapped {
@@ -2974,7 +3104,8 @@ public enum KoolearnCaptureParser {
         childOptionsByQNum: [Int: [QuestionOption]], childImageUrlsByQNum: [Int: [String]], baseURL: String? = nil
     ) -> (items: [CapturedQuestionDraft], materials: [PracticeMaterialDraft]) {
         let sortedItems = items.sorted { $0.qNum < $1.qNum }
-        let parts = Array(Set(sortedItems.map(\.part) + Array(partMaterialSeeds.keys))).sorted()
+        let itemsByPart = Dictionary(grouping: sortedItems, by: \.part)
+        let parts = Array(Set(itemsByPart.keys).union(partMaterialSeeds.keys)).sorted()
         var updatedItemsByQNum: [Int: CapturedQuestionDraft] = [:]
         var materials: [PracticeMaterialDraft] = []
         var usedAudioIdx = Set<Int>()
@@ -2994,7 +3125,7 @@ public enum KoolearnCaptureParser {
         }
 
         for (partOrderIdx, part) in parts.enumerated() {
-            let partItems = sortedItems.filter { $0.part == part }
+            let partItems = itemsByPart[part] ?? []
             var seed = partMaterialSeeds[part] ?? PartMaterialSeed()
 
             if seed.contentBlocks.isEmpty && !domTranscripts.isEmpty {
@@ -3045,8 +3176,9 @@ public enum KoolearnCaptureParser {
                 let existingMats = seed.explicitGroups.isEmpty ? []
                     : [PracticeMaterial(id: 0, logId: 0, part: part, questionGroups: seed.explicitGroups)]
                 let recovered = LegacyReviewRecovery.recoverGroups(for: proxies, existingMaterials: existingMats)
+                let membersByGroup = Dictionary(grouping: partItems, by: { recovered.groupIndexByQNum[$0.qNum] ?? -1 })
                 partGroups = recovered.groups.map { group in
-                    let members = partItems.filter { recovered.groupIndexByQNum[$0.qNum] == group.groupIndex }
+                    let members = membersByGroup[group.groupIndex] ?? []
                     var resolvedOptions = group.options
                     if resolvedOptions.isEmpty && sharedPoolTypes.contains(group.questionType) {
                         if let pool = members.compactMap({ childOptionsByQNum[$0.qNum] }).first(where: { !$0.isEmpty }) {
@@ -3154,17 +3286,17 @@ public enum KoolearnCaptureParser {
         return list.compactMap { item in
             guard item["body"] != nil else { return nil }
             let url = item.str("url") ?? ""
-            let comps = URLComponents(string: url)
+            let qParams = parseQueryParams(from: url)
             let entityId = (item.str("entity_id")
-                ?? comps.flatMap { extractQueryValue(from: $0, keys: ["id", "paperId", "questionId"]) } ?? "").webLowerTrimmed
+                ?? ["id", "paperid", "questionid"].firstMapped { qParams[$0] } ?? "").webLowerTrimmed
             let resultId = (item.str("result_id")
-                ?? comps.flatMap { extractQueryValue(from: $0, keys: resultIdQueryKeys) }
-                ?? "").webLowerTrimmed
+                ?? resultIdQueryKeys.firstMapped { qParams[$0.lowercased()] } ?? "").webLowerTrimmed
             return CacheEntry(
                 url: url, lowerURL: url.lowercased(), method: (item.str("method") ?? "GET").uppercased(),
                 timestamp: item.str("timestamp") ?? "", bodyDict: item["body"] as? [String: Any],
                 requestBody: item.dict("request_body"), passageKey: item.lower("passage_key"),
-                requestPassageKey: item.lower("request_passage_key"), entityId: entityId, resultId: resultId
+                requestPassageKey: item.lower("request_passage_key"), entityId: entityId, resultId: resultId,
+                queryParams: qParams
             )
         }
     }
@@ -3239,31 +3371,96 @@ public enum KoolearnCaptureParser {
 
     private static func resolveCaptureFingerprint(envelope: Envelope, skillTag: String, fallbackSeed: String) -> String {
         let explicit = envelope.sourceFingerprint.webTrimmed
-        if !explicit.isEmpty { return explicit }
-        if let comps = URLComponents(string: envelope.sourceUrl) {
-            if let id = extractQueryValue(from: comps, keys: resultIdQueryKeys) {
-                return "koolearn:\(skillTag):result:\(id)"
+        let lowerExplicit = explicit.lowercased()
+        let isExplicitHash = lowerExplicit.contains(":hash:")
+        if !explicit.isEmpty && !isExplicitHash { return explicit }
+        let writingQual: String = {
+            guard skillTag == "writing", !explicit.isEmpty else { return "" }
+            let parts = explicit.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count >= 5 {
+                let tail = parts[4...].joined(separator: ":")
+                if tail == "task1" || tail == "task2" || tail.hasPrefix("q:") { return ":\(tail)" }
             }
-            if let reportID = firstCapturedGroup(from: writeReportIdRegex, in: comps.path)?.webTrimmed, !reportID.isEmpty {
-                return "koolearn:\(skillTag):report:\(reportID)"
-            }
+            return ""
+        }()
+        if let id = queryValue(in: envelope.sourceUrl, keys: resultIdQueryKeys) {
+            return "koolearn:\(skillTag):result:\(id)\(writingQual)"
         }
-        for entry in envelope.networkCache.reversed() {
+        let urlPath = urlPathComponent(from: envelope.sourceUrl)
+        if let reportID = firstCapturedGroup(from: writeReportIdRegex, in: urlPath)?.webTrimmed,
+           !reportID.isEmpty, !nonEntityRouteSlugs.contains(reportID.lowercased()) {
+            return "koolearn:\(skillTag):report:\(reportID)\(writingQual)"
+        }
+        if (skillTag == "listening" || skillTag == "reading"),
+           let pathID = firstCapturedGroup(from: objectivePathResultIdRegex, in: urlPath)?.webTrimmed,
+           !pathID.isEmpty, !nonEntityRouteSlugs.contains(pathID.lowercased()) {
+            return "koolearn:\(skillTag):result:\(pathID)"
+        }
+        let isMockWriting = skillTag == "writing" && isMockMultiPartURL(envelope.sourceUrl)
+        for entry in envelope.orderedCache {
+            if skillTag == "writing" {
+                let u = entry.lowerURL
+                if u.contains("gettestresultinfobyresultid") || u.contains("listtestresult") { continue }
+                let allowed = isMockWriting || isWritingNoteEndpoint(u) || u.contains("writemodelessay")
+                    || u.contains("getmockreport") || u.contains("/write/") || u.contains("/writing/")
+                if !allowed { continue }
+            }
             if let bodyDict = entry.bodyDict {
                 let dicts = [unwrapDataObject(bodyDict), bodyDict]
-                let idKeys = ["testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id"]
-                if let id = firstNonEmptyString(in: dicts, keys: idKeys) { return "koolearn:\(skillTag):result:\(id)" }
+                if let id = firstNonEmptyString(in: dicts, keys: bodyResultIdKeys) {
+                    return "koolearn:\(skillTag):result:\(id)\(writingQual)"
+                }
                 if let noteID = firstNonEmptyString(in: dicts, keys: ["writingNoteId", "writing_note_id"]) {
                     return "koolearn:\(skillTag):note:\(noteID)"
                 }
             }
-            if let apiID = queryValue(in: entry.url, keys: ["testResultId", "resultId"]) { return "koolearn:\(skillTag):result:\(apiID)" }
+            if let apiID = entry.query(bodyResultIdKeys) {
+                return "koolearn:\(skillTag):result:\(apiID)\(writingQual)"
+            }
         }
-        return "koolearn:\(skillTag):hash:\(fnv1a64Hex(fallbackSeed))"
+        return explicit.isEmpty ? "koolearn:\(skillTag):hash:\(CaptureCanonicalIdentity.fnv1a64Hex(fallbackSeed))" : explicit
+    }
+
+    private static func urlPathComponent(from rawURL: String) -> String {
+        guard let schemeEnd = rawURL.range(of: "://") else {
+            return String(rawURL.split(whereSeparator: { $0 == "?" || $0 == "#" }).first ?? "")
+        }
+        let rest = rawURL[schemeEnd.upperBound...]
+        guard let slash = rest.firstIndex(of: "/") else { return "" }
+        let afterSlash = rest[slash...]
+        let end = afterSlash.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? afterSlash.endIndex
+        return String(afterSlash[..<end])
+    }
+
+    private static func parseQueryParams(from urlString: String) -> [String: String] {
+        guard let qIdx = urlString.firstIndex(of: "?") else { return [:] }
+        let afterQ = urlString[urlString.index(after: qIdx)...]
+        let querySlice = afterQ.firstIndex(of: "#").map { afterQ[..<$0] } ?? afterQ
+        guard !querySlice.isEmpty else { return [:] }
+        var out: [String: String] = [:]
+        for pair in querySlice.split(separator: "&", omittingEmptySubsequences: true) {
+            guard let eq = pair.firstIndex(of: "=") else { continue }
+            let rawK = pair[..<eq]
+            let rawV = pair[pair.index(after: eq)...]
+            guard !rawK.isEmpty, !rawV.isEmpty else { continue }
+            let kStr = rawK.contains("%") || rawK.contains("+")
+                ? (String(rawK).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String(rawK))
+                : String(rawK)
+            let lk = kStr.webLowerTrimmed
+            guard !lk.isEmpty, out[lk] == nil else { continue }
+            let vStr = rawV.contains("%") || rawV.contains("+")
+                ? (String(rawV).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String(rawV))
+                : String(rawV)
+            let trimmedV = vStr.webTrimmed
+            if !trimmedV.isEmpty { out[lk] = trimmedV }
+        }
+        return out
     }
 
     private static func queryValue(in urlString: String, keys: [String]) -> String? {
-        URLComponents(string: urlString).flatMap { extractQueryValue(from: $0, keys: keys) }
+        let params = parseQueryParams(from: urlString)
+        guard !params.isEmpty else { return nil }
+        return keys.firstMapped { params[$0.lowercased()] }
     }
 
     private static func extractQueryValue(from components: URLComponents, keys: [String]) -> String? {
@@ -3279,12 +3476,11 @@ public enum KoolearnCaptureParser {
     }
     private static func unwrapDataObject(_ dict: [String: Any]) -> [String: Any] { dict.dict("data") ?? dict }
     private static func extractQuestionArray(from dict: [String: Any]) -> [[String: Any]]? {
-        ["questions", "questionList", "items"].firstMapped { dict.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } }
-    }
-    private static func fnv1a64Hex(_ input: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        for byte in input.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
-        return String(format: "%016llx", hash)
+        let keys = ["questions", "questionList", "items"]
+        if let direct = keys.firstMapped({ dict.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } }) { return direct }
+        return ["testResultInfo", "resultInfo", "result", "report"].firstMapped { nestKey in
+            dict.dict(nestKey).flatMap { nested in keys.firstMapped { nested.dictArray($0).flatMap { $0.isEmpty ? nil : $0 } } }
+        }
     }
 
     private static func resolveSkillHint(explicit: String, sourceUrl: String, pageTitle: String, dom: [String: Any]) -> String {
@@ -3416,11 +3612,18 @@ public enum KoolearnCaptureParser {
     }
 
     private static func firstInt(in text: String) -> Int? {
-        var digits: [UInt8] = []
+        var value = 0
+        var saw = false
         for b in text.utf8 {
-            if (0x30...0x39).contains(b) { digits.append(b) } else if !digits.isEmpty { break }
+            if (0x30...0x39).contains(b) {
+                saw = true
+                let (mul, ov1) = value.multipliedReportingOverflow(by: 10)
+                let (add, ov2) = mul.addingReportingOverflow(Int(b - 0x30))
+                if ov1 || ov2 { return nil }
+                value = add
+            } else if saw { break }
         }
-        return digits.isEmpty ? nil : Int(String(decoding: digits, as: UTF8.self))
+        return saw ? value : nil
     }
 
     private static func countWords(_ text: String) -> Int { text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count }
@@ -3534,42 +3737,87 @@ public enum KoolearnCaptureParser {
         return result
     }
 
-    private static func stripHTMLTagsFast(_ text: String) -> String {
-        let utf8 = text.utf8
-        var out: [UInt8] = []
-        out.reserveCapacity(utf8.count)
-        var idx = utf8.startIndex
-        let end = utf8.endIndex
-        while idx < end {
-            guard utf8[idx] == 0x3C else {
-                out.append(utf8[idx])
-                idx = utf8.index(after: idx)
-                continue
+    private static func stripHTMLTagsFast(_ text: String, emitBlockNewlines: Bool = false) -> String {
+        func run(_ buf: UnsafeBufferPointer<UInt8>) -> String {
+            let n = buf.count
+            var out: [UInt8] = []
+            out.reserveCapacity(n)
+            var i = 0
+            while i < n {
+                guard buf[i] == 0x3C else {
+                    out.append(buf[i])
+                    i += 1
+                    continue
+                }
+                var close = i + 1
+                while close < n && buf[close] != 0x3E { close += 1 }
+                if close == n {
+                    out.append(contentsOf: buf[i..<n])
+                    break
+                }
+                let inner = i + 1
+                if inner == close {
+                    out.append(0x3C)
+                    out.append(0x3E)
+                    i = close + 1
+                    continue
+                }
+                let isClosing = buf[inner] == 0x2F
+                let nameStart = isClosing ? inner + 1 : inner
+                var p = nameStart
+                var packed: UInt64 = 0
+                var len = 0
+                while p < close {
+                    let c = buf[p]
+                    let isAlpha = (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c)
+                    let isDigit = (0x30...0x39).contains(c)
+                    if isAlpha || (len == 1 && isDigit) {
+                        if len < 8 { packed = (packed << 8) | UInt64(isAlpha ? (c | 0x20) : c) }
+                        len += 1
+                        p += 1
+                    } else { break }
+                }
+                let boundary = p == close || !isASCIIWordByte(buf[p])
+                if boundary && len > 0 {
+                    var isInline = false
+                    if len <= 6 {
+                        switch packed {
+                        case 0x62, 0x69, 0x75, 0x61, 0x656D, 0x737562, 0x737570,
+                             0x7370616E, 0x6D61726B, 0x666F6E74, 0x736D616C6C, 0x6C6162656C, 0x7374726F6E67:
+                            isInline = true
+                        default: break
+                        }
+                    }
+                    if !isInline {
+                        var isNewline = false
+                        if emitBlockNewlines {
+                            if !isClosing && len == 2 && packed == 0x6272 {
+                                isNewline = true
+                            } else if isClosing {
+                                if len == 10 && packed == 0x626C6F636B71756F
+                                    && (buf[nameStart + 8] | 0x20) == 0x74 && (buf[nameStart + 9] | 0x20) == 0x65 {
+                                    isNewline = true
+                                } else if len <= 3 {
+                                    switch packed {
+                                    case 0x70, 0x646976, 0x6C69, 0x7472, 0x6831, 0x6832, 0x6833, 0x6834, 0x6835, 0x6836:
+                                        isNewline = true
+                                    default: break
+                                    }
+                                }
+                            }
+                        }
+                        out.append(isNewline ? 0x0A : 0x20)
+                    }
+                } else {
+                    out.append(0x20)
+                }
+                i = close + 1
             }
-            var close = utf8.index(after: idx)
-            while close < end && utf8[close] != 0x3E { close = utf8.index(after: close) }
-            if close == end {
-                out.append(contentsOf: utf8[idx..<end])
-                break
-            }
-            let inner = utf8.index(after: idx)
-            if inner == close {
-                out.append(contentsOf: [0x3C, 0x3E])
-                idx = utf8.index(after: close)
-                continue
-            }
-            var p = utf8[inner] == 0x2F ? utf8.index(after: inner) : inner
-            var name: [UInt8] = []
-            while p < close && name.count < 8 && ((0x41...0x5A).contains(utf8[p]) || (0x61...0x7A).contains(utf8[p])) {
-                name.append(utf8[p] | 0x20)
-                p = utf8.index(after: p)
-            }
-            let isInline = !name.isEmpty && (p == close || !isASCIIWordByte(utf8[p]))
-                && inlineFormattingTagNames.contains(String(decoding: name, as: UTF8.self))
-            if !isInline { out.append(0x20) }
-            idx = utf8.index(after: close)
+            return String(decoding: out, as: UTF8.self)
         }
-        return String(decoding: out, as: UTF8.self)
+        if let res = text.utf8.withContiguousStorageIfAvailable(run) { return res }
+        let arr = Array(text.utf8)
+        return arr.withUnsafeBufferPointer(run)
     }
 
     @inline(__always)
@@ -3601,8 +3849,13 @@ public enum KoolearnCaptureParser {
         let normalizedRaw = normalizeQuestionType(rawType)
         if normalizedRaw == "tfng" { return "tfng" }
         let cleaned = cleanWhitespace(questionText)
-        func has(_ needle: String) -> Bool { asciiContainsCaseInsensitive(cleaned, lowerNeedle: needle) }
-        func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
+        if cleaned.isEmpty {
+            if normalizedRaw == "mcq" && answerCount >= 2 { return "multi_mcq" }
+            return !normalizedRaw.isEmpty ? normalizedRaw : (options.isEmpty ? "" : (answerCount >= 2 ? "multi_mcq" : "mcq"))
+        }
+        let lower = cleaned.lowercased()
+        @inline(__always) func has(_ needle: String) -> Bool { lower.contains(needle) }
+        @inline(__always) func hasAny(_ needles: [String]) -> Bool { needles.contains(where: has) }
         if hasAny(tfngNeedles) { return "tfng" }
         if normalizedRaw == "heading" || hasAny(headingNeedles) { return "heading" }
         if normalizedRaw == "multi_mcq" || (normalizedRaw == "mcq" && answerCount >= 2) || hasAny(multiMcqNeedles) { return "multi_mcq" }
@@ -3619,21 +3872,33 @@ public enum KoolearnCaptureParser {
     }
 
     private static func separateDigitBeforeBlankFast(_ text: String) -> String {
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-        guard n >= 4 else { return text }
-        var out: [UInt8] = []
-        out.reserveCapacity(n + 8)
-        var changed = false
-        for i in 0..<n {
-            out.append(bytes[i])
-            if (0x30...0x39).contains(bytes[i]), i + 3 < n,
-               bytes[i + 1] == 0x5F, bytes[i + 2] == 0x5F, bytes[i + 3] == 0x5F {
-                out.append(0x20)
-                changed = true
+        func run(_ buf: UnsafeBufferPointer<UInt8>) -> String? {
+            let n = buf.count
+            guard n >= 4 else { return nil }
+            var firstHit = -1
+            for i in 0..<(n - 3) {
+                if (0x30...0x39).contains(buf[i]) && buf[i + 1] == 0x5F && buf[i + 2] == 0x5F && buf[i + 3] == 0x5F {
+                    firstHit = i
+                    break
+                }
             }
+            guard firstHit >= 0 else { return nil }
+            var out: [UInt8] = []
+            out.reserveCapacity(n + 8)
+            out.append(contentsOf: buf[0...firstHit])
+            out.append(0x20)
+            for i in (firstHit + 1)..<n {
+                out.append(buf[i])
+                if (0x30...0x39).contains(buf[i]) && i + 3 < n
+                    && buf[i + 1] == 0x5F && buf[i + 2] == 0x5F && buf[i + 3] == 0x5F {
+                    out.append(0x20)
+                }
+            }
+            return String(decoding: out, as: UTF8.self)
         }
-        return changed ? String(decoding: out, as: UTF8.self) : text
+        if let res = text.utf8.withContiguousStorageIfAvailable(run) { return res ?? text }
+        let arr = Array(text.utf8)
+        return arr.withUnsafeBufferPointer(run) ?? text
     }
 
     private static func stripHTML(_ text: String, blockSeparator: String? = nil, preserveTables: Bool = false) -> String {
@@ -3651,11 +3916,11 @@ public enum KoolearnCaptureParser {
             if ["<script", "<style", "<noscript", "<template"].contains(where: { asciiContainsCaseInsensitive(working, lowerNeedle: $0) }) {
                 working = regexReplace(scriptStyleBlockRegex, in: working, with: "")
             }
-            if blockSeparator != nil && preserveTables && working.utf8.contains(0x3C) {
+            if blockSeparator != nil && preserveTables && working.utf8.contains(0x3C)
+                && (asciiContainsCaseInsensitive(working, lowerNeedle: "<td") || asciiContainsCaseInsensitive(working, lowerNeedle: "<th")) {
                 working = regexReplace(tableRowEndRegex, in: regexReplace(tableCellSeparatorRegex, in: working, with: " | "), with: "\n")
             }
-            if blockSeparator != nil && working.utf8.contains(0x3C) { working = regexReplace(htmlBreakTagRegex, in: working, with: "\n") }
-            if working.utf8.contains(0x3C) { working = stripHTMLTagsFast(working) }
+            if working.utf8.contains(0x3C) { working = stripHTMLTagsFast(working, emitBlockNewlines: blockSeparator != nil) }
         }
         if hasBlank { working = separateDigitBeforeBlankFast(working) }
         let decoded = m.amp ? decodeHTMLEntities(working) : working
@@ -3665,43 +3930,91 @@ public enum KoolearnCaptureParser {
 
     private static func decodeHTMLEntities(_ text: String) -> String {
         guard text.utf8.contains(0x26) else { return text }
-        let bytes = Array(text.utf8)
-        let n = bytes.count
-        var out: [UInt8] = []
-        out.reserveCapacity(n)
-        var i = 0
-        var changed = false
-        while i < n {
-            if bytes[i] == 0x26 {
-                let start = i + 1
-                var scan = start
-                while scan < n && (scan - start) < 12 && bytes[scan] != 0x3B
-                    && bytes[scan] != 0x26 && bytes[scan] >= 0x23 && bytes[scan] <= 0x7A { scan += 1 }
-                if scan < n && bytes[scan] == 0x3B && (scan - start) >= 2,
-                   let replacement = decodeEntitySlice(bytes, start: start, end: scan) {
-                    out.append(contentsOf: replacement.utf8)
-                    changed = true
-                    i = scan + 1
-                    continue
+        func run(_ buf: UnsafeBufferPointer<UInt8>) -> String? {
+            let n = buf.count
+            var out: [UInt8] = []
+            var copiedUntil = 0
+            var i = 0
+            while i < n {
+                if buf[i] == 0x26 {
+                    let start = i + 1
+                    var scan = start
+                    while scan < n && (scan - start) < 12 && buf[scan] != 0x3B
+                        && buf[scan] != 0x26 && buf[scan] >= 0x23 && buf[scan] <= 0x7A { scan += 1 }
+                    if scan < n && buf[scan] == 0x3B && (scan - start) >= 2,
+                       let replacement = decodeEntitySlice(buf, start: start, end: scan) {
+                        if out.isEmpty { out.reserveCapacity(n) }
+                        if copiedUntil < i { out.append(contentsOf: buf[copiedUntil..<i]) }
+                        out.append(contentsOf: replacement.utf8)
+                        copiedUntil = scan + 1
+                        i = scan + 1
+                        continue
+                    }
                 }
+                i += 1
             }
-            out.append(bytes[i])
-            i += 1
+            guard copiedUntil > 0 else { return nil }
+            if copiedUntil < n { out.append(contentsOf: buf[copiedUntil..<n]) }
+            return String(decoding: out, as: UTF8.self)
         }
-        return changed ? String(decoding: out, as: UTF8.self) : text
+        if let res = text.utf8.withContiguousStorageIfAvailable(run) { return res ?? text }
+        let arr = Array(text.utf8)
+        return arr.withUnsafeBufferPointer(run) ?? text
     }
 
-    private static func decodeEntitySlice(_ bytes: [UInt8], start: Int, end: Int) -> String? {
+    private static func decodeEntitySlice(_ buf: UnsafeBufferPointer<UInt8>, start: Int, end: Int) -> String? {
         let len = end - start
-        if bytes[start] == 0x23 {
+        if buf[start] == 0x23 {
             guard len <= 8, start + 1 < end else { return nil }
-            let isHex = (bytes[start + 1] == 0x78 || bytes[start + 1] == 0x58) && len >= 3
+            let isHex = (buf[start + 1] == 0x78 || buf[start + 1] == 0x58) && len >= 3
             let p0 = isHex ? start + 2 : start + 1
-            guard p0 < end, let val = UInt32(String(decoding: bytes[p0..<end], as: UTF8.self), radix: isHex ? 16 : 10) else { return nil }
+            guard p0 < end else { return nil }
+            var val: UInt32 = 0
+            for k in p0..<end {
+                let c = buf[k]
+                let digit: UInt32
+                if (0x30...0x39).contains(c) { digit = UInt32(c - 0x30) }
+                else if isHex && (0x41...0x46).contains(c) { digit = UInt32(c - 0x41 + 10) }
+                else if isHex && (0x61...0x66).contains(c) { digit = UInt32(c - 0x61 + 10) }
+                else { return nil }
+                val = val &* (isHex ? 16 : 10) &+ digit
+                if val > 0x10FFFF { return nil }
+            }
             return UnicodeScalar(val).map(String.init)
         }
-        guard (0x41...0x5A).contains(bytes[start]) || (0x61...0x7A).contains(bytes[start]) else { return nil }
-        return htmlEntityMap[String(decoding: bytes[start..<end], as: UTF8.self).lowercased()]
+        guard (0x41...0x5A).contains(buf[start]) || (0x61...0x7A).contains(buf[start]) else { return nil }
+        if len <= 6 {
+            var packed: UInt64 = 0
+            var allLetters = true
+            for k in start..<end {
+                let c = buf[k]
+                if (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c) {
+                    packed = (packed << 8) | UInt64(c | 0x20)
+                } else {
+                    allLetters = false
+                    break
+                }
+            }
+            if allLetters {
+                switch packed {
+                case 0x6E627370, 0x656E7370, 0x656D7370: return " "
+                case 0x616D70: return "&"
+                case 0x6C74: return "<"
+                case 0x6774: return ">"
+                case 0x71756F74: return "\""
+                case 0x61706F73: return "'"
+                case 0x727371756F: return "’"
+                case 0x6C7371756F: return "‘"
+                case 0x726471756F: return "”"
+                case 0x6C6471756F: return "“"
+                case 0x6D64617368: return "—"
+                case 0x6E64617368: return "–"
+                case 0x68656C6C6970: return "..."
+                default: break
+                }
+            }
+        }
+        return htmlEntityMap[String(decoding: buf[start..<end], as: UTF8.self).lowercased()]
     }
 
     private static func normalizeContentImageURL(_ raw: String?, baseURL: String? = nil) -> String? {

@@ -8,6 +8,7 @@ public enum KoolearnMediaDownloader {
     private static let requestTimeoutSeconds: TimeInterval = 30
     private static let resourceTimeoutSeconds: TimeInterval = 180
     private static let maxConcurrency: Int = 2
+    private static let transientRetryDelaysNs: [UInt64] = [350_000_000, 900_000_000]
     private static let transientRetryDelayNs: UInt64 = 450_000_000
     private static let allowedHostSuffixes = ["koocdn.com", "koolearn.com", "myqcloud.com"]
     private static let logger = ObsLog.logger(category: "KoolearnMediaDownloader")
@@ -220,28 +221,36 @@ public enum KoolearnMediaDownloader {
     ) -> String? {
         guard data.count >= 4 else { return nil }
         if let ct = contentType?.webLowerTrimmed, !ct.isEmpty {
-            let blocked = ["application/json", "application/xml", "application/javascript"]
-            if ct.hasPrefix("text/") || blocked.contains(where: { ct.contains($0) }) { return nil }
+            if ct.hasPrefix("text/") || ct.contains("application/json")
+                || ct.contains("application/xml") || ct.contains("application/javascript") { return nil }
         }
-        let b = [UInt8](data.prefix(16))
-        func has(_ off: Int, _ sig: [UInt8]) -> Bool {
-            b.count >= off + sig.count && zip(b[off..<(off + sig.count)], sig).allSatisfy(==)
+        var b = (
+            UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0), UInt8(0),
+            UInt8(0), UInt8(0), UInt8(0), UInt8(0)
+        )
+        let n = min(data.count, 12)
+        _ = withUnsafeMutableBytes(of: &b) { dst in
+            data.copyBytes(to: dst.bindMemory(to: UInt8.self), count: n)
         }
         switch kind {
         case .audio:
-            if has(0, [0x49, 0x44, 0x33]) { return "mp3" }
-            if has(4, [0x66, 0x74, 0x79, 0x70]) && b.count >= 12 { return "m4a" }
-            if has(0, [0x52, 0x49, 0x46, 0x46]) && has(8, [0x57, 0x41, 0x56, 0x45]) { return "wav" }
-            if has(0, [0x4F, 0x67, 0x67, 0x53]) { return "ogg" }
-            if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 {
-                return (((b[1] & 0x06) >> 1) == 0 || url?.pathExtension.lowercased() == "aac") ? "aac" : "mp3"
+            if b.0 == 0x49 && b.1 == 0x44 && b.2 == 0x33 { return "mp3" }
+            if n >= 12 && b.4 == 0x66 && b.5 == 0x74 && b.6 == 0x79 && b.7 == 0x70 { return "m4a" }
+            if n >= 12 && b.0 == 0x52 && b.1 == 0x49 && b.2 == 0x46 && b.3 == 0x46
+                && b.8 == 0x57 && b.9 == 0x41 && b.10 == 0x56 && b.11 == 0x45 { return "wav" }
+            if b.0 == 0x4F && b.1 == 0x67 && b.2 == 0x67 && b.3 == 0x53 { return "ogg" }
+            if b.0 == 0xFF && (b.1 & 0xE0) == 0xE0 {
+                return (((b.1 & 0x06) >> 1) == 0 || url?.pathExtension.lowercased() == "aac") ? "aac" : "mp3"
             }
             return nil
         case .image:
-            if has(0, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) { return "png" }
-            if has(0, [0xFF, 0xD8, 0xFF]) { return "jpg" }
-            if has(0, [0x47, 0x49, 0x46, 0x38]), b.count >= 6, (b[4] == 0x37 || b[4] == 0x39), b[5] == 0x61 { return "gif" }
-            if has(0, [0x52, 0x49, 0x46, 0x46]) && has(8, [0x57, 0x45, 0x42, 0x50]) { return "webp" }
+            if n >= 8 && b.0 == 0x89 && b.1 == 0x50 && b.2 == 0x4E && b.3 == 0x47
+                && b.4 == 0x0D && b.5 == 0x0A && b.6 == 0x1A && b.7 == 0x0A { return "png" }
+            if b.0 == 0xFF && b.1 == 0xD8 && b.2 == 0xFF { return "jpg" }
+            if n >= 6 && b.0 == 0x47 && b.1 == 0x49 && b.2 == 0x46 && b.3 == 0x38
+                && (b.4 == 0x37 || b.4 == 0x39) && b.5 == 0x61 { return "gif" }
+            if n >= 12 && b.0 == 0x52 && b.1 == 0x49 && b.2 == 0x46 && b.3 == 0x46
+                && b.8 == 0x57 && b.9 == 0x45 && b.10 == 0x42 && b.11 == 0x50 { return "webp" }
             return nil
         }
     }
@@ -905,7 +914,7 @@ public enum KoolearnMediaDownloader {
         var isTransientRetryable: Bool {
             switch self {
             case .network, .timeout: return true
-            case .httpStatus(let code, _): return (500...599).contains(code)
+            case .httpStatus(let code, _): return code == 408 || (500...599).contains(code)
             default: return false
             }
         }
@@ -1104,12 +1113,20 @@ public enum KoolearnMediaDownloader {
                     throw DownloadError.storage(desc)
                 }
             } catch let err as DownloadError {
-                guard mode == .userSave && attempt < 1 && err.isTransientRetryable && !Task.isCancelled else {
+                guard mode == .userSave && attempt < transientRetryDelaysNs.count && err.isTransientRetryable && !Task.isCancelled else {
                     throw DownloadFailure(error: err, retries: retries)
+                }
+                let baseDelay = transientRetryDelaysNs[attempt]
+                let jitter = UInt64.random(in: 0...(baseDelay / 4))
+                let delayNs: UInt64
+                if case .httpStatus(_, let retryAfter) = err, let retryAfter, retryAfter > 0 {
+                    delayNs = UInt64(min(retryAfter, 3.0) * 1_000_000_000)
+                } else {
+                    delayNs = baseDelay + jitter
                 }
                 attempt += 1
                 retries += 1
-                try? await Task.sleep(nanoseconds: transientRetryDelayNs)
+                try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: retries) }
             }
         }
@@ -1148,7 +1165,21 @@ public enum KoolearnMediaDownloader {
         let trimmed = raw.webTrimmed
         guard !trimmed.isEmpty, let candidate = WebSharedJSON.resolveCandidateURLString(trimmed, sourceUrl: sourceUrl),
               var comps = URLComponents(string: candidate) else { return nil }
-        if comps.scheme?.lowercased() == "http", isAllowedHost(comps.host) { comps.scheme = "https" }
+        comps.fragment = nil
+        if let rawHost = comps.host {
+            var h = rawHost.webLowerTrimmed
+            while h.hasSuffix(".") { h.removeLast() }
+            comps.host = h
+        }
+        if let s = comps.scheme?.lowercased() {
+            if s == "http", isAllowedHost(comps.host) {
+                comps.scheme = "https"
+                if comps.port == 80 { comps.port = nil }
+            } else {
+                comps.scheme = s
+            }
+        }
+        if comps.scheme == "https" && comps.port == 443 { comps.port = nil }
         return comps.url
     }
 
@@ -1156,22 +1187,32 @@ public enum KoolearnMediaDownloader {
         private let lock = NSLock()
         private var storage: [String: String] = [:]
         private var insertionOrder: [String] = []
+        private var orderHead: Int = 0
 
         func get(key: String) -> String? { lock.withLock { storage[key] } }
         func set(key: String, value: String) {
             lock.withLock {
                 if storage[key] == nil { insertionOrder.append(key) }
                 storage[key] = value
-                while storage.count > 512, !insertionOrder.isEmpty { storage.removeValue(forKey: insertionOrder.removeFirst()) }
+                while storage.count > 512, orderHead < insertionOrder.count {
+                    let evicted = insertionOrder[orderHead]
+                    orderHead += 1
+                    storage.removeValue(forKey: evicted)
+                }
+                if orderHead > 128 && orderHead * 2 >= insertionOrder.count {
+                    insertionOrder.removeFirst(orderHead)
+                    orderHead = 0
+                }
             }
         }
         func remove(key: String) {
-            lock.withLock { if storage.removeValue(forKey: key) != nil { insertionOrder.removeAll { $0 == key } } }
+            lock.withLock { _ = storage.removeValue(forKey: key) }
         }
         func clear() {
             lock.withLock {
                 storage.removeAll(keepingCapacity: false)
                 insertionOrder.removeAll(keepingCapacity: false)
+                orderHead = 0
             }
         }
     }
@@ -1293,14 +1334,18 @@ public enum KoolearnMediaDownloader {
             }) else { return completionHandler(.cancel) }
             guard let http = response as? HTTPURLResponse else { return fail(.network("Non-HTTP response")) }
             if http.statusCode != 200 && http.statusCode != 206 {
-                let rawRetry = http.statusCode == 429 ? http.value(forHTTPHeaderField: "Retry-After")?.webTrimmed : nil
+                let rawRetry = (http.statusCode == 429 || http.statusCode == 503) ? http.value(forHTTPHeaderField: "Retry-After")?.webTrimmed : nil
                 let retryAfter = rawRetry.flatMap(Double.init).flatMap { ($0.isFinite && $0 > 0) ? min($0, 3600) : nil }
                 return fail(.httpStatus(http.statusCode, retryAfter: retryAfter))
             }
             if http.expectedContentLength > Int64(maxBytes) { return fail(.payloadTooLarge(maxBytes)) }
-            guard FileManager.default.createFile(atPath: tempFileURL.path, contents: nil),
-                  let handle = try? FileHandle(forWritingTo: tempFileURL)
-            else { return fail(.storage("Failed to create temporary media file")) }
+            guard FileManager.default.createFile(atPath: tempFileURL.path, contents: nil) else {
+                return fail(.storage("Failed to create temporary media file"))
+            }
+            guard let handle = try? FileHandle(forWritingTo: tempFileURL) else {
+                try? FileManager.default.removeItem(at: tempFileURL)
+                return fail(.storage("Failed to open temporary media file"))
+            }
             let accepted = lock.withLock { () -> Bool in
                 guard let current = states[taskID], current.isActive else { return false }
                 current.fileHandle = handle
