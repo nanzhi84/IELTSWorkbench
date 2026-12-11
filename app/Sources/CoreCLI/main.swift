@@ -646,9 +646,6 @@ private func benchSeedSyntheticSQLiteDatabase(at dbPath: String, clipCount: Int,
                      'Although remote work offers flexibility, collaboration remains vital.', 278, 'graded', 7.0, 7.0, 7.0, 7.0, 6.5);
                 INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, gra_score, p_score)
                     VALUES ('2026-12-01', 'Urban Transport', 6.5, 6.5, 6.5, 6.0, 6.5);
-                INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{}');
-                INSERT INTO plan_tasks (plan_id, sort_order, skill, title, is_done)
-                    VALUES (1, 1, 'listening', 'Review Part 3 distractors', 0), (1, 2, 'reading', 'Drill TFNG logic', 1);
                 COMMIT;
                 """)
         } catch {
@@ -1523,8 +1520,9 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Parse local dictionary definition and query candidates."),
     .init("dashboard-diagnostics", category: "practice", mode: "read_write", stdin: "optional",
           description: "Fetch dashboard diagnostic metrics across all four skills."),
-    .init("dashboard-snapshot", category: "practice", mode: "read_write", stdin: "optional",
-          description: "Fetch full dashboard snapshot including overall scores, trends, and diagnostics."),
+    .init("dashboard-snapshot", category: "practice", mode: "read_write",
+          flags: ["--db <path>", "--now <ts>"], stdin: "optional",
+          description: "Fetch full dashboard snapshot including overall scores, trends, diagnostics, and closed-loop summary."),
     .init("practice-logs", category: "practice", mode: "read_write", stdin: "optional",
           description: "Fetch practice_logs list optionally filtered by skill."),
     .init("capture-fingerprint-exists", category: "capture", mode: "read_write", stdin: "required",
@@ -1561,9 +1559,6 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("speaking-import", category: "review", mode: "read_write",
           flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
           description: "Import a captured speaking draft and ingest associated audio files."),
-    .init("resolve-plan-target", category: "plan", mode: "read_write",
-          flags: ["--db <path>", "--target <path>"], stdin: "optional",
-          description: "Parse and resolve a study plan task jump target."),
     .init("review-switcher-inspect", category: "review", mode: "read_write",
           flags: ["--db <path>", "--segment <listening|reading|writing|speaking>", "--selected-id <id>"],
           description: "Inspect hierarchical review switcher menu nodes for a skill segment."),
@@ -2261,8 +2256,19 @@ private func runCLI() throws {
         try writeJSON(diagnosticsJSON(try DatabaseManager().fetchDashboardDiagnostics()))
 
     case "dashboard-snapshot":
-        _ = try readOptionalStdinData()
-        let snap = try DatabaseManager().fetchDashboardSnapshot()
+        let f = try parseFlags(["db", "now"]), inp = try JSONInput.fromOptionalStdin()
+        let rawNow = f.str("now") ?? inp?.str("now")
+        let nowDate: Date
+        if let rawNow, !trim(rawNow).isEmpty {
+            guard let parsed = StudyClipConsolidationEngine.parseLocalTimestamp(rawNow) else {
+                throw CLIError.invalidArgument("Invalid 'now' timestamp: \(rawNow)")
+            }
+            nowDate = parsed
+        } else {
+            nowDate = Date()
+        }
+        let snap = try DatabaseManager(path: expandOptionalPath(f.str("db") ?? inp?.str("db")))
+            .fetchDashboardSnapshot(now: nowDate)
         try writeObj([
             "overall": jo(snap.overallResult.overall), "skills": j(snap.overallResult.skills),
             "trend_points": j(snap.trendPoints.map {
@@ -2271,6 +2277,7 @@ private func runCLI() throws {
             }),
             "y_axis": j(BandCalculator.trendYAxisScale(for: snap.trendPoints.map(\.bandScore))),
             "diagnostics": diagnosticsJSON(snap.diagnostics),
+            "closed_loop": j(snap.closedLoop),
         ])
 
     case "trend-y-axis":
@@ -2500,32 +2507,6 @@ private func runCLI() throws {
             "id": j(sid), "mode": j("speaking"), "turn_count": j(turns.count),
             "recorded_turn_count": j(turns.filter(\.hasUserAudio).count), "ingested_audio_paths": j(audio.ingested),
         ])
-
-    case "resolve-plan-target":
-        let f = try parseFlags(["db", "target"]), inp = f.str("target") == nil ? try JSONInput.fromStdin() : nil
-        let rawTarget = try f.str("target") ?? (try inp?.reqStr("target") ?? "")
-        var review: JSONVal = .null, practice: JSONVal = .null
-        let (kind, jumpable): (String, Bool)
-        switch KoolearnWebController.parsePlanTaskTarget(rawTarget) {
-        case .none: (kind, jumpable) = ("none", false)
-        case .clips: (kind, jumpable) = ("clips", true)
-        case .practice(let p):
-            (kind, jumpable) = ("practice", true)
-            practice = [
-                "skill": jo(p.skill?.rawValue), "entry": j(p.entry.rawValue),
-                "path": j(KoolearnWebController.resolvedPracticePath(for: p)),
-                "book": jo(p.book), "test": jo(p.test), "task": jo(p.task),
-            ]
-        case .review(let r):
-            (kind, jumpable) = ("review", true)
-            let res = try DatabaseManager(path: f.str("db") ?? inp?.str("db")).resolvePlanReviewTarget(r)
-            review = [
-                "skill": j(res.skill.rawValue), "record_id": jo(res.recordId), "preferred_part": jo(res.preferredPart),
-                "error_filter": jo(res.errorFilter), "clears_error_filter": j(res.clearsErrorFilter),
-                "matched_by": j(res.matchedBy), "found": j(res.found),
-            ]
-        }
-        try writeObj(["raw_target": j(rawTarget), "kind": j(kind), "is_jumpable": j(jumpable), "review": review, "practice": practice])
 
     case "review-switcher-inspect":
         let f = try parseFlags(["db", "segment", "selected-id"])

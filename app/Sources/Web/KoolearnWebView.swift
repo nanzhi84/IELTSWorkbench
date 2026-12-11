@@ -229,7 +229,7 @@ public final class KoolearnWebController: ObservableObject {
 
     private enum ManagedTaskSlot: Hashable {
         case surfaceLeaveTrim, loginState, awaitingLoginReset, cookieRecheck
-        case visibilityHide, processRecovery, catalogFocus
+        case visibilityHide, processRecovery
     }
 
     nonisolated internal static let desktopSafariUserAgent =
@@ -302,7 +302,6 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
-    private typealias PendingCatalogFocus = (targetPathPrefix: String, book: Int?, test: Int?, task: Int?, nonce: UInt64)
     private typealias ActiveAutoCaptureRunMeta = (
         generation: UInt64, runId: String, sourceUrl: String, fingerprint: String, payloadBytes: Int, triggerSource: String,
         attemptGroupID: String?
@@ -323,7 +322,6 @@ public final class KoolearnWebController: ObservableObject {
     private var injectedGeistFontGeneration: UInt64 = 0
     private var lastBridgeLoginMessageGeneration: UInt64 = 0
     private var explicitLoadGeneration: UInt64 = 0
-    private var catalogFocusNonce: UInt64 = 0
     private var autoCaptureParseGeneration: UInt64 = 0
     private var isAwaitingLoginCompletion = false
     private var isWindowVisible = true
@@ -334,7 +332,6 @@ public final class KoolearnWebController: ObservableObject {
     private var lastSyncedPureMode: (gen: UInt64, url: URL?, enabled: Bool?) = (0, nil, nil)
     private var pendingURL: URL?
     private var lastLoadedURL: URL?
-    private var pendingCatalogFocus: PendingCatalogFocus?
     private var marketingRedirectTimestamps: [Date] = []
     private var contentProcessCrashTimestamps: [Date] = []
     private var activeAutoCaptureParseTasks: [String: Task<Void, Never>] = [:]
@@ -447,7 +444,6 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     public func selectTab(_ tab: KoolearnPracticeTab) {
-        cancelCatalogFocus()
         if activeTab != tab { activeTab = tab }
         activeSelectionClip = nil
         recordPracticeNavEvent(action: "select_tab", url: tab.url, tab: tab)
@@ -455,7 +451,6 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func navigateHistory(action: String, forward: Bool) {
-        cancelCatalogFocus()
         activeSelectionClip = nil
         recordPracticeNavEvent(action: action, url: currentURL, tab: activeTab)
         if forward { webView?.goForward() } else { webView?.goBack() }
@@ -470,7 +465,6 @@ public final class KoolearnWebController: ObservableObject {
         recordPracticeNavEvent(action: "reload", url: webView?.url ?? currentURL, tab: activeTab)
         onExplicitReload?()
         if let webView, webView.url != nil { webView.reload() } else {
-            cancelCatalogFocus()
             load(url: activeTab.url)
         }
     }
@@ -512,23 +506,6 @@ public final class KoolearnWebController: ObservableObject {
 
     public func setPureMode(_ enabled: Bool) {
         if isPureModeEnabled != enabled { isPureModeEnabled = enabled } else { syncPureModeSetting(enabled) }
-    }
-
-    public func loadPracticeTarget(_ target: PlanTaskPracticeTarget) {
-        cancelCatalogFocus()
-        let targetURL = Self.resolveTargetURL(for: Self.resolvedPracticePath(for: target))
-        syncActiveTab(for: targetURL)
-        activeSelectionClip = nil
-        recordPracticeNavEvent(action: "load_practice_target", url: targetURL, tab: activeTab)
-        if (target.book != nil || target.test != nil || target.task != nil),
-           let prefix = Self.normalizedCatalogFocusPath(for: targetURL) {
-            catalogFocusNonce &+= 1
-            pendingCatalogFocus = (prefix, target.book, target.test, target.task, catalogFocusNonce)
-        }
-        if let webView, let current = webView.url, Self.sameNormalizedURL(current, targetURL), !webView.isLoading {
-            return scheduleCatalogFocusIfNeeded(in: webView)
-        }
-        load(url: targetURL)
     }
 
     public func setWindowVisibility(isVisible: Bool) {
@@ -647,7 +624,6 @@ public final class KoolearnWebController: ObservableObject {
         if managedTasks[.loginState] != nil || !hasResolvedLoginState { needsLoginStateCheckWhenVisible = true }
         cancelManagedTask(.loginState)
         cancelManagedTask(.cookieRecheck)
-        cancelCatalogFocus()
         guard let wv = webView, !wv.isHidden else { return }
         if !isWindowVisible || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return wv.isHidden = true }
         scheduleManagedTask(.visibilityHide) { [weak self, weak wv] in
@@ -782,7 +758,6 @@ public final class KoolearnWebController: ObservableObject {
         isAwaitingLoginCompletion = false
         ruleListLoadTask?.cancel()
         ruleListLoadTask = nil
-        pendingCatalogFocus = nil
         cancelAllAutoCaptureParseTasks(notifyIncomplete: false, reason: "teardown")
         cancelProactivePrefetchTasks()
         clearFailureCache()
@@ -1203,7 +1178,6 @@ public final class KoolearnWebController: ObservableObject {
         injectGeistWebFontIfNeeded(in: webView)
         syncHighlightsIfNeeded(in: webView, for: webView.url)
         ensureCaptureBridgeInstalledIfNeeded(in: webView)
-        scheduleCatalogFocusIfNeeded(in: webView)
     }
 
     public static func isAutoCaptureResultURL(_ url: URL?) -> Bool {
@@ -2045,82 +2019,6 @@ public final class KoolearnWebController: ObservableObject {
         webView?.load(URLRequest(url: url))
     }
 
-    private func cancelCatalogFocus() {
-        cancelManagedTask(.catalogFocus)
-        pendingCatalogFocus = nil
-    }
-
-    private func scheduleCatalogFocusIfNeeded(in webView: WKWebView) {
-        guard let focus = pendingCatalogFocus, let url = webView.url, Self.isAllowedPracticeURL(url),
-              Self.normalizedCatalogFocusPath(for: url) == focus.targetPathPrefix else { return }
-        let expectedNonce = focus.nonce
-        let delaysNs: [UInt64] = [120_000_000, 320_000_000, 520_000_000, 800_000_000, 1_200_000_000]
-        let script = Self.buildCatalogFocusScript(focus: focus)
-        scheduleManagedTask(.catalogFocus) { [weak self, weak webView] in
-            for delayNs in delaysNs {
-                try? await Task.sleep(nanoseconds: delayNs)
-                guard !Task.isCancelled, let self, let webView,
-                      self.pendingCatalogFocus?.nonce == expectedNonce else { return }
-                guard let activeURL = webView.url,
-                      Self.normalizedCatalogFocusPath(for: activeURL) == focus.targetPathPrefix else { break }
-                let status = (try? await webView.evaluateJavaScript(script)) as? String
-                guard !Task.isCancelled, self.pendingCatalogFocus?.nonce == expectedNonce else { return }
-                if status == "done" { break }
-            }
-            if self?.pendingCatalogFocus?.nonce == expectedNonce { self?.pendingCatalogFocus = nil }
-        }
-    }
-
-    private static func normalizedCatalogFocusPath(for url: URL) -> String? {
-        let lower = normalizedLowerPath(of: url)
-        for kind in ["listen", "read", "write", "speak"]
-        where lower == "ielts/practice/\(kind)" || lower.hasPrefix("ielts/practice/\(kind)-") { return "/ielts/practice/\(kind)" }
-        return nil
-    }
-
-    private static func sameNormalizedURL(_ lhs: URL, _ rhs: URL) -> Bool {
-        (lhs.host?.lowercased() ?? "") == (rhs.host?.lowercased() ?? "") && (lhs.query ?? "") == (rhs.query ?? "")
-            && normalizedLowerPath(of: lhs) == normalizedLowerPath(of: rhs)
-    }
-
-    private static func buildCatalogFocusScript(focus: PendingCatalogFocus) -> String {
-        let b = focus.book.map(String.init) ?? "null"
-        let t = focus.test.map(String.init) ?? "null"
-        let k = focus.task.map(String.init) ?? "null"
-        return """
-        (() => { try {
-          const host = String((window.location && window.location.hostname) || "").toLowerCase();
-          if (host !== "ielts.koolearn.com" && host !== "liuxue.koolearn.com") return "done";
-          const targetBook = \(b), targetTest = \(t), targetTask = \(k);
-          const norm = (s) => String(s || "").replace(/\\s+/g, " ").trim();
-          const isVis = (el) => { if (!el || typeof el.getBoundingClientRect !== "function") return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
-          const isAct = (el) => { if (!el) return false; const c = String(el.className || ""); return c.indexOf("active") !== -1 || c.indexOf("Active") !== -1 || (el.getAttribute && el.getAttribute("aria-selected") === "true"); };
-          const root = document.querySelector('[class*="style_practice-list__"], [class*="style_home-wrapper-left__"], #__next') || document.body;
-          if (!root) return "waiting";
-          const btnSel = '[class*="style_search-btn__"], [class*="style_category-btn-item__"], [class*="style_nav-item__"], button, a';
-          if (targetBook !== null) {
-            const bookRe = new RegExp("^(?:剑桥(?:雅思)?|剑雅|剑|cambridge(?:\\\\s+ielts)?|c)\\\\s*0*" + targetBook + "$", "i");
-            const btn = Array.from(root.querySelectorAll(btnSel)).find((el) => isVis(el) && bookRe.test(norm(el.textContent)));
-            if (!btn) return "waiting";
-            if (!isAct(btn) && !isAct(btn.parentElement)) { btn.click(); return "clicked_book"; }
-          }
-          if (targetTask !== null) {
-            const taskRe = targetTask === 1 ? /^(?:task\\s*1|t1|小作文)$/i : /^(?:task\\s*2|t2|大作文)$/i;
-            const taskBtn = Array.from((root.querySelector('[class*="style_container-search-write__"]') || root).querySelectorAll(btnSel)).find((el) => isVis(el) && taskRe.test(norm(el.textContent)));
-            if (taskBtn && !isAct(taskBtn) && !isAct(taskBtn.parentElement)) { taskBtn.click(); return "clicked_task"; }
-          }
-          if (targetTest === null && targetTask === null) return "done";
-          const tbl = root.querySelector('[class*="style_container-table-"], [class*="style_write-task-table__"], [class*="style_practice-list__"]') || root;
-          const cands = Array.from(tbl.querySelectorAll('[class*="style_question-item__"], [class*="style_question-item-vip__"], [class*="style_table-item__"], [class*="style_list-item__"], tr, li, h2, h3, h4, [class*="style_title__"], [class*="style_test-"]')).filter((el) => { if (!isVis(el)) return false; const x = norm(el.textContent); return x.length > 0 && x.length <= 260; });
-          const testRe = targetTest !== null ? new RegExp("(?:\\\\btest\\\\s*0*" + targetTest + "\\\\b|\\\\bc0*" + (targetBook || "\\\\d+") + "[-_\\\\s]*t0*" + targetTest + "\\\\b)", "i") : null;
-          const taskRe2 = targetTask !== null ? (targetTask === 1 ? /(?:\\btask\\s*1\\b|[-_\\s]t1\\b|小作文)/i : /(?:\\btask\\s*2\\b|[-_\\s]t2\\b|大作文)/i) : null;
-          const best = (testRe && taskRe2 ? cands.find((el) => { const x = norm(el.textContent); return testRe.test(x) && taskRe2.test(x); }) : null) || (testRe ? cands.find((el) => testRe.test(norm(el.textContent))) : null) || (taskRe2 ? cands.find((el) => taskRe2.test(norm(el.textContent))) : null);
-          if (best) { best.scrollIntoView({ behavior: "smooth", block: "center" }); return "done"; }
-          return "waiting";
-        } catch (_) { return "done"; } })();
-        """
-    }
-
     private func applyPureModeToWebView(_ enabled: Bool) {
         if !enabled { activeSelectionClip = nil }
         guard let webView else { return }
@@ -2503,20 +2401,6 @@ public final class KoolearnWebController: ObservableObject {
         return url.path.lowercased().contains("/logout")
     }
 
-    nonisolated public static func parsePlanTaskTarget(_ rawPath: String) -> PlanTaskTarget {
-        PlanTaskTarget.parse(rawPath, allowedExternalHostCheck: isAllowedPracticeHost)
-    }
-
-    nonisolated public static func resolvedPracticePath(for target: PlanTaskPracticeTarget) -> String {
-        if let explicit = target.explicitPath?.webTrimmed, !explicit.isEmpty { return explicit }
-        if target.entry == .mock { return "/ielts/newmock/" }
-        if target.entry == .zhenjing {
-            return target.skill == .speaking ? "/ielts/practice/practical/speak/" : "/ielts/practice/practical/write/"
-        }
-        let slug: [Skill: String] = [.listening: "listen", .reading: "read", .writing: "write", .speaking: "speak"]
-        return "/ielts/practice/\(target.skill.flatMap { slug[$0] } ?? "listen")/"
-    }
-
     nonisolated private static func inferredTab(for url: URL?) -> KoolearnPracticeTab {
         guard let path = url?.path.lowercased() else { return .cambridge }
         if path.contains("/ielts/practice/practical") { return .zhenjing }
@@ -2532,20 +2416,6 @@ public final class KoolearnWebController: ObservableObject {
         let path = normalizedLowerPath(of: url)
         if host == "ielts.koolearn.com" { return path.isEmpty || path == "index" || path == "index.html" }
         return host == "liuxue.koolearn.com" && (path == "ielts" || path == "ielts/practice")
-    }
-
-    nonisolated private static func resolveTargetURL(for path: String) -> URL {
-        let fallback = KoolearnPracticeTab.cambridge.url
-        let trimmed = path.webTrimmed
-        guard !trimmed.isEmpty else { return fallback }
-        let lower = trimmed.lowercased()
-        if lower.hasPrefix("https://") || lower.hasPrefix("http://") {
-            return URL(string: trimmed).flatMap { isAllowedPracticeURL($0) ? $0 : nil } ?? fallback
-        }
-        let norm = trimmed.hasPrefix("/") ? trimmed : "/\(trimmed)"
-        let lowerNorm = norm.lowercased()
-        guard norm != "/", lowerNorm.hasPrefix("/ielts/") || lowerNorm == "/ielts" else { return fallback }
-        return URL(string: norm, relativeTo: WebSharedJSON.defaultKoolearnOriginURL)?.absoluteURL ?? fallback
     }
 
     private static var resolvedGeistBase64WithoutDiskLoad: String? {

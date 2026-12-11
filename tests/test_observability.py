@@ -93,7 +93,7 @@ class TestObservabilitySchemaAndMigration:
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
             assert "idx_obs_ui_events_entity" not in indexes
             assert "idx_obs_perf_samples_session" not in indexes
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
             assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs;").fetchone() == (
                 "Cambridge 18 Test 2", 32, 7.5
             )
@@ -758,7 +758,7 @@ class TestTrueReadOnlyCLIContract:
                 "INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha, "
                 "os_version, schema_version) "
                 "VALUES ('sess-ro-1', '2026-12-10T01:00:00.000Z', '2026-12-10T01:05:00.000Z', '1.0', '31', 'abc123', "
-                "'macOS', '9.1');"
+                "'macOS', '10.0');"
             )
             conn.execute(
                 "INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json) "
@@ -938,7 +938,7 @@ class TestObsAuditPushdownAndSubcommands:
                 """
                 INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha,
                     os_version, schema_version)
-                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '9.1');
+                VALUES (?, ?, ?, '1.0', '31', 'deadbeef1234', 'macOS', '10.0');
                 """,
                 [
                     ("sess-old", "2020-01-01T00:00:00.000Z", "2020-01-01T00:10:00.000Z"),
@@ -996,7 +996,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 901 and health["schema_version"] == "9.1"
+        assert health["user_version"] == 1000 and health["schema_version"] == "10.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]

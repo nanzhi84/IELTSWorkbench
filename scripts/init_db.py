@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "9.1"
-USER_VERSION = 901
+SCHEMA_VERSION = "10.0"
+USER_VERSION = 1000
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -128,22 +128,6 @@ TABLE_SCHEMAS: dict[str, str] = {
         model_answer_audio_duration_sec REAL,
         created_at                      TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at                      TEXT NOT NULL DEFAULT ''
-    )""",
-    "plans": """(
-        id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-        is_active           INTEGER NOT NULL DEFAULT 1,
-        speaking_focus_json TEXT NOT NULL DEFAULT '{}',
-        created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-    )""",
-    "plan_tasks": """(
-        id          INTEGER PRIMARY KEY AUTOINCREMENT,
-        plan_id     INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-        sort_order  INTEGER NOT NULL DEFAULT 0,
-        skill       TEXT NOT NULL,
-        title       TEXT NOT NULL,
-        target_path TEXT DEFAULT '',
-        is_done     INTEGER NOT NULL DEFAULT 0,
-        done_at     TEXT
     )""",
     "study_clips": """(
         id               INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,6 +269,7 @@ OBSOLETE_INDEXES: tuple[str, ...] = (
     "idx_clips_dedup_selected", "idx_clips_skill_trim_source",
     "idx_clips_skill_lower_source_updated",
     "idx_materials_log", "idx_raw_captures_status",
+    "idx_plans_active_id", "idx_plan_tasks_plan_sort",
     "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
 )
 
@@ -321,8 +306,6 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_clips_skill_source", "study_clips(skill, source_test)", None, False),
     ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", None, False),
     ("idx_raw_captures_linked_log", "raw_captures(linked_log_id) WHERE linked_log_id IS NOT NULL", "where", False),
-    ("idx_plans_active_id", "plans(is_active, id DESC)", None, False),
-    ("idx_plan_tasks_plan_sort", "plan_tasks(plan_id, sort_order, id)", None, False),
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", None, False),
     ("idx_obs_ui_events_session_ts", "obs_ui_events(session_id, ts)", None, False),
     ("idx_obs_ui_events_type_ts", "obs_ui_events(event_type, ts)", None, False),
@@ -498,16 +481,6 @@ def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
                 "updated_at": "CASE WHEN TRIM(updated_at) != '' THEN updated_at ELSE created_at END",
             },
         ),
-        (
-            "plans",
-            lambda c: bool({r[1] for r in _table_info(c, "plans")} & {"diagnosis_summary", "top_weaknesses_json"}),
-            {"speaking_focus_json": "COALESCE(speaking_focus_json, '{}')"},
-        ),
-        (
-            "plan_tasks",
-            lambda c: "detail" in {r[1] for r in _table_info(c, "plan_tasks")},
-            {"target_path": "COALESCE(target_path, '')"},
-        ),
     )
     for table, predicate, overrides in rebuilds:
         _rebuild_table(conn, table, predicate, overrides)
@@ -619,6 +592,8 @@ def init_db(db_path: Path | None = None) -> Path:
             )
             conn.execute("UPDATE speaking_sessions SET updated_at = created_at WHERE TRIM(updated_at) = '';")
             conn.execute("UPDATE speaking_turns SET updated_at = created_at WHERE TRIM(updated_at) = '';")
+            conn.execute("DROP TABLE IF EXISTS plan_tasks;")
+            conn.execute("DROP TABLE IF EXISTS plans;")
             _sync_indexes(conn)
             _drop_obsolete_columns(conn)
             conn.executemany("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", DEFAULT_SETTINGS)

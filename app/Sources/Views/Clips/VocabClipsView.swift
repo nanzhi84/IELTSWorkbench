@@ -884,7 +884,7 @@ public struct VocabClipsView: View {
                 } else {
                     priorityInFlightBaseline[clip.id] = saved.priority
                 }
-                onClipsMutated(false)
+                onClipsMutated(true)
             case .failure(let error):
                 guard isLatest else { return }
                 let persisted = priorityInFlightBaseline.removeValue(forKey: clip.id) ?? clip.priority
@@ -912,7 +912,7 @@ public struct VocabClipsView: View {
         case .success(let value):
             onSuccessAlways(value)
             if sameScope { onSuccessInScope(value) }
-            onClipsMutated(false)
+            onClipsMutated(true)
             onShowNotice?(successNotice, .success)
         case .failure(let error):
             onFailureAlways()

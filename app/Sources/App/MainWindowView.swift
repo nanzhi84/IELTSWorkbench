@@ -190,8 +190,9 @@ private struct DashboardTabHost: View {
         DashboardView(
             snapshot: dashboardStore.snapshot, preparedModel: dashboardStore.preparedModel,
             observabilityRecorder: controller.observabilityRecorder,
-            onToggleTask: { controller.handleTogglePlanTask($0) },
-            onNavigateTaskTarget: { controller.handleNavigateTaskTarget($0) }
+            onOpenPractice: { controller.openPracticeFromDashboard() },
+            onOpenPendingReview: { controller.openPendingReviewItem($0) },
+            onOpenClips: { controller.openClipsFromDashboard() }
         )
     }
 }

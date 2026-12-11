@@ -153,7 +153,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public let activeStage: TargetStage
 
     public init(
-        schemaVersion: String = "8.0", returnDate: String = "2027-03-01",
+        schemaVersion: String = "10.0", returnDate: String = "2027-03-01",
         stage1Overall: Double = 6.5, stage1Min: Double = 6.0,
         stage2Overall: Double = 7.0, stage2Min: Double = 6.5, activeStage: TargetStage = .stage1
     ) {
@@ -172,7 +172,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
         }
         let stageRaw = Int((settingsMap["active_stage"] ?? "").trimmed) ?? 1
         self.init(
-            schemaVersion: settingsMap["schema_version"] ?? "9.1",
+            schemaVersion: settingsMap["schema_version"] ?? "10.0",
             returnDate: settingsMap["return_date"] ?? "2027-03-01",
             stage1Overall: band("stage1_overall", fallback: 6.5),
             stage1Min: band("stage1_min", fallback: 6.0),
@@ -950,47 +950,6 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
             userAudioUrl: userAudioUrl.trimmed, userAudioLocalPath: userAudioLocalPath.trimmed,
             questionAudioUrl: questionAudioUrl.trimmed, questionAudioLocalPath: questionAudioLocalPath.trimmed
         )
-    }
-}
-
-public struct PlanTask: Codable, Identifiable, Hashable, Sendable {
-    public let id: Int64
-    public let planId: Int64
-    public let sortOrder: Int
-    public let skill: String
-    public let title: String
-    public let targetPath: String
-    public let isDone: Bool
-    public let doneAt: String?
-
-    public init(
-        id: Int64, planId: Int64, sortOrder: Int, skill: String,
-        title: String, targetPath: String, isDone: Bool, doneAt: String?
-    ) {
-        self.id = id
-        self.planId = planId
-        self.sortOrder = sortOrder
-        self.skill = skill
-        self.title = title
-        self.targetPath = targetPath
-        self.isDone = isDone
-        self.doneAt = doneAt
-    }
-}
-
-public struct StudyPlan: Codable, Identifiable, Hashable, Sendable {
-    public let id: Int64
-    public let isActive: Bool
-    public let speakingFocusJson: String
-    public let createdAt: String
-    public let tasks: [PlanTask]
-
-    public init(id: Int64, isActive: Bool, speakingFocusJson: String, createdAt: String, tasks: [PlanTask]) {
-        self.id = id
-        self.isActive = isActive
-        self.speakingFocusJson = speakingFocusJson
-        self.createdAt = createdAt
-        self.tasks = tasks
     }
 }
 
@@ -1783,34 +1742,225 @@ public struct DashboardDiagnostics: Hashable, Sendable {
     }
 }
 
+public struct DashboardSkillPracticeVolume: Codable, Identifiable, Hashable, Sendable {
+    public var id: String { skill.rawValue }
+    public let skill: Skill
+    public let completeTestCount: Int
+    public let inProgressTestCount: Int
+    public let standaloneCount: Int
+
+    public init(skill: Skill, completeTestCount: Int, inProgressTestCount: Int, standaloneCount: Int) {
+        self.skill = skill
+        self.completeTestCount = completeTestCount
+        self.inProgressTestCount = inProgressTestCount
+        self.standaloneCount = standaloneCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case skill
+        case completeTestCount = "complete_test_count"
+        case inProgressTestCount = "in_progress_test_count"
+        case standaloneCount = "standalone_count"
+    }
+}
+
+public struct DashboardPracticeVolume: Codable, Hashable, Sendable {
+    public let totalCompleteTests: Int
+    public let recent7dCompleteTests: Int
+    public let bySkill: [DashboardSkillPracticeVolume]
+
+    public init(totalCompleteTests: Int, recent7dCompleteTests: Int, bySkill: [DashboardSkillPracticeVolume]) {
+        self.totalCompleteTests = totalCompleteTests
+        self.recent7dCompleteTests = recent7dCompleteTests
+        self.bySkill = bySkill
+    }
+
+    public static let empty = DashboardPracticeVolume(
+        totalCompleteTests: 0,
+        recent7dCompleteTests: 0,
+        bySkill: Skill.allCases.map {
+            DashboardSkillPracticeVolume(skill: $0, completeTestCount: 0, inProgressTestCount: 0, standaloneCount: 0)
+        }
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case totalCompleteTests = "total_complete_tests"
+        case recent7dCompleteTests = "recent_7d_complete_tests"
+        case bySkill = "by_skill"
+    }
+}
+
+public enum DashboardPendingReviewKind: String, Codable, Hashable, Sendable {
+    case pendingDrills = "pending_drills"
+    case pendingGrading = "pending_grading"
+    case missingDrills = "missing_drills"
+}
+
+public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Sendable {
+    public let id: String
+    public let skill: Skill
+    public let title: String
+    public let kind: DashboardPendingReviewKind
+    public let passedDrillCount: Int
+    public let totalDrillCount: Int
+    public let pendingUnitCount: Int
+    public let totalUnitCount: Int
+    public let latestPracticedDate: String
+    public let targetRecordId: Int64
+    public let targetPreferredPart: Int?
+
+    public init(
+        id: String, skill: Skill, title: String, kind: DashboardPendingReviewKind,
+        passedDrillCount: Int, totalDrillCount: Int, pendingUnitCount: Int, totalUnitCount: Int,
+        latestPracticedDate: String, targetRecordId: Int64, targetPreferredPart: Int?
+    ) {
+        self.id = id
+        self.skill = skill
+        self.title = title
+        self.kind = kind
+        self.passedDrillCount = passedDrillCount
+        self.totalDrillCount = totalDrillCount
+        self.pendingUnitCount = pendingUnitCount
+        self.totalUnitCount = totalUnitCount
+        self.latestPracticedDate = latestPracticedDate
+        self.targetRecordId = targetRecordId
+        self.targetPreferredPart = targetPreferredPart
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, skill, title, kind
+        case passedDrillCount = "passed_drill_count"
+        case totalDrillCount = "total_drill_count"
+        case pendingUnitCount = "pending_unit_count"
+        case totalUnitCount = "total_unit_count"
+        case latestPracticedDate = "latest_practiced_date"
+        case targetRecordId = "target_record_id"
+        case targetPreferredPart = "target_preferred_part"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(skill, forKey: .skill)
+        try c.encode(title, forKey: .title)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(passedDrillCount, forKey: .passedDrillCount)
+        try c.encode(totalDrillCount, forKey: .totalDrillCount)
+        try c.encode(pendingUnitCount, forKey: .pendingUnitCount)
+        try c.encode(totalUnitCount, forKey: .totalUnitCount)
+        try c.encode(latestPracticedDate, forKey: .latestPracticedDate)
+        try c.encode(targetRecordId, forKey: .targetRecordId)
+        try c.encOrNil(targetPreferredPart, forKey: .targetPreferredPart)
+    }
+}
+
+public struct DashboardClipLoopSummary: Codable, Hashable, Sendable {
+    public let readyDueCount: Int
+    public let readyUnmasteredCount: Int
+    public let dueSpotCheckCount: Int
+    public let unmasteredCount: Int
+    public let coolingDownCount: Int
+    public let earliestNextReadyDays: Int?
+    public let masteredCount: Int
+    public let totalCount: Int
+    public let needsEnrichmentCount: Int
+
+    public init(
+        readyDueCount: Int, readyUnmasteredCount: Int, dueSpotCheckCount: Int,
+        unmasteredCount: Int, coolingDownCount: Int, earliestNextReadyDays: Int?,
+        masteredCount: Int, totalCount: Int, needsEnrichmentCount: Int
+    ) {
+        self.readyDueCount = readyDueCount
+        self.readyUnmasteredCount = readyUnmasteredCount
+        self.dueSpotCheckCount = dueSpotCheckCount
+        self.unmasteredCount = unmasteredCount
+        self.coolingDownCount = coolingDownCount
+        self.earliestNextReadyDays = earliestNextReadyDays
+        self.masteredCount = masteredCount
+        self.totalCount = totalCount
+        self.needsEnrichmentCount = needsEnrichmentCount
+    }
+
+    public static let empty = DashboardClipLoopSummary(
+        readyDueCount: 0, readyUnmasteredCount: 0, dueSpotCheckCount: 0,
+        unmasteredCount: 0, coolingDownCount: 0, earliestNextReadyDays: nil,
+        masteredCount: 0, totalCount: 0, needsEnrichmentCount: 0
+    )
+
+    private enum CodingKeys: String, CodingKey {
+        case readyDueCount = "ready_due_count"
+        case readyUnmasteredCount = "ready_unmastered_count"
+        case dueSpotCheckCount = "due_spot_check_count"
+        case unmasteredCount = "unmastered_count"
+        case coolingDownCount = "cooling_down_count"
+        case earliestNextReadyDays = "earliest_next_ready_days"
+        case masteredCount = "mastered_count"
+        case totalCount = "total_count"
+        case needsEnrichmentCount = "needs_enrichment_count"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(readyDueCount, forKey: .readyDueCount)
+        try c.encode(readyUnmasteredCount, forKey: .readyUnmasteredCount)
+        try c.encode(dueSpotCheckCount, forKey: .dueSpotCheckCount)
+        try c.encode(unmasteredCount, forKey: .unmasteredCount)
+        try c.encode(coolingDownCount, forKey: .coolingDownCount)
+        try c.encOrNil(earliestNextReadyDays, forKey: .earliestNextReadyDays)
+        try c.encode(masteredCount, forKey: .masteredCount)
+        try c.encode(totalCount, forKey: .totalCount)
+        try c.encode(needsEnrichmentCount, forKey: .needsEnrichmentCount)
+    }
+}
+
+public struct DashboardClosedLoopSummary: Codable, Hashable, Sendable {
+    public let practiceVolume: DashboardPracticeVolume
+    public let pendingReviews: [DashboardPendingReviewItem]
+    public let pendingCaptureCount: Int
+    public let clipLoop: DashboardClipLoopSummary
+
+    public init(
+        practiceVolume: DashboardPracticeVolume = .empty,
+        pendingReviews: [DashboardPendingReviewItem] = [],
+        pendingCaptureCount: Int = 0,
+        clipLoop: DashboardClipLoopSummary = .empty
+    ) {
+        self.practiceVolume = practiceVolume
+        self.pendingReviews = pendingReviews
+        self.pendingCaptureCount = pendingCaptureCount
+        self.clipLoop = clipLoop
+    }
+
+    public static let empty = DashboardClosedLoopSummary()
+
+    private enum CodingKeys: String, CodingKey {
+        case practiceVolume = "practice_volume"
+        case pendingReviews = "pending_reviews"
+        case pendingCaptureCount = "pending_capture_count"
+        case clipLoop = "clip_loop"
+    }
+}
+
 public struct DashboardSnapshot: Hashable, Sendable {
     public let config: TargetConfig
     public let countdownDays: Int?
     public let overallResult: DashboardOverallResult
     public let trendPoints: [SkillTrendPoint]
-    public let listeningErrorBreakdown: [ErrorTypeStat]
-    public let listeningPartAccuracies: [PartAccuracyStat]
     public let diagnostics: DashboardDiagnostics
-    public let activePlan: StudyPlan?
-    public let pendingCaptureCount: Int
+    public let closedLoop: DashboardClosedLoopSummary
+    public var pendingCaptureCount: Int { closedLoop.pendingCaptureCount }
 
     public init(
         config: TargetConfig, countdownDays: Int?, overallResult: DashboardOverallResult,
-        trendPoints: [SkillTrendPoint], listeningErrorBreakdown: [ErrorTypeStat],
-        listeningPartAccuracies: [PartAccuracyStat], activePlan: StudyPlan?,
-        pendingCaptureCount: Int, diagnostics: DashboardDiagnostics? = nil
+        trendPoints: [SkillTrendPoint], diagnostics: DashboardDiagnostics = DashboardDiagnostics(),
+        closedLoop: DashboardClosedLoopSummary = .empty
     ) {
         self.config = config
         self.countdownDays = countdownDays
         self.overallResult = overallResult
         self.trendPoints = trendPoints
-        self.listeningErrorBreakdown = listeningErrorBreakdown
-        self.listeningPartAccuracies = listeningPartAccuracies
-        self.diagnostics = diagnostics ?? DashboardDiagnostics(
-            weakestSkill: .listening, listeningErrors: listeningErrorBreakdown, listeningParts: listeningPartAccuracies
-        )
-        self.activePlan = activePlan
-        self.pendingCaptureCount = pendingCaptureCount
+        self.diagnostics = diagnostics
+        self.closedLoop = closedLoop
     }
 }
 

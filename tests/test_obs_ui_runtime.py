@@ -140,7 +140,7 @@ class TestObservabilityArchitectureInvariants:
             assert not forbidden.search(raw), f"Domain redline violation in {path.name}"
 
 class TestUIEventHooks:
-    def test_tab_switch_and_window_focus_and_plan_task_hooks_in_controller(self) -> None:
+    def test_tab_switch_and_window_focus_and_dashboard_closed_loop_hooks_in_controller(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
         tab_block = extract_method_body(ctrl_code, r"\bpublic\s+var\s+selectedTab\s*:\s*SidebarTab\s*\{")
         assert ".tabSwitch" in tab_block and "recordRuntimePerfCheckpoint" in tab_block
@@ -152,12 +152,15 @@ class TestUIEventHooks:
         resign_body = extract_method_body(ctrl_code, r"\bfunc\s+handleAppWillResignActive\b[^{]*\{")
         assert ".windowFocus" in resign_body and "flushNow()" in resign_body
 
-        assert ".planTaskClick" in extract_method_body(ctrl_code, r"\bfunc\s+handleNavigateTaskTarget\b[^{]*\{")
-        assert '"resolved_found"' in ctrl_raw
+        practice_body = extract_method_body(ctrl_code, r"\bfunc\s+openPracticeFromDashboard\b[^{]*\{")
+        assert ".dashboardAction" in practice_body and "selectedTab = .practice" in practice_body
 
-        toggle_body = extract_method_body(ctrl_code, r"\bfunc\s+handleTogglePlanTask\b[^{]*\{")
-        s_idx, c_idx, f_idx = toggle_body.find("case .success"), toggle_body.find(".planTaskClick"), toggle_body.find("case .failure")
-        assert -1 not in (s_idx, c_idx, f_idx) and s_idx < c_idx < f_idx
+        pending_body = extract_method_body(ctrl_code, r"\bfunc\s+openPendingReviewItem\b[^{]*\{")
+        assert ".dashboardAction" in pending_body and "applyReviewTargetNavigation(" in pending_body
+        assert "selectedTab = .review" in pending_body
+
+        clips_body = extract_method_body(ctrl_code, r"\bfunc\s+openClipsFromDashboard\b[^{]*\{")
+        assert ".dashboardAction" in clips_body and "selectedTab = .clips" in clips_body
 
     def test_review_dwell_test_open_and_test_leave_hooks(self) -> None:
         review_raw, review_code = _read(VIEWS_DIR / "Review" / "ReviewView.swift")
@@ -433,7 +436,7 @@ class TestGUIRuntimeObservabilitySmoke:
         sess = sessions[0]
         assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
-        assert sess["schema_version"] == "9.1", f"Expected schema_version == '9.1', got {sess['schema_version']!r}"
+        assert sess["schema_version"] == "10.0", f"Expected schema_version == '10.0', got {sess['schema_version']!r}"
 
         launch_by_metric = {
             r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"

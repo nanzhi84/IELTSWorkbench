@@ -447,6 +447,100 @@ public enum ReviewRecordHierarchy {
         public var isPartialTest: Bool { canonicalTestTitle != nil && !partSlots.isEmpty && partSlots.count < 3 }
     }
 
+    public struct TestGroupInfo: Equatable, Hashable, Sendable {
+        public let groupId: String?
+        public let groupTitle: String?
+        public let unitSortOrder: Int
+        public let sectionPart: Int?
+        public let fallbackTitle: String
+
+        public init(groupId: String?, groupTitle: String?, unitSortOrder: Int, sectionPart: Int?, fallbackTitle: String) {
+            self.groupId = groupId
+            self.groupTitle = groupTitle
+            self.unitSortOrder = unitSortOrder
+            self.sectionPart = sectionPart
+            self.fallbackTitle = fallbackTitle
+        }
+    }
+
+    public static func objectiveTestGroupInfo(testName: String, skill: Skill) -> TestGroupInfo {
+        let collapsed = DataDomainUtil.collapseWhitespace(testName)
+        let compactLabel = (skill == .reading) ? "Passage" : "Part"
+        let unitRegex = (skill == .reading) ? readingPassageRegex : listeningPartRegex
+        let normalized = normalizeCompactCambridgeCode(collapsed, compactPartLabel: compactLabel)
+        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
+        let unit = fastExtractObjectiveUnit(from: normalized, skill: skill)
+            ?? DataDomainUtil.firstIntCapture(unitRegex, in: normalized).map { ("\(compactLabel) \($0)", $0) }
+        let sectionPart = unit?.number ?? ObjectiveSetAssembler.parseTestName(collapsed, skill: skill).sectionPart
+        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
+        let hasTest = groupKey != nil
+        return TestGroupInfo(
+            groupId: groupKey?.id,
+            groupTitle: groupKey?.title,
+            unitSortOrder: hasTest && sectionPart == nil ? 0 : (sectionPart ?? Int.max),
+            sectionPart: sectionPart,
+            fallbackTitle: collapsed.isEmpty ? "未命名练习" : collapsed
+        )
+    }
+
+    public static func writingTestGroupInfo(
+        reconciledTestName: String, taskType: WritingTaskType, promptText: String = ""
+    ) -> TestGroupInfo {
+        let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(reconciledTestName))
+        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: true)
+        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
+        let fallbackTitle = resolveWritingDisplayTitle(
+            normalized: normalized, identity: identity, taskType: taskType, promptText: promptText
+        ).title
+        return TestGroupInfo(
+            groupId: groupKey?.id,
+            groupTitle: groupKey?.title,
+            unitSortOrder: taskType == .task1 ? 1 : 2,
+            sectionPart: nil,
+            fallbackTitle: fallbackTitle
+        )
+    }
+
+    public static func speakingTestGroupInfo(
+        topicTitle: String, partScope: String = ""
+    ) -> (group: TestGroupInfo, partSlots: Set<Int>) {
+        let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
+        let normalized = normalizeCompactCambridgeCode(collapsed)
+        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
+        let unit = parseSpeakingPartUnit(partScope: partScope, normalizedTitle: normalized)
+        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
+        let slots: Set<Int>
+        switch unit?.sortOrder {
+        case 10: slots = [1]
+        case 12: slots = [1, 2]
+        case 13: slots = [1, 3]
+        case 20: slots = [2]
+        case 23: slots = [2, 3]
+        case 30: slots = [3]
+        default: slots = [1, 2, 3]
+        }
+        let fallback: String
+        if let testTitle = identity.canonicalTestTitle {
+            fallback = "\(testTitle) \(unit?.label ?? "全套")"
+        } else if let seriesTitle = identity.canonicalBookOrSeriesTitle, let unit {
+            fallback = "\(seriesTitle) \(unit.label)"
+        } else if !collapsed.isEmpty {
+            fallback = collapsed
+        } else {
+            fallback = unit.map { "口语模考 \($0.label)" } ?? "口语模考"
+        }
+        return (
+            TestGroupInfo(
+                groupId: groupKey?.id,
+                groupTitle: groupKey?.title,
+                unitSortOrder: unit?.sortOrder ?? 0,
+                sectionPart: nil,
+                fallbackTitle: fallback
+            ),
+            slots
+        )
+    }
+
     public static func parseSpeakingIdentity(topicTitle: String, partScope: String = "") -> ParsedSpeakingIdentity {
         let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
         let normalized = normalizeCompactCambridgeCode(collapsed)

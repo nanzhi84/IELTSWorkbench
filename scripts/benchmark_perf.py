@@ -517,27 +517,12 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             clip_rows,
         )
 
-        plan_id = int(conn.execute("INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{\"part\":3}');").lastrowid)
-        conn.executemany(
-            "INSERT INTO plan_tasks (plan_id, sort_order, skill, title, target_path, is_done) VALUES (?, ?, ?, ?, ?, ?);",
-            [
-                (plan_id, 1, "reading", "限时 60m 刷 剑雅 16 Test 1 阅读", "practice:reading?entry=cambridge&book=16&test=1", 1),
-                (plan_id, 2, "writing", "限时 40m 写 剑雅 16 Test 1 Task 2", "practice:writing?entry=cambridge&book=16&test=1&task=2", 1),
-                (plan_id, 3, "speaking", "语音完成 AGY 口语全真模考", "", 0),
-                (plan_id, 4, "listening", "限时刷 剑雅 16 Test 2 听力", "practice:listening?entry=cambridge&book=16&test=2", 0),
-                (plan_id, 5, "reading", "复盘 剑雅 16 Test 1 阅读", "review:reading?test=%E5%89%9116%20Test%201", 0),
-                (plan_id, 6, "writing", "复盘 剑雅 16 Test 1 Task 1", "review:writing?submission_id=1", 0),
-                (plan_id, 7, "speaking", "复盘 近期口语模考", "review:speaking?session_id=1", 0),
-                (plan_id, 8, "listening", "精听复盘 剑雅 16 Test 1 听力", "review:listening?test=%E5%89%9116%20Test%201", 0),
-            ],
-        )
-
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         conn.execute("PRAGMA synchronous = NORMAL;")
         tables = (
             "practice_logs", "question_items", "practice_materials", "writing_submissions",
-            "speaking_sessions", "speaking_turns", "study_clips", "plans", "plan_tasks",
+            "speaking_sessions", "speaking_turns", "study_clips",
         )
         return {t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0]) for t in tables}
 

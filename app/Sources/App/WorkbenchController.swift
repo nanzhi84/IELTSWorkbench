@@ -110,7 +110,6 @@ final class WorkbenchDashboardStore: ObservableObject {
 
     var snapshot: DashboardSnapshot { published.snapshot }
     var preparedModel: DashboardPreparedModel { published.prepared }
-    var latestSnapshot: DashboardSnapshot { latest.snapshot }
 
     init(snapshot: DashboardSnapshot) {
         let pair = (snapshot, DashboardPreparedModel(snapshot: snapshot))
@@ -209,7 +208,7 @@ final class WorkbenchClipsStore: ObservableObject {
 
 @MainActor
 public final class WorkbenchController: ObservableObject {
-    private enum TaskSlot: Hashable { case dbInit, refresh, foreground, dashboard, tokenSync, planNav, rawPrune }
+    private enum TaskSlot: Hashable { case dbInit, refresh, foreground, dashboard, tokenSync, rawPrune }
 
     private struct RefreshFetchOutcome: Sendable {
         let token: String
@@ -369,13 +368,9 @@ public final class WorkbenchController: ObservableObject {
     private var lastKnownChangeToken = ""
     private var refreshGeneration: UInt64 = 0
     private var dashboardRefreshGeneration: UInt64 = 0
-    private var planNavigationGeneration: UInt64 = 0
     private var needsDashboardRefreshOnActivation = false
     private var isStrongRefreshInFlight = false
     private var lastForegroundCheckUptime: TimeInterval?
-    private var planTaskToggleTasks: [Int64: Task<Void, Never>] = [:]
-    private var planTaskDesiredDone: [Int64: Bool] = [:]
-    private var planTaskCommittedDone: [Int64: Bool] = [:]
     private var tasks: [TaskSlot: Task<Void, Never>] = [:]
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private let hangContextBox: HangContextBox
@@ -473,7 +468,6 @@ public final class WorkbenchController: ObservableObject {
     deinit {
         memoryPressureSource?.cancel()
         tasks.values.forEach { $0.cancel() }
-        planTaskToggleTasks.values.forEach { $0.cancel() }
     }
 
     private func replaceTask(_ slot: TaskSlot, with task: Task<Void, Never>?) {
@@ -994,7 +988,7 @@ public final class WorkbenchController: ObservableObject {
     private func applyLoadedPayload(_ payload: (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)) {
         needsDashboardRefreshOnActivation = false
         dashboardStore.apply(
-            snapshot: Self.applyingPlanTaskOverrides(planTaskDesiredDone, to: payload.snapshot),
+            snapshot: payload.snapshot,
             preparedModel: payload.prepared, publishImmediately: _selectedTab == .dashboard
         )
     }
@@ -1206,6 +1200,7 @@ public final class WorkbenchController: ObservableObject {
     }
 
     func notifyExternalClipSaved() {
+        needsDashboardRefreshOnActivation = true
         clipsStore.bump(publishImmediately: _selectedTab == .clips)
         if let db = databaseManager { syncChangeTokenSilently(using: db) }
     }
@@ -1254,95 +1249,38 @@ public final class WorkbenchController: ObservableObject {
         }
     }
 
-    private static func performResult<T: Sendable>(
-        _ db: DatabaseManager, qos: DispatchQoS.QoSClass, _ body: @escaping @Sendable (DatabaseManager) throws -> T
-    ) async -> Result<T, Error> {
-        do { return .success(try await db.performAsync(qos: qos, body)) }
-        catch { return .failure(error) }
+    public func openPracticeFromDashboard() {
+        recordUI(.dashboardAction, entityType: "dashboard_practice", entityId: "practice", meta: ["action": "open_practice"])
+        selectedTab = .practice
     }
 
-    public func handleTogglePlanTask(_ task: PlanTask) {
-        guard let db = databaseManager else { return showNotice("本地数据库尚未就绪。", kind: .error) }
-        let taskId = task.id
-        let currentUIDone = dashboardStore.latestSnapshot.activePlan?.tasks.first(where: { $0.id == taskId })?.isDone ?? task.isDone
-        if planTaskCommittedDone[taskId] == nil { planTaskCommittedDone[taskId] = currentUIDone }
-        let nextDone = !currentUIDone
-        planTaskDesiredDone[taskId] = nextDone
-        applyPlanTaskDoneState(taskId: taskId, isDone: nextDone)
-        guard planTaskToggleTasks[taskId] == nil else { return }
-
-        planTaskToggleTasks[taskId] = Task { @MainActor [weak self] in
-            guard let self else { return }
-            defer {
-                self.planTaskToggleTasks[taskId] = nil
-                self.planTaskDesiredDone[taskId] = nil
-                self.planTaskCommittedDone[taskId] = nil
-            }
-            while !Task.isCancelled {
-                guard let targetDone = self.planTaskDesiredDone[taskId], self.planTaskCommittedDone[taskId] != targetDone else { break }
-                let writeResult = await Self.performResult(db, qos: .userInitiated) { db in
-                    try db.togglePlanTask(taskId: taskId, isDone: targetDone)
-                    return db.databaseChangeToken()
-                }
-                guard !Task.isCancelled else { break }
-
-                switch writeResult {
-                case .success(let token):
-                    self.planTaskCommittedDone[taskId] = targetDone
-                    self.adoptLocalWriteChangeToken(token)
-                    self.recordUI(
-                        .planTaskClick, entityType: "plan_task", entityId: "\(taskId)",
-                        meta: ["action": "toggle", "task_id": "\(taskId)", "skill": task.skill, "is_done": targetDone ? "1" : "0"]
-                    )
-                    if self.planTaskDesiredDone[taskId] == targetDone {
-                        self.applyPlanTaskDoneState(taskId: taskId, isDone: targetDone)
-                        return
-                    }
-                case .failure(let error):
-                    self.applyPlanTaskDoneState(taskId: taskId, isDone: self.planTaskCommittedDone[taskId] ?? !targetDone)
-                    self.showNotice("更新计划任务失败：\(error.localizedDescription)", kind: .error)
-                    return
-                }
-            }
-        }
-    }
-
-    private func applyPlanTaskDoneState(taskId: Int64, isDone: Bool) {
-        dashboardStore.apply(
-            snapshot: Self.applyingPlanTaskOverrides([taskId: isDone], to: dashboardStore.latestSnapshot),
-            publishImmediately: _selectedTab == .dashboard
+    public func openPendingReviewItem(_ item: DashboardPendingReviewItem) {
+        var meta: [String: String] = [
+            "action": "open_pending_review",
+            "skill": item.skill.rawValue,
+            "kind": item.kind.rawValue,
+            "record_id": "\(item.targetRecordId)",
+        ]
+        if let part = item.targetPreferredPart { meta["preferred_part"] = "\(part)" }
+        recordUI(.dashboardAction, entityType: "dashboard_pending_review", entityId: item.id, meta: meta)
+        applyReviewTargetNavigation(
+            skill: item.skill, errorFilter: nil, recordId: item.targetRecordId,
+            part: item.targetPreferredPart, explicit: true, emit: true
         )
+        selectedTab = .review
     }
 
-    private static func applyingPlanTaskOverrides(_ overrides: [Int64: Bool], to snapshot: DashboardSnapshot) -> DashboardSnapshot {
-        guard !overrides.isEmpty, let plan = snapshot.activePlan else { return snapshot }
-        var didChange = false
-        let updatedTasks = plan.tasks.map { item -> PlanTask in
-            guard let desired = overrides[item.id], item.isDone != desired else { return item }
-            didChange = true
-            return PlanTask(
-                id: item.id, planId: item.planId, sortOrder: item.sortOrder, skill: item.skill, title: item.title,
-                targetPath: item.targetPath, isDone: desired, doneAt: desired ? (item.doneAt ?? DateFormatting.todayISODate()) : nil
-            )
-        }
-        guard didChange else { return snapshot }
-        return snapshot.replacing(activePlan: .some(StudyPlan(
-            id: plan.id, isActive: plan.isActive, speakingFocusJson: plan.speakingFocusJson,
-            createdAt: plan.createdAt, tasks: updatedTasks
-        )))
-    }
-
-    private func cancelPendingPlanNavigation() {
-        planNavigationGeneration &+= 1
-        replaceTask(.planNav, with: nil)
+    public func openClipsFromDashboard() {
+        recordUI(.dashboardAction, entityType: "dashboard_clip_loop", entityId: "clips", meta: ["action": "open_clips"])
+        selectedTab = .clips
+        refreshFromDatabase(force: false)
     }
 
     func openSkillReviewDrilldown(skill: Skill, errorCode: String?) {
-        cancelPendingPlanNavigation()
         var meta = ["action": "drill_down", "skill": skill.rawValue]
         if let errorCode { meta["error_code"] = errorCode }
         recordUI(
-            .planTaskClick, entityType: "dashboard_drilldown",
+            .dashboardAction, entityType: "dashboard_drilldown",
             entityId: errorCode.map { "\(skill.rawValue):\($0)" } ?? skill.rawValue, meta: meta
         )
         applyReviewTargetNavigation(skill: skill, errorFilter: errorCode)
@@ -1360,61 +1298,6 @@ public final class WorkbenchController: ObservableObject {
             readingErrorFilter: skill == .reading ? .some(errorFilter) : nil,
             targetRecordId: recordId, preferredPart: part, hasExplicitTarget: explicit, emitNavigationRequest: emit
         )
-    }
-
-    public func handleNavigateTaskTarget(_ rawPath: String) {
-        let parsed = KoolearnWebController.parsePlanTaskTarget(rawPath)
-        if case .none = parsed { return }
-        cancelPendingPlanNavigation()
-        let recordNav: (String, String?, Bool) -> Void = { [weak self] kind, skill, found in
-            guard let self else { return }
-            var meta = ["action": "navigate", "target_path": rawPath, "target_kind": kind, "resolved_found": found ? "1" : "0"]
-            if let skill { meta["skill"] = skill }
-            self.recordUI(.planTaskClick, entityType: "plan_task", entityId: rawPath, meta: meta)
-        }
-        switch parsed {
-        case .none: return
-        case .clips:
-            recordNav("clips", nil, true)
-            selectedTab = .clips
-            refreshFromDatabase(force: false)
-        case .practice(let target):
-            recordNav("practice", target.skill?.rawValue ?? "", true)
-            selectedTab = .practice
-            webController.loadPracticeTarget(target)
-        case .review(let target):
-            let failReview: (String) -> Void = { [weak self] message in
-                guard let self else { return }
-                recordNav("review", target.skill.rawValue, false)
-                self.applyReviewTargetNavigation(skill: target.skill, errorFilter: target.errorCode, part: target.part, emit: true)
-                self.showNotice(message, kind: .error)
-            }
-            guard let db = databaseManager else {
-                failReview("本地数据库尚未就绪，已切至「复盘·\(target.skill.displayName)」。")
-                selectedTab = .review
-                return
-            }
-            let gen = planNavigationGeneration
-            applyReviewTargetNavigation(skill: target.skill, errorFilter: target.errorCode, part: target.part)
-            selectedTab = .review
-
-            replaceTask(.planNav, with: Task { @MainActor [weak self] in
-                let result = await Self.performResult(db, qos: .userInitiated) { try $0.resolvePlanReviewTarget(target) }
-                guard let self, !Task.isCancelled, self.planNavigationGeneration == gen, self.selectedTab == .review else { return }
-                self.tasks[.planNav] = nil
-                switch result {
-                case .success(let resolved):
-                    recordNav("review", target.skill.rawValue, resolved.found)
-                    self.applyReviewTargetNavigation(
-                        skill: target.skill, errorFilter: resolved.errorFilter, recordId: resolved.recordId,
-                        part: resolved.preferredPart, explicit: resolved.found && resolved.recordId != nil, emit: true
-                    )
-                    if !resolved.found { self.showNotice("未找到对应复盘记录，已切至「复盘·\(target.skill.displayName)」。", kind: .info) }
-                case .failure(let error):
-                    failReview("定位复盘记录失败：\(error.localizedDescription)")
-                }
-            })
-        }
     }
 
     nonisolated private static func applyingDashboardSkillOverride(
@@ -1435,20 +1318,16 @@ public final class WorkbenchController: ObservableObject {
         return DashboardSnapshot(
             config: config, countdownDays: config.countdownDays(),
             overallResult: DashboardOverallResult(overall: nil, skills: .init(listening: nil, reading: nil, writing: nil, speaking: nil)),
-            trendPoints: [], listeningErrorBreakdown: [],
-            listeningPartAccuracies: (1...4).map { .init(part: $0, label: "P\($0)", correctCount: 0, totalCount: 0, accuracyPercent: 0) },
-            activePlan: nil, pendingCaptureCount: 0
+            trendPoints: []
         )
     }
 }
 
 private extension DashboardSnapshot {
-    nonisolated func replacing(activePlan: StudyPlan?? = nil, diagnostics: DashboardDiagnostics? = nil) -> DashboardSnapshot {
+    nonisolated func replacing(diagnostics: DashboardDiagnostics? = nil) -> DashboardSnapshot {
         DashboardSnapshot(
             config: config, countdownDays: countdownDays, overallResult: overallResult, trendPoints: trendPoints,
-            listeningErrorBreakdown: listeningErrorBreakdown, listeningPartAccuracies: listeningPartAccuracies,
-            activePlan: activePlan ?? self.activePlan, pendingCaptureCount: pendingCaptureCount,
-            diagnostics: diagnostics ?? self.diagnostics
+            diagnostics: diagnostics ?? self.diagnostics, closedLoop: closedLoop
         )
     }
 }

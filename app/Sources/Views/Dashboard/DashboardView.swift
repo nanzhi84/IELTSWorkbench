@@ -1,13 +1,16 @@
 import IELTSData
-import IELTSWeb
 import SwiftUI
 
 public struct DashboardView: View {
+    private static let pendingReviewsScrollHeight: CGFloat = 220
+    private static let trailingArrowOverhang: CGFloat = DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2
+
     private let snapshot: DashboardSnapshot
     private let externalPreparedModel: DashboardPreparedModel?
     private let observabilityRecorder: ObservabilityRecorder?
-    private let onToggleTask: (PlanTask) -> Void
-    private let onNavigateTaskTarget: (String) -> Void
+    private let onOpenPractice: () -> Void
+    private let onOpenPendingReview: (DashboardPendingReviewItem) -> Void
+    private let onOpenClips: () -> Void
 
     @State private var selectedSkill: Skill
     @State private var hasManualSkillSelection = false
@@ -16,19 +19,19 @@ public struct DashboardView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
-        snapshot: DashboardSnapshot, preparedModel: DashboardPreparedModel? = nil,
+        snapshot: DashboardSnapshot,
+        preparedModel: DashboardPreparedModel? = nil,
         observabilityRecorder: ObservabilityRecorder? = nil,
-        onToggleTask: @escaping (PlanTask) -> Void,
-        onSelectListeningError: @escaping (String) -> Void = { _ in },
-        onSelectReadingError: @escaping (String) -> Void = { _ in },
-        onSelectSkillReview: @escaping (Skill) -> Void = { _ in },
-        onNavigateTaskTarget: @escaping (String) -> Void
+        onOpenPractice: @escaping () -> Void = {},
+        onOpenPendingReview: @escaping (DashboardPendingReviewItem) -> Void = { _ in },
+        onOpenClips: @escaping () -> Void = {}
     ) {
         self.snapshot = snapshot
         self.externalPreparedModel = preparedModel
         self.observabilityRecorder = observabilityRecorder
-        self.onToggleTask = onToggleTask
-        self.onNavigateTaskTarget = onNavigateTaskTarget
+        self.onOpenPractice = onOpenPractice
+        self.onOpenPendingReview = onOpenPendingReview
+        self.onOpenClips = onOpenClips
         _selectedSkill = State(initialValue: snapshot.diagnostics.weakestSkill)
         _localPreparedModel = State(initialValue: preparedModel == nil ? DashboardPreparedModel(snapshot: snapshot) : nil)
     }
@@ -49,7 +52,7 @@ public struct DashboardView: View {
                     HStack(alignment: .top, spacing: DS.Space.s12) {
                         leftPrimaryArea(mainColumnWidth: mainColumnWidth, prepared: prepared)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
-                        planColumn.frame(width: 280, alignment: .topLeading)
+                        closedLoopColumn.frame(width: 280, alignment: .topLeading)
                     }
                 }
                 .padding(DS.Space.pageInset)
@@ -153,19 +156,122 @@ public struct DashboardView: View {
         }
     }
 
-    private var planColumn: some View {
-        VStack(alignment: .leading, spacing: DS.Space.s6) {
-            Text("计划").font(DS.Font.title).foregroundStyle(DS.Color.ink)
-            if let tasks = snapshot.activePlan?.tasks, !tasks.isEmpty {
-                VStack(alignment: .leading, spacing: DS.Space.s1) {
-                    ForEach(tasks) { task in
-                        PlanTaskRow(task: task, onToggle: { onToggleTask(task) }, onNavigate: onNavigateTaskTarget).equatable()
+    private var closedLoopColumn: some View {
+        let loop = snapshot.closedLoop
+        let hasAnyPractice = loop.practiceVolume.bySkill.contains {
+            $0.completeTestCount > 0 || $0.inProgressTestCount > 0 || $0.standaloneCount > 0
+        }
+        return VStack(alignment: .leading, spacing: DS.Space.s9) {
+            practiceVolumeSection(loop.practiceVolume, hasAnyPractice: hasAnyPractice)
+            pendingReviewsSection(
+                loop.pendingReviews, pendingCaptureCount: loop.pendingCaptureCount, hasAnyPractice: hasAnyPractice
+            )
+            clipConsolidationSection(loop.clipLoop)
+        }
+    }
+
+    private func practiceVolumeSection(_ volume: DashboardPracticeVolume, hasAnyPractice: Bool) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                Text("已刷题").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+                if hasAnyPractice {
+                    Text("\(volume.totalCompleteTests) 套")
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
+                Spacer(minLength: DS.Space.s2)
+                ClosedLoopHeaderActionButton(title: "去刷题", action: onOpenPractice)
+            }
+
+            if hasAnyPractice {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(volume.bySkill) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                            Text(item.skill.displayName)
+                                .font(DS.Font.body)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .fixedSize()
+                            Spacer(minLength: DS.Space.s2)
+                            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s1) {
+                                Text("\(item.completeTestCount) 套")
+                                    .font(DS.Font.bodyStrongTabular)
+                                    .foregroundStyle(item.completeTestCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
+                                if let extra = Self.practiceExtraText(for: item) {
+                                    Text(extra)
+                                        .font(DS.Font.bodyTabular)
+                                        .foregroundStyle(DS.Color.inkSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
+                if volume.recent7dCompleteTests > 0 {
+                    Text("近 7 天完成 \(volume.recent7dCompleteTests) 套")
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .padding(.top, DS.Space.s1)
+                }
             } else {
-                DSEmptyState("暂无计划", layout: .compact)
+                DSEmptyState("暂无练习", layout: .compact)
             }
         }
+    }
+
+    private func pendingReviewsSection(
+        _ pending: [DashboardPendingReviewItem], pendingCaptureCount: Int, hasAnyPractice: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                Text("待复盘").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+                Spacer(minLength: DS.Space.s2)
+                if !pending.isEmpty {
+                    Text("\(pending.count) 项")
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
+            }
+
+            if pending.isEmpty {
+                if hasAnyPractice {
+                    Text("全部已验收").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                } else {
+                    DSEmptyState("暂无待复盘", layout: .compact)
+                }
+            } else {
+                ScrollView(.vertical, showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: DS.Space.s1) {
+                        ForEach(pending) { item in
+                            PendingReviewRow(item: item) { onOpenPendingReview(item) }.equatable()
+                        }
+                    }
+                }
+                .frame(height: Self.pendingReviewsScrollHeight, alignment: .top)
+                .padding(.leading, -DS.Space.s3)
+                .padding(.trailing, -Self.trailingArrowOverhang)
+            }
+
+            if pendingCaptureCount > 0 {
+                Text("另有 \(pendingCaptureCount) 条待确认抓取")
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+            }
+        }
+    }
+
+    private func clipConsolidationSection(_ clipLoop: DashboardClipLoopSummary) -> some View {
+        VStack(alignment: .leading, spacing: DS.Space.s3) {
+            Text("词句巩固").font(DS.Font.title).foregroundStyle(DS.Color.ink)
+            ClipLoopActionRow(clipLoop: clipLoop, action: onOpenClips).equatable()
+        }
+    }
+
+    private static func practiceExtraText(for item: DashboardSkillPracticeVolume) -> String? {
+        var parts: [String] = []
+        if item.inProgressTestCount > 0 { parts.append("\(item.inProgressTestCount) 进行中") }
+        if item.standaloneCount > 0 { parts.append("\(item.standaloneCount) 单练") }
+        return parts.isEmpty ? nil : "· " + parts.joined(separator: " · ")
     }
 
     private static func formatBand(_ score: Double?) -> String {
@@ -211,67 +317,174 @@ private struct SkillMetricSelectorColumn: View {
     }
 }
 
-private struct PlanTaskRow: View, Equatable {
-    private static let firstLineSlotHeight: CGFloat = 18
-    let task: PlanTask
-    let trimmedTargetPath: String
-    let isJumpable: Bool
-    let onToggle: () -> Void
-    let onNavigate: (String) -> Void
-    @State private var isRowHovered = false
-    @State private var isBodyPressed = false
+private struct ClosedLoopHeaderActionButton: View {
+    let title: String
+    let action: () -> Void
+    @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    init(task: PlanTask, onToggle: @escaping () -> Void, onNavigate: @escaping (String) -> Void) {
-        let trimmed = task.targetPath.dsTrimmed
-        self.task = task
-        self.trimmedTargetPath = trimmed
-        self.isJumpable = KoolearnWebController.parsePlanTaskTarget(trimmed).isJumpable
-        self.onToggle = onToggle
-        self.onNavigate = onNavigate
-    }
-
-    static func == (lhs: PlanTaskRow, rhs: PlanTaskRow) -> Bool { lhs.task == rhs.task }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        let fill = dsInteractiveFill(isDisabled: !isJumpable, isPressed: isBodyPressed, isActive: false, isHovered: isRowHovered)
-        HStack(alignment: .top, spacing: DS.Space.s3) {
-            DSIconButton(
-                task.isDone ? .tickCircle : .circleEmpty, label: task.isDone ? "取消完成" : "标记完成",
-                layout: .slot(width: DS.Space.iconFlushSlotWidth, height: Self.firstLineSlotHeight),
-                showsHoverFill: !isJumpable
-            ) { dsWithMotion(reduceMotion: reduceMotion) { onToggle() } }
-            .accessibilityAddTraits(task.isDone ? .isSelected : [])
-            if isJumpable {
-                DSPressableButton(action: { onNavigate(trimmedTargetPath) }) { isPressed in
-                    HStack(alignment: .top, spacing: DS.Space.s2) {
-                        titleText
-                        Reicon(.arrowRight5, size: .body, color: (isRowHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
-                            .frame(width: DS.Space.iconFlushSlotWidth, height: Self.firstLineSlotHeight, alignment: .center)
-                            .intentReveal(isVisible: isRowHovered || isPressed)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                    .onChange(of: isPressed) { _, pressed in if isBodyPressed != pressed { isBodyPressed = pressed } }
-                }
-                .help("前往任务").accessibilityLabel("跳转任务：\(task.title)")
-            } else {
-                titleText
+        DSPressableButton(action: action) { isPressed in
+            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
+            HStack(alignment: .center, spacing: DS.Space.s1) {
+                Text(title)
+                    .font(DS.Font.body)
+                    .foregroundStyle((isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
+                    .intentReveal(isVisible: isHovered || isPressed)
             }
+            .padding(.vertical, DS.Space.s1)
+            .padding(.leading, DS.Space.s2)
+            .padding(.trailing, DS.Space.s2)
+            .background(
+                shape.fill(fill)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
+            )
+            .contentShape(shape)
         }
-        .padding(.vertical, DS.Space.s2).padding(.horizontal, DS.Space.s3)
-        .frame(minHeight: DS.Space.listRowMinHeight, alignment: .leading)
-        .background(
-            shape.fill(fill)
-                .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isRowHovered)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isBodyPressed)
-        )
-        .contentShape(shape).padding(.horizontal, -DS.Space.s3).dsTrackHover($isRowHovered)
+        .padding(.trailing, -(DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2))
+        .dsTrackHover($isHovered)
+        .help(title)
+        .accessibilityLabel(title)
+    }
+}
+
+private struct PendingReviewRow: View, Equatable {
+    let item: DashboardPendingReviewItem
+    let onSelect: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: PendingReviewRow, rhs: PendingReviewRow) -> Bool { lhs.item == rhs.item }
+
+    private var statusText: String {
+        switch item.kind {
+        case .pendingDrills: return "\(item.passedDrillCount)/\(item.totalDrillCount)"
+        case .pendingGrading: return (item.skill == .listening || item.skill == .reading) ? "待分析" : "待批改"
+        case .missingDrills: return "待补题"
+        }
     }
 
-    private var titleText: some View {
-        Text(task.title).font(DS.Font.body).foregroundStyle(task.isDone ? DS.Color.inkSecondary : DS.Color.ink)
-            .lineSpacing(DS.Font.lineSpacingBodyMultiline).multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
+        DSPressableButton(action: onSelect) { isPressed in
+            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
+            HStack(alignment: .center, spacing: DS.Space.s2) {
+                Text(item.skill.displayName)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .fixedSize()
+                Text(item.title)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(statusText)
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .fixedSize()
+                Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
+                    .padding(.leading, -DS.Space.s1)
+                    .intentReveal(isVisible: isHovered || isPressed)
+            }
+            .padding(.vertical, DS.Space.s2)
+            .padding(.leading, DS.Space.s3)
+            .padding(.trailing, DS.Space.s2)
+            .frame(minHeight: DS.Space.listRowMinHeight, alignment: .leading)
+            .background(
+                shape.fill(fill)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
+            )
+            .contentShape(shape)
+        }
+        .dsTrackHover($isHovered)
+        .help("前往复盘：\(item.skill.displayName) · \(item.title)")
+        .accessibilityLabel("\(item.skill.displayName) \(item.title)，\(statusText)")
+    }
+}
+
+private struct ClipLoopActionRow: View, Equatable {
+    let clipLoop: DashboardClipLoopSummary
+    let action: () -> Void
+    @State private var isHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func == (lhs: ClipLoopActionRow, rhs: ClipLoopActionRow) -> Bool { lhs.clipLoop == rhs.clipLoop }
+
+    private var primaryStatusText: String {
+        if clipLoop.totalCount == 0 { return "暂无词句" }
+        return clipLoop.readyDueCount > 0 ? "\(clipLoop.readyDueCount) 待练" : "今日已清零"
+    }
+
+    private var secondarySummaryText: String? {
+        guard clipLoop.totalCount > 0 else { return nil }
+        var parts: [String] = []
+        if clipLoop.coolingDownCount > 0 {
+            if clipLoop.readyDueCount == 0, let days = clipLoop.earliestNextReadyDays {
+                parts.append("冷却中 \(clipLoop.coolingDownCount)")
+                parts.append("\(days) 天后到期")
+            } else {
+                parts.append("未掌握 \(clipLoop.unmasteredCount)")
+                parts.append("冷却中 \(clipLoop.coolingDownCount)")
+            }
+        } else {
+            parts.append("已掌握 \(clipLoop.masteredCount) / \(clipLoop.totalCount)")
+        }
+        if clipLoop.needsEnrichmentCount > 0 {
+            parts.append("\(clipLoop.needsEnrichmentCount) 条待补释")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
+        DSPressableButton(action: action) { isPressed in
+            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
+            VStack(alignment: .leading, spacing: DS.Space.s1) {
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    Text("今日待巩固")
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Color.ink)
+                    Spacer(minLength: DS.Space.s2)
+                    Text(primaryStatusText)
+                        .font(clipLoop.readyDueCount > 0 ? DS.Font.bodyStrongTabular : DS.Font.body)
+                        .foregroundStyle(clipLoop.readyDueCount > 0 ? DS.Color.ink : DS.Color.inkSecondary)
+                        .fixedSize()
+                    Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                        .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
+                        .padding(.leading, -DS.Space.s1)
+                        .intentReveal(isVisible: isHovered || isPressed)
+                }
+                if let secondary = secondarySummaryText {
+                    Text(secondary)
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.trailing, DS.Space.s1 + DS.Space.iconFlushSlotWidth)
+                }
+            }
+            .padding(.vertical, DS.Space.s2)
+            .padding(.leading, DS.Space.s3)
+            .padding(.trailing, DS.Space.s2)
+            .frame(maxWidth: .infinity, minHeight: DS.Space.listRowMinHeight, alignment: .leading)
+            .background(
+                shape.fill(fill)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
+            )
+            .contentShape(shape)
+        }
+        .padding(.leading, -DS.Space.s3)
+        .padding(.trailing, -(DS.Space.s1 + DS.Space.iconFlushSlotWidth + DS.Space.s2))
+        .dsTrackHover($isHovered)
+        .help("前往词句页面")
+        .accessibilityLabel("词句巩固，\(primaryStatusText)")
     }
 }

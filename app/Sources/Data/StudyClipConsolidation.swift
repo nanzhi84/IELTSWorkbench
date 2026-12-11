@@ -339,6 +339,29 @@ public struct RecallTransitionResult: Codable, Hashable, Sendable {
     }
 }
 
+public struct StudyClipLoopProjection: Sendable {
+    public let isMastered: Bool
+    public let recallStreak: Int
+    public let lastRecalledAt: String?
+    public let masteredAt: String?
+    public let updatedAt: String
+    public let meaning: String
+    public let priority: Int
+
+    public init(
+        isMastered: Bool, recallStreak: Int, lastRecalledAt: String?, masteredAt: String?,
+        updatedAt: String, meaning: String, priority: Int
+    ) {
+        self.isMastered = isMastered
+        self.recallStreak = recallStreak
+        self.lastRecalledAt = lastRecalledAt
+        self.masteredAt = masteredAt
+        self.updatedAt = updatedAt
+        self.meaning = meaning
+        self.priority = priority
+    }
+}
+
 public struct PreparedClipConsolidationMetadata: Hashable, Sendable {
     public let display: ResolvedClipDisplay
     public let isFullSentence: Bool
@@ -1003,18 +1026,78 @@ public enum StudyClipConsolidationEngine {
             return max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: parsed), to: startNow).day ?? 0)
         }
 
-        func remainingCooldownDays(for clip: StudyClip) -> Int {
-            let required = clip.recallStreak <= 0 ? 0 : (clip.recallStreak == 1 ? 2 : 7)
-            guard required > 0, let elapsed = elapsedDays(from: clip.lastRecalledAt ?? clip.updatedAt) else { return 0 }
+        func remainingCooldownDays(recallStreak: Int, lastRecalledAt: String?, updatedAt: String) -> Int {
+            let required = recallStreak <= 0 ? 0 : (recallStreak == 1 ? 2 : 7)
+            guard required > 0, let elapsed = elapsedDays(from: lastRecalledAt ?? updatedAt) else { return 0 }
             return max(0, required - elapsed)
         }
 
-        func daysSinceVerification(for clip: StudyClip) -> Int? {
-            for raw in [clip.lastRecalledAt, clip.masteredAt, clip.updatedAt] {
+        func remainingCooldownDays(for clip: StudyClip) -> Int {
+            remainingCooldownDays(recallStreak: clip.recallStreak, lastRecalledAt: clip.lastRecalledAt, updatedAt: clip.updatedAt)
+        }
+
+        func daysSinceVerification(lastRecalledAt: String?, masteredAt: String?, updatedAt: String) -> Int? {
+            for raw in [lastRecalledAt, masteredAt, updatedAt] {
                 if let elapsed = elapsedDays(from: raw) { return elapsed }
             }
             return nil
         }
+
+        func daysSinceVerification(for clip: StudyClip) -> Int? {
+            daysSinceVerification(lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt)
+        }
+    }
+
+    public static func computeLoopSummary(
+        from clips: [StudyClipLoopProjection], now: Date = Date(), calendar: Calendar = .current
+    ) -> DashboardClipLoopSummary {
+        guard !clips.isEmpty else { return .empty }
+        let clock = DayClock(now: now, calendar: calendar)
+        var readyUnmastered = 0
+        var dueSpotCheck = 0
+        var unmastered = 0
+        var coolingDown = 0
+        var earliestNextReady: Int?
+        var mastered = 0
+        var needsEnrichment = 0
+
+        for clip in clips {
+            if DataDomainUtil.isBlank(clip.meaning) || clip.priority == 0 { needsEnrichment += 1 }
+            if clip.isMastered {
+                mastered += 1
+                if let el = clock.daysSinceVerification(
+                    lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt
+                ), el >= longTermSpotCheckDays {
+                    dueSpotCheck += 1
+                }
+            } else {
+                unmastered += 1
+                if clip.recallStreak <= 0 {
+                    readyUnmastered += 1
+                } else {
+                    let rem = clock.remainingCooldownDays(
+                        recallStreak: clip.recallStreak, lastRecalledAt: clip.lastRecalledAt, updatedAt: clip.updatedAt
+                    )
+                    if rem == 0 {
+                        readyUnmastered += 1
+                    } else {
+                        coolingDown += 1
+                        earliestNextReady = earliestNextReady.map { min($0, rem) } ?? rem
+                    }
+                }
+            }
+        }
+        return DashboardClipLoopSummary(
+            readyDueCount: readyUnmastered + dueSpotCheck,
+            readyUnmasteredCount: readyUnmastered,
+            dueSpotCheckCount: dueSpotCheck,
+            unmasteredCount: unmastered,
+            coolingDownCount: coolingDown,
+            earliestNextReadyDays: earliestNextReady,
+            masteredCount: mastered,
+            totalCount: clips.count,
+            needsEnrichmentCount: needsEnrichment
+        )
     }
 
     public static func daysSinceLastVerification(for clip: StudyClip, now: Date = Date(), calendar: Calendar = .current) -> Int? {

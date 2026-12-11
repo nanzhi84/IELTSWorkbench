@@ -340,7 +340,7 @@ class TestSchemaIndexPruningAndQueryPlans:
         run_cli_json("practice-logs", raw_input="", db_path=db_path)
         run_cli_json(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
         with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
             assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
             idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
             idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}
@@ -348,6 +348,7 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct", "idx_logs_skill_date_id",
                 "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
                 "idx_materials_log", "idx_raw_captures_status",
+                "idx_plans_active_id", "idx_plan_tasks_plan_sort",
                 "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
             ):
                 assert obsolete not in idx_sql, f"Obsolete index {obsolete} was not pruned"
@@ -460,9 +461,10 @@ class TestSchemaIndexPruningAndQueryPlans:
             }
             for removed_idx in (
                 "idx_materials_log", "idx_raw_captures_status",
+                "idx_plans_active_id", "idx_plan_tasks_plan_sort",
                 "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
             ):
-                assert removed_idx not in existing_indexes, f"Pruned v9.1 index still present: {removed_idx}"
+                assert removed_idx not in existing_indexes, f"Pruned obsolete index still present: {removed_idx}"
             for sql, expected_index in v81_checks:
                 assert expected_index in existing_indexes, f"Missing index: {expected_index}"
                 joined = " | ".join(r[3] for r in conn.execute("EXPLAIN QUERY PLAN " + sql).fetchall())

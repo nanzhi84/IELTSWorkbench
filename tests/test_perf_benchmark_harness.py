@@ -35,7 +35,7 @@ class TestPerfBenchmarkHarness:
         assert counts == {
             **counts,
             "practice_logs": 60, "question_items": 2000, "study_clips": 500,
-            "writing_submissions": 10, "speaking_sessions": 10, "speaking_turns": 30, "plan_tasks": 8,
+            "writing_submissions": 10, "speaking_sessions": 10, "speaking_turns": 30,
         }
         if prod_sha_before is not None:
             assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before

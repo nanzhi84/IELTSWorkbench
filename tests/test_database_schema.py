@@ -53,8 +53,6 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "turn_feedback", "analysis_json", "model_answer_text", "model_answer_audio_local_path",
         "model_answer_audio_duration_sec", "created_at", "updated_at",
     },
-    "plans": {"id", "is_active", "speaking_focus_json", "created_at"},
-    "plan_tasks": {"id", "plan_id", "sort_order", "skill", "title", "target_path", "is_done", "done_at"},
     "study_clips": {
         "id", "selected_text", "context_sentence", "highlight_start", "highlight_end", "note", "meaning",
         "priority", "skill", "source_test", "source_url", "is_mastered", "mastered_at",
@@ -94,7 +92,6 @@ EXPECTED_INDEXES: set[str] = {
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_raw_captures_status_created", "idx_raw_captures_linked_log",
-    "idx_plans_active_id", "idx_plan_tasks_plan_sort",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
     "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
@@ -113,6 +110,7 @@ PRUNED_OBSOLETE_INDEXES: set[str] = {
     "idx_clips_dedup_selected", "idx_clips_skill_trim_source",
     "idx_clips_skill_lower_source_updated",
     "idx_materials_log", "idx_raw_captures_status",
+    "idx_plans_active_id", "idx_plan_tasks_plan_sort",
     "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
 }
 
@@ -128,8 +126,8 @@ PRUNED_V91_COLUMNS: dict[str, set[str]] = {
 }
 
 _LEGACY_V7_PLANS_DDL = """
-DROP TABLE plan_tasks;
-DROP TABLE plans;
+DROP TABLE IF EXISTS plan_tasks;
+DROP TABLE IF EXISTS plans;
 CREATE TABLE plans (
     id                  INTEGER PRIMARY KEY AUTOINCREMENT,
     is_active           INTEGER NOT NULL DEFAULT 1,
@@ -149,6 +147,31 @@ CREATE TABLE plan_tasks (
     is_done     INTEGER NOT NULL DEFAULT 0,
     done_at     TEXT
 );
+CREATE INDEX IF NOT EXISTS idx_plans_active_id ON plans(is_active, id DESC);
+CREATE INDEX IF NOT EXISTS idx_plan_tasks_plan_sort ON plan_tasks(plan_id, sort_order, id);
+"""
+
+_LEGACY_V91_PLANS_DDL = """
+DROP TABLE IF EXISTS plan_tasks;
+DROP TABLE IF EXISTS plans;
+CREATE TABLE plans (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    is_active           INTEGER NOT NULL DEFAULT 1,
+    speaking_focus_json TEXT NOT NULL DEFAULT '{}',
+    created_at          TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+);
+CREATE TABLE plan_tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    plan_id     INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    skill       TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    target_path TEXT DEFAULT '',
+    is_done     INTEGER NOT NULL DEFAULT 0,
+    done_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_plans_active_id ON plans(is_active, id DESC);
+CREATE INDEX IF NOT EXISTS idx_plan_tasks_plan_sort ON plan_tasks(plan_id, sort_order, id);
 """
 
 
@@ -236,9 +259,10 @@ class TestDatabaseInitialization:
         init_db(db_path)
         assert db_path.exists()
         with _open(db_path) as conn:
-            assert len(EXPECTED_TABLES) == 17
-            assert len(EXPECTED_INDEXES) == 42
+            assert len(EXPECTED_TABLES) == 15
+            assert len(EXPECTED_INDEXES) == 40
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
+            assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
                 actual_cols = table_columns(conn, table_name)
                 msg = f"{table_name}: missing={expected_cols - actual_cols}, extra={actual_cols - expected_cols}"
@@ -248,8 +272,8 @@ class TestDatabaseInitialization:
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -416,22 +440,6 @@ class TestDatabaseIntegrityConstraints:
             conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
             conn.commit()
             assert conn.execute("SELECT linked_log_id FROM raw_captures WHERE id = ?;", (cid,)).fetchone() == (None,)
-
-    def test_deleting_plan_cascades_to_plan_tasks(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "ielts.db"
-        init_db(db_path)
-        with _open(db_path) as conn:
-            plan_id = conn.execute("INSERT INTO plans (is_active, speaking_focus_json) VALUES (1, '{\"topic\":\"tech\"}');").lastrowid
-            conn.execute(
-                "INSERT INTO plan_tasks (plan_id, sort_order, skill, title) "
-                "VALUES (?, 1, 'listening', 'Part 2 shadowing'), (?, 2, 'writing', 'Task 2 body paragraph drill');",
-                (plan_id, plan_id),
-            )
-            conn.commit()
-            assert conn.execute("SELECT COUNT(*) FROM plan_tasks;").fetchone()[0] == 2
-            conn.execute("DELETE FROM plans WHERE id = ?;", (plan_id,))
-            conn.commit()
-            assert conn.execute("SELECT COUNT(*) FROM plan_tasks;").fetchone()[0] == 0
 
     def test_practice_material_enforces_part_range_and_unique_log_part(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -651,7 +659,7 @@ class TestSchemaV5Migration:
             for tbl, exp_cols in EXPECTED_TABLES.items():
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings["schema_version"] == "9.1" and settings["return_date"] == "2027-04-15"
+            assert settings["schema_version"] == "10.0" and settings["return_date"] == "2027-04-15"
             assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
                 "剑16 Test 1 Passage 2",
                 9,
@@ -694,7 +702,7 @@ class TestSchemaV5Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
             assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
                 "不要和 monument 混淆", "", 0, 0, None
             )
@@ -742,8 +750,8 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             cols = table_columns(conn, "writing_submissions")
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
             assert conn.execute(
                 "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
                 "FROM writing_submissions WHERE id = 1;"
@@ -843,8 +851,8 @@ class TestSchemaV7Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
@@ -891,91 +899,83 @@ class TestSchemaV7Migration:
             conn.commit()
 
 
-class TestSchemaV8Migration:
-    def test_v7_0_plans_database_migrates_idempotently_to_v8_0_dropping_legacy_prose_columns(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "legacy_v7_0_plans.db"
+class TestSchemaV10PlanRetirementMigration:
+    @pytest.mark.parametrize(
+        ("source_version", "source_user_version", "legacy_ddl", "runner"),
+        [
+            pytest.param("7.0", 700, _LEGACY_V7_PLANS_DDL, "python", id="v7_0_plans_to_v10_python"),
+            pytest.param("7.0", 700, _LEGACY_V7_PLANS_DDL, "swift", id="v7_0_plans_to_v10_swift"),
+            pytest.param("8.0", 800, _LEGACY_V91_PLANS_DDL, "python", id="v8_0_plans_to_v10_python"),
+            pytest.param("8.0", 800, _LEGACY_V91_PLANS_DDL, "swift", id="v8_0_plans_to_v10_swift"),
+            pytest.param("9.1", 901, _LEGACY_V91_PLANS_DDL, "python", id="v9_1_plans_to_v10_python"),
+            pytest.param("9.1", 901, _LEGACY_V91_PLANS_DDL, "swift", id="v9_1_plans_to_v10_swift"),
+        ],
+    )
+    def test_legacy_plans_databases_migrate_losslessly_to_v10_dropping_plan_tables_and_indexes(
+        self, tmp_path: Path, source_version: str, source_user_version: int, legacy_ddl: str, runner: str
+    ) -> None:
+        db_path = tmp_path / f"legacy_{source_user_version}_{runner}_plans.db"
         init_db(db_path)
         with _open(db_path) as conn:
             conn.execute("PRAGMA foreign_keys = OFF;")
-            conn.executescript(
-                _LEGACY_V7_PLANS_DDL + """
+            if source_user_version == 700:
+                seed_sql = """
                 INSERT INTO plans (id, is_active, diagnosis_summary, top_weaknesses_json, speaking_focus_json, created_at) VALUES
                     (3, 0, 'Old inactive wall of text', '[{"skill":"listening"}]', '{"mode":"old"}', '2026-12-05 10:00:00'),
-                    (
-                        4, 1, 'Verbose 600-char summary', '[{"skill":"writing"}]',
-                        '{"mode":"baseline","target_band":6.5}', '2026-12-08 06:37:38'
-                    );
+                    (4, 1, 'Verbose 600-char summary', '[{"skill":"writing"}]', '{"mode":"baseline"}', '2026-12-08 06:37:38');
                 INSERT INTO plan_tasks (id, plan_id, sort_order, skill, title, detail, target_path, is_done, done_at) VALUES
-                    (17, 4, 1, 'listening', '精听复盘 剑16 Test 1 听力（P2–P4）', 'Redundant prose detail', 'review:listening?log_id=6', 0, NULL),
-                    (18, 4, 2, 'speaking', '语音完成首场 AGY 口语全真摸底', 'Another verbose note', '', 1, '2026-12-08 09:00:00');
-                UPDATE settings SET value = '7.0' WHERE key = 'schema_version';
-                PRAGMA user_version = 700;
+                    (17, 4, 1, 'listening', '精听复盘 剑16 Test 1 听力', 'Redundant prose', 'review:listening?log_id=6', 0, NULL),
+                    (18, 4, 2, 'speaking', '语音完成首场 AGY 口语摸底', 'Another note', '', 1, '2026-12-08 09:00:00');
                 """
-            )
-            conn.execute("PRAGMA foreign_keys = ON;")
-            conn.commit()
-
-        init_db(db_path)
-        init_db(db_path)
-        with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
-            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            plans_cols, tasks_cols = table_columns(conn, "plans"), table_columns(conn, "plan_tasks")
-            assert plans_cols == EXPECTED_TABLES["plans"] and tasks_cols == EXPECTED_TABLES["plan_tasks"]
-            assert "diagnosis_summary" not in plans_cols
-            assert "top_weaknesses_json" not in plans_cols
-            assert "detail" not in tasks_cols
-            assert conn.execute("SELECT id, is_active, speaking_focus_json, created_at FROM plans ORDER BY id;").fetchall() == [
-                (3, 0, '{"mode":"old"}', "2026-12-05 10:00:00"),
-                (4, 1, '{"mode":"baseline","target_band":6.5}', "2026-12-08 06:37:38"),
-            ]
-            assert conn.execute(
-                "SELECT id, plan_id, sort_order, skill, title, target_path, is_done, done_at "
-                "FROM plan_tasks ORDER BY id;"
-            ).fetchall() == [
-                (17, 4, 1, "listening", "精听复盘 剑16 Test 1 听力（P2–P4）", "review:listening?log_id=6", 0, None),
-                (18, 4, 2, "speaking", "语音完成首场 AGY 口语全真摸底", "", 1, "2026-12-08 09:00:00"),
-            ]
-            assert {"idx_plans_active_id", "idx_plan_tasks_plan_sort"}.issubset(db_indexes(conn))
-            conn.execute("DELETE FROM plans WHERE id = 4;")
-            conn.commit()
-            assert conn.execute("SELECT COUNT(*) FROM plan_tasks WHERE plan_id = 4;").fetchone()[0] == 0
-
-    def test_swift_database_manager_migrates_v7_0_plans_to_v8_0_in_place(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "swift_v7_0_plans.db"
-        init_db(db_path)
-        with _open(db_path) as conn:
-            conn.execute("PRAGMA foreign_keys = OFF;")
+            else:
+                seed_sql = """
+                INSERT INTO plans (id, is_active, speaking_focus_json, created_at)
+                VALUES (4, 1, '{"mode":"baseline"}', '2026-12-08 06:37:38');
+                INSERT INTO plan_tasks (id, plan_id, sort_order, skill, title, target_path, is_done)
+                VALUES (17, 4, 1, 'reading', '复盘 剑16 Test 2 阅读', 'review:reading?test=剑16%20Test%202', 0);
+                """
             conn.executescript(
-                _LEGACY_V7_PLANS_DDL + """
-                INSERT INTO plans (id, is_active, diagnosis_summary, top_weaknesses_json, speaking_focus_json)
-                VALUES (1, 1, 'Legacy summary', '[]', '{"part1_topics":["Work"]}');
-                INSERT INTO plan_tasks (id, plan_id, sort_order, skill, title, detail, target_path, is_done)
-                VALUES (1, 1, 1, 'reading', '复盘 剑16 Test 2 阅读', 'Legacy detail', 'review:reading?test=剑16%20Test%202', 0);
-                UPDATE settings SET value = '7.0' WHERE key = 'schema_version';
-                PRAGMA user_version = 700;
+                legacy_ddl + seed_sql + f"""
+                INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score, total_questions)
+                VALUES (55, '2026-12-08', 'reading', '剑16 Test 2 Passage 1', 11, NULL, 13);
+                INSERT INTO obs_sessions (session_id, started_at, app_version, schema_version)
+                VALUES ('sess-legacy-plan', '2026-12-08T08:00:00.000Z', '1.0', '{source_version}');
+                INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id)
+                VALUES ('sess-legacy-plan', '2026-12-08T08:01:00.000Z', 'plan_task_click', 'plan_task', '17');
+                UPDATE settings SET value = '{source_version}' WHERE key = 'schema_version';
+                PRAGMA user_version = {source_user_version};
                 """
             )
             conn.execute("PRAGMA foreign_keys = ON;")
             conn.commit()
+            assert {"plans", "plan_tasks"}.issubset(db_tables(conn))
+            assert {"idx_plans_active_id", "idx_plan_tasks_plan_sort"}.issubset(db_indexes(conn))
 
-        res = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
-        assert res.returncode == 0, f"ielts-cli practice-logs migration failed: {res.stdout}\n{res.stderr}"
-        stats_res = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
-        assert stats_res.returncode == 0, f"ielts-cli db-stats failed: {stats_res.stdout}\n{stats_res.stderr}"
+        if runner == "python":
+            init_db(db_path)
+            init_db(db_path)
+        else:
+            res = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res.returncode == 0, f"ielts-cli migration pass 1 failed: {res.stdout}\n{res.stderr}"
+            stats_res = run_cli_raw(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
+            assert stats_res.returncode == 0, f"ielts-cli db-stats pass 2 failed: {stats_res.stdout}\n{stats_res.stderr}"
+
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            assert table_columns(conn, "plans") == EXPECTED_TABLES["plans"]
-            assert table_columns(conn, "plan_tasks") == EXPECTED_TABLES["plan_tasks"]
-            assert conn.execute("SELECT speaking_focus_json FROM plans WHERE id = 1;").fetchone() == ('{"part1_topics":["Work"]}',)
-            assert conn.execute("SELECT title, target_path, is_done FROM plan_tasks WHERE id = 1;").fetchone() == (
-                "复盘 剑16 Test 2 阅读",
-                "review:reading?test=剑16%20Test%202",
-                0,
-            )
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            tables = db_tables(conn)
+            assert tables == set(EXPECTED_TABLES.keys())
+            assert "plans" not in tables and "plan_tasks" not in tables
+            indexes = db_indexes(conn)
+            assert indexes == EXPECTED_INDEXES
+            assert "idx_plans_active_id" not in indexes and "idx_plan_tasks_plan_sort" not in indexes
+            assert conn.execute("SELECT test_name FROM practice_logs WHERE id = 55;").fetchone() == ("剑16 Test 2 Passage 1",)
+            # Historical observability rows (including legacy plan_task_click) stay 100% intact
+            assert conn.execute(
+                "SELECT event_type, entity_id FROM obs_ui_events WHERE session_id = 'sess-legacy-plan';"
+            ).fetchall() == [("plan_task_click", "17")]
 
 
 class TestSchemaV9Migration:
@@ -1029,8 +1029,8 @@ class TestSchemaV9Migration:
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
             assert db_indexes(conn) == EXPECTED_INDEXES
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert conn.execute("SELECT test_name, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
                 "剑18 Test 2 Passage 1", 7.0
@@ -1070,6 +1070,7 @@ class TestSchemaV91SlimMigration:
                 CREATE INDEX idx_raw_captures_status ON raw_captures(status);
                 CREATE INDEX idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
                 CREATE INDEX idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
+                """ + _LEGACY_V91_PLANS_DDL + """
 
                 INSERT INTO practice_logs (
                     id, practiced_date, skill, source_site, test_name, duration_min,
@@ -1167,11 +1168,11 @@ class TestSchemaV91SlimMigration:
         with _open(db_path) as conn:
             assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            assert conn.execute("PRAGMA user_version;").fetchone() == (901,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("9.1",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
 
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
-            assert len(EXPECTED_TABLES) == 17
+            assert len(EXPECTED_TABLES) == 15
             for tbl, expected_cols in EXPECTED_TABLES.items():
                 actual_cols = table_columns(conn, tbl)
                 assert actual_cols == expected_cols, (
@@ -1181,9 +1182,10 @@ class TestSchemaV91SlimMigration:
                     assert actual_cols.isdisjoint(PRUNED_V91_COLUMNS[tbl])
 
             indexes = db_indexes(conn)
-            assert indexes == EXPECTED_INDEXES and len(indexes) == 42
+            assert indexes == EXPECTED_INDEXES and len(indexes) == 40
             for removed_idx in (
                 "idx_materials_log", "idx_raw_captures_status",
+                "idx_plans_active_id", "idx_plan_tasks_plan_sort",
                 "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
             ):
                 assert removed_idx not in indexes
