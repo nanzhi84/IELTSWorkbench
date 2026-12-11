@@ -361,6 +361,7 @@ class TestSettingsAndShortcutContracts:
         verification_sprint = (REVIEW_DIR / "Verification" / "ReviewVerificationSprintView.swift").read_text(encoding="utf-8")
         listening_view = (REVIEW_DIR / "ListeningReviewView.swift").read_text(encoding="utf-8")
         reading_view = (REVIEW_DIR / "ReadingReviewView.swift").read_text(encoding="utf-8")
+        objective_questions_column = (REVIEW_DIR / "Components" / "ObjectiveReviewQuestionsColumn.swift").read_text(encoding="utf-8")
         speaking_view = (REVIEW_DIR / "SpeakingReviewView.swift").read_text(encoding="utf-8")
         writing_view = (REVIEW_DIR / "WritingReviewView.swift").read_text(encoding="utf-8")
         review_helpers = (REVIEW_DIR / "ReviewHelpers.swift").read_text(encoding="utf-8")
@@ -372,12 +373,20 @@ class TestSettingsAndShortcutContracts:
         for name, src in (
             ("ReviewVerificationSprintView", verification_sprint),
             ("ListeningReviewView", listening_view),
-            ("ReadingReviewView", reading_view),
+            ("ObjectiveReviewQuestionsColumn", objective_questions_column),
             ("SpeakingReviewView", speaking_view),
             ("WritingReviewView", writing_view),
             ("ReviewHelpers", review_helpers),
         ):
             assert "WorkbenchPreferencesStore.shared" in src, f"{name} must consume WorkbenchPreferencesStore.shared"
+
+        assert (
+            "WorkbenchPreferencesStore.shared" in reading_view
+            or "ObjectiveReviewNavigation.nextQuestionForKeyEvent(" in reading_view
+        ), "ReadingReviewView must consume WorkbenchPreferencesStore.shared directly or via ObjectiveReviewNavigation.nextQuestionForKeyEvent"
+        assert "static func nextQuestionForKeyEvent(" in objective_questions_column
+        assert "prefs.matches(.nextItem, event: event)" in objective_questions_column
+        assert "prefs.matches(.previousItem, event: event)" in objective_questions_column
 
         assert "event.keyCode == 25" not in strip_swift_comments_and_strings(verification_sprint)
         assert "ShortcutBinding" in (DATA_DIR / "WorkbenchPreferences.swift").read_text(encoding="utf-8")
