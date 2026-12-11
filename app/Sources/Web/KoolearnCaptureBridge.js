@@ -3,33 +3,16 @@
 
   if (window.__ieltsWorkbenchBridge?.__installed) return;
 
-  const MAX_CACHE_ENTRIES = 15;
-  const MAX_PINNED_PASSAGES = 4;
-  const MAX_PINNED_SLOTS_PER_PASSAGE = 24;
-  const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024;
-  const MAX_OBSERVED_MEDIA_URLS = 40;
-  const MAX_REPORTED_MEDIA_URLS = 500;
-  const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
-  const MAX_POST_MESSAGE_BYTES = 3.5 * 1024 * 1024;
-  const MAX_TEXT_EXCERPT_CHARS = 80000;
-  const MAX_STEM_HTML_CHARS = 120000;
-  const MAX_LYRIC_ITEMS = 1200;
-  const MAX_LYRIC_STRING_CHARS = 240000;
-  const MAX_CHILDREN_ITEMS = 120;
-  const AUTO_CAPTURE_DEBOUNCE_MS = 800;
-  const AUTO_CAPTURE_BACKOFF_DELAYS = [1000, 2000, 4000];
-  const MAX_INCOMPLETE_RETRIES = AUTO_CAPTURE_BACKOFF_DELAYS.length;
-  const RESULT_DOM_OBSERVER_CAP_MS = 10000;
-  const RESULT_DOM_OBSERVER_DEBOUNCE_MS = 220;
-  const HIGHLIGHT_RESTORE_DEBOUNCE_MS = 220;
-  const MAX_HIGHLIGHT_RESTORE_ATTEMPTS = 5;
-  const MEDIA_DISCOVERY_HYDRATION_DELAY_MS = 600;
-  const SELECTION_DEBOUNCE_MS = 120;
-  const LOGIN_OBSERVER_HYDRATION_CAP_MS = 12000;
-  const LOGIN_OBSERVER_MODAL_CAP_MS = 120000;
-  const LOGIN_OBSERVER_DEBOUNCE_MS = 160;
-  const AUTH_CHUGUO_SNIFF_MAX_BYTES = 4096;
-  const MAX_STICKY_META_ENTRIES = 24;
+  const MAX_CACHE_ENTRIES = 15, MAX_PINNED_PASSAGES = 4, MAX_PINNED_SLOTS_PER_PASSAGE = 24;
+  const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024, MAX_OBSERVED_MEDIA_URLS = 40, MAX_REPORTED_MEDIA_URLS = 500;
+  const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024, MAX_POST_MESSAGE_BYTES = 3.5 * 1024 * 1024;
+  const MAX_TEXT_EXCERPT_CHARS = 80000, MAX_STEM_HTML_CHARS = 120000, MAX_LYRIC_ITEMS = 1200, MAX_LYRIC_STRING_CHARS = 240000, MAX_CHILDREN_ITEMS = 120;
+  const AUTO_CAPTURE_DEBOUNCE_MS = 800, AUTO_CAPTURE_BACKOFF_DELAYS = [1000, 2000, 4000], MAX_INCOMPLETE_RETRIES = AUTO_CAPTURE_BACKOFF_DELAYS.length;
+  const RESULT_DOM_OBSERVER_CAP_MS = 10000, RESULT_DOM_OBSERVER_DEBOUNCE_MS = 220;
+  const HIGHLIGHT_RESTORE_DEBOUNCE_MS = 220, MAX_HIGHLIGHT_RESTORE_ATTEMPTS = 5;
+  const MEDIA_DISCOVERY_HYDRATION_DELAY_MS = 600, SELECTION_DEBOUNCE_MS = 120;
+  const LOGIN_OBSERVER_HYDRATION_CAP_MS = 12000, LOGIN_OBSERVER_MODAL_CAP_MS = 120000, LOGIN_OBSERVER_DEBOUNCE_MS = 160;
+  const AUTH_CHUGUO_SNIFF_MAX_BYTES = 4096, MAX_STICKY_META_ENTRIES = 24;
 
   const KOOLEARN_HOSTS = new Set(["ielts.koolearn.com", "liuxue.koolearn.com"]);
   const AUTH_SIGNAL_HOSTS = new Set(["ielts.koolearn.com", "liuxue.koolearn.com", "i.koolearn.com", "login.koolearn.com"]);
@@ -44,17 +27,14 @@
       ...prefixAll("recordingwall/", ["list", "play", "support", "report", "upperwall"]),
       ...prefixAll("study/", ["addstudytime", "submitsingleuseranswer", "insertorupdatenote", "startexam", "continuetest"]),
     ]),
-    ...prefixAll("/api/", [
-      "coupon/", "promote", "marketing/", "telemetry/", "vip/", "banner/", "recommend/", "dict/", "wordbook/", "collect/",
-    ]),
+    ...prefixAll("/api/", ["coupon/", "promote", "marketing/", "telemetry/", "vip/", "banner/", "recommend/", "dict/", "wordbook/", "collect/"]),
   ];
 
   const RELEVANT_ENDPOINT_KEYWORDS = [
     "gettestresultinfobyresultid", "getmockreport", "getquestiondata", "getquestionbycode", "getquestioninfosby",
     "getusernotelist", "getlastusernote", "saveusernote", "mywriteanswer", "getieltstreename", "submitoralanswer",
     "recordingwall/studentlist", "recordingwall/getanswerbyresultid", "orderquestionlist", "writing/report",
-    "listtestresult", "writemodelessay", "mocktest", "report", "result", "analysis", "question", "paper", "exam",
-    "writing", "essay", "answer",
+    "listtestresult", "writemodelessay", "mocktest", "report", "result", "analysis", "question", "paper", "exam", "writing", "essay", "answer",
   ];
 
   const SINGLE_WORD_ABBREVIATIONS = new Set([
@@ -74,40 +54,21 @@
     "testResultId", "test_result_id", "resultId", "result_id", "reportId", "report_id",
     "recordId", "record_id", "examId", "exam_id", "attemptId", "attempt_id",
   ];
-  const ROUTE_RESULT_ID_KEYS = [
-    "testResultId", "test_result_id", "resultId", "result_id", "test", "reportId", "report_id",
-    "recordId", "record_id", "examId", "exam_id", "attemptId", "attempt_id",
-  ];
-  const REQ_RESULT_ID_KEYS = ROUTE_RESULT_ID_KEYS;
-  const ENTITY_ID_KEYS = ["id", "paperId", "questionId"];
-  const ENTITY_OR_CODE_KEYS = ["id", "paperId", "questionId", "questionCode"];
+  const ROUTE_RESULT_ID_KEYS = ["test", ...RESULT_ID_KEYS], REQ_RESULT_ID_KEYS = ROUTE_RESULT_ID_KEYS;
+  const ENTITY_ID_KEYS = ["id", "paperId", "questionId"], ENTITY_OR_CODE_KEYS = [...ENTITY_ID_KEYS, "questionCode"];
   const LABEL_ID_KEYS = ["labelId", "lableId", "label"];
   const SPEAKING_CODE_KEYS = [
     "childQuestionCode", "child_question_code", "questionCode", "question_code",
     "serialNumber", "serial_number", "parentQuestionCode", "parent_question_code",
   ];
   const SPEAKING_QUERY_CODE_KEYS = ["childQuestionCode", "questionCode", "parentQuestionCode"];
-  const ESSAY_TEXT_KEYS = [
-    "essayContent", "essay_content", "content", "essayText", "essay_text",
-    "userAnswer", "user_answer", "essay", "answer",
-  ];
-  const RE_WS = /\s+/g;
-  const RE_WS_CHAR = /\s/;
-  const RE_NBSP = /\u00A0/g;
-  const RE_ZERO_WIDTH = /[\u200B-\u200D\uFEFF\u00AD]/g;
-  const RE_CR = /\r\n?/g;
-  const RE_HSPACE = /[ \t\f\v]+/g;
-  const RE_NL_PAD = / *\n */g;
-  const RE_MULTI_NL = /\n{3,}/g;
-  const RE_DIGITS_ONLY = /^\d+$/;
-  const RE_TRAILING_SLASH = /\/+$/;
-  const RE_EXT_SUFFIX = /\.(?:html\.json|json|html)$/i;
-  const RE_NEXT_DATA_PREFIX = /^\/_next\/data\/[^/]+(?=\/|$)/i;
-  const RE_HTML_TAG = /<[^>]+>/g;
-  const RE_AMP_ENT = /&amp;/gi;
+  const ESSAY_TEXT_KEYS = ["essayContent", "essay_content", "content", "essayText", "essay_text", "userAnswer", "user_answer", "essay", "answer"];
+  const RE_WS = /\s+/g, RE_WS_CHAR = /\s/, RE_NBSP = /\u00A0/g, RE_ZERO_WIDTH = /[\u200B-\u200D\uFEFF\u00AD]/g;
+  const RE_CR = /\r\n?/g, RE_HSPACE = /[ \t\f\v]+/g, RE_NL_PAD = / *\n */g, RE_MULTI_NL = /\n{3,}/g;
+  const RE_DIGITS_ONLY = /^\d+$/, RE_TRAILING_SLASH = /\/+$/, RE_EXT_SUFFIX = /\.(?:html\.json|json|html)$/i;
+  const RE_NEXT_DATA_PREFIX = /^\/_next\/data\/[^/]+(?=\/|$)/i, RE_HTML_TAG = /<[^>]+>/g, RE_AMP_ENT = /&amp;/gi;
   const RE_SCRIPT_STYLE_BLOCK = /<(?:script|style|noscript|template)\b[\s\S]*?<\/(?:script|style|noscript|template)>/gi;
-  const RE_BR_TAG = /<br\s*\/?>/gi;
-  const RE_CLOSE_BLOCK_PARA = /<\/(?:p|div|li|h[1-6]|blockquote|tr|section|article)>/gi;
+  const RE_BR_TAG = /<br\s*\/?>/gi, RE_CLOSE_BLOCK_PARA = /<\/(?:p|div|li|h[1-6]|blockquote|tr|section|article)>/gi;
   const RE_CLOSE_BLOCK_LINE = /<\/(?:p|div|li|h[1-6]|blockquote|tr)>/gi;
   const RE_INLINE_FMT_TAG = /<\/?(?:strong|b|em|i|u|span|sub|sup|mark|font|a|small)\b[^>]*>/gi;
   const RE_RICH_PARA_HINT = /<(?:p|div|br|li|h[1-6]|blockquote|section|article|span|strong|em|b|i|u|font|pre)\b/i;
@@ -120,141 +81,84 @@
   const RE_SPEAK_RECORD_LIST_CLS = /style_record-list__|record-list__/i;
   const RE_SPEAK_ALLOWED_CLS = /style_question-header__|style_stem-audio__|style_recorded__/i;
   const RE_SPEAK_RECORDED_CLS = /style_recorded__|style_record-list__|record-list__/i;
-  const RE_SPEAK_PROMPT_CLS = /style_question-header__|style_stem-audio__/i;
-  const RE_SPEAK_TS = /ieltsrecord_(\d{13})\b/i;
+  const RE_SPEAK_PROMPT_CLS = /style_question-header__|style_stem-audio__/i, RE_SPEAK_TS = /ieltsrecord_(\d{13})\b/i;
   const RE_INLINE_STYLE_HIDDEN = /(?:^|[\s;])(?:display\s*:\s*none|visibility\s*:\s*hidden)\b/;
   const RE_INLINE_STYLE_OPACITY_ZERO = /(?:^|;)\s*opacity\s*:\s*0(?:\.0+)?\s*(?:;|$)/;
-  const RE_ANS_CN_PREFIX = /^(?:正确|参考|标准|官方)?答案\s*[:：]\s*/i;
-  const RE_ANS_EN_PREFIX = /^(?:correct|official|standard)\s*answer\s*[:：]\s*/i;
-  const RE_WRITE_CODE_1 =
-    /(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?(?:ielts[-_]+(?:app[-_]+)?)?\bC0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?T0*(\d{1,2})[-_\s]+(?:Task\s*|T)([12])\b/gi;
-  const RE_WRITE_CODE_2 =
-    /(?:^|[\s/])ielts[-_]+(?:app[-_]+)?c0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?t0*(\d{1,2})[-_\s]+(?:task\s*|t)([12])(?=$|[^a-z0-9])/gi;
+  const RE_ANS_CN_PREFIX = /^(?:正确|参考|标准|官方)?答案\s*[:：]\s*/i, RE_ANS_EN_PREFIX = /^(?:correct|official|standard)\s*answer\s*[:：]\s*/i;
+  const RE_WRITE_CODE_1 = /(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?(?:ielts[-_]+(?:app[-_]+)?)?\bC0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?T0*(\d{1,2})[-_\s]+(?:Task\s*|T)([12])\b/gi;
+  const RE_WRITE_CODE_2 = /(?:^|[\s/])ielts[-_]+(?:app[-_]+)?c0*(\d{1,2})[-_\s]+(?:(?:xz|writ(?:e|ing))[-_\s]+)?t0*(\d{1,2})[-_\s]+(?:task\s*|t)([12])(?=$|[^a-z0-9])/gi;
   const RE_DUP_TASK_LEAD = /^Task\s*([12])\s+(剑\d+\s+Test\s+\d+\s+Task\s+\1)\b/i;
   const RE_TIMING_PREFIX = /^you\s+should\s+spend\s+about\s+\d+\s+minutes?\s+on\s+this\s+task\.?\s*/i;
   const RE_ENTITY_NAMED = /&(nbsp|hellip|mdash|ndash|rsquo|lsquo|rdquo|ldquo|lt|gt|quot|apos);/gi;
-  const RE_ENTITY_DEC = /&#(\d+);/g;
-  const RE_ENTITY_HEX = /&#x([0-9a-f]+);/gi;
+  const RE_ENTITY_DEC = /&#(\d+);/g, RE_ENTITY_HEX = /&#x([0-9a-f]+);/gi;
   const RE_OBJ_PATH_RESULT = /\/ielts\/(listen|read)\/(?:result|report|analysis|detail)\/([a-zA-Z0-9_-]+)(?:\.(?:html|json))?(?:\/|$)/i;
   const RE_WRITE_PATH_REPORT = /\/write\/report\/([a-zA-Z0-9_-]+)/i;
   const RE_HTML_ATTR = /(?:^|\s)([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:\x22([^\x22]*)\x22|\x27([^\x27]*)\x27|([^\s\x22\x27=<>\x60/]+)))?/g;
   const RE_HTML_OPEN_CLOSE_TAG = /<(\/?)([a-z0-9]+)\b((?:\x22[^\x22]*\x22|\x27[^\x27]*\x27|[^>\x22\x27])*)>/gi;
   const RE_AUDIO_SRC_TAG = /<(?:audio|source)\b[^>]*\bsrc\s*=\s*[\x22\x27]([^\x22\x27]+)[\x22\x27]/gi;
-  const RE_IMG_TAG = /<\s*img\b[^>]*>/gi;
-  const RE_IMG_TAG_HINT = /<\s*img\b/i;
-  const RE_AUDIO_TAG_HINT = /<(?:audio|source)\b/i;
-  const RE_SENT_PUNCT = /[.!?。！？]/;
-  const RE_SENT_TRAIL = /[\x22\x27”’)\]]/;
-  const RE_EDGE_PUNCT = /^[,;:–—-]$/;
-  const RE_SNAP_END_SEP = /[\s,;:–—\-!?]/;
-  const RE_SNAP_START_SEP = /[\s,;:–—\-.!?]/;
+  const RE_IMG_TAG = /<\s*img\b[^>]*>/gi, RE_IMG_TAG_HINT = /<\s*img\b/i, RE_AUDIO_TAG_HINT = /<(?:audio|source)\b/i;
+  const RE_SENT_PUNCT = /[.!?。！？]/, RE_SENT_TRAIL = /[\x22\x27”’)\]]/, RE_EDGE_PUNCT = /^[,;:–—-]$/;
+  const RE_SNAP_END_SEP = /[\s,;:–—\-!?]/, RE_SNAP_START_SEP = /[\s,;:–—\-.!?]/;
   const RE_ABBREV_MULTI = /(?:^|[\s(\[\x22\x27“‘,/;-])(?:[A-Za-z]{1,2}\.){2,}$/;
-  const RE_ABBREV_SINGLE = /(?:^|[\s(\[\x22\x27“‘,/;-])([A-Za-z]{1,8})\.$/;
-  const RE_ESCAPED_REGEX = /[.*+?^${}()|[\]\\]/g;
-  const RE_TITLE_STRIP_1 = /「新东方.*$/i;
-  const RE_TITLE_STRIP_2 = /\s*[-–|_]\s*(?:新东方|koolearn).*$/i;
-  const RE_TITLE_STRIP_3 = /答案及解析.*$/i;
-  const RE_TITLE_STRIP_4 = /[_|–-]\s*(?:雅思|托福)(?:阅读|听力|写作|口语)?(?:练习|真题|模考|解析|机考|范文|备考).*$/i;
+  const RE_ABBREV_SINGLE = /(?:^|[\s(\[\x22\x27“‘,/;-])([A-Za-z]{1,8})\.$/, RE_ESCAPED_REGEX = /[.*+?^${}()|[\]\\]/g;
+  const RE_TITLE_STRIPS = [
+    /「新东方.*$/i, /\s*[-–|_]\s*(?:新东方|koolearn).*$/i, /答案及解析.*$/i,
+    /[_|–-]\s*(?:雅思|托福)(?:阅读|听力|写作|口语)?(?:练习|真题|模考|解析|机考|范文|备考).*$/i,
+  ];
   const innerClassRegexCache = new Map();
 
   const doc = () => (typeof document !== "undefined" && document ? document : null);
-  const isObj = (v) => v !== null && typeof v === "object";
-  const isPlainObj = (v) => isObj(v) && !Array.isArray(v);
-  const asArr = (v) => (Array.isArray(v) ? v : []);
-  const lower = (v) => String(v || "").toLowerCase();
-  const strVal = (v) => (typeof v === "string" ? v : "");
-  const isEl = (n) => Boolean(n && n.nodeType === 1);
-  const isConnectedEl = (n) => isEl(n) && n.isConnected !== false;
+  const isObj = (v) => v !== null && typeof v === "object", isPlainObj = (v) => isObj(v) && !Array.isArray(v);
+  const asArr = (v) => (Array.isArray(v) ? v : []), lower = (v) => String(v || "").toLowerCase(), strVal = (v) => (typeof v === "string" ? v : "");
+  const isEl = (n) => Boolean(n && n.nodeType === 1), isConnectedEl = (n) => isEl(n) && n.isConnected !== false;
   const upperTag = (el) => String(el?.tagName || "").toUpperCase();
-  const MAX_RECENT_BRIDGE_ERRORS = 5;
-  const GLOBAL_ERROR_WINDOW_MS = 5000;
-  const GLOBAL_ERROR_MAX_PER_WINDOW = 3;
-  const COOKIE_HEADER_RE = /(^|[\s\x22\x27{(])((?:set-)?cookie\s*:\s*)[^\x22\x27\r\n}]+/gi;
-  const BEARER_TOKEN_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
-  const CREDENTIAL_KV_RE =
-    /((?:^|[\s&,;?\x22\x27{(])(?:cookie|set-cookie|authorization|proxy-authorization|access_?token|refresh_?token|id_?token|auth_?token|token|ticket|secret|password|passwd|pwd|session(?:id)?|sid|jsessionid|sign(?:ature)?|api_?key|app_?key|xdf_?sid|koo_?token|phone|mobile|tel|email|user(?:name|id)?|account)[\x22\x27]?\s*[:=]\s*)(?:\x22[^\x22]*\x22|\x27[^\x27]*\x27|[^\s&,;}\x22\x27)]+)/gi;
-  const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-  const CN_MOBILE_RE = /(^|[^\d])1[3-9]\d{9}(?=[^\d]|$)/g;
+  const MAX_RECENT_BRIDGE_ERRORS = 5, GLOBAL_ERROR_WINDOW_MS = 5000, GLOBAL_ERROR_MAX_PER_WINDOW = 3;
+  const ERROR_REDACTION_RULES = [
+    [/(^|[\s\x22\x27{(])((?:set-)?cookie\s*:\s*)[^\x22\x27\r\n}]+/gi, "$1$2[redacted]"],
+    [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, "$1 [redacted]"],
+    [/((?:^|[\s&,;?\x22\x27{(])(?:cookie|set-cookie|authorization|proxy-authorization|access_?token|refresh_?token|id_?token|auth_?token|token|ticket|secret|password|passwd|pwd|session(?:id)?|sid|jsessionid|sign(?:ature)?|api_?key|app_?key|xdf_?sid|koo_?token|phone|mobile|tel|email|user(?:name|id)?|account)[\x22\x27]?\s*[:=]\s*)(?:\x22[^\x22]*\x22|\x27[^\x27]*\x27|[^\s&,;}\x22\x27)]+)/gi, "$1[redacted]"],
+    [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, "[redacted]"],
+    [/(^|[^\d])1[3-9]\d{9}(?=[^\d]|$)/g, "$1[redacted]"],
+  ];
   const BRIDGE_ERROR_FILE_RE = /KoolearnCaptureBridge|ieltsWorkbench|ielts_wb/i;
-  const BRIDGE_ERROR_SYM_RE =
-    /(?:KoolearnCaptureBridge|__ieltsWorkbench|__ieltsWb|ieltsWorkbench(?:AutoCapture|LoginState|Selection|QuickSaveSelection|QuickHighlight|MediaDiscovered)|wrappedFetch|wrappedOpen|wrappedSend|wrappedHistoryState|wrappedMediaPlay|dispatchSharedMutations|attemptAutoCapture|postAutoCaptureMessage|emitAutoCaptureFailed|handleRouteChange|syncRouteFromHost|detectLoginState|checkAndReportLoginState|pushCacheEntry|enforceCacheHeapBudget|pruneMemoryCaches)/i;
+  const BRIDGE_ERROR_SYM_RE = /(?:KoolearnCaptureBridge|__ieltsWorkbench|__ieltsWb|ieltsWorkbench(?:AutoCapture|LoginState|Selection|QuickSaveSelection|QuickHighlight|MediaDiscovered)|wrappedFetch|wrappedOpen|wrappedSend|wrappedHistoryState|wrappedMediaPlay|dispatchSharedMutations|attemptAutoCapture|postAutoCaptureMessage|emitAutoCaptureFailed|handleRouteChange|syncRouteFromHost|detectLoginState|checkAndReportLoginState|pushCacheEntry|enforceCacheHeapBudget|pruneMemoryCaches)/i;
 
   const sanitizeErrorText = (raw, maxLen = 160) => {
-    const collapsed = String(raw || "").replace(/\s+/g, " ").trim();
-    if (!collapsed) return "";
-    return collapsed
-      .replace(COOKIE_HEADER_RE, "$1$2[redacted]")
-      .replace(BEARER_TOKEN_RE, "$1 [redacted]")
-      .replace(CREDENTIAL_KV_RE, "$1[redacted]")
-      .replace(EMAIL_RE, "[redacted]")
-      .replace(CN_MOBILE_RE, "$1[redacted]")
-      .slice(0, maxLen);
+    let out = String(raw || "").replace(RE_WS, " ").trim();
+    if (!out) return "";
+    for (const [re, rep] of ERROR_REDACTION_RULES) out = out.replace(re, rep);
+    return out.slice(0, maxLen);
   };
   const recentBridgeErrors = [];
-  const bridgeDiagnostics = {
-    js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0,
-    total_js_errors: 0, total_trimmed_excerpt: 0, total_evicted_result_api: 0,
-  };
+  const bridgeDiagnostics = { js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0, total_js_errors: 0, total_trimmed_excerpt: 0, total_evicted_result_api: 0 };
+  const bumpDiag = (k) => { bridgeDiagnostics[k] += 1; bridgeDiagnostics[`total_${k}`] += 1; };
   const resetRouteBridgeDiagnostics = () => {
-    bridgeDiagnostics.js_errors = 0;
-    bridgeDiagnostics.trimmed_excerpt = 0;
-    bridgeDiagnostics.evicted_result_api = 0;
+    bridgeDiagnostics.js_errors = bridgeDiagnostics.trimmed_excerpt = bridgeDiagnostics.evicted_result_api = 0;
     recentBridgeErrors.length = 0;
   };
-  const recordTrimmedExcerpt = () => {
-    bridgeDiagnostics.trimmed_excerpt += 1;
-    bridgeDiagnostics.total_trimmed_excerpt += 1;
-  };
-  const recordEvictedResultApi = () => {
-    bridgeDiagnostics.evicted_result_api += 1;
-    bridgeDiagnostics.total_evicted_result_api += 1;
-  };
+  const recordTrimmedExcerpt = () => bumpDiag("trimmed_excerpt");
+  const recordEvictedResultApi = () => bumpDiag("evicted_result_api");
   const extractErrorInfo = (stage, err) => {
-    const cleanStage = String(stage || "unknown").replace(/\s+/g, "_").slice(0, 48) || "unknown";
-    let name = "Error";
-    let rawMsg = "";
+    const cleanStage = String(stage || "unknown").replace(RE_WS, "_").slice(0, 48) || "unknown";
+    let name = "Error", rawMsg = "";
     try {
-      if (err && typeof err === "object") {
+      if (isObj(err)) {
         if (typeof err.name === "string" && err.name.trim()) name = err.name.trim().slice(0, 48);
-        if (typeof err.message === "string") rawMsg = err.message;
-        else if (typeof err.reason === "string") rawMsg = err.reason;
-        else rawMsg = String(err);
-      } else if (err !== undefined && err !== null) {
-        rawMsg = String(err);
-      }
-    } catch (_) {
-      rawMsg = "unserializable_error";
-    }
+        rawMsg = typeof err.message === "string" ? err.message : typeof err.reason === "string" ? err.reason : String(err);
+      } else if (err != null) rawMsg = String(err);
+    } catch (_) { rawMsg = "unserializable_error"; }
     return { stage: cleanStage, name, msg: sanitizeErrorText(rawMsg, 160) };
   };
   const recordBridgeError = (stage, err) => {
-    bridgeDiagnostics.js_errors += 1;
-    bridgeDiagnostics.total_js_errors += 1;
-    let resolvedStage = stage;
-    let resolvedErr = err;
-    if (
-      resolvedErr === undefined &&
-      (resolvedStage instanceof Error || (isObj(resolvedStage) && ("message" in resolvedStage || "stack" in resolvedStage)))
-    ) {
-      resolvedErr = resolvedStage;
-      resolvedStage = "unknown";
-    }
-    recentBridgeErrors.push(extractErrorInfo(resolvedStage, resolvedErr));
-    if (recentBridgeErrors.length > MAX_RECENT_BRIDGE_ERRORS) {
-      recentBridgeErrors.splice(0, recentBridgeErrors.length - MAX_RECENT_BRIDGE_ERRORS);
-    }
+    bumpDiag("js_errors");
+    const errFirst = err === undefined && (stage instanceof Error || (isObj(stage) && ("message" in stage || "stack" in stage)));
+    recentBridgeErrors.push(extractErrorInfo(errFirst ? "unknown" : stage, errFirst ? stage : err));
+    if (recentBridgeErrors.length > MAX_RECENT_BRIDGE_ERRORS) recentBridgeErrors.splice(0, recentBridgeErrors.length - MAX_RECENT_BRIDGE_ERRORS);
   };
-  const snapshotRecentErrors = () => recentBridgeErrors.map((e) => ({ stage: e.stage, name: e.name, msg: e.msg }));
+  const snapshotRecentErrors = () => recentBridgeErrors.map(({ stage, name, msg }) => ({ stage, name, msg }));
   const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
-  const tryRun = (fn, fallback, stage) => {
-    try { return fn(); } catch (err) {
-      if (stage) recordBridgeError(stage, err);
-      return fallback;
-    }
-  };
-  const safeRun = (fn, stage) => {
-    try { fn(); } catch (err) { recordBridgeError(stage || "safe_run", err); }
-  };
+  const tryRun = (fn, fallback, stage) => { try { return fn(); } catch (err) { if (stage) recordBridgeError(stage, err); return fallback; } };
+  const safeRun = (fn, stage) => { try { fn(); } catch (err) { recordBridgeError(stage || "safe_run", err); } };
   const entryRid = (e) => normalizeEntityToken(e?.__resultId || e?.result_id || "");
   const entryPKey = (e) => lower(e?.__passageKey || e?.passage_key);
   const firstToken = (keys, ...objs) => {
@@ -380,112 +284,55 @@
   function evictLruExcept(coll, maxSize, keepPred, onEvict) {
     while (coll.size > maxSize) {
       let delKey;
-      if (keepPred) {
-        for (const k of coll.keys()) {
-          if (!keepPred(k)) {
-            delKey = k;
-            break;
-          }
-        }
-      }
+      if (keepPred) { for (const k of coll.keys()) if (!keepPred(k)) { delKey = k; break; } }
       if (delKey === undefined) delKey = coll.keys().next().value;
       if (delKey === undefined) break;
       const delVal = typeof coll.get === "function" ? coll.get(delKey) : delKey;
       coll.delete(delKey);
-      if (onEvict) onEvict(delVal, delKey);
+      onEvict?.(delVal, delKey);
     }
   }
   const capCollectionSize = (coll, maxSize) => evictLruExcept(coll, maxSize, null);
-  function touchLru(map, key, val, maxSize) {
-    map.delete(key);
-    map.set(key, val);
-    if (maxSize) capCollectionSize(map, maxSize);
-  }
-  const safePerfNow = () => tryRun(() => {
-    const val = typeof performance !== "undefined" ? performance?.now?.() : 0;
-    return Number.isFinite(val) ? val : 0;
-  }, 0);
-  const roundMs = (raw) => {
-    const val = Number(raw);
-    return Number.isFinite(val) && val > 0 ? Math.round(val * 100) / 100 : 0;
-  };
-  let attemptGroupCounter = 0;
-  const nextAttemptGroupId = () => {
-    attemptGroupCounter += 1;
-    const ts = tryRun(() => Date.now(), 0).toString(36);
-    const rand = Math.floor(Math.random() * 0x1000000).toString(36).padStart(5, "0");
-    return `ag_${ts}_${attemptGroupCounter}_${rand}`;
-  };
-  let globalErrorWindowStart = 0;
-  let globalErrorWindowCount = 0;
-  let lastGlobalErrorSig = "";
-  const isBridgeRelatedGlobalError = (filename, message, stack) => {
-    const file = String(filename || "");
-    if (BRIDGE_ERROR_FILE_RE.test(file)) return true;
-    return BRIDGE_ERROR_SYM_RE.test(`${String(message || "")}\n${String(stack || "")}`);
-  };
-  const sampleGlobalError = (stage, errLike, filename, fallbackMsg) => {
-    try {
-      const msg = strVal(errLike?.message) || strVal(fallbackMsg) || (errLike != null ? String(errLike) : "");
-      const stack = strVal(errLike?.stack);
-      if (!isBridgeRelatedGlobalError(filename, msg, stack)) return;
-      const now = tryRun(() => Date.now(), 0);
-      if (!globalErrorWindowStart || now - globalErrorWindowStart >= GLOBAL_ERROR_WINDOW_MS) {
-        globalErrorWindowStart = now;
-        globalErrorWindowCount = 0;
-        lastGlobalErrorSig = "";
-      }
-      if (globalErrorWindowCount >= GLOBAL_ERROR_MAX_PER_WINDOW) return;
-      const sig = `${stage}:${strVal(errLike?.name) || "Error"}:${msg.slice(0, 80)}`;
-      if (sig === lastGlobalErrorSig && globalErrorWindowCount > 0) return;
-      globalErrorWindowCount += 1;
-      lastGlobalErrorSig = sig;
-      recordBridgeError(stage, errLike || msg);
-    } catch (_) {}
-  };
+  function touchLru(map, key, val, maxSize) { map.delete(key); map.set(key, val); if (maxSize) capCollectionSize(map, maxSize); }
+  const safePerfNow = () => tryRun(() => { const v = typeof performance !== "undefined" ? performance?.now?.() : 0; return Number.isFinite(v) ? v : 0; }, 0);
+  const roundMs = (raw) => { const v = Number(raw); return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0; };
+  let attemptGroupCounter = 0, globalErrorWindowStart = 0, globalErrorWindowCount = 0, lastGlobalErrorSig = "";
+  const nextAttemptGroupId = () => `ag_${tryRun(() => Date.now(), 0).toString(36)}_${(attemptGroupCounter += 1)}_${Math.floor(Math.random() * 0x1000000).toString(36).padStart(5, "0")}`;
+  const isBridgeRelatedGlobalError = (filename, message, stack) =>
+    BRIDGE_ERROR_FILE_RE.test(String(filename || "")) || BRIDGE_ERROR_SYM_RE.test(`${String(message || "")}\n${String(stack || "")}`);
+  const sampleGlobalError = (stage, errLike, filename, fallbackMsg) => tryRun(() => {
+    const msg = strVal(errLike?.message) || strVal(fallbackMsg) || (errLike != null ? String(errLike) : "");
+    if (!isBridgeRelatedGlobalError(filename, msg, strVal(errLike?.stack))) return;
+    const now = tryRun(() => Date.now(), 0);
+    if (!globalErrorWindowStart || now - globalErrorWindowStart >= GLOBAL_ERROR_WINDOW_MS) {
+      globalErrorWindowStart = now; globalErrorWindowCount = 0; lastGlobalErrorSig = "";
+    }
+    if (globalErrorWindowCount >= GLOBAL_ERROR_MAX_PER_WINDOW) return;
+    const sig = `${stage}:${strVal(errLike?.name) || "Error"}:${msg.slice(0, 80)}`;
+    if (sig === lastGlobalErrorSig && globalErrorWindowCount > 0) return;
+    globalErrorWindowCount += 1; lastGlobalErrorSig = sig;
+    recordBridgeError(stage, errLike || msg);
+  });
 
-  const networkCache = [];
-  const pinnedCacheByPassage = new Map();
-  const observedMediaByPassage = new Map();
-  const reportedMediaUrls = new Set();
-  const stickyMetaByKey = new Map();
-  let nextSequence = 0;
-  let passageEnteredSeq = 0;
-  let passageEnteredPerfTime = 0;
-  let lastPassageKey = null;
+  const networkCache = [], pinnedCacheByPassage = new Map(), observedMediaByPassage = new Map();
+  const reportedMediaUrls = new Set(), stickyMetaByKey = new Map();
+  let nextSequence = 0, passageEnteredSeq = 0, passageEnteredPerfTime = 0, lastPassageKey = null, lastObservedHref = "";
 
   const freshRoute = (enteredSeq = 0, triggerSource = "unknown") => ({
     enteredSeq, enteredPerfMs: safePerfNow(), attemptGroupId: nextAttemptGroupId(),
-    ready: false, writingSubmit: false, speakingSubmit: false,
-    accepted: false, dispatchedFp: "", triggerSource,
+    ready: false, writingSubmit: false, speakingSubmit: false, accepted: false, dispatchedFp: "", triggerSource,
   });
-  let route = freshRoute();
-  let lastObservedHref = "";
+  let route = freshRoute(), resultDomObserverPendingReadyHandler = null, isAttemptingAutoCapture = false;
   const activeObs = { resultDom: false, loginHydration: false, loginPortal: false, hlRestore: false };
   const pendingVis = { resultDom: false, loginDom: false, loginStop: false, hlRestore: false };
-  let resultDomObserverPendingReadyHandler = null;
-  const pendingResultMutationNodes = new Set();
-  const dispatchedTierByFp = new Map();
-  const acceptedFingerprints = new Set();
-  const lastDispatchedCoverageByFp = new Map();
-  const lastPostedSnapshotHashByFp = new Map();
-  const incompleteRetryCountByFp = new Map();
-  const dispatchedTierByAlias = new Map();
-  const acceptedAliases = new Set();
-  const lastDispatchedCoverageByAlias = new Map();
-  const autoCaptureFailureEmittedKeys = new Set();
-  let isAttemptingAutoCapture = false;
+  const pendingResultMutationNodes = new Set(), autoCaptureFailureEmittedKeys = new Set();
+  const dispatchedTierByFp = new Map(), acceptedFingerprints = new Set(), lastDispatchedCoverageByFp = new Map();
+  const lastPostedSnapshotHashByFp = new Map(), incompleteRetryCountByFp = new Map();
+  const dispatchedTierByAlias = new Map(), acceptedAliases = new Set(), lastDispatchedCoverageByAlias = new Map();
   const AUTO_CAPTURE_FAILURE_REASONS = new Set(["dom_observer_timeout", "readiness_timeout", "incomplete_exhausted", "bridge_exception"]);
-  const FP_RESET_MAPS = [
-    dispatchedTierByFp, acceptedFingerprints, lastDispatchedCoverageByFp,
-    lastPostedSnapshotHashByFp, incompleteRetryCountByFp,
-  ];
+  const FP_RESET_MAPS = [dispatchedTierByFp, acceptedFingerprints, lastDispatchedCoverageByFp, lastPostedSnapshotHashByFp, incompleteRetryCountByFp];
   const ALIAS_RESET_MAPS = [dispatchedTierByAlias, acceptedAliases, lastDispatchedCoverageByAlias];
-  const stopFlaggedSub = (key, id, unsub = unsubscribeBodySubtree) => {
-    if (!activeObs[key]) return;
-    activeObs[key] = false;
-    unsub(id);
-  };
+  const stopFlaggedSub = (key, id, unsub = unsubscribeBodySubtree) => { if (activeObs[key]) { activeObs[key] = false; unsub(id); } };
   const startFlaggedSub = (key, id, cb, sub = subscribeBodySubtree, unsub = unsubscribeBodySubtree) => {
     activeObs[key] = true;
     if (sub(id, cb)) return true;
@@ -494,28 +341,32 @@
   };
   const deferOnHidden = (visKey, onDefer) => {
     if (!isDocumentHidden()) return false;
-    pendingVis[visKey] = true;
-    onDefer?.();
-    return true;
+    pendingVis[visKey] = true; onDefer?.(); return true;
   };
   const restoreMapEntry = (map, k, val) => (val !== undefined ? map.set(k, val) : map.delete(k));
+  const touchDispatchedTierCov = (fp, alias, tier, cov) => {
+    touchLru(dispatchedTierByFp, fp, tier, 128); touchLru(lastDispatchedCoverageByFp, fp, cov, 128);
+    if (alias) { touchLru(dispatchedTierByAlias, alias, tier, 128); touchLru(lastDispatchedCoverageByAlias, alias, cov, 128); }
+  };
+  const clearDispatchedTierCov = (fp, alias, includeHash = false) => {
+    dispatchedTierByFp.delete(fp); lastDispatchedCoverageByFp.delete(fp);
+    if (includeHash) lastPostedSnapshotHashByFp.delete(fp);
+    if (alias) { dispatchedTierByAlias.delete(alias); lastDispatchedCoverageByAlias.delete(alias); }
+  };
+  const makeBaseTelemetry = (trigger, extra) => ({
+    attempt_group_id: route.attemptGroupId,
+    trigger_source: String(trigger || route.triggerSource || "unknown"),
+    route_to_dispatch_ms: roundMs(safePerfNow() - route.enteredPerfMs),
+    recent_errors: snapshotRecentErrors(),
+    diagnostics: snapshotBridgeDiagnostics(),
+    ...extra,
+  });
 
-  let lastSelectionWasActive = false;
-  let lastSelectionPayloadHash = "";
-  const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:";
-  const HIGHLIGHT_STYLE_ID = "ielts-wb-hl-style";
-  const HIGHLIGHT_NAME = "ielts-wb-hl";
-  const MAX_PAGE_HIGHLIGHTS = 120;
-  const MAX_HIGHLIGHT_SELECTION_CHARS = 4000;
-  const HIGHLIGHT_CONTEXT_WINDOW_CHARS = 40;
-  const MAX_IN_MEMORY_HIGHLIGHT_KEYS = 24;
-  const inMemoryHighlightsByKey = new Map();
-  const storageWriteFailedKeys = new Set();
-  let activeHighlightRanges = [];
-  let lastContextHighlightId = "";
-  let lastActiveSelectionSnapshot = null;
-  let isPointerSelecting = false;
-  let highlightRestoreAttemptCount = 0;
+  let lastSelectionWasActive = false, lastSelectionPayloadHash = "", activeHighlightRanges = [];
+  let lastContextHighlightId = "", lastActiveSelectionSnapshot = null, isPointerSelecting = false, highlightRestoreAttemptCount = 0;
+  const HIGHLIGHT_STORAGE_PREFIX = "ielts_wb_hl_v1:", HIGHLIGHT_STYLE_ID = "ielts-wb-hl-style", HIGHLIGHT_NAME = "ielts-wb-hl";
+  const MAX_PAGE_HIGHLIGHTS = 120, MAX_HIGHLIGHT_SELECTION_CHARS = 4000, HIGHLIGHT_CONTEXT_WINDOW_CHARS = 40, MAX_IN_MEMORY_HIGHLIGHT_KEYS = 24;
+  const inMemoryHighlightsByKey = new Map(), storageWriteFailedKeys = new Set();
 
   const LOGIN_POSITIVE_SELECTOR = clsSel([
     "style_personal-center__", "personal-center__", "style_personal-info__", "personal-info__",
@@ -565,67 +416,41 @@
     if (!Array.isArray(records) || !records.length) return;
     const body = doc()?.body;
     if (bodyPortalSubscribers.size && body) {
-      const portalRecs = [];
-      for (let i = 0; i < records.length; i += 1) {
-        const r = records[i];
-        if (isChildListRec(r) && r.target === body) portalRecs.push(r);
-      }
-      if (portalRecs.length) notifyMutationCallbacks(bodyPortalSubscribers.values(), portalRecs);
+      notifyMutationCallbacks(bodyPortalSubscribers.values(), records.filter((r) => isChildListRec(r) && r.target === body));
     }
     if (containerObserverEntries.size) {
       for (const spec of Array.from(containerObserverEntries.values())) {
         if (!spec?.elements?.size) continue;
-        const matched = [];
-        for (let i = 0; i < records.length; i += 1) {
-          const r = records[i];
-          if (
-            r && !(r.type === "attributes" && !spec.options.attributes) && !(r.type === "childList" && !spec.options.childList) &&
-            walkAncestors(r.target, 32, (cur) => spec.elements.has(cur))
-          ) matched.push(r);
-        }
+        const matched = records.filter((r) => r && !(r.type === "attributes" && !spec.options.attributes) &&
+          !(r.type === "childList" && !spec.options.childList) && walkAncestors(r.target, 32, (cur) => spec.elements.has(cur)));
         if (matched.length) notifyMutationCallbacks([spec.callback], matched);
       }
     }
-    if (bodySubtreeSubscribers.size) {
-      const childRecs = [];
-      for (let i = 0; i < records.length; i += 1) if (isChildListRec(records[i])) childRecs.push(records[i]);
-      if (childRecs.length) notifyMutationCallbacks(bodySubtreeSubscribers.values(), childRecs);
-    }
+    if (bodySubtreeSubscribers.size) notifyMutationCallbacks(bodySubtreeSubscribers.values(), records.filter(isChildListRec));
   }
 
   function syncSharedMutationObserver() {
     const d = doc();
     if (typeof MutationObserver !== "function" || !d) return false;
-    const body = d.body;
-    const needsSub = bodySubtreeSubscribers.size > 0;
-    const needsPortal = bodyPortalSubscribers.size > 0;
+    const body = d.body, needsSub = bodySubtreeSubscribers.size > 0, needsPortal = bodyPortalSubscribers.size > 0;
     let activeContainers = 0;
     containerObserverEntries.forEach((spec) => {
       if (!spec?.elements) return;
       for (const el of Array.from(spec.elements)) if (!el || el.isConnected === false) spec.elements.delete(el);
       activeContainers += spec.elements.size;
     });
-    if (!needsSub && !needsPortal && !activeContainers) {
-      tryRun(() => sharedMutationObserver?.disconnect());
-      return false;
-    }
+    if (!needsSub && !needsPortal && !activeContainers) { tryRun(() => sharedMutationObserver?.disconnect()); return false; }
     if (!body && !activeContainers) {
       if (!sharedDomObserverPendingReady && typeof d.addEventListener === "function") {
         sharedDomObserverPendingReady = true;
-        d.addEventListener("DOMContentLoaded", () => {
-          sharedDomObserverPendingReady = false;
-          syncSharedMutationObserver();
-        }, { once: true });
+        d.addEventListener("DOMContentLoaded", () => { sharedDomObserverPendingReady = false; syncSharedMutationObserver(); }, { once: true });
       }
       return sharedDomObserverPendingReady;
     }
     if (sharedMutationObserver) tryRun(() => sharedMutationObserver.disconnect());
     else if (!(sharedMutationObserver = tryRun(() => new MutationObserver(dispatchSharedMutations), null, "dom_observer_create"))) return false;
     let observedAny = false;
-    const obs = (target, opts) => tryRun(() => {
-      sharedMutationObserver.observe(target, opts);
-      observedAny = true;
-    }, undefined, "dom_observer_observe");
+    const obs = (target, opts) => tryRun(() => { sharedMutationObserver.observe(target, opts); observedAny = true; }, undefined, "dom_observer_observe");
     if (body && (needsSub || needsPortal)) obs(body, { childList: true, subtree: needsSub });
     containerObserverEntries.forEach((spec) => spec?.elements?.forEach((el) => obs(el, spec.options)));
     if (!observedAny) tryRun(() => sharedMutationObserver.disconnect());
@@ -998,39 +823,24 @@
   }
 
   function enforceCacheHeapBudget(activePassageKey, seenEvicted) {
-    const seen = seenEvicted || new Set();
-    const keepKey = activePassageKey || lastPassageKey || canonicalPageIdentity(safeHref()) || "";
-    evictLruExcept(
-      pinnedCacheByPassage,
-      MAX_PINNED_PASSAGES,
-      (k) => k === keepKey || k === lastPassageKey,
-      (bucket) => countEvictedBucketResults(bucket, seen)
-    );
+    const seen = seenEvicted || new Set(), keepKey = activePassageKey || lastPassageKey || canonicalPageIdentity(safeHref()) || "";
+    evictLruExcept(pinnedCacheByPassage, MAX_PINNED_PASSAGES, (k) => k === keepKey || k === lastPassageKey, (b) => countEvictedBucketResults(b, seen));
     const overBudget = () => computeTotalCacheApproxBytes() > MAX_CACHE_TOTAL_BYTES;
     if (!overBudget()) return;
     const dropKeys = (map, canDrop, minSize, onDrop) => {
       for (const k of Array.from(map.keys())) {
         if (!overBudget() || map.size <= minSize) break;
-        if (canDrop(k)) {
-          const val = map.get(k);
-          map.delete(k);
-          if (onDrop) onDrop(val, k);
-        }
+        if (canDrop(k)) { const val = map.get(k); map.delete(k); onDrop?.(val, k); }
       }
     };
-    dropKeys(pinnedCacheByPassage, (k) => k !== keepKey, 0, (bucket) => countEvictedBucketResults(bucket, seen));
+    dropKeys(pinnedCacheByPassage, (k) => k !== keepKey, 0, (b) => countEvictedBucketResults(b, seen));
     for (let i = 0; i < networkCache.length && overBudget(); ) {
       if (!networkCache[i] || (keepKey && networkCache[i].__passageKey === keepKey)) i += 1;
-      else {
-        const [removed] = networkCache.splice(i, 1);
-        countEvictedResultEntry(removed, seen);
-      }
+      else countEvictedResultEntry(networkCache.splice(i, 1)[0], seen);
     }
     while (networkCache.length > 1 && overBudget()) countEvictedResultEntry(networkCache.shift(), seen);
     const activeBucket = keepKey && overBudget() ? pinnedCacheByPassage.get(keepKey) : null;
-    if (activeBucket) {
-      dropKeys(activeBucket, (slotKey) => !/^(?:result|writing|speak):/.test(slotKey), 1, (entry) => countEvictedResultEntry(entry, seen));
-    }
+    if (activeBucket) dropKeys(activeBucket, (s) => !/^(?:result|writing|speak):/.test(s), 1, (e) => countEvictedResultEntry(e, seen));
   }
 
   const entryMatchesCtxIds = (entry, ctx, includeResultId2) => Boolean(entry && ctx && (
@@ -1041,8 +851,7 @@
 
   function forEachRoutePinnedEntry(ctx, visitor, opts) {
     if (!pinnedCacheByPassage.size || !ctx || ctx.isCatalog) return false;
-    const isPart23 = Boolean(opts?.checkPart23 && ctx.isSpeakPart23);
-    const incR2 = Boolean(opts?.includeResultId2);
+    const isPart23 = Boolean(opts?.checkPart23 && ctx.isSpeakPart23), incR2 = Boolean(opts?.includeResultId2);
     const scanBucket = (bucket, requireMatch) => {
       for (const entry of bucket ? bucket.values() : []) {
         if (!entry || (isPart23 && ctx.key && entryConflictsWithPart23Route(entry, ctx.key))) continue;
@@ -1055,46 +864,24 @@
     };
     if (ctx.key && pinnedCacheByPassage.has(ctx.key) && scanBucket(pinnedCacheByPassage.get(ctx.key), false)) return true;
     if (ctx.resultId || (incR2 && ctx.resultId2) || ctx.entityId) {
-      for (const [bucketKey, bucket] of pinnedCacheByPassage.entries()) {
-        if (bucketKey !== ctx.key && scanBucket(bucket, true)) return true;
-      }
+      for (const [bucketKey, bucket] of pinnedCacheByPassage.entries()) if (bucketKey !== ctx.key && scanBucket(bucket, true)) return true;
     }
     return false;
   }
 
   function pruneMemoryCaches() {
-    const seen = new Set();
-    const activeHref = safeHref();
-    const activeCtx = buildCurrentRouteContext(activeHref);
+    const seen = new Set(), activeHref = safeHref(), activeCtx = buildCurrentRouteContext(activeHref);
     const activeKey = activeCtx?.key || canonicalPageIdentity(activeHref) || lastPassageKey || "";
-    const belongs = (e) => Boolean(
-      e && ((activeKey && e.__passageKey === activeKey) || (!activeCtx?.isCatalog && entryMatchesCtxIds(e, activeCtx, true)))
-    );
+    const belongs = (e) => Boolean(e && ((activeKey && e.__passageKey === activeKey) || (!activeCtx?.isCatalog && entryMatchesCtxIds(e, activeCtx, true))));
     for (const [k, bucket] of Array.from(pinnedCacheByPassage.entries())) {
       if (k === activeKey) continue;
-      bucket?.forEach((entry, slotKey) => {
-        if (!belongs(entry)) {
-          bucket.delete(slotKey);
-          countEvictedResultEntry(entry, seen);
-        }
-      });
+      bucket?.forEach((entry, slotKey) => { if (!belongs(entry)) { bucket.delete(slotKey); countEvictedResultEntry(entry, seen); } });
       if (!bucket?.size) pinnedCacheByPassage.delete(k);
     }
-    for (let i = networkCache.length - 1; i >= 0; i -= 1) {
-      if (!belongs(networkCache[i])) {
-        const [removed] = networkCache.splice(i, 1);
-        countEvictedResultEntry(removed, seen);
-      }
-    }
-    for (const k of Array.from(observedMediaByPassage.keys())) {
-      if (k !== activeKey && k !== "__global__") observedMediaByPassage.delete(k);
-    }
-    if (stickyMetaByKey.size > 8) {
-      evictLruExcept(stickyMetaByKey, 8, (k) => k === activeKey || k === lastPassageKey);
-    }
-    if (lastActiveSelectionSnapshot && lastActiveSelectionSnapshot.storageKey !== getHighlightStorageKey(activeHref)) {
-      clearSelectionSnapshot();
-    }
+    for (let i = networkCache.length - 1; i >= 0; i -= 1) if (!belongs(networkCache[i])) countEvictedResultEntry(networkCache.splice(i, 1)[0], seen);
+    for (const k of Array.from(observedMediaByPassage.keys())) if (k !== activeKey && k !== "__global__") observedMediaByPassage.delete(k);
+    if (stickyMetaByKey.size > 8) evictLruExcept(stickyMetaByKey, 8, (k) => k === activeKey || k === lastPassageKey);
+    if (lastActiveSelectionSnapshot && lastActiveSelectionSnapshot.storageKey !== getHighlightStorageKey(activeHref)) clearSelectionSnapshot();
     if (innerClassRegexCache.size > 32) innerClassRegexCache.clear();
     enforceCacheHeapBudget(activeKey, seen);
     return getCacheStats();
@@ -1122,45 +909,33 @@
   function pushCacheEntry(url, method, status, body, seq, timestamp, requestBody, requestPassageKey) {
     if (!isObj(body)) return;
     const meta = extractNetworkEntryMetadata(url, body);
-    const resolvedResultId =
-      meta?.resultId || extractRouteResultId(url) || tokenFromObj(requestBody, REQ_RESULT_ID_KEYS) || tokenFromObj(body, RESULT_ID_KEYS);
+    const resolvedResultId = meta?.resultId || extractRouteResultId(url) || tokenFromObj(requestBody, REQ_RESULT_ID_KEYS) || tokenFromObj(body, RESULT_ID_KEYS);
     const resolvedEntityId = meta !== null ? meta.entityId || "" : extractPrimaryRouteId(url) || "";
-    const curHref = safeHref();
-    const curRid = extractRouteResultId(curHref);
-    const isPreNavDiff = isObjectiveResultUrl(lower(url)) && resolvedResultId &&
-      !extractPrimaryRouteId(url) && curRid && curRid !== resolvedResultId;
+    const curHref = safeHref(), curRid = extractRouteResultId(curHref);
+    const isPreNavDiff = isObjectiveResultUrl(lower(url)) && resolvedResultId && !extractPrimaryRouteId(url) && curRid && curRid !== resolvedResultId;
     const preNavSeg = meta?.skillSeg || extractSkillSegmentFromPath(resolveUrl(curHref)?.pathname || "") || "result";
-    const owningPassageKey =
-      meta?.targetKey || (isPreNavDiff ? `${preNavSeg}:result:${resolvedResultId}` : "") ||
-      requestPassageKey || canonicalPageIdentity(curHref) || "";
-
+    const owningPassageKey = meta?.targetKey || (isPreNavDiff ? `${preNavSeg}:result:${resolvedResultId}` : "") || requestPassageKey || canonicalPageIdentity(curHref) || "";
     const entry = {
       __seq: seq, __requestPassageKey: requestPassageKey || "", __passageKey: owningPassageKey,
-      __entityId: resolvedEntityId, __resultId: resolvedResultId,
-      __meta: meta, __metaResolved: true,
-      url: String(url), method: String(method || "GET").toUpperCase(),
-      status: Number(status || 200), timestamp: timestamp || new Date().toISOString(), body,
-      ...(isObj(requestBody) ? { request_body: requestBody } : {}),
+      __entityId: resolvedEntityId, __resultId: resolvedResultId, __meta: meta, __metaResolved: true,
+      url: String(url), method: String(method || "GET").toUpperCase(), status: Number(status || 200),
+      timestamp: timestamp || new Date().toISOString(), body, ...(isObj(requestBody) ? { request_body: requestBody } : {}),
     };
     estimateCacheEntryBytes(entry);
     updateStickyMetaFromNetworkEntry(entry.url, body, seq, requestPassageKey, meta);
-
     const slotKey = classifyPinnedSlot(entry.url, requestBody, body, meta);
     if (slotKey && owningPassageKey) {
       pinEntryForPassage(owningPassageKey, slotKey, entry);
       const currentKey = canonicalPageIdentity(curHref);
-      if (
-        currentKey && currentKey !== owningPassageKey && requestPassageKey === currentKey &&
-        (isSpeakingPart23Route(curHref) || !meta || !metaConflictsWithCurrentRoute(meta, buildCurrentRouteContext(curHref)))
-      ) pinEntryForPassage(currentKey, slotKey, entry);
+      if (currentKey && currentKey !== owningPassageKey && requestPassageKey === currentKey &&
+        (isSpeakingPart23Route(curHref) || !meta || !metaConflictsWithCurrentRoute(meta, buildCurrentRouteContext(curHref)))) {
+        pinEntryForPassage(currentKey, slotKey, entry);
+      }
     }
-
     let insertAt = networkCache.length;
     while (insertAt > 0 && networkCache[insertAt - 1].__seq > seq) insertAt -= 1;
     networkCache.splice(insertAt, 0, entry);
-    while (networkCache.length > MAX_CACHE_ENTRIES) {
-      countEvictedResultEntry(networkCache.shift());
-    }
+    while (networkCache.length > MAX_CACHE_ENTRIES) countEvictedResultEntry(networkCache.shift());
     enforceCacheHeapBudget(canonicalPageIdentity(safeHref()) || owningPassageKey);
     discoverAndReportMediaFromNetworkBody(entry.url, body, meta, requestBody, requestPassageKey);
   }
@@ -1270,25 +1045,14 @@
           : String(errorDetail);
       return sanitizeErrorText(msg, 240);
     }, "");
-    const payload = {
+    const payload = makeBaseTelemetry(route.triggerSource, {
       event: "autoCaptureFailed",
       reason: AUTO_CAPTURE_FAILURE_REASONS.has(reason) ? reason : "incomplete_exhausted",
-      url: String(currentUrl || ""), pageKind: String(pageKind || ""),
-      fingerprint: fp, retries: Number(retries || 0),
-      attempt_group_id: route.attemptGroupId,
-      route_to_dispatch_ms: roundMs(safePerfNow() - route.enteredPerfMs),
-      trigger_source: String(route.triggerSource || "unknown"),
-      recent_errors: snapshotRecentErrors(),
-      diagnostics: snapshotBridgeDiagnostics(),
+      url: String(currentUrl || ""), pageKind: String(pageKind || ""), fingerprint: fp, retries: Number(retries || 0),
       ...(detail ? { detail } : {}),
-    };
-    try {
-      handler.postMessage(payload);
-      return true;
-    } catch (err) {
-      recordBridgeError("ipc_auto_capture_failed", err);
-      return false;
-    }
+    });
+    try { handler.postMessage(payload); return true; }
+    catch (err) { recordBridgeError("ipc_auto_capture_failed", err); return false; }
   }
 
   function reportBridgeException(err, fallbackRetries = 0, stage = "bridge_exception") {
@@ -1615,54 +1379,29 @@
     const structuralHash = computePayloadStructuralHash(fingerprint, payload);
     if (structuralHash && lastPostedSnapshotHashByFp.get(fingerprint) === structuralHash) return "deduped";
     const baseCaptureMs = Math.max(0, Number(telemetryMeta?.js_capture_ms ?? payload?.bridge_telemetry?.js_capture_ms ?? 0));
-    const tel = {
-      attempt_group_id: route.attemptGroupId,
+    const stringifyStartMs = safePerfNow();
+    const buildTel = (payloadBytes) => makeBaseTelemetry(telemetryMeta?.trigger_source, {
       js_retries: Number(telemetryMeta?.js_retries || 0),
-      trigger_source: String(telemetryMeta?.trigger_source || route.triggerSource || "unknown"),
       completeness_tier: Number(telemetryMeta?.completeness_tier || 0),
-      route_to_dispatch_ms: 0,
-      js_capture_ms: roundMs(baseCaptureMs),
-      payload_bytes: 0,
-      recent_errors: snapshotRecentErrors(),
-      diagnostics: snapshotBridgeDiagnostics(),
-    };
+      js_capture_ms: roundMs(baseCaptureMs + Math.max(0, safePerfNow() - stringifyStartMs)),
+      payload_bytes: payloadBytes,
+    });
     const send = (msg) => {
       handler.postMessage(msg);
       if (fingerprint && structuralHash) touchLru(lastPostedSnapshotHashByFp, fingerprint, structuralHash, 64);
       return "posted";
     };
-    const stringifyStartMs = safePerfNow();
     try {
       let payloadJson = JSON.stringify(payload);
       if (payloadJson.length > MAX_POST_MESSAGE_BYTES && payload?.dom) {
         recordTrimmedExcerpt();
-        payloadJson = JSON.stringify({
-          ...payload,
-          dom: { ...payload.dom, text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000) },
-        });
+        payloadJson = JSON.stringify({ ...payload, dom: { ...payload.dom, text_excerpt: String(payload.dom.text_excerpt || "").slice(0, 8000) } });
       }
-      const nowPerf = safePerfNow();
-      tel.payload_bytes = payloadJson.length;
-      tel.js_capture_ms = roundMs(baseCaptureMs + Math.max(0, nowPerf - stringifyStartMs));
-      tel.route_to_dispatch_ms = roundMs(nowPerf - route.enteredPerfMs);
-      tel.recent_errors = snapshotRecentErrors();
-      tel.diagnostics = snapshotBridgeDiagnostics();
-      return send(
-        `{"source_fingerprint":${JSON.stringify(fingerprint)},"bridge_telemetry":${JSON.stringify(tel)},"payload":${payloadJson}}`
-      );
+      return send(`{"source_fingerprint":${JSON.stringify(fingerprint)},"bridge_telemetry":${JSON.stringify(buildTel(payloadJson.length))},"payload":${payloadJson}}`);
     } catch (err) {
       recordBridgeError("ipc_serialize_or_post", err);
-      const nowPerf = safePerfNow();
-      tel.js_capture_ms = roundMs(baseCaptureMs + Math.max(0, nowPerf - stringifyStartMs));
-      tel.route_to_dispatch_ms = roundMs(nowPerf - route.enteredPerfMs);
-      tel.recent_errors = snapshotRecentErrors();
-      tel.diagnostics = snapshotBridgeDiagnostics();
-      try {
-        return send({ source_fingerprint: fingerprint, bridge_telemetry: tel, payload });
-      } catch (postErr) {
-        recordBridgeError("ipc_post_fallback", postErr);
-        return "error";
-      }
+      try { return send({ source_fingerprint: fingerprint, bridge_telemetry: buildTel(0), payload }); }
+      catch (postErr) { recordBridgeError("ipc_post_fallback", postErr); return "error"; }
     }
   }
 
@@ -1684,15 +1423,11 @@
     if (!isAutoCaptureResultRoute(safeHref()) || !getMessageHandler("ieltsWorkbenchAutoCapture")) return;
     if (!hasTimer("resultDomStop") && !route.accepted) {
       setTimer("resultDomStop", RESULT_DOM_OBSERVER_CAP_MS, () => {
-        const wasActive = activeObs.resultDom;
-        const hidden = isDocumentHidden();
-        const onResult = isAutoCaptureResultRoute(safeHref());
+        const wasActive = activeObs.resultDom, hidden = isDocumentHidden(), onResult = isAutoCaptureResultRoute(safeHref());
         stopResultDomObserver();
         if (!onResult) return;
         if (hidden) pendingVis.resultDom = true;
-        else if (!route.accepted && !route.dispatchedFp) {
-          emitAutoCaptureFailed(wasActive ? "dom_observer_timeout" : "readiness_timeout", "", 0);
-        }
+        else if (!route.accepted && !route.dispatchedFp) emitAutoCaptureFailed(wasActive ? "dom_observer_timeout" : "readiness_timeout", "", 0);
       });
     }
     if (activeObs.resultDom || typeof MutationObserver !== "function" || !d) return;
@@ -1703,10 +1438,7 @@
           if (isAutoCaptureResultRoute(safeHref()) && !route.accepted) startResultDomObserverIfNeeded();
         };
         try { d.addEventListener("DOMContentLoaded", resultDomObserverPendingReadyHandler, { once: true }); }
-        catch (err) {
-          recordBridgeError("result_observer_ready", err);
-          resultDomObserverPendingReadyHandler = null;
-        }
+        catch (err) { recordBridgeError("result_observer_ready", err); resultDomObserverPendingReadyHandler = null; }
       }
       return;
     }
@@ -1714,10 +1446,8 @@
       if (!isAutoCaptureResultRoute(safeHref())) return stopResultDomObserver(true);
       if (deferOnHidden("resultDom", () => pendingResultMutationNodes.clear()) || !pendingResultMutationNodes.size) return;
       const sawResultNode = Array.from(pendingResultMutationNodes).some((node) =>
-        isConnectedEl(node) && (
-          /(?:question|answer|result|lyric|stem|text-box)/.test(lower(node.className)) || node.tagName === "TEXTAREA" ||
-          Boolean(node.querySelector?.('.question-item, input[id^="titleNum"], [class*="my-answer"], [class*="stem-question"]'))
-        )
+        isConnectedEl(node) && (/(?:question|answer|result|lyric|stem|text-box)/.test(lower(node.className)) || node.tagName === "TEXTAREA" ||
+          Boolean(node.querySelector?.('.question-item, input[id^="titleNum"], [class*="my-answer"], [class*="stem-question"]')))
       );
       pendingResultMutationNodes.clear();
       if (sawResultNode && !hasTimer("autoCapture")) scheduleAutoCaptureCheck(AUTO_CAPTURE_DEBOUNCE_MS, true, 0, "dom_mutation");
@@ -1737,10 +1467,7 @@
         }
         if (collected) setTimer("resultDomDebounce", RESULT_DOM_OBSERVER_DEBOUNCE_MS, flushMutations);
       });
-    } catch (err) {
-      recordBridgeError("result_observer_start", err);
-      stopFlaggedSub("resultDom", "result_dom");
-    }
+    } catch (err) { recordBridgeError("result_observer_start", err); stopFlaggedSub("resultDom", "result_dom"); }
   }
 
   const QUICK_STRUCTURED_DOM_SELECTOR = [
@@ -1766,8 +1493,7 @@
   function attemptAutoCapture(allowBackoffOrReason, retryIndex, triggerSource) {
     if (isAttemptingAutoCapture) return;
     isAttemptingAutoCapture = true;
-    const isManual = allowBackoffOrReason === "manual_retry";
-    const allowBackoff = isManual || Boolean(allowBackoffOrReason);
+    const isManual = allowBackoffOrReason === "manual_retry", allowBackoff = isManual || Boolean(allowBackoffOrReason);
     const retryIdx = typeof retryIndex === "number" ? retryIndex : 0;
     try {
       const trigger = String(triggerSource || (isManual ? "manual_retry" : route.triggerSource || "unknown"));
@@ -1775,86 +1501,52 @@
       const handler = getMessageHandler("ieltsWorkbenchAutoCapture");
       if (!handler) return;
       const currentUrl = safeHref();
-      if ((!route.ready && !isAutoCaptureResultRoute(currentUrl)) || isEndSummaryRoute(currentUrl) || isSummaryHubRoute(currentUrl)) {
-        return stopResultDomObserver(true);
-      }
-      if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) {
-        return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
-      }
-      const captureStartMs = safePerfNow();
-      const payload = capture();
-      const captureExecMs = Math.max(0, safePerfNow() - captureStartMs);
-      const dom = payload.dom;
+      if ((!route.ready && !isAutoCaptureResultRoute(currentUrl)) || isEndSummaryRoute(currentUrl) || isSummaryHubRoute(currentUrl)) return stopResultDomObserver(true);
+      if (!(route.ready || hasCachedResultResponse(route.enteredSeq)) && !isManual && !hasQuickStructuredDomReadinessHint()) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
+      const captureStartMs = safePerfNow(), payload = capture(), captureExecMs = Math.max(0, safePerfNow() - captureStartMs), dom = payload.dom;
       const domReady = isObj(dom) && (domHasFullObjectiveRows(dom) || Boolean(dom.writing?.prompt_text && dom.writing?.essay_text));
-      const ready = route.ready || hasCachedResultResponse(route.enteredSeq) ||
-        Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || extractCurrentNextDataResult(payload.source_url)));
+      const ready = route.ready || hasCachedResultResponse(route.enteredSeq) || Boolean(isAutoCaptureResultRoute(payload.source_url) && (domReady || extractCurrentNextDataResult(payload.source_url)));
       if (!ready) return scheduleBackoffOrStop(allowBackoff, currentUrl, retryIdx);
       const fp = payload.source_fingerprint;
       if (!fp) return clearTimer("autoCapture");
       const aliasKey = canonicalAliasKeyFromFp(fp);
-      if (isManual) {
-        clearFpState(fp);
-        clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]);
-      }
-      const tier = Math.max(1, computeCompletenessTier(payload));
-      const cov = computeLoadedQuestionCoverage(payload);
-      const essayHash = extractNormalizedWritingEssayHash(payload);
-      const spkSig = extractSpeakingRecordingSig(payload);
-      const prevFpTier = dispatchedTierByFp.get(fp) || 0;
-      const prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
+      if (isManual) { clearFpState(fp); clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]); }
+      const tier = Math.max(1, computeCompletenessTier(payload)), cov = computeLoadedQuestionCoverage(payload);
+      const essayHash = extractNormalizedWritingEssayHash(payload), spkSig = extractSpeakingRecordingSig(payload);
+      const prevFpTier = dispatchedTierByFp.get(fp) || 0, prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
       const prevTier = Math.max(prevFpTier, prevAliasTier);
-      const prevFpCov = lastDispatchedCoverageByFp.get(fp) || null;
-      const prevAliasCov = aliasKey ? lastDispatchedCoverageByAlias.get(aliasKey) || null : null;
+      const prevFpCov = lastDispatchedCoverageByFp.get(fp) || null, prevAliasCov = aliasKey ? lastDispatchedCoverageByAlias.get(aliasKey) || null : null;
       const prevCov = prevFpCov || prevAliasCov;
       const improved = Boolean(
         (prevCov && (cov.partCount > prevCov.partCount || cov.questionCount > prevCov.questionCount)) ||
         (route.writingSubmit && essayHash && prevCov?.essayHash && essayHash !== prevCov.essayHash) ||
         (spkSig && (!prevCov || prevCov.speakingRecordingSig !== spkSig))
       );
-      const settleObs = (t) => {
-        if (t >= 3 && !isMockMultiPartRoute(currentUrl)) stopResultDomObserver(true);
-        else if (!activeObs.resultDom) clearTimer("resultDomStop");
-      };
-      route.dispatchedFp = fp;
-      clearTimer("autoCapture");
+      const settleObs = (t) => { if (t >= 3 && !isMockMultiPartRoute(currentUrl)) stopResultDomObserver(true); else if (!activeObs.resultDom) clearTimer("resultDomStop"); };
+      route.dispatchedFp = fp; clearTimer("autoCapture");
       if (!isManual && prevTier >= tier && !improved) {
         if (acceptedFingerprints.has(fp) || (aliasKey && acceptedAliases.has(aliasKey))) route.accepted = true;
         return settleObs(prevTier);
       }
       const nextTier = Math.max(prevTier, tier);
       const nextCov = {
-        tier: nextTier, partCount: Math.max(prevCov?.partCount || 0, cov.partCount),
-        questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
+        tier: nextTier, partCount: Math.max(prevCov?.partCount || 0, cov.partCount), questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
         essayHash: essayHash || prevCov?.essayHash || "", speakingRecordingSig: spkSig || prevCov?.speakingRecordingSig || "",
       };
-      touchLru(dispatchedTierByFp, fp, nextTier, 128);
-      touchLru(lastDispatchedCoverageByFp, fp, nextCov, 128);
-      if (aliasKey) {
-        touchLru(dispatchedTierByAlias, aliasKey, nextTier, 128);
-        touchLru(lastDispatchedCoverageByAlias, aliasKey, nextCov, 128);
-      }
+      touchDispatchedTierCov(fp, aliasKey, nextTier, nextCov);
       if (isManual || improved) lastPostedSnapshotHashByFp.delete(fp);
       const jsRetries = Math.max(retryIdx, incompleteRetryCountByFp.get(fp) || 0);
-      const st = postAutoCaptureMessage(handler, fp, payload, {
-        js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier, js_capture_ms: captureExecMs,
-      });
+      const st = postAutoCaptureMessage(handler, fp, payload, { js_retries: jsRetries, trigger_source: trigger, completeness_tier: nextTier, js_capture_ms: captureExecMs });
       if (st === "error") {
         route.dispatchedFp = "";
         restoreMapEntry(dispatchedTierByFp, fp, prevFpTier > 0 ? prevFpTier : undefined);
         restoreMapEntry(lastDispatchedCoverageByFp, fp, prevFpCov || undefined);
-        if (aliasKey) {
-          restoreMapEntry(dispatchedTierByAlias, aliasKey, prevAliasTier > 0 ? prevAliasTier : undefined);
-          restoreMapEntry(lastDispatchedCoverageByAlias, aliasKey, prevAliasCov || undefined);
-        }
+        if (aliasKey) { restoreMapEntry(dispatchedTierByAlias, aliasKey, prevAliasTier > 0 ? prevAliasTier : undefined); restoreMapEntry(lastDispatchedCoverageByAlias, aliasKey, prevAliasCov || undefined); }
         return emitAutoCaptureFailed("bridge_exception", fp, jsRetries, "postMessage_failed");
       }
       settleObs(nextTier);
-    } catch (err) {
-      clearTimer("autoCapture");
-      reportBridgeException(err, retryIdx, "attempt_auto_capture");
-    } finally {
-      isAttemptingAutoCapture = false;
-    }
+    } catch (err) { clearTimer("autoCapture"); reportBridgeException(err, retryIdx, "attempt_auto_capture"); }
+    finally { isAttemptingAutoCapture = false; }
   }
 
   function scheduleAutoCaptureCheck(delayMs, allowBackoff, retryIndex, triggerSource) {
@@ -1873,46 +1565,28 @@
   }
 
   function notifyAutoCaptureResult(fingerprint, status) {
-    const fp = String(fingerprint || "").trim();
-    const st = lower(status).trim();
+    const fp = String(fingerprint || "").trim(), st = lower(status).trim();
     if (!fp) return;
-    const aliasKey = canonicalAliasKeyFromFp(fp);
-    const currentUrl = safeHref();
-    const matchesCurrentRoute =
-      fp === route.dispatchedFp || !route.dispatchedFp ||
+    const aliasKey = canonicalAliasKeyFromFp(fp), currentUrl = safeHref();
+    const matchesCurrentRoute = fp === route.dispatchedFp || !route.dispatchedFp ||
       (aliasKey && aliasKey === canonicalAliasKeyFromFp(route.dispatchedFp)) ||
       fpMatchesId(fp, extractRouteResultId(currentUrl)) || fpMatchesId(fp, extractPrimaryRouteId(currentUrl));
 
     if (st === "accepted" || st === "deferred") {
-      if (st === "accepted") {
-        incompleteRetryCountByFp.delete(fp);
-        clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]);
-      }
-      acceptedFingerprints.add(fp);
-      capCollectionSize(acceptedFingerprints, 128);
-      if (aliasKey) {
-        acceptedAliases.add(aliasKey);
-        capCollectionSize(acceptedAliases, 128);
-      }
-      if (matchesCurrentRoute) {
-        route.accepted = true;
-        if (!activeObs.resultDom) clearTimer("resultDomStop");
-      }
+      if (st === "accepted") { incompleteRetryCountByFp.delete(fp); clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]); }
+      acceptedFingerprints.add(fp); capCollectionSize(acceptedFingerprints, 128);
+      if (aliasKey) { acceptedAliases.add(aliasKey); capCollectionSize(acceptedAliases, 128); }
+      if (matchesCurrentRoute) { route.accepted = true; if (!activeObs.resultDom) clearTimer("resultDomStop"); }
       return;
     }
     if (st !== "incomplete") return;
     const retryCount = incompleteRetryCountByFp.get(fp) || 0;
     if (retryCount >= MAX_INCOMPLETE_RETRIES) {
-      clearTimer("autoCapture");
-      stopResultDomObserver();
+      clearTimer("autoCapture"); stopResultDomObserver();
       return emitAutoCaptureFailed("incomplete_exhausted", fp, retryCount);
     }
     touchLru(incompleteRetryCountByFp, fp, retryCount + 1, 64);
-    [dispatchedTierByFp, lastDispatchedCoverageByFp, lastPostedSnapshotHashByFp].forEach((m) => m.delete(fp));
-    if (aliasKey) {
-      dispatchedTierByAlias.delete(aliasKey);
-      lastDispatchedCoverageByAlias.delete(aliasKey);
-    }
+    clearDispatchedTierCov(fp, aliasKey, true);
     if ((isAutoCaptureResultRoute(currentUrl) || route.writingSubmit || route.speakingSubmit) && !hasTimer("autoCapture")) {
       scheduleAutoCaptureCheck(AUTO_CAPTURE_BACKOFF_DELAYS[retryCount], true, retryCount + 1, "incomplete_retry");
     }
@@ -1920,27 +1594,17 @@
 
   function resetFingerprint(fingerprint) {
     const fp = fingerprint != null ? String(fingerprint).trim() : "";
-    if (fp) {
-      clearFpState(fp);
-      clearAutoCaptureFailureKeysForRoute(safeHref(), [fp]);
-      return;
-    }
-    FP_RESET_MAPS.forEach((c) => c.clear());
-    ALIAS_RESET_MAPS.forEach((c) => c.clear());
-    autoCaptureFailureEmittedKeys.clear();
+    if (fp) { clearFpState(fp); clearAutoCaptureFailureKeysForRoute(safeHref(), [fp]); return; }
+    FP_RESET_MAPS.forEach((c) => c.clear()); ALIAS_RESET_MAPS.forEach((c) => c.clear()); autoCaptureFailureEmittedKeys.clear();
   }
 
   function retryAutoCapture() {
     const currentUrl = safeHref();
-    clearTimer("autoCapture");
-    stopResultDomObserver(true);
-    route.accepted = false;
+    clearTimer("autoCapture"); stopResultDomObserver(true); route.accepted = false;
     const fps = collectRouteFingerprints(currentUrl, FP_RESET_MAPS);
     fps.forEach(clearFpState);
     const rid = extractRouteResultId(currentUrl);
-    if (rid) {
-      for (const m of ALIAS_RESET_MAPS) for (const k of Array.from(m.keys())) if (fpMatchesId(k, rid)) m.delete(k);
-    }
+    if (rid) for (const m of ALIAS_RESET_MAPS) for (const k of Array.from(m.keys())) if (fpMatchesId(k, rid)) m.delete(k);
     clearAutoCaptureFailureKeysForRoute(currentUrl, fps);
     route.dispatchedFp = "";
     if (isAutoCaptureResultRoute(currentUrl)) startResultDomObserverIfNeeded();
@@ -1948,32 +1612,19 @@
     return true;
   }
 
-  const flushPendingAutoCaptureBeforeLeave = () => {
-    if (hasTimer("autoCapture") && route.ready) attemptAutoCapture(false, 0, "page_leave_flush");
-  };
-  const READY_NETWORK_TRIGGER_KINDS = new Set([
-    "objective_result", "mock_report", "writing_result", "speaking_result", "speaking_my_record",
-  ]);
+  const flushPendingAutoCaptureBeforeLeave = () => { if (hasTimer("autoCapture") && route.ready) attemptAutoCapture(false, 0, "page_leave_flush"); };
+  const READY_NETWORK_TRIGGER_KINDS = new Set(["objective_result", "mock_report", "writing_result", "speaking_result", "speaking_my_record"]);
 
   function onRelevantNetworkResponseCached(parsedUrl, reqBodyParsed, respBody) {
     const kind = classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody);
     if (!kind) return;
-    const currentUrl = safeHref();
-    const cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
+    const currentUrl = safeHref(), cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
     if (cands.size > 0) clearAutoCaptureFailureKeysForRoute(currentUrl, cands);
     for (const fp of cands) {
       const count = incompleteRetryCountByFp.get(fp) || 0;
       if (!count) continue;
       incompleteRetryCountByFp.delete(fp);
-      if (count >= MAX_INCOMPLETE_RETRIES) {
-        dispatchedTierByFp.delete(fp);
-        lastDispatchedCoverageByFp.delete(fp);
-        const aliasKey = canonicalAliasKeyFromFp(fp);
-        if (aliasKey) {
-          dispatchedTierByAlias.delete(aliasKey);
-          lastDispatchedCoverageByAlias.delete(aliasKey);
-        }
-      }
+      if (count >= MAX_INCOMPLETE_RETRIES) clearDispatchedTierCov(fp, canonicalAliasKeyFromFp(fp));
     }
     if (kind === "writing_submit") route.writingSubmit = true;
     else if (kind === "speaking_submit") route.speakingSubmit = true;
@@ -1996,24 +1647,17 @@
   function handleRouteChange(prevHref, nextHref, triggerSource) {
     const effectiveTrigger = String(triggerSource || "route_change");
     try {
-      const before = String(prevHref || lastObservedHref || "");
-      const after = String(nextHref || safeHref() || "");
+      const before = String(prevHref || lastObservedHref || ""), after = String(nextHref || safeHref() || "");
       const routeChanged = canonicalRouteUrl(before) !== canonicalRouteUrl(after);
       if (routeChanged) safeRun(flushPendingAutoCaptureBeforeLeave, "route_leave_flush");
       lastObservedHref = after;
-      safeRun(() => {
-        clearSelectionAll(false);
-        clearTimer("highlightPostAction");
-      }, "route_clear_selection");
+      safeRun(() => { clearSelectionAll(false); clearTimer("highlightPostAction"); }, "route_clear_selection");
       if (routeChanged) {
         clearTimers("autoCapture", "mediaDiscovery", "loginDomDebounce");
-        pendingVis.hlRestore = false;
-        pendingVis.loginDom = false;
-        stopResultDomObserver(true);
-        resetRouteBridgeDiagnostics();
+        pendingVis.hlRestore = pendingVis.loginDom = false;
+        stopResultDomObserver(true); resetRouteBridgeDiagnostics();
         route = freshRoute(nextSequence, effectiveTrigger);
-        autoCaptureFailureEmittedKeys.clear();
-        reportedMediaUrls.clear();
+        autoCaptureFailureEmittedKeys.clear(); reportedMediaUrls.clear();
         safeRun(() => {
           loginRoute = freshLoginRoute();
           unsubscribeObserver(containerObserverEntries, "login_containers");
@@ -2025,23 +1669,14 @@
       }
       if (isAutoCaptureResultRoute(after)) {
         if (routeChanged || (!route.accepted && !route.dispatchedFp)) armResultRouteCapture(effectiveTrigger, !routeChanged);
-      } else {
-        clearTimer("autoCapture");
-        stopResultDomObserver();
-      }
-      safeRun(
-        () => (isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery")),
-        "route_media_discovery"
-      );
-    } catch (err) {
-      reportBridgeException(err, 0, "route_change");
-    }
+      } else { clearTimer("autoCapture"); stopResultDomObserver(); }
+      safeRun(() => (isActivePracticeMediaRoute(after) ? triggerPracticeMediaDiscovery() : clearTimer("mediaDiscovery")), "route_media_discovery");
+    } catch (err) { reportBridgeException(err, 0, "route_change"); }
   }
 
   function syncRouteFromHost(href) {
     try {
-      const liveHref = safeHref();
-      const explicitHref = strVal(href).trim();
+      const liveHref = safeHref(), explicitHref = strVal(href).trim();
       const targetHref = resolveUrl(explicitHref || liveHref)?.href || explicitHref || liveHref;
       if (!targetHref || (explicitHref && liveHref && canonicalRouteUrl(liveHref) !== canonicalRouteUrl(targetHref))) return false;
       const routeChanged = canonicalRouteUrl(lastObservedHref) !== canonicalRouteUrl(targetHref);
@@ -2052,10 +1687,7 @@
       if (!routeChanged && !needsUnsettledSync) return false;
       handleRouteChange(lastObservedHref, targetHref, "host_route_sync");
       return true;
-    } catch (err) {
-      reportBridgeException(err, 0, "host_route_sync");
-      return false;
-    }
+    } catch (err) { reportBridgeException(err, 0, "host_route_sync"); return false; }
   }
 
   const isSettledLoginConfidence = (c) => c === "dom_positive" || c === "dom_header_logout" || c === "authoritative";
@@ -2078,17 +1710,10 @@
         d.addEventListener?.("visibilitychange", () => {
           if (isDocumentHidden()) {
             clearTimer("loginDomDebounce");
-            if (hasTimer("loginHydrationStop")) {
-              clearTimer("loginHydrationStop");
-              if (activeObs.loginHydration) pendingVis.loginStop = true;
-            }
+            if (hasTimer("loginHydrationStop")) { clearTimer("loginHydrationStop"); if (activeObs.loginHydration) pendingVis.loginStop = true; }
             return;
           }
-          const take = (k) => {
-            const v = pendingVis[k];
-            pendingVis[k] = false;
-            return v;
-          };
+          const take = (k) => { const v = pendingVis[k]; pendingVis[k] = false; return v; };
           if (take("loginStop") && activeObs.loginHydration) armLoginHydrationStopTimer();
           if (take("resultDom") && isAutoCaptureResultRoute(safeHref())) armResultRouteCapture("visibility_resume", true);
           if (take("hlRestore")) scheduleHighlightRestoreForCurrentPage();
@@ -2096,20 +1721,12 @@
         });
       }
       window.addEventListener?.("pagehide", () => {
-        flushPendingAutoCaptureBeforeLeave();
-        clearSelectionSnapshot();
-        clearTimer("loginDomDebounce");
-        stopLoginHydrationObserver();
-        unsubscribeObserver(containerObserverEntries, "login_containers");
+        flushPendingAutoCaptureBeforeLeave(); clearSelectionSnapshot(); clearTimer("loginDomDebounce");
+        stopLoginHydrationObserver(); unsubscribeObserver(containerObserverEntries, "login_containers");
         stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
       });
-      window.addEventListener?.("error", (evt) => {
-        sampleGlobalError("window_error", evt?.error || null, evt?.filename, evt?.message);
-      });
-      window.addEventListener?.("unhandledrejection", (evt) => {
-        const reason = evt?.reason;
-        sampleGlobalError("unhandled_rejection", reason, "", typeof reason === "string" ? reason : "");
-      });
+      window.addEventListener?.("error", (e) => sampleGlobalError("window_error", e?.error || null, e?.filename, e?.message));
+      window.addEventListener?.("unhandledrejection", (e) => sampleGlobalError("unhandled_rejection", e?.reason, "", strVal(e?.reason)));
     }, undefined, "lifecycle_install");
   }
 
@@ -2380,7 +1997,7 @@
     if (!canObserveLogin(true)) return;
     attachLoginContainerObservers();
     if (!activeObs.loginPortal) {
-      const portalCb = (records) => {
+      startFlaggedSub("loginPortal", "login_portal", (records) => {
         const flags = { open: false, close: false, auth: false };
         for (const r of records) {
           for (const [nodes, isAdd] of [[r?.addedNodes, true], [r?.removedNodes, false]]) {
@@ -2390,42 +2007,25 @@
             }
           }
         }
-        if (flags.open) {
-          loginRoute.dxPortalOpen = true;
-          armLoginWatch();
-        }
-        if (flags.close) {
-          loginRoute.dxPortalOpen = false;
-          scheduleDebouncedLoginDomCheck("dxlogin_closed");
-        } else if (flags.auth) scheduleDebouncedLoginDomCheck("portal_auth_mutation");
-      };
-      startFlaggedSub(
-        "loginPortal", "login_portal", portalCb,
-        (id, cb) => subscribeObserver(bodyPortalSubscribers, id, cb),
-        (id) => unsubscribeObserver(bodyPortalSubscribers, id)
-      );
+        if (flags.open) { loginRoute.dxPortalOpen = true; armLoginWatch(); }
+        if (flags.close) { loginRoute.dxPortalOpen = false; scheduleDebouncedLoginDomCheck("dxlogin_closed"); }
+        else if (flags.auth) scheduleDebouncedLoginDomCheck("portal_auth_mutation");
+      }, (id, cb) => subscribeObserver(bodyPortalSubscribers, id, cb), (id) => unsubscribeObserver(bodyPortalSubscribers, id));
     }
-
     const desiredCap = typeof capMs === "number" && capMs > 0 ? capMs : LOGIN_OBSERVER_HYDRATION_CAP_MS;
     loginObserverStartedAt = safePerfNow();
     loginObserverCapMs = Math.max(desiredCap, loginRoute.dxPortalOpen ? LOGIN_OBSERVER_MODAL_CAP_MS : desiredCap);
     if (includeHydrationObserver === false && !loginRoute.dxPortalOpen) return;
     if (activeObs.loginHydration) return armLoginHydrationStopTimer();
-
     try {
       const ok = startFlaggedSub("loginHydration", "login_hydration", (records) => {
         const now = safePerfNow();
-        if (now > 0 && loginObserverStartedAt > 0 && now - loginObserverStartedAt > loginObserverCapMs && !loginRoute.dxPortalOpen) {
-          return stopLoginHydrationObserver();
-        }
+        if (now > 0 && loginObserverStartedAt > 0 && now - loginObserverStartedAt > loginObserverCapMs && !loginRoute.dxPortalOpen) return stopLoginHydrationObserver();
         if (deferOnHidden("loginDom", () => clearTimer("loginDomDebounce"))) return;
         const hasRel = (nodes, isAdd) => Array.from(nodes || []).some((n) => {
           if (isDxLoginElement(n)) {
             loginRoute.dxPortalOpen = isAdd;
-            if (isAdd) {
-              loginObserverCapMs = LOGIN_OBSERVER_MODAL_CAP_MS;
-              armLoginHydrationStopTimer();
-            }
+            if (isAdd) { loginObserverCapMs = LOGIN_OBSERVER_MODAL_CAP_MS; armLoginHydrationStopTimer(); }
             return true;
           }
           if (!isEl(n) || IGNORED_LOGIN_MUTATION_TAGS.has(upperTag(n))) return false;
@@ -2434,15 +2034,10 @@
           const cc = typeof n.childElementCount === "number" ? n.childElementCount : 0;
           return !(cc === 0 && cls && IGNORED_LOGIN_LEAF_CLASS_RE.test(cls)) && (cc > 0 || upperTag(n) === "BUTTON" || upperTag(n) === "A");
         });
-        if (records.some((r) => r && (hasRel(r.addedNodes, true) || hasRel(r.removedNodes, false)))) {
-          scheduleDebouncedLoginDomCheck("hydration_mutation");
-        }
+        if (records.some((r) => r && (hasRel(r.addedNodes, true) || hasRel(r.removedNodes, false)))) scheduleDebouncedLoginDomCheck("hydration_mutation");
       });
       if (ok) armLoginHydrationStopTimer();
-    } catch (err) {
-      recordBridgeError("login_observer_start", err);
-      stopLoginHydrationObserver();
-    }
+    } catch (err) { recordBridgeError("login_observer_start", err); stopLoginHydrationObserver(); }
   }
 
   function armLoginWatch() {
@@ -2524,11 +2119,7 @@
   if (typeof window.fetch === "function" && !window.fetch.__ieltsWbWrapped) {
     const originalFetch = window.fetch;
     const wrappedFetch = function wrappedFetch(input, init) {
-      let reqUrl = "";
-      let reqMethod = "GET";
-      let reqBody = null;
-      let reqBodyPromise = null;
-      let prefetch = false;
+      let reqUrl = "", reqMethod = "GET", reqBody = null, reqBodyPromise = null, prefetch = false;
       const reqKey = canonicalPageIdentity(safeHref());
       tryRun(() => {
         prefetch = isPrefetchRequest(input, init);
@@ -2540,16 +2131,12 @@
             tryRun(() => {
               const reqClone = input.clone();
               if (typeof reqClone?.text === "function") {
-                reqBodyPromise = reqClone.text().then(parseRequestBody).catch((err) => {
-                  recordBridgeError("fetch_req_body", err);
-                  return null;
-                });
+                reqBodyPromise = reqClone.text().then(parseRequestBody).catch((err) => { recordBridgeError("fetch_req_body", err); return null; });
               }
             }, undefined, "net_fetch_req_clone");
           } else if ("body" in input) reqBody = parseRequestBody(input.body);
         }
       }, undefined, "net_fetch_req");
-
       const resultPromise = originalFetch.apply(this, arguments);
       resultPromise?.then?.((response) => safeRun(() => {
         if (typeof response?.clone !== "function") return;
@@ -2558,8 +2145,7 @@
           (authUrl, authKind) => {
             const len = Number(response.headers?.get?.("content-length") || 0);
             if (authKind === "chuguo_api" && Number.isFinite(len) && len > AUTH_CHUGUO_SNIFF_MAX_BYTES) return;
-            response.clone()?.text?.()
-              .then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t))
+            response.clone()?.text?.().then((t) => sniffNonRelevantAuthText(authUrl, authKind, response.status, t))
               .catch((err) => recordBridgeError("fetch_auth_sniff", err));
           },
           (parsedUrl, authUrl, authKind) => {
@@ -2590,15 +2176,10 @@
   }
 
   if (typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype) {
-    const xhrProto = window.XMLHttpRequest.prototype;
-    const originalOpen = xhrProto.open;
-    const originalSend = xhrProto.send;
+    const xhrProto = window.XMLHttpRequest.prototype, originalOpen = xhrProto.open, originalSend = xhrProto.send;
     if (typeof originalOpen === "function" && typeof originalSend === "function" && !originalOpen.__ieltsWbWrapped) {
       const wrappedOpen = function wrappedOpen(method, url) {
-        tryRun(() => {
-          this.__ieltsWbMethod = String(method || "GET").toUpperCase();
-          this.__ieltsWbUrl = url != null ? String(url) : "";
-        }, undefined, "net_xhr_open");
+        tryRun(() => { this.__ieltsWbMethod = String(method || "GET").toUpperCase(); this.__ieltsWbUrl = url != null ? String(url) : ""; }, undefined, "net_xhr_open");
         return originalOpen.apply(this, arguments);
       };
       wrappedOpen.__ieltsWbWrapped = true;
@@ -2611,26 +2192,21 @@
           this.__ieltsWbListenerAttached = true;
           this.addEventListener("load", function onBridgeLoad() {
             safeRun(() => {
-              const respType = String(this.responseType || "");
-              const safeXhrText = () => tryRun(() => String(this.responseText || ""), "");
+              const respType = String(this.responseType || ""), safeXhrText = () => tryRun(() => String(this.responseText || ""), "");
               inspectNetworkResponse(
                 this.responseURL || this.__ieltsWbUrl || "", this.status, this.getResponseHeader?.("content-type") || "",
                 (authUrl, authKind) => {
                   if (respType === "json" && isObj(this.response)) inspectAuthJsonBody(authUrl, authKind, this.status, this.response);
-                  else if (respType === "" || respType === "text") {
-                    sniffNonRelevantAuthText(authUrl, authKind, this.status, safeXhrText());
-                  }
+                  else if (respType === "" || respType === "text") sniffNonRelevantAuthText(authUrl, authKind, this.status, safeXhrText());
                 },
                 (parsedUrl, authUrl, authKind) => {
                   let jsonBody = null;
                   if (respType === "json" && isObj(this.response)) {
                     try { jsonBody = cloneResponseShallow(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
                   } else if (respType === "" || respType === "text") jsonBody = tryParseJson(safeXhrText(), "net_parse_json");
-                  commitInterceptedResponse(
-                    parsedUrl, this.status, jsonBody,
-                    makeInterceptInfo(this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null,
-                      this.__ieltsWbRequestPassageKey || "", authUrl, authKind)
-                  );
+                  commitInterceptedResponse(parsedUrl, this.status, jsonBody, makeInterceptInfo(
+                    this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null, this.__ieltsWbRequestPassageKey || "", authUrl, authKind
+                  ));
                 }
               );
             }, "xhr_load");
@@ -3015,33 +2591,22 @@
   }
 
   function extractQuestionRows() {
-    const rows = [];
-    const seen = new Set();
-    const parseIntMatch = (raw, re = /\d+/) => {
-      const m = String(raw || "").match(re);
-      return m ? parseInt(m[m.length - 1], 10) : 0;
-    };
+    const rows = [], seen = new Set();
+    const parseIntMatch = (raw, re = /\d+/) => { const m = String(raw || "").match(re); return m ? parseInt(m[m.length - 1], 10) : 0; };
     const dataAttr = (el, k) => el.dataset?.[k] || el.getAttribute?.(`data-${k}`) || "";
     const readAns = (root, sel) => {
       const node = root?.querySelector?.(sel);
-      return node
-        ? cleanText(elementText(node)).replace(RE_ANS_CN_PREFIX, "").replace(RE_ANS_EN_PREFIX, "").trim()
-        : "";
+      return node ? cleanText(elementText(node)).replace(RE_ANS_CN_PREFIX, "").replace(RE_ANS_EN_PREFIX, "").trim() : "";
     };
     const pushRow = (q_num, user_answer, correct_answer, part = 0, question_text = "", transcript_excerpt = "") => {
-      seen.add(q_num);
-      rows.push({ q_num, part, question_text, user_answer, correct_answer, transcript_excerpt });
+      seen.add(q_num); rows.push({ q_num, part, question_text, user_answer, correct_answer, transcript_excerpt });
     };
-
     safeQueryAll(".question-item").forEach((el, i) => tryRun(() => {
       const qNum = parseIntMatch(dataAttr(el, "qnum") || extractInnerClassText(el, "q-num")) || (i + 1);
       if (seen.has(qNum)) return;
       const partNum = parseInt(dataAttr(el, "part"), 10);
-      pushRow(
-        qNum, extractInnerClassText(el, "user-answer"), extractInnerClassText(el, "correct-answer"),
-        Number.isFinite(partNum) && partNum > 0 ? partNum : 0,
-        extractInnerClassText(el, "question-text"), extractInnerClassText(el, "transcript-excerpt")
-      );
+      pushRow(qNum, extractInnerClassText(el, "user-answer"), extractInnerClassText(el, "correct-answer"),
+        Number.isFinite(partNum) && partNum > 0 ? partNum : 0, extractInnerClassText(el, "question-text"), extractInnerClassText(el, "transcript-excerpt"));
     }, undefined, "dom_question_rows"));
     const ansSel = clsSel(["right-answer", "correct", "standard"]);
     for (const input of safeQueryAll('.analysis-click-wrapper input[id^="titleNum"], input[id^="titleNum"]')) {
@@ -3053,16 +2618,15 @@
       }, undefined, "dom_question_rows");
     }
     const checkedSel = 'input[type="radio"]:checked, input[type="checkbox"]:checked, [class*="checked"], [class*="selected"]';
+    const wrapAnsSel = clsSel(["right-answer", "correct-answer", "standard"]);
     for (const wrap of safeQueryAll('[class*="question-wrap"][data-qnum], [class*="choice-item"][data-qnum]')) {
       if (isHiddenOrClutter(wrap)) continue;
       tryRun(() => {
         const qNum = parseIntMatch(dataAttr(wrap, "qnum"));
         if (!qNum || seen.has(qNum)) return;
         const checked = wrap.querySelector?.(checkedSel);
-        const userAns = checked
-          ? cleanText(checked.value || checked.getAttribute?.("data-option") || checked.getAttribute?.("value") || elementText(checked))
-          : "";
-        const correctAns = readAns(wrap, clsSel(["right-answer", "correct-answer", "standard"]));
+        const userAns = checked ? cleanText(checked.value || checked.getAttribute?.("data-option") || checked.getAttribute?.("value") || elementText(checked)) : "";
+        const correctAns = readAns(wrap, wrapAnsSel);
         if (userAns || correctAns) pushRow(qNum, userAns, correctAns);
       }, undefined, "dom_question_rows");
     }
@@ -3071,8 +2635,7 @@
 
   function extractWritingDom() {
     return tryRun(() => {
-      const images = makeUniqueCollector(0);
-      const addChart = (raw) => addValidImageUrl(images, raw);
+      const images = makeUniqueCollector(0), addChart = (raw) => addValidImageUrl(images, raw);
       const promptNode = firstVisible(['[class*="stem-question"]', '[class*="write"] [class*="stem"]', ".writing-prompt"]);
       const promptText = promptNode ? extractWritingBlockText(promptNode) : "";
       if (promptNode) {
@@ -3083,8 +2646,7 @@
       const ta = firstVisible(['[class*="user-answer-card"] textarea', "textarea"]);
       let essayText = ta ? normalizeWritingParagraphText(typeof ta.value === "string" ? ta.value : extractWritingBlockText(ta)) : "";
       if (!essayText) {
-        const ps = safeQueryAll('[class*="my-answer-warp"] [class*="text-box"] p, [class*="answer"] [class*="text-box"] p')
-          .filter((p) => !isHiddenOrClutter(p));
+        const ps = safeQueryAll('[class*="my-answer-warp"] [class*="text-box"] p, [class*="answer"] [class*="text-box"] p').filter((p) => !isHiddenOrClutter(p));
         essayText = ps.map(extractWritingBlockText).filter(Boolean).join("\n\n") ||
           extractWritingBlockText(firstVisible(['[class*="my-answer-warp"] [class*="text-box"], [class*="answer"] [class*="text-box"]']));
       }
@@ -3092,21 +2654,12 @@
       const footerNode = !countNode ? firstVisible(['[class*="user-answer-footer"]']) : null;
       const countNum = countNode ? parseInt(elementText(countNode).replace(/[^\d]/g, ""), 10) : 0;
       const footerMatch = footerNode?.textContent ? elementText(footerNode).match(/(?:word\s*count|字数)\s*[:：]?\s*(\d+)/i) : null;
-      const wordCount = Number.isFinite(countNum) && countNum > 0 ? countNum
-        : footerMatch ? parseInt(footerMatch[1], 10) : essayText ? essayText.split(/\s+/).filter(Boolean).length : 0;
-      const timeText = cleanText(elementText(firstVisible([
-        '[class*="my-answer-title-left"] [class*="use-time"] i', clsSel(["style_time__", "timer", "use-time"]),
-      ])));
-      const colon = timeText.match(/(\d+):(\d{1,2})(?::(\d{1,2}))?/);
-      const minM = !colon && timeText.match(/(\d+)\s*(?:min|分钟|分)/i);
-      const secM = !colon && !minM && timeText.match(/(\d+)\s*(?:sec|s|秒)/i);
-      const durationSec = colon ? (colon[3] !== undefined ? +colon[1] * 3600 + +colon[2] * 60 + +colon[3] : +colon[1] * 60 + +colon[2])
-        : minM ? parseInt(minM[1], 10) * 60 : secM ? parseInt(secM[1], 10) : 0;
+      const wordCount = Number.isFinite(countNum) && countNum > 0 ? countNum : footerMatch ? parseInt(footerMatch[1], 10) : essayText ? essayText.split(RE_WS).filter(Boolean).length : 0;
+      const timeText = cleanText(elementText(firstVisible(['[class*="my-answer-title-left"] [class*="use-time"] i', clsSel(["style_time__", "timer", "use-time"])])));
+      const colon = timeText.match(/(\d+):(\d{1,2})(?::(\d{1,2}))?/), minM = !colon && timeText.match(/(\d+)\s*(?:min|分钟|分)/i), secM = !colon && !minM && timeText.match(/(\d+)\s*(?:sec|s|秒)/i);
+      const durationSec = colon ? (colon[3] !== undefined ? +colon[1] * 3600 + +colon[2] * 60 + +colon[3] : +colon[1] * 60 + +colon[2]) : minM ? parseInt(minM[1], 10) * 60 : secM ? parseInt(secM[1], 10) : 0;
       const imageUrl = images.items[0] || "";
-      return !promptText && !essayText && !imageUrl ? null : {
-        prompt_text: promptText, image_url: imageUrl, image_urls: images.items,
-        essay_text: essayText, word_count: wordCount, duration_sec: durationSec,
-      };
+      return !promptText && !essayText && !imageUrl ? null : { prompt_text: promptText, image_url: imageUrl, image_urls: images.items, essay_text: essayText, word_count: wordCount, duration_sec: durationSec };
     }, null, "dom_writing");
   }
 
@@ -3140,21 +2693,15 @@
   }
 
   function extractDom() {
-    const d = doc();
+    const d = doc(), pageTitle = cleanText(d?.title || "");
     const headings = Array.from(new Set(safeQueryAll("h1, h2, h3").map((n) => elementText(n)).filter(Boolean))).slice(0, 20);
-    const pageTitle = cleanText(d?.title || "");
     const transcriptCol = makeUniqueCollector(10);
     const rawTNodes = safeQueryAll(clsSel(["lyric-wrap", "lyric-wrap-read", "transcript"])).filter((n) => !isHiddenOrClutter(n));
     let leafTNodes = rawTNodes;
     if (rawTNodes.length > 1) {
       if (rawTNodes.some((n) => n?.parentElement != null)) {
-        const tNodeSet = new Set(rawTNodes);
-        const containers = new Set();
-        for (let i = 0; i < rawTNodes.length; i += 1) {
-          for (let cur = rawTNodes[i]?.parentElement, dep = 0; cur && dep < 64; dep += 1, cur = cur.parentElement) {
-            if (tNodeSet.has(cur)) containers.add(cur);
-          }
-        }
+        const tNodeSet = new Set(rawTNodes), containers = new Set();
+        for (const n of rawTNodes) for (let cur = n?.parentElement, dep = 0; cur && dep < 64; dep += 1, cur = cur.parentElement) if (tNodeSet.has(cur)) containers.add(cur);
         leafTNodes = rawTNodes.filter((n) => !containers.has(n));
       } else {
         const nodeContains = (p, c) => typeof p.contains === "function" && tryRun(() => p.contains(c), false);
@@ -3166,38 +2713,25 @@
       const txt = extractRichBlockText(stripHiddenAndClutterFromClone(node) || node, false);
       if (txt) transcriptCol.add(txt, txt.slice(0, 60000));
     }
-    const nextDataQuestion = extractCurrentNextDataQuestion();
-    const nextDataSpeakingList = extractCurrentNextDataSpeakingList();
+    const nextDataQuestion = extractCurrentNextDataQuestion(), nextDataSpeakingList = extractCurrentNextDataSpeakingList();
     const firstSpk = asArr(nextDataSpeakingList)[0] || null;
     const resolvedDomTitle = inferSourceTestName(pageTitle, headings, nextDataQuestion || firstSpk) || (() => {
-      const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]'));
-      const paperTitle = elementText(safeQueryFirst(".paper-title"));
+      const bannerTitle = elementText(safeQueryFirst('[class*="Result_banner-title__"]')), paperTitle = elementText(safeQueryFirst(".paper-title"));
       const areaTitle = elementText(safeQueryFirst('[class*="style_content-area__"] [class*="style_title__"] [class*="style_text1__"]'));
-      return cleanSourceTestTitle(
-        nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName ||
-        bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle
-      ) || bannerTitle || paperTitle || headings[0] || pageTitle;
+      return cleanSourceTestTitle(nextDataQuestion?.ieltsName || nextDataQuestion?.questionName || firstSpk?.ieltsName || firstSpk?.questionName || bannerTitle || paperTitle || areaTitle || headings[0] || pageTitle) || bannerTitle || paperTitle || headings[0] || pageTitle;
     })();
-    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null, "dom_main_el");
-    const nd = readRawNextData();
+    const mainEl = tryRun(() => safeQueryFirst("main") || d?.body || null, null, "dom_main_el"), nd = readRawNextData();
     return {
       title: resolvedDomTitle, headings,
       breadcrumbs: safeQueryAll('[class*="breadcrumb"]').map((n) => elementText(n)).filter(Boolean).slice(0, 5),
-      score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]']
-        .map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
-      text_excerpt: mainEl
-        ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "", "dom_text_excerpt")
-        : "",
-      question_rows: extractQuestionRows(), transcripts: transcriptCol.items,
-      observed_audio_urls: extractObservedAudioUrls(), writing: extractWritingDom(), speaking: extractSpeakingDom(),
+      score_summary: [".score-summary", '[class*="Result_banner-box__"]', '[class*="Result_banner__"]'].map((s) => elementText(safeQueryFirst(s))).find(Boolean) || "",
+      text_excerpt: mainEl ? tryRun(() => elementText(mainEl, MAX_TEXT_EXCERPT_CHARS + 256).slice(0, MAX_TEXT_EXCERPT_CHARS), "", "dom_text_excerpt") : "",
+      question_rows: extractQuestionRows(), transcripts: transcriptCol.items, observed_audio_urls: extractObservedAudioUrls(),
+      writing: extractWritingDom(), speaking: extractSpeakingDom(),
       next_data_hint: isObj(nd) ? { page: String(nd.page || ""), query: isObj(nd.query) ? nd.query : {} } : null,
       next_data_question: nextDataQuestion, next_data_speaking_list: nextDataSpeakingList,
       iframe_count: tryRun(() => d?.getElementsByTagName?.("iframe")?.length || 0, 0, "dom_iframe_count"),
-      has_shadow_roots: tryRun(
-        () => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main"), safeQueryFirst('[class*="result"]')].some((el) => el?.shadowRoot)),
-        false,
-        "dom_shadow_roots"
-      ),
+      has_shadow_roots: tryRun(() => Boolean(d && [d.body, safeQueryFirst("#__next"), safeQueryFirst("main"), safeQueryFirst('[class*="result"]')].some((el) => el?.shadowRoot)), false, "dom_shadow_roots"),
     };
   }
 
@@ -3231,39 +2765,26 @@
       if (!attrsRaw) return false;
       RE_HTML_ATTR.lastIndex = 0;
       for (let m; (m = RE_HTML_ATTR.exec(attrsRaw)) !== null; ) {
-        const name = lower(m[1]);
-        const val = m[2] ?? m[3] ?? m[4] ?? null;
+        const name = lower(m[1]), val = m[2] ?? m[3] ?? m[4] ?? null;
         if ((name === "data-ielts-wb-clutter" && val === "1") || (name === "aria-hidden" && lower(val) === "true") ||
           (name === "hidden" && (val === null || /^(?:|hidden|true)$/i.test(String(val))))) return true;
       }
       return false;
     };
-    let out = "";
-    let lastIdx = 0;
-    let skipTag = "";
-    let skipDepth = 0;
+    let out = "", lastIdx = 0, skipTag = "", skipDepth = 0;
     RE_HTML_OPEN_CLOSE_TAG.lastIndex = 0;
     for (let m; (m = RE_HTML_OPEN_CLOSE_TAG.exec(src)) !== null; ) {
-      const isClose = m[1] === "/";
-      const tag = lower(m[2]);
-      const rawAttrs = m[3] || "";
+      const isClose = m[1] === "/", tag = lower(m[2]), rawAttrs = m[3] || "";
       const isSelfClosing = !isClose && /\/\s*$/.test(rawAttrs) && !/=\s*[^\s\x22\x27]*\/\s*$/.test(rawAttrs);
       const isVoid = isSelfClosing || VOID_HTML_TAGS.has(tag);
       if (skipTag) {
-        if (tag === skipTag && !isVoid && (skipDepth += isClose ? -1 : 1) <= 0) {
-          skipTag = "";
-          skipDepth = 0;
-          lastIdx = RE_HTML_OPEN_CLOSE_TAG.lastIndex;
-        }
+        if (tag === skipTag && !isVoid && (skipDepth += isClose ? -1 : 1) <= 0) { skipTag = ""; skipDepth = 0; lastIdx = RE_HTML_OPEN_CLOSE_TAG.lastIndex; }
         continue;
       }
       if (!isClose && hasHiddenAttr(isSelfClosing ? rawAttrs.replace(/\/\s*$/, "") : rawAttrs)) {
         out += src.slice(lastIdx, m.index);
         if (isVoid) lastIdx = RE_HTML_OPEN_CLOSE_TAG.lastIndex;
-        else {
-          skipTag = tag;
-          skipDepth = 1;
-        }
+        else { skipTag = tag; skipDepth = 1; }
       }
     }
     return skipTag ? out : out + src.slice(lastIdx);
@@ -3485,51 +3006,35 @@
 
   function computeSourceFingerprint(sourceUrl, skillHint, dom, cachedResponses) {
     const skillTag = skillHint && skillHint !== "unknown" ? skillHint : "unknown";
-    const parsedPage = resolveUrl(sourceUrl);
-    const entries = Array.isArray(cachedResponses) ? cachedResponses : networkCache;
-    const routeCtx = buildCurrentRouteContext(sourceUrl);
-    const { isMockMulti, isSpeakPart23, isMultiEntity } = routeCtx;
-    const scopeMockWriting = skillTag === "writing" && Boolean(
-      parsedPage && (isMockMulti || qParamOf(parsedPage, ["taskType", "task_type", "task"]))
-    );
+    const parsedPage = resolveUrl(sourceUrl), entries = Array.isArray(cachedResponses) ? cachedResponses : networkCache;
+    const routeCtx = buildCurrentRouteContext(sourceUrl), { isMockMulti, isSpeakPart23, isMultiEntity } = routeCtx;
+    const scopeMockWriting = skillTag === "writing" && Boolean(parsedPage && (isMockMulti || qParamOf(parsedPage, ["taskType", "task_type", "task"])));
     const isCrossNsPair = (a, b) => {
       if (!a || !b || a === b) return false;
-      const aNum = RE_DIGITS_ONLY.test(a);
-      const other = aNum ? b : a;
+      const aNum = RE_DIGITS_ONLY.test(a), other = aNum ? b : a;
       return aNum !== RE_DIGITS_ONLY.test(b) && (other.includes("ielts") || other.includes("_"));
     };
-
     const compatibleEntries = entries.filter((entry) => {
       if (!isObj(entry)) return false;
-      const entryUrl = String(entry.url || "");
-      const lowerEntryUrl = lower(entryUrl);
-      const meta = getEntryMeta(entry);
-      const pKey = entryPKey(entry);
+      const lowerEntryUrl = lower(entry.url), meta = getEntryMeta(entry), pKey = entryPKey(entry);
       if (skillTag === "writing" || skillTag === "speaking") {
         const shortSeg = skillTag === "writing" ? "write" : "speak";
         if (lowerEntryUrl.includes("gettestresultinfobyresultid") || lowerEntryUrl.includes("listtestresult")) return false;
         if (meta?.skillSeg && meta.skillSeg !== shortSeg && meta.skillSeg !== skillTag) return false;
         if (pKey && /^(?:listen|read|write|speak):/.test(pKey) && !pKey.startsWith(`${shortSeg}:`)) return false;
-      } else if ((skillTag === "listening" || skillTag === "reading") &&
-        pKey && routeCtx.skillSeg && !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) {
-        return false;
-      }
-      if ((meta && metaConflictsWithCurrentRoute(meta, routeCtx)) ||
-        (routeCtx.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
+      } else if ((skillTag === "listening" || skillTag === "reading") && pKey && routeCtx.skillSeg &&
+        !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) return false;
+      if ((meta && metaConflictsWithCurrentRoute(meta, routeCtx)) || (routeCtx.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
       const entryEntityId = normalizeEntityToken(entry.__entityId || entry.entity_id || meta?.entityId || "");
-      if (!isMultiEntity && routeCtx.entityId && entryEntityId && entryEntityId !== routeCtx.entityId &&
-        !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
+      if (!isMultiEntity && routeCtx.entityId && entryEntityId && entryEntityId !== routeCtx.entityId && !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
       const entryResultId = entryRid(entry) || normalizeEntityToken(meta?.resultId || "");
       if (hasConflictingResultId(entryResultId, routeCtx)) return false;
       if (typeof entry.__seq === "number" && route.enteredSeq > 0 && entry.__seq <= route.enteredSeq) {
         const epk = String(entry.__passageKey || entry.passage_key || "");
-        const keep = (routeCtx.key && epk === routeCtx.key) || (routeCtx.entityId && entryEntityId === routeCtx.entityId) ||
-          routeMatchesResultId(entryResultId, routeCtx);
-        if (!keep) return false;
+        if (!((routeCtx.key && epk === routeCtx.key) || (routeCtx.entityId && entryEntityId === routeCtx.entityId) || routeMatchesResultId(entryResultId, routeCtx))) return false;
       }
       return true;
     });
-
     if (skillTag === "speaking") {
       const scope = isSpeakPart23 || compatibleEntries.some((e) => lower(e?.url).includes("orderquestionlist")) ? "part23" : "q";
       const firstSpk = dom?.next_data_speaking_list?.[0];
@@ -3542,26 +3047,20 @@
       const dateStr = (latestTimeMs > 0 ? formatLocalDateYMD(latestTimeMs) : "") || formatLocalDateYMD(new Date()) || "unknown";
       return `koolearn:speaking:${scope}:${entityId}:${dateStr}`;
     }
-
     const scopeWriting = (base) => {
       if (!scopeMockWriting) return base;
       const q = inferMockWritingQualifier(parsedPage, dom, compatibleEntries);
       return q ? `${base}:${q}` : base;
     };
-
     if (parsedPage) {
       const urlId = qParamOf(parsedPage, ROUTE_RESULT_ID_KEYS);
       if (urlId) return scopeWriting(`koolearn:${skillTag}:result:${urlId}`);
       const reportMatch = String(parsedPage.pathname || "").match(RE_WRITE_PATH_REPORT);
       if (reportMatch?.[1] && isValidEntity(normalizeEntityToken(reportMatch[1]))) return scopeWriting(`koolearn:${skillTag}:report:${reportMatch[1]}`);
       const objPathMatch = String(parsedPage.pathname || "").match(RE_OBJ_PATH_RESULT);
-      if (objPathMatch?.[2] && isValidEntity(normalizeEntityToken(objPathMatch[2]))) {
-        return `koolearn:${skillTag}:result:${objPathMatch[2]}`;
-      }
+      if (objPathMatch?.[2] && isValidEntity(normalizeEntityToken(objPathMatch[2]))) return `koolearn:${skillTag}:result:${objPathMatch[2]}`;
     }
-
-    const writingFpRe =
-      /(?:saveusernote|getusernotelist|getlastusernote|mywriteanswer|writing\/report|writemodelessay|getmockreport|\/write\/|\/writing\/)/;
+    const writingFpRe = /(?:saveusernote|getusernotelist|getlastusernote|mywriteanswer|writing\/report|writemodelessay|getmockreport|\/write\/|\/writing\/)/;
     for (let i = compatibleEntries.length - 1; i >= 0; i -= 1) {
       const entry = compatibleEntries[i];
       if (!entry) continue;
@@ -3573,23 +3072,15 @@
       const apiId = allowRid ? qParamOf(entry.url, RESULT_ID_KEYS) : "";
       if (apiId) return scopeWriting(`koolearn:${skillTag}:result:${apiId}`);
     }
-
     const pushLatestFallback = (arr, prefixKey, useReq) => {
       if (compatibleEntries.length > 0) {
         const latest = compatibleEntries[compatibleEntries.length - 1];
         arr.push(prefixKey || canonicalRouteUrl(latest.url || ""));
-        tryRun(
-          () => arr.push(JSON.stringify((useReq && latest.request_body) || latest.body || {}).slice(0, 2000)),
-          undefined,
-          "payload_fingerprint"
-        );
+        tryRun(() => arr.push(JSON.stringify((useReq && latest.request_body) || latest.body || {}).slice(0, 2000)), undefined, "payload_fingerprint");
       } else arr.push(prefixKey || canonicalRouteUrl(sourceUrl || ""));
     };
-
     if (skillTag === "writing") {
-      const canonicalEssay = normalizeWritingEssayForFingerprint(
-        dom?.writing?.essay_text || findWritingEssayInList(compatibleEntries, { reqFirst: true })
-      );
+      const canonicalEssay = normalizeWritingEssayForFingerprint(dom?.writing?.essay_text || findWritingEssayInList(compatibleEntries, { reqFirst: true }));
       const writingQKey = isValidEntity(routeCtx?.entityId) ? `q:${routeCtx.entityId}`
         : routeCtx?.serialNumber ? `code:${lower(routeCtx.serialNumber)}`
         : (() => {
@@ -3609,12 +3100,9 @@
       else pushLatestFallback(hashParts, writingQKey, true);
       return scopeWriting(`koolearn:${skillTag}:hash:${fnv1aHex(hashParts.join("::"))}`);
     }
-
     const normTitle = lower(cleanSourceTestTitle(dom?.title || "") || cleanText(dom?.title || ""));
-    const parts = [skillTag, normTitle];
-    const objDigest = extractObjectiveAnswersDigest(dom, compatibleEntries);
-    if (objDigest) parts.push(objDigest);
-    else pushLatestFallback(parts, "", false);
+    const parts = [skillTag, normTitle], objDigest = extractObjectiveAnswersDigest(dom, compatibleEntries);
+    if (objDigest) parts.push(objDigest); else pushLatestFallback(parts, "", false);
     return `koolearn:${skillTag}:hash:${fnv1aHex(parts.join("::"))}`;
   }
 
@@ -3730,49 +3218,33 @@
   function extractSelectionClip(selectedText, blockText, preferredOffset) {
     let sel = cleanText(selectedText);
     if (!sel) return null;
-    const normalizedBlock = normalizeBlockPreservingNewlines(blockText);
-    const positions = normalizedBlock ? findAllPositions(normalizedBlock, sel) : [];
+    const normalizedBlock = normalizeBlockPreservingNewlines(blockText), positions = normalizedBlock ? findAllPositions(normalizedBlock, sel) : [];
     let matchStart = !normalizedBlock ? -1 : !positions.length ? lower(normalizedBlock).indexOf(lower(sel))
       : positions.length === 1 || typeof preferredOffset !== "number" || !Number.isFinite(preferredOffset) ? positions[0]
       : positions.reduce((best, pos) => (Math.abs(pos - preferredOffset) < Math.abs(best - preferredOffset) ? pos : best));
     if (matchStart < 0) return { selected_text: sel, context_sentence: sel, highlight_start: 0, highlight_end: sel.length };
     let matchEnd = matchStart + sel.length;
-
     const snapped = snapSelectionRange(normalizedBlock, matchStart, matchEnd);
     if (snapped.start >= 0 && snapped.end > snapped.start && snapped.end <= normalizedBlock.length) {
-      matchStart = snapped.start;
-      matchEnd = snapped.end;
-      sel = cleanText(normalizedBlock.slice(matchStart, matchEnd));
+      matchStart = snapped.start; matchEnd = snapped.end; sel = cleanText(normalizedBlock.slice(matchStart, matchEnd));
     }
-
     let sentStart = 0;
     for (let i = matchStart - 1; i >= 0; i -= 1) {
       const bEnd = sentenceBoundaryEndIndex(normalizedBlock, i);
-      if (bEnd !== -1 && bEnd < matchStart) {
-        sentStart = bEnd + 1;
-        break;
-      }
+      if (bEnd !== -1 && bEnd < matchStart) { sentStart = bEnd + 1; break; }
     }
-    while (sentStart < matchStart && /\s/.test(normalizedBlock[sentStart])) sentStart += 1;
-
+    while (sentStart < matchStart && RE_WS_CHAR.test(normalizedBlock[sentStart])) sentStart += 1;
     const endB = sentenceBoundaryEndIndex(normalizedBlock, matchEnd - 1);
     let sentEnd = endB !== -1 ? endB + 1 : normalizedBlock.length;
     for (let i = matchEnd; endB === -1 && i < normalizedBlock.length; i += 1) {
-      const isNl = normalizedBlock[i] === "\n";
-      const bEnd = isNl ? i - 1 : sentenceBoundaryEndIndex(normalizedBlock, i);
-      if (bEnd !== -1 || isNl) {
-        sentEnd = isNl ? i : bEnd + 1;
-        break;
-      }
+      const isNl = normalizedBlock[i] === "\n", bEnd = isNl ? i - 1 : sentenceBoundaryEndIndex(normalizedBlock, i);
+      if (bEnd !== -1 || isNl) { sentEnd = isNl ? i : bEnd + 1; break; }
     }
-    while (sentEnd > matchEnd && /\s/.test(normalizedBlock[sentEnd - 1])) sentEnd -= 1;
-
+    while (sentEnd > matchEnd && RE_WS_CHAR.test(normalizedBlock[sentEnd - 1])) sentEnd -= 1;
     let sentence = normalizedBlock.slice(sentStart, sentEnd).replace(/\n+/g, " ");
-    let highlightStart = matchStart - sentStart;
-    let highlightEnd = matchEnd - sentStart;
+    let highlightStart = matchStart - sentStart, highlightEnd = matchEnd - sentStart;
     if (sentence.length > 600 && sel.length < 500) {
-      let winStart = Math.max(0, highlightStart - 200);
-      let winEnd = Math.min(sentence.length, highlightEnd + 200);
+      let winStart = Math.max(0, highlightStart - 200), winEnd = Math.min(sentence.length, highlightEnd + 200);
       const ns = winStart > 0 && winStart < highlightStart ? sentence.indexOf(" ", winStart) : -1;
       if (ns !== -1 && ns < highlightStart) winStart = ns + 1;
       const ps = winEnd < sentence.length && winEnd > highlightEnd ? sentence.lastIndexOf(" ", winEnd) : -1;
@@ -3784,10 +3256,7 @@
     }
     if (sentence.slice(highlightStart, highlightEnd) !== sel) {
       const foundIdx = indexOfExactOrCI(sentence, sel);
-      if (foundIdx >= 0) {
-        highlightStart = foundIdx;
-        highlightEnd = foundIdx + sel.length;
-      }
+      if (foundIdx >= 0) { highlightStart = foundIdx; highlightEnd = foundIdx + sel.length; }
     }
     return { selected_text: sel, context_sentence: sentence, highlight_start: highlightStart, highlight_end: highlightEnd };
   }
@@ -3909,9 +3378,8 @@
   function cleanSourceTestTitle(raw) {
     let cleaned = cleanText(raw);
     if (!cleaned || isGenericSiteFallbackTitle(cleaned)) return "";
-    cleaned = normalizeWritingSourceCode(
-      cleaned.replace(RE_TITLE_STRIP_1, "").replace(RE_TITLE_STRIP_2, "").replace(RE_TITLE_STRIP_3, "").replace(RE_TITLE_STRIP_4, "").trim()
-    );
+    for (const re of RE_TITLE_STRIPS) cleaned = cleaned.replace(re, "");
+    cleaned = normalizeWritingSourceCode(cleaned.trim());
     return !cleaned || isGenericSiteFallbackTitle(cleaned) ? "" : cleaned;
   }
 
@@ -4216,109 +3684,66 @@
 
   function extractNetworkEntryMetadata(rawUrl, body) {
     if (!isObj(body)) return null;
-    const lowerUrl = lower(rawUrl);
-    const parsedUrl = resolveUrl(rawUrl);
-    const qParam = (keys) => qParamOf(parsedUrl, keys);
-    const routeResultId = extractRouteResultId(rawUrl);
-    const routeLabelId = extractRouteLabelId(rawUrl);
+    const lowerUrl = lower(rawUrl), parsedUrl = resolveUrl(rawUrl), qParam = (keys) => qParamOf(parsedUrl, keys);
+    const routeResultId = extractRouteResultId(rawUrl), routeLabelId = extractRouteLabelId(rawUrl);
     const queryEntityId = normalizeEntityToken(qParam(ENTITY_ID_KEYS));
-    const buildMeta = (kind, fields) => ({
-      kind, targetKey: "", entityId: "", resultId: routeResultId, labelId: routeLabelId,
-      skillSeg: "", serialNumber: "", fullName: "", treeName: "", questionName: "", ...fields,
-    });
+    const buildMeta = (kind, fields) => ({ kind, targetKey: "", entityId: "", resultId: routeResultId, labelId: routeLabelId, skillSeg: "", serialNumber: "", fullName: "", treeName: "", questionName: "", ...fields });
     const pickTitle = (a, b, serialNumber, extraFull) => {
       const treeName = cleanSourceTestTitle(a?.ieltsTreeName || b?.ieltsTreeName || "");
-      let fullName = cleanSourceTestTitle(
-        a?.ieltsName || a?.paperName || a?.paper_name || b?.ieltsName || b?.paperName || b?.paper_name || extraFull || ""
-      );
+      let fullName = cleanSourceTestTitle(a?.ieltsName || a?.paperName || a?.paper_name || b?.ieltsName || b?.paperName || b?.paper_name || extraFull || "");
       let questionName = cleanSourceTestTitle(a?.questionName || b?.questionName || "");
       if ((!questionName || isCoarseBookOnlyTitle(questionName)) && serialNumber) {
         const fromCode = normalizeWritingSourceCode(serialNumber);
-        if (fromCode && lower(fromCode) !== lower(serialNumber)) {
-          if (!fullName || isCoarseBookOnlyTitle(fullName)) fullName = fromCode;
-          questionName = fromCode;
-        }
+        if (fromCode && lower(fromCode) !== lower(serialNumber)) { if (!fullName || isCoarseBookOnlyTitle(fullName)) fullName = fromCode; questionName = fromCode; }
       }
       return fullName || treeName || questionName || serialNumber ? { treeName, fullName, questionName } : null;
     };
-
     const buildFromPair = (kind, a, b, serialNumber, extra, extraFull) => {
       const title = pickTitle(a, b, serialNumber, extraFull);
       return title ? buildMeta(kind, { serialNumber, ...extra, ...title }) : null;
     };
-
     if (lowerUrl.includes("/_next/data/")) {
       const pp = isObj(body.pageProps) ? body.pageProps : null;
       if (!pp) return null;
-      const pri = readPagePropsPrimary(pp);
-      const eff = pri?.eff || null;
+      const pri = readPagePropsPrimary(pp), eff = pri?.eff || null;
       return buildFromPair("next_data", eff, pp, pri?.serialNumber || "", {
-        targetKey: extractNextDataTargetKey(rawUrl, body),
-        entityId: extractPrimaryRouteId(rawUrl) || tokenFromObj(eff, ENTITY_OR_CODE_KEYS),
-        labelId: routeLabelId || tokenFromObj(eff, LABEL_ID_KEYS),
-        skillSeg: pri?.firstSpk ? "speak" : inferSkillSegmentFromMetadata(pri?.qObj, rawUrl),
+        targetKey: extractNextDataTargetKey(rawUrl, body), entityId: extractPrimaryRouteId(rawUrl) || tokenFromObj(eff, ENTITY_OR_CODE_KEYS),
+        labelId: routeLabelId || tokenFromObj(eff, LABEL_ID_KEYS), skillSeg: pri?.firstSpk ? "speak" : inferSkillSegmentFromMetadata(pri?.qObj, rawUrl),
       }, pp.labelName);
     }
     if (lowerUrl.includes("orderquestionlist")) {
       const pid = normalizeEntityToken(qParam(["parentLabelId", "labelId", "id"]));
-      return pid ? buildMeta("order_question_list", {
-        targetKey: `speak:${pid}`, entityId: pid, resultId: "", labelId: pid, skillSeg: "speak",
-      }) : null;
+      return pid ? buildMeta("order_question_list", { targetKey: `speak:${pid}`, entityId: pid, resultId: "", labelId: pid, skillSeg: "speak" }) : null;
     }
-
     const data = unwrapDataObj(body) || body;
     if (lowerUrl.includes("getieltstreename")) {
-      const treeName = cleanSourceTestTitle(data.ieltsTreeName || "");
-      const questionName = cleanSourceTestTitle(data.questionName || "");
+      const treeName = cleanSourceTestTitle(data.ieltsTreeName || ""), questionName = cleanSourceTestTitle(data.questionName || "");
       if (!treeName && !questionName) return null;
       const serialNumber = cleanText(qParam(["questionCode"]) || data.serialNumber || data.questionCode || "");
       return buildMeta("tree_name", {
         entityId: queryEntityId, labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS),
-        skillSeg: inferSkillSegmentFromMetadata({ serialNumber, category: data.category, questionType: data.questionType }, ""),
-        serialNumber, treeName, questionName,
+        skillSeg: inferSkillSegmentFromMetadata({ serialNumber, category: data.category, questionType: data.questionType }, ""), serialNumber, treeName, questionName,
       });
     }
     const buildNamed = (kind, rawName, extra) => {
       const fullName = cleanSourceTestTitle(rawName || "");
-      return fullName ? buildMeta(kind, {
-        resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS),
-        skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName, ...extra,
-      }) : null;
+      return fullName ? buildMeta(kind, { resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS), skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName, ...extra }) : null;
     };
     if (isQuestionEndpointUrl(lowerUrl, false)) {
       const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
-      const serial = cleanText(
-        qInfo.serialNumber || data.serialNumber || qInfo.questionCode || data.questionCode || qParam(["questionCode"]) || ""
-      );
+      const serial = cleanText(qInfo.serialNumber || data.serialNumber || qInfo.questionCode || data.questionCode || qParam(["questionCode"]) || "");
       const entityId = queryEntityId || firstToken(ENTITY_ID_KEYS, qInfo, data);
-      const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(data, rawUrl) ||
-        inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
-      return buildFromPair("question_data", qInfo, data, serial, {
-        targetKey: skillSeg && entityId ? `${skillSeg}:${entityId}` : "", entityId,
-        labelId: routeLabelId || firstToken(LABEL_ID_KEYS, qInfo, data), skillSeg,
-      });
+      const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(data, rawUrl) || inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
+      return buildFromPair("question_data", qInfo, data, serial, { targetKey: skillSeg && entityId ? `${skillSeg}:${entityId}` : "", entityId, labelId: routeLabelId || firstToken(LABEL_ID_KEYS, qInfo, data), skillSeg });
     }
-    if (lowerUrl.includes("getmockreport")) {
-      return buildNamed("mock_report", data.labelName, {
-        entityId: normalizeEntityToken(qParam(["id", "paperId"])), labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS),
-      });
-    }
+    if (lowerUrl.includes("getmockreport")) return buildNamed("mock_report", data.labelName, { entityId: normalizeEntityToken(qParam(["id", "paperId"])), labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS) });
     if (isWritingApiUrl(lowerUrl) || lowerUrl.includes("getteachermodelessay")) {
-      const records = extractWritingRecordsFromBody(body);
-      const bestRec = selectBestWritingRecord(records) || records[0] || data;
-      const serial = cleanText(
-        bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode ||
-        qParam(["questionCode", "serialNumber"]) || ""
-      );
+      const records = extractWritingRecordsFromBody(body), bestRec = selectBestWritingRecord(records) || records[0] || data;
+      const serial = cleanText(bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode || qParam(["questionCode", "serialNumber"]) || "");
       const entityId = queryEntityId || firstToken(["questionId", "question_id"], bestRec, data);
-      return buildFromPair("writing_api", bestRec, data, serial, {
-        targetKey: entityId ? `write:${entityId}` : "", entityId,
-        resultId: routeResultId || firstToken(RESULT_ID_KEYS, bestRec, data), skillSeg: "write",
-      });
+      return buildFromPair("writing_api", bestRec, data, serial, { targetKey: entityId ? `write:${entityId}` : "", entityId, resultId: routeResultId || firstToken(RESULT_ID_KEYS, bestRec, data), skillSeg: "write" });
     }
-    return buildNamed("generic", data.paperName || data.paper_name, {
-      entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS),
-    });
+    return buildNamed("generic", data.paperName || data.paper_name, { entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS) });
   }
 
   function buildCurrentRouteContext(rawHref) {
@@ -4614,8 +4039,7 @@
   function installLiveSelectionListeners() {
     tryRun(() => {
       const d = doc();
-      if (typeof d?.addEventListener !== "function") return;
-      if (!getMessageHandler("ieltsWorkbenchSelection") && !getMessageHandler("ieltsWorkbenchQuickSaveSelection")) return;
+      if (typeof d?.addEventListener !== "function" || (!getMessageHandler("ieltsWorkbenchSelection") && !getMessageHandler("ieltsWorkbenchQuickSaveSelection"))) return;
       const on = (t, ev, fn, opts = { capture: true, passive: true }) => t?.addEventListener?.(ev, fn, opts);
       const onPure = (t, ev, fn, opts) => on(t, ev, (e) => { if (isPureModeActive()) fn(e); }, opts);
       const clearEditable = (evt) => {
@@ -4628,47 +4052,33 @@
         isPointerSelecting = false;
         if (isPureModeActive() && evt?.button !== 2 && (isWin || !clearEditable(evt))) scheduleSelectionSync();
       };
-      on(d, "mouseup", onMouseUp(false));
-      on(window, "mouseup", onMouseUp(true));
+      on(d, "mouseup", onMouseUp(false)); on(window, "mouseup", onMouseUp(true));
       on(window, "blur", () => { isPointerSelecting = false; }, { passive: true });
       onPure(d, "keyup", (evt) => (evt?.key === "Escape" ? clearSelectionAll(false) : !clearEditable(evt) && scheduleSelectionSync()));
       onPure(d, "mousedown", (evt) => {
         if (evt?.button === 2) {
           recordContextHighlightAtPoint(evt.clientX, evt.clientY);
-          if (getMessageHandler("ieltsWorkbenchSelection")) {
-            clearTimer("selection");
-            emitCurrentSelectionIfValid();
-          }
+          if (getMessageHandler("ieltsWorkbenchSelection")) { clearTimer("selection"); emitCurrentSelectionIfValid(); }
           return;
         }
-        isPointerSelecting = true;
-        clearSelectionAll(false);
+        isPointerSelecting = true; clearSelectionAll(false);
       });
       onPure(d, "selectionchange", () => {
-        if (isPointerSelecting) return;
-        tryRun(() => {
-          if (!getExpandedSelection() || isCurrentSelectionEditable()) {
-            if (lastSelectionWasActive) clearSelectionNotification();
-          } else scheduleSelectionSync();
+        if (!isPointerSelecting) tryRun(() => {
+          if (!getExpandedSelection() || isCurrentSelectionEditable()) { if (lastSelectionWasActive) clearSelectionNotification(); }
+          else scheduleSelectionSync();
         });
       }, { passive: true });
       onPure(d, "keydown", (evt) => {
         if (!evt || (!evt.metaKey && evt.key !== "Escape")) return;
         if (evt.key === "Escape") return clearSelectionAll(false);
         if (!evt.metaKey || evt.ctrlKey || evt.altKey || isCurrentSelectionEditable()) return;
-        const k = lower(evt.key);
-        const consume = () => {
-          evt.preventDefault?.();
-          evt.stopPropagation?.();
-        };
+        const k = lower(evt.key), consume = () => { evt.preventDefault?.(); evt.stopPropagation?.(); };
         if (k === "s") {
           const clip = extractSelectionFromDOM();
           const quickSave = clip && clip.selected_text.length <= 600 ? getMessageHandler("ieltsWorkbenchQuickSaveSelection") : null;
           if (!quickSave) return;
-          consume();
-          clearTimer("selection");
-          lastSelectionWasActive = false;
-          lastSelectionPayloadHash = "";
+          consume(); clearTimer("selection"); lastSelectionWasActive = false; lastSelectionPayloadHash = "";
           tryRun(() => quickSave.postMessage(clip), undefined, "ipc_quick_save");
         } else if (k === "e") {
           const sel = window.getSelection?.();
@@ -4723,15 +4133,10 @@
       const ls = getLocalStorage();
       if (!ls) return null;
       const raw = ls.getItem(key);
-      if (!raw) {
-        if (key === hlCache.key) hlCache = { key, raw: "", items: [] };
-        inMemoryHighlightsByKey.delete(key);
-        return [];
-      }
+      if (!raw) { if (key === hlCache.key) hlCache = { key, raw: "", items: [] }; inMemoryHighlightsByKey.delete(key); return []; }
       if (key === hlCache.key && raw === hlCache.raw) return hlCache.items.slice();
       const filtered = filterValidHighlightItems(JSON.parse(raw));
-      hlCache = { key, raw, items: filtered };
-      setInMemoryHighlights(key, filtered);
+      hlCache = { key, raw, items: filtered }; setInMemoryHighlights(key, filtered);
       return filtered.slice();
     }, null, "highlight_load");
     return res !== null ? res : readMem();
@@ -4741,25 +4146,15 @@
     const key = getHighlightStorageKey(rawUrl);
     if (!key) return false;
     const cleaned = filterValidHighlightItems(items).slice(-MAX_PAGE_HIGHLIGHTS);
-    setInMemoryHighlights(key, cleaned);
-    hlCache = { key, raw: "", items: cleaned.slice() };
+    setInMemoryHighlights(key, cleaned); hlCache = { key, raw: "", items: cleaned.slice() };
+    const markFailed = () => { storageWriteFailedKeys.add(key); capCollectionSize(storageWriteFailedKeys, 64); };
     try {
       const ls = getLocalStorage();
-      if (!ls) {
-        hlCache.raw = cleaned.length ? JSON.stringify(cleaned) : "";
-        storageWriteFailedKeys.add(key);
-        capCollectionSize(storageWriteFailedKeys, 64);
-        return true;
-      }
+      if (!ls) { hlCache.raw = cleaned.length ? JSON.stringify(cleaned) : ""; markFailed(); return true; }
       if (!cleaned.length) ls.removeItem(key);
       else ls.setItem(key, (hlCache.raw = JSON.stringify(cleaned)));
       storageWriteFailedKeys.delete(key);
-    } catch (err) {
-      recordBridgeError("highlight_save", err);
-      storageWriteFailedKeys.add(key);
-      capCollectionSize(storageWriteFailedKeys, 64);
-      hlCache.raw = "";
-    }
+    } catch (err) { recordBridgeError("highlight_save", err); markFailed(); hlCache.raw = ""; }
     return true;
   }
 
@@ -4790,17 +4185,11 @@
     return tryRun(() => {
       const body = doc()?.body;
       if (!body?.childNodes?.length) return empty;
-      const chars = [];
-      const nodes = [];
-      const offsets = [];
-      const realIndices = [];
+      const chars = [], nodes = [], offsets = [], realIndices = [];
       let prevWasSpace = true;
       const pushChar = (ch, node, off, isWs) => {
         if (node) realIndices.push(chars.length);
-        chars.push(ch);
-        nodes.push(node);
-        offsets.push(off);
-        prevWasSpace = isWs;
+        chars.push(ch); nodes.push(node); offsets.push(off); prevWasSpace = isWs;
       };
       const emitVirtualSpace = () => { if (chars.length && !prevWasSpace) pushChar(" ", null, -1, true); };
       const emitTextNode = (tn, hiddenVis) => {
@@ -4815,18 +4204,11 @@
       };
       const stack = [{ node: body, childIdx: 0, isBlock: false, hiddenVis: false }];
       while (stack.length) {
-        const frame = stack[stack.length - 1];
-        const cur = frame.node;
+        const frame = stack[stack.length - 1], cur = frame.node;
         if (frame.childIdx === 0 && cur !== body) {
-          const cs = isEl(cur) ? safeComputedStyle(cur, true) : null;
-          const tag = isEl(cur) ? upperTag(cur) : "";
-          const skipped = !tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) ||
-            hasHiddenDomAttr(cur, true) || cur.style?.display === "none" || cs?.display === "none";
-          if (skipped) {
-            if (tag === "BR") emitVirtualSpace();
-            stack.pop();
-            continue;
-          }
+          const cs = isEl(cur) ? safeComputedStyle(cur, true) : null, tag = isEl(cur) ? upperTag(cur) : "";
+          const skipped = !tag || tag === "BR" || HIGHLIGHT_SKIPPED_TAGS.has(tag) || hasHiddenDomAttr(cur, true) || cur.style?.display === "none" || cs?.display === "none";
+          if (skipped) { if (tag === "BR") emitVirtualSpace(); stack.pop(); continue; }
           const vis = cur.style?.visibility || cs?.visibility || "";
           if (vis === "hidden" || vis === "collapse") frame.hiddenVis = true;
           else if (vis === "visible") frame.hiddenVis = false;
@@ -4838,24 +4220,15 @@
         while (kids && frame.childIdx < kids.length) {
           const nextChild = kids[frame.childIdx++];
           if (!nextChild) continue;
-          if (nextChild.nodeType === 3) {
-            emitTextNode(nextChild, frame.hiddenVis);
-            continue;
-          }
+          if (nextChild.nodeType === 3) { emitTextNode(nextChild, frame.hiddenVis); continue; }
           stack.push({ node: nextChild, childIdx: 0, isBlock: false, hiddenVis: frame.hiddenVis });
-          pushed = true;
-          break;
+          pushed = true; break;
         }
-        if (!pushed) {
-          if (frame.isBlock) emitVirtualSpace();
-          stack.pop();
-        }
+        if (!pushed) { if (frame.isBlock) emitVirtualSpace(); stack.pop(); }
       }
       while (chars.length && chars[chars.length - 1] === " ") {
         if (realIndices[realIndices.length - 1] === chars.length - 1) realIndices.pop();
-        chars.pop();
-        nodes.pop();
-        offsets.pop();
+        chars.pop(); nodes.pop(); offsets.pop();
       }
       return { text: chars.join(""), nodes, offsets, realIndices };
     }, empty, "highlight_text_map");
@@ -4868,14 +4241,9 @@
     const ci = !candidates.length;
     if (ci) candidates = findAllPositions(haystack.toLowerCase(), cleanNeedle.toLowerCase());
     if (candidates.length <= 1) return candidates[0] ?? -1;
-
     const cmpHay = ci ? haystack.toLowerCase() : haystack;
-    const normAff = (raw, isPref) => {
-      const s = normalizeHighlightRaw(raw || "").replace(isPref ? /^ +/ : / +$/, "");
-      return ci ? s.toLowerCase() : s;
-    };
-    const pref = normAff(prefix, true);
-    const suff = normAff(suffix, false);
+    const normAff = (raw, isPref) => { const s = normalizeHighlightRaw(raw || "").replace(isPref ? /^ +/ : / +$/, ""); return ci ? s.toLowerCase() : s; };
+    const pref = normAff(prefix, true), suff = normAff(suffix, false);
     const hasPrefOcc = typeof preferredOcc === "number" && Number.isFinite(preferredOcc) && preferredOcc >= 0;
     const scoreAffix = (actual, expected, rev) => {
       let sc = 0;
@@ -4885,19 +4253,13 @@
       }
       return sc;
     };
-
-    let bestIdx = candidates[0];
-    let bestCandPos = 0;
-    let bestScore = -1;
+    let bestIdx = candidates[0], bestCandPos = 0, bestScore = -1;
     candidates.forEach((start, c) => {
       const end = start + cleanNeedle.length;
-      const score =
-        (pref ? scoreAffix(cmpHay.slice(Math.max(0, start - pref.length), start), pref, true) : start === 0 ? 1 : 0) +
+      const score = (pref ? scoreAffix(cmpHay.slice(Math.max(0, start - pref.length), start), pref, true) : start === 0 ? 1 : 0) +
         (suff ? scoreAffix(cmpHay.slice(end, Math.min(cmpHay.length, end + suff.length)), suff, false) : end === cmpHay.length ? 1 : 0);
       if (score > bestScore || (score === bestScore && hasPrefOcc && Math.abs(c - preferredOcc) < Math.abs(bestCandPos - preferredOcc))) {
-        bestScore = score;
-        bestIdx = start;
-        bestCandPos = c;
+        bestScore = score; bestIdx = start; bestCandPos = c;
       }
     });
     return bestIdx;
@@ -4905,10 +4267,9 @@
 
   function trimIntervalInMap(textMap, rawStart, rawEnd) {
     if (!textMap?.text) return null;
-    let start = Math.max(0, rawStart);
-    let end = Math.min(textMap.text.length, rawEnd);
-    while (start < end && (textMap.nodes[start] === null || /\s/.test(textMap.text[start]))) start += 1;
-    while (end > start && (textMap.nodes[end - 1] === null || /\s/.test(textMap.text[end - 1]))) end -= 1;
+    let start = Math.max(0, rawStart), end = Math.min(textMap.text.length, rawEnd);
+    while (start < end && (textMap.nodes[start] === null || RE_WS_CHAR.test(textMap.text[start]))) start += 1;
+    while (end > start && (textMap.nodes[end - 1] === null || RE_WS_CHAR.test(textMap.text[end - 1]))) end -= 1;
     return start < end ? { start, end } : null;
   }
 
@@ -5217,46 +4578,32 @@
   function highlightCurrentSelection(fallbackPayload) {
     const fail = (reason, count, action = "none") => ({ ok: false, action, reason, count });
     try {
-      if (getExpandedSelection() && isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload) {
-        return fail("editable", loadHighlightsFromStorage().length);
-      }
-      const textMap = buildNormalizedTextMap();
-      const target = resolveTargetSelectionInMap(textMap, fallbackPayload);
-      const existing = loadHighlightsFromStorage();
+      if (getExpandedSelection() && isCurrentSelectionEditable() && !lastActiveSelectionSnapshot && !fallbackPayload) return fail("editable", loadHighlightsFromStorage().length);
+      const textMap = buildNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload), existing = loadHighlightsFromStorage();
       if (!target?.text) return fail(textMap.text ? "unmappable" : "no_selection", existing.length);
       if (target.text.length > MAX_HIGHLIGHT_SELECTION_CHARS) return fail("too_long", existing.length);
-
       let nextItems = existing.slice();
       const hasDomText = textMap.text.length > 0;
       if (hasDomText) {
         if (target.start < 0 || target.end <= target.start) return fail("unmappable", existing.length);
         const { resolved, unresolved } = resolveSavedHighlightsInMap(existing, textMap);
-        const span = mergeIntervals(resolved.concat({ start: target.start, end: target.end }))
-          .find((iv) => iv.start <= target.start && iv.end >= target.end);
+        const span = mergeIntervals(resolved.concat({ start: target.start, end: target.end })).find((iv) => iv.start <= target.start && iv.end >= target.end);
         const mergedItem = span ? buildHighlightItemFromMap(textMap, span.start, span.end) : null;
         if (!mergedItem) return fail("unmappable", existing.length);
-        const kept = resolved.filter((r) => r.end < span.start || r.start > span.end).map((r) => r.item);
-        nextItems = unresolved.concat(kept, mergedItem);
+        nextItems = unresolved.concat(resolved.filter((r) => r.end < span.start || r.start > span.end).map((r) => r.item), mergedItem);
         saveHighlightsToStorage(nextItems);
         const renderRes = renderHighlights(textMap);
-        if (!activeHighlightRanges.some((e) => e?.id === mergedItem.id) || renderRes.renderedCount <= 0 ||
-          (renderRes.cssSupported && renderRes.cssApplied <= 0)) {
-          saveHighlightsToStorage(existing);
-          renderHighlights(textMap);
-          return fail("render_failed", existing.length);
+        if (!activeHighlightRanges.some((e) => e?.id === mergedItem.id) || renderRes.renderedCount <= 0 || (renderRes.cssSupported && renderRes.cssApplied <= 0)) {
+          saveHighlightsToStorage(existing); renderHighlights(textMap); return fail("render_failed", existing.length);
         }
       } else {
         if (!existing.some((it) => cleanHighlightText(it.text) === target.text && !it.prefix && !it.suffix)) {
-          nextItems.push({ id: newHighlightId(), text: target.text, prefix: "", suffix: "" });
-          saveHighlightsToStorage(nextItems);
+          nextItems.push({ id: newHighlightId(), text: target.text, prefix: "", suffix: "" }); saveHighlightsToStorage(nextItems);
         }
         renderHighlights(textMap);
       }
       return finishHighlightAction(nextItems, "added", hasDomText);
-    } catch (err) {
-      recordBridgeError("highlight_add", err);
-      return fail("exception", loadHighlightsFromStorage().length, "error");
-    }
+    } catch (err) { recordBridgeError("highlight_add", err); return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
 
   function removeHighlightsInCurrentSelection(fallbackPayload) {
@@ -5264,16 +4611,9 @@
     try {
       const existing = loadHighlightsFromStorage();
       if (!existing.length) return fail("empty", 0);
-      const textMap = buildNormalizedTextMap();
-      const target = resolveTargetSelectionInMap(textMap, fallbackPayload);
-      let nextItems = null;
-      let modified = false;
-      const filterDrop = (pred) => existing.filter((it) => {
-        if (!pred(it)) return true;
-        modified = true;
-        return false;
-      });
-
+      const textMap = buildNormalizedTextMap(), target = resolveTargetSelectionInMap(textMap, fallbackPayload);
+      let nextItems = null, modified = false;
+      const filterDrop = (pred) => existing.filter((it) => (!pred(it) ? true : ((modified = true), false)));
       if (target?.text && textMap.text.length > 0 && target.start >= 0 && target.end > target.start) {
         const { resolved, unresolved } = resolveSavedHighlightsInMap(existing, textMap);
         nextItems = unresolved.slice();
@@ -5289,31 +4629,17 @@
         }
       } else if (target?.text) {
         const selLower = lower(target.text);
-        nextItems = filterDrop((it) => {
-          const hl = lower(cleanHighlightText(it.text));
-          return hl.includes(selLower) || selLower.includes(hl);
-        });
+        nextItems = filterDrop((it) => { const hl = lower(cleanHighlightText(it.text)); return hl.includes(selLower) || selLower.includes(hl); });
       } else if (lastContextHighlightId) nextItems = filterDrop((it) => it.id === lastContextHighlightId);
-
       lastContextHighlightId = "";
       if (!modified || !nextItems) return fail("no_match", existing.length);
-      saveHighlightsToStorage(nextItems);
-      renderHighlights(textMap);
-      return finishHighlightAction(
-        nextItems, "removed", nextItems.length > 0, { removed: Math.max(1, existing.length - nextItems.length) }
-      );
-    } catch (err) {
-      recordBridgeError("highlight_remove", err);
-      return fail("exception", loadHighlightsFromStorage().length, "error");
-    }
+      saveHighlightsToStorage(nextItems); renderHighlights(textMap);
+      return finishHighlightAction(nextItems, "removed", nextItems.length > 0, { removed: Math.max(1, existing.length - nextItems.length) });
+    } catch (err) { recordBridgeError("highlight_remove", err); return fail("exception", loadHighlightsFromStorage().length, "error"); }
   }
 
   const clearPageHighlights = () => tryRun(() => {
-    lastContextHighlightId = "";
-    clearTimer("highlightPostAction");
-    saveHighlightsToStorage([]);
-    clearRenderedHighlights();
-    clearSelectionAll(false);
+    lastContextHighlightId = ""; clearTimer("highlightPostAction"); saveHighlightsToStorage([]); clearRenderedHighlights(); clearSelectionAll(false);
     return { ok: true, action: "cleared", count: 0 };
   }, { ok: false, action: "error", count: 0 }, "highlight_clear");
 
@@ -5323,16 +4649,11 @@
   };
 
   function scheduleHighlightRestoreForCurrentPage() {
-    stopHighlightRestoreObserver();
-    highlightRestoreAttemptCount = 0;
-    const currentUrl = safeHref();
-    const parsedUrl = resolveUrl(currentUrl);
+    stopHighlightRestoreObserver(); highlightRestoreAttemptCount = 0;
+    const currentUrl = safeHref(), parsedUrl = resolveUrl(currentUrl);
     const saved = (parsedUrl && isCatalogPathname(parsedUrl.pathname)) || isEndSummaryRoute(currentUrl) ? [] : loadHighlightsFromStorage();
     if (!saved.length) return void clearRenderedHighlights();
-    const attempt = () => {
-      const res = renderHighlights();
-      if (!res.savedCount || res.renderedCount >= res.savedCount) stopHighlightRestoreObserver();
-    };
+    const attempt = () => { const res = renderHighlights(); if (!res.savedCount || res.renderedCount >= res.savedCount) stopHighlightRestoreObserver(); };
     attempt();
     if (activeHighlightRanges.length >= saved.length || typeof MutationObserver !== "function") return;
     const startObs = () => {
@@ -5342,23 +4663,16 @@
       const ok = startFlaggedSub("hlRestore", "highlight_restore", (records) => {
         if (deferOnHidden("hlRestore")) return;
         if (highlightRestoreAttemptCount >= MAX_HIGHLIGHT_RESTORE_ATTEMPTS) return stopHighlightRestoreObserver();
-        const hasAdd = Array.isArray(records) &&
-          records.some((r) => isChildListRec(r) && Array.from(r.addedNodes || []).some((n) => !isTrivialMutationNode(n)));
-        if (!hasAdd) return;
+        if (!Array.isArray(records) || !records.some((r) => isChildListRec(r) && Array.from(r.addedNodes || []).some((n) => !isTrivialMutationNode(n)))) return;
         const delay = Math.min(1200, HIGHLIGHT_RESTORE_DEBOUNCE_MS * Math.pow(2, Math.min(highlightRestoreAttemptCount, 3)));
         const isFinal = (highlightRestoreAttemptCount += 1) >= MAX_HIGHLIGHT_RESTORE_ATTEMPTS;
-        setTimer("highlightRestore", delay, () => {
-          if (deferOnHidden("hlRestore")) return;
-          attempt();
-          if (isFinal) stopHighlightRestoreObserver();
-        });
+        setTimer("highlightRestore", delay, () => { if (deferOnHidden("hlRestore")) return; attempt(); if (isFinal) stopHighlightRestoreObserver(); });
       });
       if (!ok) return stopHighlightRestoreObserver();
       setTimer("highlightRestoreStop", 15000, stopHighlightRestoreObserver);
     };
     const d = doc();
-    if (d?.body) startObs();
-    else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
+    if (d?.body) startObs(); else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
   }
 
   installPassiveMediaObservers();
@@ -5431,17 +4745,11 @@
       dom, network_cache: getCachedResponses(), pinned_cache: pinnedResponses,
     };
     const tier = computeCompletenessTier(payload);
-    const nowPerf = safePerfNow();
-    payload.bridge_telemetry = {
-      attempt_group_id: route.attemptGroupId,
+    payload.bridge_telemetry = makeBaseTelemetry(route.triggerSource || "manual_capture", {
       js_retries: sourceFingerprint ? incompleteRetryCountByFp.get(sourceFingerprint) || 0 : 0,
-      trigger_source: String(route.triggerSource || "manual_capture"),
       completeness_tier: tier,
-      route_to_dispatch_ms: roundMs(nowPerf - route.enteredPerfMs),
-      js_capture_ms: roundMs(nowPerf - captureStartMs),
-      recent_errors: snapshotRecentErrors(),
-      diagnostics: snapshotBridgeDiagnostics(),
-    };
+      js_capture_ms: roundMs(safePerfNow() - captureStartMs),
+    });
     return payload;
   }
 

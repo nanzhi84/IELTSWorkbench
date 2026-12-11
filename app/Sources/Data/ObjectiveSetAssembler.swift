@@ -389,11 +389,15 @@ public enum ObjectiveSetAssembler {
         }
 
         @inline(__always)
-        func appendDirect(_ log: PracticeLog, band: Double) {
+        func appendRecord(_ log: PracticeLog, band: Double, title: String? = nil, isAssembled: Bool = false) {
             directRecords.append(OfficialBandRecord(
                 logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
-                skill: log.skill, bandScore: band, testName: log.testName, isAssembled: false
+                skill: log.skill, bandScore: band, testName: title ?? log.testName, isAssembled: isAssembled
             ))
+        }
+        @inline(__always)
+        func recordMaxDate(_ dict: inout [String: String], key: String, date: String) {
+            if dict[key].map({ date > $0 }) ?? true { dict[key] = date }
         }
 
         for log in logs {
@@ -401,24 +405,22 @@ public enum ObjectiveSetAssembler {
             case .writing:
                 guard let band = log.officialBandScore else { continue }
                 let parsed = ReviewRecordHierarchy.parseTestIdentity(from: log.testName, allowWritingTaskStrip: true)
-                let resolvedTask = parsed.inlineTaskType ?? log.writingSubmissionId.flatMap { writingTaskTypes[$0] }
                 if let canonicalTest = parsed.canonicalTestTitle {
                     let key = canonicalTest.lowercased()
-                    if let taskType = resolvedTask {
+                    if let taskType = parsed.inlineTaskType ?? log.writingSubmissionId.flatMap({ writingTaskTypes[$0] }) {
                         groupedWriting[key, default: WritingTaskSlotGroup()].update(
                             taskType: taskType, with: SubjectiveCandidate(log: log, band: band, displayTitle: canonicalTest)
                         )
                         continue
                     }
-                    if fullWritingMaxDateByKey[key].map({ log.practicedDate > $0 }) ?? true {
-                        fullWritingMaxDateByKey[key] = log.practicedDate
-                    }
+                    recordMaxDate(&fullWritingMaxDateByKey, key: key, date: log.practicedDate)
                 }
-                appendDirect(log, band: band)
+                appendRecord(log, band: band)
             case .speaking:
                 guard let band = log.officialBandScore else { continue }
-                let scope = log.speakingSessionId.flatMap { speakingPartScopes[$0] } ?? ""
-                let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: log.testName, partScope: scope)
+                let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(
+                    topicTitle: log.testName, partScope: log.speakingSessionId.flatMap { speakingPartScopes[$0] } ?? ""
+                )
                 if let canonicalTest = parsed.canonicalTestTitle {
                     let key = canonicalTest.lowercased()
                     if parsed.isPartialTest {
@@ -427,15 +429,13 @@ public enum ObjectiveSetAssembler {
                         )
                         continue
                     }
-                    if fullSpeakingMaxDateByKey[key].map({ log.practicedDate > $0 }) ?? true {
-                        fullSpeakingMaxDateByKey[key] = log.practicedDate
-                    }
+                    recordMaxDate(&fullSpeakingMaxDateByKey, key: key, date: log.practicedDate)
                 }
-                appendDirect(log, band: band)
+                appendRecord(log, band: band)
             case .listening, .reading:
                 if !log.isSingleSectionDrill {
                     guard let band = log.officialBandScore else { continue }
-                    appendDirect(log, band: band)
+                    appendRecord(log, band: band)
                     fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate))
                     continue
                 }
@@ -452,14 +452,11 @@ public enum ObjectiveSetAssembler {
                 if let compact = compactItemParts.counts(forLogId: log.id), compact.mask != 0 {
                     for part in 1...maxPart {
                         if let perf = compact.performance(forPart: part), perf.totalCount > 0 {
-                            matchedCompact = true
-                            recordPart(perf)
+                            matchedCompact = true; recordPart(perf)
                         }
                     }
                 }
-                if !matchedCompact {
-                    for perf in resolvePartPerformances(for: log, parsedName: parsedName) { recordPart(perf) }
-                }
+                if !matchedCompact { for perf in resolvePartPerformances(for: log, parsedName: parsedName) { recordPart(perf) } }
             }
         }
 
@@ -468,6 +465,12 @@ public enum ObjectiveSetAssembler {
         var combined = directRecords
         let extraCapacity = groupedParts.count + groupedWriting.count + groupedSpeaking.count
         if extraCapacity > 0 { combined.reserveCapacity(directRecords.count + extraCapacity) }
+        func appendAssembled(_ log: PracticeLog, skill: Skill, band: Double, title: String) {
+            combined.append(OfficialBandRecord(
+                logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
+                skill: skill, bandScore: band, testName: title, isAssembled: true
+            ))
+        }
 
         for (groupKey, slots) in groupedParts {
             guard let completed = slots.complete(for: groupKey.skill),
@@ -478,9 +481,7 @@ public enum ObjectiveSetAssembler {
                 for item in fullObjectiveLogs {
                     if let pk = resolveName(item.testName, skill: item.skill).parentKey {
                         let fk = GroupKey(skill: item.skill, parentKey: pk)
-                        if fullTestMaxDateByGroup[fk].map({ item.practicedDate > $0 }) ?? true {
-                            fullTestMaxDateByGroup[fk] = item.practicedDate
-                        }
+                        if fullTestMaxDateByGroup[fk].map({ item.practicedDate > $0 }) ?? true { fullTestMaxDateByGroup[fk] = item.practicedDate }
                     }
                 }
             }
@@ -488,31 +489,17 @@ public enum ObjectiveSetAssembler {
             guard let band = try BandCalculator.fullTestBandScore(
                 skill: groupKey.skill, rawScore: completed.raw, totalQuestions: completed.total
             ) else { continue }
-            combined.append(OfficialBandRecord(
-                logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
-                createdAt: completed.latest.log.createdAt, skill: groupKey.skill, bandScore: band,
-                testName: completed.latest.displayParent, isAssembled: true
-            ))
+            appendAssembled(completed.latest.log, skill: groupKey.skill, band: band, title: completed.latest.displayParent)
         }
-
         for (key, slots) in groupedWriting {
-            guard let completed = slots.complete(),
-                  fullWritingMaxDateByKey[key].map({ $0 < completed.latest.log.practicedDate }) ?? true else { continue }
-            combined.append(OfficialBandRecord(
-                logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
-                createdAt: completed.latest.log.createdAt, skill: .writing, bandScore: completed.band,
-                testName: completed.latest.displayTitle, isAssembled: true
-            ))
+            if let c = slots.complete(), fullWritingMaxDateByKey[key].map({ $0 < c.latest.log.practicedDate }) ?? true {
+                appendAssembled(c.latest.log, skill: .writing, band: c.band, title: c.latest.displayTitle)
+            }
         }
-
         for (key, slots) in groupedSpeaking {
-            guard let completed = slots.complete(),
-                  fullSpeakingMaxDateByKey[key].map({ $0 < completed.latest.log.practicedDate }) ?? true else { continue }
-            combined.append(OfficialBandRecord(
-                logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
-                createdAt: completed.latest.log.createdAt, skill: .speaking, bandScore: completed.band,
-                testName: completed.latest.displayTitle, isAssembled: true
-            ))
+            if let c = slots.complete(), fullSpeakingMaxDateByKey[key].map({ $0 < c.latest.log.practicedDate }) ?? true {
+                appendAssembled(c.latest.log, skill: .speaking, band: c.band, title: c.latest.displayTitle)
+            }
         }
 
         if !newlyParsed.isEmpty {

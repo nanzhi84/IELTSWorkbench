@@ -1,25 +1,16 @@
 import Foundation
 
 public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
-    public let canonicalFingerprint: String
+    public let canonicalFingerprint, canonicalTestKey, contentDigest, canonicalSourceURL: String
     public let authoritativeRecordKey: String?
-    public let canonicalTestKey: String
-    public let contentDigest: String
-    public let canonicalSourceURL: String
     public var hasAuthoritativeId: Bool { authoritativeRecordKey != nil }
 
     public init(
-        canonicalFingerprint: String,
-        authoritativeRecordKey: String?,
-        canonicalTestKey: String,
-        contentDigest: String,
-        canonicalSourceURL: String
+        canonicalFingerprint: String, authoritativeRecordKey: String?,
+        canonicalTestKey: String, contentDigest: String, canonicalSourceURL: String
     ) {
-        self.canonicalFingerprint = canonicalFingerprint
-        self.authoritativeRecordKey = authoritativeRecordKey
-        self.canonicalTestKey = canonicalTestKey
-        self.contentDigest = contentDigest
-        self.canonicalSourceURL = canonicalSourceURL
+        self.canonicalFingerprint = canonicalFingerprint; self.authoritativeRecordKey = authoritativeRecordKey
+        self.canonicalTestKey = canonicalTestKey; self.contentDigest = contentDigest; self.canonicalSourceURL = canonicalSourceURL
     }
 
     private static let authoritativeIdKinds: Set<String> = ["result", "report", "note", "record", "exam", "attempt"]
@@ -167,12 +158,7 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         var buf = "obj|\(skill.rawValue)"
         buf.reserveCapacity(sorted.count * 24)
         for item in sorted where item.qNum > 0 && seen.insert(item.qNum).inserted {
-            buf.append("|")
-            buf.append(String(item.qNum))
-            buf.append(":")
-            buf.append(normalizeAnswerToken(item.userAnswer))
-            buf.append("=")
-            buf.append(normalizeAnswerToken(item.correctAnswer))
+            buf += "|\(item.qNum):\(normalizeAnswerToken(item.userAnswer))=\(normalizeAnswerToken(item.correctAnswer))"
         }
         return fnv1a64Hex(buf)
     }
@@ -220,53 +206,35 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
     public static func compute(
         for draft: CaptureDraft, normalizeHost: ((String) -> String)? = nil
     ) -> CaptureCanonicalIdentity {
+        func make(fp: String, skill: Skill, testKey: String, digest: String, url: String) -> CaptureCanonicalIdentity {
+            let normFp = normalizeFingerprint(fp)
+            return CaptureCanonicalIdentity(
+                canonicalFingerprint: normFp, authoritativeRecordKey: canonicalRecordAliasKey(fromFingerprint: normFp, skillHint: skill),
+                canonicalTestKey: testKey, contentDigest: digest, canonicalSourceURL: canonicalSourceURL(url, normalizeHost: normalizeHost)
+            )
+        }
         switch draft {
         case .objectiveTest(let o):
-            let normFp = normalizeFingerprint(o.captureFingerprint)
-            let alias = canonicalRecordAliasKey(fromFingerprint: normFp, skillHint: o.skill)
-            let parsed = ObjectiveSetAssembler.parseTestName(o.testName, skill: o.skill)
-            let baseTest = parsed.parentKey ?? normalizeAnswerToken(o.testName)
+            let baseTest = ObjectiveSetAssembler.parseTestName(o.testName, skill: o.skill).parentKey ?? normalizeAnswerToken(o.testName)
             let parts = Set(o.items.map(\.part)).filter { $0 > 0 }.sorted()
             let partSuffix = parts.isEmpty ? "" : "|p" + parts.map(String.init).joined(separator: ",")
-            return CaptureCanonicalIdentity(
-                canonicalFingerprint: normFp,
-                authoritativeRecordKey: alias,
-                canonicalTestKey: "\(o.skill.rawValue)|\(baseTest)\(partSuffix)",
-                contentDigest: objectiveContentDigest(skill: o.skill, items: o.items),
-                canonicalSourceURL: canonicalSourceURL(o.sourceUrl, normalizeHost: normalizeHost)
-            )
+            return make(fp: o.captureFingerprint, skill: o.skill, testKey: "\(o.skill.rawValue)|\(baseTest)\(partSuffix)",
+                        digest: objectiveContentDigest(skill: o.skill, items: o.items), url: o.sourceUrl)
         case .writing(let w):
-            let normFp = normalizeFingerprint(w.captureFingerprint)
-            let alias = canonicalRecordAliasKey(fromFingerprint: normFp, skillHint: .writing)
-            let parsed = ReviewRecordHierarchy.parseTestIdentity(from: w.testName, allowWritingTaskStrip: true)
-            let baseTest = parsed.canonicalTestTitle?.lowercased() ?? normalizeAnswerToken(w.testName)
-            return CaptureCanonicalIdentity(
-                canonicalFingerprint: normFp,
-                authoritativeRecordKey: alias,
-                canonicalTestKey: "writing|\(baseTest)|\(w.taskType.rawValue)",
-                contentDigest: writingContentDigest(taskType: w.taskType, promptText: w.promptText, essayText: w.essayText),
-                canonicalSourceURL: canonicalSourceURL(w.sourceUrl, normalizeHost: normalizeHost)
-            )
+            let baseTest = ReviewRecordHierarchy.parseTestIdentity(from: w.testName, allowWritingTaskStrip: true).canonicalTestTitle?.lowercased()
+                ?? normalizeAnswerToken(w.testName)
+            return make(fp: w.captureFingerprint, skill: .writing, testKey: "writing|\(baseTest)|\(w.taskType.rawValue)",
+                        digest: writingContentDigest(taskType: w.taskType, promptText: w.promptText, essayText: w.essayText), url: w.sourceUrl)
         case .speaking(let s):
-            let normFp = normalizeFingerprint(s.captureFingerprint)
-            let alias = canonicalRecordAliasKey(fromFingerprint: normFp, skillHint: .speaking)
-            let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: s.topicTitle, partScope: s.partScope)
-            let baseTest = parsed.canonicalTestTitle?.lowercased() ?? normalizeAnswerToken(s.topicTitle)
-            return CaptureCanonicalIdentity(
-                canonicalFingerprint: normFp,
-                authoritativeRecordKey: alias,
-                canonicalTestKey: "speaking|\(baseTest)|\(s.partScope.trimmed.lowercased())",
-                contentDigest: speakingContentDigest(questions: s.questions),
-                canonicalSourceURL: canonicalSourceURL(s.sourceUrl, normalizeHost: normalizeHost)
-            )
+            let baseTest = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: s.topicTitle, partScope: s.partScope).canonicalTestTitle?.lowercased()
+                ?? normalizeAnswerToken(s.topicTitle)
+            return make(fp: s.captureFingerprint, skill: .speaking, testKey: "speaking|\(baseTest)|\(s.partScope.trimmed.lowercased())",
+                        digest: speakingContentDigest(questions: s.questions), url: s.sourceUrl)
         case .snapshot(let snap):
             let url = canonicalSourceURL(snap.sourceUrl, normalizeHost: normalizeHost)
             return CaptureCanonicalIdentity(
-                canonicalFingerprint: "",
-                authoritativeRecordKey: nil,
-                canonicalTestKey: "snapshot|\(snap.skillHint.trimmed.lowercased())",
-                contentDigest: fnv1a64Hex("snap|\(url)|\(String(snap.payloadJson.prefix(4096)))"),
-                canonicalSourceURL: url
+                canonicalFingerprint: "", authoritativeRecordKey: nil, canonicalTestKey: "snapshot|\(snap.skillHint.trimmed.lowercased())",
+                contentDigest: fnv1a64Hex("snap|\(url)|\(String(snap.payloadJson.prefix(4096)))"), canonicalSourceURL: url
             )
         }
     }
