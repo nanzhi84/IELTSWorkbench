@@ -345,20 +345,15 @@ public struct StudyClipLoopProjection: Sendable {
     public let lastRecalledAt: String?
     public let masteredAt: String?
     public let updatedAt: String
-    public let meaning: String
-    public let priority: Int
 
     public init(
-        isMastered: Bool, recallStreak: Int, lastRecalledAt: String?, masteredAt: String?,
-        updatedAt: String, meaning: String, priority: Int
+        isMastered: Bool, recallStreak: Int, lastRecalledAt: String?, masteredAt: String?, updatedAt: String
     ) {
         self.isMastered = isMastered
         self.recallStreak = recallStreak
         self.lastRecalledAt = lastRecalledAt
         self.masteredAt = masteredAt
         self.updatedAt = updatedAt
-        self.meaning = meaning
-        self.priority = priority
     }
 }
 
@@ -1053,50 +1048,34 @@ public enum StudyClipConsolidationEngine {
     ) -> DashboardClipLoopSummary {
         guard !clips.isEmpty else { return .empty }
         let clock = DayClock(now: now, calendar: calendar)
-        var readyUnmastered = 0
-        var dueSpotCheck = 0
+        var readyDue = 0
         var unmastered = 0
-        var coolingDown = 0
-        var earliestNextReady: Int?
         var mastered = 0
-        var needsEnrichment = 0
 
         for clip in clips {
-            if DataDomainUtil.isBlank(clip.meaning) || clip.priority == 0 { needsEnrichment += 1 }
             if clip.isMastered {
                 mastered += 1
                 if let el = clock.daysSinceVerification(
                     lastRecalledAt: clip.lastRecalledAt, masteredAt: clip.masteredAt, updatedAt: clip.updatedAt
                 ), el >= longTermSpotCheckDays {
-                    dueSpotCheck += 1
+                    readyDue += 1
                 }
             } else {
                 unmastered += 1
-                if clip.recallStreak <= 0 {
-                    readyUnmastered += 1
-                } else {
-                    let rem = clock.remainingCooldownDays(
+                if clip.recallStreak <= 0
+                    || clock.remainingCooldownDays(
                         recallStreak: clip.recallStreak, lastRecalledAt: clip.lastRecalledAt, updatedAt: clip.updatedAt
-                    )
-                    if rem == 0 {
-                        readyUnmastered += 1
-                    } else {
-                        coolingDown += 1
-                        earliestNextReady = earliestNextReady.map { min($0, rem) } ?? rem
-                    }
+                    ) == 0
+                {
+                    readyDue += 1
                 }
             }
         }
         return DashboardClipLoopSummary(
-            readyDueCount: readyUnmastered + dueSpotCheck,
-            readyUnmasteredCount: readyUnmastered,
-            dueSpotCheckCount: dueSpotCheck,
+            readyDueCount: readyDue,
             unmasteredCount: unmastered,
-            coolingDownCount: coolingDown,
-            earliestNextReadyDays: earliestNextReady,
             masteredCount: mastered,
-            totalCount: clips.count,
-            needsEnrichmentCount: needsEnrichment
+            totalCount: clips.count
         )
     }
 

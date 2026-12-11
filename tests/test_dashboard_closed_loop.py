@@ -78,7 +78,7 @@ def _insert_speaking_drill(
 
 
 class TestDashboardClosedLoopPracticeVolume:
-    def test_four_skill_per_test_counting_with_writing_reconciliation_speaking_turns_and_7d_window(
+    def test_four_skill_per_test_counting_with_writing_reconciliation_and_speaking_turns(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "closed_loop_volume.db"
@@ -239,12 +239,7 @@ class TestDashboardClosedLoopPracticeVolume:
             "skill": "speaking", "complete_test_count": 2, "in_progress_test_count": 1, "standalone_count": 1,
         }
         assert vol["total_complete_tests"] == 7
-        # Recent 7d [2026-12-04 ... 2026-12-10]:
-        # L: 剑16 Test 1 (12-04, YES), 剑15 Test 1 (12-03, NO), 全真模考听力 (12-11, NO) -> 1
-        # R: 剑18 Test 1 (12-10, YES) -> 1
-        # W: 剑16 Test 1 (12-07, YES) -> 1
-        # S: 剑16 Test 1 (12-09, YES), 科技与日常 full mock (12-06, YES) -> 2
-        assert vol["recent_7d_complete_tests"] == 5
+        assert "recent_7d_complete_tests" not in vol
 
 
 class TestDashboardClosedLoopPendingReviews:
@@ -379,7 +374,7 @@ class TestDashboardClosedLoopPendingReviews:
 
 
 class TestDashboardClosedLoopStudyClips:
-    def test_clip_loop_reuses_day_clock_cooldown_spot_check_and_enrichment_rules(self, tmp_path: Path) -> None:
+    def test_clip_loop_reuses_day_clock_cooldown_and_spot_check_rules(self, tmp_path: Path) -> None:
         db_path = tmp_path / "closed_loop_clips.db"
         init_db(db_path)
 
@@ -392,19 +387,19 @@ class TestDashboardClosedLoopStudyClips:
                 ) VALUES (?, ?, ?, ?, 'reading', ?, ?, ?, ?, ?);
                 """,
                 [
-                    # 1. Unmastered streak 0, unrated priority -> ready + needs enrichment
+                    # 1. Unmastered streak 0 -> ready
                     ("c1", "Sentence 1", "释义1", 0, 0, None, 0, None, "2026-12-10 08:00:00"),
-                    # 2. Unmastered streak 1, recalled 1d ago -> cooling down (1d remaining)
+                    # 2. Unmastered streak 1, recalled 1d ago -> cooling down (not ready)
                     ("c2", "Sentence 2", "释义2", 3, 0, None, 1, "2026-12-09 09:00:00", "2026-12-09 09:00:00"),
                     # 3. Unmastered streak 1, recalled 2d ago -> ready!
                     ("c3", "Sentence 3", "", 2, 0, None, 1, "2026-12-08 09:00:00", "2026-12-08 09:00:00"),
-                    # 4. Unmastered streak 2, recalled 4d ago -> cooling down (3d remaining)
+                    # 4. Unmastered streak 2, recalled 4d ago -> cooling down (not ready)
                     ("c4", "Sentence 4", "释义4", 2, 0, None, 2, "2026-12-06 09:00:00", "2026-12-06 09:00:00"),
                     # 5. Unmastered streak 2, recalled 7d ago -> ready!
                     ("c5", "Sentence 5", "释义5", 3, 0, None, 2, "2026-12-03 09:00:00", "2026-12-03 09:00:00"),
                     # 6. Mastered verified 20d ago -> NOT due for spot check
                     ("c6", "Sentence 6", "释义6", 3, 1, "2026-11-20 09:00:00", 3, "2026-11-20 09:00:00", "2026-11-20 09:00:00"),
-                    # 7. Mastered verified 21d ago -> DUE for long-term spot check! (blank meaning -> also needs enrichment)
+                    # 7. Mastered verified 21d ago -> DUE for long-term spot check!
                     ("c7", "Sentence 7", "   ", 1, 1, "2026-11-19 09:00:00", 3, "2026-11-19 09:00:00", "2026-11-19 09:00:00"),
                 ],
             )
@@ -412,15 +407,10 @@ class TestDashboardClosedLoopStudyClips:
 
         snap = _snapshot(db_path, now="2026-12-10 12:00:00")
         assert snap["closed_loop"]["clip_loop"] == {
-            "ready_due_count": 4,         # 3 ready unmastered + 1 due spot check
-            "ready_unmastered_count": 3,
-            "due_spot_check_count": 1,
+            "ready_due_count": 4,   # 3 ready unmastered + 1 due spot check
             "unmastered_count": 5,
-            "cooling_down_count": 2,
-            "earliest_next_ready_days": 1,
             "mastered_count": 2,
             "total_count": 7,
-            "needs_enrichment_count": 3,  # c1 (priority=0), c3 (meaning=''), c7 (meaning='   ')
         }
 
 
@@ -495,7 +485,7 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         vol = snap["closed_loop"]["practice_volume"]
         by_skill = {item["skill"]: item for item in vol["by_skill"]}
         assert vol["total_complete_tests"] == 5
-        assert vol["recent_7d_complete_tests"] == 5
+        assert "recent_7d_complete_tests" not in vol
         assert by_skill["listening"]["complete_test_count"] == 1 and by_skill["listening"]["in_progress_test_count"] == 1
         assert by_skill["reading"]["complete_test_count"] == 2
         assert by_skill["writing"]["complete_test_count"] == 1
@@ -546,7 +536,7 @@ struct CacheProbe {{
             highlightStart: 16, highlightEnd: 26, skill: .reading, sourceTest: "剑16 Test 1 Passage 1"
         ).clip
         let s2 = try db.fetchDashboardSnapshot()
-        precondition(s2.closedLoop.clipLoop.totalCount == 1 && s2.closedLoop.clipLoop.needsEnrichmentCount == 1,
+        precondition(s2.closedLoop.clipLoop.totalCount == 1 && s2.closedLoop.clipLoop.unmasteredCount == 1 && s2.closedLoop.clipLoop.readyDueCount == 1,
                      "Expected clip insert to invalidate dashboard cache")
 
         _ = try db.updateStudyClipPriority(id: clip.id, priority: .high)
@@ -564,8 +554,11 @@ struct CacheProbe {{
     def test_dashboard_view_closed_loop_layout_and_live_refresh_contracts(self) -> None:
         dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
         assert "import IELTSWeb" not in dv
-        for removed in ("PlanTaskRow", "activePlan", "circleEmpty", "tickCircle", "onToggleTask", "onNavigateTaskTarget"):
-            assert removed not in dv, f"Legacy plan UI token still present in DashboardView.swift: {removed}"
+        for removed in (
+            "PlanTaskRow", "activePlan", "circleEmpty", "tickCircle", "onToggleTask", "onNavigateTaskTarget",
+            "近 7 天完成", "冷却中", "条待补释", "recent7dCompleteTests", "coolingDownCount", "needsEnrichmentCount",
+        ):
+            assert removed not in dv, f"Legacy/slimmed token still present in DashboardView.swift: {removed}"
 
         # Exact right-column section order: 已刷题 -> 待复盘 -> 词句巩固
         idx_p = dv.find("practiceVolumeSection(")
@@ -573,7 +566,8 @@ struct CacheProbe {{
         idx_c = dv.find("clipConsolidationSection(")
         assert -1 not in (idx_p, idx_r, idx_c) and idx_p < idx_r < idx_c
 
-        # Fixed-height infinite scroll container without prefix truncation
+        # Standardized 32pt (menuRowHeight) rhythm & fixed-height infinite scroll without prefix truncation
+        assert "DS.Space.menuRowHeight * 5 + DS.Space.s1 * 4" in dv
         assert "ScrollView(.vertical, showsIndicators: false)" in dv
         assert "LazyVStack(" in dv
         assert ".frame(height: Self.pendingReviewsScrollHeight" in dv

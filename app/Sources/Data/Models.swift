@@ -1766,18 +1766,15 @@ public struct DashboardSkillPracticeVolume: Codable, Identifiable, Hashable, Sen
 
 public struct DashboardPracticeVolume: Codable, Hashable, Sendable {
     public let totalCompleteTests: Int
-    public let recent7dCompleteTests: Int
     public let bySkill: [DashboardSkillPracticeVolume]
 
-    public init(totalCompleteTests: Int, recent7dCompleteTests: Int, bySkill: [DashboardSkillPracticeVolume]) {
+    public init(totalCompleteTests: Int, bySkill: [DashboardSkillPracticeVolume]) {
         self.totalCompleteTests = totalCompleteTests
-        self.recent7dCompleteTests = recent7dCompleteTests
         self.bySkill = bySkill
     }
 
     public static let empty = DashboardPracticeVolume(
         totalCompleteTests: 0,
-        recent7dCompleteTests: 0,
         bySkill: Skill.allCases.map {
             DashboardSkillPracticeVolume(skill: $0, completeTestCount: 0, inProgressTestCount: 0, standaloneCount: 0)
         }
@@ -1785,7 +1782,6 @@ public struct DashboardPracticeVolume: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case totalCompleteTests = "total_complete_tests"
-        case recent7dCompleteTests = "recent_7d_complete_tests"
         case bySkill = "by_skill"
     }
 }
@@ -1856,60 +1852,26 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
 
 public struct DashboardClipLoopSummary: Codable, Hashable, Sendable {
     public let readyDueCount: Int
-    public let readyUnmasteredCount: Int
-    public let dueSpotCheckCount: Int
     public let unmasteredCount: Int
-    public let coolingDownCount: Int
-    public let earliestNextReadyDays: Int?
     public let masteredCount: Int
     public let totalCount: Int
-    public let needsEnrichmentCount: Int
 
-    public init(
-        readyDueCount: Int, readyUnmasteredCount: Int, dueSpotCheckCount: Int,
-        unmasteredCount: Int, coolingDownCount: Int, earliestNextReadyDays: Int?,
-        masteredCount: Int, totalCount: Int, needsEnrichmentCount: Int
-    ) {
+    public init(readyDueCount: Int, unmasteredCount: Int, masteredCount: Int, totalCount: Int) {
         self.readyDueCount = readyDueCount
-        self.readyUnmasteredCount = readyUnmasteredCount
-        self.dueSpotCheckCount = dueSpotCheckCount
         self.unmasteredCount = unmasteredCount
-        self.coolingDownCount = coolingDownCount
-        self.earliestNextReadyDays = earliestNextReadyDays
         self.masteredCount = masteredCount
         self.totalCount = totalCount
-        self.needsEnrichmentCount = needsEnrichmentCount
     }
 
     public static let empty = DashboardClipLoopSummary(
-        readyDueCount: 0, readyUnmasteredCount: 0, dueSpotCheckCount: 0,
-        unmasteredCount: 0, coolingDownCount: 0, earliestNextReadyDays: nil,
-        masteredCount: 0, totalCount: 0, needsEnrichmentCount: 0
+        readyDueCount: 0, unmasteredCount: 0, masteredCount: 0, totalCount: 0
     )
 
     private enum CodingKeys: String, CodingKey {
         case readyDueCount = "ready_due_count"
-        case readyUnmasteredCount = "ready_unmastered_count"
-        case dueSpotCheckCount = "due_spot_check_count"
         case unmasteredCount = "unmastered_count"
-        case coolingDownCount = "cooling_down_count"
-        case earliestNextReadyDays = "earliest_next_ready_days"
         case masteredCount = "mastered_count"
         case totalCount = "total_count"
-        case needsEnrichmentCount = "needs_enrichment_count"
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(readyDueCount, forKey: .readyDueCount)
-        try c.encode(readyUnmasteredCount, forKey: .readyUnmasteredCount)
-        try c.encode(dueSpotCheckCount, forKey: .dueSpotCheckCount)
-        try c.encode(unmasteredCount, forKey: .unmasteredCount)
-        try c.encode(coolingDownCount, forKey: .coolingDownCount)
-        try c.encOrNil(earliestNextReadyDays, forKey: .earliestNextReadyDays)
-        try c.encode(masteredCount, forKey: .masteredCount)
-        try c.encode(totalCount, forKey: .totalCount)
-        try c.encode(needsEnrichmentCount, forKey: .needsEnrichmentCount)
     }
 }
 

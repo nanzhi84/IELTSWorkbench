@@ -2251,7 +2251,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func fetchStudyClipLoopProjectionsUnlocked(on conn: SQLiteConnection) throws -> [StudyClipLoopProjection] {
         let sql = """
-        SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at, meaning, priority
+        SELECT is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at
         FROM study_clips;
         """
         return try conn.queryRows(sql) { r in
@@ -2260,9 +2260,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 recallStreak: r.i(1),
                 lastRecalledAt: r.optStr(2),
                 masteredAt: r.optStr(3),
-                updatedAt: r.str(4),
-                meaning: r.str(5),
-                priority: r.i(6)
+                updatedAt: r.str(4)
             )
         }
     }
@@ -2271,23 +2269,6 @@ public final class DatabaseManager: @unchecked Sendable {
         chronologicalLogs: [PracticeLog], compactParts: CompactItemPartsTable,
         errorAcc: ObjectiveErrorAccumulator, inputs: DashboardClosedLoopInputs, now: Date
     ) -> DashboardClosedLoopSummary {
-        let todayDay: Int = DateFormatting.localYMD(for: now).map {
-            DateFormatting.civilDaysFromEpoch(year: $0.year, month: $0.month, day: $0.day)
-        } ?? {
-            let c = Calendar.current.dateComponents([.year, .month, .day], from: now)
-            return DateFormatting.civilDaysFromEpoch(year: c.year ?? 1970, month: c.month ?? 1, day: c.day ?? 1)
-        }()
-        let minRecentDay = todayDay - 6
-        @inline(__always) func isWithinRecent7Days(_ isoDate: String) -> Bool {
-            guard let ymd = DateFormatting.parseGregorianISODateYMD(isoDate) else { return false }
-            let d = DateFormatting.civilDaysFromEpoch(year: ymd.year, month: ymd.month, day: ymd.day)
-            return d >= minRecentDay && d <= todayDay
-        }
-
-        struct NamedCoverageBucket {
-            var mask: UInt8 = 0
-            var latestDate: String = ""
-        }
         struct PendingMember {
             let skill: Skill
             let recordId: Int64
@@ -2310,16 +2291,15 @@ public final class DatabaseManager: @unchecked Sendable {
             var members: [PendingMember] = []
         }
 
-        var listeningNamed: [String: NamedCoverageBucket] = [:]
-        var readingNamed: [String: NamedCoverageBucket] = [:]
-        var writingNamed: [String: NamedCoverageBucket] = [:]
-        var speakingNamed: [String: NamedCoverageBucket] = [:]
+        var listeningNamed: [String: UInt8] = [:]
+        var readingNamed: [String: UInt8] = [:]
+        var writingNamed: [String: UInt8] = [:]
+        var speakingNamed: [String: UInt8] = [:]
 
         var listeningComplete = 0, listeningStandalone = 0
         var readingComplete = 0, readingStandalone = 0
         var writingComplete = 0, writingStandalone = 0
         var speakingComplete = 0, speakingStandalone = 0
-        var recent7dCompleteTests = 0
 
         var pendingGroups: [PendingGroupKey: PendingGroupBucket] = [:]
         var standalonePending: [PendingMember] = []
@@ -2373,19 +2353,12 @@ public final class DatabaseManager: @unchecked Sendable {
 
             if let gid = info.groupId {
                 if skill == .listening {
-                    var b = listeningNamed[gid] ?? NamedCoverageBucket()
-                    b.mask |= coveredMask
-                    if log.practicedDate > b.latestDate { b.latestDate = log.practicedDate }
-                    listeningNamed[gid] = b
+                    listeningNamed[gid, default: 0] |= coveredMask
                 } else {
-                    var b = readingNamed[gid] ?? NamedCoverageBucket()
-                    b.mask |= coveredMask
-                    if log.practicedDate > b.latestDate { b.latestDate = log.practicedDate }
-                    readingNamed[gid] = b
+                    readingNamed[gid, default: 0] |= coveredMask
                 }
             } else if !log.isSingleSectionDrill || (coveredMask & requiredMask) == requiredMask {
                 if skill == .listening { listeningComplete += 1 } else { readingComplete += 1 }
-                if isWithinRecent7Days(log.practicedDate) { recent7dCompleteTests += 1 }
             } else {
                 if skill == .listening { listeningStandalone += 1 } else { readingStandalone += 1 }
             }
@@ -2432,10 +2405,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
             let bit: UInt8 = (row.taskType == .task1) ? 0b01 : 0b10
             if let gid = info.groupId {
-                var b = writingNamed[gid] ?? NamedCoverageBucket()
-                b.mask |= bit
-                if practicedDate > b.latestDate { b.latestDate = practicedDate }
-                writingNamed[gid] = b
+                writingNamed[gid, default: 0] |= bit
             } else {
                 writingStandalone += 1
             }
@@ -2473,13 +2443,9 @@ public final class DatabaseManager: @unchecked Sendable {
             for p in 1...3 where coveredSlots.contains(p) { coveredMask |= UInt8(1 << (p - 1)) }
 
             if let gid = info.groupId {
-                var b = speakingNamed[gid] ?? NamedCoverageBucket()
-                b.mask |= coveredMask
-                if row.practicedDate > b.latestDate { b.latestDate = row.practicedDate }
-                speakingNamed[gid] = b
+                speakingNamed[gid, default: 0] |= coveredMask
             } else if (coveredMask & 0b111) == 0b111 {
                 speakingComplete += 1
-                if isWithinRecent7Days(row.practicedDate) { recent7dCompleteTests += 1 }
             } else {
                 speakingStandalone += 1
             }
@@ -2508,16 +2474,11 @@ public final class DatabaseManager: @unchecked Sendable {
         }
 
         // Finalize per-skill practice volume
-        func tallyNamed(_ buckets: [String: NamedCoverageBucket], requiredMask: UInt8) -> (complete: Int, inProgress: Int) {
+        func tallyNamed(_ masks: [String: UInt8], requiredMask: UInt8) -> (complete: Int, inProgress: Int) {
             var complete = 0
             var inProgress = 0
-            for b in buckets.values {
-                if (b.mask & requiredMask) == requiredMask {
-                    complete += 1
-                    if isWithinRecent7Days(b.latestDate) { recent7dCompleteTests += 1 }
-                } else {
-                    inProgress += 1
-                }
+            for mask in masks.values {
+                if (mask & requiredMask) == requiredMask { complete += 1 } else { inProgress += 1 }
             }
             return (complete, inProgress)
         }
@@ -2534,7 +2495,6 @@ public final class DatabaseManager: @unchecked Sendable {
 
         let volume = DashboardPracticeVolume(
             totalCompleteTests: listeningComplete + readingComplete + writingComplete + speakingComplete,
-            recent7dCompleteTests: recent7dCompleteTests,
             bySkill: [
                 DashboardSkillPracticeVolume(
                     skill: .listening, completeTestCount: listeningComplete,
