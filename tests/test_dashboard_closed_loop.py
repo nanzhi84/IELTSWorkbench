@@ -59,24 +59,26 @@ def _insert_speaking_drill(
     conn: sqlite3.Connection,
     *,
     session_id: int,
+    speaking_turn_id: int | None = None,
     sort_order: int = 0,
     is_passed: int = 0,
+    review_status: str | None = None,
 ) -> int:
     payload = json.dumps({
         "schema_version": 1,
-        "intent_zh": "回答工作内容",
-        "required_groups": [{"label": "工程师", "accepted_phrases": ["software engineer"]}],
-        "forbidden_patterns": [],
-        "min_word_count": 6,
-        "reference_answer": "I work as a software engineer in Shenzhen.",
-    })
+        "semantic_points_zh": ["直接说明自己目前的工作内容与主要职责"],
+    }, ensure_ascii=False)
+    resolved_status = review_status if review_status is not None else ("passed" if is_passed else "pending")
     return int(
         conn.execute(
             """
-            INSERT INTO review_drills (skill, drill_kind, speaking_session_id, sort_order, payload_json, is_passed)
-            VALUES ('speaking', 'spoken_short_answer', ?, ?, ?, ?);
+            INSERT INTO review_drills (
+                skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order,
+                payload_json, review_status, is_passed
+            )
+            VALUES ('speaking', 'spoken_retell', ?, ?, ?, ?, ?, ?);
             """,
-            (session_id, sort_order, payload, is_passed),
+            (session_id, speaking_turn_id, sort_order, payload, resolved_status, is_passed),
         ).lastrowid
     )
 
@@ -356,10 +358,11 @@ class TestDashboardClosedLoopPendingReviews:
             "skill": "reading",
             "title": "剑16 Test 1",
             "kind": "pending_drills",
-            "passed_drill_count": 3,   # 2 (P1) + 1 (P2)
-            "total_drill_count": 5,    # 2 (P1) + 3 (P2)
-            "pending_unit_count": 2,   # P2 + P3
-            "total_unit_count": 3,     # P1 + P2 + P3
+            "passed_drill_count": 3,      # 2 (P1) + 1 (P2)
+            "submitted_drill_count": 0,
+            "total_drill_count": 5,       # 2 (P1) + 3 (P2)
+            "pending_unit_count": 2,      # P2 + P3
+            "total_unit_count": 3,        # P1 + P2 + P3
             "latest_practiced_date": "2026-12-06",
             "target_record_id": r_p2,
             "target_preferred_part": 2,
@@ -375,6 +378,75 @@ class TestDashboardClosedLoopPendingReviews:
         assert pending[11]["target_record_id"] == s_missing
         assert pending[12]["target_record_id"] == l_missing
         assert pending[12]["target_preferred_part"] == 2
+
+    def test_speaking_submitted_drill_count_and_dashboard_status_display_contracts(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "closed_loop_submitted.db"
+        init_db(db_path)
+
+        with open_conn(db_path) as conn:
+            # Session A (剑17 Test 2): 1 passed + 2 submitted out of 3 -> awaiting AGY ("待 AGY")
+            sa_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                    "VALUES ('2026-12-10', '剑17 Test 2 Part 1', 'part1', 'graded', 6.5);"
+                ).lastrowid
+            )
+            _insert_speaking_drill(conn, session_id=sa_id, sort_order=0, is_passed=1, review_status="passed")
+            _insert_speaking_drill(conn, session_id=sa_id, sort_order=1, is_passed=0, review_status="submitted")
+            _insert_speaking_drill(conn, session_id=sa_id, sort_order=2, is_passed=0, review_status="submitted")
+
+            # Session B (剑17 Test 3): 1 passed + 1 submitted + 1 retry + 1 pending out of 4 -> partially recorded ("已录 2/4")
+            sb_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                    "VALUES ('2026-12-09', '剑17 Test 3 Part 1', 'part1', 'graded', 6.0);"
+                ).lastrowid
+            )
+            _insert_speaking_drill(conn, session_id=sb_id, sort_order=0, is_passed=1, review_status="passed")
+            _insert_speaking_drill(conn, session_id=sb_id, sort_order=1, is_passed=0, review_status="submitted")
+            _insert_speaking_drill(conn, session_id=sb_id, sort_order=2, is_passed=0, review_status="retry")
+            _insert_speaking_drill(conn, session_id=sb_id, sort_order=3, is_passed=0, review_status="pending")
+
+            # Session C (剑17 Test 4): retest submitted on an already-passed drill MUST NOT double-count into submitted_drill_count
+            sc_id = int(
+                conn.execute(
+                    "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall) "
+                    "VALUES ('2026-12-08', '剑17 Test 4 Part 1', 'part1', 'graded', 7.0);"
+                ).lastrowid
+            )
+            _insert_speaking_drill(conn, session_id=sc_id, sort_order=0, is_passed=1, review_status="submitted")
+            _insert_speaking_drill(conn, session_id=sc_id, sort_order=1, is_passed=0, review_status="pending")
+            conn.commit()
+
+        snap = _snapshot(db_path, now="2026-12-10 12:00:00")
+        by_id = {item["id"]: item for item in snap["closed_loop"]["pending_reviews"]}
+
+        item_a = by_id["speaking::cambridge:17:test:2"]
+        assert item_a["kind"] == "pending_drills"
+        assert item_a["passed_drill_count"] == 1
+        assert item_a["submitted_drill_count"] == 2
+        assert item_a["total_drill_count"] == 3
+
+        item_b = by_id["speaking::cambridge:17:test:3"]
+        assert item_b["kind"] == "pending_drills"
+        assert item_b["passed_drill_count"] == 1
+        assert item_b["submitted_drill_count"] == 1
+        assert item_b["total_drill_count"] == 4
+
+        item_c = by_id["speaking::cambridge:17:test:4"]
+        assert item_c["passed_drill_count"] == 1
+        assert item_c["submitted_drill_count"] == 0
+        assert item_c["total_drill_count"] == 2
+
+        # DashboardView PendingReviewRow statusText contract for "待 AGY" and "已录 X/Y"
+        dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
+        pending_row_idx = dv.index("private struct PendingReviewRow: View, Equatable")
+        pending_row_block = extract_brace_block(dv, dv.index("{", pending_row_idx))
+        status_body = extract_method_body(pending_row_block, r"\bprivate\s+var\s+statusText\s*:\s*String\s*\{")
+        assert "item.submittedDrillCount > 0 && (item.passedDrillCount + item.submittedDrillCount) >= item.totalDrillCount" in status_body
+        assert 'return "待 AGY"' in status_body
+        assert r'return "已录 \(item.passedDrillCount + item.submittedDrillCount)/\(item.totalDrillCount)"' in status_body
+        assert r'return "\(item.passedDrillCount)/\(item.totalDrillCount)"' in status_body
 
 
 class TestDashboardClosedLoopStudyClips:

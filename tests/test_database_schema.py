@@ -65,8 +65,9 @@ EXPECTED_TABLES: dict[str, set[str]] = {
     "review_drills": {
         "id", "skill", "drill_kind", "log_id", "question_item_id", "writing_submission_id",
         "speaking_session_id", "speaking_turn_id", "sort_order", "payload_json",
-        "explanation", "is_passed", "passed_at", "attempt_count", "last_attempt_at",
-        "created_at", "updated_at",
+        "explanation", "review_status", "user_audio_local_path", "user_audio_duration_sec",
+        "user_transcript", "agy_feedback", "is_passed", "passed_at", "attempt_count",
+        "last_attempt_at", "created_at", "updated_at",
     },
     "obs_sessions": {
         "session_id", "started_at", "ended_at", "app_version", "build_version",
@@ -260,6 +261,7 @@ class TestDatabaseInitialization:
         assert db_path.exists()
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 15
+            assert len(EXPECTED_TABLES["review_drills"]) == 22
             assert len(EXPECTED_INDEXES) == 40
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
@@ -272,8 +274,8 @@ class TestDatabaseInitialization:
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
             assert indexes.isdisjoint(PRUNED_OBSOLETE_INDEXES), f"Obsolete indexes present: {indexes & PRUNED_OBSOLETE_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -544,8 +546,12 @@ class TestDatabaseIntegrityConstraints:
                     (log_id,),
                 ),
                 (
-                    "INSERT INTO review_drills (skill, drill_kind, log_id, payload_json) VALUES ('listening', 'spoken_short_answer', ?, '{}');",
+                    "INSERT INTO review_drills (skill, drill_kind, log_id, payload_json) VALUES ('listening', 'spoken_retell', ?, '{}');",
                     (log_id,),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, payload_json) VALUES ('speaking', 'spoken_short_answer', ?, '{}');",
+                    (speaking_id,),
                 ),
                 (
                     "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, payload_json) VALUES ('speaking', 'cloze', ?, '{}');",
@@ -563,13 +569,18 @@ class TestDatabaseIntegrityConstraints:
                 ),
                 (
                     "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, log_id, payload_json) "
-                    "VALUES ('speaking', 'spoken_short_answer', ?, ?, '{}');",
+                    "VALUES ('speaking', 'spoken_retell', ?, ?, '{}');",
                     (speaking_id, log_id),
                 ),
                 (
                     "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, payload_json, is_passed) "
                     "VALUES ('writing', 'cloze', ?, '{}', 2);",
                     (writing_id,),
+                ),
+                (
+                    "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, payload_json, review_status) "
+                    "VALUES ('speaking', 'spoken_retell', ?, '{}', 'graded');",
+                    (speaking_id,),
                 ),
             ]
             for sql, params in invalid_inserts:
@@ -582,27 +593,40 @@ class TestDatabaseIntegrityConstraints:
                 (log_id,),
             ).lastrowid
             d_qitem = conn.execute(
-                "INSERT INTO review_drills (skill, drill_kind, log_id, question_item_id, sort_order, payload_json) "
-                "VALUES ('listening', 'cloze', ?, ?, 1, '{}');",
+                "INSERT INTO review_drills (skill, drill_kind, log_id, question_item_id, sort_order, payload_json, review_status) "
+                "VALUES ('listening', 'cloze', ?, ?, 1, '{}', 'retry');",
                 (log_id, qitem_id),
             ).lastrowid
             d_writing = conn.execute(
-                "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, sort_order, payload_json) "
-                "VALUES ('writing', 'cloze', ?, 0, '{}');",
+                "INSERT INTO review_drills (skill, drill_kind, writing_submission_id, sort_order, payload_json, review_status, is_passed) "
+                "VALUES ('writing', 'cloze', ?, 0, '{}', 'passed', 1);",
                 (writing_id,),
             ).lastrowid
             d_sess_only = conn.execute(
                 "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, sort_order, payload_json) "
-                "VALUES ('speaking', 'spoken_short_answer', ?, 0, '{}');",
+                "VALUES ('speaking', 'spoken_retell', ?, 0, '{}');",
                 (speaking_id,),
             ).lastrowid
             d_turn = conn.execute(
-                "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order, payload_json) "
-                "VALUES ('speaking', 'spoken_short_answer', ?, ?, 1, '{}');",
+                "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order, payload_json, "
+                "review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback) "
+                "VALUES ('speaking', 'spoken_retell', ?, ?, 1, '{}', 'submitted', 'attachments/audio/retell.m4a', 14.5, '', '');",
                 (speaking_id, turn_id),
             ).lastrowid
             conn.commit()
             assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 5
+            assert conn.execute(
+                "SELECT review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback "
+                "FROM review_drills WHERE id = ?;",
+                (d_sess_only,),
+            ).fetchone() == ("pending", "", None, "", "")
+            assert conn.execute(
+                "SELECT review_status, user_audio_local_path, user_audio_duration_sec "
+                "FROM review_drills WHERE id = ?;",
+                (d_turn,),
+            ).fetchone() == ("submitted", "attachments/audio/retell.m4a", 14.5)
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute("UPDATE review_drills SET review_status = 'invalid' WHERE id = ?;", (d_turn,))
 
             conn.execute("DELETE FROM question_items WHERE id = ?;", (qitem_id,))
             conn.commit()
@@ -659,7 +683,7 @@ class TestSchemaV5Migration:
             for tbl, exp_cols in EXPECTED_TABLES.items():
                 assert table_columns(conn, tbl) == exp_cols
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings["schema_version"] == "10.0" and settings["return_date"] == "2027-04-15"
+            assert settings["schema_version"] == "11.0" and settings["return_date"] == "2027-04-15"
             assert conn.execute("SELECT test_name, raw_score, band_score, source_url FROM practice_logs WHERE id = 1;").fetchone() == (
                 "剑16 Test 1 Passage 2",
                 9,
@@ -702,7 +726,7 @@ class TestSchemaV5Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
             assert conn.execute("SELECT note, meaning, priority, recall_streak, last_recalled_at FROM study_clips;").fetchone() == (
                 "不要和 monument 混淆", "", 0, 0, None
             )
@@ -750,8 +774,8 @@ class TestSchemaV6Migration:
         with _open(db_path) as conn:
             cols = table_columns(conn, "writing_submissions")
             assert cols == EXPECTED_TABLES["writing_submissions"] and "review_json" in cols
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
             assert conn.execute(
                 "SELECT test_name, essay_text, feedback_md, review_json, band_overall "
                 "FROM writing_submissions WHERE id = 1;"
@@ -851,8 +875,8 @@ class TestSchemaV7Migration:
         init_db(db_path)
         init_db(db_path)
         with _open(db_path) as conn:
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert table_columns(conn, "speaking_sessions") == EXPECTED_TABLES["speaking_sessions"]
             assert table_columns(conn, "speaking_turns") == EXPECTED_TABLES["speaking_turns"]
@@ -963,8 +987,8 @@ class TestSchemaV10PlanRetirementMigration:
         with _open(db_path) as conn:
             assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
             tables = db_tables(conn)
             assert tables == set(EXPECTED_TABLES.keys())
             assert "plans" not in tables and "plan_tasks" not in tables
@@ -1029,8 +1053,8 @@ class TestSchemaV9Migration:
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
             assert db_indexes(conn) == EXPECTED_INDEXES
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             assert conn.execute("SELECT test_name, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
                 "剑18 Test 2 Passage 1", 7.0
@@ -1044,6 +1068,46 @@ class TestSchemaV9Migration:
             assert conn.execute("SELECT user_transcript FROM speaking_turns WHERE id = 300;").fetchone() == (
                 "I work as a software engineer.",
             )
+
+
+_LEGACY_V10_REVIEW_DRILLS_DDL = """
+DROP TABLE IF EXISTS review_drills;
+CREATE TABLE review_drills (
+    id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+    skill                   TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
+    drill_kind              TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_short_answer')),
+    log_id                  INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE,
+    question_item_id        INTEGER REFERENCES question_items(id) ON DELETE CASCADE,
+    writing_submission_id   INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE,
+    speaking_session_id     INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
+    speaking_turn_id        INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
+    sort_order              INTEGER NOT NULL DEFAULT 0,
+    payload_json            TEXT NOT NULL DEFAULT '{}',
+    explanation             TEXT NOT NULL DEFAULT '',
+    is_passed               INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
+    passed_at               TEXT,
+    attempt_count           INTEGER NOT NULL DEFAULT 0,
+    last_attempt_at         TEXT,
+    created_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    updated_at              TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+    CHECK (
+        (skill IN ('listening','reading') AND drill_kind = 'cloze'
+            AND log_id IS NOT NULL AND writing_submission_id IS NULL
+            AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+        OR (skill = 'writing' AND drill_kind = 'cloze'
+            AND writing_submission_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+            AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+        OR (skill = 'speaking' AND drill_kind = 'spoken_short_answer'
+            AND speaking_session_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+            AND writing_submission_id IS NULL)
+    )
+);
+CREATE INDEX IF NOT EXISTS idx_review_drills_log ON review_drills(log_id, sort_order, id) WHERE log_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_review_drills_writing ON review_drills(writing_submission_id, sort_order, id) WHERE writing_submission_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_review_drills_speaking ON review_drills(speaking_session_id, sort_order, id) WHERE speaking_session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_review_drills_qitem ON review_drills(question_item_id) WHERE question_item_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_review_drills_sturn ON review_drills(speaking_turn_id) WHERE speaking_turn_id IS NOT NULL;
+"""
 
 
 class TestSchemaV91SlimMigration:
@@ -1064,6 +1128,7 @@ class TestSchemaV91SlimMigration:
                 ALTER TABLE question_items ADD COLUMN transcript_excerpt TEXT DEFAULT '';
                 ALTER TABLE obs_capture_runs ADD COLUMN js_retries INTEGER NOT NULL DEFAULT 0;
                 ALTER TABLE obs_sessions ADD COLUMN process_name TEXT;
+                """ + _LEGACY_V10_REVIEW_DRILLS_DDL + """
                 ALTER TABLE review_drills ADD COLUMN focus_label TEXT NOT NULL DEFAULT '';
 
                 CREATE INDEX idx_materials_log ON practice_materials(log_id);
@@ -1168,8 +1233,8 @@ class TestSchemaV91SlimMigration:
         with _open(db_path) as conn:
             assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1000,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("10.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
 
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert len(EXPECTED_TABLES) == 15
@@ -1200,16 +1265,15 @@ class TestSchemaV91SlimMigration:
                 103: "kept whitespace fallback",
             }
 
-            # Existing review_drills rows survive intact after focus_label drop
+            # Existing cloze review_drills rows survive intact with mapped review_status while legacy spoken_short_answer is purged
             drills = conn.execute(
                 "SELECT id, skill, drill_kind, log_id, question_item_id, writing_submission_id, "
-                "speaking_session_id, speaking_turn_id, explanation, is_passed, passed_at, attempt_count "
+                "speaking_session_id, speaking_turn_id, explanation, review_status, is_passed, passed_at, attempt_count "
                 "FROM review_drills ORDER BY id;"
             ).fetchall()
             assert drills == [
-                (401, "listening", "cloze", 10, 101, None, None, None, "Listen for self-correction.", 1, "2026-12-09 12:00:00", 2),
-                (402, "writing", "cloze", None, None, 20, None, None, "Use academic collocation.", 0, None, 1),
-                (403, "speaking", "spoken_short_answer", None, None, None, 30, 301, "Keep fluency steady.", 1, "2026-12-09 12:30:00", 1),
+                (401, "listening", "cloze", 10, 101, None, None, None, "Listen for self-correction.", "passed", 1, "2026-12-09 12:00:00", 2),
+                (402, "writing", "cloze", None, None, 20, None, None, "Use academic collocation.", "retry", 0, None, 1),
             ]
 
             assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs WHERE id = 10;").fetchone() == (
@@ -1248,6 +1312,197 @@ class TestSchemaV91SlimMigration:
                 )
 
         assert snapshot(py_db) == snapshot(sw_db)
+
+
+class TestSchemaV11SpokenRetellMigration:
+    @staticmethod
+    def _build_v10_database(db_path: Path) -> None:
+        init_db(db_path)
+        with _open(db_path) as conn:
+            conn.execute("PRAGMA foreign_keys = OFF;")
+            conn.executescript(
+                _LEGACY_V10_REVIEW_DRILLS_DDL + """
+                INSERT INTO practice_logs (
+                    id, practiced_date, skill, test_name, raw_score, band_score, total_questions
+                ) VALUES
+                    (10, '2026-12-10', 'listening', '剑18 Test 4 Listening', 31, 7.0, 40),
+                    (11, '2026-12-10', 'reading', '剑18 Test 4 Reading', 30, 7.0, 40);
+
+                INSERT INTO question_items (id, log_id, q_num, part, user_answer, correct_answer, is_correct) VALUES
+                    (101, 10, 4, 1, 'Monday', 'Thursday', 0),
+                    (102, 11, 7, 1, 'rivers', 'wetlands', 0);
+
+                INSERT INTO writing_submissions (
+                    id, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall
+                ) VALUES (20, 'task2', 'C18 T4 W2', 'Prompt', 'Essay text body.', 265, 'graded', 6.5);
+
+                INSERT INTO speaking_sessions (
+                    id, practiced_date, topic_title, part_scope, status, band_overall
+                ) VALUES (30, '2026-12-10', 'C18-T4-P1 Study Habits', 'part1', 'graded', 6.5);
+
+                INSERT INTO speaking_turns (
+                    id, session_id, part, turn_order, examiner_question, user_transcript, model_answer_text
+                ) VALUES
+                    (301, 30, 1, 1, 'Do you prefer studying alone?', 'I prefer studying alone.', 'Honestly, I prefer studying on my own.'),
+                    (302, 30, 1, 2, 'Where do you usually study?', 'Usually in a quiet library.', 'I tend to study in the university library.');
+
+                -- Cloze row 1: passed (is_passed=1, attempt_count=2) -> review_status='passed'
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, log_id, question_item_id, sort_order, payload_json, explanation,
+                    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
+                ) VALUES (
+                    501, 'listening', 'cloze', 10, 101, 0,
+                    '{"blanks":[{"accepted_answers":["Thursday"],"answer":"Thursday","cue":"星期","index":1}],"schema_version":1,"stimulus":{"audio_end_sec":20,"audio_start_sec":10,"instruction":"","kind":"audio_clip","part":1,"source_mistake_ref":""},"template":"Opens on {{1}}."}',
+                    'Self-correction to Thursday.', 1, '2026-12-10 09:00:00', 2, '2026-12-10 09:00:00',
+                    '2026-12-10 08:00:00', '2026-12-10 09:00:00'
+                );
+
+                -- Cloze row 2: attempted but unpassed (is_passed=0, attempt_count=3) -> review_status='retry'
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, log_id, question_item_id, sort_order, payload_json, explanation,
+                    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
+                ) VALUES (
+                    502, 'reading', 'cloze', 11, 102, 0,
+                    '{"blanks":[{"accepted_answers":["wetlands"],"answer":"wetlands","cue":"生态区域","index":1}],"schema_version":1,"stimulus":{"block_ids":["p1-a"],"instruction":"","kind":"passage_block","part":1,"source_mistake_ref":""},"template":"Protected {{1}}."}',
+                    'Exact passage noun.', 0, NULL, 3, '2026-12-10 09:30:00',
+                    '2026-12-10 08:10:00', '2026-12-10 09:30:00'
+                );
+
+                -- Cloze row 3: untouched (is_passed=0, attempt_count=0) -> review_status='pending'
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, writing_submission_id, sort_order, payload_json, explanation,
+                    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
+                ) VALUES (
+                    503, 'writing', 'cloze', 20, 0,
+                    '{"blanks":[{"accepted_answers":["expanded rapidly"],"answer":"expanded rapidly","cue":"迅速扩张","index":1}],"schema_version":1,"stimulus":{"instruction":"","kind":"transfer_prompt","source_mistake_ref":""},"template":"Adoption has {{1}}."}',
+                    'Academic collocation.', 0, NULL, 0, NULL,
+                    '2026-12-10 08:20:00', '2026-12-10 08:20:00'
+                );
+
+                -- Legacy speaking spoken_short_answer rows (ids 504, 505) -> MUST be cleanly purged & sqlite_sequence preserved (>= 505)
+                INSERT INTO review_drills (
+                    id, skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order, payload_json, explanation,
+                    is_passed, passed_at, attempt_count, last_attempt_at
+                ) VALUES
+                    (504, 'speaking', 'spoken_short_answer', 30, 301, 0, '{"schema_version":1,"intent_zh":"旧版题1"}', 'Legacy 1', 1, '2026-12-10 10:00:00', 1, '2026-12-10 10:00:00'),
+                    (505, 'speaking', 'spoken_short_answer', 30, 302, 1, '{"schema_version":1,"intent_zh":"旧版题2"}', 'Legacy 2', 0, NULL, 0, NULL);
+
+                UPDATE settings SET value = '10.0' WHERE key = 'schema_version';
+                PRAGMA user_version = 1000;
+                """
+            )
+            conn.execute("PRAGMA foreign_keys = ON;")
+            conn.commit()
+            assert len(table_columns(conn, "review_drills")) == 17
+            assert conn.execute("SELECT COUNT(*) FROM review_drills;").fetchone()[0] == 5
+            assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_drills';").fetchone() == (505,)
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.close()
+
+    @pytest.mark.parametrize("runner", ["python", "swift"])
+    def test_v10_database_migrates_losslessly_to_v11_mapping_cloze_status_purging_legacy_speaking_and_preserving_sequence(
+        self, tmp_path: Path, runner: str
+    ) -> None:
+        db_path = tmp_path / f"v10_to_v11_{runner}.db"
+        self._build_v10_database(db_path)
+
+        if runner == "python":
+            init_db(db_path)
+            init_db(db_path)
+        else:
+            res1 = run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            assert res1.returncode == 0, f"Swift v10->v11 pass 1 failed: {res1.stdout}\n{res1.stderr}"
+            res2 = run_cli_raw(["db-health", "--db", str(db_path)], raw_input="", db_path=db_path)
+            assert res2.returncode == 0, f"Swift v10->v11 pass 2 failed: {res2.stdout}\n{res2.stderr}"
+
+        with _open(db_path) as conn:
+            assert conn.execute("PRAGMA integrity_check;").fetchall() == [("ok",)]
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
+            assert db_tables(conn) == set(EXPECTED_TABLES.keys())
+            assert table_columns(conn, "review_drills") == EXPECTED_TABLES["review_drills"]
+            assert db_indexes(conn) == EXPECTED_INDEXES
+
+            # Verify cloze rows preserved with exact review_status mapping and clean default v11 columns
+            rows = conn.execute(
+                """
+                SELECT id, skill, drill_kind, review_status, is_passed, passed_at, attempt_count, last_attempt_at,
+                       user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback
+                FROM review_drills
+                ORDER BY id;
+                """
+            ).fetchall()
+            assert rows == [
+                (501, "listening", "cloze", "passed", 1, "2026-12-10 09:00:00", 2, "2026-12-10 09:00:00", "", None, "", ""),
+                (502, "reading", "cloze", "retry", 0, None, 3, "2026-12-10 09:30:00", "", None, "", ""),
+                (503, "writing", "cloze", "pending", 0, None, 0, None, "", None, "", ""),
+            ]
+
+            # Legacy speaking sessions & turns remain untouched; only spoken_short_answer drills were purged
+            assert conn.execute("SELECT COUNT(*) FROM speaking_sessions WHERE id = 30;").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM speaking_turns WHERE session_id = 30;").fetchone()[0] == 2
+
+            # sqlite_sequence for review_drills MUST stay >= 505 so purged IDs are never reused
+            seq_val = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_drills';").fetchone()
+            assert seq_val is not None and seq_val[0] >= 505
+
+            # New CHECK constraint rejects spoken_short_answer and accepts spoken_retell with id > 505
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, payload_json) "
+                    "VALUES ('speaking', 'spoken_short_answer', 30, 301, '{}');"
+                )
+            new_id = conn.execute(
+                "INSERT INTO review_drills (skill, drill_kind, speaking_session_id, speaking_turn_id, payload_json) "
+                "VALUES ('speaking', 'spoken_retell', 30, 301, '{\"schema_version\":1,\"semantic_points_zh\":[\"偏好独自学习\"]}');"
+            ).lastrowid
+            assert new_id is not None and new_id > 505
+            conn.commit()
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+
+    def test_v10_to_v11_and_fresh_init_python_and_swift_produce_identical_schema_parity(self, tmp_path: Path) -> None:
+        # 1. Migrated v10 -> v11 parity
+        mig_py = tmp_path / "v11_mig_py.db"
+        mig_sw = tmp_path / "v11_mig_sw.db"
+        self._build_v10_database(mig_py)
+        mig_sw.write_bytes(mig_py.read_bytes())
+
+        init_db(mig_py)
+        res_mig = run_cli_raw("practice-logs", raw_input="", db_path=mig_sw)
+        assert res_mig.returncode == 0, f"Swift v10->v11 migration failed: {res_mig.stdout}\n{res_mig.stderr}"
+
+        # 2. Fresh v11 initialization parity
+        fresh_py = tmp_path / "v11_fresh_py.db"
+        fresh_sw = tmp_path / "v11_fresh_sw.db"
+        init_db(fresh_py)
+        res_fresh = run_cli_raw("practice-logs", raw_input="", db_path=fresh_sw)
+        assert res_fresh.returncode == 0, f"Swift fresh v11 init failed: {res_fresh.stdout}\n{res_fresh.stderr}"
+
+        def schema_snapshot(path: Path) -> tuple[dict[str, set[str]], set[str], int, str]:
+            with _open(path) as conn:
+                tables = sorted(db_tables(conn))
+                return (
+                    {t: table_columns(conn, t) for t in tables},
+                    db_indexes(conn),
+                    int(conn.execute("PRAGMA user_version;").fetchone()[0]),
+                    str(conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0]),
+                )
+
+        assert schema_snapshot(mig_py) == schema_snapshot(mig_sw)
+        assert schema_snapshot(fresh_py) == schema_snapshot(fresh_sw)
+        assert schema_snapshot(mig_py) == schema_snapshot(fresh_py)
+
+        # Verify identical migrated rows & sqlite_sequence between Python and Swift
+        with _open(mig_py) as c_py, _open(mig_sw) as c_sw:
+            q = (
+                "SELECT id, skill, drill_kind, review_status, is_passed, passed_at, attempt_count, "
+                "user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback "
+                "FROM review_drills ORDER BY id;"
+            )
+            assert c_py.execute(q).fetchall() == c_sw.execute(q).fetchall()
+            assert c_py.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_drills';").fetchone() == (505,)
+            assert c_sw.execute("SELECT seq FROM sqlite_sequence WHERE name = 'review_drills';").fetchone() == (505,)
 
 
 class TestDatabaseConcurrency:

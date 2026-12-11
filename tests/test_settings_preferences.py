@@ -70,6 +70,7 @@ struct PreferencesProbe {
         // 2. Disjoint scopes can legally share Space / Tab without conflict.
         require(cfg.binding(for: .toggleAudioPlayPause).displayText == "Space", "Listening play/pause default")
         require(cfg.binding(for: .holdToSpeak).displayText == "Space", "Speaking holdToSpeak default")
+        require(WorkbenchShortcutAction.holdToSpeak.title == "开始 / 停止录音", "Speaking holdToSpeak updated title")
         require(cfg.binding(for: .revealAnswer).displayText == "Space", "Clips revealAnswer default")
         require(cfg.binding(for: .switchBlank).displayText == "Tab", "Cloze switchBlank default")
         require(cfg.binding(for: .showHint).displayText == "Tab", "Clips showHint default")
