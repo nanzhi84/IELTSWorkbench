@@ -14,7 +14,7 @@
 ### 1.2 四页结构约束与窗口基线
 
 - **主窗口规格**：最小尺寸 `1024 × 680pt`（`MainWindowView`），顶部延展至窗口安全区，由固定宽 `200pt` 左侧栏与自适应主画布组成。
-- **固定四页导航**：侧栏严格限定 `总览`、`刷题`、`复盘`、`词句` 四个主页面；`复盘` 内置 `听力 / 阅读 / 写作 / 口语` 四分段（`口语` 只读），页面内部不再叠加二级导航栏。
+- **固定四页导航与底部设置**：侧栏顶部严格限定 `总览`、`刷题`、`复盘`、`词句` 四个主页面，底部固定提供 `设置` 入口；`复盘` 内置 `听力 / 阅读 / 写作 / 口语` 四分段（`口语` 只读），页面内部不再叠加二级导航栏。
 - **单向视图分层**：`app/Sources/Views/` 严格遵循 `DesignSystem <- Shared <- Review/Components <- Feature Views` 单向依赖；`DesignSystem/` 持有全部令牌与基础原语，功能视图禁止跨目录横向引用。
 
 ---
@@ -89,7 +89,7 @@
 
 | 语义场景 | 视觉表达规范 |
 |---|---|
-| **四科区分（总览趋势图与诊断图）** | 不为听/读/写/说分配 4 种彩色。当前选中科目趋势线使用 `accent`（`2pt`），其余 3 科使用 `chartMuted`（`1.5pt`），线尾直接标科目名并加 `canvas` 垫底防止与目标虚线相交；选中指标下方展示 `2pt × 24pt` 的 `accent` 短线。 |
+| **四科区分（总览趋势图与诊断图）** | 不为听/读/写/说分配 4 种彩色。当前选中科目趋势线使用 `accent`（`2pt`），其余 3 科使用 `chartMuted`（`1.5pt`），线尾直接标科目名并加 `canvas` 垫底防止与目标虚线相交；选中指标下方展示 `2pt × 24pt` 的 `accent` 短线。左下两张诊断水平柱图保持纯非交互展示（最高值柱条用 `accent`，其余柱条用 `chartMuted`，不设行尾右箭头且不触发点击跳转）。 |
 | **总分与单项达标状态** | 总览总分及作文/口语总分用 `focalTabular` + `accent`（待测时为 `inkSecondary`）。总览四科单项分低于当前阶段目标底线时用 `ink`（突出待提升短板），已达标时弱化为 `inkSecondary`。 |
 | **客观题正误与蒙对（`AnswerDiffView`）** | 正确作答使用 `body` + `inkSecondary`；错题误答使用 `DS.TextMark.deleted`（`inkSecondary` 配 `1px` 删除线），经 `arrowRight5` 连接 `bodyStrong` + `accent` 的正确答案；蒙对（`is_guessed`）使用 `DS.TextMark.guessed`（`1px` 虚下划线 `inkSecondary`）并保持行尾 `messageQuestion` 激活可见。 |
 | **写作与口语行内删改** | 删除片段使用 `DS.TextMark.deleted`（`inkSecondary` + 删除线），替换片段使用 `accent`，与客观题保持统一视觉语法。 |
@@ -136,7 +136,7 @@
 | `reviewSplitRatio` | `0.5` | 听力、阅读、写作、口语共享 `ReviewSplitContainer` 默认等分比例 |
 
 **关键对齐秩序约定**：
-- **总览响应式网格**：单栏 `48pt` 四周边距；顶部 5 指标列在净宽 `>= 900pt` 时列距 `48pt`，窄宽收紧至 `24pt`；下方主诊断栏自适应 + `48pt` 间距 + `280pt` 计划栏；主诊断栏宽度 `< 560pt` 时，左下两张诊断柱图自动由并排切换为纵向堆叠。
+- **总览响应式网格**：单栏 `48pt` 四周边距；顶部 5 指标列在净宽 `>= 900pt` 时列距 `48pt`，窄宽收紧至 `24pt`；下方主诊断栏自适应 + `48pt` 间距 + `280pt` 备考闭环栏（`已刷题 → 待复盘 → 词句巩固`，其中 `待复盘` 在固定高度内滚动）；主诊断栏宽度 `< 560pt` 时，左下两张纯非交互水平诊断柱图（最高值柱条 `accent`、其余 `chartMuted`，无尾部右箭头或点击跳转）自动由并排切换为纵向堆叠。
 - **客观题复盘左缘统一**：`QuestionReviewHeader` 移除前置状态图标列，每题从 `x = 0` 起排 `Q#`（`32pt` 等宽数字列）+ `AnswerDiffView`，下方诊断正文与同义替换表对齐同一 `x = 0` 排版主轴；`ViewThatFits` 在窄宽下自动将右侧错因芯片与操作簇折至次行。
 - **同义替换与表达升档对比表（`ReviewComparisonTable`）**：左侧 `2pt` `chartMuted` 垂直结构线 + `12pt` 间距；`ParaphraseTableLayout` 计算跨行共享左列宽度（上限 `44%`，含表头时最小 `48pt`，窗格宽度 `< 320pt` 退化为上下堆叠），中间 `16pt` `arrowRight5` 全表同轴对齐，行尾保留 `16pt` 槽位供悬停显示收入按钮。
 - **口语 Mode B 音频条等高对齐**：左右分栏 `50% / 50%`（最小宽 `380 / 380pt`），右栏 Meta 槽在左栏题干高度 `<= 72pt` 时镜像题干高度，保证左右两条 `64pt` `AudioPlayerBar` 顶边 `0px` 对齐。
@@ -157,13 +157,13 @@
 
 ### 4.4 图标系统（`Reicon`）与动效时序（`DS.Motion`）
 
-- **唯一图标源**：全应用禁止使用 `SF Symbols`（`Image(systemName:)`），全部图标由 `ReiconPaths.generated.swift`（基于 MIT 许可的 `reicon@1.2.6`）提供，现行注册 `35` 枚图标（`33` 枚 `stroke` 变体 + `2` 枚派生线形 `check` 与 `circleEmpty`），统一 `1.5pt` 圆头圆角纯描边渲染。
+- **唯一图标源**：全应用禁止使用 `SF Symbols`（`Image(systemName:)`），全部图标由 `ReiconPaths.generated.swift`（基于 MIT 许可的 `reicon@1.2.6`）提供，现行注册 `37` 枚图标（`35` 枚 `stroke` 变体 + `2` 枚派生线形 `check` 与 `circleEmpty`），统一 `1.5pt` 圆头圆角纯描边渲染。
 - **四档光学尺寸（`Reicon.OpticalSize`）**：
   - `.chevron`：`12pt` 透明框 / `11.5pt` 本体（菜单下拉、子菜单指示、跳转箭头）
   - `.inline`：`16pt` 透明框 / `14pt` 本体（行内文字按钮、菜单勾选槽、芯片前置图标、对比表箭头）
   - `.body`：`20pt` 透明框 / `15pt` 本体（与 `14pt` 正文同行的交互图标、勾选框、横幅与 Toast 图标）
   - `.standard`：`24pt` 透明框 / `18pt` 本体（侧栏导航、工具栏独立图标按钮、大号输入框图标）
-- **核心导航与动作图标绑定**：侧栏四页固定为 `总览`（`category`）、`刷题`（`edit`）、`复盘`（`clock2`）、`词句`（`frame5`）；行内「收入词句」统一使用 `frame5`；写作「原题」触发器使用 `textalignLeft`。
+- **核心导航与动作图标绑定**：侧栏主导航固定为 `总览`（`category`）、`刷题`（`edit`）、`复盘`（`clock2`）、`词句`（`frame5`），底部固定入口为 `设置`（`setting2`）；行内「收入词句」统一使用 `frame5`；写作「原题」触发器使用 `textalignLeft`。
 - **动效与按意图显示时序**：
   - 基础过渡：`hover = 0.10s`，`reveal = 0.12s`，`select = 0.14s`，选中滑块 `tabIndicatorAnimation` 采用 `timingCurve(0.22, 1.0, 0.36, 1.0)`（`0.18s`）；全部动效严格响应系统 `accessibilityReduceMotion`。
   - `IntentReveal`：淡入 `120ms`，指针离开后延迟 `600ms` 再以 `160ms` 淡出，接近带外扩 `48pt`；`ScrollReadingFocusCoordinator` 在滚动期抑止显隐，滚动停止 `150ms` 后激活位于视口上 `1/3` 处的阅读焦点行。
