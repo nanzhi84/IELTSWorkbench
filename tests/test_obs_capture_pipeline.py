@@ -953,7 +953,7 @@ struct CoordinatorStateMachineHarness {{
             observabilityRecorder: recorder,
             isActive: true,
             isPresentingSheet: false,
-            dismissalWatchdogNanoseconds: 120_000_000,
+            dismissalWatchdogNanoseconds: 250_000_000,
             postDismissDrainDelayNanoseconds: 15_000_000,
             onPresentDraft: {{ presented.append(($0, $1, $2)) }},
             onPendingCountChanged: {{ pendingCounts.append($0) }}
@@ -971,6 +971,7 @@ struct CoordinatorStateMachineHarness {{
         precondition(presented[0].2?.runId == "run-c16-p1" && coord.isPresentingSheet)
 
         coord.handleAutoCaptureDetected(draft: .objectiveTest(p2), fingerprint: p2.captureFingerprint, runContext: ctxP2)
+        await mustWait {{ coord.pendingQueueCount == 1 }}
         coord.handleAutoCaptureDetected(draft: .objectiveTest(p3), fingerprint: p3.captureFingerprint, runContext: ctxP3)
         await mustWait {{ coord.pendingQueueCount == 2 }}
         precondition(presented.count == 1)
@@ -1751,3 +1752,88 @@ process.stdout.write(JSON.stringify({
         assert getter["errors"] == live["errors"]
         assert "corrupt_selector_boom" in live["lastError"] or "swiper_stop_boom" in live["lastError"]
         assert ":" in live["lastError"]
+
+
+class TestCaptureStageTimingsAndDedupObservability:
+    def test_capture_stage_timings_dedup_counters_and_p99_summary(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "capture_stage_dedup.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct CaptureStageDedupHarness {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-cap-stage", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        let trace = ObsTraceContext.root()
+        recorder.recordCaptureStage(stage: .bridgeExtract, durationMs: 12.4, runId: "r1", pageKind: "listening", attemptGroupId: "ag1", trace: trace)
+        recorder.recordCaptureStage(stage: .parse, durationMs: 6.8, runId: "r1", pageKind: "listening", attemptGroupId: "ag1", trace: trace)
+        recorder.recordCaptureStage(stage: .mediaDownload, durationMs: 88.5, runId: "r1", pageKind: "listening", attemptGroupId: "ag1", trace: trace)
+        recorder.recordCaptureStage(stage: .dbCommit, durationMs: 3.2, runId: "r1", pageKind: "listening", attemptGroupId: "ag1", trace: trace)
+        recorder.recordCaptureStage(stage: .total, durationMs: 110.9, runId: "r1", pageKind: "listening", attemptGroupId: "ag1", trace: trace)
+        recorder.recordCaptureDedup(outcome: .skippedDuplicate, pageKind: "listening", fingerprint: "fp-1", matchKind: "exact_fingerprint", checkMs: 0.75, trace: trace)
+        recorder.recordCaptureDedup(outcome: .upgradedInPlace, pageKind: "listening", fingerprint: "fp-2", matchKind: "exact_fingerprint", checkMs: 1.25, trace: trace)
+        recorder.recordCaptureDedup(outcome: .rejectedLowerQuality, pageKind: "reading", fingerprint: "fp-3", matchKind: "content_digest", checkMs: 0.90, trace: trace)
+
+        for i in 1...4 {{
+            let outcome: ObsCaptureOutcome = i == 1 ? .saved : (i == 2 ? .upgraded : .skippedDuplicate)
+            let src = i == 4 ? "dom_fallback" : "api_split"
+            recorder.recordCaptureRun(ObsCaptureRunDraft(
+                runId: "r-cap-\\(i)",
+                sourceUrl: "https://liuxue.koolearn.com/ielts/listen/result/?id=\\(i)",
+                pageKind: "listening",
+                captureFingerprint: "fp-\\(i)",
+                outcome: outcome,
+                parseMs: Double(i) * 10.0,
+                mediaMs: Double(i) * 25.0,
+                dbMs: Double(i) * 2.0,
+                metaJSON: ObsCompactJSON.encodeDictionary(trace.metaFields()),
+                attemptGroupID: "ag-\\(i)",
+                parseSource: src
+            ))
+        }}
+        _ = await recorder.flushNow()
+        print(trace.traceId)
+    }}
+}}
+"""
+        trace_id = _run_swift(tmp_path, "capture_stage_dedup_harness", swift_code).strip()
+        assert trace_id.startswith("tr_")
+
+        perf_cap = run_cli_json(["obs-perf", "--db", str(db_path), "--kind", "capture"], db_path=db_path)
+        cap_metrics = {m["metric_name"]: m for m in perf_cap["by_category"]["capture"]}
+        for expected in (
+            "bridge_extract_ms", "parse_ms", "dedup_check_ms", "media_download_ms",
+            "db_commit_ms", "capture_total_ms", "capture_dup_suppressed_count", "capture_upgrade_count",
+        ):
+            assert expected in cap_metrics, f"Missing capture metric {expected}: {sorted(cap_metrics)}"
+        assert cap_metrics["capture_dup_suppressed_count"]["count"] == 2
+        assert cap_metrics["capture_upgrade_count"]["count"] == 1
+        assert cap_metrics["dedup_check_ms"]["p99"] >= cap_metrics["dedup_check_ms"]["p95"] >= cap_metrics["dedup_check_ms"]["p50"]
+
+        summary = run_cli_json(["obs-summary", "--db", str(db_path)], db_path=db_path)
+        cr = summary["capture_runs"]
+        assert cr["total_runs"] == 4
+        assert cr["upgrade_count"] == 1
+        assert cr["skipped_duplicate_count"] == 2
+        assert cr["dedup_hit_rate"] == pytest.approx(0.5, abs=1e-4)
+        assert cr["p99_parse_ms"] == pytest.approx(40.0, abs=1e-3)
+        assert cr["p99_media_ms"] == pytest.approx(100.0, abs=1e-3)
+        assert cr["p99_db_ms"] == pytest.approx(8.0, abs=1e-3)
+        assert cr["by_parse_source"] == {"api_split": 3, "dom_fallback": 1}
+
+        ux = summary["ux_telemetry"]
+        assert ux["capture_dedup_by_outcome"] == {
+            "skipped_duplicate": 1, "upgraded_in_place": 1, "rejected_lower_quality": 1
+        }
+
+        timeline = run_cli_json(["obs-trace", "--db", str(db_path), "--trace-id", trace_id], db_path=db_path)
+        assert timeline["trace_id"] == trace_id
+        sources = {e["source"] for e in timeline["entries"]}
+        assert sources == {"ui_event", "perf_sample", "capture_run"}
+        assert timeline["entry_count"] >= 12

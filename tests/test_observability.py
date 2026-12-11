@@ -793,6 +793,8 @@ class TestTrueReadOnlyCLIContract:
                 ["obs-audit", "--db", str(db_path)],
                 ["obs-summary", "--db", str(db_path)],
                 ["obs-perf", "--db", str(db_path)],
+                ["obs-slo", "--db", str(db_path)],
+                ["obs-trace", "--db", str(db_path), "--trace-id", "tr_ro_probe"],
                 ["db-health", "--db", str(db_path)],
                 ["db-stats", "--db", str(db_path)],
                 ["obs-events", "--db", str(db_path)],
@@ -809,6 +811,8 @@ class TestTrueReadOnlyCLIContract:
             assert results["obs-audit"]["total_runs_scanned"] == 1
             assert results["obs-summary"]["ui_events"]["total_events"] == 1
             assert results["obs-perf"]["total_samples"] == 1
+            assert results["obs-slo"]["overall_status"] in ("healthy", "warning", "critical", "no_data")
+            assert results["obs-trace"]["trace_id"] == "tr_ro_probe" and results["obs-trace"]["entry_count"] == 0
             assert results["db-health"]["is_read_only"] is True
             assert results["db-health"]["quick_check_ok"] is True
             assert results["db-stats"]["backfill_count"] == 0
@@ -830,6 +834,8 @@ class TestTrueReadOnlyCLIContract:
             ["obs-audit", "--db", str(missing_db)],
             ["obs-summary", "--db", str(missing_db)],
             ["obs-perf", "--db", str(missing_db)],
+            ["obs-slo", "--db", str(missing_db)],
+            ["obs-trace", "--db", str(missing_db), "--trace-id", "tr_missing"],
             ["db-health", "--db", str(missing_db)],
             ["db-stats", "--db", str(missing_db)],
             ["obs-events", "--db", str(missing_db)],
@@ -917,7 +923,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert help_a["command_count"] == help_b["command_count"] and help_a["command_count"] >= 20
         cmd_by_name = {c["name"]: c for c in help_a["commands"]}
         for ro_name in (
-            "db-health", "db-stats", "obs-audit", "obs-summary", "obs-perf",
+            "db-health", "db-stats", "obs-audit", "obs-summary", "obs-perf", "obs-slo", "obs-trace",
             "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture", "obs-crash-reports", "obs-audit-draft",
             "review-drills-inspect",
         ):
@@ -1559,7 +1565,6 @@ struct V91UIMetaProbe {{
                 "SELECT turn_feedback, analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)
             ).fetchone()
 
-        # Writing: compact JSON, all 7 dead key groups stripped, sentences[*].paragraph_index strictly preserved
         assert "\n" not in raw_writing and ": " not in raw_writing
         w_obj = json.loads(raw_writing)
         assert raw_writing == json.dumps(w_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -1569,7 +1574,6 @@ struct V91UIMetaProbe {{
         assert all("role_label" not in p and "role_kind" not in p for p in w_obj["model_essay"]["paragraphs"])
         assert [s["paragraph_index"] for s in w_obj["sentences"]] == [1, 2]
 
-        # Speaking: compact JSON, code_tokens stripped while score retained, zero double-stored Markdown
         assert sp_summary == "" and turn_fb == ""
         assert "\n" not in raw_speaking and ": " not in raw_speaking
         assert "\n" not in raw_turn_analysis and ": " not in raw_turn_analysis
@@ -1577,3 +1581,361 @@ struct V91UIMetaProbe {{
         assert raw_speaking == json.dumps(s_obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         assert all("code_tokens" not in c for c in s_obj["criteria"])
         assert [c["score"] for c in s_obj["criteria"]] == [6.5, 6.0, 6.5, 6.5]
+
+
+class TestStage2ComprehensiveObservability:
+    def test_trace_span_correlation_parent_child_ring_buffer_and_obs_trace_cli(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "trace_spans.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct TraceSpanProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-trace-1", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let rootSpan = recorder.startTrace(name: "open_review_screen", kind: .navigation, attributes: ["tab": "review"])
+        let trace = rootSpan.context
+        recorder.recordUIEvent(
+            type: .screenImpression, entityType: "screen", entityId: "review_listening",
+            durationMs: 420, trace: trace, meta: ["segment": "listening"]
+        )
+        let dbValue: Int = recorder.measureSpan(
+            "fetch_listening_log", kind: .dbQuery, metricName: ObsPerfMetricName.dbQueryMs,
+            parent: trace, attributes: ["table": "practice_logs"]
+        ) {{
+            usleep(4_000)
+            return 42
+        }}
+        precondition(dbValue == 42)
+        let renderVal: String = await recorder.measureAsyncSpan(
+            "render_review_split", kind: .viewRender, metricName: ObsPerfMetricName.viewRenderMs,
+            parent: trace, attributes: ["pane": "split"]
+        ) {{
+            try? await Task.sleep(nanoseconds: 5_000_000)
+            return "rendered"
+        }}
+        precondition(renderVal == "rendered")
+
+        let childSlow = rootSpan.child(name: "slow_fallback_op", kind: .custom)
+        childSlow.setAttribute("reason", "synthetic_slow")
+        _ = childSlow.end(status: .error, attributes: ["detail": "token=secret_123"])
+        _ = rootSpan.end(status: .ok)
+
+        let recent = recorder.recentSpans(limit: 10)
+        precondition(recent.count == 4, "Expected 4 recent spans, got \\(recent.count)")
+        let slowOps = recorder.recentSlowOperations(limit: 10)
+        precondition(slowOps.count == 1 && slowOps[0].name == "slow_fallback_op" && slowOps[0].status == "error")
+        precondition(!(slowOps[0].attributes?["detail"] ?? "").contains("secret_123"))
+        precondition(recent.allSatisfy {{ $0.trace_id == trace.traceId }})
+        let children = recent.filter {{ $0.parent_span_id == trace.spanId }}
+        precondition(children.count == 3, "Expected 3 child spans linked to root spanId")
+
+        _ = await recorder.flushNow()
+        let stats = await recorder.stats()
+        precondition(stats.recent_spans_count == 4 && stats.total_flushed_count >= 5)
+        print(trace.traceId)
+    }}
+}}
+"""
+        trace_id = compile_and_run_swift(
+            tmp_path, "trace_span_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        ).strip()
+        assert trace_id.startswith("tr_")
+
+        events = _obs("obs-events", db_path, None, "--trace-id", trace_id)
+        assert events["count"] == 1
+        assert events["events"][0]["event_type"] == "screen_impression"
+
+        timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id)
+        assert timeline["trace_id"] == trace_id
+        assert timeline["entry_count"] == 5
+        assert timeline["span_count"] == 5
+        assert timeline["error_count"] == 1
+        names = {e["name"] for e in timeline["entries"]}
+        assert {"screen_impression", "open_review_screen", "fetch_listening_log", "render_review_split", "slow_fallback_op"} == names
+
+        other_timeline = _obs("obs-trace", db_path, None, "--trace-id", trace_id + "_other")
+        assert other_timeline["entry_count"] == 0
+
+    def test_ux_telemetry_optimistic_rollback_edge_states_and_summary_aggregation(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "ux_telemetry.db"
+        init_db(db_path, timeout=15.0)
+
+        empty_summary = _obs("obs-summary", db_path)
+        assert "ux_telemetry" not in empty_summary
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct UXTelemetryProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-ux-1", flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+        let trace = ObsTraceContext.root()
+        recorder.recordScreenImpression(screen: "dashboard", tab: "dashboard", dwellMs: 2400, trace: trace)
+        recorder.recordScreenImpression(screen: "dashboard", tab: "dashboard", dwellMs: 3600, trace: trace)
+        recorder.recordScreenImpression(screen: "review_reading", tab: "review", segment: "reading", dwellMs: 9000, trace: trace)
+        recorder.recordFunnelTransition(from: .dashboard, to: .practice, trigger: "cta_button", trace: trace)
+        recorder.recordFunnelTransition(from: .practice, to: .capture, trigger: "auto_capture", trace: trace)
+        recorder.recordFunnelTransition(from: .review, to: .drill, trigger: "start_drill", trace: trace)
+        recorder.recordFunnelTransition(from: .review, to: .clipSprint, trigger: "start_sprint", trace: trace)
+        recorder.recordOptimisticUpdate(
+            action: "toggle_guessed", entityType: "question_item", entityId: "q:12",
+            outcome: .committed, durationMs: 1.8, trace: trace
+        )
+        recorder.recordOptimisticUpdate(
+            action: "save_note", entityType: "study_clip", entityId: "clip:9",
+            outcome: .committed, durationMs: 2.2, trace: trace
+        )
+        recorder.recordOptimisticUpdate(
+            action: "save_note", entityType: "study_clip", entityId: "clip:10",
+            outcome: .rolledBack, durationMs: 14.5, errorCategory: .database,
+            errorMessage: "SQLITE_BUSY on token=secret_xyz", trace: trace
+        )
+        recorder.recordEdgeState(kind: .emptyDB, screen: "dashboard", detail: "first_launch")
+        recorder.recordEdgeState(kind: .permissionDenied, screen: "spoken_drill", detail: "mic_denied")
+        recorder.recordErrorAndRecovery(
+            category: .media, source: "audio_player", code: "file_missing",
+            message: "Audio file missing", recovery: .fallback
+        )
+        recorder.recordUIEvent(type: .settingsChange, entityType: "settings", entityId: "target_overall")
+        _ = await recorder.flushNow()
+        let errs = recorder.recentErrorEvents(limit: 10)
+        precondition(errs.contains {{ $0.source == "optimistic:study_clip" && !$0.message.contains("secret_xyz") }})
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "ux_telemetry_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        )
+        assert out.strip() == "OK"
+
+        summary = _obs("obs-summary", db_path)
+        ux = summary["ux_telemetry"]
+        screens = {s["screen"]: s for s in ux["screen_impressions"]}
+        assert screens["dashboard"]["impressions"] == 2
+        assert screens["dashboard"]["total_dwell_ms"] == 6000
+        assert screens["dashboard"]["avg_dwell_ms"] == pytest.approx(3000.0)
+        assert screens["review_reading"]["total_dwell_ms"] == 9000
+        assert ux["funnel_transitions"] == {
+            "dashboard->practice": 1, "practice->capture": 1, "review->drill": 1, "review->clip_sprint": 1
+        }
+        assert ux["optimistic_total"] == 3
+        assert ux["optimistic_committed"] == 2
+        assert ux["optimistic_rolled_back"] == 1
+        assert ux["optimistic_rollback_rate"] == pytest.approx(1 / 3, abs=1e-4)
+        assert ux["edge_state_counts"] == {"empty_db": 1, "permission_denied": 1}
+        assert ux["error_by_category"]["media"] == 1
+        assert ux["recovery_by_action"]["fallback"] == 1
+        assert ux["settings_change_count"] == 1
+
+        perf = _obs("obs-perf", db_path, None, "--kind", "fluidity")
+        fl_metrics = {m["metric_name"]: m for m in perf["by_category"]["fluidity"]}
+        assert fl_metrics["optimistic_commit_ms"]["count"] == 2
+        assert fl_metrics["optimistic_rollback_ms"]["count"] == 1
+
+    def test_query_cache_tracker_disk_growth_and_p99_perf_metrics(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "query_cache_p99.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct QueryCachePerfProbe {{
+    static func main() async throws {{
+        ObsQueryRuntimeTracker.shared.reset()
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-perf-p99", flushBatchSize: 200, flushIntervalSeconds: 60.0
+        )
+
+        for i in 1...100 {{
+            recorder.recordNavigationLatency(from: "dashboard", to: "review", durationMs: Double(i))
+        }}
+        recorder.recordViewRender(view: "ListeningReviewView", durationMs: 8.0, minThresholdMs: 16.0)
+        recorder.recordViewRender(view: "ListeningReviewView", durationMs: 24.5, minThresholdMs: 16.0)
+        recorder.recordScrollHitch(view: "VocabClipsView", durationMs: 41.2)
+        recorder.recordDatabaseQuery(operation: "SELECT * FROM practice_logs", durationMs: 1.5)
+        recorder.recordDatabaseQuery(operation: "SELECT * FROM study_clips WHERE token='abc'", durationMs: 125.0)
+        recorder.recordDatabaseQuery(operation: "saveCaptureDraft", durationMs: 140.0, isTransaction: true)
+
+        ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: true)
+        ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: true)
+        ObsQueryRuntimeTracker.shared.recordPreparedStatement(hit: false)
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: true)
+        ObsQueryRuntimeTracker.shared.recordReadCache(hit: false, eviction: true)
+        ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
+
+        let qcSnap = ObsQueryRuntimeTracker.shared.snapshot()
+        precondition(qcSnap.total_queries == 2 && qcSnap.slow_query_count == 1)
+        precondition(qcSnap.total_transactions == 1 && qcSnap.slow_transaction_count == 1)
+        precondition(qcSnap.recent_slow_queries.count == 2)
+        precondition(!qcSnap.recent_slow_queries.contains {{ $0.sql_preview.contains("abc") }})
+        for cache in qcSnap.caches {{
+            recorder.recordCacheHitRate(cacheName: cache.cache_name, hits: cache.hits, misses: cache.misses, evictions: cache.evictions)
+        }}
+
+        let s1 = RuntimePerfSampler.shared.sampleDatabaseStorage(databasePath: db.databasePath, sessionId: recorder.sessionId)
+        recorder.recordPerfSamples(s1.drafts)
+        try db.updateSetting(key: "growth_probe", value: String(repeating: "x", count: 8192))
+        let s2 = RuntimePerfSampler.shared.sampleDatabaseStorage(databasePath: db.databasePath, sessionId: recorder.sessionId)
+        recorder.recordPerfSamples(s2.drafts)
+        let cp = try db.checkpointWALPassive()
+        recorder.recordWALCheckpoint(result: cp, durationMs: 3.4)
+
+        _ = await recorder.flushNow()
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "query_cache_perf_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        )
+        assert out.strip() == "OK"
+
+        perf_fl = _obs("obs-perf", db_path, None, "--kind", "fluidity")
+        fl_map = {m["metric_name"]: m for m in perf_fl["by_category"]["fluidity"]}
+        nav = fl_map["nav_switch_ms"]
+        assert (nav["count"], nav["p50"], nav["p95"], nav["p99"]) == (100, 50.0, 95.0, 99.0)
+        assert fl_map["view_render_ms"]["count"] == 1
+        assert fl_map["scroll_hitch_ms"]["count"] == 1
+
+        perf_db = _obs("obs-perf", db_path, None, "--kind", "database")
+        db_map = {m["metric_name"]: m for m in perf_db["by_category"]["database"]}
+        assert db_map["db_query_ms"]["count"] == 2
+        assert db_map["db_transaction_ms"]["count"] == 1
+        assert db_map["db_checkpoint_ms"]["count"] == 1
+
+        perf_cache = _obs("obs-perf", db_path, None, "--kind", "cache")
+        c_map = {m["metric_name"]: m for m in perf_cache["by_category"]["cache"]}
+        assert c_map["prepared_stmt_hit_rate"]["latest"] == pytest.approx(0.667, abs=0.002)
+        assert c_map["read_cache_hit_rate"]["latest"] == pytest.approx(0.75, abs=0.002)
+        assert c_map["media_cache_hit_rate"]["latest"] == pytest.approx(1.0, abs=0.001)
+
+    def test_recorder_backpressure_overflow_priority_and_self_health_metrics(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "backpressure.db"
+        init_db(db_path, timeout=15.0)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+
+@main
+struct BackpressureProbe {{
+    static func main() async throws {{
+        let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+        let epoch0 = db.currentMutationEpoch
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-bp", flushBatchSize: 50, flushIntervalSeconds: 60.0, maxBufferedItems: 50
+        )
+        for i in 0..<65 {{
+            recorder.recordUIEvent(type: .questionClick, entityType: "question", entityId: "q:\\(i)")
+        }}
+        _ = await recorder.flushNow()
+        let stats = await recorder.stats()
+        precondition(stats.dropped_overflow_count > 0, "Expected overflow drops > 0")
+        precondition(stats.backpressure_events_count > 0, "Expected backpressure count > 0")
+        precondition(stats.total_enqueued_count == 65, "Expected total_enqueued_count == 65, got \\(stats.total_enqueued_count)")
+        precondition(stats.peak_buffered_count <= 50)
+        precondition(stats.buffered_count == 0 && !stats.is_timer_scheduled)
+        precondition(db.currentMutationEpoch == epoch0)
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "backpressure_probe", swift_code, modules=("IELTSData",), parse_as_library=True, run_timeout=25.0
+        )
+        assert out.strip() == "OK"
+
+        perf_stab = _obs("obs-perf", db_path, None, "--kind", "stability")
+        stab_map = {m["metric_name"]: m for m in perf_stab["by_category"]["stability"]}
+        assert "obs_dropped_overflow" in stab_map
+        assert "obs_backpressure_count" in stab_map
+
+    def test_obs_slo_evaluation_healthy_warning_critical_and_no_data(self, tmp_path: Path) -> None:
+        empty_db = tmp_path / "slo_empty.db"
+        init_db(empty_db, timeout=15.0)
+        empty_slo = _obs("obs-slo", empty_db)
+        assert empty_slo["overall_status"] == "healthy"
+        assert empty_slo["no_data_count"] >= 4
+        assert empty_slo["critical_count"] == 0
+
+        healthy_db = tmp_path / "slo_healthy.db"
+        init_db(healthy_db, timeout=15.0)
+        _obs("obs-record-batch", healthy_db, {
+            "session_id": "sess-slo-ok",
+            "ui_events": [
+                {"event_type": "optimistic_update", "entity_type": "study_clip", "entity_id": "1",
+                 "meta_json": json.dumps({"action": "note", "outcome": "committed"})},
+            ],
+            "capture_runs": [
+                {"run_id": "r-ok-1", "source_url": "https://ielts.koolearn.com/r/1", "page_kind": "reading",
+                 "outcome": "saved", "parse_ms": 8.0, "media_ms": 15.0, "db_ms": 2.0, "anomalies_json": "[]",
+                 "attempt_group_id": "ag-ok-1", "parse_source": "api_split"},
+            ],
+            "perf_samples": [
+                {"sample_kind": "launch", "metric_name": "tti_ms", "value": 180.0, "unit": "ms"},
+                {"sample_kind": "launch", "metric_name": "warm_resume_ms", "value": 4.2, "unit": "ms"},
+                {"sample_kind": "cache", "metric_name": "read_cache_hit_rate", "value": 0.94, "unit": "ratio"},
+            ],
+            "spans": [
+                {"trace_id": "tr_slo_1", "span_id": "sp_slo_1", "name": "dashboard_load", "kind": "view_render",
+                 "duration_ms": 9.5, "metric_name": "view_render_ms"},
+            ],
+        })
+        h_slo = _obs("obs-slo", healthy_db)
+        assert h_slo["overall_status"] == "healthy"
+        assert h_slo["critical_count"] == 0 and h_slo["warning_count"] == 0
+        assert h_slo["cache_hit_rates"]["read_cache_hit_rate"] == pytest.approx(0.94, abs=1e-4)
+        assert len(h_slo["latency_highlights"]) >= 3
+
+        degraded_db = tmp_path / "slo_degraded.db"
+        init_db(degraded_db, timeout=15.0)
+        _obs("obs-record-batch", degraded_db, {
+            "session_id": "sess-slo-bad",
+            "ui_events": [
+                {"event_type": "optimistic_update", "entity_type": "study_clip", "entity_id": "1",
+                 "meta_json": json.dumps({"action": "note", "outcome": "rolled_back"})},
+                {"event_type": "ui_error", "entity_type": "db", "entity_id": "write_fail",
+                 "meta_json": json.dumps({"category": "database"})},
+            ],
+            "capture_runs": [
+                {"run_id": "r-bad-1", "source_url": "https://ielts.koolearn.com/r/1", "page_kind": "reading",
+                 "outcome": "parse_error", "error_code": "invalid_json", "attempt_group_id": "ag-bad-1"},
+                {"run_id": "r-reg-1", "source_url": "https://ielts.koolearn.com/r/2", "page_kind": "writing",
+                 "outcome": "upgraded", "richness_before": 250, "richness_after": 90, "attempt_group_id": "ag-bad-2"},
+            ],
+            "perf_samples": [
+                {"sample_kind": "launch", "metric_name": "tti_ms", "value": 920.0, "unit": "ms"},
+                {"sample_kind": "fluidity", "metric_name": "hang_ms", "value": 640.0, "unit": "ms"},
+                {"sample_kind": "stability", "metric_name": "obs_dropped_overflow", "value": 5.0, "unit": "count"},
+            ],
+        })
+        d_slo = _obs("obs-slo", degraded_db)
+        assert d_slo["overall_status"] == "critical"
+        assert d_slo["critical_count"] >= 4
+        by_id = {c["id"]: c["status"] for c in d_slo["checks"]}
+        assert by_id["cold_launch_tti"] == "critical"
+        assert by_id["main_thread_fluidity"] == "critical"
+        assert by_id["capture_regressions"] == "critical"
+        assert by_id["optimistic_reliability"] == "critical"
+        assert by_id["recorder_self_health"] == "critical"
+        assert d_slo["dropped_overflow_total"] == 5
+        assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)

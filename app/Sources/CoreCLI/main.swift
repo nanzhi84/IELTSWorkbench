@@ -77,12 +77,14 @@ private struct JSONInput {
     }
 
     func str(_ k: String) -> String? { raw[k] as? String }
+    func nonEmptyStr(_ k: String) -> String? { str(k).map(trim).flatMap { $0.isEmpty ? nil : $0 } }
     func reqStr(_ k: String) throws -> String { try req(k, str(k)) }
     func bool(_ k: String) -> Bool? { (raw[k] as? NSNumber).flatMap { Self.isBool($0) ? $0.boolValue : nil } }
     func reqBool(_ k: String) throws -> Bool { try req(k, bool(k)) }
     func dbl(_ k: String) -> Double? { Self.num(raw[k])?.doubleValue }
     func reqDbl(_ k: String) throws -> Double { try req(k, dbl(k)) }
     func int64(_ k: String) -> Int64? { Self.num(raw[k]).flatMap { $0.doubleValue.rounded() == $0.doubleValue ? $0.int64Value : nil } }
+    func uint64(_ k: String) -> UInt64? { Self.num(raw[k])?.uint64Value }
     func reqInt64(_ k: String) throws -> Int64 { try req(k, int64(k)) }
     func int(_ k: String) -> Int? { int64(k).flatMap(Int.init(exactly:)) }
     func reqInt(_ k: String) throws -> Int { try req(k, int(k)) }
@@ -155,8 +157,22 @@ private struct CLIFlags {
         return parsed
     }
 
+    static let obsWindowFlags: Set<String> = ["db", "since", "until", "session-id"]
+
     func str(_ key: String) -> String? { values[key] }
     func flag(_ key: String) -> Bool { bools.contains(key) }
+    func openDB(readOnly: Bool = false) throws -> DatabaseManager {
+        try DatabaseManager(path: expandOptionalPath(str("db")), readOnly: readOnly)
+    }
+    func enumFlag<E: RawRepresentable & CaseIterable>(_ key: String, as _: E.Type) throws -> String? where E.RawValue == String {
+        guard let raw = values[key] else { return nil }
+        let norm = trim(raw).lowercased()
+        guard !norm.isEmpty, let parsed = E(rawValue: norm) else {
+            let allowed = E.allCases.map(\.rawValue).joined(separator: ", ")
+            throw CLIError.invalidArgument("Invalid --\(key) '\(raw)'. Allowed values: \(allowed)")
+        }
+        return parsed.rawValue
+    }
     func num<T: FixedWidthInteger>(_ key: String, as _: T.Type, min minVal: T? = nil) throws -> T? {
         guard let raw = values[key] else { return nil }
         guard let v = T(raw), minVal.map({ v >= $0 }) ?? true else {
@@ -662,10 +678,9 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
     try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: tempDir) }
 
-    let expand: (String?) -> String? = { $0.map(trim).flatMap { $0.isEmpty ? nil : ($0 as NSString).expandingTildeInPath } }
-    let envPath = expand(ProcessInfo.processInfo.environment["IELTS_DB_PATH"]).flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
+    let envPath = expandOptionalPath(ProcessInfo.processInfo.environment["IELTS_DB_PATH"]).flatMap { fm.fileExists(atPath: $0) ? $0 : nil }
     let syntheticPath = tempDir.appendingPathComponent("synthetic_stress.db").path
-    let targetDbPath = expand(flags.str("db")) ?? envPath ?? syntheticPath
+    let targetDbPath = expandOptionalPath(flags.str("db")) ?? envPath ?? syntheticPath
     if targetDbPath == syntheticPath {
         try benchSeedSyntheticSQLiteDatabase(at: targetDbPath, clipCount: 500, logCount: 60, attemptsPerLog: 34)
     }
@@ -806,72 +821,61 @@ private func runBenchmarkSubcommand(args: [String]) throws -> JSONVal {
 
 private func targetTableName(for targetType: String) -> String {
     switch targetType {
-    case "practice_log": return "practice_logs"
-    case "writing_submission": return "writing_submissions"
-    case "speaking_session": return "speaking_sessions"
-    default: return targetType
+    case "practice_log": "practice_logs"
+    case "writing_submission": "writing_submissions"
+    case "speaking_session": "speaking_sessions"
+    default: targetType
     }
 }
 
 private func decodeReviewDrillDrafts(from rawValue: Any?, fieldName: String) throws -> [ReviewDrillDraft] {
-    guard let list = rawValue as? [Any] else {
-        throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.")
+    guard let list = rawValue as? [Any] else { throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.") }
+    func validateEnumField<E: RawRepresentable>(
+        _ dict: [String: Any], idx: Int, key: String, expected: String, type: E.Type
+    ) throws where E.RawValue == String {
+        guard let raw = dict[key], !(raw is NSNull) else { return }
+        guard let s = raw as? String else { throw CLIError.invalidArgument("\(fieldName)[\(idx)].\(key) must be a string.") }
+        let norm = trim(s).lowercased()
+        if !norm.isEmpty && E(rawValue: norm) == nil {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)].\(key) '\(s)' is invalid (expected \(expected)).")
+        }
     }
     for (idx, elem) in list.enumerated() {
         guard let dict = elem as? [String: Any] else {
             throw CLIError.invalidArgument("\(fieldName)[\(idx)] must be a JSON object.")
         }
-        if let rawSkill = dict["skill"], !(rawSkill is NSNull) {
-            guard let s = rawSkill as? String else {
-                throw CLIError.invalidArgument("\(fieldName)[\(idx)].skill must be a string.")
-            }
-            let normalized = trim(s).lowercased()
-            if !normalized.isEmpty && ReviewDrillSkill(rawValue: normalized) == nil {
-                throw CLIError.invalidArgument(
-                    "\(fieldName)[\(idx)].skill '\(s)' is invalid (expected listening|reading|writing|speaking)."
-                )
-            }
-        }
-        if let rawKind = dict["drill_kind"], !(rawKind is NSNull) {
-            guard let s = rawKind as? String else {
-                throw CLIError.invalidArgument("\(fieldName)[\(idx)].drill_kind must be a string.")
-            }
-            let normalized = trim(s).lowercased()
-            if !normalized.isEmpty && ReviewDrillKind(rawValue: normalized) == nil {
-                throw CLIError.invalidArgument(
-                    "\(fieldName)[\(idx)].drill_kind '\(s)' is invalid (expected cloze|spoken_retell)."
-                )
-            }
-        }
+        try validateEnumField(dict, idx: idx, key: "skill", expected: "listening|reading|writing|speaking", type: ReviewDrillSkill.self)
+        try validateEnumField(dict, idx: idx, key: "drill_kind", expected: "cloze|spoken_retell", type: ReviewDrillKind.self)
     }
-    let arrData = try JSONSerialization.data(withJSONObject: list)
-    return try cliJSONDecoder.decode([ReviewDrillDraft].self, from: arrData)
+    return try cliJSONDecoder.decode([ReviewDrillDraft].self, from: try JSONSerialization.data(withJSONObject: list))
 }
 
 private func parseOptionalJSONInt64(_ inp: JSONInput, key: String) throws -> Int64? {
     guard let raw = inp.raw[key], !(raw is NSNull) else { return nil }
     if let v = inp.int64(key) { return v }
-    if let s = raw as? String {
-        let trimmed = trim(s)
-        if !trimmed.isEmpty, let v = Int64(trimmed) { return v }
-    }
+    if let s = raw as? String, !trim(s).isEmpty, let v = Int64(trim(s)) { return v }
     throw CLIError.invalidArgument("Invalid integer value for '\(key)'.")
 }
 
+private func parseFlagDrillTarget(_ flags: CLIFlags, errorMessage: String) throws -> ReviewDrillTarget? {
+    let list: [ReviewDrillTarget] = [
+        try flags.int64("log-id").map(ReviewDrillTarget.practiceLog),
+        try flags.int64("writing-id").map(ReviewDrillTarget.writingSubmission),
+        try flags.int64("speaking-id").map(ReviewDrillTarget.speakingSession),
+    ].compactMap { $0 }
+    guard list.count <= 1 else { throw CLIError.invalidArgument(errorMessage) }
+    return list.first
+}
+
 private func parseReviewDrillTargetFromObject(_ inp: JSONInput) throws -> ReviewDrillTarget? {
-    var candidates: [ReviewDrillTarget] = []
-    if let logId = try parseOptionalJSONInt64(inp, key: "log_id") {
-        candidates.append(.practiceLog(logId))
-    }
-    if let writingId = try parseOptionalJSONInt64(inp, key: "writing_submission_id") {
-        candidates.append(.writingSubmission(writingId))
-    }
-    if let speakingId = try parseOptionalJSONInt64(inp, key: "speaking_session_id") {
-        candidates.append(.speakingSession(speakingId))
-    }
-    let hasTargetType = inp.raw["target_type"].map { !($0 is NSNull) } ?? false
-    let hasRecordId = inp.raw["record_id"].map { !($0 is NSNull) } ?? false
-    if hasTargetType || hasRecordId {
+    var candidates: [ReviewDrillTarget] = [
+        try parseOptionalJSONInt64(inp, key: "log_id").map(ReviewDrillTarget.practiceLog),
+        try parseOptionalJSONInt64(inp, key: "writing_submission_id").map(ReviewDrillTarget.writingSubmission),
+        try parseOptionalJSONInt64(inp, key: "speaking_session_id").map(ReviewDrillTarget.speakingSession),
+    ].compactMap { $0 }
+    let hasType = inp.raw["target_type"].map { !($0 is NSNull) } ?? false
+    let hasId = inp.raw["record_id"].map { !($0 is NSNull) } ?? false
+    if hasType || hasId {
         guard let rawType = inp.str("target_type").map(trim), !rawType.isEmpty else {
             throw CLIError.invalidArgument("Field 'target_type' must be a non-empty string when 'record_id' is provided.")
         }
@@ -879,232 +883,156 @@ private func parseReviewDrillTargetFromObject(_ inp: JSONInput) throws -> Review
             throw CLIError.invalidArgument("Field 'record_id' is required when 'target_type' is provided.")
         }
         switch rawType.lowercased() {
-        case "practice_log", "log":
-            candidates.append(.practiceLog(rid))
-        case "writing_submission", "writing":
-            candidates.append(.writingSubmission(rid))
-        case "speaking_session", "speaking":
-            candidates.append(.speakingSession(rid))
-        default:
-            throw CLIError.invalidArgument(
-                "Invalid target_type '\(rawType)' (expected practice_log|writing_submission|speaking_session)."
-            )
+        case "practice_log", "log": candidates.append(.practiceLog(rid))
+        case "writing_submission", "writing": candidates.append(.writingSubmission(rid))
+        case "speaking_session", "speaking": candidates.append(.speakingSession(rid))
+        default: throw CLIError.invalidArgument("Invalid target_type '\(rawType)' (expected practice_log|writing_submission|speaking_session).")
         }
     }
     if let nested = inp.dict("target") {
-        if let nestedTarget = try parseReviewDrillTargetFromObject(nested) {
-            candidates.append(nestedTarget)
-        } else {
+        guard let t = try parseReviewDrillTargetFromObject(nested) else {
             throw CLIError.invalidArgument("Field 'target' does not contain a valid drill target.")
         }
+        candidates.append(t)
     }
     guard candidates.count <= 1 else {
-        throw CLIError.invalidArgument(
-            "Ambiguous drill target: specify only one of log_id, writing_submission_id, speaking_session_id, or target_type+record_id."
-        )
+        throw CLIError.invalidArgument("Ambiguous drill target: specify only one of log_id, writing_submission_id, speaking_session_id, or target_type+record_id.")
     }
     return candidates.first
 }
 
 private func parseReviewDrillSyncTarget(input: JSONInput, flags: CLIFlags) throws -> ReviewDrillTarget {
-    let flagTargets: [ReviewDrillTarget] = [
-        try flags.int64("log-id").map(ReviewDrillTarget.practiceLog),
-        try flags.int64("writing-id").map(ReviewDrillTarget.writingSubmission),
-        try flags.int64("speaking-id").map(ReviewDrillTarget.speakingSession),
-    ].compactMap { $0 }
-    guard flagTargets.count <= 1 else {
-        throw CLIError.invalidArgument("Specify at most one of --log-id, --writing-id, or --speaking-id.")
-    }
+    let flagTarget = try parseFlagDrillTarget(flags, errorMessage: "Specify at most one of --log-id, --writing-id, or --speaking-id.")
     let jsonTarget = try parseReviewDrillTargetFromObject(input)
-    if let cliTarget = flagTargets.first, let bodyTarget = jsonTarget {
-        guard cliTarget == bodyTarget else {
-            throw CLIError.invalidArgument(
-                "Conflicting targets between CLI flag (\(cliTarget.targetType)#\(cliTarget.recordId)) and JSON input (\(bodyTarget.targetType)#\(bodyTarget.recordId))."
-            )
+    if let cli = flagTarget, let body = jsonTarget {
+        guard cli == body else {
+            throw CLIError.invalidArgument("Conflicting targets between CLI flag (\(cli.targetType)#\(cli.recordId)) and JSON input (\(body.targetType)#\(body.recordId)).")
         }
-        return cliTarget
+        return cli
     }
-    if let resolved = flagTargets.first ?? jsonTarget {
-        return resolved
-    }
-    throw CLIError.invalidArgument(
-        "review-drills-sync requires a target (log_id, writing_submission_id, speaking_session_id, or target_type + record_id)."
+    if let resolved = flagTarget ?? jsonTarget { return resolved }
+    throw CLIError.invalidArgument("review-drills-sync requires a target (log_id, writing_submission_id, speaking_session_id, or target_type + record_id).")
+}
+
+private func persistCLIObsEvent(
+    db: DatabaseManager, type: ObsUIEventType, entityType: String, entityId: String?,
+    durationMs: Int, meta: [String: JSONVal], warningLabel: String
+) {
+    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
+    let event = ObsUIEventDraft(
+        sessionId: "cli-\(UUID().uuidString.lowercased())", ts: ObsTimestamp.nowISO8601(),
+        rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
+        durationMs: max(0, durationMs), metaJSON: metaJSON
     )
+    do { _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event])) }
+    catch { ObsLog.drills.warning("Failed to persist \(warningLabel, privacy: .public) telemetry event: \(error.localizedDescription, privacy: .public)") }
 }
 
 private func recordDrillSyncTelemetry(
-    db: DatabaseManager,
-    result: ReviewDrillSyncResult,
-    strict: Bool,
-    sourceCommand: String,
-    durationMs: Int
+    db: DatabaseManager, result: ReviewDrillSyncResult, strict: Bool, sourceCommand: String, durationMs: Int
 ) {
     let targetTable = targetTableName(for: result.targetType)
     ObsLog.drills.info(
         "CLI \(sourceCommand, privacy: .public) synced skill=\(result.skill.rawValue, privacy: .public) target=\(targetTable, privacy: .public)#\(result.recordId) total=\(result.totalCount) inserted=\(result.insertedCount) updated=\(result.updatedCount) preserved_passed=\(result.preservedPassedCount) deleted=\(result.deletedCount) strict=\(strict) reset_progress=\(result.resetProgress)"
     )
-    let meta: [String: JSONVal] = [
-        "skill": j(result.skill.rawValue),
-        "target_table": j(targetTable),
-        "target_id": j(result.recordId),
-        "total": j(result.totalCount),
-        "inserted": j(result.insertedCount),
-        "updated": j(result.updatedCount),
-        "preserved_passed": j(result.preservedPassedCount),
-        "deleted": j(result.deletedCount),
-        "strict": j(strict),
-        "reset_progress": j(result.resetProgress),
-        "source": j(sourceCommand),
-    ]
-    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
-    let event = ObsUIEventDraft(
-        sessionId: "cli-\(UUID().uuidString.lowercased())",
-        ts: ObsTimestamp.nowISO8601(),
-        rawEventType: ObsUIEventType.drillSync.rawValue,
-        entityType: targetTable,
-        entityId: String(result.recordId),
-        durationMs: max(0, durationMs),
-        metaJSON: metaJSON
+    persistCLIObsEvent(
+        db: db, type: .drillSync, entityType: targetTable, entityId: String(result.recordId), durationMs: durationMs,
+        meta: [
+            "skill": j(result.skill.rawValue), "target_table": j(targetTable), "target_id": j(result.recordId),
+            "total": j(result.totalCount), "inserted": j(result.insertedCount), "updated": j(result.updatedCount),
+            "preserved_passed": j(result.preservedPassedCount), "deleted": j(result.deletedCount),
+            "strict": j(strict), "reset_progress": j(result.resetProgress), "source": j(sourceCommand),
+        ],
+        warningLabel: "drill_sync"
     )
-    do {
-        _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event]))
-    } catch {
-        ObsLog.drills.warning("Failed to persist drill_sync telemetry event: \(error.localizedDescription, privacy: .public)")
-    }
 }
 
-private func handleReviewDrillsSync(args: [String]) throws {
-    let flags = try CLIFlags.parse(
-        args: args,
-        subcommand: "review-drills-sync",
-        valueFlags: ["db", "input-file", "log-id", "writing-id", "speaking-id"],
-        boolFlags: ["strict", "reset-progress"]
-    )
-    let data = try readInputData(file: flags.str("input-file"))
-    let inp = try JSONInput.parse(data)
-    let target = try parseReviewDrillSyncTarget(input: inp, flags: flags)
-
-    let hasDrillsKey = inp.raw["drills"].map { !($0 is NSNull) } ?? false
-    let hasReviewDrillsKey = inp.raw["review_drills"].map { !($0 is NSNull) } ?? false
-    if hasDrillsKey && hasReviewDrillsKey {
-        throw CLIError.invalidArgument("Specify either 'drills' or 'review_drills', not both.")
-    }
-    let drills: [ReviewDrillDraft]
-    if hasDrillsKey {
-        drills = try decodeReviewDrillDrafts(from: inp.raw["drills"], fieldName: "drills")
-    } else if hasReviewDrillsKey {
-        drills = try decodeReviewDrillDrafts(from: inp.raw["review_drills"], fieldName: "review_drills")
-    } else {
-        throw CLIError.invalidArgument("review-drills-sync requires a 'drills' or 'review_drills' JSON array.")
-    }
-
-    let strict = flags.flag("strict")
-    let resetProgress = flags.flag("reset-progress")
-    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
+private func executeStrictDrillOp<T>(
+    db: DatabaseManager, target: ReviewDrillTarget, drills: [ReviewDrillDraft], strict: Bool,
+    sourceCommand: String, extractSync: (T) -> ReviewDrillSyncResult?, _ body: () throws -> T
+) throws -> T {
     let startNs = DispatchTime.now().uptimeNanoseconds
-
-    let result: ReviewDrillSyncResult
+    let value: T
     do {
-        result = try db.syncReviewDrills(
-            target: target, drills: drills, strict: strict, resetProgress: resetProgress
-        )
+        value = try body()
     } catch {
         if strict {
-            let preflightErrors = (try? db.preflightReviewDrills(target: target, drills: drills)) ?? []
-            if !preflightErrors.isEmpty {
+            let errs = (try? db.preflightReviewDrills(target: target, drills: drills)) ?? []
+            if !errs.isEmpty {
                 let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                throw CLIError.strictAlignmentFailed(
-                    message: msg, alignmentErrors: preflightErrors,
-                    targetType: target.targetType, recordId: target.recordId
-                )
+                throw CLIError.strictAlignmentFailed(message: msg, alignmentErrors: errs, targetType: target.targetType, recordId: target.recordId)
             }
         }
         throw error
     }
+    if let syncRes = extractSync(value) {
+        let endNs = DispatchTime.now().uptimeNanoseconds
+        let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+        recordDrillSyncTelemetry(db: db, result: syncRes, strict: strict, sourceCommand: sourceCommand, durationMs: durationMs)
+    }
+    return value
+}
 
-    let endNs = DispatchTime.now().uptimeNanoseconds
-    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
-    recordDrillSyncTelemetry(
-        db: db, result: result, strict: strict, sourceCommand: "review-drills-sync", durationMs: durationMs
+private func handleReviewDrillsSync(args: [String]) throws {
+    let flags = try CLIFlags.parse(
+        args: args, subcommand: "review-drills-sync",
+        valueFlags: ["db", "input-file", "log-id", "writing-id", "speaking-id"], boolFlags: ["strict", "reset-progress"]
     )
+    let inp = try JSONInput.parse(try readInputData(file: flags.str("input-file")))
+    let target = try parseReviewDrillSyncTarget(input: inp, flags: flags)
+    let hasDrills = inp.raw["drills"].map { !($0 is NSNull) } ?? false
+    let hasReviewDrills = inp.raw["review_drills"].map { !($0 is NSNull) } ?? false
+    if hasDrills && hasReviewDrills { throw CLIError.invalidArgument("Specify either 'drills' or 'review_drills', not both.") }
+    let drills: [ReviewDrillDraft] = if hasDrills { try decodeReviewDrillDrafts(from: inp.raw["drills"], fieldName: "drills") }
+        else if hasReviewDrills { try decodeReviewDrillDrafts(from: inp.raw["review_drills"], fieldName: "review_drills") }
+        else { throw CLIError.invalidArgument("review-drills-sync requires a 'drills' or 'review_drills' JSON array.") }
+    let strict = flags.flag("strict"), db = try flags.openDB()
+    let result = try executeStrictDrillOp(
+        db: db, target: target, drills: drills, strict: strict, sourceCommand: "review-drills-sync", extractSync: { $0 }
+    ) {
+        try db.syncReviewDrills(target: target, drills: drills, strict: strict, resetProgress: flags.flag("reset-progress"))
+    }
     try writeJSON(result)
 }
 
 private func handleReviewDrillsInspect(args: [String]) throws {
     let flags = try CLIFlags.parse(
-        args: args,
-        subcommand: "review-drills-inspect",
-        valueFlags: ["db", "skill", "log-id", "writing-id", "speaking-id"],
-        boolFlags: ["pending", "submitted"]
+        args: args, subcommand: "review-drills-inspect",
+        valueFlags: ["db", "skill", "log-id", "writing-id", "speaking-id"], boolFlags: ["pending", "submitted"]
     )
     let skill: ReviewDrillSkill? = try flags.str("skill").map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
         try parseEnum($0.lowercased(), ReviewDrillSkill.init(rawValue:), label: "skill")
     }
-    let targetCandidates: [ReviewDrillTarget] = [
-        try flags.int64("log-id").map(ReviewDrillTarget.practiceLog),
-        try flags.int64("writing-id").map(ReviewDrillTarget.writingSubmission),
-        try flags.int64("speaking-id").map(ReviewDrillTarget.speakingSession),
-    ].compactMap { $0 }
-    guard targetCandidates.count <= 1 else {
-        throw CLIError.invalidArgument(
-            "review-drills-inspect accepts at most one of --log-id, --writing-id, or --speaking-id."
-        )
-    }
-
-    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")), readOnly: true)
-    let report = try db.inspectReviewDrills(
-        skill: skill,
-        target: targetCandidates.first,
-        pendingOnly: flags.flag("pending"),
-        submittedOnly: flags.flag("submitted")
+    let target = try parseFlagDrillTarget(
+        flags, errorMessage: "review-drills-inspect accepts at most one of --log-id, --writing-id, or --speaking-id."
     )
-    let isRecordPassed = report.targetType != nil
-        ? (report.totalDrillCount > 0 && report.totalPassedDrillCount == report.totalDrillCount)
-        : report.isRecordPassed
-    let isAwaitingAgyReview = report.targetType != nil
-        ? (report.totalDrillCount > 0 && !isRecordPassed
-           && (report.totalPassedDrillCount + report.totalSubmittedDrillCount >= report.totalDrillCount))
-        : report.isAwaitingAgyReview
+    let db = try flags.openDB(readOnly: true)
+    let r = try db.inspectReviewDrills(
+        skill: skill, target: target, pendingOnly: flags.flag("pending"), submittedOnly: flags.flag("submitted")
+    )
+    let passed = r.targetType != nil ? (r.totalDrillCount > 0 && r.totalPassedDrillCount == r.totalDrillCount) : r.isRecordPassed
+    let awaiting = r.targetType != nil
+        ? (r.totalDrillCount > 0 && !passed && (r.totalPassedDrillCount + r.totalSubmittedDrillCount >= r.totalDrillCount))
+        : r.isAwaitingAgyReview
     try writeObj([
-        "skill_filter": jo(report.skillFilter?.rawValue),
-        "target_type": jo(report.targetType),
-        "record_id": jo(report.recordId),
-        "pending_only": j(report.pendingOnly),
-        "submitted_only": j(report.submittedOnly),
-        "scanned_record_count": j(report.scannedRecordCount),
-        "total_records_with_drills": j(report.totalRecordsWithDrills),
-        "passed_record_count": j(report.passedRecordCount),
-        "pending_record_count": j(report.pendingRecordCount),
-        "missing_drills_record_count": j(report.missingDrillsRecordCount),
-        "total_count": j(report.totalDrillCount),
-        "passed_count": j(report.totalPassedDrillCount),
-        "submitted_count": j(report.totalSubmittedDrillCount),
-        "pending_count": j(max(0, report.totalDrillCount - report.totalPassedDrillCount)),
-        "total_drill_count": j(report.totalDrillCount),
-        "total_passed_drill_count": j(report.totalPassedDrillCount),
-        "total_submitted_drill_count": j(report.totalSubmittedDrillCount),
-        "is_record_passed": j(isRecordPassed),
-        "is_awaiting_agy_review": j(isAwaitingAgyReview),
-        "alignment_error_count": j(report.alignmentErrorCount),
-        "alignment_errors": j(report.alignmentErrors),
-        "missing_drills_records": j(report.missingDrillsRecords),
-        "items": j(report.items),
+        "skill_filter": jo(r.skillFilter?.rawValue), "target_type": jo(r.targetType), "record_id": jo(r.recordId),
+        "pending_only": j(r.pendingOnly), "submitted_only": j(r.submittedOnly), "scanned_record_count": j(r.scannedRecordCount),
+        "total_records_with_drills": j(r.totalRecordsWithDrills), "passed_record_count": j(r.passedRecordCount),
+        "pending_record_count": j(r.pendingRecordCount), "missing_drills_record_count": j(r.missingDrillsRecordCount),
+        "total_count": j(r.totalDrillCount), "passed_count": j(r.totalPassedDrillCount),
+        "submitted_count": j(r.totalSubmittedDrillCount), "pending_count": j(max(0, r.totalDrillCount - r.totalPassedDrillCount)),
+        "total_drill_count": j(r.totalDrillCount), "total_passed_drill_count": j(r.totalPassedDrillCount),
+        "total_submitted_drill_count": j(r.totalSubmittedDrillCount), "is_record_passed": j(passed),
+        "is_awaiting_agy_review": j(awaiting), "alignment_error_count": j(r.alignmentErrorCount),
+        "alignment_errors": j(r.alignmentErrors), "missing_drills_records": j(r.missingDrillsRecords), "items": j(r.items),
     ])
 }
 
 private func decodeReviewDrillGrades(from rawValue: Any?, fieldName: String) throws -> [ReviewDrillGradeInput] {
-    guard let list = rawValue as? [Any] else {
-        throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.")
-    }
-    guard !list.isEmpty else {
-        throw CLIError.invalidArgument("Field '\(fieldName)' must not be empty.")
-    }
-    var grades: [ReviewDrillGradeInput] = []
-    grades.reserveCapacity(list.count)
-    for (idx, elem) in list.enumerated() {
-        guard let dict = elem as? [String: Any] else {
-            throw CLIError.invalidArgument("\(fieldName)[\(idx)] must be a JSON object.")
-        }
+    guard let list = rawValue as? [Any] else { throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.") }
+    guard !list.isEmpty else { throw CLIError.invalidArgument("Field '\(fieldName)' must not be empty.") }
+    return try list.enumerated().map { idx, elem in
+        guard let dict = elem as? [String: Any] else { throw CLIError.invalidArgument("\(fieldName)[\(idx)] must be a JSON object.") }
         let item = JSONInput(raw: dict)
         guard let drillId = try parseOptionalJSONInt64(item, key: "drill_id") else {
             throw CLIError.invalidArgument("\(fieldName)[\(idx)].drill_id must be an integer.")
@@ -1118,294 +1046,161 @@ private func decodeReviewDrillGrades(from rawValue: Any?, fieldName: String) thr
         guard let feedback = item.str("agy_feedback").map(trim), !feedback.isEmpty else {
             throw CLIError.invalidArgument("\(fieldName)[\(idx)].agy_feedback must be a non-empty string.")
         }
-        grades.append(ReviewDrillGradeInput(
-            drillId: drillId,
-            passed: passed,
-            userTranscript: transcript,
-            agyFeedback: feedback
-        ))
+        return ReviewDrillGradeInput(drillId: drillId, passed: passed, userTranscript: transcript, agyFeedback: feedback)
     }
-    return grades
 }
 
-private func recordDrillGradeTelemetry(
-    db: DatabaseManager,
-    result: ReviewDrillGradeResult,
-    durationMs: Int
-) {
+private func handleReviewDrillsGrade(args: [String]) throws {
+    let flags = try CLIFlags.parse(args: args, subcommand: "review-drills-grade", valueFlags: ["db", "input-file"])
+    let grades = try decodeReviewDrillGrades(from: try JSONInput.parse(try readInputData(file: flags.str("input-file"))).raw["grades"], fieldName: "grades")
+    let db = try flags.openDB()
+    let startNs = DispatchTime.now().uptimeNanoseconds
+    let result = try db.gradeReviewDrills(grades: grades)
+    let endNs = DispatchTime.now().uptimeNanoseconds
+    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
     let sessionIds = result.sessionProgress.map(\.recordId)
     let entityId = sessionIds.count == 1 ? String(sessionIds[0]) : sessionIds.map(String.init).joined(separator: ",")
     ObsLog.drills.info(
         "CLI review-drills-grade graded count=\(result.gradedCount) passed=\(result.passedCount) retry=\(result.retryCount) sessions=\(entityId, privacy: .public)"
     )
-    let meta: [String: JSONVal] = [
-        "graded_count": j(result.gradedCount),
-        "passed_count": j(result.passedCount),
-        "retry_count": j(result.retryCount),
-        "drill_ids": j(result.drills.map(\.id)),
-        "session_ids": j(sessionIds),
-        "source": j("review-drills-grade"),
-    ]
-    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
-    let event = ObsUIEventDraft(
-        sessionId: "cli-\(UUID().uuidString.lowercased())",
-        ts: ObsTimestamp.nowISO8601(),
-        rawEventType: ObsUIEventType.drillGrade.rawValue,
-        entityType: "speaking_sessions",
-        entityId: entityId.isEmpty ? nil : entityId,
-        durationMs: max(0, durationMs),
-        metaJSON: metaJSON
+    persistCLIObsEvent(
+        db: db, type: .drillGrade, entityType: "speaking_sessions", entityId: entityId.isEmpty ? nil : entityId, durationMs: durationMs,
+        meta: [
+            "graded_count": j(result.gradedCount), "passed_count": j(result.passedCount), "retry_count": j(result.retryCount),
+            "drill_ids": j(result.drills.map(\.id)), "session_ids": j(sessionIds), "source": j("review-drills-grade"),
+        ],
+        warningLabel: "drill_grade"
     )
-    do {
-        _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event]))
-    } catch {
-        ObsLog.drills.warning("Failed to persist drill_grade telemetry event: \(error.localizedDescription, privacy: .public)")
-    }
-}
-
-private func handleReviewDrillsGrade(args: [String]) throws {
-    let flags = try CLIFlags.parse(
-        args: args,
-        subcommand: "review-drills-grade",
-        valueFlags: ["db", "input-file"]
-    )
-    let data = try readInputData(file: flags.str("input-file"))
-    let inp = try JSONInput.parse(data)
-    let grades = try decodeReviewDrillGrades(from: inp.raw["grades"], fieldName: "grades")
-
-    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
-    let startNs = DispatchTime.now().uptimeNanoseconds
-    let result = try db.gradeReviewDrills(grades: grades)
-    let endNs = DispatchTime.now().uptimeNanoseconds
-    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
-    recordDrillGradeTelemetry(db: db, result: result, durationMs: durationMs)
     try writeJSON(result)
 }
 
 private func handleWritingReviewUpdate(args: [String]) throws {
     let flags = try CLIFlags.parse(
-        args: args,
-        subcommand: "writing-review-update",
-        valueFlags: ["db", "id", "review-json-file", "input-file"],
-        boolFlags: ["strict-drills", "reset-drill-progress"]
+        args: args, subcommand: "writing-review-update",
+        valueFlags: ["db", "id", "review-json-file", "input-file"], boolFlags: ["strict-drills", "reset-drill-progress"]
     )
-    guard let id = try flags.int64("id") else {
-        throw CLIError.invalidArgument("writing-review-update requires --id <id>")
-    }
+    guard let id = try flags.int64("id") else { throw CLIError.invalidArgument("writing-review-update requires --id <id>") }
     if flags.str("review-json-file") != nil && flags.str("input-file") != nil {
         throw CLIError.invalidArgument("Specify either --review-json-file or --input-file, not both.")
     }
     let data = try readInputData(file: flags.str("review-json-file") ?? flags.str("input-file"))
-    guard let rawJSON = String(data: data, encoding: .utf8) else {
-        throw CLIError.invalidArgument("review_json input must be valid UTF-8")
-    }
+    guard let rawJSON = String(data: data, encoding: .utf8) else { throw CLIError.invalidArgument("review_json input must be valid UTF-8") }
     guard let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
         throw CLIError.invalidArgument("review_json must be a valid JSON object.")
     }
-
     let drills: [ReviewDrillDraft]?
     let effectiveReviewJSON: String
     if parsedObj.keys.contains("review_drills") {
-        if parsedObj["review_drills"] is NSNull {
-            drills = nil
-        } else {
-            drills = try decodeReviewDrillDrafts(from: parsedObj["review_drills"], fieldName: "review_drills")
-        }
+        drills = (parsedObj["review_drills"] is NSNull) ? nil : try decodeReviewDrillDrafts(from: parsedObj["review_drills"], fieldName: "review_drills")
         var stripped = parsedObj
         stripped.removeValue(forKey: "review_drills")
-        if stripped.count == 1, let innerObj = stripped["review"] as? [String: Any] {
-            let innerData = try JSONSerialization.data(
-                withJSONObject: innerObj, options: [.sortedKeys, .withoutEscapingSlashes]
-            )
-            effectiveReviewJSON = String(data: innerData, encoding: .utf8) ?? "{}"
-        } else if stripped.count == 1, let innerStr = stripped["review_json"] as? String {
-            effectiveReviewJSON = innerStr
-        } else {
-            let cleanData = try JSONSerialization.data(
-                withJSONObject: stripped, options: [.sortedKeys, .withoutEscapingSlashes]
-            )
-            effectiveReviewJSON = String(data: cleanData, encoding: .utf8) ?? "{}"
+        func encodeCompactObj(_ obj: [String: Any]) throws -> String {
+            String(data: try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes]), encoding: .utf8) ?? "{}"
         }
+        if stripped.count == 1, let innerObj = stripped["review"] as? [String: Any] { effectiveReviewJSON = try encodeCompactObj(innerObj) }
+        else if stripped.count == 1, let innerStr = stripped["review_json"] as? String { effectiveReviewJSON = innerStr }
+        else { effectiveReviewJSON = try encodeCompactObj(stripped) }
     } else {
         drills = nil
         effectiveReviewJSON = rawJSON
     }
-
-    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
-    let strictDrills = true
-    let resetDrillProgress = flags.flag("reset-drill-progress")
+    let db = try flags.openDB()
     let drillSync: ReviewDrillSyncResult?
-
     if let drills {
-        let startNs = DispatchTime.now().uptimeNanoseconds
-        do {
-            drillSync = try db.updateWritingReviewWithDrills(
-                id: id,
-                reviewJSON: effectiveReviewJSON,
-                drills: drills,
-                strictDrills: strictDrills,
-                resetDrillProgress: resetDrillProgress
-            )
-        } catch {
-            if strictDrills {
-                let preflightErrors = (try? db.preflightReviewDrills(
-                    target: .writingSubmission(id), drills: drills
-                )) ?? []
-                if !preflightErrors.isEmpty {
-                    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                    throw CLIError.strictAlignmentFailed(
-                        message: msg, alignmentErrors: preflightErrors,
-                        targetType: "writing_submission", recordId: id
-                    )
-                }
-            }
-            throw error
-        }
-        if let syncRes = drillSync {
-            let endNs = DispatchTime.now().uptimeNanoseconds
-            let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
-            recordDrillSyncTelemetry(
-                db: db, result: syncRes, strict: strictDrills,
-                sourceCommand: "writing-review-update", durationMs: durationMs
+        drillSync = try executeStrictDrillOp(
+            db: db, target: .writingSubmission(id), drills: drills, strict: true,
+            sourceCommand: "writing-review-update", extractSync: { $0 }
+        ) {
+            try db.updateWritingReviewWithDrills(
+                id: id, reviewJSON: effectiveReviewJSON, drills: drills,
+                strictDrills: true, resetDrillProgress: flags.flag("reset-drill-progress")
             )
         }
     } else {
         try db.updateWritingReviewJSON(id: id, reviewJSON: effectiveReviewJSON)
         drillSync = nil
     }
-
     guard let updated = try db.fetchWritingSubmission(id: id) else {
         throw CLIError.invalidArgument("Writing submission \(id) not found after update")
     }
     let info = writingInspectInfo(updated)
     try writeObj([
-        "id": j(id),
-        "updated": j(true),
-        "has_review_json": j(info.hasReview),
-        "review_source": j(info.source),
-        "alignment_errors": j(info.errors),
-        "review_drills_sync": jo(drillSync),
+        "id": j(id), "updated": j(true), "has_review_json": j(info.hasReview),
+        "review_source": j(info.source), "alignment_errors": j(info.errors), "review_drills_sync": jo(drillSync),
     ])
 }
 
 private func handleSpeakingReviewUpdate(args: [String]) throws {
     let flags = try CLIFlags.parse(
-        args: args,
-        subcommand: "speaking-review-update",
-        valueFlags: ["db", "id", "input-file"],
-        boolFlags: ["strict", "strict-drills", "reset-drill-progress"]
+        args: args, subcommand: "speaking-review-update",
+        valueFlags: ["db", "id", "input-file"], boolFlags: ["strict", "strict-drills", "reset-drill-progress"]
     )
-    guard let targetId = try flags.int64("id") else {
-        throw CLIError.invalidArgument("speaking-review-update requires --id <id>")
-    }
+    guard let targetId = try flags.int64("id") else { throw CLIError.invalidArgument("speaking-review-update requires --id <id>") }
     let data = try readInputData(file: flags.str("input-file"))
     var domain = try cliJSONDecoder.decode(SpeakingSessionReviewUpdate.self, from: data)
-    let rawInput = try JSONInput.parse(data)
-    let rawTurns = rawInput.dicts("turns")
-    let drills: [ReviewDrillDraft]?
-    if rawInput.raw.keys.contains("review_drills"), !(rawInput.raw["review_drills"] is NSNull) {
-        drills = try decodeReviewDrillDrafts(from: rawInput.raw["review_drills"], fieldName: "review_drills")
-    } else {
-        drills = nil
-    }
-
-    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
+    let rawInput = try JSONInput.parse(data), rawTurns = rawInput.dicts("turns")
+    let drills: [ReviewDrillDraft]? = (rawInput.raw.keys.contains("review_drills") && !(rawInput.raw["review_drills"] is NSNull))
+        ? try decodeReviewDrillDrafts(from: rawInput.raw["review_drills"], fieldName: "review_drills") : nil
+    let db = try flags.openDB()
     let preflight = try db.preflightSpeakingReviewUpdate(sessionId: targetId, update: domain)
     let audioPrefixes = ["question_audio", "user_audio", "model_answer_audio"]
     var hasAudioToIngest = false
     for rt in rawTurns.prefix(domain.turns.count) {
         try AudioIngestor.validate(rt, prefixes: audioPrefixes)
-        if audioPrefixes.contains(where: { rt.str("\($0)_source_file").map(trim)?.isEmpty == false }) {
-            hasAudioToIngest = true
-        }
+        if audioPrefixes.contains(where: { rt.str("\($0)_source_file").map(trim)?.isEmpty == false }) { hasAudioToIngest = true }
     }
     if flags.flag("strict") && !preflight.isEmpty {
         throw CLIError.strictAlignmentFailed(
             message: "Strict alignment validation failed: \(preflight.joined(separator: "; "))",
-            alignmentErrors: preflight,
-            targetType: "speaking_session", recordId: targetId
+            alignmentErrors: preflight, targetType: "speaking_session", recordId: targetId
         )
     }
-
-    let strictDrills = true
-    let resetDrillProgress = flags.flag("reset-drill-progress")
-    if let drills, strictDrills, hasAudioToIngest {
+    if let drills, hasAudioToIngest {
         let drillPreflight = try db.preflightReviewDrills(target: .speakingSession(targetId), drills: drills)
         if !drillPreflight.isEmpty {
             throw CLIError.strictAlignmentFailed(
-                message: "Review drill alignment validation failed (\(drillPreflight.count) error(s)): "
-                    + drillPreflight.joined(separator: "; "),
-                alignmentErrors: drillPreflight,
-                targetType: "speaking_session", recordId: targetId
+                message: "Review drill alignment validation failed (\(drillPreflight.count) error(s)): " + drillPreflight.joined(separator: "; "),
+                alignmentErrors: drillPreflight, targetType: "speaking_session", recordId: targetId
             )
         }
     }
-
     var audio = AudioIngestor(store: db.attachmentStore)
     for i in domain.turns.indices where i < rawTurns.count {
-        var u = domain.turns[i]
-        let rt = rawTurns[i]
+        var u = domain.turns[i], rt = rawTurns[i]
         try audio.ingest(rt, "question_audio", remote: u.questionAudioUrl, &u.questionAudioLocalPath, &u.questionAudioDurationSec)
         try audio.ingest(rt, "user_audio", remote: u.userAudioUrl, &u.userAudioLocalPath, &u.userAudioDurationSec)
         try audio.ingest(rt, "model_answer_audio", &u.modelAnswerAudioLocalPath, &u.modelAnswerAudioDurationSec)
         domain.turns[i] = u
     }
-
     let res: SpeakingReviewUpdateResult
     let drillSync: ReviewDrillSyncResult?
     if let drills {
-        let startNs = DispatchTime.now().uptimeNanoseconds
-        do {
-            let combined = try db.updateSpeakingReviewWithDrills(
-                sessionId: targetId,
-                update: domain,
-                drills: drills,
-                strictDrills: strictDrills,
-                resetDrillProgress: resetDrillProgress
-            )
-            res = combined.review
-            drillSync = combined.drillSync
-        } catch {
-            if strictDrills {
-                let preflightErrors = (try? db.preflightReviewDrills(
-                    target: .speakingSession(targetId), drills: drills
-                )) ?? []
-                if !preflightErrors.isEmpty {
-                    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                    throw CLIError.strictAlignmentFailed(
-                        message: msg, alignmentErrors: preflightErrors,
-                        targetType: "speaking_session", recordId: targetId
-                    )
-                }
-            }
-            throw error
-        }
-        if let syncRes = drillSync {
-            let endNs = DispatchTime.now().uptimeNanoseconds
-            let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
-            recordDrillSyncTelemetry(
-                db: db, result: syncRes, strict: strictDrills,
-                sourceCommand: "speaking-review-update", durationMs: durationMs
+        let combined = try executeStrictDrillOp(
+            db: db, target: .speakingSession(targetId), drills: drills, strict: true,
+            sourceCommand: "speaking-review-update", extractSync: \.drillSync
+        ) {
+            try db.updateSpeakingReviewWithDrills(
+                sessionId: targetId, update: domain, drills: drills,
+                strictDrills: true, resetDrillProgress: flags.flag("reset-drill-progress")
             )
         }
+        res = combined.review
+        drillSync = combined.drillSync
     } else {
         res = try db.updateSpeakingReview(sessionId: targetId, update: domain)
         drillSync = nil
     }
-
     let inspected = speakingInspectInfo(session: res.session, turns: res.turns, store: db.attachmentStore)
     try writeObj([
         "id": j(targetId), "updated": j(true), "status": j(res.session.status.rawValue), "linked_log_id": jo(res.linkedLogId),
         "turns_updated": j(res.turnsUpdated), "has_review_json": j(inspected.hasReview),
-        "alignment_errors": j(inspected.errors), "ingested_audio_paths": j(audio.ingested),
-        "review_drills_sync": jo(drillSync),
+        "alignment_errors": j(inspected.errors), "ingested_audio_paths": j(audio.ingested), "review_drills_sync": jo(drillSync),
     ])
 }
 
 private func handleObsRecordBatch(args: [String]) throws {
     let flags = try CLIFlags.parse(args: args, subcommand: "obs-record-batch", valueFlags: ["db"])
-    let inp = try JSONInput.fromStdin()
-    let db = try DatabaseManager(path: flags.str("db"))
+    let inp = try JSONInput.fromStdin(), db = try flags.openDB()
     _ = try db.fetchSettings()
     let epochBefore = db.currentMutationEpoch
     let recorder = ObservabilityRecorder(
@@ -1435,10 +1230,9 @@ private func handleObsRecordBatch(args: [String]) throws {
             runId: r.str("run_id") ?? "", sessionId: r.str("session_id") ?? "", ts: r.str("ts") ?? "",
             sourceUrl: try r.reqStr("source_url"), pageKind: try r.reqStr("page_kind"),
             captureFingerprint: r.str("capture_fingerprint"), outcome: outcome,
-            parseMs: r.dbl("parse_ms") ?? 0, mediaMs: r.dbl("media_ms") ?? 0,
-            dbMs: r.dbl("db_ms") ?? 0, payloadBytes: r.int("payload_bytes") ?? 0,
-            errorCode: r.str("error_code"), errorDetail: r.str("error_detail"), rawCaptureId: r.int64("raw_capture_id"),
-            qualityJSON: r.str("quality_json"), anomaliesJSON: r.str("anomalies_json"),
+            parseMs: r.dbl("parse_ms") ?? 0, mediaMs: r.dbl("media_ms") ?? 0, dbMs: r.dbl("db_ms") ?? 0,
+            payloadBytes: r.int("payload_bytes") ?? 0, errorCode: r.str("error_code"), errorDetail: r.str("error_detail"),
+            rawCaptureId: r.int64("raw_capture_id"), qualityJSON: r.str("quality_json"), anomaliesJSON: r.str("anomalies_json"),
             richnessBefore: r.int("richness_before"), richnessAfter: r.int("richness_after"), metaJSON: r.str("meta_json"),
             savedLogID: r.int64("saved_log_id"), targetTable: r.str("target_table"),
             attemptGroupID: r.str("attempt_group_id"), parseSource: r.str("parse_source")
@@ -1452,10 +1246,22 @@ private func handleObsRecordBatch(args: [String]) throws {
             unit: try s.reqStr("unit"), metaJSON: s.str("meta_json")
         ))
     }
-
-    let stopLock = NSLock()
-    let stopped = SendableBox(false)
-    let group = DispatchGroup()
+    for sp in inp.dicts("spans") {
+        let attrs = sp.dict("attributes").map { d in
+            d.raw.reduce(into: [String: String]()) { acc, pair in
+                if let sv = pair.value as? String { acc[pair.key] = sv }
+                else if let nv = pair.value as? NSNumber { acc[pair.key] = nv.stringValue }
+            }
+        }
+        recorder.recordSpan(ObsCompletedSpan(
+            trace_id: sp.str("trace_id") ?? ObsTraceID.newTraceId(), span_id: sp.str("span_id") ?? ObsTraceID.newSpanId(),
+            parent_span_id: sp.str("parent_span_id"), name: try sp.reqStr("name"),
+            kind: sp.str("kind") ?? ObsSpanKind.custom.rawValue, status: sp.str("status") ?? ObsSpanStatus.ok.rawValue,
+            started_at: sp.str("started_at") ?? ObsTimestamp.nowISO8601(), duration_ms: try sp.reqDbl("duration_ms"),
+            attributes: attrs
+        ), metricName: sp.str("metric_name"), persistPerfSample: sp.bool("persist_perf_sample") ?? true)
+    }
+    let stopLock = NSLock(), stopped = SendableBox(false), group = DispatchGroup()
     if inp.bool("concurrent_readers") ?? false {
         for _ in 0..<2 {
             group.enter()
@@ -1469,227 +1275,140 @@ private func handleObsRecordBatch(args: [String]) throws {
             }
         }
     }
-    let waitMs = inp.int("wait_ms_before_flush") ?? 0
-    let skipFlush = inp.bool("skip_explicit_flush") ?? false
+    let waitMs = inp.int("wait_ms_before_flush") ?? 0, skipFlush = inp.bool("skip_explicit_flush") ?? false
     let result = runAsyncSync { () -> (before: ObservabilityRecorderStats, flushed: Int, after: ObservabilityRecorderStats) in
         if waitMs > 0 { try? await Task.sleep(nanoseconds: UInt64(waitMs) * 1_000_000) }
         let before = await recorder.stats()
-        let flushed = skipFlush ? 0 : await recorder.flushNow()
-        return (before, flushed, await recorder.stats())
+        return (before, skipFlush ? 0 : await recorder.flushNow(), await recorder.stats())
     }
     stopLock.withLock { stopped.value = true }
     group.wait()
     _ = try db.fetchSettings()
     guard let res = result else { throw CLIError.invalidArgument("Failed to collect recorder stats") }
     try writeObj([
-        "session_id": j(recorder.sessionId), "accepted_audio_spans": j(acceptedAudio),
-        "dropped_audio_spans": j(droppedAudio), "flushed_by_explicit_call": j(res.flushed),
-        "stats_before_flush": j(res.before), "stats_after_flush": j(res.after),
+        "session_id": j(recorder.sessionId), "accepted_audio_spans": j(acceptedAudio), "dropped_audio_spans": j(droppedAudio),
+        "flushed_by_explicit_call": j(res.flushed), "stats_before_flush": j(res.before), "stats_after_flush": j(res.after),
         "mutation_epoch_before": j(epochBefore), "mutation_epoch_after": j(db.currentMutationEpoch),
     ])
 }
 
 private struct CLICommandSpec: Encodable {
-    let name: String
-    let aliases: [String]
-    let category: String
-    let mode: String
-    let read_only: Bool
-    let flags: [String]
-    let stdin: String
-    let description: String
-
-    init(
-        _ name: String, aliases: [String] = [], category: String, mode: String,
-        flags: [String] = [], stdin: String = "none", description: String
-    ) {
-        self.name = name
-        self.aliases = aliases
-        self.category = category
-        self.mode = mode
-        self.read_only = (mode != "read_write")
-        self.flags = flags
-        self.stdin = stdin
-        self.description = description
+    let name: String, aliases: [String], category: String, mode: String, read_only: Bool, flags: [String], stdin: String, description: String
+    init(_ name: String, aliases: [String] = [], category: String, mode: String, flags: [String] = [], stdin: String = "none", description: String) {
+        (self.name, self.aliases, self.category, self.mode, self.read_only, self.flags, self.stdin, self.description) =
+            (name, aliases, category, mode, mode != "read_write", flags, stdin, description)
     }
 }
 
 private let cliCommandCatalog: [CLICommandSpec] = [
-    .init("help", aliases: ["--help", "-h"], category: "meta", mode: "stateless",
-          flags: ["--command <name>", "[<subcommand>]"],
+    .init("help", aliases: ["--help", "-h"], category: "meta", mode: "stateless", flags: ["--command <name>", "[<subcommand>]"],
           description: "Output structured JSON catalog of all ielts-cli subcommands, modes, and flags."),
     .init("db-health", category: "observability", mode: "read_only", flags: ["--db <path>"],
           description: "Run read-only SQLite health report: quick_check, foreign_key_check, file/WAL/SHM sizes, dbstat table usage, obs_* share, raw_captures status distribution, and runtime_metrics."),
-    .init("db-stats", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--skill <skill>", "--only-wrong", "--error-code <code>", "--preferred-log-id <id>"],
-          stdin: "optional",
+    .init("db-stats", category: "observability", mode: "read_only", flags: ["--db <path>", "--skill <skill>", "--only-wrong", "--error-code <code>", "--preferred-log-id <id>"], stdin: "optional",
           description: "Read-only backfill count, clip consolidation count, and first matching log id."),
-    .init("obs-audit", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--limit <n>", "--since <iso>", "--until <iso>", "--session-id <id>"],
+    .init("obs-audit", category: "observability", mode: "read_only", flags: ["--db <path>", "--limit <n>", "--since <iso>", "--until <iso>", "--session-id <id>"],
           description: "Read-only capture quality audit across obs_capture_runs with SQL-pushed issue filtering."),
-    .init("obs-summary", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--top <n>"],
-          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics, and optional review_drills_summary telemetry."),
-    .init("obs-perf", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability>", "--metric <name>", "--live-sample"],
-          description: "Read-only aggregated obs_perf_samples report (including drill_eval_ms, recording_start_ms, recording_stop_ms) with optional live ielts-cli process sample."),
-    .init("obs-events", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--limit <n>"],
-          description: "Read-only drill-down query for obs_ui_events (including drill_session, drill_attempt, audio_recording, drill_sync, drill_grade)."),
-    .init("obs-runs", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
+    .init("obs-summary", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--top <n>"],
+          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics (incl. p99, dedup_hit_rate, parse_source), optional review_drills_summary, and optional ux_telemetry."),
+    .init("obs-perf", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability|database|capture|cache|trace>", "--metric <name>", "--live-sample"],
+          description: "Read-only aggregated obs_perf_samples report (min/max/avg/p50/p95/p99/latest) with optional live ielts-cli process sample."),
+    .init("obs-slo", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>"],
+          description: "Read-only SLO budget evaluation, p50/p95/p99 latency highlights, capture dedup/success rates, cache hit rates, recorder drop counters, and SQLite/WAL health."),
+    .init("obs-trace", category: "observability", mode: "read_only", flags: ["--db <path>", "--trace-id <id>", "--limit <n>"],
+          description: "Read-only chronological trace timeline correlating UI events, perf spans, and capture runs sharing a trace_id."),
+    .init("obs-events", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--trace-id <id>", "--limit <n>"],
+          description: "Read-only drill-down query for obs_ui_events with optional event_type and trace_id filters."),
+    .init("obs-runs", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
           description: "Read-only drill-down query for obs_capture_runs."),
-    .init("obs-sessions", category: "observability", mode: "read_only",
-          flags: ["--db <path>", "--limit <n>"],
+    .init("obs-sessions", category: "observability", mode: "read_only", flags: ["--db <path>", "--limit <n>"],
           description: "Read-only list of recent obs_sessions metadata records."),
-    .init("obs-raw-capture", category: "observability", mode: "read_only",
-          flags: ["--id <id>", "--db <path>"],
+    .init("obs-raw-capture", category: "observability", mode: "read_only", flags: ["--id <id>", "--db <path>"],
           description: "Read-only fetch of a raw_captures diagnostic snapshot and related capture run ids."),
-    .init("obs-crash-reports", category: "observability", mode: "read_only",
-          flags: ["--limit <n>", "--dir <path>", "--dsym <path>"],
+    .init("obs-crash-reports", category: "observability", mode: "read_only", flags: ["--limit <n>", "--dir <path>", "--dsym <path>"],
           description: "Read-only scan of macOS .ips crash logs for IELTSWorkbench and ielts-cli with atos symbolication hints."),
-    .init("obs-audit-draft", category: "observability", mode: "read_only",
-          flags: ["--db <path>"], stdin: "required",
+    .init("obs-audit-draft", category: "observability", mode: "read_only", flags: ["--db <path>"], stdin: "required",
           description: "Audit a capture draft JSON payload; binds real DB-sibling AttachmentStore when --db is provided."),
     .init("obs-record-batch", category: "observability", mode: "read_write", flags: ["--db <path>"], stdin: "required",
           description: "Write a batch of UI events, audio spans, capture runs, and perf samples via ObservabilityRecorder."),
-    .init("obs-prune", category: "observability", mode: "read_write",
-          flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--checkpoint"],
+    .init("obs-prune", category: "observability", mode: "read_write", flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--checkpoint"],
           description: "Apply retention pruning to obs_* tables and optionally execute PRAGMA wal_checkpoint(PASSIVE)."),
-    .init("obs-prune-raw-captures", category: "observability", mode: "read_write",
-          flags: ["--db <path>", "--older-than-days <n>", "--keep-latest-clean <n>"],
+    .init("obs-prune-raw-captures", category: "observability", mode: "read_write", flags: ["--db <path>", "--older-than-days <n>", "--keep-latest-clean <n>"],
           description: "Prune payload_json of old clean raw_captures while preserving failed/anomalous/latest clean records."),
     .init("bench", category: "observability", mode: "read_write", flags: ["--db <path>", "--iterations <n>"],
           description: "Run synthetic or DB-backed performance and concurrent WAL read/write stress benchmarks."),
-    .init("band", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Convert objective raw score to IELTS band score."),
-    .init("overall", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Compute IELTS overall band from four skill scores."),
-    .init("dashboard-overall", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Compute dashboard overall and per-skill scores."),
-    .init("trend-y-axis", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Compute trend chart Y-axis scale for band scores."),
-    .init("classify-listening", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Classify listening question errors."),
-    .init("answers-match", category: "scoring", mode: "stateless", stdin: "required",
-          description: "Evaluate whether a user answer matches normalized IELTS answer variants."),
-    .init("parse-capture", category: "capture", mode: "stateless", stdin: "required",
-          description: "Parse raw Koolearn capture JSON payload into a structured draft."),
-    .init("resolve-reading-result-url", category: "capture", mode: "stateless", stdin: "required",
-          description: "Resolve Koolearn reading result page URL from metadata."),
-    .init("resolve-objective-result-url", category: "capture", mode: "stateless", stdin: "required",
-          description: "Resolve Koolearn listening/reading result page URL from metadata."),
-    .init("media-url-allowed", category: "capture", mode: "stateless", stdin: "required",
-          description: "Check whether a media URL passes the Koolearn allowlist."),
-    .init("validate-media-bytes", category: "capture", mode: "stateless", stdin: "required",
-          description: "Validate media byte headers and infer attachment extension."),
-    .init("clip-list", category: "clips", mode: "read_write",
-          flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--mastered <filter>", "--priority <filter>", "--sort <order>", "--navigation-mode"],
-          stdin: "optional", description: "Query study_clips with filters, grouping, and sorting."),
-    .init("clip-upsert", category: "clips", mode: "read_write", stdin: "required",
-          description: "Insert or update a study_clips entry."),
-    .init("clip-toggle-mastered", category: "clips", mode: "read_write", stdin: "required",
-          description: "Toggle mastered state for a study clip."),
-    .init("clip-update-note", category: "clips", mode: "read_write", stdin: "required",
-          description: "Update note text for a study clip."),
-    .init("clip-update-meaning", category: "clips", mode: "read_write", stdin: "required",
-          description: "Update meaning text for a study clip."),
-    .init("clip-update-priority", category: "clips", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--priority <0|1|2|3|unrated|low|medium|high>"],
-          stdin: "optional", description: "Update priority for a study clip."),
-    .init("clip-update", category: "clips", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--note <text>", "--meaning <text>", "--priority <value>"],
-          stdin: "optional", description: "Update note, meaning, and/or priority for a study clip."),
-    .init("clip-record-recall", category: "clips", mode: "read_write", stdin: "required",
-          description: "Record a study clip recall sprint attempt."),
-    .init("clip-sprint-queue", category: "clips", mode: "read_write",
-          flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--max-count <n>", "--now <ts>", "--include-early-cooldown"],
-          stdin: "optional", description: "Build consolidation sprint queue for study clips."),
-    .init("clip-mask-spoiler", category: "clips", mode: "stateless", stdin: "required",
-          description: "Mask target phrase spoilers in context text."),
-    .init("clip-eval-answer", category: "clips", mode: "stateless", stdin: "required",
-          description: "Evaluate typed answer against expected clip text."),
-    .init("clip-resolve-mode", category: "clips", mode: "read_write", stdin: "required",
-          description: "Resolve consolidation mode and cloze metadata for a study clip."),
-    .init("clip-delete", category: "clips", mode: "read_write", stdin: "required",
-          description: "Delete a study clip by id."),
-    .init("clip-resolve-display", category: "clips", mode: "stateless", stdin: "required",
-          description: "Resolve UTF-16/Unicode highlight bounds for a study clip."),
-    .init("phonetic-parse", category: "lexicon", mode: "stateless", stdin: "required",
-          description: "Extract standard IPA pronunciation from dictionary definition text."),
-    .init("dictionary-parse", category: "lexicon", mode: "stateless", stdin: "required",
-          description: "Parse local dictionary definition and query candidates."),
-    .init("dashboard-diagnostics", category: "practice", mode: "read_write", stdin: "optional",
-          description: "Fetch dashboard diagnostic metrics across all four skills."),
-    .init("dashboard-snapshot", category: "practice", mode: "read_write",
-          flags: ["--db <path>", "--now <ts>"], stdin: "optional",
+    .init("band", category: "scoring", mode: "stateless", stdin: "required", description: "Convert objective raw score to IELTS band score."),
+    .init("overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute IELTS overall band from four skill scores."),
+    .init("dashboard-overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute dashboard overall and per-skill scores."),
+    .init("trend-y-axis", category: "scoring", mode: "stateless", stdin: "required", description: "Compute trend chart Y-axis scale for band scores."),
+    .init("classify-listening", category: "scoring", mode: "stateless", stdin: "required", description: "Classify listening question errors."),
+    .init("answers-match", category: "scoring", mode: "stateless", stdin: "required", description: "Evaluate whether a user answer matches normalized IELTS answer variants."),
+    .init("parse-capture", category: "capture", mode: "stateless", stdin: "required", description: "Parse raw Koolearn capture JSON payload into a structured draft."),
+    .init("resolve-reading-result-url", category: "capture", mode: "stateless", stdin: "required", description: "Resolve Koolearn reading result page URL from metadata."),
+    .init("resolve-objective-result-url", category: "capture", mode: "stateless", stdin: "required", description: "Resolve Koolearn listening/reading result page URL from metadata."),
+    .init("media-url-allowed", category: "capture", mode: "stateless", stdin: "required", description: "Check whether a media URL passes the Koolearn allowlist."),
+    .init("validate-media-bytes", category: "capture", mode: "stateless", stdin: "required", description: "Validate media byte headers and infer attachment extension."),
+    .init("clip-list", category: "clips", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--mastered <filter>", "--priority <filter>", "--sort <order>", "--navigation-mode"], stdin: "optional",
+          description: "Query study_clips with filters, grouping, and sorting."),
+    .init("clip-upsert", category: "clips", mode: "read_write", stdin: "required", description: "Insert or update a study_clips entry."),
+    .init("clip-toggle-mastered", category: "clips", mode: "read_write", stdin: "required", description: "Toggle mastered state for a study clip."),
+    .init("clip-update-note", category: "clips", mode: "read_write", stdin: "required", description: "Update note text for a study clip."),
+    .init("clip-update-meaning", category: "clips", mode: "read_write", stdin: "required", description: "Update meaning text for a study clip."),
+    .init("clip-update-priority", category: "clips", mode: "read_write", flags: ["--db <path>", "--id <id>", "--priority <0|1|2|3|unrated|low|medium|high>"], stdin: "optional",
+          description: "Update priority for a study clip."),
+    .init("clip-update", category: "clips", mode: "read_write", flags: ["--db <path>", "--id <id>", "--note <text>", "--meaning <text>", "--priority <value>"], stdin: "optional",
+          description: "Update note, meaning, and/or priority for a study clip."),
+    .init("clip-record-recall", category: "clips", mode: "read_write", stdin: "required", description: "Record a study clip recall sprint attempt."),
+    .init("clip-sprint-queue", category: "clips", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--max-count <n>", "--now <ts>", "--include-early-cooldown"], stdin: "optional",
+          description: "Build consolidation sprint queue for study clips."),
+    .init("clip-mask-spoiler", category: "clips", mode: "stateless", stdin: "required", description: "Mask target phrase spoilers in context text."),
+    .init("clip-eval-answer", category: "clips", mode: "stateless", stdin: "required", description: "Evaluate typed answer against expected clip text."),
+    .init("clip-resolve-mode", category: "clips", mode: "read_write", stdin: "required", description: "Resolve consolidation mode and cloze metadata for a study clip."),
+    .init("clip-delete", category: "clips", mode: "read_write", stdin: "required", description: "Delete a study clip by id."),
+    .init("clip-resolve-display", category: "clips", mode: "stateless", stdin: "required", description: "Resolve UTF-16/Unicode highlight bounds for a study clip."),
+    .init("phonetic-parse", category: "lexicon", mode: "stateless", stdin: "required", description: "Extract standard IPA pronunciation from dictionary definition text."),
+    .init("dictionary-parse", category: "lexicon", mode: "stateless", stdin: "required", description: "Parse local dictionary definition and query candidates."),
+    .init("dashboard-diagnostics", category: "practice", mode: "read_write", stdin: "optional", description: "Fetch dashboard diagnostic metrics across all four skills."),
+    .init("dashboard-snapshot", category: "practice", mode: "read_write", flags: ["--db <path>", "--now <ts>"], stdin: "optional",
           description: "Fetch full dashboard snapshot including overall scores, trends, diagnostics, and closed-loop summary."),
-    .init("practice-logs", category: "practice", mode: "read_write", stdin: "optional",
-          description: "Fetch practice_logs list optionally filtered by skill."),
-    .init("capture-fingerprint-exists", category: "capture", mode: "read_write", stdin: "required",
-          description: "Check whether a capture fingerprint already exists in the database."),
-    .init("capture-richness", category: "capture", mode: "read_write", stdin: "required",
-          description: "Fetch persisted capture richness metadata for a fingerprint."),
-    .init("save-capture", category: "capture", mode: "read_write", flags: ["--allow-clear-guessed"], stdin: "required",
-          description: "Parse and persist a Koolearn capture payload to the database."),
-    .init("backfill-candidates", category: "capture", mode: "read_write", stdin: "optional",
-          description: "List practice logs needing material backfill with resolved URLs."),
-    .init("attachment-prune", category: "attachments", mode: "read_write", stdin: "optional",
-          description: "Prune unreferenced orphan attachment files."),
-    .init("attachment-index", category: "attachments", mode: "read_write", stdin: "required",
-          description: "Manage attachment media URL index (save, save-file, record, lookup, protected)."),
-    .init("legacy-recover", category: "review", mode: "read_write", stdin: "required",
-          description: "Recover legacy reading/listening question groups for a practice log."),
-    .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>"],
-          description: "Inspect writing submission(s) and structured review alignment."),
-    .init("writing-review-update", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--review-json-file <path>", "--input-file <path>", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
+    .init("practice-logs", category: "practice", mode: "read_write", stdin: "optional", description: "Fetch practice_logs list optionally filtered by skill."),
+    .init("capture-fingerprint-exists", category: "capture", mode: "read_write", stdin: "required", description: "Check whether a capture fingerprint already exists in the database."),
+    .init("capture-richness", category: "capture", mode: "read_write", stdin: "required", description: "Fetch persisted capture richness metadata for a fingerprint."),
+    .init("save-capture", category: "capture", mode: "read_write", flags: ["--allow-clear-guessed"], stdin: "required", description: "Parse and persist a Koolearn capture payload to the database."),
+    .init("backfill-candidates", category: "capture", mode: "read_write", stdin: "optional", description: "List practice logs needing material backfill with resolved URLs."),
+    .init("attachment-prune", category: "attachments", mode: "read_write", stdin: "optional", description: "Prune unreferenced orphan attachment files."),
+    .init("attachment-index", category: "attachments", mode: "read_write", stdin: "required", description: "Manage attachment media URL index (save, save-file, record, lookup, protected)."),
+    .init("legacy-recover", category: "review", mode: "read_write", stdin: "required", description: "Recover legacy reading/listening question groups for a practice log."),
+    .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>"], description: "Inspect writing submission(s) and structured review alignment."),
+    .init("writing-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--review-json-file <path>", "--input-file <path>", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured review JSON for a writing submission; optionally accepts top-level review_drills to sync atomically in the same transaction (strict drill validation enabled by default)."),
-    .init("speaking-review-inspect", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--pending"],
-          description: "Inspect speaking session(s), turns, audio cache presence, and alignment."),
-    .init("speaking-review-update", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
+    .init("speaking-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--pending"], description: "Inspect speaking session(s), turns, audio cache presence, and alignment."),
+    .init("speaking-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--strict-drills", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
-    .init("review-drills-sync", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
+    .init("review-drills-sync", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
           description: "Atomically validate and sync review_drills (cloze or spoken_retell) for a practice_log, writing_submission, or speaking_session, preserving passed/submitted progress unless --reset-progress is set."),
-    .init("review-drills-inspect", category: "review", mode: "read_only",
-          flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending", "--submitted"],
+    .init("review-drills-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending", "--submitted"],
           description: "Read-only inspection of review_drills progress, submitted recordings awaiting AGY grading (with speaking turn context and audio paths), alignment errors, and graded records missing drills."),
-    .init("review-drills-grade", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
+    .init("review-drills-grade", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
           description: "Atomically grade submitted spoken_retell review_drills with user_transcript, agy_feedback, and passed verdict, emitting drill_grade telemetry."),
-    .init("speaking-import", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
-          description: "Import a captured speaking draft and ingest associated audio files."),
-    .init("review-switcher-inspect", category: "review", mode: "read_write",
-          flags: ["--db <path>", "--segment <listening|reading|writing|speaking>", "--selected-id <id>"],
-          description: "Inspect hierarchical review switcher menu nodes for a skill segment."),
+    .init("speaking-import", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>"], stdin: "optional", description: "Import a captured speaking draft and ingest associated audio files."),
+    .init("review-switcher-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--segment <listening|reading|writing|speaking>", "--selected-id <id>"], description: "Inspect hierarchical review switcher menu nodes for a skill segment."),
 ]
 
 private func handleHelp(args: [String], subcommand: String) throws {
     let f = try CLIFlags.parse(args: args, subcommand: subcommand, valueFlags: ["command"], allowPositional: true)
-    let filterRaw = f.str("command") ?? f.positionals.first
-    if f.positionals.count > 1 {
-        throw CLIError.invalidArgument("Unknown argument for \(subcommand): '\(f.positionals[1])'")
-    }
+    if f.positionals.count > 1 { throw CLIError.invalidArgument("Unknown argument for \(subcommand): '\(f.positionals[1])'") }
     let filtered: [CLICommandSpec]
-    if let raw = filterRaw.map(trim), !raw.isEmpty {
+    if let raw = (f.str("command") ?? f.positionals.first).map(trim), !raw.isEmpty {
         let needle = raw.lowercased()
-        let matches = cliCommandCatalog.filter {
-            $0.name.lowercased() == needle || $0.aliases.contains { $0.lowercased() == needle }
-        }
-        guard !matches.isEmpty else { throw CLIError.unknownSubcommand(raw) }
-        filtered = matches
+        filtered = cliCommandCatalog.filter { $0.name.lowercased() == needle || $0.aliases.contains { $0.lowercased() == needle } }
+        guard !filtered.isEmpty else { throw CLIError.unknownSubcommand(raw) }
     } else {
         filtered = cliCommandCatalog
     }
     try writeObj([
-        "cli": j("ielts-cli"),
-        "usage": j("ielts-cli <subcommand> [flags]"),
-        "command_count": j(filtered.count),
-        "commands": j(filtered),
+        "cli": j("ielts-cli"), "usage": j("ielts-cli <subcommand> [flags]"),
+        "command_count": j(filtered.count), "commands": j(filtered),
         "notes": j([
             "All subcommands emit JSON on stdout; errors emit {\"error\":\"...\"} on stderr with non-zero exit code.",
             "Read-only subcommands open SQLite with SQLITE_OPEN_READONLY + PRAGMA query_only=ON and never create or migrate database files.",
@@ -1699,23 +1418,13 @@ private func handleHelp(args: [String], subcommand: String) throws {
 
 private func liveSampleJSON(_ s: RuntimePerfSnapshot) -> JSONVal {
     var obj: [String: JSONVal] = [
-        "process": j("ielts-cli"),
-        "pid": j(Int(getpid())),
-        "timestamp": j(s.timestamp),
-        "checkpoint": j(s.checkpoint),
-        "thermal_state_label": j(s.thermal_state_label),
-        "phys_footprint_bytes": j(s.phys_footprint_bytes),
-        "compressed_bytes": j(s.compressed_bytes),
-        "resident_size_bytes": j(s.resident_size_bytes),
-        "peak_footprint_bytes": j(s.peak_footprint_bytes),
-        "logical_writes_bytes": j(s.logical_writes_bytes),
-        "diskio_bytes_written": j(s.diskio_bytes_written),
-        "pkg_idle_wakeups": j(s.pkg_idle_wakeups),
-        "interrupt_wakeups": j(s.interrupt_wakeups),
-        "thread_count": j(s.thread_count),
-        "thermal_state": j(s.thermal_state),
-        "user_time_ms": j(s.user_time_ms),
-        "system_time_ms": j(s.system_time_ms),
+        "process": j("ielts-cli"), "pid": j(Int(getpid())), "timestamp": j(s.timestamp), "checkpoint": j(s.checkpoint),
+        "thermal_state_label": j(s.thermal_state_label), "phys_footprint_bytes": j(s.phys_footprint_bytes),
+        "compressed_bytes": j(s.compressed_bytes), "resident_size_bytes": j(s.resident_size_bytes),
+        "peak_footprint_bytes": j(s.peak_footprint_bytes), "logical_writes_bytes": j(s.logical_writes_bytes),
+        "diskio_bytes_written": j(s.diskio_bytes_written), "pkg_idle_wakeups": j(s.pkg_idle_wakeups),
+        "interrupt_wakeups": j(s.interrupt_wakeups), "thread_count": j(s.thread_count),
+        "thermal_state": j(s.thermal_state), "user_time_ms": j(s.user_time_ms), "system_time_ms": j(s.system_time_ms),
     ]
     if let v = s.disk_writes_delta_bytes { obj["disk_writes_delta_bytes"] = j(v) }
     if let v = s.webkit_phys_footprint_bytes { obj["webkit_phys_footprint_bytes"] = j(v) }
@@ -1726,198 +1435,64 @@ private func liveSampleJSON(_ s: RuntimePerfSnapshot) -> JSONVal {
 
 private func handleDbHealth(args: [String]) throws {
     let f = try CLIFlags.parse(args: args, subcommand: "db-health", valueFlags: ["db"])
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-    let report = try db.fetchDatabaseHealth()
-    let rt = db.runtimeMetrics()
-
+    let db = try f.openDB(readOnly: true), report = try db.fetchDatabaseHealth(), rt = db.runtimeMetrics()
     let totalRows = report.tables.reduce(Int64(0)) { $0 + $1.row_count }
     let obsTables = report.tables.filter { $0.name.hasPrefix("obs_") }
     let obsRows = obsTables.reduce(Int64(0)) { $0 + $1.row_count }
     let obsRowRatio = totalRows > 0 ? roundScale(Double(obsRows) / Double(totalRows)) : 0.0
-
     let dbstatAvailable = report.tables.contains { $0.approx_bytes != nil }
-    let totalTableBytes: Int64? = dbstatAvailable
-        ? report.tables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) }
-        : nil
-    let obsTableBytes: Int64? = dbstatAvailable
-        ? obsTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) }
-        : nil
-    let obsBytesRatio: Double? = totalTableBytes.map { total in
-        total > 0 ? roundScale(Double(obsTableBytes ?? 0) / Double(total)) : 0.0
-    }
-    let totalFileBytes = report.db_file_bytes + report.wal_file_bytes + report.shm_file_bytes
-    let walToDbRatio = report.db_file_bytes > 0
-        ? roundScale(Double(report.wal_file_bytes) / Double(report.db_file_bytes))
-        : 0.0
-
+    let totalTableBytes: Int64? = dbstatAvailable ? report.tables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
+    let obsTableBytes: Int64? = dbstatAvailable ? obsTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
+    let obsBytesRatio = totalTableBytes.map { $0 > 0 ? roundScale(Double(obsTableBytes ?? 0) / Double($0)) : 0.0 }
+    let walToDbRatio = report.db_file_bytes > 0 ? roundScale(Double(report.wal_file_bytes) / Double(report.db_file_bytes)) : 0.0
     try writeObj([
-        "database_path": j(report.database_path),
-        "is_read_only": j(report.is_read_only),
-        "journal_mode": j(report.journal_mode),
-        "user_version": j(report.user_version),
-        "schema_version": jo(report.schema_version),
-        "page_size": j(report.page_size),
-        "page_count": j(report.page_count),
-        "freelist_count": j(report.freelist_count),
-        "db_file_bytes": j(report.db_file_bytes),
-        "wal_file_bytes": j(report.wal_file_bytes),
-        "shm_file_bytes": j(report.shm_file_bytes),
-        "total_file_bytes": j(totalFileBytes),
-        "wal_to_db_ratio": j(walToDbRatio),
-        "quick_check_ok": j(report.quick_check_ok),
-        "quick_check_messages": j(report.quick_check_messages),
+        "database_path": j(report.database_path), "is_read_only": j(report.is_read_only),
+        "journal_mode": j(report.journal_mode), "user_version": j(report.user_version), "schema_version": jo(report.schema_version),
+        "page_size": j(report.page_size), "page_count": j(report.page_count), "freelist_count": j(report.freelist_count),
+        "db_file_bytes": j(report.db_file_bytes), "wal_file_bytes": j(report.wal_file_bytes), "shm_file_bytes": j(report.shm_file_bytes),
+        "total_file_bytes": j(report.db_file_bytes + report.wal_file_bytes + report.shm_file_bytes), "wal_to_db_ratio": j(walToDbRatio),
+        "quick_check_ok": j(report.quick_check_ok), "quick_check_messages": j(report.quick_check_messages),
         "quick_check": ["ok": j(report.quick_check_ok), "messages": j(report.quick_check_messages)],
         "foreign_key_violations": j(report.foreign_key_violations),
         "foreign_key_check": ["ok": j(report.foreign_key_violations == 0), "violations": j(report.foreign_key_violations)],
         "tables": j(report.tables),
         "obs_storage": [
-            "table_count": j(report.tables.count),
-            "obs_table_count": j(obsTables.count),
-            "total_rows": j(totalRows),
-            "obs_rows": j(obsRows),
-            "obs_row_ratio": j(obsRowRatio),
-            "dbstat_available": j(dbstatAvailable),
-            "total_table_bytes": jo(totalTableBytes),
-            "obs_table_bytes": jo(obsTableBytes),
-            "obs_bytes_ratio": jo(obsBytesRatio),
+            "table_count": j(report.tables.count), "obs_table_count": j(obsTables.count),
+            "total_rows": j(totalRows), "obs_rows": j(obsRows), "obs_row_ratio": j(obsRowRatio),
+            "dbstat_available": j(dbstatAvailable), "total_table_bytes": jo(totalTableBytes),
+            "obs_table_bytes": jo(obsTableBytes), "obs_bytes_ratio": jo(obsBytesRatio),
         ],
-        "obs_row_ratio": j(obsRowRatio),
-        "obs_bytes_ratio": jo(obsBytesRatio),
+        "obs_row_ratio": j(obsRowRatio), "obs_bytes_ratio": jo(obsBytesRatio),
         "raw_captures_by_status": j(report.raw_captures_by_status),
-        "db_busy_retries": j(report.db_busy_retries),
-        "slow_query_count": j(report.slow_query_count),
-        "runtime_metrics": j(rt),
+        "db_busy_retries": j(report.db_busy_retries), "slow_query_count": j(report.slow_query_count),
+        "runtime_metrics": j(rt), "wal_within_budget": j(report.wal_file_bytes <= 2_097_152),
+        "obs_within_budget": j(totalRows < 100 || (obsBytesRatio ?? obsRowRatio) <= 0.40),
     ])
 }
 
-private func handleObsRawCapture(args: [String]) throws {
-    let f = try CLIFlags.parse(args: args, subcommand: "obs-raw-capture", valueFlags: ["db", "id"], allowPositional: true)
-    guard let id = try f.parsedIdOrPositional(subcommand: "obs-raw-capture") else {
-        throw CLIError.invalidArgument("obs-raw-capture requires --id <id>")
-    }
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-    guard let detail = try db.fetchRawCapture(id: id) else {
-        throw CLIError.invalidArgument("Raw capture \(id) not found")
-    }
-    try writeJSON(detail)
-}
-
-private func handleObsEvents(args: [String]) throws {
-    let f = try CLIFlags.parse(
-        args: args, subcommand: "obs-events",
-        valueFlags: ["db", "since", "until", "session-id", "event-type", "limit"]
-    )
-    let limit = try f.int("limit", min: 1) ?? 200
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-    let events = try db.fetchObservabilityEvents(
-        since: f.str("since"), until: f.str("until"),
-        sessionID: f.str("session-id"), eventType: f.str("event-type"), limit: limit
-    )
-    try writeObj(["count": j(events.count), "limit": j(limit), "events": j(events)])
-}
-
-private func handleObsRuns(args: [String]) throws {
-    let f = try CLIFlags.parse(
-        args: args, subcommand: "obs-runs",
-        valueFlags: ["db", "since", "until", "session-id", "run-id", "outcome", "attempt-group-id", "limit"]
-    )
-    let limit = try f.int("limit", min: 1) ?? 200
-    let validatedOutcome: String?
-    if let rawOutcome = f.str("outcome") {
-        let normalized = trim(rawOutcome).lowercased()
-        guard !normalized.isEmpty, let parsed = ObsCaptureOutcome(rawValue: normalized) else {
-            let allowed = ObsCaptureOutcome.allCases.map(\.rawValue).joined(separator: ", ")
-            throw CLIError.invalidArgument("Invalid --outcome '\(rawOutcome)'. Allowed values: \(allowed)")
-        }
-        validatedOutcome = parsed.rawValue
-    } else {
-        validatedOutcome = nil
-    }
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-    let runs = try db.fetchObservabilityRuns(
-        since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
-        runID: f.str("run-id"), outcome: validatedOutcome,
-        attemptGroupID: f.str("attempt-group-id"), limit: limit
-    )
-    try writeObj(["count": j(runs.count), "limit": j(limit), "runs": j(runs)])
-}
-
-private func handleObsSessions(args: [String]) throws {
-    let f = try CLIFlags.parse(args: args, subcommand: "obs-sessions", valueFlags: ["db", "limit"])
-    let limit = try f.int("limit", min: 1) ?? 50
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-    let sessions = try db.fetchObservabilitySessions(limit: limit)
-    try writeObj(["count": j(sessions.count), "limit": j(limit), "sessions": j(sessions)])
-}
-
-private func handleObsPrune(args: [String]) throws {
-    let f = try CLIFlags.parse(
-        args: args, subcommand: "obs-prune",
-        valueFlags: ["db", "ui-days", "perf-days", "audio-days", "capture-days"],
-        boolFlags: ["checkpoint"]
-    )
-    let uiDays = try f.int("ui-days", min: 0) ?? 90
-    let perfDays = try f.int("perf-days", min: 0) ?? 90
-    let audioDays = try f.int("audio-days", min: 0) ?? 180
-    let captureDays = try f.int("capture-days", min: 0) ?? 180
-    let doCheckpoint = f.flag("checkpoint")
-
-    let db = try DatabaseManager(path: expandOptionalPath(f.str("db")))
-    let pruned = try db.pruneObservabilityTables(
-        uiRetentionDays: uiDays, perfRetentionDays: perfDays,
-        audioRetentionDays: audioDays, captureRetentionDays: captureDays
-    )
-    let checkpoint = doCheckpoint ? try db.checkpointWALPassive() : nil
-    try writeObj([
-        "ui_events_deleted": j(pruned.ui_events_deleted),
-        "perf_samples_deleted": j(pruned.perf_samples_deleted),
-        "audio_spans_deleted": j(pruned.audio_spans_deleted),
-        "capture_runs_deleted": j(pruned.capture_runs_deleted),
-        "total_deleted": j(pruned.total_deleted),
-        "retention_days": [
-            "ui": j(uiDays), "perf": j(perfDays), "audio": j(audioDays), "capture": j(captureDays),
-        ],
-        "checkpoint_requested": j(doCheckpoint),
-        "wal_checkpoint": jo(checkpoint),
-    ])
+private func isRegularFile(_ path: String) -> Bool {
+    var isDir: ObjCBool = false
+    return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && !isDir.boolValue
 }
 
 private func shellQuoteIfNeeded(_ value: String) -> String {
-    guard value.contains(where: { $0.isWhitespace || $0 == "'" || $0 == "\"" || $0 == "$" || $0 == "(" || $0 == ")" }) else {
-        return value
-    }
+    guard value.contains(where: { $0.isWhitespace || "'\"$()".contains($0) }) else { return value }
     return "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
 }
 
 private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (path: String, exists: Bool) {
-    let fm = FileManager.default
-    func dwarfPath(from raw: String) -> String {
-        let std = URL(fileURLWithPath: raw).standardizedFileURL
-        var isDir: ObjCBool = false
-        if raw.contains("/Contents/Resources/DWARF/") || (fm.fileExists(atPath: std.path, isDirectory: &isDir) && !isDir.boolValue) {
-            return std.path
-        }
-        return std.appendingPathComponent("Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
-    }
     if let customDsym {
-        let candidate = dwarfPath(from: customDsym)
-        var isDir: ObjCBool = false
-        let exists = fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue
-        return (candidate, exists)
+        let std = URL(fileURLWithPath: customDsym).standardizedFileURL
+        let candidate = (customDsym.contains("/Contents/Resources/DWARF/") || isRegularFile(std.path))
+            ? std.path
+            : std.appendingPathComponent("Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
+        return (candidate, isRegularFile(candidate))
     }
-
-    let cwd = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true).standardizedFileURL
-    let baseCandidates: [URL] = [
-        cwd.appendingPathComponent("dist/\(binaryName).app.dSYM", isDirectory: true),
-        cwd.deletingLastPathComponent().appendingPathComponent("dist/\(binaryName).app.dSYM", isDirectory: true),
-        cwd.appendingPathComponent("dist/\(binaryName).dSYM", isDirectory: true),
-        cwd.deletingLastPathComponent().appendingPathComponent("dist/\(binaryName).dSYM", isDirectory: true),
-    ]
-    for bundle in baseCandidates {
-        let dwarf = bundle.appendingPathComponent("Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
-        var isDir: ObjCBool = false
-        if fm.fileExists(atPath: dwarf, isDirectory: &isDir) && !isDir.boolValue {
-            return (dwarf, true)
+    let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true).standardizedFileURL
+    for base in [cwd, cwd.deletingLastPathComponent()] {
+        for suffix in ["dist/\(binaryName).app.dSYM", "dist/\(binaryName).dSYM"] {
+            let dwarf = base.appendingPathComponent("\(suffix)/Contents/Resources/DWARF/\(binaryName)", isDirectory: false).path
+            if isRegularFile(dwarf) { return (dwarf, true) }
         }
     }
     let fallback = binaryName == "IELTSWorkbench"
@@ -1929,226 +1504,119 @@ private func resolveDsymDwarfPath(binaryName: String, customDsym: String?) -> (p
 private func parseIPSCrashReport(fileURL: URL, fileSize: Int64, customDsym: String?) -> JSONVal {
     let fileName = fileURL.lastPathComponent
     func failEntry(_ message: String) -> JSONVal {
-        [
-            "file_name": j(fileName), "file_path": j(fileURL.path), "file_size_bytes": j(fileSize),
-            "parse_error": j(message),
-        ]
+        ["file_name": j(fileName), "file_path": j(fileURL.path), "file_size_bytes": j(fileSize), "parse_error": j(message)]
     }
     guard let data = try? Data(contentsOf: fileURL), let text = String(data: data, encoding: .utf8) else {
         return failEntry("Unable to read UTF-8 contents of crash report.")
     }
-    let headerText: String
-    let payloadText: String
-    if let nl = text.firstIndex(of: "\n") {
-        headerText = trim(String(text[..<nl]))
-        payloadText = trim(String(text[text.index(after: nl)...]))
-    } else {
-        headerText = trim(text)
-        payloadText = ""
-    }
-    guard let headerData = headerText.data(using: .utf8),
-          let headerObj = (try? JSONSerialization.jsonObject(with: headerData)) as? [String: Any]
-    else {
+    let nl = text.firstIndex(of: "\n")
+    let headerText = trim(nl.map { String(text[..<$0]) } ?? text)
+    let payloadText = trim(nl.map { String(text[text.index(after: $0)...]) } ?? "")
+    guard let hData = headerText.data(using: .utf8), let header = try? JSONInput.parse(hData) else {
         return failEntry("Invalid JSON header on first line of .ips file.")
     }
-    let payloadObj: [String: Any]
+    let payload: JSONInput
     if payloadText.isEmpty {
-        payloadObj = [:]
-    } else if let pData = payloadText.data(using: .utf8),
-              let parsed = (try? JSONSerialization.jsonObject(with: pData)) as? [String: Any]
-    {
-        payloadObj = parsed
+        payload = JSONInput(raw: [:])
+    } else if let pData = payloadText.data(using: .utf8), let parsed = try? JSONInput.parse(pData) {
+        payload = parsed
     } else {
         return failEntry("Invalid JSON payload body in .ips file.")
     }
+    let procName = payload.nonEmptyStr("procName") ?? header.nonEmptyStr("app_name") ?? header.nonEmptyStr("name") ?? ""
+    let captureTime = payload.nonEmptyStr("captureTime") ?? header.nonEmptyStr("timestamp") ?? ""
+    let incidentId = payload.nonEmptyStr("incident") ?? header.nonEmptyStr("incident_id")
+    let sliceUUID = header.nonEmptyStr("slice_uuid"), cpuType = payload.nonEmptyStr("cpuType")
 
-    func nonEmptyStr(_ v: Any?) -> String? {
-        guard let s = v as? String else { return nil }
-        let t = trim(s)
-        return t.isEmpty ? nil : t
+    struct IPSImage { let index: Int, name: String, path: String, arch: String, uuid: String, base: UInt64, size: UInt64 }
+    let images: [IPSImage] = payload.dicts("usedImages").enumerated().map { idx, img in
+        IPSImage(index: idx, name: img.nonEmptyStr("name") ?? "", path: img.nonEmptyStr("path") ?? "",
+                 arch: img.nonEmptyStr("arch") ?? "", uuid: img.nonEmptyStr("uuid") ?? "",
+                 base: img.uint64("base") ?? 0, size: img.uint64("size") ?? 0)
     }
-    func intVal(_ v: Any?) -> Int? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue } }
-    func u64Val(_ v: Any?) -> UInt64? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.uint64Value } }
-    func i64Val(_ v: Any?) -> Int64? { (v as? NSNumber).flatMap { CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.int64Value } }
+    let primaryImage: IPSImage? = sliceUUID.flatMap { s in images.first { $0.base > 0 && $0.uuid.lowercased() == s.lowercased() } }
+        ?? (!procName.isEmpty ? images.first { $0.base > 0 && $0.name.lowercased() == procName.lowercased() } : nil)
+        ?? images.first { $0.base > 0 }
 
-    let procName = nonEmptyStr(payloadObj["procName"]) ?? nonEmptyStr(headerObj["app_name"]) ?? nonEmptyStr(headerObj["name"]) ?? ""
-    let captureTime = nonEmptyStr(payloadObj["captureTime"]) ?? nonEmptyStr(headerObj["timestamp"]) ?? ""
-    let incidentId = nonEmptyStr(payloadObj["incident"]) ?? nonEmptyStr(headerObj["incident_id"])
-    let sliceUUID = nonEmptyStr(headerObj["slice_uuid"])
-    let cpuType = nonEmptyStr(payloadObj["cpuType"])
+    let threads = payload.dicts("threads")
+    let faultingIdx = payload.int("faultingThread") ?? threads.firstIndex { $0.bool("triggered") == true }
+    let faultingThread = faultingIdx.flatMap { ($0 >= 0 && $0 < threads.count) ? threads[$0] : nil }
+    let rawFrames = faultingThread?.dicts("frames") ?? []
+    var parsedFrames: [JSONVal] = [], binaryAddresses: [String] = [], seenAddrs = Set<String>()
+    parsedFrames.reserveCapacity(min(rawFrames.count, 16))
 
-    struct IPSImage {
-        let index: Int
-        let name: String
-        let path: String
-        let arch: String
-        let uuid: String
-        let base: UInt64
-        let size: UInt64
-    }
-    let rawImages = payloadObj["usedImages"] as? [[String: Any]] ?? []
-    let images: [IPSImage] = rawImages.enumerated().map { idx, img in
-        IPSImage(
-            index: idx,
-            name: nonEmptyStr(img["name"]) ?? "",
-            path: nonEmptyStr(img["path"]) ?? "",
-            arch: nonEmptyStr(img["arch"]) ?? "",
-            uuid: nonEmptyStr(img["uuid"]) ?? "",
-            base: u64Val(img["base"]) ?? 0,
-            size: u64Val(img["size"]) ?? 0
-        )
-    }
-
-    let primaryImage: IPSImage? = {
-        if let slice = sliceUUID?.lowercased(),
-           let hit = images.first(where: { $0.base > 0 && $0.uuid.lowercased() == slice }) { return hit }
-        if !procName.isEmpty,
-           let hit = images.first(where: { $0.base > 0 && $0.name.lowercased() == procName.lowercased() }) { return hit }
-        return images.first(where: { $0.base > 0 })
-    }()
-
-    let threads = payloadObj["threads"] as? [[String: Any]] ?? []
-    let faultingIdx: Int? = intVal(payloadObj["faultingThread"])
-        ?? threads.firstIndex(where: { ($0["triggered"] as? Bool) == true })
-    let faultingThread: [String: Any]? = faultingIdx.flatMap { idx in
-        (idx >= 0 && idx < threads.count) ? threads[idx] : nil
-    }
-    let rawFrames = faultingThread?["frames"] as? [[String: Any]] ?? []
-    let maxReportedFrames = 16
-    var parsedFrames: [JSONVal] = []
-    parsedFrames.reserveCapacity(min(rawFrames.count, maxReportedFrames))
-
-    var binaryAddresses: [String] = []
-    var seenBinaryAddresses = Set<String>()
     for (frameIdx, frame) in rawFrames.enumerated() {
-        let imgIdx = intVal(frame["imageIndex"])
-        let imgOffset = u64Val(frame["imageOffset"])
+        let imgIdx = frame.int("imageIndex"), imgOffset = frame.uint64("imageOffset")
         let img = imgIdx.flatMap { ($0 >= 0 && $0 < images.count) ? images[$0] : nil }
-        let baseHex: String? = img.flatMap { $0.base > 0 ? String(format: "0x%llx", $0.base) : nil }
-        let addrHex: String? = (img != nil && img!.base > 0 && imgOffset != nil)
-            ? String(format: "0x%llx", img!.base &+ imgOffset!)
-            : nil
-
-        if let pImg = primaryImage, imgIdx == pImg.index, let addrHex, binaryAddresses.count < 12,
-           seenBinaryAddresses.insert(addrHex).inserted
-        {
+        let baseHex = img.flatMap { $0.base > 0 ? String(format: "0x%llx", $0.base) : nil }
+        let addrHex = (img != nil && img!.base > 0 && imgOffset != nil) ? String(format: "0x%llx", img!.base &+ imgOffset!) : nil
+        if let pImg = primaryImage, imgIdx == pImg.index, let addrHex, binaryAddresses.count < 12, seenAddrs.insert(addrHex).inserted {
             binaryAddresses.append(addrHex)
         }
-        if frameIdx < maxReportedFrames {
+        if frameIdx < 16 {
             parsedFrames.append([
-                "frame_index": j(frameIdx),
-                "image_index": jo(imgIdx),
-                "image_name": jo(img.flatMap { $0.name.isEmpty ? nil : $0.name }),
-                "image_offset": jo(imgOffset),
-                "image_base_hex": jo(baseHex),
-                "address_hex": jo(addrHex),
-                "symbol": jo(nonEmptyStr(frame["symbol"])),
-                "symbol_location": jo(i64Val(frame["symbolLocation"])),
-                "source_file": jo(nonEmptyStr(frame["sourceFile"])),
-                "source_line": jo(intVal(frame["sourceLine"])),
+                "frame_index": j(frameIdx), "image_index": jo(imgIdx), "image_name": jo(img.flatMap { $0.name.isEmpty ? nil : $0.name }),
+                "image_offset": jo(imgOffset), "image_base_hex": jo(baseHex), "address_hex": jo(addrHex),
+                "symbol": jo(frame.nonEmptyStr("symbol")), "symbol_location": jo(frame.int64("symbolLocation")),
+                "source_file": jo(frame.nonEmptyStr("sourceFile")), "source_line": jo(frame.int("sourceLine")),
             ])
         }
     }
-
-    let binaryName = primaryImage.flatMap { $0.name.isEmpty ? nil : $0.name }
-        ?? (procName.isEmpty ? "IELTSWorkbench" : procName)
-    let arch: String = {
-        if let a = primaryImage?.arch, !a.isEmpty { return a }
-        if let c = cpuType?.uppercased() {
-            if c.contains("ARM") { return "arm64" }
-            if c.contains("X86") { return "x86_64" }
-        }
-        return "arm64"
-    }()
+    let binaryName = primaryImage.flatMap { $0.name.isEmpty ? nil : $0.name } ?? (procName.isEmpty ? "IELTSWorkbench" : procName)
+    let arch = primaryImage.flatMap { $0.arch.isEmpty ? nil : $0.arch }
+        ?? cpuType.flatMap { let u = $0.uppercased(); return u.contains("ARM") ? "arm64" : (u.contains("X86") ? "x86_64" : nil) }
+        ?? "arm64"
     let loadAddrHex = primaryImage.flatMap { $0.base > 0 ? String(format: "0x%llx", $0.base) : nil }
     let dsymInfo = resolveDsymDwarfPath(binaryName: binaryName, customDsym: customDsym)
-    let addrList = binaryAddresses.isEmpty ? "<addr>" : binaryAddresses.joined(separator: " ")
-    let atosCommand = "atos -arch \(arch) -o \(shellQuoteIfNeeded(dsymInfo.path)) -l \(loadAddrHex ?? "<loadAddr>") \(addrList)"
-
+    let atosCommand = "atos -arch \(arch) -o \(shellQuoteIfNeeded(dsymInfo.path)) -l \(loadAddrHex ?? "<loadAddr>") \(binaryAddresses.isEmpty ? "<addr>" : binaryAddresses.joined(separator: " "))"
     return [
-        "file_name": j(fileName),
-        "file_path": j(fileURL.path),
-        "file_size_bytes": j(fileSize),
-        "proc_name": j(procName),
-        "capture_time": j(captureTime),
-        "incident_id": jo(incidentId),
-        "app_version": jo(nonEmptyStr(headerObj["app_version"])),
-        "build_version": jo(nonEmptyStr(headerObj["build_version"])),
-        "os_version": jo(nonEmptyStr(headerObj["os_version"])),
-        "cpu_type": jo(cpuType),
-        "pid": jo(intVal(payloadObj["pid"])),
-        "bug_type": jo(nonEmptyStr(payloadObj["bug_type"]) ?? nonEmptyStr(headerObj["bug_type"])),
-        "exception": payloadObj["exception"].map(anyToJSONVal) ?? .null,
-        "termination": payloadObj["termination"].map(anyToJSONVal) ?? .null,
-        "binary_name": j(binaryName),
-        "binary_arch": j(arch),
+        "file_name": j(fileName), "file_path": j(fileURL.path), "file_size_bytes": j(fileSize),
+        "proc_name": j(procName), "capture_time": j(captureTime), "incident_id": jo(incidentId),
+        "app_version": jo(header.nonEmptyStr("app_version")), "build_version": jo(header.nonEmptyStr("build_version")),
+        "os_version": jo(header.nonEmptyStr("os_version")), "cpu_type": jo(cpuType), "pid": jo(payload.int("pid")),
+        "bug_type": jo(payload.nonEmptyStr("bug_type") ?? header.nonEmptyStr("bug_type")),
+        "exception": payload.raw["exception"].map(anyToJSONVal) ?? .null,
+        "termination": payload.raw["termination"].map(anyToJSONVal) ?? .null,
+        "binary_name": j(binaryName), "binary_arch": j(arch),
         "binary_uuid": jo(primaryImage.flatMap { $0.uuid.isEmpty ? nil : $0.uuid } ?? sliceUUID),
-        "binary_load_address": jo(loadAddrHex),
-        "binary_size": jo(primaryImage.flatMap { $0.size > 0 ? $0.size : nil }),
-        "faulting_thread_index": jo(faultingIdx),
-        "faulting_thread_queue": jo(nonEmptyStr(faultingThread?["queue"])),
-        "faulting_thread_frame_count": j(rawFrames.count),
-        "faulting_thread_frames": j(parsedFrames),
-        "binary_frame_addresses": j(binaryAddresses),
-        "dsym_dwarf_path": j(dsymInfo.path),
-        "dsym_exists": j(dsymInfo.exists),
-        "atos_command": j(atosCommand),
-        "parse_error": .null,
+        "binary_load_address": jo(loadAddrHex), "binary_size": jo(primaryImage.flatMap { $0.size > 0 ? $0.size : nil }),
+        "faulting_thread_index": jo(faultingIdx), "faulting_thread_queue": jo(faultingThread?.nonEmptyStr("queue")),
+        "faulting_thread_frame_count": j(rawFrames.count), "faulting_thread_frames": j(parsedFrames),
+        "binary_frame_addresses": j(binaryAddresses), "dsym_dwarf_path": j(dsymInfo.path),
+        "dsym_exists": j(dsymInfo.exists), "atos_command": j(atosCommand), "parse_error": .null,
     ]
 }
 
 private func handleObsCrashReports(args: [String]) throws {
     let f = try CLIFlags.parse(args: args, subcommand: "obs-crash-reports", valueFlags: ["limit", "dir", "dsym"])
     let limit = min(200, try f.int("limit", min: 1) ?? 10)
-    let customDir = expandOptionalPath(f.str("dir"))
-    let customDsym = expandOptionalPath(f.str("dsym"))
+    let customDir = expandOptionalPath(f.str("dir")), customDsym = expandOptionalPath(f.str("dsym"))
     let targetDir = customDir ?? ("~/Library/Logs/DiagnosticReports" as NSString).expandingTildeInPath
     let fm = FileManager.default
-
     var isDir: ObjCBool = false
-    let dirExists = fm.fileExists(atPath: targetDir, isDirectory: &isDir) && isDir.boolValue
-    if !dirExists {
-        if customDir != nil {
-            throw CLIError.invalidArgument("Crash reports directory not found: '\(targetDir)'")
-        }
+    if !(fm.fileExists(atPath: targetDir, isDirectory: &isDir) && isDir.boolValue) {
+        if customDir != nil { throw CLIError.invalidArgument("Crash reports directory not found: '\(targetDir)'") }
         try writeObj([
             "directory": j(targetDir), "directory_exists": j(false),
             "total_matching_files": j(0), "limit": j(limit), "count": j(0), "reports": j([JSONVal]()),
         ])
         return
     }
-
-    let dirURL = URL(fileURLWithPath: targetDir, isDirectory: true)
     let items = try fm.contentsOfDirectory(
-        at: dirURL,
-        includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
-        options: [.skipsHiddenFiles]
+        at: URL(fileURLWithPath: targetDir, isDirectory: true),
+        includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey], options: [.skipsHiddenFiles]
     )
-    var matched: [(url: URL, modDate: Date, size: Int64)] = []
-    for url in items {
+    let matched: [(url: URL, modDate: Date, size: Int64)] = items.compactMap { url in
         let lower = url.lastPathComponent.lowercased()
-        guard lower.hasSuffix(".ips"),
-              lower.hasPrefix("ieltsworkbench") || lower.hasPrefix("ielts-cli")
-        else { continue }
+        guard lower.hasSuffix(".ips"), lower.hasPrefix("ieltsworkbench") || lower.hasPrefix("ielts-cli") else { return nil }
         let rv = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey])
-        if rv?.isRegularFile == false { continue }
-        matched.append((url, rv?.contentModificationDate ?? .distantPast, Int64(rv?.fileSize ?? 0)))
-    }
-    matched.sort {
-        if $0.modDate != $1.modDate { return $0.modDate > $1.modDate }
-        return $0.url.lastPathComponent > $1.url.lastPathComponent
-    }
-
-    let reports = matched.prefix(limit).map {
-        parseIPSCrashReport(fileURL: $0.url, fileSize: $0.size, customDsym: customDsym)
-    }
+        guard rv?.isRegularFile != false else { return nil }
+        return (url, rv?.contentModificationDate ?? .distantPast, Int64(rv?.fileSize ?? 0))
+    }.sorted { $0.modDate != $1.modDate ? $0.modDate > $1.modDate : $0.url.lastPathComponent > $1.url.lastPathComponent }
+    let reports = matched.prefix(limit).map { parseIPSCrashReport(fileURL: $0.url, fileSize: $0.size, customDsym: customDsym) }
     try writeObj([
-        "directory": j(targetDir),
-        "directory_exists": j(true),
-        "total_matching_files": j(matched.count),
-        "limit": j(limit),
-        "count": j(reports.count),
-        "reports": j(reports),
+        "directory": j(targetDir), "directory_exists": j(true),
+        "total_matching_files": j(matched.count), "limit": j(limit), "count": j(reports.count), "reports": j(reports),
     ])
 }
 
@@ -2652,68 +2120,87 @@ private func runCLI() throws {
         try writeObj(obj)
 
     case "obs-audit":
-        let f = try parseFlags(["db", "limit", "since", "until", "session-id"])
-        let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-        try writeJSON(try db.fetchCaptureAuditReport(
-            limit: try f.int("limit", min: 1) ?? 100,
-            sinceTS: f.str("since"),
-            untilTS: f.str("until"),
-            sessionID: f.str("session-id")
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["limit"]))
+        try writeJSON(try f.openDB(readOnly: true).fetchCaptureAuditReport(
+            limit: try f.int("limit", min: 1) ?? 100, sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id")
         ))
 
     case "obs-summary":
-        let f = try parseFlags(["db", "since", "until", "session-id", "top"])
-        let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-        try writeJSON(try db.fetchObservabilitySummary(
-            sinceTS: f.str("since"),
-            untilTS: f.str("until"),
-            sessionID: f.str("session-id"),
-            topLimit: try f.int("top", min: 1) ?? 10
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["top"]))
+        try writeJSON(try f.openDB(readOnly: true).fetchObservabilitySummary(
+            sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id"), topLimit: try f.int("top", min: 1) ?? 10
         ))
 
     case "obs-perf":
-        let f = try parseFlags(["db", "since", "until", "session-id", "kind", "metric"], bools: ["live-sample"])
-        let validatedKind: String?
-        if let rawKind = f.str("kind") {
-            let trimmedKind = trim(rawKind).lowercased()
-            guard !trimmedKind.isEmpty, let parsed = ObsPerfSampleKind(rawValue: trimmedKind) else {
-                let allowed = ObsPerfSampleKind.allCases.map(\.rawValue).joined(separator: ", ")
-                throw CLIError.invalidArgument("Invalid --kind '\(rawKind)'. Allowed values: \(allowed)")
-            }
-            validatedKind = parsed.rawValue
-        } else {
-            validatedKind = nil
-        }
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["kind", "metric"]), bools: ["live-sample"])
+        let kind = try f.enumFlag("kind", as: ObsPerfSampleKind.self)
         let live = f.flag("live-sample") ? RuntimePerfSampler.shared.sample(checkpoint: "cli_live_sample") : nil
-        let db = try DatabaseManager(path: expandOptionalPath(f.str("db")), readOnly: true)
-        let report = try db.fetchPerfReport(
-            sinceTS: f.str("since"),
-            untilTS: f.str("until"),
-            sessionID: f.str("session-id"),
-            sampleKind: validatedKind,
-            metricName: f.str("metric"),
-            liveSample: live
+        let report = try f.openDB(readOnly: true).fetchPerfReport(
+            sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id"),
+            sampleKind: kind, metricName: f.str("metric"), liveSample: live
         )
-        try writeObj([
-            "total_samples": j(report.total_samples),
-            "by_category": j(report.by_category),
-            "live_sample": report.live_sample.map(liveSampleJSON) ?? .null,
-        ])
+        try writeObj(["total_samples": j(report.total_samples), "by_category": j(report.by_category), "live_sample": report.live_sample.map(liveSampleJSON) ?? .null])
+
+    case "obs-slo":
+        let f = try parseFlags(CLIFlags.obsWindowFlags)
+        try writeJSON(try f.openDB(readOnly: true).fetchSLOReport(sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id")))
+
+    case "obs-trace":
+        let f = try parseFlags(["db", "trace-id", "limit"], positional: true)
+        guard let traceID = (f.str("trace-id") ?? f.positionals.first).map(trim), !traceID.isEmpty else {
+            throw CLIError.invalidArgument("obs-trace requires --trace-id <id>")
+        }
+        try writeJSON(try f.openDB(readOnly: true).fetchTraceTimeline(traceID: traceID, limit: try f.int("limit", min: 1) ?? 200))
 
     case "obs-raw-capture":
-        try handleObsRawCapture(args: args)
+        let f = try parseFlags(["db", "id"], positional: true)
+        guard let id = try f.parsedIdOrPositional(subcommand: "obs-raw-capture") else {
+            throw CLIError.invalidArgument("obs-raw-capture requires --id <id>")
+        }
+        guard let detail = try f.openDB(readOnly: true).fetchRawCapture(id: id) else {
+            throw CLIError.invalidArgument("Raw capture \(id) not found")
+        }
+        try writeJSON(detail)
 
     case "obs-events":
-        try handleObsEvents(args: args)
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["event-type", "trace-id", "limit"]))
+        let limit = try f.int("limit", min: 1) ?? 200
+        let events = try f.openDB(readOnly: true).fetchObservabilityEvents(
+            since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
+            eventType: f.str("event-type"), traceID: f.str("trace-id"), limit: limit
+        )
+        try writeObj(["count": j(events.count), "limit": j(limit), "events": j(events)])
 
     case "obs-runs":
-        try handleObsRuns(args: args)
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["run-id", "outcome", "attempt-group-id", "limit"]))
+        let limit = try f.int("limit", min: 1) ?? 200, outcome = try f.enumFlag("outcome", as: ObsCaptureOutcome.self)
+        let runs = try f.openDB(readOnly: true).fetchObservabilityRuns(
+            since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
+            runID: f.str("run-id"), outcome: outcome, attemptGroupID: f.str("attempt-group-id"), limit: limit
+        )
+        try writeObj(["count": j(runs.count), "limit": j(limit), "runs": j(runs)])
 
     case "obs-sessions":
-        try handleObsSessions(args: args)
+        let f = try parseFlags(["db", "limit"]), limit = try f.int("limit", min: 1) ?? 50
+        let sessions = try f.openDB(readOnly: true).fetchObservabilitySessions(limit: limit)
+        try writeObj(["count": j(sessions.count), "limit": j(limit), "sessions": j(sessions)])
 
     case "obs-prune":
-        try handleObsPrune(args: args)
+        let f = try parseFlags(["db", "ui-days", "perf-days", "audio-days", "capture-days"], bools: ["checkpoint"])
+        let uiDays = try f.int("ui-days", min: 0) ?? 90, perfDays = try f.int("perf-days", min: 0) ?? 90
+        let audioDays = try f.int("audio-days", min: 0) ?? 180, captureDays = try f.int("capture-days", min: 0) ?? 180
+        let doCheckpoint = f.flag("checkpoint"), db = try f.openDB()
+        let pruned = try db.pruneObservabilityTables(
+            uiRetentionDays: uiDays, perfRetentionDays: perfDays, audioRetentionDays: audioDays, captureRetentionDays: captureDays
+        )
+        let checkpoint = doCheckpoint ? try db.checkpointWALPassive() : nil
+        try writeObj([
+            "ui_events_deleted": j(pruned.ui_events_deleted), "perf_samples_deleted": j(pruned.perf_samples_deleted),
+            "audio_spans_deleted": j(pruned.audio_spans_deleted), "capture_runs_deleted": j(pruned.capture_runs_deleted),
+            "total_deleted": j(pruned.total_deleted),
+            "retention_days": ["ui": j(uiDays), "perf": j(perfDays), "audio": j(audioDays), "capture": j(captureDays)],
+            "checkpoint_requested": j(doCheckpoint), "wal_checkpoint": jo(checkpoint),
+        ])
 
     case "obs-crash-reports":
         try handleObsCrashReports(args: args)
@@ -2722,11 +2209,9 @@ private func runCLI() throws {
         try handleObsRecordBatch(args: args)
 
     case "obs-audit-draft":
-        let f = try parseFlags(["db"])
-        let inp = try JSONInput.fromStdin()
+        let f = try parseFlags(["db"]), inp = try JSONInput.fromStdin()
         let attachmentStore = expandOptionalPath(f.str("db")).map { AttachmentStore(databasePath: $0) }
-        let rawMode = try inp.reqStr("mode")
-        let draft: CaptureDraft
+        let rawMode = try inp.reqStr("mode"), draft: CaptureDraft
         switch trim(rawMode).lowercased() {
         case "objective":
             let skillRaw = trim(inp.str("skill") ?? "listening").lowercased()
@@ -2756,27 +2241,24 @@ private func runCLI() throws {
                 captureFingerprint: "", sourceUrl: inp.str("source_url") ?? ""
             ))
         case "snapshot":
-            let status = RawCaptureStatus(rawValue: trim(inp.str("status") ?? "pending").lowercased()) ?? .pending
             draft = .snapshot(.init(
                 sourceUrl: inp.str("source_url") ?? "https://ielts.koolearn.com/test",
                 pageTitle: inp.str("page_title") ?? "", skillHint: inp.str("skill_hint") ?? "unknown",
-                payloadJson: inp.str("payload_json") ?? "{}", status: status
+                payloadJson: inp.str("payload_json") ?? "{}",
+                status: RawCaptureStatus(rawValue: trim(inp.str("status") ?? "pending").lowercased()) ?? .pending
             ))
         default:
             throw CLIError.invalidArgument("Unsupported obs-audit-draft mode '\(rawMode)'")
         }
         try writeJSON(CaptureQualityAuditor.audit(
-            draft: draft, richnessBefore: inp.int("richness_before"),
-            failedMediaDownloads: inp.int("failed_media_downloads") ?? 0,
-            attachmentStore: attachmentStore,
-            checkLocalMediaCache: inp.bool("check_local_media_cache") ?? true
+            draft: draft, richnessBefore: inp.int("richness_before"), failedMediaDownloads: inp.int("failed_media_downloads") ?? 0,
+            attachmentStore: attachmentStore, checkLocalMediaCache: inp.bool("check_local_media_cache") ?? true
         ))
 
     case "obs-prune-raw-captures":
         let f = try parseFlags(["db", "older-than-days", "keep-latest-clean"])
-        try writeJSON(try DatabaseManager(path: expandOptionalPath(f.str("db"))).pruneOldCleanRawCaptures(
-            olderThanDays: try f.int("older-than-days", min: 0) ?? 14,
-            keepLatestClean: try f.int("keep-latest-clean", min: 0) ?? 20
+        try writeJSON(try f.openDB().pruneOldCleanRawCaptures(
+            olderThanDays: try f.int("older-than-days", min: 0) ?? 14, keepLatestClean: try f.int("keep-latest-clean", min: 0) ?? 20
         ))
 
     case "bench":
@@ -2787,40 +2269,28 @@ private func runCLI() throws {
     }
 }
 
-do {
-    try runCLI()
-} catch let cliErr as CLIError {
-    switch cliErr {
-    case .strictAlignmentFailed(let message, let alignmentErrors, let targetType, let recordId):
-        var payload: [String: JSONVal] = [
-            "error": j(message),
-            "alignment_errors": j(alignmentErrors),
-        ]
-        if let targetType { payload["target_type"] = j(targetType) }
-        if let recordId { payload["record_id"] = j(recordId) }
-        if var data = try? cliJSONEncoder.encode(JSONVal.object(payload)) {
-            data.append(0x0A)
-            try? FileHandle.standardError.write(contentsOf: data)
-        } else if let fb = "error: \(message)\n".data(using: .utf8) {
-            try? FileHandle.standardError.write(contentsOf: fb)
-        }
-    default:
-        let msg = cliErr.errorDescription ?? String(describing: cliErr)
-        if var data = try? cliJSONEncoder.encode(["error": msg]) {
-            data.append(0x0A)
-            try? FileHandle.standardError.write(contentsOf: data)
-        } else if let fb = "error: \(msg)\n".data(using: .utf8) {
-            try? FileHandle.standardError.write(contentsOf: fb)
-        }
-    }
-    exit(1)
-} catch {
-    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-    if var data = try? cliJSONEncoder.encode(["error": msg]) {
+private func exitWithStderrError(_ payload: [String: JSONVal], fallback: String) -> Never {
+    if var data = try? cliJSONEncoder.encode(JSONVal.object(payload)) {
         data.append(0x0A)
         try? FileHandle.standardError.write(contentsOf: data)
-    } else if let fb = "error: \(msg)\n".data(using: .utf8) {
+    } else if let fb = "error: \(fallback)\n".data(using: .utf8) {
         try? FileHandle.standardError.write(contentsOf: fb)
     }
     exit(1)
+}
+
+do {
+    try runCLI()
+} catch let cliErr as CLIError {
+    if case .strictAlignmentFailed(let message, let alignmentErrors, let targetType, let recordId) = cliErr {
+        var payload: [String: JSONVal] = ["error": j(message), "alignment_errors": j(alignmentErrors)]
+        if let targetType { payload["target_type"] = j(targetType) }
+        if let recordId { payload["record_id"] = j(recordId) }
+        exitWithStderrError(payload, fallback: message)
+    }
+    let msg = cliErr.errorDescription ?? String(describing: cliErr)
+    exitWithStderrError(["error": j(msg)], fallback: msg)
+} catch {
+    let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+    exitWithStderrError(["error": j(msg)], fallback: msg)
 }
