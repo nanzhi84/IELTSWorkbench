@@ -1,3 +1,4 @@
+import AppKit
 import IELTSData
 import SwiftUI
 
@@ -545,18 +546,20 @@ private struct InlineBlankSlot: View {
                 .opacity(0)
                 .accessibilityHidden(true)
                 .overlay(alignment: .center) {
-                    TextField("", text: $text)
-                        .textFieldStyle(.plain)
-                        .multilineTextAlignment(.center)
-                        .focusEffectDisabled(true)
-                        .font(DS.Font.readingStrong)
-                        .foregroundStyle(DS.Color.ink)
-                        .focused($focusedBlankIndex, equals: blankIndex)
-                        .accessibilityLabel(isMultiBlank ? "第 \(blankIndex) 空答案" : "填空答案")
-                        .padding(.horizontal, DS.Space.s2)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    InlineBlankTextField(
+                        text: $text,
+                        accessibilityLabelText: isMultiBlank ? "第 \(blankIndex) 空答案" : "填空答案"
+                    )
+                    .multilineTextAlignment(.center)
+                    .focused($focusedBlankIndex, equals: blankIndex)
+                    .padding(.horizontal, DS.Space.s2)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
-                .background(slotShape.fill(backgroundFill))
+                .background(
+                    slotShape
+                        .fill(backgroundFill)
+                        .onTapGesture { focusedBlankIndex = blankIndex }
+                )
                 .overlay(alignment: .bottom) {
                     Capsule()
                         .fill(baselineColor)
@@ -574,5 +577,201 @@ private struct InlineBlankSlot: View {
                     .foregroundStyle(DS.Color.ink)
             }
         }
+    }
+}
+
+private final class ClozeSlotNSTextField: NSTextField {
+    private var pendingGeometrySync = false
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted {
+            syncFieldEditorGeometry()
+            scheduleDeferredGeometrySync()
+        }
+        return accepted
+    }
+
+    override func layout() {
+        super.layout()
+        syncFieldEditorGeometry()
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        syncFieldEditorGeometry()
+    }
+
+    func scheduleDeferredGeometrySync() {
+        guard !pendingGeometrySync else { return }
+        pendingGeometrySync = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.pendingGeometrySync = false
+            self.syncFieldEditorGeometry()
+        }
+    }
+
+    /// AppKit's shared single-line field editor (`NSTextView`) is horizontally resizable with a
+    /// 40,000pt text container. When focus moves from a wider field to a narrower empty blank—or
+    /// when a blank shrinks back to `minBlankWidth` after clearing text—AppKit retains the stale
+    /// wider `editor.frame.width` and clip-view scroll offset, causing centered alignment to place
+    /// the empty-state caret to the right of the blank's true center.
+    func syncFieldEditorGeometry() {
+        guard let editor = currentEditor() as? NSTextView,
+              let cell = self.cell as? NSTextFieldCell else { return }
+        let drawRect = cell.drawingRect(forBounds: bounds)
+        guard drawRect.width > 0 && drawRect.height > 0 else { return }
+
+        if editor.alignment != alignment {
+            editor.alignment = alignment
+        }
+        editor.insertionPointColor = DS.Color.nsAccent
+
+        let lfp = editor.textContainer?.lineFragmentPadding ?? 0
+        let contentWidth: CGFloat
+        if editor.string.isEmpty && !editor.hasMarkedText() {
+            contentWidth = 0
+            // Clear any leftover paragraph alignment from a previously focused left-aligned field.
+            var attrs = editor.typingAttributes
+            let para = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+                ?? NSMutableParagraphStyle()
+            if para.alignment != alignment {
+                para.alignment = alignment
+                attrs[.paragraphStyle] = para
+                editor.typingAttributes = attrs
+            }
+        } else {
+            contentWidth = ceil(editor.attributedString().size().width + lfp * 2)
+        }
+
+        let targetWidth = max(drawRect.width, contentWidth)
+        editor.minSize = NSSize(width: drawRect.width, height: drawRect.height)
+
+        let needsResize = abs(editor.frame.width - targetWidth) > 0.25
+            || abs(editor.frame.height - drawRect.height) > 0.25
+        if needsResize {
+            editor.setFrameSize(NSSize(width: targetWidth, height: drawRect.height))
+        }
+
+        if let lm = editor.layoutManager, let tc = editor.textContainer {
+            lm.ensureLayout(for: tc)
+        }
+
+        if targetWidth <= drawRect.width + 0.5 {
+            if abs(editor.frame.origin.x) > 0.25 {
+                editor.setFrameOrigin(NSPoint(x: 0, y: editor.frame.origin.y))
+            }
+            if let clipView = editor.superview as? NSClipView {
+                let desiredOriginX = clipView.frame.origin.x - drawRect.origin.x
+                if abs(clipView.bounds.origin.x - desiredOriginX) > 0.25 {
+                    clipView.setBoundsOrigin(NSPoint(x: desiredOriginX, y: clipView.bounds.origin.y))
+                }
+            }
+        } else {
+            editor.scrollRangeToVisible(editor.selectedRange())
+        }
+
+        editor.updateInsertionPointStateAndRestartTimer(true)
+    }
+}
+
+private struct InlineBlankTextField: NSViewRepresentable {
+    @Binding var text: String
+    let accessibilityLabelText: String
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: InlineBlankTextField
+        var isUpdatingFromSwiftUI = false
+
+        init(_ parent: InlineBlankTextField) {
+            self.parent = parent
+        }
+
+        func controlTextDidBeginEditing(_ obj: Notification) {
+            guard let tf = obj.object as? ClozeSlotNSTextField else { return }
+            tf.syncFieldEditorGeometry()
+            tf.scheduleDeferredGeometrySync()
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard !isUpdatingFromSwiftUI, let tf = obj.object as? ClozeSlotNSTextField else { return }
+            let next = tf.stringValue
+            if parent.text != next {
+                parent.text = next
+            }
+            tf.syncFieldEditorGeometry()
+            tf.scheduleDeferredGeometrySync()
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                return true
+            }
+            return false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    private static func nsAlignment(from alignment: TextAlignment) -> NSTextAlignment {
+        switch alignment {
+        case .leading: return .left
+        case .center: return .center
+        case .trailing: return .right
+        }
+    }
+
+    func makeNSView(context: Context) -> ClozeSlotNSTextField {
+        let tf = ClozeSlotNSTextField(frame: .zero)
+        tf.isBordered = false
+        tf.isBezeled = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.alignment = Self.nsAlignment(from: context.environment.multilineTextAlignment)
+        tf.font = DS.Font.nsReadingStrong
+        tf.textColor = DS.Color.nsInk
+        tf.lineBreakMode = .byClipping
+        tf.usesSingleLineMode = false
+        tf.cell?.isScrollable = true
+        tf.cell?.wraps = false
+        tf.stringValue = text
+        tf.delegate = context.coordinator
+        tf.setAccessibilityLabel(accessibilityLabelText)
+        return tf
+    }
+
+    func updateNSView(_ tf: ClozeSlotNSTextField, context: Context) {
+        context.coordinator.parent = self
+        let targetAlignment = Self.nsAlignment(from: context.environment.multilineTextAlignment)
+        if tf.alignment != targetAlignment {
+            tf.alignment = targetAlignment
+        }
+        tf.font = DS.Font.nsReadingStrong
+        tf.textColor = DS.Color.nsInk
+        tf.setAccessibilityLabel(accessibilityLabelText)
+
+        let editor = tf.currentEditor() as? NSTextView
+        let hasMarked = editor?.hasMarkedText() ?? false
+        if !hasMarked && tf.stringValue != text {
+            context.coordinator.isUpdatingFromSwiftUI = true
+            tf.stringValue = text
+            context.coordinator.isUpdatingFromSwiftUI = false
+            tf.scheduleDeferredGeometrySync()
+        }
+        tf.syncFieldEditorGeometry()
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: ClozeSlotNSTextField, context: Context) -> CGSize? {
+        let width = proposal.width ?? nsView.intrinsicContentSize.width
+        let lineHeight = ceil(nsView.fittingSize.height)
+        return CGSize(width: max(0, width), height: max(1, lineHeight))
+    }
+
+    static func dismantleNSView(_ nsView: ClozeSlotNSTextField, coordinator: Coordinator) {
+        nsView.delegate = nil
     }
 }

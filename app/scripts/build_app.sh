@@ -224,9 +224,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSMicrophoneUsageDescription</key>
-    <string>用于在雅思口语练习中测试和录制你的口语回答。</string>
-    <key>NSSpeechRecognitionUsageDescription</key>
-    <string>用于在雅思口语复盘验收中纯本地离线识别你的英语口语回答（绝不上传云端）。</string>
+    <string>用于在雅思口语复盘验收与练习中纯本地录制你的口语回答音频（绝不上传云端）。</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSAppTransportSecurity</key>
