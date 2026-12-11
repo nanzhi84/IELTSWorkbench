@@ -1743,3 +1743,86 @@ class TestClipMeaningRoutingContract:
                     f"{swift_file.relative_to(REPO_ROOT)} pre-fills SelectionClipDraft.note with {note_arg.group(1).strip()!r}"
                 )
         assert draft_calls >= 6, f"Expected >= 6 SelectionClipDraft call sites, found {draft_calls}"
+
+
+class TestClipsStage1UIPolishContracts:
+    def test_clips_views_cover_self_explanatory_readiness_origin_and_dynamic_shortcuts(self) -> None:
+        clips_dir = VIEWS_DIR / "Clips"
+        tokens_src = (clips_dir / "ClipsVisualTokens.swift").read_text(encoding="utf-8")
+        detail_src = (clips_dir / "ClipDetailPaneView.swift").read_text(encoding="utf-8")
+        headword_src = (clips_dir / "ClipHeadwordBlock.swift").read_text(encoding="utf-8")
+        sprint_src = (clips_dir / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
+        vocab_src = (clips_dir / "VocabClipsView.swift").read_text(encoding="utf-8")
+        lexicon_src = (clips_dir / "ClipLexiconServices.swift").read_text(encoding="utf-8")
+
+        for tok in (
+            "enum ClipConsolidationReadiness",
+            "case masteredSpotCheckDue(days: Int)",
+            "case readyForNextStep(streak: Int)",
+            "case coolingDown(streak: Int, remainingDays: Int)",
+            "enum ClipsShortcutText",
+            "func originDisplayText(for clip: StudyClip)",
+            "func hasSpeakableContent(_ text: String)",
+        ):
+            assert tok in tokens_src
+
+        for tok in (
+            "ClipConsolidationReadiness.evaluate(for: clip)",
+            "ClipsHelpers.originDisplayText(for: clip)",
+            "private var masteryToggleButton: some View",
+            "private func meaningSection(",
+            "private var lifecycleFooter: some View",
+            "noteSaveSuccessToken",
+            "noteFlusher.clearFailedDraft(for: loadedClipId)",
+            "geo.size.width < 520 ? DS.Space.splitInset : DS.Space.pageInset",
+        ):
+            assert tok in detail_src
+
+        assert "ViewThatFits(in: .horizontal)" in headword_src
+        assert "isAudioUnavailable ? .volumeSlash : .volumeHigh" in headword_src
+        assert "isFullSentence || highlightedSentence.characters.isEmpty" in headword_src
+
+        for tok in (
+            "enum ClipPhoneticLookupState",
+            "func cachedLookup(for term: String, accent: ClipSpeechAccent)",
+            "@Published private(set) var isVoiceAvailable = true",
+            "var onUnavailable: ((String) -> Void)?",
+        ):
+            assert tok in lexicon_src
+
+        for tok in (
+            "private func sprintContextChips(for item: SprintQueueItem)",
+            "private var promptingShortcutLegend: some View",
+            "private var revealedShortcutLegend: some View",
+            "private func outcomeSummary(for item: SprintQueueItem, transition: RecallTransitionResult)",
+            "minHeight: 340, alignment: .topLeading",
+            "sprintInlineError",
+            "card.quickNoteError",
+            "guard isActive, speechPlayer.isVoiceAvailable",
+            "prefs.matches(.lookupDictionary, event: event)",
+            "prefs.matches(.editNote, event: event)",
+        ):
+            assert tok in sprint_src
+
+        for tok in (
+            "private struct ClipsEmptyStateView: View",
+            "private func listFilterSummaryRow(visibleCount: Int)",
+            "private var consolidateButtonTooltip: String",
+            "private var inlineErrorBanner: BrowseInlineError?",
+            "mutationSequence == context.sequence",
+            "listScrollAnchor",
+            "词句本还是空的",
+            "未找到匹配词句",
+            "词句已全部掌握",
+        ):
+            assert tok in vocab_src
+
+    def test_clips_views_respect_reduce_motion_and_stay_comment_free(self) -> None:
+        clips_dir = VIEWS_DIR / "Clips"
+        for swift_file in sorted(clips_dir.glob("*.swift")):
+            raw = swift_file.read_text(encoding="utf-8")
+            assert "//" not in raw and "/*" not in raw, f"{swift_file.name} should remain clean and comment-free"
+        for name in ("VocabClipsView.swift", "ClipDetailPaneView.swift", "ClipConsolidationSprintView.swift", "ClipsNoteEditor.swift"):
+            src = (clips_dir / name).read_text(encoding="utf-8")
+            assert "@Environment(\\.accessibilityReduceMotion)" in src, f"{name} must observe accessibilityReduceMotion"
+

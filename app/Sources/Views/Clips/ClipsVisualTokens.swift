@@ -11,12 +11,45 @@ enum ClipsHelpers {
     }
 
     static func headword(for clip: StudyClip, metadata: PreparedClipConsolidationMetadata) -> String {
-        metadata.display.selectedText.dsNonEmpty ?? clip.contextSentence.dsTrimmed
+        metadata.display.selectedText.dsNonEmpty ?? clip.contextSentence.dsNonEmpty ?? "（空词句）"
+    }
+
+    static func hasSpeakableContent(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.alphanumerics.contains($0) }
     }
 
     static func speakablePrimaryText(for clip: StudyClip, metadata: PreparedClipConsolidationMetadata) -> String {
         let context = clip.contextSentence.dsTrimmed
-        return (metadata.isFullSentence && !context.isEmpty) ? context : headword(for: clip, metadata: metadata)
+        let candidate = (metadata.isFullSentence && !context.isEmpty)
+            ? context
+            : (metadata.display.selectedText.dsNonEmpty ?? context)
+        return hasSpeakableContent(candidate) ? candidate : ""
+    }
+
+    static func originDisplayText(for clip: StudyClip) -> String {
+        let source = StudyClipSourceOrganizer.formatDisplayName(for: clip.sourceTest)
+        return "\(clip.skill.displayName) · \(source)"
+    }
+
+    static func shortDateLabel(from raw: String?) -> String? {
+        guard let trimmed = raw?.dsNonEmpty, trimmed.count >= 10 else { return nil }
+        let prefix = String(trimmed.prefix(10))
+        guard StudyClipConsolidationEngine.parseLocalTimestamp(prefix) != nil else { return nil }
+        return prefix
+    }
+
+    static func localTimestampString(for date: Date = Date(), calendar: Calendar = .current) -> String {
+        let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(
+            format: "%04d-%02d-%02d %02d:%02d:%02d",
+            c.year ?? 1970, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0
+        )
+    }
+
+    static func truncatedLabel(_ text: String, maxChars: Int = 36) -> String {
+        let trimmed = text.dsTrimmed
+        guard trimmed.count > maxChars, maxChars > 1 else { return trimmed }
+        return String(trimmed.prefix(maxChars - 1)) + "…"
     }
 
     static func parseSprintMode(_ raw: String) -> (enter: Bool, autoReveal: Bool) {
@@ -50,6 +83,118 @@ enum ClipsHelpers {
             recallStreak: recallStreak ?? clip.recallStreak, lastRecalledAt: lastRecalledAt ?? clip.lastRecalledAt,
             createdAt: clip.createdAt, updatedAt: clip.updatedAt
         )
+    }
+}
+
+enum ClipConsolidationReadiness: Equatable, Sendable {
+    case masteredFresh
+    case masteredSpotCheckDue(days: Int)
+    case readyNew
+    case readyForNextStep(streak: Int)
+    case coolingDown(streak: Int, remainingDays: Int)
+
+    static func evaluate(for clip: StudyClip, now: Date = Date(), calendar: Calendar = .current) -> Self {
+        let target = StudyClipConsolidationEngine.masteryTargetStreak
+        if clip.isMastered {
+            let days = StudyClipConsolidationEngine.daysSinceLastVerification(for: clip, now: now, calendar: calendar) ?? 0
+            return days >= StudyClipConsolidationEngine.longTermSpotCheckDays
+                ? .masteredSpotCheckDue(days: days) : .masteredFresh
+        }
+        let streak = min(max(0, clip.recallStreak), max(0, target - 1))
+        guard streak > 0 else { return .readyNew }
+        let required = streak == 1 ? 2 : 7
+        let anchor = clip.lastRecalledAt ?? clip.updatedAt
+        let elapsed: Int = StudyClipConsolidationEngine.parseLocalTimestamp(anchor, calendar: calendar).map { parsed in
+            max(0, calendar.dateComponents([.day], from: calendar.startOfDay(for: parsed), to: calendar.startOfDay(for: now)).day ?? 0)
+        } ?? required
+        let remaining = max(0, required - elapsed)
+        return remaining == 0 ? .readyForNextStep(streak: streak) : .coolingDown(streak: streak, remainingDays: remaining)
+    }
+
+    var compactLabel: String {
+        let target = StudyClipConsolidationEngine.masteryTargetStreak
+        switch self {
+        case .masteredFresh: return "已掌握"
+        case .masteredSpotCheckDue: return "待抽查"
+        case .readyNew: return "0/\(target) · 待巩固"
+        case .readyForNextStep(let streak): return "\(streak)/\(target) · 可复验"
+        case .coolingDown(let streak, let days): return "\(streak)/\(target) · \(days)天后复验"
+        }
+    }
+
+    var shortRowStatus: String? {
+        let target = StudyClipConsolidationEngine.masteryTargetStreak
+        switch self {
+        case .masteredFresh, .masteredSpotCheckDue, .readyNew: return nil
+        case .readyForNextStep(let streak), .coolingDown(let streak, _): return "\(streak)/\(target)"
+        }
+    }
+
+    var isAccented: Bool {
+        switch self {
+        case .masteredSpotCheckDue, .readyForNextStep: return true
+        case .masteredFresh, .readyNew, .coolingDown: return false
+        }
+    }
+
+    var isMastered: Bool {
+        switch self {
+        case .masteredFresh, .masteredSpotCheckDue: return true
+        default: return false
+        }
+    }
+
+    var detailTooltip: String {
+        let target = StudyClipConsolidationEngine.masteryTargetStreak
+        let spotDays = StudyClipConsolidationEngine.longTermSpotCheckDays
+        switch self {
+        case .masteredFresh:
+            return "已掌握（连续 \(target) 次间隔复验通过；满 \(spotDays) 天后将自动进入远期抽查）"
+        case .masteredSpotCheckDue(let days):
+            return "距上次验证已满 \(days) 天，已纳入巩固远期抽查队列"
+        case .readyNew:
+            return "尚未开始巩固，连续 \(target) 次间隔复验通过后将自动掌握"
+        case .readyForNextStep(let streak):
+            return "已完成 \(streak)/\(target) 次复验且冷却已结束，可在巩固中继续复验"
+        case .coolingDown(let streak, let days):
+            return "已完成 \(streak)/\(target) 次复验，\(days) 天后进入下次复验；也可提前加练热身"
+        }
+    }
+}
+
+@MainActor
+enum ClipsShortcutText {
+    static func key(
+        for action: WorkbenchShortcutAction,
+        whileTyping: Bool = false,
+        requireCommandForBareKey: Bool = false
+    ) -> String {
+        let binding = WorkbenchPreferencesStore.shared.binding(for: action)
+        switch action {
+        case .replayAudio:
+            return (whileTyping || requireCommandForBareKey)
+                ? binding.commandCompanionBinding.displayText
+                : binding.displayText
+        case .revealAnswer:
+            return whileTyping ? binding.optionCompanionBinding.displayText : binding.displayText
+        case .showHint:
+            return (whileTyping && !binding.isSafeWhileTyping)
+                ? binding.optionCompanionBinding.displayText
+                : binding.displayText
+        default:
+            return binding.displayText
+        }
+    }
+
+    static var replaySentenceKey: String {
+        WorkbenchPreferencesStore.shared.binding(for: .replayAudio)
+            .commandCompanionBinding
+            .shiftCompanionBinding
+            .displayText
+    }
+
+    static func withKey(_ label: String, _ shortcut: String) -> String {
+        "\(label)（\(shortcut)）"
     }
 }
 

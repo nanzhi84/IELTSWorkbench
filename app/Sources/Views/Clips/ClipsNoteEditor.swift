@@ -12,7 +12,14 @@ struct ClipsMultilineNoteEditor: View {
     let onCommitShortcut: () -> Void
     let onCancelShortcut: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isHovered = false
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
+        let fillColor = (isHovered && !isFocused) ? DS.Color.fillSelected : DS.Color.fillHover
+        let borderColor: Color = isFocused ? DS.Color.hairline : .clear
+
         Text((text.isEmpty ? " " : text) + "\n")
             .font(DS.Font.body)
             .lineSpacing(lineSpacing)
@@ -25,7 +32,11 @@ struct ClipsMultilineNoteEditor: View {
             .overlay(alignment: .topLeading) {
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty {
-                        Text(placeholder).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary.opacity(0.65)).allowsHitTesting(false)
+                        Text(placeholder)
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineSpacing(lineSpacing)
+                            .allowsHitTesting(false)
                     }
                     ClipsNoteNSTextViewRepresentable(
                         text: $text, isFocused: $isFocused, isInteractionEnabled: isInteractionEnabled, lineSpacing: lineSpacing,
@@ -33,6 +44,14 @@ struct ClipsMultilineNoteEditor: View {
                     )
                 }
             }
+            .padding(.horizontal, DS.Space.s3)
+            .padding(.vertical, DS.Space.s2)
+            .background(shape.fill(fillColor))
+            .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
+            .dsTrackHover($isHovered)
+            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isFocused)
+            .accessibilityLabel(placeholder)
     }
 }
 
@@ -219,10 +238,11 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
     private func applyTypography(to textView: NSTextView, string: String) {
         let paragraph = ReviewParagraphStyleCache.style(lineSpacing: lineSpacing)
         let attrs: [NSAttributedString.Key: Any] = [
-            .font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInkSecondary, .paragraphStyle: paragraph,
+            .font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph,
         ]
         textView.defaultParagraphStyle = paragraph
         textView.typingAttributes = attrs
+        textView.textColor = DS.Color.nsInk
         textView.textStorage?.setAttributedString(NSAttributedString(string: string, attributes: attrs))
     }
 }
