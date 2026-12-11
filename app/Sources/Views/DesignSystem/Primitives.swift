@@ -305,9 +305,12 @@ public struct DSPrimaryButton: View {
 
 public struct DSSecondaryButton: View {
     private let content: DSFilledButton
-    public init(_ title: String, icon: ReiconName? = nil, compact: Bool = false, tooltip: String? = nil, action: @escaping () -> Void) {
+    public init(
+        _ title: String, icon: ReiconName? = nil, compact: Bool = false,
+        isDisabled: Bool = false, tooltip: String? = nil, action: @escaping () -> Void
+    ) {
         content = DSFilledButton(
-            isPrimary: false, title: title, icon: icon, compact: compact, isDisabled: false, tooltip: tooltip, action: action
+            isPrimary: false, title: title, icon: icon, compact: compact, isDisabled: isDisabled, tooltip: tooltip, action: action
         )
     }
     public var body: some View { content }
@@ -370,12 +373,20 @@ public struct DSStatusPill: View {
 
     private let message: String
     private let kind: Kind
+    private let actionTitle: String?
+    private let onAction: (() -> Void)?
     private let onDismiss: (() -> Void)?
     @State private var isHovered = false
 
-    public init(message: String, kind: Kind = .info, onDismiss: (() -> Void)? = nil) {
+    public init(
+        message: String, kind: Kind = .info,
+        actionTitle: String? = nil, onAction: (() -> Void)? = nil,
+        onDismiss: (() -> Void)? = nil
+    ) {
         self.message = message
         self.kind = kind
+        self.actionTitle = actionTitle
+        self.onAction = onAction
         self.onDismiss = onDismiss
     }
 
@@ -385,9 +396,13 @@ public struct DSStatusPill: View {
             Reicon(icon, size: .body, color: DS.Color.ink)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.ink).lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320, alignment: .leading)
+            if let actionTitle, let onAction {
+                DSTextButton(actionTitle, flushRail: .horizontal, slotHeight: DS.Font.lh20, action: onAction)
+                    .fixedSize()
+            }
             if let onDismiss {
                 DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .inlineSlot, iconSize: .inline, action: onDismiss)
-                    .intentReveal(isVisible: isHovered)
+                    .intentReveal(isVisible: isHovered || kind == .error)
             }
         }
         .padding(.vertical, DS.Space.s3).padding(.horizontal, DS.Space.s4)
@@ -398,40 +413,106 @@ public struct DSStatusPill: View {
 public struct DSEmptyState: View {
     public enum Layout: Hashable, Sendable { case full, compact }
     private let title: String
+    private let detail: String?
+    private let icon: ReiconName?
     private let actionTitle: String?
+    private let secondaryActionTitle: String?
     private let layout: Layout
+    private let secondaryAction: (() -> Void)?
     private let action: (() -> Void)?
 
+    public init(
+        _ title: String,
+        detail: String? = nil,
+        icon: ReiconName? = nil,
+        actionTitle: String? = nil,
+        layout: Layout = .full,
+        action: (() -> Void)? = nil
+    ) {
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+        self.actionTitle = actionTitle
+        self.secondaryActionTitle = nil
+        self.layout = layout
+        self.secondaryAction = nil
+        self.action = action
+    }
+
+    public init(
+        _ title: String,
+        detail: String? = nil,
+        icon: ReiconName? = nil,
+        actionTitle: String,
+        secondaryActionTitle: String,
+        layout: Layout = .full,
+        action: @escaping () -> Void,
+        secondaryAction: @escaping () -> Void
+    ) {
+        self.title = title
+        self.detail = detail
+        self.icon = icon
+        self.actionTitle = actionTitle
+        self.secondaryActionTitle = secondaryActionTitle
+        self.layout = layout
+        self.secondaryAction = secondaryAction
+        self.action = action
+    }
+
     public var body: some View {
-        VStack(spacing: DS.Space.s4) {
-            Text(title).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-            if let actionTitle, let action { DSTextButton(actionTitle, action: action) }
+        let hasDetail = detail?.dsNonEmpty != nil
+        VStack(spacing: layout == .full ? DS.Space.s3 : DS.Space.s2) {
+            if let icon {
+                Reicon(icon, size: layout == .full ? .standard : .body, color: DS.Color.inkSecondary)
+            }
+            Text(title)
+                .font(hasDetail ? DS.Font.bodyStrong : DS.Font.body)
+                .foregroundStyle(hasDetail ? DS.Color.ink : DS.Color.inkSecondary)
+                .multilineTextAlignment(.center)
+            if let detail = detail?.dsNonEmpty {
+                Text(detail)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: layout == .full ? 360 : 280)
+            }
+            if actionTitle != nil || secondaryActionTitle != nil {
+                HStack(spacing: DS.Space.s3) {
+                    if let actionTitle, let action { DSTextButton(actionTitle, action: action) }
+                    if let secondaryActionTitle, let secondaryAction {
+                        DSTextButton(secondaryActionTitle, muted: true, action: secondaryAction)
+                    }
+                }
+                .padding(.top, DS.Space.s1)
+            }
         }
         .padding(layout == .full ? DS.Space.s16 : DS.Space.s6)
         .frame(maxWidth: .infinity, maxHeight: layout == .full ? .infinity : nil, alignment: .center)
     }
 }
 
-extension DSEmptyState {
-    init(_ title: String, actionTitle: String? = nil, layout: Layout = .full, action: (() -> Void)? = nil) {
-        self.init(title: title, actionTitle: actionTitle, layout: layout, action: action)
-    }
-}
-
 public struct DSLoadingState: View {
+    private let message: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isVisible = false
-    public init() {}
+
+    public init(_ message: String? = nil) { self.message = message }
 
     public var body: some View {
-        ProgressView().controlSize(.regular)
-            .opacity(isVisible ? 1 : 0).padding(DS.Space.s6).frame(maxWidth: .infinity, maxHeight: .infinity)
-            .accessibilityLabel("加载中")
-            .task {
-                try? await Task.sleep(nanoseconds: 120_000_000)
-                guard !Task.isCancelled else { return }
-                dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) { isVisible = true }
+        VStack(spacing: DS.Space.s3) {
+            ProgressView().controlSize(.regular)
+            if let message = message?.dsNonEmpty {
+                Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
             }
+        }
+        .opacity(isVisible ? 1 : 0).padding(DS.Space.s6).frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityLabel(message?.dsNonEmpty ?? "加载中")
+        .task {
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.reveal) { isVisible = true }
+        }
     }
 }
 

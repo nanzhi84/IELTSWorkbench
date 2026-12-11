@@ -136,8 +136,10 @@ public struct CaptureSheetView: View {
     @State private var saveErrorMessage: String?
     @State private var hydrationWarningMessage: String?
     @State private var isEditingTitle = false
+    @State private var showOnlyAttentionItems = false
     @State private var loadedWritingImages: [NSImage] = []
-    @State private var isLoadingWritingImages = false
+    @State private var isLoadingWritingImages: Bool
+    @State private var hasWritingImageRefs: Bool
     @State private var speakingLocalUserAudioKeys: Set<String> = []
     @State private var speakingLocalQuestionAudioKeys: Set<String> = []
     @FocusState private var isTitleFocused: Bool
@@ -151,8 +153,11 @@ public struct CaptureSheetView: View {
     ) {
         self._draft = State(initialValue: draft)
         let needsHydration = if case .objectiveTest = draft { !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty } else { false }
+        let initialWritingImages = if case .writing(let w) = draft { !Self.writingImageRefs(for: w).isEmpty } else { false }
         self._isHydratingInitialState = State(initialValue: needsHydration)
         self._hasHydratedInitialState = State(initialValue: !needsHydration)
+        self._isLoadingWritingImages = State(initialValue: initialWritingImages)
+        self._hasWritingImageRefs = State(initialValue: initialWritingImages)
         self.databaseManager = databaseManager
         self.observabilityRecorder = observabilityRecorder
         self.runContext = runContext
@@ -180,6 +185,7 @@ public struct CaptureSheetView: View {
         .frame(width: Self.sheetWidth)
         .frame(minHeight: 480, idealHeight: 580, maxHeight: 720)
         .background(DS.Color.canvas)
+        .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isSaving || isHydratingInitialState) }
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r24, style: .continuous))
         .presentationCornerRadius(DS.Radius.r24)
         .task { await prepareInitialSheetData() }
@@ -240,11 +246,11 @@ public struct CaptureSheetView: View {
             isHydratingInitialState = false
 
         case .writing(let writing):
-            isLoadingWritingImages = !Self.writingImageRefs(for: writing).isEmpty
+            let shouldDecodeBitmaps = hasWritingImageRefs
             let prepared = await Task.detached(priority: .userInitiated) {
                 (
                     Self.checkFingerprintExists(fp, db: db, kind: "Writing"),
-                    Self.loadWritingChartBitmaps(for: writing, attachmentStore: store)
+                    shouldDecodeBitmaps ? Self.loadWritingChartBitmaps(for: writing, attachmentStore: store) : []
                 )
             }.value
             guard !Task.isCancelled else { return }
@@ -297,8 +303,29 @@ public struct CaptureSheetView: View {
     private func draftTitleBinding(fallback: String) -> Binding<String> {
         Binding(
             get: { PracticeDraftHelpers.draftMetadata(of: draft).title.dsNonEmpty ?? fallback },
-            set: { draft = PracticeDraftHelpers.settingTitle($0, on: draft) }
+            set: {
+                saveErrorMessage = nil
+                draft = PracticeDraftHelpers.settingTitle($0, on: draft)
+            }
         )
+    }
+
+    @ViewBuilder
+    private var updateStatusBadge: some View {
+        if isHydratingInitialState {
+            Text("正在核对已有蒙对记录…")
+                .font(DS.Font.body)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineLimit(1)
+        } else if isUpdatingExisting {
+            HStack(spacing: DS.Space.s1) {
+                Reicon(.infoCircle3, size: .inline, color: DS.Color.accent)
+                Text("已存在同场记录，将合并升级")
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.accent)
+                    .lineLimit(1)
+            }
+        }
     }
 
     private func sheetHeader(
@@ -342,36 +369,90 @@ public struct CaptureSheetView: View {
     private func objectiveContent(_ objective: CapturedObjectiveTestDraft) -> some View {
         let ratio = "\(objective.rawScore)/\(max(objective.resolvedTotalQuestions, objective.rawScore))"
         let showBand = objective.bandScore.flatMap { ($0.isFinite && !objective.isSingleSection) ? $0 : nil }
+        var correctCount = 0
+        var guessedCount = 0
+        for item in objective.items where item.isCorrect {
+            correctCount += 1
+            if item.isGuessed { guessedCount += 1 }
+        }
+        let wrongCount = objective.items.count - correctCount
+        let attentionCount = wrongCount + guessedCount
+        let canFilterAttention = !objective.items.isEmpty && attentionCount > 0 && objective.items.count > attentionCount
+        let displayedItems: [(offset: Int, element: CapturedQuestionDraft)] = (showOnlyAttentionItems && canFilterAttention)
+            ? objective.items.enumerated().filter { !$0.element.isCorrect || $0.element.isGuessed }
+            : Array(objective.items.enumerated())
+        let modeText = objective.isSingleSection ? "单节练习" : "套题"
+        let breakdownSummary: String = objective.items.isEmpty
+            ? "\(objective.skill.displayName) · \(modeText)"
+            : (["\(objective.skill.displayName) · \(modeText)", "答对 \(correctCount)", "错题 \(wrongCount)"]
+                + (guessedCount > 0 ? ["蒙对 \(guessedCount)"] : [])).joined(separator: " · ")
+
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            sheetHeader(
-                title: objective.testName, placeholder: objective.skill == .listening ? "听力套题" : "阅读套题",
-                focalMetric: showBand.map { String(format: "%.1f", $0) } ?? ratio,
-                secondaryMetric: showBand != nil ? ratio : nil
-            )
             VStack(alignment: .leading, spacing: DS.Space.s2) {
-                HStack(spacing: DS.Space.s3) {
-                    Text("题号").frame(width: 48, alignment: .leading)
-                    Text("作答对照").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("错因").frame(width: 160, alignment: .leading)
-                    Text("蒙对").fixedSize().frame(width: DS.Space.compactHitSize, alignment: .center)
+                sheetHeader(
+                    title: objective.testName, placeholder: objective.skill == .listening ? "听力套题" : "阅读套题",
+                    focalMetric: showBand.map { String(format: "%.1f", $0) } ?? ratio,
+                    secondaryMetric: showBand != nil ? ratio : nil
+                )
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    Text(breakdownSummary).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: DS.Space.s2)
+                    if canFilterAttention {
+                        DSTextButton(
+                            showOnlyAttentionItems ? "显示全部 (\(objective.items.count))" : "仅看错题与蒙对 (\(attentionCount))",
+                            muted: !showOnlyAttentionItems, tabular: true, flushRail: .trailing, slotHeight: DS.Font.lh20,
+                            tooltip: showOnlyAttentionItems ? "切换回显示全部题目" : "仅筛选错题与蒙对题以便快速核对"
+                        ) { showOnlyAttentionItems.toggle() }
+                        .fixedSize()
+                    }
                 }
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .frame(width: Self.sheetContentWidth, alignment: .leading)
-                sheetScrollRail {
-                    LazyVStack(spacing: DS.Space.s1) {
-                        ForEach(Array(objective.items.enumerated()), id: \.element.id) { index, item in
-                            ObjectiveQuestionCaptureRow(
-                                rowIndex: index, item: item, skill: objective.skill,
-                                onSelectErrorType: { selectErrorType($0, at: index) },
-                                onToggleGuessed: { toggleGuessed(at: index) }
-                            )
-                            .equatable()
+                if isHydratingInitialState || isUpdatingExisting { updateStatusBadge }
+            }
+            if objective.items.isEmpty {
+                DSEmptyState(
+                    "未解析到逐题作答明细",
+                    detail: "仍可直接存入本次成绩，或取消后等待页面结果加载完成再重试抓取",
+                    icon: .infoCircle3, layout: .compact
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    HStack(spacing: DS.Space.s3) {
+                        Text("题号").frame(width: 48, alignment: .leading)
+                        Text("作答对照").frame(maxWidth: .infinity, alignment: .leading)
+                        Text("错因").frame(width: 160, alignment: .leading)
+                            .help("为错题预选错因分类，存入后仍可在复盘页修改")
+                        Text("蒙对").fixedSize().frame(width: DS.Space.compactHitSize, alignment: .center)
+                            .help("将凭运气答对的题标为蒙对，复盘时会纳入重点验收")
+                    }
+                    .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                    .frame(width: Self.sheetContentWidth, alignment: .leading)
+                    if displayedItems.isEmpty {
+                        DSEmptyState("当前筛选无错题或蒙对项", actionTitle: "显示全部", layout: .compact) {
+                            showOnlyAttentionItems = false
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        sheetScrollRail {
+                            LazyVStack(spacing: DS.Space.s1) {
+                                ForEach(displayedItems, id: \.element.id) { index, item in
+                                    ObjectiveQuestionCaptureRow(
+                                        rowIndex: index, item: item, skill: objective.skill,
+                                        onSelectErrorType: { selectErrorType($0, at: index) },
+                                        onToggleGuessed: { toggleGuessed(at: index) }
+                                    )
+                                    .equatable()
+                                }
+                            }
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .onChange(of: canFilterAttention) { _, canFilter in
+            if !canFilter && showOnlyAttentionItems { showOnlyAttentionItems = false }
         }
     }
 
@@ -379,6 +460,7 @@ public struct CaptureSheetView: View {
         guard case .objectiveTest(var current) = draft,
               current.items.indices.contains(index), !current.items[index].isCorrect
         else { return }
+        saveErrorMessage = nil
         let normalized = errorCode.dsTrimmed
         current.items[index].autoErrorType = normalized
         manuallySelectedErrorTypesByQNum[current.items[index].qNum] = normalized
@@ -389,20 +471,51 @@ public struct CaptureSheetView: View {
         guard case .objectiveTest(var current) = draft,
               current.items.indices.contains(index), current.items[index].isCorrect
         else { return }
+        saveErrorMessage = nil
         manuallyToggledGuessedQNums.insert(current.items[index].qNum)
         Self.setGuessed(!current.items[index].isGuessed, on: &current.items[index], skill: current.skill)
+        if showOnlyAttentionItems {
+            let remainingAttention = current.items.filter { !$0.isCorrect || $0.isGuessed }.count
+            if remainingAttention == 0 || remainingAttention >= current.items.count {
+                showOnlyAttentionItems = false
+            }
+        }
         draft = .objectiveTest(current)
     }
 
     private func writingContent(_ writing: CapturedWritingDraft) -> some View {
         let minutesText = writing.durationSec > 0 ? "\(max(1, Int((Double(writing.durationSec) / 60.0).rounded()))) min" : nil
+        let taskLabel = writing.taskType == .task1 ? "Task 1" : "Task 2"
+        let recommendedWords = writing.taskType == .task1 ? 150 : 250
+        let wordThresholdText = writing.wordCount >= recommendedWords
+            ? "已达 \(recommendedWords) 词建议线"
+            : "距 \(recommendedWords) 词建议线差 \(recommendedWords - writing.wordCount) 词"
+        let promptText = writing.promptText.dsTrimmed
+        let essayText = writing.essayText.dsTrimmed
+
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            sheetHeader(title: writing.testName, placeholder: "作文练习", focalMetric: "\(writing.wordCount) 词", secondaryMetric: minutesText)
+            VStack(alignment: .leading, spacing: DS.Space.s2) {
+                sheetHeader(title: writing.testName, placeholder: "作文练习", focalMetric: "\(writing.wordCount) 词", secondaryMetric: minutesText)
+                Text("\(taskLabel) · \(wordThresholdText)")
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.inkSecondary)
+                    .lineLimit(1)
+                if isUpdatingExisting {
+                    updateStatusBadge
+                }
+            }
             sheetScrollRail {
                 VStack(alignment: .leading, spacing: DS.Space.s6) {
-                    readingText(writing.promptText, font: DS.Font.readingStrong)
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        Text("题目要求").font(DS.Font.bodyStrong).foregroundStyle(DS.Color.inkSecondary)
+                        if promptText.isEmpty {
+                            Text("未识别到题干文本").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                        } else {
+                            readingText(promptText, font: DS.Font.readingStrong)
+                        }
+                    }
                     if isLoadingWritingImages {
-                        ProgressView().controlSize(.small).padding(.vertical, DS.Space.s1)
+                        DSSkeletonBar(width: 360, height: 140, cornerRadius: DS.Radius.r12)
                     } else if !loadedWritingImages.isEmpty {
                         VStack(alignment: .leading, spacing: DS.Space.s3) {
                             ForEach(Array(loadedWritingImages.enumerated()), id: \.offset) { _, nsImage in
@@ -415,10 +528,17 @@ public struct CaptureSheetView: View {
                             }
                         }
                         .transition(.opacity)
-                    } else if !Self.writingImageRefs(for: writing).isEmpty {
+                    } else if hasWritingImageRefs {
                         DSMediaPlaceholder(message: "保存后本地缓存题图")
                     }
-                    readingText(writing.essayText)
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        Text("作文正文").font(DS.Font.bodyStrong).foregroundStyle(DS.Color.inkSecondary)
+                        if essayText.isEmpty {
+                            DSInlineBanner("未识别到作文正文，仍可存入或取消后回到页面重试抓取", icon: .warning, style: .compact)
+                        } else {
+                            readingText(essayText)
+                        }
+                    }
                 }
             }
         }
@@ -427,8 +547,12 @@ public struct CaptureSheetView: View {
     private func speakingContent(_ speaking: CapturedSpeakingDraft) -> some View {
         let total = speaking.questions.count
         let recorded = speaking.recordedQuestionCount
-        let localReady = speaking.questions.filter { speakingLocalUserAudioKeys.contains($0.normalizedMergeKey) }.count
-        let qAudioCount = speaking.questions.filter(\.hasQuestionAudio).count
+        var localReady = 0
+        var qAudioCount = 0
+        for q in speaking.questions {
+            if speakingLocalUserAudioKeys.contains(q.normalizedMergeKey) { localReady += 1 }
+            if q.hasQuestionAudio { qAudioCount += 1 }
+        }
         let recordedText = recorded > 0
             ? (localReady >= recorded ? "已录 \(recorded) 题（本地音频已就绪）" : "已录 \(recorded) 题（保存时自动下载缓存至本地）")
             : "尚未检测到答题录音"
@@ -436,19 +560,28 @@ public struct CaptureSheetView: View {
             .compactMap { $0 }.joined(separator: "，")
 
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            sheetHeader(
-                title: speaking.topicTitle, placeholder: "口语练习", focalMetric: "\(recorded)/\(total) 题",
-                secondaryMetric: SpeakingDisplayFormatting.partScopeLabel(speaking.partScope), secondaryFont: DS.Font.body
-            )
+            VStack(alignment: .leading, spacing: DS.Space.s2) {
+                sheetHeader(
+                    title: speaking.topicTitle, placeholder: "口语练习", focalMetric: "\(recorded)/\(total) 题",
+                    secondaryMetric: SpeakingDisplayFormatting.partScopeLabel(speaking.partScope), secondaryFont: DS.Font.body
+                )
+                if isUpdatingExisting {
+                    updateStatusBadge
+                }
+            }
             HangingIconRow(icon: .sound, iconColor: DS.Color.inkSecondary) {
                 Text(summary).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                     .lineSpacing(DS.Font.lineSpacingBodyMultiline).lineLimit(2)
             }
             if speaking.questions.isEmpty {
-                DSEmptyState("暂无口语题目")
+                DSEmptyState(
+                    "未识别到口语题目",
+                    detail: "请确认当前页面已展开口语测评或答题记录后再尝试重新抓取",
+                    icon: .sound
+                )
             } else {
                 sheetScrollRail {
-                    VStack(alignment: .leading, spacing: DS.Space.s6) {
+                    LazyVStack(alignment: .leading, spacing: DS.Space.s6) {
                         ForEach(Array(speaking.questions.enumerated()), id: \.offset) { idx, q in
                             speakingQuestionPreviewRow(q, fallbackIndex: idx + 1)
                         }
@@ -489,13 +622,23 @@ public struct CaptureSheetView: View {
                     }
                     .fixedSize()
                 }
-                if !prompt.isEmpty { readingText(prompt) }
+                if !prompt.isEmpty {
+                    readingText(prompt)
+                } else {
+                    Text("题干未加载，保留音频记录").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                }
             }
         }
     }
 
     private func snapshotContent(_ snapshot: RawSnapshotDraft) -> some View {
         let skillLabel = Skill(rawValue: snapshot.skillHint.dsTrimmed.lowercased())?.displayName ?? ""
+        let payloadKB = max(1, (snapshot.payloadJson.utf8.count + 512) / 1024)
+        let hostPath: String = {
+            guard let url = URL(string: snapshot.sourceUrl.dsTrimmed) else { return snapshot.sourceUrl.dsTrimmed }
+            let host = url.host ?? ""
+            return host.isEmpty ? snapshot.sourceUrl.dsTrimmed : "\(host)\(url.path)"
+        }()
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
                 Text(snapshot.pageTitle.dsNonEmpty ?? "页面快照")
@@ -503,14 +646,39 @@ public struct CaptureSheetView: View {
                 Spacer(minLength: DS.Space.s4)
                 if !skillLabel.isEmpty { Text(skillLabel).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).fixedSize() }
             }
-            DSEmptyState("原始页面快照")
+            DSEmptyState(
+                "未自动匹配到标准题型结构",
+                detail: "存入原始页面快照不会影响已有成绩，可在本地 AI Agent 中分析页面结构并恢复数据。",
+                icon: .infoCircle3,
+                layout: .compact
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            DSInlineDisclosure("查看快照来源信息", trailingSummary: "\(payloadKB) KB") {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    if !hostPath.isEmpty {
+                        Text("来源页面：\(hostPath)")
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(2)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                    Text("原始数据体积：约 \(payloadKB) KB（仅存本地数据库，不上传云端）")
+                        .font(DS.Font.bodyTabular)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                }
+                .padding(.top, DS.Space.s1)
+            }
         }
     }
 
     private var footerBar: some View {
+        let idleSaveTitle = saveErrorMessage != nil
+            ? (isUpdatingExisting ? "重试更新" : "重试存入")
+            : (isUpdatingExisting ? "更新记录" : "存入")
         let saveTitle = isSaving
             ? (savingStatusLabel.isEmpty ? (isUpdatingExisting ? "更新中…" : "存入中…") : savingStatusLabel)
-            : (isUpdatingExisting ? "更新记录" : "存入")
+            : idleSaveTitle
         let cancelBtn = DSTextButton("取消", isDisabled: isCommittingToDatabase) {
             guard !isCommittingToDatabase else { return }
             saveTask?.cancel()
@@ -684,6 +852,34 @@ public struct CaptureSheetView: View {
                     )
                 }
 
+                func auditDraft(snapshotStatus: RawCaptureStatus?) -> CaptureQualityAuditResult {
+                    if case .snapshot(let snapshot) = finalDraft {
+                        return CaptureQualityAuditor.auditSnapshot(
+                            snapshot, richnessBefore: richnessBefore, persistedStatus: snapshotStatus
+                        )
+                    }
+                    return CaptureQualityAuditor.audit(
+                        draft: finalDraft, richnessBefore: richnessBefore,
+                        failedMediaDownloads: resolvedMediaFailedCount,
+                        attachmentStore: db.attachmentStore, checkLocalMediaCache: true
+                    )
+                }
+
+                var sharedExtraAnomalies: [CaptureQualityAnomaly] = []
+                if resolvedMediaRejectedHostCount > 0 {
+                    sharedExtraAnomalies.append(.init(
+                        code: "media_host_rejected", severity: "error",
+                        message: "\(resolvedMediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
+                        details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
+                    ))
+                }
+                if let richnessLookupError {
+                    sharedExtraAnomalies.append(.init(
+                        code: "db_richness_lookup_failed", severity: "warning",
+                        message: "Failed to read prior richness score before save: \(richnessLookupError)"
+                    ))
+                }
+
                 let audit: CaptureQualityAuditResult
                 let anomaliesJSON: String
                 let resolvedOutcome: ObsCaptureOutcome
@@ -696,75 +892,25 @@ public struct CaptureSheetView: View {
                 switch saveResult {
                 case .failure(let err):
                     let rawId = saveRaw("save error")
-                    if case .snapshot(let snapshot) = finalDraft {
-                        let persistedStatus: RawCaptureStatus? = rawId != nil ? .failed : nil
-                        audit = CaptureQualityAuditor.auditSnapshot(
-                            snapshot, richnessBefore: richnessBefore, persistedStatus: persistedStatus
-                        )
-                    } else {
-                        audit = CaptureQualityAuditor.audit(
-                            draft: finalDraft, richnessBefore: richnessBefore,
-                            failedMediaDownloads: resolvedMediaFailedCount,
-                            attachmentStore: db.attachmentStore, checkLocalMediaCache: true
-                        )
-                    }
-                    var extra: [CaptureQualityAnomaly] = [.init(
+                    audit = auditDraft(snapshotStatus: rawId != nil ? .failed : nil)
+                    let failureExtra: [CaptureQualityAnomaly] = [.init(
                         code: "db_save_failed", severity: "error", message: "Database save failed: \(err.localizedDescription)"
-                    )]
-                    if resolvedMediaRejectedHostCount > 0 {
-                        extra.append(.init(
-                            code: "media_host_rejected", severity: "error",
-                            message: "\(resolvedMediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
-                            details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
-                        ))
-                    }
-                    if let richnessLookupError {
-                        extra.append(.init(
-                            code: "db_richness_lookup_failed", severity: "warning",
-                            message: "Failed to read prior richness score before save: \(richnessLookupError)"
-                        ))
-                    }
-                    anomaliesJSON = mergeAnomalies(audit, extra)
-                    resolvedOutcome = .incomplete
-                    resolvedErrorCode = "db_save_failed"
-                    resolvedErrorDetail = err.localizedDescription
-                    resolvedRawId = rawId
-                    resolvedSavedLogID = nil
-                    resolvedTargetTable = nil
+                    )] + sharedExtraAnomalies
+                    anomaliesJSON = mergeAnomalies(audit, failureExtra)
+                    (resolvedOutcome, resolvedErrorCode, resolvedErrorDetail, resolvedRawId, resolvedSavedLogID, resolvedTargetTable) = (
+                        .incomplete, "db_save_failed", err.localizedDescription, rawId, nil, nil
+                    )
 
                 case .success(let savedLogId):
-                    if case .snapshot(let snapshot) = finalDraft {
-                        audit = CaptureQualityAuditor.auditSnapshot(
-                            snapshot, richnessBefore: richnessBefore, persistedStatus: snapshot.status
-                        )
-                    } else {
-                        audit = CaptureQualityAuditor.audit(
-                            draft: finalDraft, richnessBefore: richnessBefore,
-                            failedMediaDownloads: resolvedMediaFailedCount,
-                            attachmentStore: db.attachmentStore, checkLocalMediaCache: true
-                        )
-                    }
-                    var extra: [CaptureQualityAnomaly] = []
-                    if resolvedMediaRejectedHostCount > 0 {
-                        extra.append(.init(
-                            code: "media_host_rejected", severity: "error",
-                            message: "\(resolvedMediaRejectedHostCount) remote media URL(s) rejected by host allowlist.",
-                            details: ["rejected_count": "\(resolvedMediaRejectedHostCount)"]
-                        ))
-                    }
-                    if let richnessLookupError {
-                        extra.append(.init(
-                            code: "db_richness_lookup_failed", severity: "warning",
-                            message: "Failed to read prior richness score before save: \(richnessLookupError)"
-                        ))
-                    }
-                    anomaliesJSON = mergeAnomalies(audit, extra)
+                    let snapStatus: RawCaptureStatus? = if case .snapshot(let s) = finalDraft { s.status } else { nil }
+                    audit = auditDraft(snapshotStatus: snapStatus)
+                    anomaliesJSON = mergeAnomalies(audit, sharedExtraAnomalies)
                     let (outcome, code, detail): (ObsCaptureOutcome, String?, String?) =
                         if resolvedMediaFailedCount > 0 || resolvedMediaRejectedHostCount > 0 {
                             (
                                 .mediaFailed,
                                 resolvedMediaFailedCount > 0 ? "media_download_failed" : "media_host_rejected",
-                                resolvedMediaWarningMessage ?? extra.first?.message
+                                resolvedMediaWarningMessage ?? sharedExtraAnomalies.first?.message
                             )
                         } else if case .snapshot = finalDraft {
                             (
@@ -778,13 +924,9 @@ public struct CaptureSheetView: View {
                     let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
-                    let targetTable = PracticeDraftHelpers.targetTable(for: finalDraft)
-                    resolvedOutcome = outcome
-                    resolvedErrorCode = code
-                    resolvedErrorDetail = detail
-                    resolvedRawId = rawId
-                    resolvedSavedLogID = savedLogId
-                    resolvedTargetTable = targetTable
+                    (resolvedOutcome, resolvedErrorCode, resolvedErrorDetail, resolvedRawId, resolvedSavedLogID, resolvedTargetTable) = (
+                        outcome, code, detail, rawId, savedLogId, PracticeDraftHelpers.targetTable(for: finalDraft)
+                    )
                 }
 
                 recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
@@ -993,6 +1135,7 @@ private struct CaptureInlineEditableTitle: View {
     var isFocused: FocusState<Bool>.Binding
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
+    @State private var textBeforeEdit = ""
 
     var body: some View {
         let isEmpty = text.dsTrimmed.isEmpty
@@ -1001,9 +1144,15 @@ private struct CaptureInlineEditableTitle: View {
             DSInputField(text: $text, placeholder: placeholder, size: .regular, showsFocusRing: true, onSubmit: { isEditing = false })
                 .focused(isFocused)
                 .frame(minWidth: 160, maxWidth: 360, alignment: .leading)
+                .onKeyPress(.escape) {
+                    text = textBeforeEdit
+                    isEditing = false
+                    return .handled
+                }
                 .onChange(of: isFocused.wrappedValue) { _, focused in if !focused { isEditing = false } }
         } else {
             DSPressableButton {
+                textBeforeEdit = text
                 isEditing = true
                 DispatchQueue.main.async { isFocused.wrappedValue = true }
             } label: { isPressed in
@@ -1018,7 +1167,7 @@ private struct CaptureInlineEditableTitle: View {
                 .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
             }
             .dsTrackHover($isHovered)
-            .help("修改名称")
+            .help("点击修改名称：\(displayText)")
             .accessibilityLabel("修改名称：\(displayText)")
         }
     }
