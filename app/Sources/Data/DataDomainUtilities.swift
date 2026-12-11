@@ -28,7 +28,7 @@ internal enum DataDomainUtil {
             }
             if n >= 8 {
                 hasher.combine(raw.loadUnaligned(as: UInt64.self))
-                hasher.combine(raw.loadUnaligned(fromByteOffset: n >> 1, as: UInt64.self))
+                hasher.combine(raw.loadUnaligned(fromByteOffset: (n - 8) >> 1, as: UInt64.self))
                 hasher.combine(raw.loadUnaligned(fromByteOffset: n - 8, as: UInt64.self))
             } else {
                 var acc: UInt64 = 0

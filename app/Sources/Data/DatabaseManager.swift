@@ -1337,11 +1337,31 @@ public final class DatabaseManager: @unchecked Sendable {
             var committed = false
             var didMutate = false
             defer {
-                let writerDV: Int64? = committed ? (try? conn.queryDataVersion()) : nil
                 var shouldInvalidateDedup = false
                 cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
                     guard committed else { return }
+                    var syncedProbeDV: Int64?
+                    var syncedFileStamp: ExternalFileStamp?
+                    if !isInMemoryDatabase, let probeConn = versionCheckConn {
+                        let stampBefore = probeExternalFileStampLocked()
+                        do {
+                            if let probeDV = try probeConn.queryDataVersion() {
+                                syncedProbeDV = probeDV
+                                syncedFileStamp = stampBefore
+                            }
+                        } catch {
+                            ObsLog.database.error(
+                                "Post-write data_version sync failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
+                            )
+                            if Self.shouldDiscardConnection(for: error) {
+                                probeConn.close()
+                                versionCheckConn = nil
+                                lastObservedDataVersion = nil
+                            }
+                        }
+                    }
+                    let writerDV = try? conn.queryDataVersion()
                     let externalChanged: Bool
                     if let writerDV {
                         externalChanged = hasWriteConnDataVersion && writerDV != lastWriteConnDataVersion
@@ -1377,25 +1397,9 @@ public final class DatabaseManager: @unchecked Sendable {
                         shouldInvalidateDedup = true
                         attachmentWriteEpoch &+= 1
                     }
-                    if !isInMemoryDatabase, let probeConn = versionCheckConn {
-                        do {
-                            if let probeDV = try probeConn.queryDataVersion() {
-                                lastObservedDataVersion = probeDV
-                                cachedFileStamp = probeExternalFileStampLocked()
-                            } else {
-                                cachedFileStamp = nil
-                            }
-                        } catch {
-                            ObsLog.database.error(
-                                "Post-write data_version sync failed: \(ObsSanitizer.sanitizeText(error.localizedDescription), privacy: .public)"
-                            )
-                            cachedFileStamp = nil
-                            if Self.shouldDiscardConnection(for: error) {
-                                probeConn.close()
-                                versionCheckConn = nil
-                                lastObservedDataVersion = nil
-                            }
-                        }
+                    if let syncedProbeDV {
+                        lastObservedDataVersion = syncedProbeDV
+                        cachedFileStamp = syncedFileStamp
                     } else {
                         cachedFileStamp = nil
                     }
@@ -1457,6 +1461,7 @@ public final class DatabaseManager: @unchecked Sendable {
             invalidateAllCacheLocked()
             return true
         }
+        let stampBefore = probeExternalFileStampLocked()
         let currentDV: Int64?
         do {
             currentDV = try probeConn.queryDataVersion()
@@ -1480,7 +1485,7 @@ public final class DatabaseManager: @unchecked Sendable {
             invalidateAllCacheLocked()
             return true
         }
-        cachedFileStamp = probeExternalFileStampLocked()
+        cachedFileStamp = stampBefore
         guard let previousDV = lastObservedDataVersion else {
             lastObservedDataVersion = currentDV
             return false
@@ -1997,6 +2002,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 return "me:\(mutationEpoch)|ext:fallback"
             }
             do {
+                let stampBefore = probeExternalFileStampLocked()
                 guard let dv = try probeConn.queryDataVersion() else {
                     ObsLog.error("databaseChangeToken received nil PRAGMA data_version.", category: "Database")
                     cachedFileStamp = nil
@@ -2007,7 +2013,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     invalidateAllCacheLocked()
                 }
                 lastObservedDataVersion = dv
-                cachedFileStamp = probeExternalFileStampLocked()
+                cachedFileStamp = stampBefore
                 return "me:\(mutationEpoch)|ext:\(externalChangeEpoch)"
             } catch {
                 ObsLog.error(

@@ -1609,11 +1609,21 @@ public enum DateFormatting {
         guard localtime_r(&t, &tmVal) != nil else { return nil }
         let y = Int(tmVal.tm_year) + 1900, m = Int(tmVal.tm_mon) + 1, d = Int(tmVal.tm_mday)
         let startSec = sec - (Int64(tmVal.tm_hour) * 3600 + Int64(tmVal.tm_min) * 60 + Int64(tmVal.tm_sec))
-        var nextT = time_t(startSec + 86_400), nextTm = tm()
-        let endSec = (localtime_r(&nextT, &nextTm) != nil && nextTm.tm_gmtoff == tmVal.tm_gmtoff) ? (startSec + 86_400) : (startSec + 3600)
-        let ymdStr = formatYMD(year: y, month: m, day: d)
-        isoDateCacheLock.withLock {
-            cachedLocalDay = CachedLocalDayWindow(startSec: startSec, endSec: endSec, year: y, month: m, day: d, ymdString: ymdStr, tzEnv: tzEnv)
+        var startT = time_t(startSec), startTm = tm()
+        var lastT = time_t(startSec + 86_399), lastTm = tm()
+        let isUniform24hDay = localtime_r(&startT, &startTm) != nil
+            && localtime_r(&lastT, &lastTm) != nil
+            && startTm.tm_gmtoff == tmVal.tm_gmtoff
+            && lastTm.tm_gmtoff == tmVal.tm_gmtoff
+            && startTm.tm_year == tmVal.tm_year && startTm.tm_mon == tmVal.tm_mon && startTm.tm_mday == tmVal.tm_mday
+            && lastTm.tm_year == tmVal.tm_year && lastTm.tm_mon == tmVal.tm_mon && lastTm.tm_mday == tmVal.tm_mday
+        if isUniform24hDay {
+            let ymdStr = formatYMD(year: y, month: m, day: d)
+            isoDateCacheLock.withLock {
+                cachedLocalDay = CachedLocalDayWindow(
+                    startSec: startSec, endSec: startSec + 86_400, year: y, month: m, day: d, ymdString: ymdStr, tzEnv: tzEnv
+                )
+            }
         }
         return (y, m, d)
     }

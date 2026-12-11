@@ -994,3 +994,88 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         res = _run_swift_data_probe(tmp_path, "stage3_core_fstat_probe", probe_code, [str(db_path)])
         for k in ("clip_delta_ok", "ext_wal_change_ok", "ext_post_truncate_ok", "token_changed_ok"):
             assert res[k] is True, f"Stage3 core/fstat probe failed: {k}={res[k]}"
+
+    def test_stage3_fast_hash_bounds_dst_rollover_and_external_write_stamp_order(
+        self, tmp_path: Path
+    ) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        util_src = (repo_root / "app" / "Sources" / "Data" / "DataDomainUtilities.swift").read_text(encoding="utf-8")
+        assert "fromByteOffset: (n - 8) >> 1" in util_src
+        assert "fromByteOffset: n >> 1" not in util_src
+
+        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        esw_start = db_src.index("private func executeSerializedWrite<T>(")
+        esw_end = db_src.index("private func ensureVersionProbeLocked()", esw_start)
+        esw_body = db_src[esw_start:esw_end]
+        p_stamp = esw_body.index("let stampBefore = probeExternalFileStampLocked()")
+        p_probe = esw_body.index("try probeConn.queryDataVersion()")
+        p_writer = esw_body.index("let writerDV = try? conn.queryDataVersion()")
+        assert p_stamp < p_probe < p_writer
+
+        ref_start = db_src.index("private func refreshExternalDataVersionLocked() -> Bool")
+        ref_end = db_src.index("private enum CacheCheck<T>", ref_start)
+        ref_body = db_src[ref_start:ref_end]
+        assert ref_body.index("let stampBefore = probeExternalFileStampLocked()") < ref_body.index("currentDV = try probeConn.queryDataVersion()")
+
+        tok_start = db_src.index("public func databaseChangeToken() -> String")
+        tok_end = db_src.index("public static func hasExternalChange(", tok_start)
+        tok_body = db_src[tok_start:tok_end]
+        assert tok_body.index("let stampBefore = probeExternalFileStampLocked()") < tok_body.index("guard let dv = try probeConn.queryDataVersion()")
+
+        probe_code = """
+import Darwin
+import Foundation
+import IELTSData
+
+var hashParityOk = true
+WritingInlineDiffEngine.clearCache()
+for len in 8...14 {
+    let base = String(repeating: "a", count: len - 2) + "bc"
+    let s1 = String((base + "XXXXXXXX").prefix(len))
+    let s2 = String((base + "YYYYYYYY").prefix(len))
+    let r1 = String((base + "11111111").prefix(len))
+    let r2 = String((base + "99999999").prefix(len))
+    let d1 = WritingInlineDiffEngine.attributedSentence(original: s1, revised: r1)
+    let d2 = WritingInlineDiffEngine.attributedSentence(original: s2, revised: r2)
+    let f1 = LocalDictionaryFormatter.parse(definition: s1, queriedTerm: s1)
+    let f2 = LocalDictionaryFormatter.parse(definition: s2, queriedTerm: s2)
+    if d1 != d2 || f1 != f2 { hashParityOk = false }
+}
+
+setenv("TZ", "America/Los_Angeles", 1)
+tzset()
+var cal = Calendar(identifier: .gregorian)
+cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+let dstProbeEpochs: [(Int64, String)] = [
+    (1772989200, "2026-03-08"),
+    (1772955000, "2026-03-07"),
+    (1772962200, "2026-03-08"),
+    (1772965800, "2026-03-08"),
+    (1773039599, "2026-03-08"),
+    (1773039600, "2026-03-09"),
+    (1793518200, "2026-11-01"),
+    (1793514600, "2026-10-31"),
+    (1793556000, "2026-11-01"),
+    (1793606399, "2026-11-01"),
+    (1793606400, "2026-11-02"),
+]
+var dstMismatches: [String] = []
+for (epoch, expected) in dstProbeEpochs {
+    let dt = Date(timeIntervalSince1970: Double(epoch))
+    let got = DateFormatting.todayISODate(date: dt)
+    let comps = cal.dateComponents([.year, .month, .day], from: dt)
+    let calYMD = String(format: "%04d-%02d-%02d", comps.year ?? 0, comps.month ?? 0, comps.day ?? 0)
+    if got != expected || got != calYMD {
+        dstMismatches.append("\\(epoch): got=\\(got) expected=\\(expected) cal=\\(calYMD)")
+    }
+}
+
+let out: [String: Any] = [
+    "hash_parity_ok": hashParityOk,
+    "dst_mismatches": dstMismatches,
+]
+print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
+"""
+        res = _run_swift_data_probe(tmp_path, "stage3_hash_dst_probe", probe_code, [])
+        assert res["hash_parity_ok"] is True
+        assert res["dst_mismatches"] == [], f"DST localYMD mismatches: {res['dst_mismatches']}"
