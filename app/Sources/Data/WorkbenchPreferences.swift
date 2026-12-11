@@ -284,7 +284,7 @@ public enum WorkbenchShortcutAction: String, CaseIterable, Identifiable, Codable
         case .toggleAudioPlayPause: "播放 / 暂停"
         case .audioSkipBackward: "快退 5 秒"
         case .audioSkipForward: "快进 5 秒"
-        case .holdToSpeak: "按住说话"
+        case .holdToSpeak: "开始 / 停止录音"
         case .confirmOrAdvance: "提交 / 下一题"
         case .revealAnswer: "揭晓答案"
         case .switchBlank: "切换填空"

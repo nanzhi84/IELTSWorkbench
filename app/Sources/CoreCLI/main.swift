@@ -839,7 +839,7 @@ private func decodeReviewDrillDrafts(from rawValue: Any?, fieldName: String) thr
             let normalized = trim(s).lowercased()
             if !normalized.isEmpty && ReviewDrillKind(rawValue: normalized) == nil {
                 throw CLIError.invalidArgument(
-                    "\(fieldName)[\(idx)].drill_kind '\(s)' is invalid (expected cloze|spoken_short_answer)."
+                    "\(fieldName)[\(idx)].drill_kind '\(s)' is invalid (expected cloze|spoken_retell)."
                 )
             }
         }
@@ -1035,7 +1035,7 @@ private func handleReviewDrillsInspect(args: [String]) throws {
         args: args,
         subcommand: "review-drills-inspect",
         valueFlags: ["db", "skill", "log-id", "writing-id", "speaking-id"],
-        boolFlags: ["pending"]
+        boolFlags: ["pending", "submitted"]
     )
     let skill: ReviewDrillSkill? = try flags.str("skill").map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
         try parseEnum($0.lowercased(), ReviewDrillSkill.init(rawValue:), label: "skill")
@@ -1053,16 +1053,24 @@ private func handleReviewDrillsInspect(args: [String]) throws {
 
     let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")), readOnly: true)
     let report = try db.inspectReviewDrills(
-        skill: skill, target: targetCandidates.first, pendingOnly: flags.flag("pending")
+        skill: skill,
+        target: targetCandidates.first,
+        pendingOnly: flags.flag("pending"),
+        submittedOnly: flags.flag("submitted")
     )
     let isRecordPassed = report.targetType != nil
         ? (report.totalDrillCount > 0 && report.totalPassedDrillCount == report.totalDrillCount)
         : report.isRecordPassed
+    let isAwaitingAgyReview = report.targetType != nil
+        ? (report.totalDrillCount > 0 && !isRecordPassed
+           && (report.totalPassedDrillCount + report.totalSubmittedDrillCount >= report.totalDrillCount))
+        : report.isAwaitingAgyReview
     try writeObj([
         "skill_filter": jo(report.skillFilter?.rawValue),
         "target_type": jo(report.targetType),
         "record_id": jo(report.recordId),
         "pending_only": j(report.pendingOnly),
+        "submitted_only": j(report.submittedOnly),
         "scanned_record_count": j(report.scannedRecordCount),
         "total_records_with_drills": j(report.totalRecordsWithDrills),
         "passed_record_count": j(report.passedRecordCount),
@@ -1070,15 +1078,108 @@ private func handleReviewDrillsInspect(args: [String]) throws {
         "missing_drills_record_count": j(report.missingDrillsRecordCount),
         "total_count": j(report.totalDrillCount),
         "passed_count": j(report.totalPassedDrillCount),
+        "submitted_count": j(report.totalSubmittedDrillCount),
         "pending_count": j(max(0, report.totalDrillCount - report.totalPassedDrillCount)),
         "total_drill_count": j(report.totalDrillCount),
         "total_passed_drill_count": j(report.totalPassedDrillCount),
+        "total_submitted_drill_count": j(report.totalSubmittedDrillCount),
         "is_record_passed": j(isRecordPassed),
+        "is_awaiting_agy_review": j(isAwaitingAgyReview),
         "alignment_error_count": j(report.alignmentErrorCount),
         "alignment_errors": j(report.alignmentErrors),
         "missing_drills_records": j(report.missingDrillsRecords),
         "items": j(report.items),
     ])
+}
+
+private func decodeReviewDrillGrades(from rawValue: Any?, fieldName: String) throws -> [ReviewDrillGradeInput] {
+    guard let list = rawValue as? [Any] else {
+        throw CLIError.invalidArgument("Field '\(fieldName)' must be a JSON array.")
+    }
+    guard !list.isEmpty else {
+        throw CLIError.invalidArgument("Field '\(fieldName)' must not be empty.")
+    }
+    var grades: [ReviewDrillGradeInput] = []
+    grades.reserveCapacity(list.count)
+    for (idx, elem) in list.enumerated() {
+        guard let dict = elem as? [String: Any] else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)] must be a JSON object.")
+        }
+        let item = JSONInput(raw: dict)
+        guard let drillId = try parseOptionalJSONInt64(item, key: "drill_id") else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)].drill_id must be an integer.")
+        }
+        guard let passed = item.bool("passed") else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)].passed must be a boolean.")
+        }
+        guard let transcript = item.str("user_transcript").map(trim), !transcript.isEmpty else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)].user_transcript must be a non-empty string.")
+        }
+        guard let feedback = item.str("agy_feedback").map(trim), !feedback.isEmpty else {
+            throw CLIError.invalidArgument("\(fieldName)[\(idx)].agy_feedback must be a non-empty string.")
+        }
+        grades.append(ReviewDrillGradeInput(
+            drillId: drillId,
+            passed: passed,
+            userTranscript: transcript,
+            agyFeedback: feedback
+        ))
+    }
+    return grades
+}
+
+private func recordDrillGradeTelemetry(
+    db: DatabaseManager,
+    result: ReviewDrillGradeResult,
+    durationMs: Int
+) {
+    let sessionIds = result.sessionProgress.map(\.recordId)
+    let entityId = sessionIds.count == 1 ? String(sessionIds[0]) : sessionIds.map(String.init).joined(separator: ",")
+    ObsLog.drills.info(
+        "CLI review-drills-grade graded count=\(result.gradedCount) passed=\(result.passedCount) retry=\(result.retryCount) sessions=\(entityId, privacy: .public)"
+    )
+    let meta: [String: JSONVal] = [
+        "graded_count": j(result.gradedCount),
+        "passed_count": j(result.passedCount),
+        "retry_count": j(result.retryCount),
+        "drill_ids": j(result.drills.map(\.id)),
+        "session_ids": j(sessionIds),
+        "source": j("review-drills-grade"),
+    ]
+    let metaJSON = (try? cliJSONEncoder.encode(JSONVal.object(meta))).flatMap { String(data: $0, encoding: .utf8) }
+    let event = ObsUIEventDraft(
+        sessionId: "cli-\(UUID().uuidString.lowercased())",
+        ts: ObsTimestamp.nowISO8601(),
+        rawEventType: ObsUIEventType.drillGrade.rawValue,
+        entityType: "speaking_sessions",
+        entityId: entityId.isEmpty ? nil : entityId,
+        durationMs: max(0, durationMs),
+        metaJSON: metaJSON
+    )
+    do {
+        _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event]))
+    } catch {
+        ObsLog.drills.warning("Failed to persist drill_grade telemetry event: \(error.localizedDescription, privacy: .public)")
+    }
+}
+
+private func handleReviewDrillsGrade(args: [String]) throws {
+    let flags = try CLIFlags.parse(
+        args: args,
+        subcommand: "review-drills-grade",
+        valueFlags: ["db", "input-file"]
+    )
+    let data = try readInputData(file: flags.str("input-file"))
+    let inp = try JSONInput.parse(data)
+    let grades = try decodeReviewDrillGrades(from: inp.raw["grades"], fieldName: "grades")
+
+    let db = try DatabaseManager(path: expandOptionalPath(flags.str("db")))
+    let startNs = DispatchTime.now().uptimeNanoseconds
+    let result = try db.gradeReviewDrills(grades: grades)
+    let endNs = DispatchTime.now().uptimeNanoseconds
+    let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
+    recordDrillGradeTelemetry(db: db, result: result, durationMs: durationMs)
+    try writeJSON(result)
 }
 
 private func handleWritingReviewUpdate(args: [String]) throws {
@@ -1431,10 +1532,10 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Read-only summary of UI events, listening audio replay heat, capture run metrics, and optional review_drills_summary telemetry."),
     .init("obs-perf", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability>", "--metric <name>", "--live-sample"],
-          description: "Read-only aggregated obs_perf_samples report (including drill_eval_ms, speech_start_ms, speech_first_partial_ms, speech_finalize_ms) with optional live ielts-cli process sample."),
+          description: "Read-only aggregated obs_perf_samples report (including drill_eval_ms, recording_start_ms, recording_stop_ms) with optional live ielts-cli process sample."),
     .init("obs-events", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--limit <n>"],
-          description: "Read-only drill-down query for obs_ui_events (including drill_session, drill_attempt, speech_recognition, drill_sync)."),
+          description: "Read-only drill-down query for obs_ui_events (including drill_session, drill_attempt, audio_recording, drill_sync, drill_grade)."),
     .init("obs-runs", category: "observability", mode: "read_only",
           flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
           description: "Read-only drill-down query for obs_capture_runs."),
@@ -1552,10 +1653,13 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
     .init("review-drills-sync", category: "review", mode: "read_write",
           flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
-          description: "Atomically validate and sync review_drills for a practice_log, writing_submission, or speaking_session, preserving passed progress unless --reset-progress is set."),
+          description: "Atomically validate and sync review_drills (cloze or spoken_retell) for a practice_log, writing_submission, or speaking_session, preserving passed/submitted progress unless --reset-progress is set."),
     .init("review-drills-inspect", category: "review", mode: "read_only",
-          flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending"],
-          description: "Read-only inspection of review_drills progress, alignment errors, and graded records missing drills."),
+          flags: ["--db <path>", "--skill <listening|reading|writing|speaking>", "--log-id <id>", "--writing-id <id>", "--speaking-id <id>", "--pending", "--submitted"],
+          description: "Read-only inspection of review_drills progress, submitted recordings awaiting AGY grading (with speaking turn context and audio paths), alignment errors, and graded records missing drills."),
+    .init("review-drills-grade", category: "review", mode: "read_write",
+          flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
+          description: "Atomically grade submitted spoken_retell review_drills with user_transcript, agy_feedback, and passed verdict, emitting drill_grade telemetry."),
     .init("speaking-import", category: "review", mode: "read_write",
           flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
           description: "Import a captured speaking draft and ingest associated audio files."),
@@ -2468,6 +2572,9 @@ private func runCLI() throws {
 
     case "review-drills-inspect":
         try handleReviewDrillsInspect(args: args)
+
+    case "review-drills-grade":
+        try handleReviewDrillsGrade(args: args)
 
     case "speaking-review-inspect":
         let f = try parseFlags(["db", "id"], bools: ["pending"]), db = try DatabaseManager(path: f.str("db"))

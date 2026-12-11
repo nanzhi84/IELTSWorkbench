@@ -24,7 +24,7 @@ public enum ReviewDrillSkill: String, Codable, CaseIterable, Identifiable, Hasha
     }
 
     public var expectedDrillKind: ReviewDrillKind {
-        self == .speaking ? .spokenShortAnswer : .cloze
+        self == .speaking ? .spokenRetell : .cloze
     }
 
     public var expectedStimulusKind: ClozeStimulusKind? {
@@ -41,14 +41,32 @@ public enum ReviewDrillSkill: String, Codable, CaseIterable, Identifiable, Hasha
 
 public enum ReviewDrillKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
     case cloze = "cloze"
-    case spokenShortAnswer = "spoken_short_answer"
+    case spokenRetell = "spoken_retell"
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .cloze: return "填空验收"
-        case .spokenShortAnswer: return "口语短答"
+        case .spokenRetell: return "口语复述"
+        }
+    }
+}
+
+public enum ReviewDrillStatus: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case pending
+    case submitted
+    case passed
+    case retry
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .pending: return "待完成"
+        case .submitted: return "待 AGY 批改"
+        case .passed: return "已通过"
+        case .retry: return "需重练"
         }
     }
 }
@@ -623,102 +641,27 @@ public struct ClozeDrillPayload: Codable, Hashable, Sendable {
     }
 }
 
-public struct SpokenRequiredGroup: Codable, Hashable, Sendable {
-    public let label: String
-    public let acceptedPhrases: [String]
-
-    public init(label: String, acceptedPhrases: [String]) {
-        self.label = label.trimmed
-        self.acceptedPhrases = acceptedPhrases.map(\.trimmed)
-    }
-
-    public func canonicalized() -> SpokenRequiredGroup {
-        SpokenRequiredGroup(
-            label: label.trimmed,
-            acceptedPhrases: LenientJSON.dedupTrimmedStrings(acceptedPhrases)
-        )
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case label
-        case acceptedPhrases = "accepted_phrases"
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.label = c.decStr(.label).trimmed
-        self.acceptedPhrases = c.decLossy(String.self, .acceptedPhrases).map(\.trimmed)
-    }
-}
-
-public struct SpokenForbiddenPattern: Codable, Hashable, Sendable {
-    public let pattern: String
-    public let reason: String
-
-    public init(pattern: String, reason: String = "") {
-        self.pattern = pattern.trimmed
-        self.reason = reason.trimmed
-    }
-
-    public func canonicalized() -> SpokenForbiddenPattern {
-        SpokenForbiddenPattern(pattern: pattern.trimmed, reason: reason.trimmed)
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case pattern, reason
-    }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.pattern = c.decStr(.pattern).trimmed
-        self.reason = c.decStr(.reason).trimmed
-    }
-}
-
-public struct SpokenShortAnswerPayload: Codable, Hashable, Sendable {
+public struct SpokenRetellPayload: Codable, Hashable, Sendable {
     public let schemaVersion: Int
-    public let intentZh: String
-    public let requiredGroups: [SpokenRequiredGroup]
-    public let forbiddenPatterns: [SpokenForbiddenPattern]
-    public let minWordCount: Int
-    public let referenceAnswer: String
+    public let semanticPointsZh: [String]
 
-    public init(
-        schemaVersion: Int = 1,
-        intentZh: String,
-        requiredGroups: [SpokenRequiredGroup],
-        forbiddenPatterns: [SpokenForbiddenPattern] = [],
-        minWordCount: Int = 8,
-        referenceAnswer: String
-    ) {
+    public init(schemaVersion: Int = 1, semanticPointsZh: [String]) {
         self.schemaVersion = schemaVersion
-        self.intentZh = intentZh.trimmed
-        self.requiredGroups = requiredGroups
-        self.forbiddenPatterns = forbiddenPatterns
-        self.minWordCount = minWordCount
-        self.referenceAnswer = referenceAnswer.trimmed
+        self.semanticPointsZh = semanticPointsZh.map(\.trimmed)
     }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
-        case intentZh = "intent_zh"
-        case requiredGroups = "required_groups"
-        case forbiddenPatterns = "forbidden_patterns"
-        case minWordCount = "min_word_count"
-        case referenceAnswer = "reference_answer"
+        case semanticPointsZh = "semantic_points_zh"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.schemaVersion = c.decInt(.schemaVersion) ?? 0
-        self.intentZh = c.decStr(.intentZh).trimmed
-        self.requiredGroups = c.decLossy(SpokenRequiredGroup.self, .requiredGroups)
-        self.forbiddenPatterns = c.decLossy(SpokenForbiddenPattern.self, .forbiddenPatterns)
-        self.minWordCount = c.decInt(.minWordCount) ?? 8
-        self.referenceAnswer = c.decStr(.referenceAnswer).trimmed
+        self.semanticPointsZh = c.decLossy(String.self, .semanticPointsZh).map(\.trimmed)
     }
 
-    public static func decode(from json: String) -> SpokenShortAnswerPayload? {
+    public static func decode(from json: String) -> SpokenRetellPayload? {
         let trimmed = json.trimmed
         guard !trimmed.isEmpty, trimmed != "{}", let data = trimmed.data(using: .utf8),
               (try? JSONSerialization.jsonObject(with: data)) is [String: Any]
@@ -726,14 +669,10 @@ public struct SpokenShortAnswerPayload: Codable, Hashable, Sendable {
         return try? LenientJSON.decoder.decode(Self.self, from: data)
     }
 
-    public func canonicalized() -> SpokenShortAnswerPayload {
-        SpokenShortAnswerPayload(
+    public func canonicalized() -> SpokenRetellPayload {
+        SpokenRetellPayload(
             schemaVersion: schemaVersion,
-            intentZh: intentZh.trimmed,
-            requiredGroups: requiredGroups.map { $0.canonicalized() },
-            forbiddenPatterns: forbiddenPatterns.map { $0.canonicalized() },
-            minWordCount: minWordCount,
-            referenceAnswer: referenceAnswer.trimmed
+            semanticPointsZh: semanticPointsZh.map(\.trimmed)
         )
     }
 
@@ -747,70 +686,89 @@ public struct SpokenShortAnswerPayload: Codable, Hashable, Sendable {
         if schemaVersion != 1 {
             errors.append("schema_version must be 1 (got \(schemaVersion))")
         }
-        if DataDomainUtil.isBlank(intentZh) {
-            errors.append("intent_zh must not be empty")
-        }
-        if DataDomainUtil.isBlank(referenceAnswer) {
-            errors.append("reference_answer must not be empty")
-        }
-        if !(5...25).contains(minWordCount) {
-            errors.append("min_word_count must be in 5...25 (got \(minWordCount))")
-        }
-        if !(1...2).contains(requiredGroups.count) {
-            errors.append("required_groups count must be in 1...2 (got \(requiredGroups.count))")
+        if !(1...6).contains(semanticPointsZh.count) {
+            errors.append("semantic_points_zh count must be in 1...6 (got \(semanticPointsZh.count))")
         }
 
-        var normalizedAccepted: [(groupIdx: Int, phrase: String, tokens: [String])] = []
-        for (gi, group) in requiredGroups.enumerated() {
-            if DataDomainUtil.isBlank(group.label) {
-                errors.append("required_groups[\(gi)].label must not be empty")
-            }
-            if !(1...6).contains(group.acceptedPhrases.count) {
-                errors.append("required_groups[\(gi)].accepted_phrases count must be in 1...6 (got \(group.acceptedPhrases.count))")
-            }
-            for (pi, phrase) in group.acceptedPhrases.enumerated() {
-                if DataDomainUtil.isBlank(phrase) {
-                    errors.append("required_groups[\(gi)].accepted_phrases[\(pi)] must not be empty")
-                    continue
-                }
-                let tokens = ReviewVerificationEngine.normalizeSpokenTokens(phrase)
-                if tokens.isEmpty {
-                    errors.append("required_groups[\(gi)].accepted_phrases[\(pi)] \"\(phrase)\" contains no valid words")
-                } else {
-                    normalizedAccepted.append((gi, phrase, tokens))
-                }
-            }
-        }
-
-        if forbiddenPatterns.count > 4 {
-            errors.append("forbidden_patterns count must be in 0...4 (got \(forbiddenPatterns.count))")
-        }
-        for (fi, item) in forbiddenPatterns.enumerated() {
-            if DataDomainUtil.isBlank(item.pattern) {
-                errors.append("forbidden_patterns[\(fi)].pattern must not be empty")
+        for (idx, rawPoint) in semanticPointsZh.enumerated() {
+            let trimmed = rawPoint.trimmed
+            if trimmed.isEmpty {
+                errors.append("semantic_points_zh[\(idx)] must not be empty")
                 continue
             }
-            let fTokens = ReviewVerificationEngine.normalizeSpokenTokens(item.pattern)
-            if fTokens.isEmpty {
-                errors.append("forbidden_patterns[\(fi)].pattern \"\(item.pattern)\" contains no valid words")
-                continue
+            if !ReviewDrillAlignmentValidation.containsCJKCharacter(trimmed) {
+                errors.append("semantic_points_zh[\(idx)] must contain at least one Chinese character")
             }
-            for accepted in normalizedAccepted {
-                if ReviewVerificationEngine.containsContiguousTokens(accepted.tokens, subTokens: fTokens)
-                    || ReviewVerificationEngine.containsContiguousTokens(fTokens, subTokens: accepted.tokens)
-                {
-                    errors.append(
-                        "forbidden_patterns[\(fi)] \"\(item.pattern)\" conflicts with required_groups[\(accepted.groupIdx)] accepted phrase \"\(accepted.phrase)\""
-                    )
-                }
+            if let leakReason = ReviewDrillAlignmentValidation.spokenSemanticCueEnglishLeakReason(trimmed) {
+                errors.append("semantic_points_zh[\(idx)] violates pure-Chinese rule: \(leakReason)")
             }
         }
 
-        if let turnId = context.speakingTurnId, let validTurnIds = context.validSpeakingTurnIds, !validTurnIds.contains(turnId) {
-            errors.append("speaking_turn_id \(turnId) does not belong to target speaking_session")
+        if let turnId = context.speakingTurnId {
+            if let validTurnIds = context.validSpeakingTurnIds, !validTurnIds.contains(turnId) {
+                errors.append("speaking_turn_id \(turnId) does not belong to target speaking_session")
+            }
+        } else {
+            errors.append("speaking_turn_id is required for spoken_retell drills")
         }
 
         return errors
+    }
+}
+
+public struct ReviewDrillSpeakingContext: Codable, Hashable, Sendable {
+    public let speakingTurnPart: Int?
+    public let examinerQuestion: String
+    public let modelAnswerText: String
+    public let originalUserTranscript: String
+    public let userAudioAbsPath: String?
+    public let userAudioExists: Bool
+
+    public init(
+        speakingTurnPart: Int? = nil,
+        examinerQuestion: String = "",
+        modelAnswerText: String = "",
+        originalUserTranscript: String = "",
+        userAudioAbsPath: String? = nil,
+        userAudioExists: Bool = false
+    ) {
+        self.speakingTurnPart = speakingTurnPart
+        self.examinerQuestion = examinerQuestion
+        self.modelAnswerText = modelAnswerText
+        self.originalUserTranscript = originalUserTranscript
+        self.userAudioAbsPath = userAudioAbsPath
+        self.userAudioExists = userAudioExists
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case speakingTurnPart = "speaking_turn_part"
+        case examinerQuestion = "examiner_question"
+        case modelAnswerText = "model_answer_text"
+        case originalUserTranscript = "original_user_transcript"
+        case userAudioAbsPath = "user_audio_abs_path"
+        case userAudioExists = "user_audio_exists"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            speakingTurnPart: c.decInt(.speakingTurnPart),
+            examinerQuestion: c.decStr(.examinerQuestion),
+            modelAnswerText: c.decStr(.modelAnswerText),
+            originalUserTranscript: c.decStr(.originalUserTranscript),
+            userAudioAbsPath: c.decOptStr(.userAudioAbsPath),
+            userAudioExists: c.decBool(.userAudioExists) ?? false
+        )
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encOrNil(speakingTurnPart, forKey: .speakingTurnPart)
+        try c.encode(examinerQuestion, forKey: .examinerQuestion)
+        try c.encode(modelAnswerText, forKey: .modelAnswerText)
+        try c.encode(originalUserTranscript, forKey: .originalUserTranscript)
+        try c.encOrNil(userAudioAbsPath, forKey: .userAudioAbsPath)
+        try c.encode(userAudioExists, forKey: .userAudioExists)
     }
 }
 
@@ -853,12 +811,18 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
     public let sortOrder: Int
     public let payloadJSON: String
     public let explanation: String
+    public let reviewStatus: ReviewDrillStatus
+    public let userAudioLocalPath: String
+    public let userAudioDurationSec: Double?
+    public let userTranscript: String
+    public let agyFeedback: String
     public let isPassed: Bool
     public let passedAt: String?
     public let attemptCount: Int
     public let lastAttemptAt: String?
     public let createdAt: String
     public let updatedAt: String
+    public let speakingTurnContext: ReviewDrillSpeakingContext?
 
     public init(
         id: Int64,
@@ -872,12 +836,18 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         sortOrder: Int = 0,
         payloadJSON: String = "{}",
         explanation: String = "",
+        reviewStatus: ReviewDrillStatus? = nil,
+        userAudioLocalPath: String = "",
+        userAudioDurationSec: Double? = nil,
+        userTranscript: String = "",
+        agyFeedback: String = "",
         isPassed: Bool = false,
         passedAt: String? = nil,
         attemptCount: Int = 0,
         lastAttemptAt: String? = nil,
         createdAt: String = "",
-        updatedAt: String = ""
+        updatedAt: String = "",
+        speakingTurnContext: ReviewDrillSpeakingContext? = nil
     ) {
         self.id = id
         self.skill = skill
@@ -890,12 +860,46 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         self.sortOrder = sortOrder
         self.payloadJSON = payloadJSON
         self.explanation = explanation
+        self.reviewStatus = reviewStatus ?? (isPassed ? .passed : (attemptCount > 0 ? .retry : .pending))
+        self.userAudioLocalPath = userAudioLocalPath
+        self.userAudioDurationSec = userAudioDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        self.userTranscript = userTranscript
+        self.agyFeedback = agyFeedback
         self.isPassed = isPassed
         self.passedAt = passedAt
         self.attemptCount = attemptCount
         self.lastAttemptAt = lastAttemptAt
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.speakingTurnContext = speakingTurnContext
+    }
+
+    public func withSpeakingContext(_ context: ReviewDrillSpeakingContext?) -> ReviewDrillRecord {
+        ReviewDrillRecord(
+            id: id,
+            skill: skill,
+            drillKind: drillKind,
+            logId: logId,
+            questionItemId: questionItemId,
+            writingSubmissionId: writingSubmissionId,
+            speakingSessionId: speakingSessionId,
+            speakingTurnId: speakingTurnId,
+            sortOrder: sortOrder,
+            payloadJSON: payloadJSON,
+            explanation: explanation,
+            reviewStatus: reviewStatus,
+            userAudioLocalPath: userAudioLocalPath,
+            userAudioDurationSec: userAudioDurationSec,
+            userTranscript: userTranscript,
+            agyFeedback: agyFeedback,
+            isPassed: isPassed,
+            passedAt: passedAt,
+            attemptCount: attemptCount,
+            lastAttemptAt: lastAttemptAt,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+            speakingTurnContext: context
+        )
     }
 
     public var target: ReviewDrillTarget? {
@@ -905,14 +909,17 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         return nil
     }
 
+    public var isSubmitted: Bool { reviewStatus == .submitted }
+    public var hasSubmittedAudio: Bool { !userAudioLocalPath.trimmed.isEmpty }
+
     public var decodedClozePayload: ClozeDrillPayload? {
         guard drillKind == .cloze else { return nil }
         return ClozeDrillPayload.decode(from: payloadJSON)
     }
 
-    public var decodedSpokenPayload: SpokenShortAnswerPayload? {
-        guard drillKind == .spokenShortAnswer else { return nil }
-        return SpokenShortAnswerPayload.decode(from: payloadJSON)
+    public var decodedSpokenPayload: SpokenRetellPayload? {
+        guard drillKind == .spokenRetell else { return nil }
+        return SpokenRetellPayload.decode(from: payloadJSON)
     }
 
     public func canonicalPayloadSignature() -> String {
@@ -934,9 +941,12 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
                 return errors
             }
             errors.append(contentsOf: payload.validateAlignment(skill: skill, context: ctx))
-        case .spokenShortAnswer:
+        case .spokenRetell:
             guard let payload = decodedSpokenPayload else {
-                errors.append("payload_json is not a valid SpokenShortAnswerPayload JSON object")
+                errors.append("payload_json is not a valid SpokenRetellPayload JSON object")
+                if ctx.speakingTurnId == nil {
+                    errors.append("speaking_turn_id is required for spoken_retell drills")
+                }
                 return errors
             }
             errors.append(contentsOf: payload.validateAlignment(context: ctx))
@@ -954,12 +964,50 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         case speakingTurnId = "speaking_turn_id"
         case sortOrder = "sort_order"
         case payloadJSON = "payload_json"
+        case reviewStatus = "review_status"
+        case userAudioLocalPath = "user_audio_local_path"
+        case userAudioDurationSec = "user_audio_duration_sec"
+        case userTranscript = "user_transcript"
+        case agyFeedback = "agy_feedback"
         case isPassed = "is_passed"
         case passedAt = "passed_at"
         case attemptCount = "attempt_count"
         case lastAttemptAt = "last_attempt_at"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
+        case speakingTurnContext = "speaking_turn_context"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let isPassedVal = c.decBool(.isPassed) ?? false
+        let attemptVal = c.decInt(.attemptCount) ?? 0
+        let statusVal = c.decOptStr(.reviewStatus).flatMap(ReviewDrillStatus.init(rawValue:))
+        self.init(
+            id: Int64(c.decInt(.id) ?? 0),
+            skill: try c.req(.skill),
+            drillKind: try c.req(.drillKind),
+            logId: c.decInt(.logId).map(Int64.init),
+            questionItemId: c.decInt(.questionItemId).map(Int64.init),
+            writingSubmissionId: c.decInt(.writingSubmissionId).map(Int64.init),
+            speakingSessionId: c.decInt(.speakingSessionId).map(Int64.init),
+            speakingTurnId: c.decInt(.speakingTurnId).map(Int64.init),
+            sortOrder: c.decInt(.sortOrder) ?? 0,
+            payloadJSON: c.decStr(.payloadJSON, "{}"),
+            explanation: c.decStr(.explanation),
+            reviewStatus: statusVal,
+            userAudioLocalPath: c.decStr(.userAudioLocalPath),
+            userAudioDurationSec: c.decDbl(.userAudioDurationSec),
+            userTranscript: c.decStr(.userTranscript),
+            agyFeedback: c.decStr(.agyFeedback),
+            isPassed: isPassedVal,
+            passedAt: c.decOptStr(.passedAt),
+            attemptCount: attemptVal,
+            lastAttemptAt: c.decOptStr(.lastAttemptAt),
+            createdAt: c.decStr(.createdAt),
+            updatedAt: c.decStr(.updatedAt),
+            speakingTurnContext: try? c.decodeIfPresent(ReviewDrillSpeakingContext.self, forKey: .speakingTurnContext)
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -975,12 +1023,18 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
         try c.encode(sortOrder, forKey: .sortOrder)
         try c.encode(payloadJSON, forKey: .payloadJSON)
         try c.encode(explanation, forKey: .explanation)
+        try c.encode(reviewStatus, forKey: .reviewStatus)
+        try c.encode(userAudioLocalPath, forKey: .userAudioLocalPath)
+        try c.encOrNil(userAudioDurationSec, forKey: .userAudioDurationSec)
+        try c.encode(userTranscript, forKey: .userTranscript)
+        try c.encode(agyFeedback, forKey: .agyFeedback)
         try c.encode(isPassed, forKey: .isPassed)
         try c.encOrNil(passedAt, forKey: .passedAt)
         try c.encode(attemptCount, forKey: .attemptCount)
         try c.encOrNil(lastAttemptAt, forKey: .lastAttemptAt)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encodeIfPresent(speakingTurnContext, forKey: .speakingTurnContext)
     }
 }
 
@@ -991,7 +1045,7 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
     public var speakingTurnId: Int64?
     public var sortOrder: Int?
     public var clozePayload: ClozeDrillPayload?
-    public var spokenPayload: SpokenShortAnswerPayload?
+    public var spokenPayload: SpokenRetellPayload?
     public var payloadJSON: String?
     public var explanation: String
 
@@ -1021,11 +1075,11 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
         questionItemId: Int64? = nil,
         speakingTurnId: Int64? = nil,
         sortOrder: Int? = nil,
-        spokenPayload: SpokenShortAnswerPayload,
+        spokenPayload: SpokenRetellPayload,
         explanation: String = ""
     ) {
         self.skill = skill
-        self.drillKind = drillKind ?? .spokenShortAnswer
+        self.drillKind = drillKind ?? .spokenRetell
         self.questionItemId = questionItemId
         self.speakingTurnId = speakingTurnId
         self.sortOrder = sortOrder
@@ -1082,8 +1136,8 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
             } else {
                 let effectiveKind = self.drillKind ?? self.skill?.expectedDrillKind
                 switch effectiveKind {
-                case .spokenShortAnswer:
-                    self.spokenPayload = try? c.decode(SpokenShortAnswerPayload.self, forKey: .payload)
+                case .spokenRetell:
+                    self.spokenPayload = try? c.decode(SpokenRetellPayload.self, forKey: .payload)
                 case .cloze:
                     self.clozePayload = try? c.decode(ClozeDrillPayload.self, forKey: .payload)
                 case nil:
@@ -1092,8 +1146,8 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
                     {
                         self.payloadJSON = encoded
                         if let dict = rawObj.dictionaryValue {
-                            if dict["required_groups"] != nil || dict["intent_zh"] != nil {
-                                self.spokenPayload = SpokenShortAnswerPayload.decode(from: encoded)
+                            if dict["semantic_points_zh"] != nil {
+                                self.spokenPayload = SpokenRetellPayload.decode(from: encoded)
                             } else if dict["template"] != nil || dict["blanks"] != nil {
                                 self.clozePayload = ClozeDrillPayload.decode(from: encoded)
                             }
@@ -1133,16 +1187,16 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
                 return ReviewDrillAlignmentValidation.canonicalJSONObjectString(validated)
             }
             throw DatabaseError.invalidData("Cloze review drill requires payload or payload_json.")
-        case .spokenShortAnswer:
+        case .spokenRetell:
             if let spokenPayload { return spokenPayload.encodeCanonicalJSON() }
             if let raw = payloadJSON {
                 let validated = try ReviewDrillAlignmentValidation.requireValidJSONObject(raw, fieldName: "payload_json")
-                if let decoded = SpokenShortAnswerPayload.decode(from: validated) {
+                if let decoded = SpokenRetellPayload.decode(from: validated) {
                     return decoded.encodeCanonicalJSON()
                 }
                 return ReviewDrillAlignmentValidation.canonicalJSONObjectString(validated)
             }
-            throw DatabaseError.invalidData("Spoken review drill requires payload or payload_json.")
+            throw DatabaseError.invalidData("Spoken retell review drill requires payload or payload_json.")
         }
     }
 
@@ -1187,17 +1241,20 @@ public struct ReviewDrillDraft: Codable, Hashable, Sendable {
                 return errors
             }
             errors.append(contentsOf: payload.validateAlignment(skill: expectedSkill, context: ctx))
-        case .spokenShortAnswer:
-            let payload: SpokenShortAnswerPayload?
+        case .spokenRetell:
+            let payload: SpokenRetellPayload?
             if let explicit = spokenPayload {
                 payload = explicit
             } else if let raw = payloadJSON {
-                payload = SpokenShortAnswerPayload.decode(from: raw)
+                payload = SpokenRetellPayload.decode(from: raw)
             } else {
                 payload = nil
             }
             guard let payload else {
-                errors.append("payload_json is missing or not a valid SpokenShortAnswerPayload JSON object")
+                errors.append("payload_json is missing or not a valid SpokenRetellPayload JSON object")
+                if ctx.speakingTurnId == nil {
+                    errors.append("speaking_turn_id is required for spoken_retell drills")
+                }
                 return errors
             }
             errors.append(contentsOf: payload.validateAlignment(context: ctx))
@@ -1212,6 +1269,7 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
     public let skill: ReviewDrillSkill?
     public let totalCount: Int
     public let passedCount: Int
+    public let submittedCount: Int
     public let attemptedCount: Int
     public let lastAttemptAt: String?
     public let latestPassedAt: String?
@@ -1219,6 +1277,9 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
     public var pendingCount: Int { max(0, totalCount - passedCount) }
     public var hasDrills: Bool { totalCount > 0 }
     public var isRecordPassed: Bool { totalCount > 0 && passedCount == totalCount }
+    public var isAwaitingAgyReview: Bool {
+        totalCount > 0 && !isRecordPassed && (passedCount + submittedCount >= totalCount)
+    }
     public var passRate: Double {
         totalCount > 0 ? ((Double(passedCount) / Double(totalCount)) * 10_000.0).rounded() / 10_000.0 : 0.0
     }
@@ -1229,6 +1290,7 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
         skill: ReviewDrillSkill? = nil,
         totalCount: Int,
         passedCount: Int,
+        submittedCount: Int = 0,
         attemptedCount: Int = 0,
         lastAttemptAt: String? = nil,
         latestPassedAt: String? = nil
@@ -1236,8 +1298,11 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
         self.targetType = targetType
         self.recordId = recordId
         self.skill = skill
-        self.totalCount = max(0, totalCount)
-        self.passedCount = max(0, min(passedCount, max(0, totalCount)))
+        let safeTotal = max(0, totalCount)
+        let safePassed = max(0, min(passedCount, safeTotal))
+        self.totalCount = safeTotal
+        self.passedCount = safePassed
+        self.submittedCount = max(0, min(submittedCount, max(0, safeTotal - safePassed)))
         self.attemptedCount = max(0, attemptedCount)
         self.lastAttemptAt = lastAttemptAt
         self.latestPassedAt = latestPassedAt
@@ -1250,6 +1315,7 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
             skill: skill,
             totalCount: 0,
             passedCount: 0,
+            submittedCount: 0,
             attemptedCount: 0,
             lastAttemptAt: nil,
             latestPassedAt: nil
@@ -1262,9 +1328,11 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
         case recordId = "record_id"
         case totalCount = "total_count"
         case passedCount = "passed_count"
+        case submittedCount = "submitted_count"
         case pendingCount = "pending_count"
         case attemptedCount = "attempted_count"
         case isRecordPassed = "is_record_passed"
+        case isAwaitingAgyReview = "is_awaiting_agy_review"
         case passRate = "pass_rate"
         case lastAttemptAt = "last_attempt_at"
         case latestPassedAt = "latest_passed_at"
@@ -1278,6 +1346,7 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
             skill: c.decOptStr(.skill).flatMap(ReviewDrillSkill.init(rawValue:)),
             totalCount: c.decInt(.totalCount) ?? 0,
             passedCount: c.decInt(.passedCount) ?? 0,
+            submittedCount: c.decInt(.submittedCount) ?? 0,
             attemptedCount: c.decInt(.attemptedCount) ?? 0,
             lastAttemptAt: c.decOptStr(.lastAttemptAt),
             latestPassedAt: c.decOptStr(.latestPassedAt)
@@ -1291,12 +1360,77 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
         try c.encOrNil(skill, forKey: .skill)
         try c.encode(totalCount, forKey: .totalCount)
         try c.encode(passedCount, forKey: .passedCount)
+        try c.encode(submittedCount, forKey: .submittedCount)
         try c.encode(pendingCount, forKey: .pendingCount)
         try c.encode(attemptedCount, forKey: .attemptedCount)
         try c.encode(isRecordPassed, forKey: .isRecordPassed)
+        try c.encode(isAwaitingAgyReview, forKey: .isAwaitingAgyReview)
         try c.encode(passRate, forKey: .passRate)
         try c.encOrNil(lastAttemptAt, forKey: .lastAttemptAt)
         try c.encOrNil(latestPassedAt, forKey: .latestPassedAt)
+    }
+}
+
+public struct ReviewDrillGradeInput: Codable, Hashable, Sendable {
+    public let drillId: Int64
+    public let passed: Bool
+    public let userTranscript: String
+    public let agyFeedback: String
+
+    public init(drillId: Int64, passed: Bool, userTranscript: String, agyFeedback: String) {
+        self.drillId = drillId
+        self.passed = passed
+        self.userTranscript = userTranscript.trimmed
+        self.agyFeedback = agyFeedback.trimmed
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case drillId = "drill_id"
+        case passed
+        case userTranscript = "user_transcript"
+        case agyFeedback = "agy_feedback"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard let id = c.decInt(.drillId).map(Int64.init) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .drillId, in: c, debugDescription: "ReviewDrillGradeInput requires integer drill_id."
+            )
+        }
+        guard let passedVal = c.decBool(.passed) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .passed, in: c, debugDescription: "ReviewDrillGradeInput requires boolean passed."
+            )
+        }
+        self.drillId = id
+        self.passed = passedVal
+        self.userTranscript = c.decStr(.userTranscript).trimmed
+        self.agyFeedback = c.decStr(.agyFeedback).trimmed
+    }
+}
+
+public struct ReviewDrillGradeResult: Codable, Hashable, Sendable {
+    public let gradedCount: Int
+    public let passedCount: Int
+    public let retryCount: Int
+    public let drills: [ReviewDrillRecord]
+    public let sessionProgress: [ReviewDrillProgressSummary]
+
+    public init(drills: [ReviewDrillRecord], sessionProgress: [ReviewDrillProgressSummary]) {
+        self.gradedCount = drills.count
+        self.passedCount = drills.reduce(into: 0) { if $1.reviewStatus == .passed { $0 += 1 } }
+        self.retryCount = drills.reduce(into: 0) { if $1.reviewStatus == .retry { $0 += 1 } }
+        self.drills = drills
+        self.sessionProgress = sessionProgress
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case drills
+        case gradedCount = "graded_count"
+        case passedCount = "passed_count"
+        case retryCount = "retry_count"
+        case sessionProgress = "session_progress"
     }
 }
 
@@ -1367,8 +1501,10 @@ public struct ReviewDrillInspectItem: Codable, Identifiable, Hashable, Sendable 
     public let wrongOrGuessedCount: Int?
     public let totalCount: Int
     public let passedCount: Int
+    public let submittedCount: Int
     public let pendingCount: Int
     public let isRecordPassed: Bool
+    public let isAwaitingAgyReview: Bool
     public let isMissingDrills: Bool
     public let alignmentErrors: [String]
     public let drills: [ReviewDrillRecord]
@@ -1383,6 +1519,7 @@ public struct ReviewDrillInspectItem: Codable, Identifiable, Hashable, Sendable 
         wrongOrGuessedCount: Int? = nil,
         totalCount: Int,
         passedCount: Int,
+        submittedCount: Int = 0,
         isMissingDrills: Bool,
         alignmentErrors: [String] = [],
         drills: [ReviewDrillRecord] = []
@@ -1394,10 +1531,16 @@ public struct ReviewDrillInspectItem: Codable, Identifiable, Hashable, Sendable 
         self.practicedDate = practicedDate
         self.isGraded = isGraded
         self.wrongOrGuessedCount = wrongOrGuessedCount
-        self.totalCount = max(0, totalCount)
-        self.passedCount = max(0, min(passedCount, max(0, totalCount)))
-        self.pendingCount = max(0, self.totalCount - self.passedCount)
-        self.isRecordPassed = self.totalCount > 0 && self.passedCount == self.totalCount
+        let safeTotal = max(0, totalCount)
+        let safePassed = max(0, min(passedCount, safeTotal))
+        let safeSubmitted = max(0, min(submittedCount, max(0, safeTotal - safePassed)))
+        self.totalCount = safeTotal
+        self.passedCount = safePassed
+        self.submittedCount = safeSubmitted
+        self.pendingCount = max(0, safeTotal - safePassed)
+        self.isRecordPassed = safeTotal > 0 && safePassed == safeTotal
+        self.isAwaitingAgyReview = safeTotal > 0 && !(safeTotal > 0 && safePassed == safeTotal)
+            && (safePassed + safeSubmitted >= safeTotal)
         self.isMissingDrills = isMissingDrills
         self.alignmentErrors = alignmentErrors
         self.drills = drills
@@ -1412,10 +1555,31 @@ public struct ReviewDrillInspectItem: Codable, Identifiable, Hashable, Sendable 
         case wrongOrGuessedCount = "wrong_or_guessed_count"
         case totalCount = "total_count"
         case passedCount = "passed_count"
+        case submittedCount = "submitted_count"
         case pendingCount = "pending_count"
         case isRecordPassed = "is_record_passed"
+        case isAwaitingAgyReview = "is_awaiting_agy_review"
         case isMissingDrills = "is_missing_drills"
         case alignmentErrors = "alignment_errors"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            skill: try c.req(.skill),
+            targetType: c.decStr(.targetType),
+            recordId: Int64(c.decInt(.recordId) ?? 0),
+            title: c.decStr(.title),
+            practicedDate: c.decStr(.practicedDate),
+            isGraded: c.decBool(.isGraded) ?? false,
+            wrongOrGuessedCount: c.decInt(.wrongOrGuessedCount),
+            totalCount: c.decInt(.totalCount) ?? 0,
+            passedCount: c.decInt(.passedCount) ?? 0,
+            submittedCount: c.decInt(.submittedCount) ?? 0,
+            isMissingDrills: c.decBool(.isMissingDrills) ?? false,
+            alignmentErrors: c.decLossy(String.self, .alignmentErrors),
+            drills: c.decLossy(ReviewDrillRecord.self, .drills)
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1429,8 +1593,10 @@ public struct ReviewDrillInspectItem: Codable, Identifiable, Hashable, Sendable 
         try c.encOrNil(wrongOrGuessedCount, forKey: .wrongOrGuessedCount)
         try c.encode(totalCount, forKey: .totalCount)
         try c.encode(passedCount, forKey: .passedCount)
+        try c.encode(submittedCount, forKey: .submittedCount)
         try c.encode(pendingCount, forKey: .pendingCount)
         try c.encode(isRecordPassed, forKey: .isRecordPassed)
+        try c.encode(isAwaitingAgyReview, forKey: .isAwaitingAgyReview)
         try c.encode(isMissingDrills, forKey: .isMissingDrills)
         try c.encode(alignmentErrors, forKey: .alignmentErrors)
         try c.encode(drills, forKey: .drills)
@@ -1442,6 +1608,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
     public let targetType: String?
     public let recordId: Int64?
     public let pendingOnly: Bool
+    public let submittedOnly: Bool
     public let scannedRecordCount: Int
     public let totalRecordsWithDrills: Int
     public let passedRecordCount: Int
@@ -1449,14 +1616,23 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
     public let missingDrillsRecordCount: Int
     public let totalDrillCount: Int
     public let totalPassedDrillCount: Int
+    public let totalSubmittedDrillCount: Int
     public let alignmentErrorCount: Int
     public let alignmentErrors: [String]
     public let missingDrillsRecords: [ReviewDrillInspectItem]
     public let items: [ReviewDrillInspectItem]
 
     public var isRecordPassed: Bool {
-        guard targetType != nil, let first = items.first else { return false }
-        return first.isRecordPassed
+        guard targetType != nil else { return false }
+        if let first = items.first { return first.isRecordPassed }
+        return totalDrillCount > 0 && totalPassedDrillCount == totalDrillCount
+    }
+
+    public var isAwaitingAgyReview: Bool {
+        guard targetType != nil else { return false }
+        if let first = items.first { return first.isAwaitingAgyReview }
+        return totalDrillCount > 0 && !isRecordPassed
+            && (totalPassedDrillCount + totalSubmittedDrillCount >= totalDrillCount)
     }
 
     public init(
@@ -1464,6 +1640,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         targetType: String? = nil,
         recordId: Int64? = nil,
         pendingOnly: Bool = false,
+        submittedOnly: Bool = false,
         scannedRecordCount: Int,
         totalRecordsWithDrills: Int,
         passedRecordCount: Int,
@@ -1471,6 +1648,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         missingDrillsRecordCount: Int,
         totalDrillCount: Int,
         totalPassedDrillCount: Int,
+        totalSubmittedDrillCount: Int = 0,
         alignmentErrors: [String],
         missingDrillsRecords: [ReviewDrillInspectItem],
         items: [ReviewDrillInspectItem]
@@ -1479,6 +1657,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         self.targetType = targetType
         self.recordId = recordId
         self.pendingOnly = pendingOnly
+        self.submittedOnly = submittedOnly
         self.scannedRecordCount = scannedRecordCount
         self.totalRecordsWithDrills = totalRecordsWithDrills
         self.passedRecordCount = passedRecordCount
@@ -1486,6 +1665,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         self.missingDrillsRecordCount = missingDrillsRecordCount
         self.totalDrillCount = totalDrillCount
         self.totalPassedDrillCount = totalPassedDrillCount
+        self.totalSubmittedDrillCount = max(0, totalSubmittedDrillCount)
         self.alignmentErrorCount = alignmentErrors.count
         self.alignmentErrors = alignmentErrors
         self.missingDrillsRecords = missingDrillsRecords
@@ -1498,6 +1678,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         case targetType = "target_type"
         case recordId = "record_id"
         case pendingOnly = "pending_only"
+        case submittedOnly = "submitted_only"
         case scannedRecordCount = "scanned_record_count"
         case totalRecordsWithDrills = "total_records_with_drills"
         case passedRecordCount = "passed_record_count"
@@ -1505,7 +1686,9 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         case missingDrillsRecordCount = "missing_drills_record_count"
         case totalDrillCount = "total_drill_count"
         case totalPassedDrillCount = "total_passed_drill_count"
+        case totalSubmittedDrillCount = "total_submitted_drill_count"
         case isRecordPassed = "is_record_passed"
+        case isAwaitingAgyReview = "is_awaiting_agy_review"
         case alignmentErrorCount = "alignment_error_count"
         case alignmentErrors = "alignment_errors"
         case missingDrillsRecords = "missing_drills_records"
@@ -1518,6 +1701,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
             targetType: c.decOptStr(.targetType),
             recordId: c.decInt(.recordId).map(Int64.init),
             pendingOnly: c.decBool(.pendingOnly) ?? false,
+            submittedOnly: c.decBool(.submittedOnly) ?? false,
             scannedRecordCount: c.decInt(.scannedRecordCount) ?? 0,
             totalRecordsWithDrills: c.decInt(.totalRecordsWithDrills) ?? 0,
             passedRecordCount: c.decInt(.passedRecordCount) ?? 0,
@@ -1525,6 +1709,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
             missingDrillsRecordCount: c.decInt(.missingDrillsRecordCount) ?? 0,
             totalDrillCount: c.decInt(.totalDrillCount) ?? 0,
             totalPassedDrillCount: c.decInt(.totalPassedDrillCount) ?? 0,
+            totalSubmittedDrillCount: c.decInt(.totalSubmittedDrillCount) ?? 0,
             alignmentErrors: c.decLossy(String.self, .alignmentErrors),
             missingDrillsRecords: c.decLossy(ReviewDrillInspectItem.self, .missingDrillsRecords),
             items: c.decLossy(ReviewDrillInspectItem.self, .items)
@@ -1537,6 +1722,7 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         try c.encOrNil(targetType, forKey: .targetType)
         try c.encOrNil(recordId, forKey: .recordId)
         try c.encode(pendingOnly, forKey: .pendingOnly)
+        try c.encode(submittedOnly, forKey: .submittedOnly)
         try c.encode(scannedRecordCount, forKey: .scannedRecordCount)
         try c.encode(totalRecordsWithDrills, forKey: .totalRecordsWithDrills)
         try c.encode(passedRecordCount, forKey: .passedRecordCount)
@@ -1544,7 +1730,9 @@ public struct ReviewDrillInspectReport: Codable, Hashable, Sendable {
         try c.encode(missingDrillsRecordCount, forKey: .missingDrillsRecordCount)
         try c.encode(totalDrillCount, forKey: .totalDrillCount)
         try c.encode(totalPassedDrillCount, forKey: .totalPassedDrillCount)
+        try c.encode(totalSubmittedDrillCount, forKey: .totalSubmittedDrillCount)
         try c.encode(isRecordPassed, forKey: .isRecordPassed)
+        try c.encode(isAwaitingAgyReview, forKey: .isAwaitingAgyReview)
         try c.encode(alignmentErrorCount, forKey: .alignmentErrorCount)
         try c.encode(alignmentErrors, forKey: .alignmentErrors)
         try c.encode(missingDrillsRecords, forKey: .missingDrillsRecords)
@@ -1648,10 +1836,26 @@ internal enum ReviewDrillAlignmentValidation {
     private static let cueLengthHintRegex = DataDomainUtil.rx(
         #"(?i)(?:(?:\d+|[一二两三四五六七八九十])\s*个?字母|词长|字母数|共\s*\d+\s*个?字母|\b\d+\s*-?\s*(?:letters?|chars?|characters?)\b|\b(?:word\s*length|letter\s*count)\b)"#
     )
+    private static let spokenMultiWordEnglishHintRegex = DataDomainUtil.rx(#"[A-Za-z]{2,}\s+[A-Za-z]{2,}"#)
+    private static let spokenLongEnglishWordHintRegex = DataDomainUtil.rx(#"[A-Za-z]{4,}"#)
     private static let jaccardWordRegex = DataDomainUtil.rx(#"[A-Za-z0-9]+(?:'[A-Za-z0-9]+)?"#)
     private static let sentenceAbbreviations: Set<String> = [
         "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "vs.", "etc.", "e.g.", "i.e.", "fig.", "no.", "st.",
     ]
+
+    static func containsCJKCharacter(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) }
+    }
+
+    static func spokenSemanticCueEnglishLeakReason(_ text: String) -> String? {
+        if DataDomainUtil.firstMatch(spokenMultiWordEnglishHintRegex, in: text) != nil {
+            return "contains multi-word English phrase"
+        }
+        if DataDomainUtil.firstMatch(spokenLongEnglishWordHintRegex, in: text) != nil {
+            return "contains English word of 4+ letters"
+        }
+        return nil
+    }
 
     static func blankWordCount(_ answer: String) -> Int {
         answer.trimmed.split(whereSeparator: \.isWhitespace).count
@@ -1802,8 +2006,8 @@ internal enum ReviewDrillAlignmentValidation {
             if let decoded = ClozeDrillPayload.decode(from: rawJSON) {
                 return decoded.encodeCanonicalJSON()
             }
-        case .spokenShortAnswer:
-            if let decoded = SpokenShortAnswerPayload.decode(from: rawJSON) {
+        case .spokenRetell:
+            if let decoded = SpokenRetellPayload.decode(from: rawJSON) {
                 return decoded.encodeCanonicalJSON()
             }
         }

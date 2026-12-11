@@ -878,8 +878,8 @@ public final class DatabaseManager: @unchecked Sendable {
     private var slowQueryCountValue: Int64 = 0
     private var maxQueryMsValue: Double = 0
 
-    internal static let currentSchemaVersionString = "10.0"
-    private static let currentUserVersion: Int64 = 1000
+    internal static let currentSchemaVersionString = "11.0"
+    private static let currentUserVersion: Int64 = 1100
     private static let maxBusyRetries = 6
     private static let busyRetryBaseMicros: UInt32 = 2_000
     internal static let slowQueryThresholdNs: UInt64 = 100_000_000
@@ -1613,6 +1613,13 @@ public final class DatabaseManager: @unchecked Sendable {
             AND INSTR(LOWER(sql), 'recorded_at') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'review_drills'
             AND INSTR(LOWER(sql), 'payload_json') > 0 AND INSTR(LOWER(sql), 'is_passed') > 0
+            AND INSTR(LOWER(sql), 'review_status') > 0
+            AND INSTR(LOWER(sql), 'user_audio_local_path') > 0
+            AND INSTR(LOWER(sql), 'user_audio_duration_sec') > 0
+            AND INSTR(LOWER(sql), 'user_transcript') > 0
+            AND INSTR(LOWER(sql), 'agy_feedback') > 0
+            AND INSTR(LOWER(sql), 'spoken_retell') > 0
+            AND INSTR(LOWER(sql), 'spoken_short_answer') = 0
             AND INSTR(LOWER(sql), 'focus_label') = 0 THEN 1 ELSE 0 END) = 1
         AND SUM(CASE WHEN type = 'table' AND name = 'obs_sessions'
             AND INSTR(LOWER(sql), 'process_name') = 0 THEN 1 ELSE 0 END) = 1
@@ -1662,6 +1669,9 @@ public final class DatabaseManager: @unchecked Sendable {
         ("study_clips", "INTEGER NOT NULL DEFAULT 0 CHECK (priority IN (0, 1, 2, 3))", ["priority"]),
         ("study_clips", "INTEGER NOT NULL DEFAULT 0", ["recall_streak"]),
         ("study_clips", "TEXT", ["last_recalled_at"]),
+        ("review_drills", "TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending','submitted','passed','retry'))", ["review_status"]),
+        ("review_drills", "TEXT NOT NULL DEFAULT ''", ["user_audio_local_path", "user_transcript", "agy_feedback"]),
+        ("review_drills", "REAL", ["user_audio_duration_sec"]),
         ("obs_capture_runs", "INTEGER", ["saved_log_id"]),
         ("obs_capture_runs", "TEXT", ["target_table", "attempt_group_id", "parse_source"]),
     ]
@@ -1788,16 +1798,24 @@ public final class DatabaseManager: @unchecked Sendable {
         return try conn.queryInt64("SELECT seq FROM sqlite_sequence WHERE name = ?;", table, cacheable: false)
     }
 
+    private func fetchTableDDLUnlocked(table: String, on conn: SQLiteConnection) throws -> String {
+        try conn.queryOne(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1;",
+            table, cacheable: false
+        ) { $0.optStr(0) ?? "" } ?? ""
+    }
+
     private func rebuildTableUnlocked(
-        table: String, bodySQL: String, needsRebuild: ([String: Bool]) -> Bool,
-        selectOverrides: [String: String] = [:], on conn: SQLiteConnection
+        table: String, bodySQL: String, needsRebuild: (SQLiteConnection) throws -> Bool,
+        selectOverrides: [String: String] = [:], whereClause: String? = nil, on conn: SQLiteConnection
     ) throws {
-        guard needsRebuild(try fetchTableColumnsUnlocked(table: table, on: conn)) else { return }
+        guard try needsRebuild(conn) else { return }
         conn.clearStatementCache()
         try executeRaw("PRAGMA foreign_keys = OFF;", on: conn)
         defer { if sqlite3_get_autocommit(conn.handle) != 0 { try? executeRaw("PRAGMA foreign_keys = ON;", on: conn) } }
+        let whereSQL = whereClause.map { " WHERE \($0)" } ?? ""
         try inTransaction(on: conn) {
-            guard needsRebuild(try fetchTableColumnsUnlocked(table: table, on: conn)) else { return }
+            guard try needsRebuild(conn) else { return }
             let prevSeq = try fetchSqliteSequenceUnlocked(table: table, on: conn)
             try executeRaw("DROP TABLE IF EXISTS \(table)_migrated; CREATE TABLE \(table)_migrated (\(bodySQL));", on: conn)
             let cols: [String] = try conn.queryRows("PRAGMA table_info(\(table)_migrated);", cacheable: false) { $0.str(1) }
@@ -1805,7 +1823,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let selectList = cols.map { selectOverrides[$0] ?? $0 }.joined(separator: ", ")
             try executeRaw(
                 """
-                INSERT INTO \(table)_migrated (\(colList)) SELECT \(selectList) FROM \(table);
+                INSERT INTO \(table)_migrated (\(colList)) SELECT \(selectList) FROM \(table)\(whereSQL);
                 DROP TABLE \(table);
                 ALTER TABLE \(table)_migrated RENAME TO \(table);
                 """,
@@ -1830,15 +1848,40 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func rebuildLegacyTablesIfNeededUnlocked(on conn: SQLiteConnection) throws {
         try rebuildTableUnlocked(
-            table: "practice_logs", bodySQL: Self.practiceLogsBodySQL, needsRebuild: { $0["band_score"] == true }, on: conn
+            table: "practice_logs", bodySQL: Self.practiceLogsBodySQL,
+            needsRebuild: { try self.fetchTableColumnsUnlocked(table: "practice_logs", on: $0)["band_score"] == true },
+            on: conn
         )
         try rebuildTableUnlocked(
             table: "speaking_sessions", bodySQL: Self.speakingSessionsBodySQL,
-            needsRebuild: { cols in Self.speakingScoreCols.contains { cols[$0] == true } },
+            needsRebuild: {
+                let cols = try self.fetchTableColumnsUnlocked(table: "speaking_sessions", on: $0)
+                return Self.speakingScoreCols.contains { cols[$0] == true }
+            },
             selectOverrides: [
                 "status": "CASE WHEN status IN ('recorded', 'graded') THEN status ELSE 'graded' END",
                 "updated_at": "CASE WHEN TRIM(updated_at) != '' THEN updated_at ELSE created_at END",
             ],
+            on: conn
+        )
+        try rebuildTableUnlocked(
+            table: "review_drills", bodySQL: Self.reviewDrillsBodySQL,
+            needsRebuild: {
+                let ddl = try self.fetchTableDDLUnlocked(table: "review_drills", on: $0).lowercased()
+                guard !ddl.isEmpty else { return false }
+                return !ddl.contains("'spoken_retell'") || ddl.contains("'spoken_short_answer'")
+            },
+            selectOverrides: [
+                "review_status":
+                    "CASE WHEN review_status = 'submitted' THEN 'submitted' "
+                        + "WHEN is_passed = 1 THEN 'passed' "
+                        + "WHEN review_status = 'retry' OR attempt_count > 0 THEN 'retry' "
+                        + "ELSE 'pending' END",
+                "user_audio_local_path": "COALESCE(user_audio_local_path, '')",
+                "user_transcript": "COALESCE(user_transcript, '')",
+                "agy_feedback": "COALESCE(agy_feedback, '')",
+            ],
+            whereClause: "drill_kind IN ('cloze', 'spoken_retell')",
             on: conn
         )
     }
@@ -2100,9 +2143,9 @@ public final class DatabaseManager: @unchecked Sendable {
     }
 
     private struct ReviewDrillCountsByTarget: Sendable {
-        var byLog: [Int64: (total: Int, passed: Int)] = [:]
-        var byWriting: [Int64: (total: Int, passed: Int)] = [:]
-        var bySpeaking: [Int64: (total: Int, passed: Int)] = [:]
+        var byLog: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
+        var byWriting: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
+        var bySpeaking: [Int64: (total: Int, passed: Int, submitted: Int)] = [:]
     }
 
     private struct SpeakingTurnClosedLoopInfo: Sendable {
@@ -2227,23 +2270,29 @@ public final class DatabaseManager: @unchecked Sendable {
     private func fetchReviewDrillCountsByTargetUnlocked(on conn: SQLiteConnection) throws -> ReviewDrillCountsByTarget {
         var counts = ReviewDrillCountsByTarget()
         guard try hasReviewDrillsTableUnlocked(on: conn) else { return counts }
+        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
+        let submittedExpr = hasV11
+            ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)"
+            : "0"
         let sql = """
-        SELECT skill, log_id, writing_submission_id, speaking_session_id, COUNT(*), COALESCE(SUM(is_passed), 0)
+        SELECT skill, log_id, writing_submission_id, speaking_session_id,
+               COUNT(*), COALESCE(SUM(is_passed), 0), \(submittedExpr)
         FROM review_drills
         GROUP BY skill, log_id, writing_submission_id, speaking_session_id;
         """
-        try conn.forEachRow(sql) { r in
+        try conn.forEachRow(sql, cacheable: hasV11) { r in
             let total = r.i(4)
             let passed = r.i(5)
+            let submitted = r.i(6)
             if let lid = r.optI64(1) {
-                let prev = counts.byLog[lid] ?? (0, 0)
-                counts.byLog[lid] = (prev.total + total, prev.passed + passed)
+                let prev = counts.byLog[lid] ?? (0, 0, 0)
+                counts.byLog[lid] = (prev.total + total, prev.passed + passed, prev.submitted + submitted)
             } else if let wid = r.optI64(2) {
-                let prev = counts.byWriting[wid] ?? (0, 0)
-                counts.byWriting[wid] = (prev.total + total, prev.passed + passed)
+                let prev = counts.byWriting[wid] ?? (0, 0, 0)
+                counts.byWriting[wid] = (prev.total + total, prev.passed + passed, prev.submitted + submitted)
             } else if let sid = r.optI64(3) {
-                let prev = counts.bySpeaking[sid] ?? (0, 0)
-                counts.bySpeaking[sid] = (prev.total + total, prev.passed + passed)
+                let prev = counts.bySpeaking[sid] ?? (0, 0, 0)
+                counts.bySpeaking[sid] = (prev.total + total, prev.passed + passed, prev.submitted + submitted)
             }
         }
         return counts
@@ -2278,6 +2327,7 @@ public final class DatabaseManager: @unchecked Sendable {
             let fallbackTitle: String
             let drillPassed: Int
             let drillTotal: Int
+            let drillSubmitted: Int
             let pendingKind: DashboardPendingReviewKind?
         }
         struct PendingGroupKey: Hashable {
@@ -2363,7 +2413,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 if skill == .listening { listeningStandalone += 1 } else { readingStandalone += 1 }
             }
 
-            let drill = inputs.drillCounts.byLog[log.id] ?? (0, 0)
+            let drill = inputs.drillCounts.byLog[log.id] ?? (0, 0, 0)
             let wrong = errorAcc.wrongOrGuessedByLog[log.id] ?? 0
             let pendingKind: DashboardPendingReviewKind?
             if drill.total > 0 && drill.passed == drill.total {
@@ -2382,7 +2432,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 PendingMember(
                     skill: skill, recordId: log.id, practicedDate: log.practicedDate,
                     unitSortOrder: info.unitSortOrder, sectionPart: targetPart, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, pendingKind: pendingKind
+                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
+                    pendingKind: pendingKind
                 ),
                 groupId: info.groupId, groupTitle: info.groupTitle
             )
@@ -2410,7 +2461,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 writingStandalone += 1
             }
 
-            let drill = inputs.drillCounts.byWriting[row.id] ?? (0, 0)
+            let drill = inputs.drillCounts.byWriting[row.id] ?? (0, 0, 0)
             let isGraded = row.status == .graded || row.hasReviewJSON || drill.total > 0
             let pendingKind: DashboardPendingReviewKind?
             if drill.total > 0 && drill.passed == drill.total {
@@ -2426,7 +2477,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 PendingMember(
                     skill: .writing, recordId: row.id, practicedDate: practicedDate,
                     unitSortOrder: info.unitSortOrder, sectionPart: nil, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, pendingKind: pendingKind
+                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
+                    pendingKind: pendingKind
                 ),
                 groupId: info.groupId, groupTitle: info.groupTitle
             )
@@ -2450,7 +2502,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 speakingStandalone += 1
             }
 
-            let drill = inputs.drillCounts.bySpeaking[row.id] ?? (0, 0)
+            let drill = inputs.drillCounts.bySpeaking[row.id] ?? (0, 0, 0)
             let isGraded = row.status == .graded || row.hasReviewJSON
                 || inputs.speakingTurnInfo.analyzedSessions.contains(row.id) || drill.total > 0
             let pendingKind: DashboardPendingReviewKind?
@@ -2467,7 +2519,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 PendingMember(
                     skill: .speaking, recordId: row.id, practicedDate: row.practicedDate,
                     unitSortOrder: info.unitSortOrder, sectionPart: nil, fallbackTitle: info.fallbackTitle,
-                    drillPassed: drill.passed, drillTotal: drill.total, pendingKind: pendingKind
+                    drillPassed: drill.passed, drillTotal: drill.total, drillSubmitted: drill.submitted,
+                    pendingKind: pendingKind
                 ),
                 groupId: info.groupId, groupTitle: info.groupTitle
             )
@@ -2548,6 +2601,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
             let passedDrills = bucket.members.reduce(0) { $0 + $1.drillPassed }
             let totalDrills = bucket.members.reduce(0) { $0 + $1.drillTotal }
+            let submittedDrills = bucket.members.reduce(0) { $0 + $1.drillSubmitted }
             var latestDate = target.practicedDate
             var latestRecordId = target.recordId
             for m in bucket.members {
@@ -2563,6 +2617,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 kind: winningKind,
                 passedDrillCount: passedDrills,
                 totalDrillCount: totalDrills,
+                submittedDrillCount: submittedDrills,
                 pendingUnitCount: pendingMembers.count,
                 totalUnitCount: bucket.members.count,
                 latestPracticedDate: latestDate,
@@ -2581,6 +2636,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 kind: kind,
                 passedDrillCount: m.drillPassed,
                 totalDrillCount: m.drillTotal,
+                submittedDrillCount: m.drillSubmitted,
                 pendingUnitCount: 1,
                 totalUnitCount: 1,
                 latestPracticedDate: m.practicedDate,
@@ -4043,7 +4099,8 @@ public final class DatabaseManager: @unchecked Sendable {
         UNION SELECT DISTINCT image_path FROM writing_submissions WHERE TRIM(image_path) != ''
         UNION SELECT DISTINCT question_audio_local_path FROM speaking_turns WHERE TRIM(question_audio_local_path) != ''
         UNION SELECT DISTINCT user_audio_local_path FROM speaking_turns WHERE TRIM(user_audio_local_path) != ''
-        UNION SELECT DISTINCT model_answer_audio_local_path FROM speaking_turns WHERE TRIM(model_answer_audio_local_path) != '';
+        UNION SELECT DISTINCT model_answer_audio_local_path FROM speaking_turns WHERE TRIM(model_answer_audio_local_path) != ''
+        UNION SELECT DISTINCT user_audio_local_path FROM review_drills WHERE TRIM(user_audio_local_path) != '';
         """
         try conn.forEachRow(directSQL) {
             if let p = DataDomainUtil.nonEmpty($0.str(0)) { referenced.insert(p) }
@@ -4601,16 +4658,38 @@ public final class DatabaseManager: @unchecked Sendable {
         )
     }
 
-    // MARK: - Review Drills (Schema v9.0)
+    // MARK: - Review Drills (Schema v11.0)
 
     private static let reviewDrillSelectColumnsSQL = """
     id, skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id,
-    speaking_turn_id, sort_order, payload_json, explanation, is_passed, passed_at,
-    attempt_count, last_attempt_at, created_at, updated_at
+    speaking_turn_id, sort_order, payload_json, explanation,
+    review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback,
+    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
+    """
+
+    private static let reviewDrillSelectColumnsLegacySQL = """
+    id, skill, drill_kind, log_id, question_item_id, writing_submission_id, speaking_session_id,
+    speaking_turn_id, sort_order, payload_json, explanation,
+    CASE WHEN is_passed = 1 THEN 'passed' WHEN attempt_count > 0 THEN 'retry' ELSE 'pending' END,
+    '', NULL, '', '',
+    is_passed, passed_at, attempt_count, last_attempt_at, created_at, updated_at
     """
 
     private func hasReviewDrillsTableUnlocked(on conn: SQLiteConnection) throws -> Bool {
         try conn.exists("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'review_drills' LIMIT 1;", cacheable: false)
+    }
+
+    private func hasV11ReviewDrillColumnsUnlocked(on conn: SQLiteConnection) throws -> Bool {
+        if !isReadOnly { return true }
+        var hasStatus = false
+        try conn.forEachRow("PRAGMA table_info(review_drills);", cacheable: false) { r in
+            if r.str(1) == "review_status" { hasStatus = true }
+        }
+        return hasStatus
+    }
+
+    private static func reviewDrillSelectSQL(hasV11: Bool) -> String {
+        hasV11 ? reviewDrillSelectColumnsSQL : reviewDrillSelectColumnsLegacySQL
     }
 
     private func readReviewDrillRow(_ r: SQLiteRow) -> ReviewDrillRecord? {
@@ -4618,6 +4697,7 @@ public final class DatabaseManager: @unchecked Sendable {
               let kind = ReviewDrillKind(rawValue: r.str(2))
         else { return nil }
         let rawPayload = r.str(9)
+        let status = ReviewDrillStatus(rawValue: r.str(11))
         return ReviewDrillRecord(
             id: r.i64(0),
             skill: skill,
@@ -4630,12 +4710,17 @@ public final class DatabaseManager: @unchecked Sendable {
             sortOrder: r.i(8),
             payloadJSON: rawPayload.trimmed.isEmpty ? "{}" : rawPayload,
             explanation: r.str(10),
-            isPassed: r.bool(11),
-            passedAt: r.optStr(12),
-            attemptCount: r.i(13),
-            lastAttemptAt: r.optStr(14),
-            createdAt: r.str(15),
-            updatedAt: r.str(16)
+            reviewStatus: status,
+            userAudioLocalPath: r.str(12),
+            userAudioDurationSec: r.optDbl(13),
+            userTranscript: r.str(14),
+            agyFeedback: r.str(15),
+            isPassed: r.bool(16),
+            passedAt: r.optStr(17),
+            attemptCount: r.i(18),
+            lastAttemptAt: r.optStr(19),
+            createdAt: r.str(20),
+            updatedAt: r.str(21)
         )
     }
 
@@ -4652,13 +4737,14 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private func fetchReviewDrillsUnlocked(target: ReviewDrillTarget, on conn: SQLiteConnection) throws -> [ReviewDrillRecord] {
         guard try hasReviewDrillsTableUnlocked(on: conn) else { return [] }
+        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
         let sql = """
-        SELECT \(Self.reviewDrillSelectColumnsSQL)
+        SELECT \(Self.reviewDrillSelectSQL(hasV11: hasV11))
         FROM review_drills
         WHERE \(Self.reviewDrillWhereClause(for: target))
         ORDER BY sort_order ASC, id ASC;
         """
-        return try conn.queryRows(sql, target.recordId, map: readReviewDrillRow)
+        return try conn.queryRows(sql, target.recordId, cacheable: hasV11, map: readReviewDrillRow)
     }
 
     public func fetchReviewDrills(target: ReviewDrillTarget) throws -> [ReviewDrillRecord] {
@@ -4683,9 +4769,14 @@ public final class DatabaseManager: @unchecked Sendable {
         guard try hasReviewDrillsTableUnlocked(on: conn) else {
             return .empty(target: target, skill: inferredSkill)
         }
+        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
+        let submittedExpr = hasV11
+            ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)"
+            : "0"
         let sql = """
         SELECT COUNT(*),
                COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
+               \(submittedExpr),
                COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
                MAX(last_attempt_at),
                MAX(passed_at),
@@ -4693,20 +4784,21 @@ public final class DatabaseManager: @unchecked Sendable {
         FROM review_drills
         WHERE \(Self.reviewDrillWhereClause(for: target));
         """
-        guard let row = try conn.queryOne(sql, target.recordId, map: { r in
-            (r.i(0), r.i(1), r.i(2), r.optStr(3), r.optStr(4), r.optStr(5).flatMap(ReviewDrillSkill.init(rawValue:)))
+        guard let row = try conn.queryOne(sql, target.recordId, cacheable: hasV11, map: { r in
+            (r.i(0), r.i(1), r.i(2), r.i(3), r.optStr(4), r.optStr(5), r.optStr(6).flatMap(ReviewDrillSkill.init(rawValue:)))
         }) else {
             return .empty(target: target, skill: inferredSkill)
         }
         return ReviewDrillProgressSummary(
             targetType: target.targetType,
             recordId: target.recordId,
-            skill: row.5 ?? inferredSkill,
+            skill: row.6 ?? inferredSkill,
             totalCount: row.0,
             passedCount: row.1,
-            attemptedCount: row.2,
-            lastAttemptAt: row.3,
-            latestPassedAt: row.4
+            submittedCount: row.2,
+            attemptedCount: row.3,
+            lastAttemptAt: row.4,
+            latestPassedAt: row.5
         )
     }
 
@@ -4720,6 +4812,10 @@ public final class DatabaseManager: @unchecked Sendable {
         skill: ReviewDrillSkill, on conn: SQLiteConnection
     ) throws -> [Int64: ReviewDrillProgressSummary] {
         guard try hasReviewDrillsTableUnlocked(on: conn) else { return [:] }
+        let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
+        let submittedExpr = hasV11
+            ? "COALESCE(SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END), 0)"
+            : "0"
         let targetType = ReviewDrillTarget.forSkill(skill, recordId: 0).targetType
         var map: [Int64: ReviewDrillProgressSummary] = [:]
         switch skill {
@@ -4728,6 +4824,7 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT log_id,
                    COUNT(*),
                    COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
+                   \(submittedExpr),
                    COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
                    MAX(last_attempt_at),
                    MAX(passed_at)
@@ -4735,12 +4832,12 @@ public final class DatabaseManager: @unchecked Sendable {
             WHERE log_id IS NOT NULL AND skill = ?
             GROUP BY log_id;
             """
-            try conn.forEachRow(sql, skill.rawValue) { r in
+            try conn.forEachRow(sql, skill.rawValue, cacheable: hasV11) { r in
                 let rid = r.i64(0)
                 map[rid] = ReviewDrillProgressSummary(
                     targetType: targetType, recordId: rid, skill: skill,
-                    totalCount: r.i(1), passedCount: r.i(2), attemptedCount: r.i(3),
-                    lastAttemptAt: r.optStr(4), latestPassedAt: r.optStr(5)
+                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
+                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
                 )
             }
         case .writing:
@@ -4748,6 +4845,7 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT writing_submission_id,
                    COUNT(*),
                    COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
+                   \(submittedExpr),
                    COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
                    MAX(last_attempt_at),
                    MAX(passed_at)
@@ -4755,12 +4853,12 @@ public final class DatabaseManager: @unchecked Sendable {
             WHERE writing_submission_id IS NOT NULL
             GROUP BY writing_submission_id;
             """
-            try conn.forEachRow(sql) { r in
+            try conn.forEachRow(sql, cacheable: hasV11) { r in
                 let rid = r.i64(0)
                 map[rid] = ReviewDrillProgressSummary(
                     targetType: targetType, recordId: rid, skill: .writing,
-                    totalCount: r.i(1), passedCount: r.i(2), attemptedCount: r.i(3),
-                    lastAttemptAt: r.optStr(4), latestPassedAt: r.optStr(5)
+                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
+                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
                 )
             }
         case .speaking:
@@ -4768,6 +4866,7 @@ public final class DatabaseManager: @unchecked Sendable {
             SELECT speaking_session_id,
                    COUNT(*),
                    COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0),
+                   \(submittedExpr),
                    COALESCE(SUM(CASE WHEN attempt_count > 0 THEN 1 ELSE 0 END), 0),
                    MAX(last_attempt_at),
                    MAX(passed_at)
@@ -4775,12 +4874,12 @@ public final class DatabaseManager: @unchecked Sendable {
             WHERE speaking_session_id IS NOT NULL
             GROUP BY speaking_session_id;
             """
-            try conn.forEachRow(sql) { r in
+            try conn.forEachRow(sql, cacheable: hasV11) { r in
                 let rid = r.i64(0)
                 map[rid] = ReviewDrillProgressSummary(
                     targetType: targetType, recordId: rid, skill: .speaking,
-                    totalCount: r.i(1), passedCount: r.i(2), attemptedCount: r.i(3),
-                    lastAttemptAt: r.optStr(4), latestPassedAt: r.optStr(5)
+                    totalCount: r.i(1), passedCount: r.i(2), submittedCount: r.i(3), attemptedCount: r.i(4),
+                    lastAttemptAt: r.optStr(5), latestPassedAt: r.optStr(6)
                 )
             }
         }
@@ -4807,6 +4906,36 @@ public final class DatabaseManager: @unchecked Sendable {
         let practicedDate: String
         let isGraded: Bool
         let wrongOrGuessedCount: Int?
+    }
+
+    private struct SpeakingTurnDrillMeta {
+        let part: Int
+        let examinerQuestion: String
+        let modelAnswerText: String
+        let originalUserTranscript: String
+    }
+
+    private func enrichSpeakingDrills(
+        _ drills: [ReviewDrillRecord],
+        turnMetaById: [Int64: SpeakingTurnDrillMeta]
+    ) -> [ReviewDrillRecord] {
+        drills.map { drill in
+            guard drill.skill == .speaking else { return drill }
+            let turn = drill.speakingTurnId.flatMap { turnMetaById[$0] }
+            let trimmedAudio = drill.userAudioLocalPath.trimmed
+            let existingURL = trimmedAudio.isEmpty ? nil : attachmentStore.existingFileURL(forRelativePath: trimmedAudio)
+            let absPath = trimmedAudio.isEmpty
+                ? nil
+                : (existingURL ?? attachmentStore.resolveAbsoluteURL(forRelativePath: trimmedAudio))?.path
+            return drill.withSpeakingContext(ReviewDrillSpeakingContext(
+                speakingTurnPart: turn?.part,
+                examinerQuestion: turn?.examinerQuestion ?? "",
+                modelAnswerText: turn?.modelAnswerText ?? "",
+                originalUserTranscript: turn?.originalUserTranscript ?? "",
+                userAudioAbsPath: absPath,
+                userAudioExists: existingURL != nil
+            ))
+        }
     }
 
     private func loadDrillTargetContextUnlocked(
@@ -4921,10 +5050,16 @@ public final class DatabaseManager: @unchecked Sendable {
         try performReadTx { conn in
             let resolved = try loadDrillTargetContextUnlocked(target: target, on: conn)
             var errors: [String] = []
+            var seenSpeakingTurnIds = Set<Int64>()
             for (idx, draft) in drills.enumerated() {
                 let sortOrder = draft.sortOrder ?? idx
                 let itemErrors = draft.validateAlignment(expectedSkill: resolved.skill, context: resolved.alignment)
                 errors.append(contentsOf: itemErrors.map { "drill[\(idx)] (sort=\(sortOrder)): \($0)" })
+                if resolved.skill == .speaking, let tid = draft.speakingTurnId, !seenSpeakingTurnIds.insert(tid).inserted {
+                    errors.append(
+                        "drill[\(idx)] (sort=\(sortOrder)): duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
+                    )
+                }
             }
             return errors
         }
@@ -4937,7 +5072,9 @@ public final class DatabaseManager: @unchecked Sendable {
         strict: Bool = true,
         resetProgress: Bool = false
     ) throws -> ReviewDrillSyncResult {
-        try performWriteTx(invalidating: .reviewDrills) { conn in
+        let touchesSpeakingAttachments: Bool
+        if case .speakingSession = target { touchesSpeakingAttachments = true } else { touchesSpeakingAttachments = false }
+        return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: touchesSpeakingAttachments) { conn in
             try syncReviewDrillsUnlocked(
                 target: target, drills: drills, strict: strict, resetProgress: resetProgress, on: conn
             )
@@ -4960,6 +5097,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
     private struct ReviewDrillSemanticKey: Hashable {
         let sortOrder: Int
+        let speakingTurnId: Int64?
         let signature: String
     }
 
@@ -4977,6 +5115,7 @@ public final class DatabaseManager: @unchecked Sendable {
         var prepared: [PreparedReviewDrillRow] = []
         prepared.reserveCapacity(drills.count)
         var alignmentErrors: [String] = []
+        var seenSpeakingTurnIds = Set<Int64>()
 
         for (idx, draft) in drills.enumerated() {
             let sortOrder = draft.sortOrder ?? idx
@@ -5004,10 +5143,22 @@ public final class DatabaseManager: @unchecked Sendable {
                     "drill[\(idx)] question_item_id \(qid) does not belong to practice_log \(target.recordId)."
                 )
             }
-            if let tid = draft.speakingTurnId, let validT = resolved.alignment.validSpeakingTurnIds, !validT.contains(tid) {
-                throw DatabaseError.invalidData(
-                    "drill[\(idx)] speaking_turn_id \(tid) does not belong to speaking_session \(target.recordId)."
-                )
+            if skill == .speaking {
+                guard let tid = draft.speakingTurnId else {
+                    throw DatabaseError.invalidData(
+                        "drill[\(idx)] speaking drill requires a non-null speaking_turn_id."
+                    )
+                }
+                if let validT = resolved.alignment.validSpeakingTurnIds, !validT.contains(tid) {
+                    throw DatabaseError.invalidData(
+                        "drill[\(idx)] speaking_turn_id \(tid) does not belong to speaking_session \(target.recordId)."
+                    )
+                }
+                if !seenSpeakingTurnIds.insert(tid).inserted {
+                    throw DatabaseError.invalidData(
+                        "drill[\(idx)] duplicate speaking_turn_id \(tid): each speaking_turn supports at most 1 drill."
+                    )
+                }
             }
 
             let payloadJSON = try draft.resolvedPayloadJSON(expectedKind: expectedKind)
@@ -5046,8 +5197,10 @@ public final class DatabaseManager: @unchecked Sendable {
         INSERT INTO review_drills (
             skill, drill_kind, log_id, question_item_id, writing_submission_id,
             speaking_session_id, speaking_turn_id, sort_order,
-            payload_json, explanation, is_passed, passed_at, attempt_count, last_attempt_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, 0, NULL);
+            payload_json, explanation,
+            review_status, user_audio_local_path, user_audio_duration_sec, user_transcript, agy_feedback,
+            is_passed, passed_at, attempt_count, last_attempt_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', NULL, '', '', 0, NULL, 0, NULL);
         """
         let updateSQL = """
         UPDATE review_drills
@@ -5082,7 +5235,11 @@ public final class DatabaseManager: @unchecked Sendable {
         } else {
             var buckets: [ReviewDrillSemanticKey: [ReviewDrillRecord]] = [:]
             for row in existing {
-                let key = ReviewDrillSemanticKey(sortOrder: row.sortOrder, signature: row.canonicalPayloadSignature())
+                let key = ReviewDrillSemanticKey(
+                    sortOrder: row.sortOrder,
+                    speakingTurnId: row.speakingTurnId,
+                    signature: row.canonicalPayloadSignature()
+                )
                 buckets[key, default: []].append(row)
             }
             var matchedIds = Set<Int64>()
@@ -5090,7 +5247,11 @@ public final class DatabaseManager: @unchecked Sendable {
             var toUpdate: [(id: Int64, item: PreparedReviewDrillRow)] = []
 
             for item in prepared {
-                let key = ReviewDrillSemanticKey(sortOrder: item.sortOrder, signature: item.signature)
+                let key = ReviewDrillSemanticKey(
+                    sortOrder: item.sortOrder,
+                    speakingTurnId: item.speakingTurnId,
+                    signature: item.signature
+                )
                 if var list = buckets[key], !list.isEmpty {
                     let reused = list.removeFirst()
                     buckets[key] = list
@@ -5167,6 +5328,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 UPDATE review_drills
                 SET attempt_count = attempt_count + 1,
                     last_attempt_at = datetime('now', 'localtime'),
+                    review_status = 'passed',
                     is_passed = 1,
                     passed_at = COALESCE(passed_at, datetime('now', 'localtime')),
                     updated_at = datetime('now', 'localtime')
@@ -5178,6 +5340,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 UPDATE review_drills
                 SET attempt_count = attempt_count + 1,
                     last_attempt_at = datetime('now', 'localtime'),
+                    review_status = CASE WHEN is_passed = 1 THEN 'passed' ELSE 'retry' END,
                     updated_at = datetime('now', 'localtime')
                 WHERE id = ?
                 RETURNING \(Self.reviewDrillSelectColumnsSQL);
@@ -5190,10 +5353,147 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    public func submitSpokenReviewDrillRecording(
+        drillID: Int64,
+        audioLocalPath: String,
+        audioDurationSec: Double? = nil
+    ) throws -> ReviewDrillRecord {
+        guard let cleanPath = DataDomainUtil.nonEmpty(audioLocalPath) else {
+            throw DatabaseError.invalidData("audioLocalPath must not be empty.")
+        }
+        let cleanDuration = audioDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        return try performWriteTx(invalidating: .reviewDrills, invalidateAttachments: true) { conn in
+            guard let existing = try conn.queryOne(
+                "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;",
+                drillID,
+                map: readReviewDrillRow
+            ) ?? nil else {
+                throw DatabaseError.invalidData("Review drill \(drillID) not found.")
+            }
+            guard existing.drillKind == .spokenRetell else {
+                throw DatabaseError.invalidData(
+                    "Review drill \(drillID) has drill_kind '\(existing.drillKind.rawValue)'; expected 'spoken_retell'."
+                )
+            }
+            let updateSQL = """
+            UPDATE review_drills
+            SET review_status = 'submitted',
+                user_audio_local_path = ?,
+                user_audio_duration_sec = ?,
+                attempt_count = attempt_count + 1,
+                last_attempt_at = datetime('now', 'localtime'),
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+            RETURNING \(Self.reviewDrillSelectColumnsSQL);
+            """
+            guard let updated = try conn.queryOne(
+                updateSQL, cleanPath, cleanDuration, drillID, map: readReviewDrillRow
+            ) ?? nil else {
+                throw DatabaseError.invalidData("Review drill \(drillID) not found after update.")
+            }
+            ObsLog.drills.info(
+                "Submitted spoken_retell recording drill#\(drillID) session=\(updated.speakingSessionId ?? 0) duration=\(cleanDuration ?? 0, format: .fixed(precision: 2))s attempt=\(updated.attemptCount)"
+            )
+            return updated
+        }
+    }
+
+    @discardableResult
+    public func gradeReviewDrills(grades: [ReviewDrillGradeInput]) throws -> ReviewDrillGradeResult {
+        guard !grades.isEmpty else {
+            throw DatabaseError.invalidData("grades must not be empty.")
+        }
+        var seenIds = Set<Int64>()
+        var normalizedGrades: [(drillId: Int64, passed: Bool, transcript: String, feedback: String)] = []
+        normalizedGrades.reserveCapacity(grades.count)
+        for (idx, g) in grades.enumerated() {
+            guard seenIds.insert(g.drillId).inserted else {
+                throw DatabaseError.invalidData("grades[\(idx)] contains duplicate drill_id \(g.drillId).")
+            }
+            guard let transcript = DataDomainUtil.nonEmpty(g.userTranscript) else {
+                throw DatabaseError.invalidData("grades[\(idx)] (drill#\(g.drillId)) requires non-empty user_transcript.")
+            }
+            guard let feedback = DataDomainUtil.nonEmpty(g.agyFeedback) else {
+                throw DatabaseError.invalidData("grades[\(idx)] (drill#\(g.drillId)) requires non-empty agy_feedback.")
+            }
+            normalizedGrades.append((g.drillId, g.passed, transcript, feedback))
+        }
+
+        return try performWriteTx(invalidating: .reviewDrills) { conn in
+            var existingById: [Int64: ReviewDrillRecord] = [:]
+            existingById.reserveCapacity(normalizedGrades.count)
+            for item in normalizedGrades {
+                guard let existing = try conn.queryOne(
+                    "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE id = ? LIMIT 1;",
+                    item.drillId,
+                    map: readReviewDrillRow
+                ) ?? nil else {
+                    throw DatabaseError.invalidData("Review drill \(item.drillId) not found.")
+                }
+                guard existing.drillKind == .spokenRetell else {
+                    throw DatabaseError.invalidData(
+                        "Review drill \(item.drillId) has drill_kind '\(existing.drillKind.rawValue)'; only 'spoken_retell' drills can be graded."
+                    )
+                }
+                guard !existing.userAudioLocalPath.trimmed.isEmpty else {
+                    throw DatabaseError.invalidData(
+                        "Review drill \(item.drillId) has no submitted audio recording (user_audio_local_path is empty)."
+                    )
+                }
+                existingById[item.drillId] = existing
+            }
+
+            let updateSQL = """
+            UPDATE review_drills
+            SET review_status = ?,
+                is_passed = CASE WHEN ? = 1 THEN 1 ELSE is_passed END,
+                passed_at = CASE WHEN ? = 1 THEN COALESCE(passed_at, datetime('now', 'localtime')) ELSE passed_at END,
+                user_transcript = ?,
+                agy_feedback = ?,
+                updated_at = datetime('now', 'localtime')
+            WHERE id = ?
+            RETURNING \(Self.reviewDrillSelectColumnsSQL);
+            """
+
+            var gradedDrills: [ReviewDrillRecord] = []
+            gradedDrills.reserveCapacity(normalizedGrades.count)
+            var affectedSessionIds: [Int64] = []
+            var seenSessionIds = Set<Int64>()
+
+            for item in normalizedGrades {
+                let status = item.passed ? ReviewDrillStatus.passed.rawValue : ReviewDrillStatus.retry.rawValue
+                let passFlag = item.passed ? 1 : 0
+                guard let updated = try conn.queryOne(
+                    updateSQL, status, passFlag, passFlag, item.transcript, item.feedback, item.drillId,
+                    map: readReviewDrillRow
+                ) ?? nil else {
+                    throw DatabaseError.invalidData("Review drill \(item.drillId) not found after grading.")
+                }
+                gradedDrills.append(updated)
+                if let sid = updated.speakingSessionId, seenSessionIds.insert(sid).inserted {
+                    affectedSessionIds.append(sid)
+                }
+            }
+
+            let sessionProgress = try affectedSessionIds.map { sid in
+                try fetchReviewDrillProgressUnlocked(
+                    target: .speakingSession(sid), knownSkill: .speaking, on: conn
+                )
+            }
+            let result = ReviewDrillGradeResult(drills: gradedDrills, sessionProgress: sessionProgress)
+            ObsLog.drills.info(
+                "Graded review_drills count=\(result.gradedCount) passed=\(result.passedCount) retry=\(result.retryCount) sessions=\(affectedSessionIds.count)"
+            )
+            return result
+        }
+    }
+
     public func inspectReviewDrills(
         skill: ReviewDrillSkill? = nil,
         target: ReviewDrillTarget? = nil,
-        pendingOnly: Bool = false
+        pendingOnly: Bool = false,
+        submittedOnly: Bool = false
     ) throws -> ReviewDrillInspectReport {
         try performReadTx { conn in
             if let target {
@@ -5205,11 +5505,32 @@ public final class DatabaseManager: @unchecked Sendable {
                 }
                 let drills = try fetchReviewDrillsUnlocked(target: target, on: conn)
                 var errors: [String] = []
+                var seenTurnIds = Set<Int64>()
                 for drill in drills {
                     let drillErrors = drill.validateAlignment(context: resolved.alignment)
                     errors.append(contentsOf: drillErrors.map { "drill#\(drill.id) (sort=\(drill.sortOrder)): \($0)" })
+                    if resolved.skill == .speaking, let tid = drill.speakingTurnId, !seenTurnIds.insert(tid).inserted {
+                        errors.append(
+                            "drill#\(drill.id) (sort=\(drill.sortOrder)): duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
+                        )
+                    }
+                }
+                var turnMetaById: [Int64: SpeakingTurnDrillMeta] = [:]
+                if resolved.skill == .speaking {
+                    try conn.forEachRow(
+                        "SELECT id, part, examiner_question, model_answer_text, user_transcript FROM speaking_turns WHERE session_id = ?;",
+                        target.recordId
+                    ) { r in
+                        turnMetaById[r.i64(0)] = SpeakingTurnDrillMeta(
+                            part: r.i(1),
+                            examinerQuestion: r.str(2),
+                            modelAnswerText: r.str(3),
+                            originalUserTranscript: r.str(4)
+                        )
+                    }
                 }
                 let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
+                let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
                 let wrongCount = resolved.wrongOrGuessedCount
                 let missingDrills: Bool
                 if resolved.skill == .listening || resolved.skill == .reading {
@@ -5217,6 +5538,10 @@ public final class DatabaseManager: @unchecked Sendable {
                 } else {
                     missingDrills = resolved.isGraded && drills.isEmpty
                 }
+                let selectedDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : drills
+                let outputDrills = resolved.skill == .speaking
+                    ? enrichSpeakingDrills(selectedDrills, turnMetaById: turnMetaById)
+                    : selectedDrills
                 let item = ReviewDrillInspectItem(
                     skill: resolved.skill,
                     targetType: target.targetType,
@@ -5227,17 +5552,21 @@ public final class DatabaseManager: @unchecked Sendable {
                     wrongOrGuessedCount: wrongCount,
                     totalCount: drills.count,
                     passedCount: passedCount,
+                    submittedCount: submittedCount,
                     isMissingDrills: missingDrills,
                     alignmentErrors: errors,
-                    drills: drills
+                    drills: outputDrills
                 )
-                let visibleItems = (pendingOnly && !(item.isMissingDrills || (item.totalCount > 0 && !item.isRecordPassed) || !item.alignmentErrors.isEmpty))
-                    ? [] : [item]
+                let passesSubmitted = !submittedOnly || !outputDrills.isEmpty
+                let passesPending = !pendingOnly
+                    || (item.isMissingDrills || (item.totalCount > 0 && !item.isRecordPassed) || !item.alignmentErrors.isEmpty)
+                let visibleItems = (passesSubmitted && passesPending) ? [item] : []
                 return ReviewDrillInspectReport(
                     skillFilter: skill ?? resolved.skill,
                     targetType: target.targetType,
                     recordId: target.recordId,
                     pendingOnly: pendingOnly,
+                    submittedOnly: submittedOnly,
                     scannedRecordCount: 1,
                     totalRecordsWithDrills: drills.isEmpty ? 0 : 1,
                     passedRecordCount: item.isRecordPassed ? 1 : 0,
@@ -5245,6 +5574,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     missingDrillsRecordCount: missingDrills ? 1 : 0,
                     totalDrillCount: drills.count,
                     totalPassedDrillCount: passedCount,
+                    totalSubmittedDrillCount: submittedCount,
                     alignmentErrors: errors,
                     missingDrillsRecords: missingDrills ? [item] : [],
                     items: visibleItems
@@ -5256,18 +5586,19 @@ public final class DatabaseManager: @unchecked Sendable {
             var allDrillsByWriting: [Int64: [ReviewDrillRecord]] = [:]
             var allDrillsBySpeaking: [Int64: [ReviewDrillRecord]] = [:]
             if try hasReviewDrillsTableUnlocked(on: conn) {
-                let drillSQL: String
+                let hasV11 = try hasV11ReviewDrillColumnsUnlocked(on: conn)
+                let selectCols = Self.reviewDrillSelectSQL(hasV11: hasV11)
                 if let skill {
-                    drillSQL = "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills WHERE skill = ? ORDER BY sort_order ASC, id ASC;"
-                    try conn.forEachRow(drillSQL, skill.rawValue) { r in
+                    let drillSQL = "SELECT \(selectCols) FROM review_drills WHERE skill = ? ORDER BY sort_order ASC, id ASC;"
+                    try conn.forEachRow(drillSQL, skill.rawValue, cacheable: hasV11) { r in
                         guard let d = readReviewDrillRow(r) else { return }
                         if let lid = d.logId { allDrillsByLog[lid, default: []].append(d) }
                         else if let wid = d.writingSubmissionId { allDrillsByWriting[wid, default: []].append(d) }
                         else if let sid = d.speakingSessionId { allDrillsBySpeaking[sid, default: []].append(d) }
                     }
                 } else {
-                    drillSQL = "SELECT \(Self.reviewDrillSelectColumnsSQL) FROM review_drills ORDER BY sort_order ASC, id ASC;"
-                    try conn.forEachRow(drillSQL) { r in
+                    let drillSQL = "SELECT \(selectCols) FROM review_drills ORDER BY sort_order ASC, id ASC;"
+                    try conn.forEachRow(drillSQL, cacheable: hasV11) { r in
                         guard let d = readReviewDrillRow(r) else { return }
                         if let lid = d.logId { allDrillsByLog[lid, default: []].append(d) }
                         else if let wid = d.writingSubmissionId { allDrillsByWriting[wid, default: []].append(d) }
@@ -5322,7 +5653,9 @@ public final class DatabaseManager: @unchecked Sendable {
                             }
                         }
                         let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
+                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
                         let missingDrills = isGraded && st.wrongOrGuessed > 0 && drills.isEmpty
+                        let outputDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : []
                         scannedItems.append(ReviewDrillInspectItem(
                             skill: sk,
                             targetType: ReviewDrillTarget.practiceLog(log.id).targetType,
@@ -5333,9 +5666,10 @@ public final class DatabaseManager: @unchecked Sendable {
                             wrongOrGuessedCount: st.wrongOrGuessed,
                             totalCount: drills.count,
                             passedCount: passedCount,
+                            submittedCount: submittedCount,
                             isMissingDrills: missingDrills,
                             alignmentErrors: errors,
-                            drills: []
+                            drills: outputDrills
                         ))
                     }
 
@@ -5362,7 +5696,9 @@ public final class DatabaseManager: @unchecked Sendable {
                             }
                         }
                         let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
+                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
                         let missingDrills = isGraded && drills.isEmpty
+                        let outputDrills = submittedOnly ? drills.filter { $0.reviewStatus == .submitted } : []
                         scannedItems.append(ReviewDrillInspectItem(
                             skill: .writing,
                             targetType: ReviewDrillTarget.writingSubmission(sub.id).targetType,
@@ -5373,20 +5709,35 @@ public final class DatabaseManager: @unchecked Sendable {
                             wrongOrGuessedCount: nil,
                             totalCount: drills.count,
                             passedCount: passedCount,
+                            submittedCount: submittedCount,
                             isMissingDrills: missingDrills,
                             alignmentErrors: errors,
-                            drills: []
+                            drills: outputDrills
                         ))
                     }
 
                 case .speaking:
                     var turnIdsBySession: [Int64: Set<Int64>] = [:]
                     var analyzedSessions = Set<Int64>()
-                    try conn.forEachRow("SELECT id, session_id, turn_feedback, analysis_json FROM speaking_turns;") { r in
+                    var turnMetaById: [Int64: SpeakingTurnDrillMeta] = [:]
+                    try conn.forEachRow(
+                        """
+                        SELECT id, session_id, part, examiner_question, model_answer_text,
+                               user_transcript, turn_feedback, analysis_json
+                        FROM speaking_turns;
+                        """
+                    ) { r in
+                        let tid = r.i64(0)
                         let sid = r.i64(1)
-                        turnIdsBySession[sid, default: []].insert(r.i64(0))
-                        let analysisTrim = r.str(3).trimmed
-                        if !r.str(2).trimmed.isEmpty || (!analysisTrim.isEmpty && analysisTrim != "{}") {
+                        turnIdsBySession[sid, default: []].insert(tid)
+                        turnMetaById[tid] = SpeakingTurnDrillMeta(
+                            part: r.i(2),
+                            examinerQuestion: r.str(3),
+                            modelAnswerText: r.str(4),
+                            originalUserTranscript: r.str(5)
+                        )
+                        let analysisTrim = r.str(7).trimmed
+                        if !r.str(6).trimmed.isEmpty || (!analysisTrim.isEmpty && analysisTrim != "{}") {
                             analyzedSessions.insert(sid)
                         }
                     }
@@ -5405,16 +5756,26 @@ public final class DatabaseManager: @unchecked Sendable {
                         var errors: [String] = []
                         if !drills.isEmpty {
                             let ctx = ReviewDrillAlignmentContext(validSpeakingTurnIds: turnIdsBySession[sess.id] ?? [])
+                            var seenTurnIds = Set<Int64>()
                             for d in drills {
                                 let dErrs = d.validateAlignment(context: ctx)
                                 errors.append(contentsOf: dErrs.map { "drill#\(d.id) (sort=\(d.sortOrder)): \($0)" })
                                 allAlignmentErrors.append(contentsOf: dErrs.map {
                                     "speaking_session#\(sess.id) drill#\(d.id): \($0)"
                                 })
+                                if let tid = d.speakingTurnId, !seenTurnIds.insert(tid).inserted {
+                                    let dupMsg = "duplicate speaking_turn_id \(tid) (at most 1 drill per speaking_turn)"
+                                    errors.append("drill#\(d.id) (sort=\(d.sortOrder)): \(dupMsg)")
+                                    allAlignmentErrors.append("speaking_session#\(sess.id) drill#\(d.id): \(dupMsg)")
+                                }
                             }
                         }
                         let passedCount = drills.reduce(into: 0) { if $1.isPassed { $0 += 1 } }
+                        let submittedCount = drills.reduce(into: 0) { if $1.reviewStatus == .submitted && !$1.isPassed { $0 += 1 } }
                         let missingDrills = isGraded && drills.isEmpty
+                        let outputDrills = submittedOnly
+                            ? enrichSpeakingDrills(drills.filter { $0.reviewStatus == .submitted }, turnMetaById: turnMetaById)
+                            : []
                         scannedItems.append(ReviewDrillInspectItem(
                             skill: .speaking,
                             targetType: ReviewDrillTarget.speakingSession(sess.id).targetType,
@@ -5425,24 +5786,32 @@ public final class DatabaseManager: @unchecked Sendable {
                             wrongOrGuessedCount: nil,
                             totalCount: drills.count,
                             passedCount: passedCount,
+                            submittedCount: submittedCount,
                             isMissingDrills: missingDrills,
                             alignmentErrors: errors,
-                            drills: []
+                            drills: outputDrills
                         ))
                     }
                 }
             }
 
             let missingRecords = scannedItems.filter(\.isMissingDrills)
-            let visibleItems = pendingOnly
-                ? scannedItems.filter { $0.isMissingDrills || ($0.totalCount > 0 && !$0.isRecordPassed) || !$0.alignmentErrors.isEmpty }
-                : scannedItems
+            var visibleItems = scannedItems
+            if submittedOnly {
+                visibleItems = visibleItems.filter { !$0.drills.isEmpty }
+            }
+            if pendingOnly {
+                visibleItems = visibleItems.filter {
+                    $0.isMissingDrills || ($0.totalCount > 0 && !$0.isRecordPassed) || !$0.alignmentErrors.isEmpty
+                }
+            }
 
             return ReviewDrillInspectReport(
                 skillFilter: skill,
                 targetType: nil,
                 recordId: nil,
                 pendingOnly: pendingOnly,
+                submittedOnly: submittedOnly,
                 scannedRecordCount: scannedItems.count,
                 totalRecordsWithDrills: scannedItems.reduce(into: 0) { if $1.totalCount > 0 { $0 += 1 } },
                 passedRecordCount: scannedItems.reduce(into: 0) { if $1.isRecordPassed { $0 += 1 } },
@@ -5450,6 +5819,7 @@ public final class DatabaseManager: @unchecked Sendable {
                 missingDrillsRecordCount: missingRecords.count,
                 totalDrillCount: scannedItems.reduce(0) { $0 + $1.totalCount },
                 totalPassedDrillCount: scannedItems.reduce(0) { $0 + $1.passedCount },
+                totalSubmittedDrillCount: scannedItems.reduce(0) { $0 + $1.submittedCount },
                 alignmentErrors: allAlignmentErrors,
                 missingDrillsRecords: missingRecords,
                 items: visibleItems
@@ -7317,6 +7687,42 @@ public final class DatabaseManager: @unchecked Sendable {
         capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT ''
     """
 
+    private static let reviewDrillsBodySQL = """
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
+        drill_kind TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_retell')),
+        log_id INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE,
+        question_item_id INTEGER REFERENCES question_items(id) ON DELETE CASCADE,
+        writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE,
+        speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
+        speaking_turn_id INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        payload_json TEXT NOT NULL DEFAULT '{}',
+        explanation TEXT NOT NULL DEFAULT '',
+        review_status TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending','submitted','passed','retry')),
+        user_audio_local_path TEXT NOT NULL DEFAULT '',
+        user_audio_duration_sec REAL,
+        user_transcript TEXT NOT NULL DEFAULT '',
+        agy_feedback TEXT NOT NULL DEFAULT '',
+        is_passed INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
+        passed_at TEXT,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
+        CHECK (
+            (skill IN ('listening','reading') AND drill_kind = 'cloze'
+                AND log_id IS NOT NULL AND writing_submission_id IS NULL
+                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+            OR (skill = 'writing' AND drill_kind = 'cloze'
+                AND writing_submission_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
+            OR (skill = 'speaking' AND drill_kind = 'spoken_retell'
+                AND speaking_session_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
+                AND writing_submission_id IS NULL)
+        )
+    """
+
     private static let schemaSQL = """
     CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
@@ -7387,36 +7793,7 @@ public final class DatabaseManager: @unchecked Sendable {
         created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
         updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), UNIQUE(log_id, part)
     );
-    CREATE TABLE IF NOT EXISTS review_drills (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-        drill_kind TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_short_answer')),
-        log_id INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE,
-        question_item_id INTEGER REFERENCES question_items(id) ON DELETE CASCADE,
-        writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE,
-        speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE CASCADE,
-        speaking_turn_id INTEGER REFERENCES speaking_turns(id) ON DELETE CASCADE,
-        sort_order INTEGER NOT NULL DEFAULT 0,
-        payload_json TEXT NOT NULL DEFAULT '{}',
-        explanation TEXT NOT NULL DEFAULT '',
-        is_passed INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
-        passed_at TEXT,
-        attempt_count INTEGER NOT NULL DEFAULT 0,
-        last_attempt_at TEXT,
-        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-        CHECK (
-            (skill IN ('listening','reading') AND drill_kind = 'cloze'
-                AND log_id IS NOT NULL AND writing_submission_id IS NULL
-                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
-            OR (skill = 'writing' AND drill_kind = 'cloze'
-                AND writing_submission_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
-                AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
-            OR (skill = 'speaking' AND drill_kind = 'spoken_short_answer'
-                AND speaking_session_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
-                AND writing_submission_id IS NULL)
-        )
-    );
+    CREATE TABLE IF NOT EXISTS review_drills (\(reviewDrillsBodySQL));
     CREATE TABLE IF NOT EXISTS obs_sessions (
         session_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, ended_at TEXT,
         app_version TEXT, build_version TEXT, git_sha TEXT,

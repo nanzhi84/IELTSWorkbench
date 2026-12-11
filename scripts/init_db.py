@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "10.0"
-USER_VERSION = 1000
+SCHEMA_VERSION = "11.0"
+USER_VERSION = 1100
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -164,7 +164,7 @@ TABLE_SCHEMAS: dict[str, str] = {
     "review_drills": """(
         id                      INTEGER PRIMARY KEY AUTOINCREMENT,
         skill                   TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-        drill_kind              TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_short_answer')),
+        drill_kind              TEXT NOT NULL CHECK (drill_kind IN ('cloze','spoken_retell')),
         log_id                  INTEGER REFERENCES practice_logs(id) ON DELETE CASCADE,
         question_item_id        INTEGER REFERENCES question_items(id) ON DELETE CASCADE,
         writing_submission_id   INTEGER REFERENCES writing_submissions(id) ON DELETE CASCADE,
@@ -173,6 +173,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         sort_order              INTEGER NOT NULL DEFAULT 0,
         payload_json            TEXT NOT NULL DEFAULT '{}',
         explanation             TEXT NOT NULL DEFAULT '',
+        review_status           TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending','submitted','passed','retry')),
+        user_audio_local_path   TEXT NOT NULL DEFAULT '',
+        user_audio_duration_sec REAL,
+        user_transcript         TEXT NOT NULL DEFAULT '',
+        agy_feedback            TEXT NOT NULL DEFAULT '',
         is_passed               INTEGER NOT NULL DEFAULT 0 CHECK (is_passed IN (0, 1)),
         passed_at               TEXT,
         attempt_count           INTEGER NOT NULL DEFAULT 0,
@@ -186,7 +191,7 @@ TABLE_SCHEMAS: dict[str, str] = {
             OR (skill = 'writing' AND drill_kind = 'cloze'
                 AND writing_submission_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
                 AND speaking_session_id IS NULL AND speaking_turn_id IS NULL)
-            OR (skill = 'speaking' AND drill_kind = 'spoken_short_answer'
+            OR (skill = 'speaking' AND drill_kind = 'spoken_retell'
                 AND speaking_session_id IS NOT NULL AND log_id IS NULL AND question_item_id IS NULL
                 AND writing_submission_id IS NULL)
         )
@@ -377,6 +382,13 @@ COLUMN_MIGRATIONS: dict[str, tuple[tuple[str, str], ...]] = {
         ("recall_streak", "INTEGER NOT NULL DEFAULT 0"),
         ("last_recalled_at", "TEXT"),
     ),
+    "review_drills": (
+        ("review_status", "TEXT NOT NULL DEFAULT 'pending' CHECK (review_status IN ('pending','submitted','passed','retry'))"),
+        ("user_audio_local_path", "TEXT NOT NULL DEFAULT ''"),
+        ("user_audio_duration_sec", "REAL"),
+        ("user_transcript", "TEXT NOT NULL DEFAULT ''"),
+        ("agy_feedback", "TEXT NOT NULL DEFAULT ''"),
+    ),
     "obs_capture_runs": (
         ("saved_log_id", "INTEGER"),
         ("target_table", "TEXT"),
@@ -424,11 +436,18 @@ def _restore_sqlite_sequence(conn: sqlite3.Connection, table: str, previous_seq:
     else:
         conn.execute("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?);", (table, target_seq))
 
+def _table_ddl(conn: sqlite3.Connection, table: str) -> str:
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?;", (table,)
+    ).fetchone()
+    return (row[0] or "") if row is not None else ""
+
 def _rebuild_table(
     conn: sqlite3.Connection,
     table: str,
     needs_rebuild: Callable[[sqlite3.Connection], bool],
     select_overrides: dict[str, str] | None = None,
+    where_clause: str | None = None,
 ) -> None:
     if not needs_rebuild(conn):
         return
@@ -443,6 +462,7 @@ def _rebuild_table(
         for name, on_clause, _, unique in INDEX_DEFINITIONS
         if on_clause.startswith(f"{table}(")
     ]
+    where_sql = f" WHERE {where_clause}" if where_clause else ""
     try:
         conn.execute("PRAGMA foreign_keys = OFF;")
         with _immediate_tx(conn):
@@ -454,7 +474,7 @@ def _rebuild_table(
             columns = [row[1] for row in _table_info(conn, migrated)]
             col_list = ", ".join(columns)
             sel_list = ", ".join(overrides.get(c, c) for c in columns)
-            conn.execute(f"INSERT INTO {migrated} ({col_list}) SELECT {sel_list} FROM {table};")
+            conn.execute(f"INSERT INTO {migrated} ({col_list}) SELECT {sel_list} FROM {table}{where_sql};")
             conn.execute(f"DROP TABLE {table};")
             conn.execute(f"ALTER TABLE {migrated} RENAME TO {table};")
             for idx_sql in table_indexes:
@@ -469,10 +489,16 @@ def _rebuild_table(
             conn.execute("PRAGMA foreign_keys = ON;")
         conn.isolation_level = prev_iso
 
+def _review_drills_needs_rebuild(conn: sqlite3.Connection) -> bool:
+    ddl = _table_ddl(conn, "review_drills").lower()
+    if not ddl:
+        return False
+    return ("'spoken_retell'" not in ddl) or ("'spoken_short_answer'" in ddl)
+
 def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
     score_cols = {"band_overall", "fc_score", "lr_score", "gra_score", "p_score"}
-    rebuilds: tuple[tuple[str, Callable[[sqlite3.Connection], bool], dict[str, str] | None], ...] = (
-        ("practice_logs", lambda c: any(r[1] == "band_score" and r[3] != 0 for r in _table_info(c, "practice_logs")), None),
+    rebuilds: tuple[tuple[str, Callable[[sqlite3.Connection], bool], dict[str, str] | None, str | None], ...] = (
+        ("practice_logs", lambda c: any(r[1] == "band_score" and r[3] != 0 for r in _table_info(c, "practice_logs")), None, None),
         (
             "speaking_sessions",
             lambda c: any(r[1] in score_cols and r[3] != 0 for r in _table_info(c, "speaking_sessions")),
@@ -480,10 +506,27 @@ def _run_legacy_table_rebuilds(conn: sqlite3.Connection) -> None:
                 "status": "CASE WHEN status IN ('recorded', 'graded') THEN status ELSE 'graded' END",
                 "updated_at": "CASE WHEN TRIM(updated_at) != '' THEN updated_at ELSE created_at END",
             },
+            None,
+        ),
+        (
+            "review_drills",
+            _review_drills_needs_rebuild,
+            {
+                "review_status": (
+                    "CASE WHEN review_status = 'submitted' THEN 'submitted' "
+                    "WHEN is_passed = 1 THEN 'passed' "
+                    "WHEN review_status = 'retry' OR attempt_count > 0 THEN 'retry' "
+                    "ELSE 'pending' END"
+                ),
+                "user_audio_local_path": "COALESCE(user_audio_local_path, '')",
+                "user_transcript": "COALESCE(user_transcript, '')",
+                "agy_feedback": "COALESCE(agy_feedback, '')",
+            },
+            "drill_kind IN ('cloze', 'spoken_retell')",
         ),
     )
-    for table, predicate, overrides in rebuilds:
-        _rebuild_table(conn, table, predicate, overrides)
+    for table, predicate, overrides, where_clause in rebuilds:
+        _rebuild_table(conn, table, predicate, overrides, where_clause)
 
 def _deduplicate_question_items(conn: sqlite3.Connection) -> None:
     if not conn.execute(

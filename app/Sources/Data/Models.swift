@@ -153,7 +153,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public let activeStage: TargetStage
 
     public init(
-        schemaVersion: String = "10.0", returnDate: String = "2027-03-01",
+        schemaVersion: String = "11.0", returnDate: String = "2027-03-01",
         stage1Overall: Double = 6.5, stage1Min: Double = 6.0,
         stage2Overall: Double = 7.0, stage2Min: Double = 6.5, activeStage: TargetStage = .stage1
     ) {
@@ -172,7 +172,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
         }
         let stageRaw = Int((settingsMap["active_stage"] ?? "").trimmed) ?? 1
         self.init(
-            schemaVersion: settingsMap["schema_version"] ?? "10.0",
+            schemaVersion: settingsMap["schema_version"] ?? "11.0",
             returnDate: settingsMap["return_date"] ?? "2027-03-01",
             stage1Overall: band("stage1_overall", fallback: 6.5),
             stage1Min: band("stage1_min", fallback: 6.0),
@@ -1799,6 +1799,7 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
     public let kind: DashboardPendingReviewKind
     public let passedDrillCount: Int
     public let totalDrillCount: Int
+    public let submittedDrillCount: Int
     public let pendingUnitCount: Int
     public let totalUnitCount: Int
     public let latestPracticedDate: String
@@ -1807,7 +1808,8 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
 
     public init(
         id: String, skill: Skill, title: String, kind: DashboardPendingReviewKind,
-        passedDrillCount: Int, totalDrillCount: Int, pendingUnitCount: Int, totalUnitCount: Int,
+        passedDrillCount: Int, totalDrillCount: Int, submittedDrillCount: Int = 0,
+        pendingUnitCount: Int, totalUnitCount: Int,
         latestPracticedDate: String, targetRecordId: Int64, targetPreferredPart: Int?
     ) {
         self.id = id
@@ -1816,6 +1818,7 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
         self.kind = kind
         self.passedDrillCount = passedDrillCount
         self.totalDrillCount = totalDrillCount
+        self.submittedDrillCount = max(0, submittedDrillCount)
         self.pendingUnitCount = pendingUnitCount
         self.totalUnitCount = totalUnitCount
         self.latestPracticedDate = latestPracticedDate
@@ -1827,11 +1830,30 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
         case id, skill, title, kind
         case passedDrillCount = "passed_drill_count"
         case totalDrillCount = "total_drill_count"
+        case submittedDrillCount = "submitted_drill_count"
         case pendingUnitCount = "pending_unit_count"
         case totalUnitCount = "total_unit_count"
         case latestPracticedDate = "latest_practiced_date"
         case targetRecordId = "target_record_id"
         case targetPreferredPart = "target_preferred_part"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.req(.id),
+            skill: try c.req(.skill),
+            title: try c.req(.title),
+            kind: try c.req(.kind),
+            passedDrillCount: try c.def(.passedDrillCount, 0),
+            totalDrillCount: try c.def(.totalDrillCount, 0),
+            submittedDrillCount: try c.def(.submittedDrillCount, 0),
+            pendingUnitCount: try c.def(.pendingUnitCount, 0),
+            totalUnitCount: try c.def(.totalUnitCount, 0),
+            latestPracticedDate: try c.def(.latestPracticedDate, ""),
+            targetRecordId: try c.req(.targetRecordId),
+            targetPreferredPart: try c.opt(.targetPreferredPart)
+        )
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1842,6 +1864,7 @@ public struct DashboardPendingReviewItem: Codable, Identifiable, Hashable, Senda
         try c.encode(kind, forKey: .kind)
         try c.encode(passedDrillCount, forKey: .passedDrillCount)
         try c.encode(totalDrillCount, forKey: .totalDrillCount)
+        try c.encode(submittedDrillCount, forKey: .submittedDrillCount)
         try c.encode(pendingUnitCount, forKey: .pendingUnitCount)
         try c.encode(totalUnitCount, forKey: .totalUnitCount)
         try c.encode(latestPracticedDate, forKey: .latestPracticedDate)

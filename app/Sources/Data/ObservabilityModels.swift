@@ -14,7 +14,7 @@ public enum ObsLog {
     public static let web = logger(category: "Web")
     public static let lifecycle = logger(category: "Lifecycle")
     public static let drills = logger(category: "ReviewDrills")
-    public static let speech = logger(category: "OfflineSpeech")
+    public static let audioRecorder = logger(category: "LocalAudioRecorder")
 
     public static func logger(category: String) -> Logger {
         Logger(subsystem: subsystem, category: category)
@@ -358,8 +358,9 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case hotkeyAction = "hotkey_action"
     case drillSession = "drill_session"
     case drillAttempt = "drill_attempt"
-    case speechRecognition = "speech_recognition"
+    case audioRecording = "audio_recording"
     case drillSync = "drill_sync"
+    case drillGrade = "drill_grade"
 }
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
@@ -415,12 +416,11 @@ public enum ObsPerfMetricName {
     public static let imageLoadMs = "image_load_ms"
     public static let purgeReclaimedBytes = "purge_reclaimed_bytes"
     public static let drillEvalMs = "drill_eval_ms"
-    public static let speechStartMs = "speech_start_ms"
-    public static let speechFirstPartialMs = "speech_first_partial_ms"
-    public static let speechFinalizeMs = "speech_finalize_ms"
+    public static let recordingStartMs = "recording_start_ms"
+    public static let recordingStopMs = "recording_stop_ms"
 
     public static let reviewDrillMetrics: [String] = [
-        drillEvalMs, speechStartMs, speechFirstPartialMs, speechFinalizeMs,
+        drillEvalMs, recordingStartMs, recordingStopMs,
     ]
 }
 
@@ -440,14 +440,14 @@ public struct ObsSignpostHandle: @unchecked Sendable {
 
 public extension ObsSignposter {
     static let drills = ObsSignposter(category: "ReviewDrills")
-    static let speech = ObsSignposter(category: "OfflineSpeech")
+    static let audioRecorder = ObsSignposter(category: "LocalAudioRecorder")
 
     static func beginDrillsInterval(_ name: StaticString) -> ObsSignpostHandle {
         beginInterval(category: "ReviewDrills", name: name)
     }
 
-    static func beginSpeechInterval(_ name: StaticString) -> ObsSignpostHandle {
-        beginInterval(category: "OfflineSpeech", name: name)
+    static func beginAudioRecorderInterval(_ name: StaticString) -> ObsSignpostHandle {
+        beginInterval(category: "LocalAudioRecorder", name: name)
     }
 
     private static func beginInterval(category: String, name: StaticString) -> ObsSignpostHandle {
