@@ -402,8 +402,11 @@ class TestSettingsAndShortcutContracts:
             '"重新录制"',
             "minWidth: 96",
             "accentTooltip",
+            "recordOptimisticUpdate(",
+            "recordErrorAndRecovery(",
+            ".settingsChange",
         ):
-            assert tok in settings_raw, f"SettingsView missing Stage 1 UX token: {tok}"
+            assert tok in settings_raw, f"SettingsView missing Stage 1/2 UX or observability token: {tok}"
         assert "matchesCancel(event, isTextInputFocused:" in verification_sprint
         assert "matchesBlankSwitch(event, isTextInputFocused:" in verification_sprint
         assert "matchesCancel(event, isTextInputFocused:" in (CLIPS_DIR / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")

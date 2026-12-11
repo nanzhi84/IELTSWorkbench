@@ -18,6 +18,7 @@ public struct DashboardView: View {
     @State private var hasManualSkillSelection = false
     @State private var localPreparedModel: DashboardPreparedModel?
     @State private var showDelayedSkeleton = false
+    @State private var reportedEdgeStateKeys: Set<String> = []
     @Namespace private var skillIndicatorNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -87,12 +88,49 @@ public struct DashboardView: View {
                 }
             }
         }
+        .onAppear { reportDashboardEdgeStatesIfNeeded() }
+        .onChange(of: isLoading) { _, _ in reportDashboardEdgeStatesIfNeeded() }
+        .onChange(of: snapshot.closedLoop) { _, _ in reportDashboardEdgeStatesIfNeeded() }
+        .onChange(of: selectedSkill) { _, _ in reportDashboardEdgeStatesIfNeeded() }
         .onChange(of: snapshot.diagnostics.weakestSkill) { _, newWeakest in
             if !hasManualSkillSelection && selectedSkill != newWeakest { selectedSkill = newWeakest }
         }
         .onChange(of: snapshot.trendPoints) { _, _ in refreshLocalPreparedIfNeeded() }
         .onChange(of: snapshot.diagnostics) { _, _ in refreshLocalPreparedIfNeeded() }
         .onChange(of: snapshot.config.currentMinTarget) { _, _ in refreshLocalPreparedIfNeeded() }
+    }
+
+    private func reportDashboardEdgeStatesIfNeeded() {
+        guard !isLoading, let recorder = observabilityRecorder else { return }
+        let loop = snapshot.closedLoop
+        let hasAnyPractice = loop.practiceVolume.bySkill.contains {
+            $0.completeTestCount > 0 || $0.inProgressTestCount > 0 || $0.standaloneCount > 0
+        }
+        var active: [(key: String, kind: ObsEdgeStateKind, detail: String?)] = []
+        if snapshot.trendPoints.isEmpty && !hasAnyPractice && loop.clipLoop.totalCount == 0 {
+            active.append(("empty_db", .emptyDB, nil))
+        }
+        if snapshot.overallResult.skills[selectedSkill] == nil {
+            active.append(("untested:\(selectedSkill.rawValue)", .untestedSkill, selectedSkill.rawValue))
+        }
+        if hasAnyPractice && loop.pendingReviews.isEmpty {
+            active.append(("zero_pending", .zeroPendingReview, nil))
+        }
+        let overallTarget = snapshot.config.activeStage == .stage2 ? snapshot.config.stage2Overall : snapshot.config.stage1Overall
+        let minTarget = snapshot.config.currentMinTarget
+        if let overall = snapshot.overallResult.overall, overall.isFinite, overall + 1e-9 >= overallTarget,
+           Skill.allCases.allSatisfy({ skill in
+               guard let s = snapshot.overallResult.skills[skill], s.isFinite else { return false }
+               return s + 1e-9 >= minTarget
+           })
+        {
+            active.append(("all_goals_met", .allGoalsMet, nil))
+        }
+        let nextKeys = Set(active.map(\.key))
+        for item in active where !reportedEdgeStateKeys.contains(item.key) {
+            recorder.recordEdgeState(kind: item.kind, screen: "dashboard", detail: item.detail)
+        }
+        if reportedEdgeStateKeys != nextKeys { reportedEdgeStateKeys = nextKeys }
     }
 
     private func refreshLocalPreparedIfNeeded() {
@@ -106,6 +144,9 @@ public struct DashboardView: View {
                 kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
                 value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
                 meta: ["component": "dashboard_prepared_model_local"]
+            )
+            observabilityRecorder?.recordViewRender(
+                view: "dashboard_prepared_model_local", durationMs: elapsedMs, minThresholdMs: 50.0
             )
         }
     }

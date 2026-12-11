@@ -215,7 +215,13 @@ public struct CaptureSheetView: View {
         let fp = PracticeDraftHelpers.draftMetadata(of: initialDraft).fp
 
         switch initialDraft {
-        case .objectiveTest:
+        case .objectiveTest(let objective):
+            if objective.items.isEmpty {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .capturePartial, screen: "capture_sheet", detail: "objective_zero_items",
+                    extra: ["skill": objective.skill.rawValue]
+                )
+            }
             guard !fp.isEmpty else {
                 isHydratingInitialState = false
                 hasHydratedInitialState = true
@@ -229,6 +235,9 @@ public struct CaptureSheetView: View {
             case .success(let existingGuessed):
                 if let existingGuessed {
                     isUpdatingExisting = true
+                    observabilityRecorder?.recordEdgeState(
+                        kind: .captureDuplicate, screen: "capture_sheet", detail: "existing_record_upgrade"
+                    )
                     applyHydratedGuessedMap(existingGuessed)
                 }
                 hydrationWarningMessage = nil
@@ -246,6 +255,11 @@ public struct CaptureSheetView: View {
             isHydratingInitialState = false
 
         case .writing(let writing):
+            if writing.essayText.dsTrimmed.isEmpty {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .capturePartial, screen: "capture_sheet", detail: "writing_empty_essay"
+                )
+            }
             let shouldDecodeBitmaps = hasWritingImageRefs
             let prepared = await Task.detached(priority: .userInitiated) {
                 (
@@ -255,10 +269,20 @@ public struct CaptureSheetView: View {
             }.value
             guard !Task.isCancelled else { return }
             isUpdatingExisting = prepared.0
+            if prepared.0 {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .captureDuplicate, screen: "capture_sheet", detail: "existing_record_upgrade"
+                )
+            }
             loadedWritingImages = prepared.1.map { NSImage(cgImage: $0.cgImage, size: $0.logicalSize) }
             isLoadingWritingImages = false
 
         case .speaking(let speaking):
+            if speaking.questions.isEmpty {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .capturePartial, screen: "capture_sheet", detail: "speaking_zero_questions"
+                )
+            }
             let prepared = await Task.detached(priority: .userInitiated) {
                 func cachedKeys(_ extract: (CapturedSpeakingQuestionDraft) -> (local: String, remote: String)) -> Set<String> {
                     Set(speaking.questions.compactMap { q in
@@ -276,11 +300,18 @@ public struct CaptureSheetView: View {
             }.value
             guard !Task.isCancelled else { return }
             isUpdatingExisting = prepared.0
+            if prepared.0 {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .captureDuplicate, screen: "capture_sheet", detail: "existing_record_upgrade"
+                )
+            }
             speakingLocalUserAudioKeys = prepared.1
             speakingLocalQuestionAudioKeys = prepared.2
 
         case .snapshot:
-            break
+            observabilityRecorder?.recordEdgeState(
+                kind: .capturePartial, screen: "capture_sheet", detail: "raw_snapshot_fallback"
+            )
         }
     }
 
@@ -681,6 +712,18 @@ public struct CaptureSheetView: View {
             : idleSaveTitle
         let cancelBtn = DSTextButton("取消", isDisabled: isCommittingToDatabase) {
             guard !isCommittingToDatabase else { return }
+            let pageKind = KoolearnCaptureParser.canonicalPageKind(for: draft, fallback: runContext?.pageKind ?? "unknown")
+            let fp = PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext)
+            observabilityRecorder?.recordOptimisticUpdate(
+                action: "capture_dismiss", entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
+                outcome: .superseded, extra: ["was_saving": isSaving ? "1" : "0"]
+            )
+            if let err = saveErrorMessage {
+                observabilityRecorder?.recordErrorAndRecovery(
+                    category: .database, source: "capture_sheet", code: "capture_save_failed",
+                    message: err, recovery: .dismiss
+                )
+            }
             saveTask?.cancel()
             saveTask = nil
             isSaving = false
@@ -705,6 +748,7 @@ public struct CaptureSheetView: View {
 
     private func persistDraft() {
         guard !isSaving, !isHydratingInitialState else { return }
+        let priorError = saveErrorMessage
         saveErrorMessage = nil
         let allowClearGuessed = hasHydratedInitialState && !manuallyToggledGuessedQNums.isEmpty
         let manualErrorOverrides = manuallySelectedErrorTypesByQNum
@@ -712,12 +756,27 @@ public struct CaptureSheetView: View {
         let defaultLabel = isUpdatingExisting ? "更新中…" : "存入中…"
         let wasUpdating = isUpdatingExisting
         let db = databaseManager
+        let pageKind = KoolearnCaptureParser.canonicalPageKind(for: draftSnapshot, fallback: runContext?.pageKind ?? "unknown")
+        let fp = PracticeDraftHelpers.resolvedFingerprint(draft: draftSnapshot, runContext: runContext)
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "capture_sheet_save", kind: .captureStage, metricName: ObsPerfMetricName.captureTotalMs,
+            attributes: ["page_kind": pageKind, "updating": wasUpdating ? "1" : "0"], persistPerfSample: true
+        )
+        if let priorError {
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database, source: "capture_sheet", code: "capture_save_failed",
+                message: priorError, recovery: .retry, trace: traceSpan?.context
+            )
+        }
         isSaving = true
         savingStatusLabel = defaultLabel
 
         saveTask?.cancel()
         saveTask = Task { @MainActor in
+            var spanEnded = false
             defer {
+                if !spanEnded { _ = traceSpan?.end(status: .cancelled) }
                 isCommittingToDatabase = false
                 isSaving = false
                 savingStatusLabel = ""
@@ -734,6 +793,11 @@ public struct CaptureSheetView: View {
             }
             let media = needsMedia ? await prepareMediaOutcome?(draftSnapshot) : nil
             guard !Task.isCancelled else { return }
+            if let media, media.failedCount > 0 || media.rejectedHostCount > 0 {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .mediaFallback, screen: "capture_sheet", detail: "media_partial_cache", trace: traceSpan?.context
+                )
+            }
             isCommittingToDatabase = true
             savingStatusLabel = defaultLabel
             let result = await Self.persistAndAuditDraft(
@@ -745,11 +809,26 @@ public struct CaptureSheetView: View {
                 mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
                 runContext: runContext, observabilityRecorder: observabilityRecorder
             )
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            let actionName = wasUpdating ? "capture_update" : "capture_confirm"
             switch result {
             case .success:
+                spanEnded = true
+                _ = traceSpan?.end(status: .ok)
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
+                    outcome: .committed, durationMs: elapsedMs, trace: traceSpan?.context
+                )
                 if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
                 onSaved()
             case .failure(let error):
+                spanEnded = true
+                _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
+                observabilityRecorder?.recordOptimisticUpdate(
+                    action: actionName, entityType: "capture", entityId: fp.dsNonEmpty ?? pageKind,
+                    outcome: .rolledBack, durationMs: elapsedMs, errorCategory: .database,
+                    errorMessage: error.localizedDescription, trace: traceSpan?.context
+                )
                 saveErrorMessage = error.localizedDescription
                 onSaveFailed?()
             }

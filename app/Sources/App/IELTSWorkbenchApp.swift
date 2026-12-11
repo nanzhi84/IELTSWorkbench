@@ -169,7 +169,9 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
 
     private func startHangObserverIfNeeded(recorder: ObservabilityRecorder, controller: WorkbenchController) {
         guard !controller.isCaptureBatchMode, hangObserver == nil else { return }
-        let observer = MainThreadHangObserver(thresholdMs: 250.0, recorder: recorder) { [weak controller] in
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 32.0, hangThresholdMs: 250.0, hitchCooldownSeconds: 1.0, recorder: recorder
+        ) { [weak controller] in
             controller?.currentHangContextMeta() ?? [:]
         }
         observer.start()

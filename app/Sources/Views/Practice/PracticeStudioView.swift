@@ -78,7 +78,13 @@ public struct PracticeStudioView: View {
                     event: failureEvent, isSavingSnapshot: isSavingDiagnosticSnapshot,
                     onRetry: { handleRetryFailedAutoCapture(failureEvent) },
                     onSaveDiagnosticSnapshot: { Task { await saveDiagnosticSnapshotFromRecoveryBar(for: failureEvent) } },
-                    onDismiss: { captureRecoveryEvent = nil }
+                    onDismiss: {
+                        resolvedObservabilityRecorder?.recordErrorAndRecovery(
+                            category: .capture, source: "practice_auto_capture", code: failureEvent.reason,
+                            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .dismiss
+                        )
+                        captureRecoveryEvent = nil
+                    }
                 )
             }
             ZStack(alignment: .topLeading) {
@@ -253,6 +259,9 @@ public struct PracticeStudioView: View {
         }
         controller.onAutoCaptureFailed = { event in
             captureRecoveryEvent = event
+            resolvedObservabilityRecorder?.recordEdgeState(
+                kind: .capturePartial, screen: "practice", detail: event.reason
+            )
             if controller.observabilityRecorder == nil, let recorder = resolvedObservabilityRecorder {
                 recorder.recordCaptureRun(Self.makeAutoCaptureFailureRunDraft(event))
             }
@@ -282,8 +291,14 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func handlePureModeToggle(_ nextEnabled: Bool) {
+        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let previous = controller.isPureModeEnabled
         controller.setPureMode(nextEnabled)
+        let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+        resolvedObservabilityRecorder?.recordOptimisticUpdate(
+            action: "pure_mode_toggle", entityType: "practice_pure_mode",
+            entityId: nextEnabled ? "on" : "off", outcome: .committed, durationMs: ms
+        )
         let msg = nextEnabled
             ? "已开启纯净模式，划选词句可快捷收藏"
             : "已关闭纯净模式，恢复原始页面视图"
@@ -293,7 +308,15 @@ public struct PracticeStudioView: View {
             dismissible: true,
             durationNs: 3_500_000_000,
             actionTitle: "撤销",
-            onAction: { controller.setPureMode(previous) }
+            onAction: {
+                let undoStart = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                controller.setPureMode(previous)
+                let undoMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- undoStart) / 1_000_000.0
+                resolvedObservabilityRecorder?.recordOptimisticUpdate(
+                    action: "pure_mode_undo", entityType: "practice_pure_mode",
+                    entityId: previous ? "on" : "off", outcome: .committed, durationMs: undoMs
+                )
+            }
         )
     }
 
@@ -309,6 +332,10 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func handleRetryFailedAutoCapture(_ event: AutoCaptureFailureEvent) {
+        resolvedObservabilityRecorder?.recordErrorAndRecovery(
+            category: .capture, source: "practice_auto_capture", code: event.reason,
+            message: event.detail.dsNonEmpty ?? event.reason, recovery: .retry
+        )
         captureRecoveryEvent = nil
         if let fp = event.fingerprint.dsNonEmpty { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
         else { PracticeAutoCaptureSession.shared.clearAllDismissed() }
@@ -317,6 +344,10 @@ public struct PracticeStudioView: View {
 
     @MainActor
     private func saveDiagnosticSnapshotFromRecoveryBar(for failureEvent: AutoCaptureFailureEvent) async {
+        resolvedObservabilityRecorder?.recordErrorAndRecovery(
+            category: .capture, source: "practice_auto_capture", code: failureEvent.reason,
+            message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .fallback
+        )
         await runManualCapture(setBusy: { isSavingDiagnosticSnapshot = $0 }, errorPrefix: "保存诊断快照失败") { draft, ctx in
             guard case .snapshot(let snapshot) = draft else { return presentManualDraft(draft, runContext: ctx) }
             let db = databaseManager
@@ -1014,6 +1045,12 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 audit: audit, parseDiagnostics: item.runContext?.parseDiagnostics ?? [], extraAnomalies: extra
             )
             let isCleanDuplicate = (mergedAnomaliesJSON == "[]" && dbLookupError == nil && !audit.hasRegression)
+            let pageKind = KoolearnCaptureParser.canonicalPageKind(for: item.draft, fallback: item.runContext?.pageKind ?? "unknown")
+            let dedupOutcome: ObsDedupOutcome = skipReason.hasPrefix("lower_richness") ? .rejectedLowerQuality : .skippedDuplicate
+            recorder.recordCaptureDedup(
+                outcome: dedupOutcome, pageKind: pageKind, fingerprint: item.fingerprint,
+                checkMs: resolvedLookupMs, extra: ["skip_reason": skipReason]
+            )
             recorder.recordCaptureRun(PracticeDraftHelpers.makeCaptureRunDraft(
                 draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
                 outcome: .skippedDuplicate,
@@ -1163,6 +1200,7 @@ private struct PracticeLoginNoticeBar: View {
     let controller: KoolearnWebController
     @Binding var isDismissed: Bool
     @State private var shouldShowLogin: Bool
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     init(controller: KoolearnWebController, isDismissed: Binding<Bool>) {
         self.controller = controller
@@ -1174,8 +1212,18 @@ private struct PracticeLoginNoticeBar: View {
         Group {
             if shouldShowLogin && !isDismissed {
                 DSInlineBanner("未登录新东方账号，登录后即可做题并自动收录练习记录", icon: .infoCircle3) {
-                    DSTextButton("去登录", tooltip: "打开新东方登录页") { controller.triggerLogin() }
+                    DSTextButton("去登录", tooltip: "打开新东方登录页") {
+                        observabilityRecorder?.recordErrorAndRecovery(
+                            category: .auth, source: "practice_auth", code: "auth_required",
+                            message: "Koolearn login required", recovery: .reauth
+                        )
+                        controller.triggerLogin()
+                    }
                     DSIconButton(.xmark, label: "暂时隐藏登录提示", tooltip: "隐藏", layout: .flushSlot) {
+                        observabilityRecorder?.recordErrorAndRecovery(
+                            category: .auth, source: "practice_auth", code: "auth_required",
+                            message: "Koolearn login notice dismissed", recovery: .dismiss
+                        )
                         isDismissed = true
                     }
                 }
@@ -1183,7 +1231,14 @@ private struct PracticeLoginNoticeBar: View {
         }
         .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState)) { loggedIn, resolved in
             let next = resolved && !loggedIn
-            if shouldShowLogin != next { shouldShowLogin = next }
+            if shouldShowLogin != next {
+                shouldShowLogin = next
+                if next {
+                    observabilityRecorder?.recordEdgeState(
+                        kind: .authRequired, screen: "practice", detail: "koolearn_logged_out"
+                    )
+                }
+            }
             if loggedIn && isDismissed { isDismissed = false }
         }
     }
@@ -1197,6 +1252,7 @@ private struct PracticeOfflineFallbackHost: View {
     @State private var isLoading: Bool
     @State private var hasURL: Bool
     @State private var needsManualReload: Bool
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     init(controller: KoolearnWebController, loadProgress: KoolearnLoadProgressState, isActive: Bool) {
         self.controller = controller
@@ -1220,6 +1276,10 @@ private struct PracticeOfflineFallbackHost: View {
                     icon: .warning,
                     actionTitle: "重新加载"
                 ) {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .network, source: "practice_web", code: "koolearn_unreachable",
+                        message: "Koolearn unreachable", recovery: .reloadWeb
+                    )
                     controller.reload()
                 }
                 .background(DS.Color.canvas)
@@ -1227,6 +1287,13 @@ private struct PracticeOfflineFallbackHost: View {
         }
         .onAppear {
             if loadProgress.isLoading { hasObservedLoadStart = true }
+        }
+        .onChange(of: showsOfflineFallback) { _, shown in
+            if shown {
+                observabilityRecorder?.recordEdgeState(
+                    kind: .offlineOrNetwork, screen: "practice", detail: "koolearn_unreachable"
+                )
+            }
         }
         .onReceive(loadProgress.$isLoading.removeDuplicates()) { loading in
             if isLoading != loading { isLoading = loading }
@@ -1279,6 +1346,7 @@ private struct PracticeWebProcessRecoveryBar: View {
     let controller: KoolearnWebController
     @State private var needsManualReload: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     init(controller: KoolearnWebController) {
         self.controller = controller
@@ -1289,14 +1357,27 @@ private struct PracticeWebProcessRecoveryBar: View {
         Group {
             if needsManualReload {
                 DSInlineBanner("页面进程已重置：网页渲染进程多次中断，点击重新加载即可恢复当前练习页", icon: .warning) {
-                    DSTextButton("重新加载", flushRail: .trailing) { controller.recoverFromWebProcessTermination() }
+                    DSTextButton("重新加载", flushRail: .trailing) {
+                        observabilityRecorder?.recordErrorAndRecovery(
+                            category: .network, source: "practice_web", code: "web_process_terminated",
+                            message: "Web process terminated", recovery: .reloadWeb
+                        )
+                        controller.recoverFromWebProcessTermination()
+                    }
                 }
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: needsManualReload)
         .onReceive(controller.$webProcessTerminatedNeedsManualReload.removeDuplicates()) {
-            if needsManualReload != $0 { needsManualReload = $0 }
+            if needsManualReload != $0 {
+                needsManualReload = $0
+                if $0 {
+                    observabilityRecorder?.recordEdgeState(
+                        kind: .offlineOrNetwork, screen: "practice", detail: "web_process_terminated"
+                    )
+                }
+            }
         }
     }
 }

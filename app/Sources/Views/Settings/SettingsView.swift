@@ -11,19 +11,26 @@ public struct SettingsView: View {
     }
 
     private let isActive: Bool
+    private let explicitObservabilityRecorder: ObservabilityRecorder?
     @ObservedObject private var preferences: WorkbenchPreferencesStore
     @State private var recordingAction: WorkbenchShortcutAction?
     @State private var notice: RecorderNotice?
     @State private var noticeDismissTask: Task<Void, Never>?
     @Namespace private var accentNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var envObservabilityRecorder
 
     @MainActor
-    public init(isActive: Bool = true, preferences: WorkbenchPreferencesStore? = nil) {
+    public init(
+        isActive: Bool = true, preferences: WorkbenchPreferencesStore? = nil,
+        observabilityRecorder: ObservabilityRecorder? = nil
+    ) {
         self.isActive = isActive
+        self.explicitObservabilityRecorder = observabilityRecorder
         self._preferences = ObservedObject(wrappedValue: preferences ?? .shared)
     }
 
+    private var resolvedRecorder: ObservabilityRecorder? { explicitObservabilityRecorder ?? envObservabilityRecorder }
     private var customizedCount: Int { preferences.shortcuts.overrides.count }
 
     public var body: some View {
@@ -51,6 +58,17 @@ public struct SettingsView: View {
             }
             .frame(width: 0, height: 0)
         )
+        .onChange(of: preferences.speechAccent) { _, next in
+            guard isActive else { return }
+            resolvedRecorder?.recordOptimisticUpdate(
+                action: "speech_accent_change", entityType: "settings", entityId: next.rawValue,
+                outcome: .committed, durationMs: 0
+            )
+            resolvedRecorder?.recordUIEvent(
+                type: .settingsChange, entityType: "settings", entityId: "speech_accent",
+                meta: ["accent": next.rawValue]
+            )
+        }
         .onChange(of: isActive) { _, active in
             if !active {
                 recordingAction = nil
@@ -121,9 +139,16 @@ public struct SettingsView: View {
                         isDisabled: !preferences.shortcuts.hasCustomizations,
                         tooltip: customizedCount > 0 ? "将全部 \(customizedCount) 项自定义键位恢复为默认" : "当前均使用默认快捷键"
                     ) {
+                        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                         let previous = preferences.shortcuts
+                        let prevCount = previous.overrides.count
                         recordingAction = nil
                         preferences.resetAllShortcuts()
+                        let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                        resolvedRecorder?.recordOptimisticUpdate(
+                            action: "shortcut_reset_all", entityType: "shortcut", entityId: "all",
+                            outcome: .committed, durationMs: ms, extra: ["count": "\(prevCount)"]
+                        )
                         setNotice(.applied(message: "已恢复全部默认快捷键", undoConfiguration: previous), autoDismissSeconds: 6.0)
                     }
                 }
@@ -182,13 +207,24 @@ public struct SettingsView: View {
             let conflictNames = conflicts.map(\.title).joined(separator: "、")
             DSInlineBanner("「\(binding.displayText)」与「\(conflictNames)」存在冲突", icon: .warning, style: .compact) {
                 DSTextButton("交换", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
+                    let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                     let previous = preferences.shortcuts
-                    if preferences.assignShortcutResolvingConflicts(binding, for: action) {
+                    let ok = preferences.assignShortcutResolvingConflicts(binding, for: action)
+                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    if ok {
+                        resolvedRecorder?.recordOptimisticUpdate(
+                            action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
+                            outcome: .committed, durationMs: ms, extra: ["binding": binding.displayText]
+                        )
                         setNotice(
                             .applied(message: "已将「\(action.title)」设为 \(binding.displayText) 并调整冲突键位", undoConfiguration: previous),
                             autoDismissSeconds: 6.0
                         )
                     } else {
+                        resolvedRecorder?.recordOptimisticUpdate(
+                            action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
+                            outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "multi_conflict"
+                        )
                         setNotice(.rejected(action: action, message: "该快捷键存在多重冲突，请换用其他按键"))
                     }
                 }
@@ -232,9 +268,15 @@ public struct SettingsView: View {
                             recordingAction = (recordingAction == action) ? nil : action
                         },
                         onReset: {
+                            let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                             let previous = preferences.shortcuts
                             if recordingAction == action { recordingAction = nil }
                             preferences.resetShortcut(action)
+                            let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                            resolvedRecorder?.recordOptimisticUpdate(
+                                action: "shortcut_reset", entityType: "shortcut", entityId: action.rawValue,
+                                outcome: .committed, durationMs: ms
+                            )
                             setNotice(
                                 .applied(message: "已恢复「\(action.title)」为默认 \(action.defaultBinding.displayText)", undoConfiguration: previous),
                                 autoDismissSeconds: 5.0
@@ -261,6 +303,9 @@ public struct SettingsView: View {
             return true
         case .rejected(let message):
             recordingAction = nil
+            resolvedRecorder?.recordErrorAndRecovery(
+                category: .validation, source: "settings_shortcut", code: "shortcut_rejected", message: message
+            )
             setNotice(.rejected(action: action, message: message))
             return true
         case .captured(let candidate):
@@ -271,13 +316,24 @@ public struct SettingsView: View {
             }
             let conflicts = preferences.conflicts(for: candidate, assigningTo: action)
             if conflicts.isEmpty {
+                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let previous = preferences.shortcuts
-                if preferences.setShortcut(candidate, for: action) {
+                let ok = preferences.setShortcut(candidate, for: action)
+                let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                if ok {
+                    resolvedRecorder?.recordOptimisticUpdate(
+                        action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
+                        outcome: .committed, durationMs: ms, extra: ["binding": candidate.displayText]
+                    )
                     setNotice(
                         .applied(message: "已将「\(action.title)」设为 \(candidate.displayText)", undoConfiguration: previous),
                         autoDismissSeconds: 5.0
                     )
                 } else {
+                    resolvedRecorder?.recordOptimisticUpdate(
+                        action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
+                        outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "apply_failed"
+                    )
                     setNotice(.rejected(action: action, message: "未能应用该按键，请重试或换用其他按键"))
                 }
             } else {
@@ -288,6 +344,7 @@ public struct SettingsView: View {
     }
 
     private func restoreShortcutConfiguration(_ target: WorkbenchShortcutConfiguration) {
+        let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
         recordingAction = nil
         preferences.resetAllShortcuts()
         let desired = WorkbenchShortcutAction.allCases.compactMap { action -> (WorkbenchShortcutAction, ShortcutBinding)? in
@@ -307,7 +364,13 @@ public struct SettingsView: View {
         for (action, binding) in remaining {
             _ = preferences.assignShortcutResolvingConflicts(binding, for: action)
         }
-        if preferences.shortcuts == target {
+        let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+        let matched = preferences.shortcuts == target
+        resolvedRecorder?.recordOptimisticUpdate(
+            action: "shortcut_undo", entityType: "shortcut", entityId: "all",
+            outcome: matched ? .committed : .superseded, durationMs: ms
+        )
+        if matched {
             setNotice(.info("已撤销上次快捷键修改"), autoDismissSeconds: 3.0)
         } else {
             setNotice(.info("已尽可能恢复原快捷键配置"), autoDismissSeconds: 4.0)

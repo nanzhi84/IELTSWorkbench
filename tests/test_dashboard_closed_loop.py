@@ -757,3 +757,29 @@ struct SkillJumpProbe {{
             assert tok in practice, f"PracticeStudioView missing Stage 1 polish token: {tok}"
         for tok in ("showOnlyAttentionItems", "updateStatusBadge", "查看快照来源信息", "重试存入", "DSIndeterminateHairline("):
             assert tok in capture_sheet, f"CaptureSheetView missing Stage 1 polish token: {tok}"
+
+    def test_stage2_shell_dashboard_and_practice_observability_wiring(self) -> None:
+        app_raw = (APP_SOURCES / "App" / "IELTSWorkbenchApp.swift").read_text(encoding="utf-8")
+        ctrl_raw = WORKBENCH_CONTROLLER_SWIFT.read_text(encoding="utf-8")
+        dv_raw = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
+        practice_raw = (VIEWS_DIR / "Practice" / "PracticeStudioView.swift").read_text(encoding="utf-8")
+        capture_raw = (VIEWS_DIR / "Practice" / "CaptureSheetView.swift").read_text(encoding="utf-8")
+
+        assert "hitchThresholdMs: 32.0" in app_raw and "hangThresholdMs: 250.0" in app_raw
+        for tok in (
+            "recordScreenImpression(",
+            "recordNavigationLatency(",
+            "recordFunnelTransition(",
+            "startTrace(",
+            "recordErrorAndRecovery(",
+            "sampleDatabaseStorage(",
+            "recordWALCheckpoint(",
+            "recordViewRender(",
+        ):
+            assert tok in ctrl_raw, f"WorkbenchController missing Stage 2 observability hook: {tok}"
+        for tok in ("recordEdgeState(", "recordViewRender(", ".emptyDB", ".untestedSkill", ".zeroPendingReview", ".allGoalsMet"):
+            assert tok in dv_raw, f"DashboardView missing Stage 2 observability hook: {tok}"
+        for tok in ("recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", "recordCaptureDedup(", ".authRequired", ".offlineOrNetwork"):
+            assert tok in practice_raw, f"PracticeStudioView missing Stage 2 observability hook: {tok}"
+        for tok in ("startTrace(", "recordOptimisticUpdate(", "recordEdgeState(", "recordErrorAndRecovery(", ".capturePartial", ".captureDuplicate"):
+            assert tok in capture_raw, f"CaptureSheetView missing Stage 2 observability hook: {tok}"
