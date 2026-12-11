@@ -824,3 +824,37 @@ struct Phase2PerfRuntimeRunner {
 """
         stdout = _compile_and_run_views_swift(tmp_path, "phase2_perf_runtime_contracts", swift_code)
         assert stdout.strip().splitlines()[-1] == "OK"
+
+    def test_published_on_receive_pipelines_drop_first_and_guard_state_mutations(self) -> None:
+        violations: list[str] = []
+        for root in (APP_DIR / "Sources" / "Views", APP_DIR / "Sources" / "App"):
+            for swift_file in sorted(root.rglob("*.swift")):
+                _, code = _read(swift_file)
+                for match in re.finditer(r"\.onReceive\(", code):
+                    start = match.end() - 1
+                    depth = 0
+                    idx = start
+                    while idx < len(code):
+                        ch = code[idx]
+                        if ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                        idx += 1
+                    expr = code[start + 1 : idx]
+                    if re.search(r"\.\$[A-Za-z_]", expr) and ".dropFirst(" not in expr:
+                        violations.append(f"{swift_file.name}: .onReceive({expr.strip()})")
+        assert not violations, f"Inline @Published .onReceive without .dropFirst() risks re-subscription spin: {violations}"
+
+        _, practice_code = _read(VIEWS_DIR / "Practice" / "PracticeStudioView.swift")
+        host_match = re.search(r"\bstruct\s+PracticeOfflineFallbackHost\b[^{]*\{", practice_code)
+        assert host_match is not None
+        host_body = extract_brace_block(practice_code, host_match.end() - 1)
+        assert "self._hasObservedLoadStart = State(initialValue:" in host_body
+        assert ".onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates())" in host_body
+        assert ".onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates())" in host_body
+        assert ".onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates())" in host_body
+        assert "if loading { hasObservedLoadStart = true }" not in host_body
+        assert "if present { hasObservedLoadStart = false }" not in host_body

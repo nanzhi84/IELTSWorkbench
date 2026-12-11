@@ -1229,7 +1229,12 @@ private struct PracticeLoginNoticeBar: View {
                 }
             }
         }
-        .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState)) { loggedIn, resolved in
+        .onAppear {
+            let next = controller.hasResolvedLoginState && !controller.isLoggedIn
+            if shouldShowLogin != next { shouldShowLogin = next }
+            if controller.isLoggedIn && isDismissed { isDismissed = false }
+        }
+        .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState).dropFirst().removeDuplicates(by: ==)) { loggedIn, resolved in
             let next = resolved && !loggedIn
             if shouldShowLogin != next {
                 shouldShowLogin = next
@@ -1248,7 +1253,7 @@ private struct PracticeOfflineFallbackHost: View {
     let controller: KoolearnWebController
     let loadProgress: KoolearnLoadProgressState
     let isActive: Bool
-    @State private var hasObservedLoadStart = false
+    @State private var hasObservedLoadStart: Bool
     @State private var isLoading: Bool
     @State private var hasURL: Bool
     @State private var needsManualReload: Bool
@@ -1258,8 +1263,11 @@ private struct PracticeOfflineFallbackHost: View {
         self.controller = controller
         self.loadProgress = loadProgress
         self.isActive = isActive
-        self._isLoading = State(initialValue: loadProgress.isLoading)
-        self._hasURL = State(initialValue: controller.currentURL != nil)
+        let initialLoading = loadProgress.isLoading
+        let initialHasURL = controller.currentURL != nil
+        self._hasObservedLoadStart = State(initialValue: initialLoading && !initialHasURL)
+        self._isLoading = State(initialValue: initialLoading)
+        self._hasURL = State(initialValue: initialHasURL)
         self._needsManualReload = State(initialValue: controller.webProcessTerminatedNeedsManualReload)
     }
 
@@ -1286,7 +1294,17 @@ private struct PracticeOfflineFallbackHost: View {
             }
         }
         .onAppear {
-            if loadProgress.isLoading { hasObservedLoadStart = true }
+            let loading = loadProgress.isLoading
+            let present = controller.currentURL != nil
+            let reloadNeeded = controller.webProcessTerminatedNeedsManualReload
+            if isLoading != loading { isLoading = loading }
+            if hasURL != present { hasURL = present }
+            if needsManualReload != reloadNeeded { needsManualReload = reloadNeeded }
+            if loading && !present && !hasObservedLoadStart {
+                hasObservedLoadStart = true
+            } else if present && hasObservedLoadStart {
+                hasObservedLoadStart = false
+            }
         }
         .onChange(of: showsOfflineFallback) { _, shown in
             if shown {
@@ -1295,15 +1313,19 @@ private struct PracticeOfflineFallbackHost: View {
                 )
             }
         }
-        .onReceive(loadProgress.$isLoading.removeDuplicates()) { loading in
-            if isLoading != loading { isLoading = loading }
-            if loading { hasObservedLoadStart = true }
+        .onReceive(loadProgress.$isLoading.dropFirst().removeDuplicates()) { loading in
+            if isLoading != loading {
+                isLoading = loading
+                if loading && !hasURL && !hasObservedLoadStart { hasObservedLoadStart = true }
+            }
         }
-        .onReceive(controller.$currentURL.map { $0 != nil }.removeDuplicates()) { present in
-            if hasURL != present { hasURL = present }
-            if present { hasObservedLoadStart = false }
+        .onReceive(controller.$currentURL.map { $0 != nil }.dropFirst().removeDuplicates()) { present in
+            if hasURL != present {
+                hasURL = present
+                if present && hasObservedLoadStart { hasObservedLoadStart = false }
+            }
         }
-        .onReceive(controller.$webProcessTerminatedNeedsManualReload.removeDuplicates()) { needed in
+        .onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates()) { needed in
             if needsManualReload != needed { needsManualReload = needed }
         }
     }
@@ -1369,7 +1391,11 @@ private struct PracticeWebProcessRecoveryBar: View {
             }
         }
         .animation(reduceMotion ? nil : .snappy(duration: 0.20), value: needsManualReload)
-        .onReceive(controller.$webProcessTerminatedNeedsManualReload.removeDuplicates()) {
+        .onAppear {
+            let needed = controller.webProcessTerminatedNeedsManualReload
+            if needsManualReload != needed { needsManualReload = needed }
+        }
+        .onReceive(controller.$webProcessTerminatedNeedsManualReload.dropFirst().removeDuplicates()) {
             if needsManualReload != $0 {
                 needsManualReload = $0
                 if $0 {
