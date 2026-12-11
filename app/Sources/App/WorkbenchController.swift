@@ -57,6 +57,15 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .settings: "⌘,"
         }
     }
+    var funnelStage: ObsFunnelStage {
+        switch self {
+        case .dashboard: .dashboard
+        case .practice: .practice
+        case .review: .review
+        case .clips: .clips
+        case .settings: .settings
+        }
+    }
 }
 
 enum AppAppearancePreference: String, Sendable {
@@ -283,8 +292,11 @@ public final class WorkbenchController: ObservableObject {
     public var selectedTab: SidebarTab {
         get { _selectedTab }
         set {
+            let transition = pendingFunnelTransition
+            pendingFunnelTransition = nil
             guard _selectedTab != newValue else { return }
             let previousTab = _selectedTab
+            let navStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let now = ProcessInfo.processInfo.systemUptime
             let elapsedSec = activeTabAccumulatedSec + (activeTabResumedUptime.map { max(0, now - $0) } ?? 0)
             let prevDurationMs = Int(max(0, elapsedSec * 1000.0).rounded())
@@ -301,6 +313,28 @@ public final class WorkbenchController: ObservableObject {
                 .tabSwitch, entityType: "tab", entityId: newValue.rawValue, durationMs: prevDurationMs,
                 meta: ["from": previousTab.rawValue, "to": newValue.rawValue]
             )
+            if let recorder = observabilityRecorder {
+                let prevSegment = previousTab == .review ? reviewStore.selectedSegment.rawValue : nil
+                let nextSegment = newValue == .review ? reviewStore.selectedSegment.rawValue : nil
+                recorder.recordScreenImpression(
+                    screen: previousTab.rawValue, tab: previousTab.rawValue, segment: prevSegment,
+                    dwellMs: prevDurationMs, extra: ["to": newValue.rawValue]
+                )
+                recorder.recordScreenImpression(
+                    screen: newValue.rawValue, tab: newValue.rawValue, segment: nextSegment,
+                    extra: ["from": previousTab.rawValue]
+                )
+                recorder.recordFunnelTransition(
+                    from: previousTab.funnelStage, to: transition?.target ?? newValue.funnelStage,
+                    trigger: transition?.trigger ?? "sidebar_switch", entityId: transition?.entityId, extra: transition?.extra
+                )
+                let fromTab = previousTab.rawValue
+                let toTab = newValue.rawValue
+                DispatchQueue.main.async {
+                    let navMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- navStartNs) / 1_000_000.0
+                    recorder.recordNavigationLatency(from: fromTab, to: toTab, durationMs: navMs)
+                }
+            }
             recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
         }
     }
@@ -367,6 +401,8 @@ public final class WorkbenchController: ObservableObject {
     private var hasScheduledRawCapturePrune = false
     private var hasScheduledObsSmokeExit = false
     private var hasPreparedForTermination = false
+    private var hasRecordedInitialImpression = false
+    private var pendingFunnelTransition: (target: ObsFunnelStage?, trigger: String, entityId: String?, extra: [String: String]?)?
     private var pendingEarlyWindowFocusEvents: [ObsUIEventDraft] = []
     private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
     private var fallbackRecentErrors: [ObsRecentErrorEvent] = []
@@ -590,6 +626,11 @@ public final class WorkbenchController: ObservableObject {
             .tabSwitch, entityType: "tab", entityId: _selectedTab.rawValue, durationMs: lastDwellMs,
             meta: ["from": _selectedTab.rawValue, "to": "app_terminate", "reason": "app_terminate"]
         )
+        observabilityRecorder?.recordScreenImpression(
+            screen: _selectedTab.rawValue, tab: _selectedTab.rawValue,
+            segment: _selectedTab == .review ? reviewStore.selectedSegment.rawValue : nil,
+            dwellMs: lastDwellMs, extra: ["reason": "app_terminate"]
+        )
         ObservabilityLifecycleBridge.shared.notifyWillTerminate()
         terminationSnapshotBox.store(makeTerminationSnapshot())
     }
@@ -745,6 +786,14 @@ public final class WorkbenchController: ObservableObject {
             }
         }
         flushPendingLaunchMetricsIfReady()
+        if !hasRecordedInitialImpression {
+            hasRecordedInitialImpression = true
+            recorder.recordScreenImpression(
+                screen: _selectedTab.rawValue, tab: _selectedTab.rawValue,
+                segment: _selectedTab == .review ? reviewStore.selectedSegment.rawValue : nil,
+                extra: ["trigger": "launch"]
+            )
+        }
     }
 
     private func flushPendingLaunchMetricsIfReady() {
@@ -816,6 +865,7 @@ public final class WorkbenchController: ObservableObject {
     private func scheduleStartupRawCapturePruneIfNeeded() {
         guard !isCaptureBatchMode, !hasScheduledRawCapturePrune, let db = databaseManager else { return }
         hasScheduledRawCapturePrune = true
+        let recorder = observabilityRecorder
         replaceTask(.rawPrune, with: Task.detached(priority: .utility) {
             func runStep(_ label: String, onSuccess: (String) -> Void, onError: (String) -> Void, _ work: () throws -> String) {
                 do { onSuccess("\(label) completed: \(try work())") }
@@ -832,7 +882,10 @@ public final class WorkbenchController: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             runStep("Startup WAL passive checkpoint", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
+                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let r = try db.checkpointWALPassive()
+                let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                recorder?.recordWALCheckpoint(result: r, durationMs: ms)
                 return "busy=\(r.busy), frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)"
             }
         })
@@ -888,6 +941,8 @@ public final class WorkbenchController: ObservableObject {
                 )
             }
         }
+        let (_, storageDrafts) = RuntimePerfSampler.shared.sampleDatabaseStorage(databasePath: databasePath, sessionId: sessionId)
+        drafts += storageDrafts.filter { $0.sampleKind == ObsPerfSampleKind.database.rawValue }
         return drafts
     }
 
@@ -932,6 +987,7 @@ public final class WorkbenchController: ObservableObject {
             kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
             value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: meta
         )
+        recorder.recordViewRender(view: component, durationMs: elapsedMs, minThresholdMs: 50.0, extra: extra)
     }
 
     private func applyLoadedPayload(_ payload: (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)) {
@@ -960,7 +1016,13 @@ public final class WorkbenchController: ObservableObject {
     }
 
     private func showRetryableRefreshError(_ prefix: String, error: String, sourceModule: String) {
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .database, source: sourceModule, code: "refresh_failed", message: error
+        )
         showNotice("\(prefix)：\(error)", kind: .error, sourceModule: sourceModule, actionTitle: "重试") { [weak self] in
+            self?.observabilityRecorder?.recordErrorAndRecovery(
+                category: .database, source: sourceModule, code: "refresh_failed", message: error, recovery: .retry
+            )
             self?.refreshActiveSurface()
         }
     }
@@ -972,11 +1034,21 @@ public final class WorkbenchController: ObservableObject {
 
     func retryDatabaseInitialization() {
         guard !isDatabaseLoading else { return }
+        if let err = dbInitError {
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database, source: "database_init", code: "db_open_failed", message: err, recovery: .retry
+            )
+        }
         setDatabaseLifecycle(manager: databaseManager, error: nil, isLoading: true)
         startInitialDatabaseLoad(existingDB: databaseManager)
     }
 
     func revealDataDirectoryInFinder() {
+        if let err = dbInitError {
+            observabilityRecorder?.recordErrorAndRecovery(
+                category: .database, source: "database_init", code: "db_open_failed", message: err, recovery: .manualInspect
+            )
+        }
         let dbURL = URL(fileURLWithPath: databasePath)
         let dataDir = dbURL.deletingLastPathComponent()
         if FileManager.default.fileExists(atPath: dbURL.path) { NSWorkspace.shared.activateFileViewerSelecting([dbURL]) }
@@ -1011,6 +1083,12 @@ public final class WorkbenchController: ObservableObject {
                     await MainActor.run { [weak self] in
                         if let self, !Task.isCancelled {
                             self.recordFallbackError(source: "database_init", code: "db_open_failed", message: sanitized, ts: ObsTimestamp.nowISO8601())
+                            self.observabilityRecorder?.recordErrorAndRecovery(
+                                category: .database, source: "database_init", code: "db_open_failed", message: sanitized
+                            )
+                            self.observabilityRecorder?.recordEdgeState(
+                                kind: .emptyDB, screen: "database_init_error", detail: "db_open_failed"
+                            )
                             self.dashboardStore.markInitialLoadComplete()
                             self.setDatabaseLifecycle(manager: nil, error: msg, isLoading: false)
                             if self.isObsSmokeMode {
@@ -1110,18 +1188,36 @@ public final class WorkbenchController: ObservableObject {
         replaceTask(.tokenSync, with: nil)
 
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "workbench_refresh", kind: .dbQuery,
+            attributes: ["mode": "strong", "fetched_dashboard": fetchDashboardNow ? "1" : "0"],
+            persistPerfSample: true, minPersistMs: 25.0
+        )
         replaceTask(.refresh, with: Task { @MainActor [weak self] in
+            var ended = false
             defer {
+                if !ended { _ = traceSpan?.end(status: .cancelled) }
                 if let self, self.refreshGeneration == generation {
                     self.isStrongRefreshInFlight = false
                     self.refreshingStore.set(false)
                 }
             }
             guard let outcome = try? await db.performAsync(qos: .userInitiated, { db in
-                fetchDashboardNow ? Self.fetchDashboardBundle(from: db, forcedSkill: forcedSkill) : RefreshFetchOutcome(token: db.databaseChangeToken())
+                let dbSpan = traceSpan?.child(
+                    name: fetchDashboardNow ? "fetch_dashboard_bundle" : "fetch_change_token",
+                    kind: .dbQuery, metricName: ObsPerfMetricName.dbQueryMs,
+                    persistPerfSample: true, minPersistMs: 25.0
+                )
+                let res = fetchDashboardNow
+                    ? Self.fetchDashboardBundle(from: db, forcedSkill: forcedSkill)
+                    : RefreshFetchOutcome(token: db.databaseChangeToken())
+                _ = dbSpan?.end(status: res.readError == nil ? .ok : .error)
+                return res
             }), let self, !Task.isCancelled, self.refreshGeneration == generation else { return }
 
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            ended = true
+            _ = traceSpan?.end(status: outcome.readError == nil ? .ok : .error)
             self.recordSlowRenderIfNeeded(
                 component: "dashboard_refresh", elapsedMs: elapsedMs,
                 extra: ["mode": "strong", "fetched_dashboard": fetchDashboardNow ? "1" : "0"]
@@ -1177,10 +1273,16 @@ public final class WorkbenchController: ObservableObject {
     func notifyExternalClipSaved() {
         needsDashboardRefreshOnActivation = true
         clipsStore.bump(publishImmediately: _selectedTab == .clips)
+        observabilityRecorder?.recordFunnelTransition(from: _selectedTab.funnelStage, to: .clips, trigger: "external_clip_saved")
         if let db = databaseManager { syncChangeTokenSilently(using: db) }
     }
 
     func notifyCaptureSaved(skill: Skill, fingerprint: String?) {
+        observabilityRecorder?.recordFunnelTransition(
+            from: .practice, to: .capture, trigger: "capture_saved",
+            entityId: fingerprint?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? fingerprint : skill.rawValue,
+            extra: ["skill": skill.rawValue]
+        )
         recordRuntimePerfCheckpoint("capture_complete", bypassCooldown: false)
         guard let db = databaseManager else { return }
         runStrongRefresh(db: db, fetchDashboardNow: _selectedTab == .dashboard, alwaysBumpClips: false, errorPrefix: "更新视图数据失败")
@@ -1195,11 +1297,19 @@ public final class WorkbenchController: ObservableObject {
         let qos: DispatchQoS.QoSClass = (_selectedTab == .dashboard) ? .userInitiated : .utility
 
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let traceSpan = observabilityRecorder?.startTrace(
+            name: "dashboard_snapshot_refresh", kind: .dbQuery,
+            attributes: ["mode": "snapshot_only"], persistPerfSample: true, minPersistMs: 25.0
+        )
         replaceTask(.dashboard, with: Task { @MainActor [weak self] in
+            var ended = false
+            defer { if !ended { _ = traceSpan?.end(status: .cancelled) } }
             guard let outcome = try? await db.performAsync(qos: qos, { Self.fetchDashboardBundle(from: $0, forcedSkill: forcedSkill) }),
                   let self, !Task.isCancelled, self.dashboardRefreshGeneration == gen, self.refreshGeneration == expectedRefreshGen
             else { return }
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            ended = true
+            _ = traceSpan?.end(status: outcome.readError == nil ? .ok : .error)
             self.recordSlowRenderIfNeeded(component: "dashboard_prepared_model", elapsedMs: outcome.preparedBuildMs)
             self.recordSlowRenderIfNeeded(component: "dashboard_refresh", elapsedMs: elapsedMs, extra: ["mode": "snapshot_only"])
             self.adoptLocalWriteChangeToken(outcome.token)
@@ -1235,6 +1345,7 @@ public final class WorkbenchController: ObservableObject {
             meta: ["action": "open_practice", "skill": skill.rawValue]
         )
         webController.openCambridgePractice(skill: skill)
+        pendingFunnelTransition = (.practice, "dashboard_skill", skill.rawValue, ["skill": skill.rawValue])
         selectedTab = .practice
     }
 
@@ -1243,6 +1354,7 @@ public final class WorkbenchController: ObservableObject {
             .dashboardAction, entityType: "dashboard_practice", entityId: "pending_captures",
             meta: ["action": "open_pending_captures"]
         )
+        pendingFunnelTransition = (.capture, "pending_capture_notice", "pending_captures", nil)
         selectedTab = .practice
     }
 
@@ -1256,11 +1368,13 @@ public final class WorkbenchController: ObservableObject {
         if let part = item.targetPreferredPart { meta["preferred_part"] = "\(part)" }
         recordUI(.dashboardAction, entityType: "dashboard_pending_review", entityId: item.id, meta: meta)
         applyReviewTargetNavigation(skill: item.skill, recordId: item.targetRecordId, part: item.targetPreferredPart)
+        pendingFunnelTransition = (.review, "pending_review_\(item.kind.rawValue)", "\(item.targetRecordId)", ["skill": item.skill.rawValue])
         selectedTab = .review
     }
 
     public func openClipsFromDashboard() {
         recordUI(.dashboardAction, entityType: "dashboard_clip_loop", entityId: "clips", meta: ["action": "open_clips"])
+        pendingFunnelTransition = (.clips, "clip_loop_row", "clips", nil)
         selectedTab = .clips
         refreshFromDatabase(force: false)
     }
