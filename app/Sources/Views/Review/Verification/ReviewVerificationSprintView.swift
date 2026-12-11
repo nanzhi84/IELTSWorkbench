@@ -3,6 +3,8 @@ import IELTSData
 import SwiftUI
 
 struct ReviewVerificationSprintView: View {
+    private static let smartSpaceHoldThresholdSec: TimeInterval = 0.35
+
     let isActive: Bool
     let onExit: () -> Void
 
@@ -10,8 +12,11 @@ struct ReviewVerificationSprintView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @FocusState private var focusedBlankIndex: Int?
     @State private var focusTask: Task<Void, Never>?
+    @State private var holdIndicatorTask: Task<Void, Never>?
     @State private var isHoldingSpace = false
     @State private var heldSpeakKeyCode: UInt16?
+    @State private var speakKeyDownUptime: TimeInterval?
+    @State private var speakKeyStartedRecording = false
 
     init(
         databaseManager: DatabaseManager,
@@ -90,6 +95,9 @@ struct ReviewVerificationSprintView: View {
             clearHoldToSpeakState()
             syncClozeFocusIfNeeded()
         }
+        .onChange(of: session.pendingSpokenDraft?.id) { _, _ in
+            clearHoldToSpeakState()
+        }
         .onChange(of: session.stepEvaluation) { _, nextEval in
             if nextEval != nil {
                 clearHoldToSpeakState()
@@ -150,6 +158,30 @@ struct ReviewVerificationSprintView: View {
                 primary: SprintStateAction("返回复盘", action: exitVerification)
             )
 
+        case .awaitingAgyReview(let totalCount, let passedCount, let submittedCount):
+            SprintStateStage(
+                icon: .clock2,
+                iconColor: DS.Color.inkSecondary,
+                title: "等待 AGY 验收",
+                subtitle: "打开 Antigravity 输入「验收我刚录的口语」，由 AGY 听原音评判",
+                metrics: [
+                    DSMetricColumn(
+                        label: "已通过",
+                        value: "\(passedCount) / \(totalCount)",
+                        valueTone: passedCount > 0 ? DS.Color.accent : DS.Color.ink,
+                        alignment: .center
+                    ),
+                    DSMetricColumn(
+                        label: "待评判",
+                        value: "\(submittedCount) 题",
+                        valueTone: DS.Color.ink,
+                        alignment: .center
+                    ),
+                ],
+                secondary: SprintStateAction("重录待评题") { session.startRerecordUnpassed() },
+                primary: SprintStateAction("返回复盘", action: exitVerification)
+            )
+
         case .active:
             activeStageCanvas.transition(.opacity)
 
@@ -178,25 +210,34 @@ struct ReviewVerificationSprintView: View {
                             onReplayAudio: { session.replayListeningSlice() }
                         )
                     } else if let spokenPayload = entry.drill.spokenPayload,
-                              let recognizer = session.speechRecognizer {
+                              let recorder = session.audioRecorder {
                         SpokenDrillStageView(
                             drill: entry.drill,
                             payload: spokenPayload,
-                            evaluation: spokenEvaluation,
+                            pendingDraft: session.pendingSpokenDraft,
+                            isSavingDraft: session.isSavingSpokenDraft,
                             isRequeueRetry: entry.isRequeueRetry,
                             isLastQueueItem: session.isLastQueueItem,
                             isHoldingSpace: isHoldingSpace,
-                            noSpeechMessage: session.spokenNoSpeechMessage,
-                            recognizer: recognizer,
+                            tooShortMessage: session.spokenTooShortMessage,
+                            recorder: recorder,
                             audioController: session.audioController,
                             onToggleQuestionAudio: { session.toggleSpeakingQuestionAudio() },
-                            onToggleModelAudio: { session.toggleSpeakingModelAudio() },
+                            onTogglePreviousUserAudio: { session.toggleSpeakingPreviousUserAudio() },
+                            onToggleDraftAudio: { session.toggleSpeakingDraftAudio() },
                             onToggleRecordingClick: handleSpokenRecordButtonClick,
                             onCancelRecording: {
                                 clearHoldToSpeakState()
                                 session.cancelSpokenRecording()
                             },
-                            onAdvance: { session.advanceToNext() }
+                            onRerecordDraft: {
+                                clearHoldToSpeakState()
+                                session.rerecordSpokenDraft()
+                            },
+                            onSaveDraft: {
+                                clearHoldToSpeakState()
+                                session.savePendingSpokenDraftAndAdvance()
+                            }
                         )
                     }
                 }
@@ -205,44 +246,71 @@ struct ReviewVerificationSprintView: View {
         }
     }
 
+    @ViewBuilder
     private var summaryStage: some View {
-        SprintStateStage(
-            icon: .tickCircle,
-            iconColor: DS.Color.accent,
-            title: "本轮全部通过",
-            subtitle: session.request.recordTitle,
-            metrics: [
-                DSMetricColumn(
-                    label: "通关题数",
-                    value: "\(session.initialUniqueCount) / \(session.initialUniqueCount)",
-                    valueTone: DS.Color.accent,
-                    alignment: .center
-                ),
-                DSMetricColumn(
-                    label: "本轮尝试",
-                    value: "\(session.totalAttempts)",
-                    valueTone: DS.Color.ink,
-                    alignment: .center
-                ),
-                DSMetricColumn(
-                    label: "有效耗时",
-                    value: ReviewVerificationSessionModel.formatDurationLabel(milliseconds: session.finalDurationMs),
-                    valueTone: DS.Color.ink,
-                    alignment: .center
-                ),
-            ],
-            secondary: SprintStateAction("重测") { session.startRetest() },
-            primary: SprintStateAction("返回复盘", action: exitVerification)
-        )
+        if session.request.skill == .speaking {
+            SprintStateStage(
+                icon: .clock2,
+                iconColor: DS.Color.accent,
+                title: "录音已保存，待 AGY 验收",
+                subtitle: "打开 Antigravity 输入「验收我刚录的口语」，由 AGY 听原音评判",
+                metrics: [
+                    DSMetricColumn(
+                        label: "本轮录制",
+                        value: "\(session.initialUniqueCount) 题",
+                        valueTone: DS.Color.accent,
+                        alignment: .center
+                    ),
+                    DSMetricColumn(
+                        label: "有效耗时",
+                        value: ReviewVerificationSessionModel.formatDurationLabel(milliseconds: session.finalDurationMs),
+                        valueTone: DS.Color.ink,
+                        alignment: .center
+                    ),
+                ],
+                secondary: SprintStateAction("重新录制") {
+                    if session.request.isRetest {
+                        session.startRetest()
+                    } else {
+                        session.startRerecordUnpassed()
+                    }
+                },
+                primary: SprintStateAction("返回复盘", action: exitVerification)
+            )
+        } else {
+            SprintStateStage(
+                icon: .tickCircle,
+                iconColor: DS.Color.accent,
+                title: "本轮全部通过",
+                subtitle: session.request.recordTitle,
+                metrics: [
+                    DSMetricColumn(
+                        label: "通关题数",
+                        value: "\(session.initialUniqueCount) / \(session.initialUniqueCount)",
+                        valueTone: DS.Color.accent,
+                        alignment: .center
+                    ),
+                    DSMetricColumn(
+                        label: "本轮尝试",
+                        value: "\(session.totalAttempts)",
+                        valueTone: DS.Color.ink,
+                        alignment: .center
+                    ),
+                    DSMetricColumn(
+                        label: "有效耗时",
+                        value: ReviewVerificationSessionModel.formatDurationLabel(milliseconds: session.finalDurationMs),
+                        valueTone: DS.Color.ink,
+                        alignment: .center
+                    ),
+                ],
+                secondary: SprintStateAction("重测") { session.startRetest() },
+                primary: SprintStateAction("返回复盘", action: exitVerification)
+            )
+        }
     }
 
     private var clozeEvaluation: ClozeDrillEvaluation? {
         if case .cloze(let eval) = session.stepEvaluation { return eval }
-        return nil
-    }
-
-    private var spokenEvaluation: SpokenShortAnswerEvaluation? {
-        if case .spoken(let eval) = session.stepEvaluation { return eval }
         return nil
     }
 
@@ -253,16 +321,20 @@ struct ReviewVerificationSprintView: View {
     }
 
     private func clearHoldToSpeakState() {
+        holdIndicatorTask?.cancel()
+        holdIndicatorTask = nil
         isHoldingSpace = false
         heldSpeakKeyCode = nil
+        speakKeyDownUptime = nil
+        speakKeyStartedRecording = false
     }
 
     private func handleSpokenRecordButtonClick() {
-        guard let recognizer = session.speechRecognizer else { return }
+        guard let recorder = session.audioRecorder, !session.isSavingSpokenDraft else { return }
         clearHoldToSpeakState()
-        if recognizer.isRecording {
+        if recorder.isRecording {
             session.finishSpokenRecording()
-        } else if recognizer.state.canStartRecording {
+        } else if recorder.state.canStartRecording {
             session.beginSpokenRecording(autoStartAfterPermission: true)
         }
     }
@@ -337,7 +409,7 @@ struct ReviewVerificationSprintView: View {
         let isTextFocused = WindowKeyDownMonitor.isTextInputFocused(in: event.window)
 
         if prefs.matchesCancel(event, isTextInputFocused: isTextFocused) {
-            if session.speechRecognizer?.isRecording == true {
+            if session.audioRecorder?.isRecording == true {
                 clearHoldToSpeakState()
                 session.cancelSpokenRecording()
                 return true
@@ -346,9 +418,17 @@ struct ReviewVerificationSprintView: View {
             return true
         }
 
-        if session.phase == .summary {
+        if case .summary = session.phase {
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
-                exitVerification()
+                if !event.isARepeat { exitVerification() }
+                return true
+            }
+            return false
+        }
+
+        if case .awaitingAgyReview = session.phase {
+            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
+                if !event.isARepeat { exitVerification() }
                 return true
             }
             return false
@@ -389,29 +469,46 @@ struct ReviewVerificationSprintView: View {
         }
 
         if entry.drill.spokenPayload != nil {
-            guard !isTextFocused else { return false }
+            guard !isTextFocused, !session.isSavingSpokenDraft else { return false }
             if entry.drill.questionAudioURL != nil
                 && prefs.matchesReplayAudio(event, isTextInputFocused: false)
             {
                 if !event.isARepeat { session.toggleSpeakingQuestionAudio() }
                 return true
             }
-            if session.stepEvaluation == nil {
-                if prefs.matches(.holdToSpeak, event: event) {
-                    if event.isARepeat { return true }
-                    if session.speechRecognizer?.state.canStartRecording == true {
-                        heldSpeakKeyCode = WorkbenchPreferencesStore.normalizedKeyCode(from: event)
-                        isHoldingSpace = true
-                        session.beginSpokenRecording(autoStartAfterPermission: false)
-                    }
+
+            if session.pendingSpokenDraft != nil {
+                if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) {
+                    if !event.isARepeat { session.savePendingSpokenDraftAndAdvance() }
                     return true
                 }
                 return false
             }
-            if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
-                || prefs.matchesSecondarySpaceAdvance(event, in: .verificationSpoken)
-            {
-                if !event.isARepeat { session.advanceToNext() }
+
+            if prefs.matches(.holdToSpeak, event: event) {
+                if event.isARepeat { return true }
+                guard let recorder = session.audioRecorder else { return true }
+                if recorder.isRecording {
+                    clearHoldToSpeakState()
+                    session.finishSpokenRecording()
+                } else if recorder.state.canStartRecording {
+                    let code = WorkbenchPreferencesStore.normalizedKeyCode(from: event)
+                    clearHoldToSpeakState()
+                    heldSpeakKeyCode = code
+                    speakKeyDownUptime = ProcessInfo.processInfo.systemUptime
+                    speakKeyStartedRecording = true
+                    session.beginSpokenRecording(autoStartAfterPermission: false)
+                    let delayNs = UInt64(Self.smartSpaceHoldThresholdSec * 1_000_000_000)
+                    holdIndicatorTask = Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: delayNs)
+                        guard !Task.isCancelled,
+                              heldSpeakKeyCode == code,
+                              speakKeyStartedRecording,
+                              session.audioRecorder?.isRecording == true
+                        else { return }
+                        isHoldingSpace = true
+                    }
+                }
                 return true
             }
         }
@@ -419,12 +516,16 @@ struct ReviewVerificationSprintView: View {
     }
 
     private func handleKeyUp(_ event: NSEvent) -> Bool {
-        guard isHoldingSpace,
-              let expectedCode = heldSpeakKeyCode,
+        guard let expectedCode = heldSpeakKeyCode,
               WorkbenchPreferencesStore.normalizedKeyCode(from: event) == expectedCode
         else { return false }
+        let startedRecording = speakKeyStartedRecording
+        let heldDuration = speakKeyDownUptime.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
         clearHoldToSpeakState()
-        if session.speechRecognizer?.isRecording == true {
+        if startedRecording,
+           heldDuration >= Self.smartSpaceHoldThresholdSec,
+           session.audioRecorder?.isRecording == true
+        {
             session.finishSpokenRecording()
         }
         return true

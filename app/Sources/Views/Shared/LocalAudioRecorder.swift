@@ -514,12 +514,7 @@ private final class RecorderSessionCleanupBox: @unchecked Sendable {
     var activeTempFileURL: URL?
     var configChangeObserver: NSObjectProtocol?
     var lifecycleToken: UInt64?
-    var recordingSignpostState: OSSignpostIntervalState?
-    let asyncSignposter: OSSignposter
-
-    init(asyncSignposter: OSSignposter) {
-        self.asyncSignposter = asyncSignposter
-    }
+    var recordingSignpostHandle: ObsSignpostHandle?
 
     func stopAudioCaptureOnMain() {
         if let observer = configChangeObserver {
@@ -539,9 +534,9 @@ private final class RecorderSessionCleanupBox: @unchecked Sendable {
     }
 
     func endRecordingIntervalOnMain() {
-        guard let state = recordingSignpostState else { return }
-        recordingSignpostState = nil
-        asyncSignposter.endInterval("recording", state)
+        guard let handle = recordingSignpostHandle else { return }
+        recordingSignpostHandle = nil
+        _ = handle.end()
     }
 
     @discardableResult
@@ -573,8 +568,6 @@ public final class LocalAudioRecorder: ObservableObject {
     public nonisolated static let defaultMinValidDurationSec: TimeInterval = 0.6
     private nonisolated static let tapPublishIntervalNs: UInt64 = 50_000_000
 
-    private nonisolated static let logger = ObsLog.logger(category: "LocalAudioRecorder")
-
     @Published public private(set) var state: LocalAudioRecorderState = .idle
     @Published public private(set) var inputLevel: Double = 0.0
     @Published public private(set) var elapsedSeconds: Double = 0.0
@@ -597,9 +590,7 @@ public final class LocalAudioRecorder: ObservableObject {
         let recordingStartUptimeNs: UInt64
     }
 
-    private let signposter = ObsSignposter(category: "LocalAudioRecorder")
-    private let asyncSignposter = OSSignposter(subsystem: ObsLog.subsystem, category: "LocalAudioRecorder")
-    private let cleanupBox: RecorderSessionCleanupBox
+    private let cleanupBox = RecorderSessionCleanupBox()
     private let tapThrottle = AudioRecorderTapThrottleGate()
     private let autoCancelOnLifecycleLoss: Bool
 
@@ -617,7 +608,6 @@ public final class LocalAudioRecorder: ObservableObject {
             : Self.defaultMinValidDurationSec
         self.minValidDurationSec = clampedMin
         self.autoCancelOnLifecycleLoss = autoCancelOnLifecycleLoss
-        self.cleanupBox = RecorderSessionCleanupBox(asyncSignposter: asyncSignposter)
         if autoCancelOnLifecycleLoss {
             registerLifecycleObservers()
         }
@@ -691,7 +681,7 @@ public final class LocalAudioRecorder: ObservableObject {
         elapsedSeconds = 0.0
         tapThrottle.reset()
 
-        let stopMeasured = signposter.measure("stop") { () -> (LocalAudioFileCloseSummary?, Double) in
+        let stopMeasured = ObsSignposter.audioRecorder.measure("stop") { () -> (LocalAudioFileCloseSummary?, Double) in
             let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let wallDurationSec = Self.elapsedMs(since: run.recordingStartUptimeNs, nowNs: nowNs) / 1000.0
             let summary = cleanupBox.stopAndCloseWriterOnMain(deleteTempFile: false)
@@ -744,7 +734,7 @@ public final class LocalAudioRecorder: ObservableObject {
                 sampleRate: encodedSampleRate,
                 channelCount: encodedChannels
             )
-            Self.logger.info(
+            ObsLog.audioRecorder.info(
                 "Local audio recording too short (run=\(run.runId, privacy: .public), reason=\(reason, privacy: .public), audio_ms=\(String(format: "%.1f", audioDurationMs), privacy: .public), bytes=\(fileBytes, privacy: .public))"
             )
             emitTelemetry(LocalAudioRecordingTelemetryEvent(
@@ -772,7 +762,7 @@ public final class LocalAudioRecorder: ObservableObject {
             sampleRate: encodedSampleRate,
             channelCount: encodedChannels
         )
-        Self.logger.info(
+        ObsLog.audioRecorder.info(
             "Local audio recorded (run=\(run.runId, privacy: .public), audio_ms=\(String(format: "%.1f", audioDurationMs), privacy: .public), stop_ms=\(String(format: "%.1f", stopMs), privacy: .public), bytes=\(fileBytes, privacy: .public), rate=\(Int(encodedSampleRate.rounded()), privacy: .public), ch=\(encodedChannels, privacy: .public))"
         )
         emitTelemetry(LocalAudioRecordingTelemetryEvent(
@@ -804,7 +794,7 @@ public final class LocalAudioRecorder: ObservableObject {
             let runId = UUID().uuidString.lowercased()
             state = .idle
             _ = refreshAvailability()
-            Self.logger.info("Microphone permission flow cancelled (reason=\(sanitizedReason, privacy: .public))")
+            ObsLog.audioRecorder.info("Microphone permission flow cancelled (reason=\(sanitizedReason, privacy: .public))")
             emitTelemetry(LocalAudioRecordingTelemetryEvent(
                 runId: runId,
                 stage: .cancelled,
@@ -829,7 +819,7 @@ public final class LocalAudioRecorder: ObservableObject {
             let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let wallMs = Self.elapsedMs(since: priorRun.recordingStartUptimeNs, nowNs: nowNs)
             let audioMs = (summary?.audioDurationSec ?? 0) > 0 ? (summary!.audioDurationSec * 1000.0) : wallMs
-            Self.logger.info(
+            ObsLog.audioRecorder.info(
                 "Local audio recording cancelled (run=\(priorRun.runId, privacy: .public), reason=\(sanitizedReason, privacy: .public), audio_ms=\(String(format: "%.1f", audioMs), privacy: .public))"
             )
             emitTelemetry(LocalAudioRecordingTelemetryEvent(
@@ -907,7 +897,7 @@ public final class LocalAudioRecorder: ObservableObject {
             handleMicrophoneDenied(runId: runId, reason: "status_\(status.rawValue)")
             return false
         case .notDetermined:
-            Self.logger.info("Requesting microphone authorization (run=\(runId, privacy: .public))")
+            ObsLog.audioRecorder.info("Requesting microphone authorization (run=\(runId, privacy: .public))")
             emitTelemetry(LocalAudioRecordingTelemetryEvent(
                 runId: runId,
                 stage: .authRequest,
@@ -929,7 +919,7 @@ public final class LocalAudioRecorder: ObservableObject {
 
     private func handleMicrophoneDenied(runId: String, reason: String) {
         state = .microphonePermissionDenied
-        Self.logger.warning(
+        ObsLog.audioRecorder.warning(
             "Microphone authorization denied (run=\(runId, privacy: .public), reason=\(reason, privacy: .public))"
         )
         emitTelemetry(LocalAudioRecordingTelemetryEvent(
@@ -955,7 +945,7 @@ public final class LocalAudioRecorder: ObservableObject {
         let sessionStartUptimeNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
 
         do {
-            let measured = try signposter.measure("start") { () throws -> (AVAudioEngine, LocalAudioFileWriter) in
+            let measured = try ObsSignposter.audioRecorder.measure("start") { () throws -> (AVAudioEngine, LocalAudioFileWriter) in
                 let engine = AVAudioEngine()
                 let inputNode = engine.inputNode
                 let inputFormat = inputNode.outputFormat(forBus: 0)
@@ -1024,13 +1014,10 @@ public final class LocalAudioRecorder: ObservableObject {
                 startMs: measured.elapsedMs,
                 recordingStartUptimeNs: recordingStartNs
             )
-            cleanupBox.recordingSignpostState = asyncSignposter.beginInterval(
-                "recording",
-                id: asyncSignposter.makeSignpostID()
-            )
+            cleanupBox.recordingSignpostHandle = ObsSignposter.beginAudioRecorderInterval("recording")
             state = .recording
 
-            Self.logger.info(
+            ObsLog.audioRecorder.info(
                 "Local audio recording started (run=\(runId, privacy: .public), start_ms=\(String(format: "%.1f", measured.elapsedMs), privacy: .public), rate=\(Int(writer.outputSampleRate.rounded()), privacy: .public), ch=\(writer.outputChannelCount, privacy: .public))"
             )
             emitTelemetry(LocalAudioRecordingTelemetryEvent(
@@ -1123,7 +1110,7 @@ public final class LocalAudioRecorder: ObservableObject {
         let sanitizedMessage = ObsSanitizer.sanitizeText(message, maxLength: 256)
         state = .error(ObsSanitizer.sanitizeText(userMessage, maxLength: 256))
 
-        Self.logger.error(
+        ObsLog.audioRecorder.error(
             "Local audio recorder error (run=\(runId, privacy: .public), domain=\(domain, privacy: .public), code=\(code, privacy: .public)): \(sanitizedMessage, privacy: .public)"
         )
         emitTelemetry(LocalAudioRecordingTelemetryEvent(

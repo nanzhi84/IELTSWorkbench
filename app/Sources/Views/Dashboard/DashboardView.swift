@@ -370,7 +370,14 @@ private struct PendingReviewRow: View, Equatable {
 
     private var statusText: String {
         switch item.kind {
-        case .pendingDrills: return "\(item.passedDrillCount)/\(item.totalDrillCount)"
+        case .pendingDrills:
+            if item.submittedDrillCount > 0 && (item.passedDrillCount + item.submittedDrillCount) >= item.totalDrillCount {
+                return "待 AGY"
+            }
+            if item.submittedDrillCount > 0 {
+                return "已录 \(item.passedDrillCount + item.submittedDrillCount)/\(item.totalDrillCount)"
+            }
+            return "\(item.passedDrillCount)/\(item.totalDrillCount)"
         case .pendingGrading: return (item.skill == .listening || item.skill == .reading) ? "待分析" : "待批改"
         case .missingDrills: return "待补题"
         }

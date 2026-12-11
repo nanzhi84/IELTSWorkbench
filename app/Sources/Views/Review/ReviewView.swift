@@ -501,9 +501,15 @@ public struct ReviewView: View {
                 )
             case .item(let id, let title, let trailingText, let isSelected, let recordId):
                 let decoratedTrailing: String? = {
-                    guard progressMap[recordId]?.isRecordPassed == true else { return trailingText }
-                    if let base = trailingText?.dsNonEmpty { return "\(base) · 已过" }
-                    return "已过"
+                    if progressMap[recordId]?.isRecordPassed == true {
+                        if let base = trailingText?.dsNonEmpty { return "\(base) · 已过" }
+                        return "已过"
+                    }
+                    if progressMap[recordId]?.isAwaitingAgyReview == true {
+                        if let base = trailingText?.dsNonEmpty { return "\(base) · 待评" }
+                        return "待评"
+                    }
+                    return trailingText
                 }()
                 return .item(id: id, title: title, trailingText: decoratedTrailing, isSelected: isSelected) { onSelect(recordId) }
             }
@@ -560,7 +566,7 @@ public struct ReviewView: View {
     @ViewBuilder
     private var verificationToolbarControl: some View {
         if let summary = currentDrillProgress, summary.totalCount > 0 {
-            if summary.isRecordPassed {
+            if summary.isRecordPassed && summary.submittedCount == 0 {
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     HStack(alignment: .center, spacing: DS.Space.s1) {
                         Reicon(.tickCircle, size: .inline, color: DS.Color.inkSecondary)
@@ -577,14 +583,44 @@ public struct ReviewView: View {
                     }
                 }
                 .fixedSize()
+            } else if summary.isAwaitingAgyReview || (summary.isRecordPassed && summary.submittedCount > 0) {
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    HStack(alignment: .center, spacing: DS.Space.s1) {
+                        Reicon(.clock2, size: .inline, color: DS.Color.inkSecondary)
+                        Text("待 AGY 验收")
+                            .font(DS.Font.body)
+                            .foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("复盘验收待 AGY 评判（已通过 \(summary.passedCount)，待评判 \(summary.submittedCount)，共 \(summary.totalCount) 题）")
+
+                    DSTextButton("重录", muted: true, flushRail: .trailing, tooltip: "重新录制待评判题目") {
+                        enterVerification(
+                            isRetest: summary.isRecordPassed,
+                            scope: summary.isRecordPassed ? .allDrills : .unpassedOnly
+                        )
+                    }
+                }
+                .fixedSize()
             } else {
-                let buttonTitle = summary.passedCount > 0
-                    ? "继续验收 \(summary.passedCount)/\(summary.totalCount)"
-                    : "开始验收"
+                let completedCount = summary.passedCount + summary.submittedCount
+                let buttonTitle: String = {
+                    if selectedSegment == .speaking && summary.submittedCount > 0 {
+                        return "继续录制 \(completedCount)/\(summary.totalCount)"
+                    }
+                    if summary.passedCount > 0 {
+                        return "继续验收 \(summary.passedCount)/\(summary.totalCount)"
+                    }
+                    return "开始验收"
+                }()
+                let tooltipText = summary.submittedCount > 0
+                    ? "复盘验收：已通过 \(summary.passedCount) 题，待 AGY 评判 \(summary.submittedCount) 题（共 \(summary.totalCount) 题）"
+                    : "复盘验收：已通过 \(summary.passedCount) / \(summary.totalCount) 题"
                 DSPrimaryButton(
                     buttonTitle,
                     compact: true,
-                    tooltip: "复盘验收：已通过 \(summary.passedCount) / \(summary.totalCount) 题"
+                    tooltip: tooltipText
                 ) {
                     enterVerification(isRetest: false)
                 }
@@ -891,7 +927,7 @@ public struct ReviewView: View {
         }
     }
 
-    private func enterVerification(isRetest: Bool) {
+    private func enterVerification(isRetest: Bool, scope: ReviewVerificationScope? = nil) {
         guard let active = activeRecordKey else { return }
         let skill = ReviewDrillSkill(skillForSegment(active.segment))
         let target = ReviewDrillTarget.forSkill(skill, recordId: active.recordId)
@@ -899,7 +935,8 @@ public struct ReviewView: View {
             segment: active.segment,
             target: target,
             recordTitle: currentRecordButtonTitle,
-            isRetest: isRetest
+            isRetest: isRetest,
+            scope: scope
         )
         dismissTransientOverlays()
         if let window = NSApp.keyWindow, window.firstResponder is NSView { window.makeFirstResponder(nil) }

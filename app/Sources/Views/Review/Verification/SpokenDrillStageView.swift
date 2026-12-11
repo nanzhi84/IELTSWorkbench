@@ -2,26 +2,52 @@ import IELTSData
 import SwiftUI
 
 struct SpokenDrillStageView: View {
+    struct PreviewRecordingOverride: Equatable {
+        let level: Double
+        let elapsedSeconds: Double
+    }
+
     let drill: PreparedReviewDrill
-    let payload: SpokenShortAnswerPayload
-    let evaluation: SpokenShortAnswerEvaluation?
+    let payload: SpokenRetellPayload
+    let pendingDraft: SpokenRecordingDraft?
+    let isSavingDraft: Bool
     let isRequeueRetry: Bool
     let isLastQueueItem: Bool
     let isHoldingSpace: Bool
-    let noSpeechMessage: String?
-    @ObservedObject var recognizer: LocalOfflineSpeechRecognizer
+    let tooShortMessage: String?
+    @ObservedObject var recorder: LocalAudioRecorder
     @ObservedObject var audioController: DrillClipAudioController
+    var previewRecordingOverride: PreviewRecordingOverride? = nil
     let onToggleQuestionAudio: () -> Void
-    let onToggleModelAudio: () -> Void
+    let onTogglePreviousUserAudio: () -> Void
+    let onToggleDraftAudio: () -> Void
     let onToggleRecordingClick: () -> Void
     let onCancelRecording: () -> Void
-    let onAdvance: () -> Void
+    let onRerecordDraft: () -> Void
+    let onSaveDraft: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isMicButtonHovered = false
 
     private var questionTrackKey: String { "speaking-question:\(drill.id)" }
-    private var modelTrackKey: String { "speaking-model:\(drill.id)" }
+    private var previousAudioTrackKey: String { "speaking-previous:\(drill.id)" }
+
+    private var trimmedAgyFeedback: String? {
+        guard drill.record.reviewStatus == .retry else { return nil }
+        return drill.record.agyFeedback.dsNonEmpty
+    }
+
+    private var effectiveRecorderState: LocalAudioRecorderState {
+        previewRecordingOverride != nil ? .recording : recorder.state
+    }
+
+    private var effectiveInputLevel: Double {
+        previewRecordingOverride?.level ?? recorder.inputLevel
+    }
+
+    private var effectiveElapsedSeconds: Double {
+        previewRecordingOverride?.elapsedSeconds ?? recorder.elapsedSeconds
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s6) {
@@ -29,165 +55,185 @@ struct SpokenDrillStageView: View {
                 VerificationRetryBadge()
             }
 
-            examinerPromptSection
+            examinerQuestionSection
 
-            criteriaChecklistSection
+            semanticOutlineSection
 
-            if let evaluation {
-                evaluationSection(evaluation)
-            } else {
-                recordingSection
+            if let feedback = trimmedAgyFeedback {
+                retryFeedbackSection(feedback: feedback)
             }
+
+            recordingActionSection
         }
         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
     }
 
-    private var examinerPromptSection: some View {
+    @ViewBuilder
+    private var examinerQuestionSection: some View {
         let isPlayingQuestion = audioController.isPlayingTrack(questionTrackKey)
         let isLoadingQuestion = audioController.isLoadingTrack(questionTrackKey)
         let questionError = audioController.errorMessage(for: questionTrackKey)
+        let cueLines = drill.speakingCueCardLines
 
-        return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            if !drill.examinerQuestion.isEmpty || drill.questionAudioURL != nil {
-                VerificationLabeledSection("Part \(drill.speakingTurnPart)", spacing: DS.Space.s2) {
-                    if drill.questionAudioURL != nil {
-                        shortAudioButton(
-                            isPlaying: isPlayingQuestion,
-                            isLoading: isLoadingQuestion,
-                            playTitle: "重播考官问题",
-                            pauseTitle: "暂停考官原音",
-                            tooltip: "重播考官问题",
-                            action: onToggleQuestionAudio
-                        )
-                    }
-                } content: {
-                    if !drill.examinerQuestion.isEmpty {
-                        Text(drill.examinerQuestion)
+        if !drill.examinerQuestion.isEmpty || drill.questionAudioURL != nil {
+            VerificationLabeledSection("Part \(drill.speakingTurnPart)", spacing: DS.Space.s2) {
+                if drill.questionAudioURL != nil {
+                    shortAudioButton(
+                        isPlaying: isPlayingQuestion,
+                        isLoading: isLoadingQuestion,
+                        isDisabled: isSavingDraft,
+                        playTitle: "重播考官问题",
+                        pauseTitle: "暂停考官原音",
+                        tooltip: "重播考官问题",
+                        action: onToggleQuestionAudio
+                    )
+                }
+            } content: {
+                if drill.speakingTurnPart == 2 && cueLines.count > 1 {
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        Text(cueLines[0])
                             .font(DS.Font.title)
                             .foregroundStyle(DS.Color.ink)
                             .lineSpacing(DS.Font.lineSpacingTitle)
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
-                    }
 
-                    if let questionError, !questionError.isEmpty {
-                        Text(questionError)
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Color.inkSecondary)
+                        VStack(alignment: .leading, spacing: DS.Space.s1) {
+                            ForEach(Array(cueLines.dropFirst().enumerated()), id: \.offset) { _, rawLine in
+                                let cleaned = Self.cleanCueBulletLine(rawLine)
+                                if !cleaned.isEmpty {
+                                    Text(cleaned)
+                                        .font(DS.Font.body)
+                                        .foregroundStyle(DS.Color.inkSecondary)
+                                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .textSelection(.enabled)
+                                }
+                            }
+                        }
+                        .padding(.leading, DS.Space.s6)
                     }
+                } else if !drill.examinerQuestion.isEmpty {
+                    Text(drill.examinerQuestion)
+                        .font(DS.Font.title)
+                        .foregroundStyle(DS.Color.ink)
+                        .lineSpacing(DS.Font.lineSpacingTitle)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
+
+                if let questionError, !questionError.isEmpty {
+                    Text(questionError)
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Color.inkSecondary)
                 }
             }
+        }
+    }
 
-            VerificationLabeledSection("回答意图") {
-                Text(payload.intentZh)
+    private var semanticOutlineSection: some View {
+        let points = payload.semanticPointsZh.compactMap(\.dsNonEmpty)
+        return VerificationLabeledSection("复述语义", spacing: DS.Space.s2) {
+            if points.count == 1 {
+                Text(points[0])
                     .font(DS.Font.reading)
                     .foregroundStyle(DS.Color.ink)
                     .lineSpacing(DS.Font.lineSpacingReading)
                     .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    private var criteriaChecklistSection: some View {
-        let matchedIndexSet: Set<Int> = Set(
-            evaluation?.groupResults.filter(\.isMatched).map(\.groupIndex) ?? []
-        )
-
-        return VStack(alignment: .leading, spacing: DS.Space.s3) {
-            HStack(alignment: .top, spacing: DS.Space.s3) {
-                Text("必用表达")
-                    .font(DS.Font.bodyStrong)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .frame(width: DS.Space.s16, height: DS.Space.s6, alignment: .leading)
-
-                ReviewFlowLayout(horizontalSpacing: DS.Space.s2, verticalSpacing: DS.Space.s2) {
-                    ForEach(Array(payload.requiredGroups.enumerated()), id: \.offset) { idx, group in
-                        let primaryPhrase = group.acceptedPhrases.first ?? ""
-                        let chipTitle = primaryPhrase.isEmpty ? group.label : "\(primaryPhrase) · \(group.label)"
-                        let isMatched = matchedIndexSet.contains(idx)
-                        let tone: DSChip.Tone = (evaluation != nil && isMatched) ? .accent : .neutral
-                        let tooltip = group.acceptedPhrases.count > 1
-                            ? "可接受表达：\(group.acceptedPhrases.joined(separator: " / "))"
-                            : group.label
-                        DSChip(chipTitle, tone: tone)
-                            .dsOptionalHelp(tooltip)
-                    }
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            }
-
-            if !payload.forbiddenPatterns.isEmpty {
-                HStack(alignment: .top, spacing: DS.Space.s3) {
-                    Text("避开旧错")
-                        .font(DS.Font.bodyStrong)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .frame(width: DS.Space.s16, height: DS.Font.lh20, alignment: .leading)
-
-                    ReviewFlowLayout(horizontalSpacing: DS.Space.s4, verticalSpacing: DS.Space.s2) {
-                        ForEach(Array(payload.forbiddenPatterns.enumerated()), id: \.offset) { _, item in
-                            Text(item.pattern)
-                                .font(DS.Font.body)
-                                .textMark(.deleted)
-                                .frame(minHeight: DS.Font.lh20, alignment: .leading)
-                                .dsOptionalHelp(item.reason.dsNonEmpty)
+                    .textSelection(.enabled)
+            } else if points.count >= 2 {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(Array(points.enumerated()), id: \.offset) { idx, point in
+                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                            Text("\(idx + 1).")
+                                .font(DS.Font.bodyStrongTabular)
+                                .foregroundStyle(DS.Color.inkSecondary)
+                                .frame(width: DS.Space.s4, alignment: .leading)
+                                .fixedSize()
+                            Text(point)
+                                .font(DS.Font.reading)
+                                .foregroundStyle(DS.Color.ink)
+                                .lineSpacing(DS.Font.lineSpacingReading)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 }
             }
         }
     }
 
-    private var recordingSection: some View {
-        let state = recognizer.state
-        let liveText = recognizer.partialTranscript.dsTrimmed
-        let liveWordCount = LocalOfflineSpeechRecognizer.countWords(in: liveText)
+    private func retryFeedbackSection(feedback: String) -> some View {
+        let isPlayingPrevious = audioController.isPlayingTrack(previousAudioTrackKey)
+        let isLoadingPrevious = audioController.isLoadingTrack(previousAudioTrackKey)
+        let previousError = audioController.errorMessage(for: previousAudioTrackKey)
 
+        return VerificationLabeledSection("上轮 AGY 反馈", spacing: DS.Space.s2) {
+            if drill.previousUserAudioURL != nil {
+                shortAudioButton(
+                    isPlaying: isPlayingPrevious,
+                    isLoading: isLoadingPrevious,
+                    isDisabled: isSavingDraft,
+                    playTitle: "试听上轮录音",
+                    pauseTitle: "暂停上轮录音",
+                    tooltip: "试听上轮录音",
+                    action: onTogglePreviousUserAudio
+                )
+            }
+        } content: {
+            Text(feedback)
+                .font(DS.Font.body)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineSpacing(DS.Font.lineSpacingBodyMultiline)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+
+            if let previousError, !previousError.isEmpty {
+                Text(previousError)
+                    .font(DS.Font.body)
+                    .foregroundStyle(DS.Color.inkSecondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var recordingActionSection: some View {
+        if let draft = pendingDraft {
+            draftReviewSection(draft)
+        } else {
+            liveRecordingSection
+        }
+    }
+
+    private var liveRecordingSection: some View {
+        let state = effectiveRecorderState
         return VStack(alignment: .leading, spacing: DS.Space.s4) {
             availabilityBannerIfNeeded(state)
 
-            if let noSpeechMessage, !noSpeechMessage.isEmpty, !state.isActive {
-                DSInlineBanner(noSpeechMessage, icon: .infoCircle3, style: .compact)
-            }
-
-            if state.isActive || !liveText.isEmpty {
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    if liveText.isEmpty {
-                        Text(state.isFinalizing ? "正在落定离线转写…" : "正在聆听，请自然说出完整短答…")
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                    } else {
-                        Text(liveText)
-                            .font(DS.Font.reading)
-                            .foregroundStyle(DS.Color.ink)
-                            .lineSpacing(DS.Font.lineSpacingReading)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+            if let tooShortMessage, !tooShortMessage.isEmpty, !state.isRecording {
+                DSInlineBanner(tooShortMessage, icon: .infoCircle3, style: .compact)
             }
 
             SprintActionRow(topPadding: DS.Space.s2) {
                 if state.isRecording {
                     HStack(alignment: .center, spacing: DS.Space.s3) {
-                        DSTextButton("取消", muted: true, flushRail: .leading, tooltip: "取消本次录音", action: onCancelRecording)
-                        SpokenInputLevelMeter(level: recognizer.inputLevel)
-                        Text("\(liveWordCount) / \(payload.minWordCount) 词")
+                        DSTextButton(
+                            "取消",
+                            muted: true,
+                            flushRail: .leading,
+                            tooltip: "取消本次录音",
+                            action: onCancelRecording
+                        )
+                        SpokenInputLevelMeter(level: effectiveInputLevel)
+                        Text(Self.formatRecordingClock(effectiveElapsedSeconds))
                             .font(DS.Font.bodyTabular)
-                            .foregroundStyle(liveWordCount >= payload.minWordCount ? DS.Color.accent : DS.Color.inkSecondary)
-                            .fixedSize()
-                    }
-                } else if state.isFinalizing {
-                    HStack(alignment: .center, spacing: DS.Space.s2) {
-                        ProgressView().controlSize(.small)
-                        Text("\(liveWordCount) / \(payload.minWordCount) 词")
-                            .font(DS.Font.bodyTabular)
-                            .foregroundStyle(liveWordCount >= payload.minWordCount ? DS.Color.accent : DS.Color.inkSecondary)
+                            .foregroundStyle(DS.Color.accent)
                             .fixedSize()
                     }
                 } else if state.canStartRecording {
-                    Text("最少 \(payload.minWordCount) 词")
-                        .font(DS.Font.bodyTabular)
+                    Text("点击或按空格开始录音")
+                        .font(DS.Font.body)
                         .foregroundStyle(DS.Color.inkSecondary)
                         .fixedSize()
                 }
@@ -197,46 +243,93 @@ struct SpokenDrillStageView: View {
         }
     }
 
+    private func draftReviewSection(_ draft: SpokenRecordingDraft) -> some View {
+        let draftTrackKey = "speaking-draft:\(draft.id.uuidString)"
+        let isPlayingDraft = audioController.isPlayingTrack(draftTrackKey)
+        let isLoadingDraft = audioController.isLoadingTrack(draftTrackKey)
+        let draftError = audioController.errorMessage(for: draftTrackKey)
+        let saveButtonTitle = isSavingDraft
+            ? "保存中…"
+            : (isLastQueueItem ? "保存并完成" : "保存并下一题")
+
+        return VStack(alignment: .leading, spacing: DS.Space.s4) {
+            if let draftError, !draftError.isEmpty {
+                DSInlineBanner(draftError, icon: .warning, style: .compact)
+            }
+
+            SprintActionRow(topPadding: DS.Space.s2) {
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    DSTextButton(
+                        "重录",
+                        icon: .rotateRight,
+                        muted: true,
+                        flushRail: .leading,
+                        isDisabled: isSavingDraft,
+                        tooltip: "放弃当前录音并重录",
+                        action: onRerecordDraft
+                    )
+
+                    HStack(alignment: .center, spacing: DS.Space.s1) {
+                        if isLoadingDraft {
+                            ProgressView().controlSize(.small)
+                        }
+                        DSTextButton(
+                            isPlayingDraft ? "暂停试听" : "试听 \(Self.formatDraftDuration(draft.durationSec))",
+                            icon: isPlayingDraft ? .pause3 : .play3,
+                            muted: !isPlayingDraft,
+                            tabular: true,
+                            isActive: isPlayingDraft,
+                            isDisabled: isSavingDraft,
+                            tooltip: isPlayingDraft ? "暂停试听" : "试听本次录音",
+                            action: onToggleDraftAudio
+                        )
+                    }
+                }
+            } trailing: {
+                HStack(alignment: .center, spacing: DS.Space.s2) {
+                    if isSavingDraft {
+                        ProgressView().controlSize(.small)
+                    }
+                    DSPrimaryButton(
+                        saveButtonTitle,
+                        isDisabled: isSavingDraft,
+                        tooltip: isLastQueueItem ? "保存录音并完成本轮录制" : "保存录音并进入下一题",
+                        action: onSaveDraft
+                    )
+                }
+            }
+        }
+    }
+
     @ViewBuilder
-    private func availabilityBannerIfNeeded(_ state: LocalSpeechAvailabilityState) -> some View {
+    private func availabilityBannerIfNeeded(_ state: LocalAudioRecorderState) -> some View {
         switch state {
         case .microphonePermissionDenied:
-            DSInlineBanner("需要麦克风权限才能进行离线口语验收。", icon: .warning, style: .compact) {
-                DSTextButton("重新检测", muted: true) { _ = recognizer.refreshAvailability() }
-                DSTextButton("打开系统设置") { recognizer.openMicrophonePrivacySettings() }
-            }
-        case .speechPermissionDenied:
-            DSInlineBanner("需要语音识别权限才能启用本地离线转写。", icon: .warning, style: .compact) {
-                DSTextButton("重新检测", muted: true) { _ = recognizer.refreshAvailability() }
-                DSTextButton("打开系统设置") { recognizer.openSpeechRecognitionPrivacySettings() }
-            }
-        case .onDeviceUnavailable:
-            DSInlineBanner("当前设备暂不支持 en-US 本地离线语音识别（已禁止云端回退）。", icon: .warning, style: .compact) {
-                DSTextButton("重新检测", muted: true) { _ = recognizer.refreshAvailability() }
+            DSInlineBanner("需要麦克风权限才能录制口语回答。", icon: .warning, style: .compact) {
+                DSTextButton("重新检测", muted: true) { _ = recorder.refreshAvailability() }
+                DSTextButton("打开系统设置") { recorder.openMicrophonePrivacySettings() }
             }
         case .error(let message):
             DSInlineBanner(message, icon: .warning, style: .compact)
-        case .idle, .requestingPermission, .ready, .recording, .finalizing:
+        case .idle, .requestingPermission, .ready, .recording:
             EmptyView()
         }
     }
 
-    private func recordTriggerButton(state: LocalSpeechAvailabilityState) -> some View {
+    private func recordTriggerButton(state: LocalAudioRecorderState) -> some View {
         let isRecording = state.isRecording
-        let isBusy = state.isFinalizing || state == .requestingPermission
-        let isDisabled = isBusy || state.isPermissionDenied || state == .onDeviceUnavailable
+        let isBusy = state == .requestingPermission
+        let isDisabled = isBusy || state.isPermissionDenied
         let title: String = {
             switch state {
             case .recording:
-                return isHoldingSpace ? "松开结束" : "结束录音并判分"
-            case .finalizing:
-                return "正在判分…"
+                return isHoldingSpace ? "松开结束" : "结束录音"
             case .requestingPermission:
                 return "请求权限中…"
-            case .speechPermissionDenied, .microphonePermissionDenied, .onDeviceUnavailable:
-                return "离线识别不可用"
+            case .microphonePermissionDenied:
+                return "麦克风不可用"
             case .idle, .ready, .error:
-                return "点击开始说话"
+                return "开始录音"
             }
         }()
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
@@ -283,153 +376,52 @@ struct SpokenDrillStageView: View {
             isDisabled: isDisabled,
             isHovered: $isMicButtonHovered,
             label: title,
-            tooltip: isRecording ? "结束录音并自动判分" : "开始离线录音"
+            tooltip: isRecording ? "结束本次录音" : "开始录音"
         )
-    }
-
-    private func evaluationSection(_ eval: SpokenShortAnswerEvaluation) -> some View {
-        let isPlayingModel = audioController.isPlayingTrack(modelTrackKey)
-        let isLoadingModel = audioController.isLoadingTrack(modelTrackKey)
-        let modelError = audioController.errorMessage(for: modelTrackKey)
-
-        return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            VerificationEvaluationBanner(
-                passed: eval.passed,
-                trailingText: "\(eval.wordCount) / \(eval.minWordCount) 词",
-                trailingEmphasized: !eval.meetsMinWordCount
-            )
-
-            VerificationLabeledSection("离线识别结果") {
-                Text(buildHighlightedTranscript(eval))
-                    .lineSpacing(DS.Font.lineSpacingReading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            if !eval.passed {
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    if !eval.meetsMinWordCount {
-                        diagnosticLine("有效词数不足：当前 \(eval.wordCount) 词，至少需要 \(eval.minWordCount) 词。")
-                    }
-                    ForEach(Array(eval.missingRequiredGroups.enumerated()), id: \.offset) { _, missing in
-                        let examples = missing.acceptedPhrases.prefix(3).joined(separator: " / ")
-                        diagnosticLine("未命中「\(missing.label)」：可使用 \(examples)")
-                    }
-                    ForEach(Array(eval.forbiddenHits.enumerated()), id: \.offset) { _, hit in
-                        let reasonSuffix = hit.reason.isEmpty ? "" : "（\(hit.reason)）"
-                        diagnosticLine("触发旧错「\(hit.pattern)」\(reasonSuffix)")
-                    }
-                }
-            }
-
-            if let explanation = drill.record.explanation.dsNonEmpty {
-                Text(explanation)
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-            }
-
-            if !eval.passed {
-                VerificationLabeledSection("参考示范") {
-                    if drill.modelAnswerAudioURL != nil {
-                        shortAudioButton(
-                            isPlaying: isPlayingModel,
-                            isLoading: isLoadingModel,
-                            playTitle: "试听示范",
-                            pauseTitle: "暂停示范",
-                            tooltip: "试听示范发音",
-                            action: onToggleModelAudio
-                        )
-                    }
-                } content: {
-                    Text(payload.referenceAnswer)
-                        .font(DS.Font.reading)
-                        .foregroundStyle(DS.Color.ink)
-                        .lineSpacing(DS.Font.lineSpacingReading)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-
-                    if let modelError, !modelError.isEmpty {
-                        Text(modelError)
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                    }
-                }
-            }
-
-            SprintActionRow(topPadding: DS.Space.s2) {
-                DSPrimaryButton(
-                    (isLastQueueItem && eval.passed) ? "查看结算" : "下一题",
-                    tooltip: "继续",
-                    action: onAdvance
-                )
-            }
-        }
     }
 
     @ViewBuilder
     private func shortAudioButton(
         isPlaying: Bool,
         isLoading: Bool,
+        isDisabled: Bool,
         playTitle: String,
         pauseTitle: String,
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
-        if isLoading {
-            ProgressView().controlSize(.small)
-        }
-        DSTextButton(
-            isPlaying ? pauseTitle : playTitle,
-            icon: isPlaying ? .pause3 : .volumeHigh,
-            muted: !isPlaying,
-            flushRail: .trailing,
-            tooltip: tooltip,
-            action: action
-        )
-    }
-
-    private func diagnosticLine(_ text: String) -> some View {
-        HStack(alignment: .top, spacing: DS.Space.s2) {
-            Reicon(.warning, size: .inline, color: DS.Color.inkSecondary)
-                .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .center)
-                .fixedSize()
-            Text(text)
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.ink)
-                .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func buildHighlightedTranscript(_ eval: SpokenShortAnswerEvaluation) -> AttributedString {
-        guard !eval.highlightSegments.isEmpty else {
-            return AttributedString(
-                eval.transcript,
-                attributes: AttributeContainer([.font: DS.Font.reading, .foregroundColor: DS.Color.ink])
+        HStack(alignment: .center, spacing: DS.Space.s1) {
+            if isLoading {
+                ProgressView().controlSize(.small)
+            }
+            DSTextButton(
+                isPlaying ? pauseTitle : playTitle,
+                icon: isPlaying ? .pause3 : .volumeHigh,
+                muted: !isPlaying,
+                flushRail: .trailing,
+                isActive: isPlaying,
+                isDisabled: isDisabled,
+                tooltip: tooltip,
+                action: action
             )
         }
-        var result = AttributedString()
-        for segment in eval.highlightSegments where !segment.text.isEmpty {
-            var part = AttributedString(segment.text)
-            switch segment.kind {
-            case .plain:
-                part.font = DS.Font.reading
-                part.foregroundColor = DS.Color.ink
-            case .requiredMatched:
-                part.font = DS.Font.readingStrong
-                part.foregroundColor = DS.Color.accent
-                part.backgroundColor = DS.Color.accentTint
-            case .forbiddenHit:
-                part.font = DS.Font.reading
-                DS.TextMark.deleted.apply(to: &part)
-                part.backgroundColor = DS.Color.fillSelected
-            }
-            result += part
-        }
-        return result
+    }
+
+    private static func cleanCueBulletLine(_ rawLine: String) -> String {
+        ["- ", "• ", "* ", "· "].first(where: rawLine.hasPrefix)
+            .map { String(rawLine.dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? rawLine
+    }
+
+    static func formatRecordingClock(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = max(0, min(Int(seconds.rounded(.down)), 359_999))
+        return String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    static func formatDraftDuration(_ seconds: Double) -> String {
+        guard seconds.isFinite && seconds >= 0 else { return "0:00" }
+        let total = max(1, min(Int(seconds.rounded()), 359_999))
+        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }
 
