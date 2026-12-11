@@ -55,6 +55,13 @@ final class SpeakingAudioPlaybackController: ObservableObject {
                     "message": sanitized,
                 ]
             )
+            recorder?.recordEdgeState(
+                kind: .mediaMissing, screen: "review.speaking", detail: code,
+                extra: [
+                    "session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                ]
+            )
         }
         base.onAudioLoaded = { [weak self, weak recorder] loadMs, url in
             guard loadMs > 50.0 else { return }
@@ -95,6 +102,18 @@ final class SpeakingAudioPlaybackController: ObservableObject {
     func togglePlayPause(trackId: SpeakingAudioTrackID, localURL: URL) {
         if isCurrentTrack(trackId, localURL: localURL) { base.togglePlayPause() }
         else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: nil) }
+    }
+
+    func retryTrack(trackId: SpeakingAudioTrackID, localURL: URL) {
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .audio, source: "speaking_audio", code: "audio_retry",
+            message: base.loadErrorMessage ?? "audio_retry", recovery: .retry,
+            extra: [
+                "session_id": "\(activeSessionId ?? 0)",
+                "turn_id": "\(trackId.turnId)", "track_kind": trackId.kind.rawValue,
+            ]
+        )
+        togglePlayPause(trackId: trackId, localURL: localURL)
     }
 
     func playTrack(_ trackId: SpeakingAudioTrackID, localURL: URL, seekTo seconds: Double) {
@@ -182,7 +201,7 @@ struct SpeakingAudioPlayerBar: View {
                 scrubbingTrackId = nil
                 if isActiveTrack { base.cancelPendingScrub() }
             },
-            onRetry: { controller.togglePlayPause(trackId: trackId, localURL: localURL) }
+            onRetry: { controller.retryTrack(trackId: trackId, localURL: localURL) }
         ) { EmptyView() }
         .onChange(of: trackId) { oldTrackId, _ in
             scrubbingTrackId = nil

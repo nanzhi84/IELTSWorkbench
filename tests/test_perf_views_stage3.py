@@ -346,6 +346,45 @@ class TestStage3ViewsStaticContracts:
         ):
             assert "sortedByKeyIfNeeded(" in _read(VIEWS_DIR / rel)[1], f"{rel} missing sortedByKeyIfNeeded("
 
+    def test_stage2_review_and_shared_observability_wiring_contracts(self) -> None:
+        checks = {
+            "Review/ReviewView.swift": (
+                "recordScreenImpression(",
+                "recordNavigationLatency(",
+                "recordFunnelTransition(",
+                "recordEdgeState(",
+                "recordErrorAndRecovery(",
+                ".environment(\\.observabilityRecorder, observabilityRecorder)",
+            ),
+            "Review/ReviewHelpers.swift": ("recordViewRender(",),
+            "Review/Components/ObjectiveReviewQuestionsColumn.swift": (
+                "recordOptimisticUpdate(",
+                "recordEdgeState(",
+                "recordErrorAndRecovery(",
+            ),
+            "Shared/SelectionClipHostOverlay.swift": ("recordOptimisticUpdate(",),
+            "Shared/ReviewSplitContainer.swift": (".environment(\\.observabilityRecorder,",),
+            "Review/Verification/ReviewVerificationSessionModel.swift": (
+                "startTrace(",
+                "startSpan(",
+                "recordOptimisticUpdate(",
+                "recordEdgeState(",
+                "recordErrorAndRecovery(",
+            ),
+            "Review/Verification/SpokenDrillStageView.swift": ("recordErrorAndRecovery(",),
+            "Review/Verification/DrillClipAudioController.swift": ("recordEdgeState(",),
+            "Review/ListeningReviewView.swift": ("recordEdgeState(", "recordErrorAndRecovery("),
+            "Review/Components/ListeningAudioPlayerView.swift": ("onAudioRetry",),
+            "Review/SpeakingReviewView.swift": ("recordEdgeState(",),
+            "Review/Components/SpeakingAudioPlayerBar.swift": ("recordEdgeState(", "recordErrorAndRecovery("),
+            "Review/WritingReviewView.swift": ("recordEdgeState(",),
+            "Review/Components/ReviewImagePreview.swift": ("recordEdgeState(", "recordErrorAndRecovery("),
+        }
+        for rel, tokens in checks.items():
+            _, code = _read(VIEWS_DIR / rel)
+            for token in tokens:
+                assert token in code, f"{rel} missing Stage 2 observability hook {token}"
+
 class TestStage3ViewsRuntimeParityAndBenchmarks:
     def test_clipped_text_matcher_exact_parity_and_speedup_and_deferred_init(self, tmp_path: Path) -> None:
         swift_code = r"""

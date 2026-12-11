@@ -127,6 +127,7 @@ struct WritingReviewView: View {
             dismissAllOverlaysAndSelections()
             fallbackSurfaceController.clearActions()
             promptPopoverStore.resetCharts(isResolving: false)
+            promptPopoverStore.resetTelemetryDedupe()
             clipState.reset(clearTexts: true)
             derivedDataEpoch &+= 1
             expansionStore.resetAll()
@@ -380,6 +381,14 @@ struct WritingReviewView: View {
                   !auxLoadGate.deferIfInactive(isActive, flag: resetSelection) else { return }
             clipState.replace(with: loaded.0)
             promptPopoverStore.setChartState(resolvedPaths: loaded.1, isResolving: false)
+            if sub.status == .submitted && sub.feedbackMd.dsTrimmed.isEmpty && Self.resolvePayload(for: sub).review == nil {
+                promptPopoverStore.reportUngradedIfNeeded(submissionId: sub.id, wordCount: sub.wordCount, recorder: observabilityRecorder)
+            }
+            if !rawPaths.isEmpty && loaded.1.count < rawPaths.count {
+                promptPopoverStore.reportMissingChartIfNeeded(
+                    submissionId: sub.id, missingCount: rawPaths.count - loaded.1.count, recorder: observabilityRecorder
+                )
+            }
         }
     }
 
@@ -402,6 +411,8 @@ final class WritingPromptPopoverStore: ObservableObject {
     @Published private(set) var isPromptPresented = false
     @Published private(set) var resolvedChartPaths: [String] = []
     @Published private(set) var isResolvingCharts = false
+    private var lastReportedUngradedId: Int64?
+    private var lastReportedMissingChartId: Int64?
 
     func setPromptPresented(_ presented: Bool) { if isPromptPresented != presented { isPromptPresented = presented } }
     func resetCharts(isResolving: Bool = false) { setChartState(resolvedPaths: [], isResolving: isResolving) }
@@ -409,6 +420,29 @@ final class WritingPromptPopoverStore: ObservableObject {
     func setChartState(resolvedPaths: [String], isResolving: Bool) {
         if resolvedChartPaths != resolvedPaths { resolvedChartPaths = resolvedPaths }
         if isResolvingCharts != isResolving { isResolvingCharts = isResolving }
+    }
+
+    func reportUngradedIfNeeded(submissionId: Int64, wordCount: Int, recorder: ObservabilityRecorder?) {
+        guard lastReportedUngradedId != submissionId else { return }
+        lastReportedUngradedId = submissionId
+        recorder?.recordEdgeState(
+            kind: .ungradedWaiting, screen: "review.writing", detail: "writing_submitted_ungraded",
+            extra: ["submission_id": "\(submissionId)", "word_count": "\(wordCount)"]
+        )
+    }
+
+    func resetTelemetryDedupe() {
+        lastReportedUngradedId = nil
+        lastReportedMissingChartId = nil
+    }
+
+    func reportMissingChartIfNeeded(submissionId: Int64, missingCount: Int, recorder: ObservabilityRecorder?) {
+        guard missingCount > 0, lastReportedMissingChartId != submissionId else { return }
+        lastReportedMissingChartId = submissionId
+        recorder?.recordEdgeState(
+            kind: .mediaMissing, screen: "review.writing", detail: "writing_chart_image_missing",
+            extra: ["submission_id": "\(submissionId)", "missing_count": "\(missingCount)"]
+        )
     }
 }
 

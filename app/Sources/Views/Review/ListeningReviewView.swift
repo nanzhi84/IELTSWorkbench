@@ -183,6 +183,7 @@ struct ListeningReviewView: View {
             audioController.onPartSwitched = nil
             audioController.onAudioError = nil
             audioController.onAudioLoaded = nil
+            audioController.onAudioRetry = nil
             state.resetForDisappear(hosts: hosts)
             renderModel = .empty
         }
@@ -231,6 +232,17 @@ struct ListeningReviewView: View {
                     "source_module": "listening_audio", "source": "listening_audio",
                     "code": code, "log_id": "\(resolvedLogId ?? 0)", "message": sanitized,
                 ]
+            )
+            recorder?.recordEdgeState(
+                kind: .mediaMissing, screen: "review.listening", detail: code,
+                extra: ["log_id": "\(resolvedLogId ?? 0)"]
+            )
+        }
+        audioController.onAudioRetry = { prevMessage in
+            recorder?.recordErrorAndRecovery(
+                category: .audio, source: "listening_audio", code: "audio_retry",
+                message: prevMessage, recovery: .retry,
+                extra: ["skill": "listening", "log_id": "\(resolvedLogId ?? 0)"]
             )
         }
         audioController.onAudioLoaded = { loadMs, url in
@@ -499,6 +511,12 @@ struct ListeningReviewView: View {
                     }
                     if focusedViaPart, let focusedQuestion = selectedQuestion {
                         selectAndScrollToQuestion(focusedQuestion, trigger: "deep_link")
+                    }
+                    if !built.hasLocalAudio && built.hasTranscriptBlocks {
+                        observabilityRecorder?.recordEdgeState(
+                            kind: .mediaMissing, screen: "review.listening", detail: "listening_local_audio_missing",
+                            extra: ["log_id": "\(built.logId ?? 0)"]
+                        )
                     }
                     refreshPlaybackSyncEntries()
                 },

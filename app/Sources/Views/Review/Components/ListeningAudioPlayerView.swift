@@ -42,6 +42,7 @@ final class ListeningAudioController: ObservableObject {
     var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
     var onAudioError: ((_ code: String, _ message: String) -> Void)?
     var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
+    var onAudioRetry: ((_ previousError: String) -> Void)?
 
     @Published private(set) var duration: Double = 0
     @Published private(set) var isPlaying = false
@@ -316,6 +317,7 @@ final class ListeningAudioController: ObservableObject {
     func retryLoad() {
         let targetURL = configuredParts.first(where: { $0.part == activePart }).flatMap(targetAudioURL(for:)) ?? loadedURL
         guard targetURL != nil else { return }
+        onAudioRetry?(loadErrorMessage ?? "audio_retry")
         load(localURL: targetURL, part: activePart)
     }
 

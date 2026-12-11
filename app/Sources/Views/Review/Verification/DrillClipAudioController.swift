@@ -383,5 +383,9 @@ final class DrillClipAudioController: ObservableObject {
                 "drill_id": "\(currentDrillId)", "track_kind": currentTrackKind, "code": code, "message": sanitized,
             ]
         )
+        observabilityRecorder?.recordEdgeState(
+            kind: .mediaMissing, screen: "review.verification.audio", detail: code,
+            extra: ["skill": currentSkill.rawValue, "drill_id": "\(currentDrillId)", "track_kind": currentTrackKind]
+        )
     }
 }

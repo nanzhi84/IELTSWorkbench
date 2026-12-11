@@ -91,6 +91,10 @@ struct ReviewImageTile: View {
                 ReviewImageSkeletonPlaceholder()
             } else {
                 DSMediaPlaceholder(message: "题图暂不可用") {
+                    observabilityRecorder?.recordErrorAndRecovery(
+                        category: .media, source: "review_image", code: "image_decode_failed",
+                        message: URL(fileURLWithPath: resolvedPath).lastPathComponent, recovery: .retry
+                    )
                     didAttemptLoad = false
                     reloadNonce &+= 1
                 }
@@ -128,6 +132,10 @@ struct ReviewImageTile: View {
                         "code": "image_decode_failed", "file": fileName,
                         "message": "Review image decode failed: \(fileName)",
                     ]
+                )
+                observabilityRecorder?.recordEdgeState(
+                    kind: .mediaMissing, screen: "review.image", detail: "image_decode_failed",
+                    extra: ["file": fileName]
                 )
             }
             if !wasWarmHit && loadMs > 50.0 {
