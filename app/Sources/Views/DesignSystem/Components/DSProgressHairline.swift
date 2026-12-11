@@ -21,34 +21,41 @@ public struct DSProgressHairline: View {
 public struct DSIndeterminateHairline: View {
     public var isActive: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var sweepForward = false
 
     public init(isActive: Bool) { self.isActive = isActive }
 
     public var body: some View {
+        ZStack {
+            if isActive {
+                DSIndeterminateHairlineTrack(reduceMotion: reduceMotion)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 2)
+        .clipped()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct DSIndeterminateHairlineTrack: View {
+    let reduceMotion: Bool
+    @State private var sweepForward = false
+
+    var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width.isFinite ? max(0, proxy.size.width) : 0
             if reduceMotion {
                 Capsule().fill(DS.Color.accent.opacity(0.45)).frame(width: width, height: 2)
-                    .opacity(isActive ? 1 : 0)
             } else {
                 let segmentWidth = max(48, width * 0.28)
                 let travel = width + segmentWidth
                 Capsule().fill(DS.Color.accent).frame(width: segmentWidth, height: 2)
                     .offset(x: sweepForward ? travel - segmentWidth : -segmentWidth)
-                    .opacity(isActive ? 1 : 0)
-                    .animation(
-                        isActive ? .easeInOut(duration: 1.05).repeatForever(autoreverses: false) : .easeOut(duration: 0.16),
-                        value: sweepForward
-                    )
+                    .animation(.easeInOut(duration: 1.05).repeatForever(autoreverses: false), value: sweepForward)
             }
         }
-        .frame(height: 2)
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onAppear { if isActive && !reduceMotion { sweepForward = true } }
-        .onChange(of: isActive) { _, active in sweepForward = active && !reduceMotion }
-        .onChange(of: reduceMotion) { _, reduced in sweepForward = isActive && !reduced }
+        .onAppear { if !reduceMotion { sweepForward = true } }
+        .onChange(of: reduceMotion) { _, reduced in sweepForward = !reduced }
     }
 }

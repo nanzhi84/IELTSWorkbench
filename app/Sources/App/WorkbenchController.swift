@@ -693,7 +693,6 @@ public final class WorkbenchController: ObservableObject {
         var deduped: [ObsRecentErrorEvent] = []
         deduped.reserveCapacity(min(limit, raw.count))
         for item in raw {
-            // ObservabilityRecorder.recordUIEvent(.uiError) appends both a readable summary and a JSON-meta shadow entry.
             if item.message.hasPrefix("{"), let prev = deduped.last, prev.source == item.source {
                 continue
             }
@@ -1285,7 +1284,14 @@ public final class WorkbenchController: ObservableObject {
             self.recordSlowRenderIfNeeded(component: "dashboard_refresh", elapsedMs: elapsedMs, extra: ["mode": "snapshot_only"])
             self.adoptLocalWriteChangeToken(outcome.token)
             if let payload = outcome.payload { self.applyLoadedPayload(payload) }
-            else if let err = outcome.readError { self.showNotice("刷新总览数据失败：\(err)", kind: .error, sourceModule: "dashboard") }
+            else {
+                self.dashboardStore.markInitialLoadComplete()
+                if let err = outcome.readError {
+                    self.showNotice("刷新总览数据失败：\(err)", kind: .error, sourceModule: "dashboard", actionTitle: "重试") { [weak self] in
+                        self?.refreshActiveSurface()
+                    }
+                }
+            }
         })
     }
 
@@ -1342,17 +1348,6 @@ public final class WorkbenchController: ObservableObject {
         recordUI(.dashboardAction, entityType: "dashboard_clip_loop", entityId: "clips", meta: ["action": "open_clips"])
         selectedTab = .clips
         refreshFromDatabase(force: false)
-    }
-
-    func openSkillReviewDrilldown(skill: Skill, errorCode: String?) {
-        var meta = ["action": "drill_down", "skill": skill.rawValue]
-        if let errorCode { meta["error_code"] = errorCode }
-        recordUI(
-            .dashboardAction, entityType: "dashboard_drilldown",
-            entityId: errorCode.map { "\(skill.rawValue):\($0)" } ?? skill.rawValue, meta: meta
-        )
-        applyReviewTargetNavigation(skill: skill, errorFilter: errorCode)
-        selectedTab = .review
     }
 
     private func applyReviewTargetNavigation(

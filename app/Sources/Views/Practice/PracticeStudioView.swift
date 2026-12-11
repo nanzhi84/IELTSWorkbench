@@ -1218,6 +1218,9 @@ private struct PracticeOfflineFallbackHost: View {
                 .background(DS.Color.canvas)
             }
         }
+        .onAppear {
+            if loadProgress.isLoading { hasObservedLoadStart = true }
+        }
         .onChange(of: loadProgress.isLoading) { _, loading in
             if loading { hasObservedLoadStart = true }
         }

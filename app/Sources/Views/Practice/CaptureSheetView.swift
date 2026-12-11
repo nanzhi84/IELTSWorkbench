@@ -461,6 +461,9 @@ public struct CaptureSheetView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
+        .onChange(of: canFilterAttention) { _, canFilter in
+            if !canFilter && showOnlyAttentionItems { showOnlyAttentionItems = false }
+        }
     }
 
     private func selectErrorType(_ errorCode: String, at index: Int) {
@@ -481,6 +484,12 @@ public struct CaptureSheetView: View {
         saveErrorMessage = nil
         manuallyToggledGuessedQNums.insert(current.items[index].qNum)
         Self.setGuessed(!current.items[index].isGuessed, on: &current.items[index], skill: current.skill)
+        if showOnlyAttentionItems {
+            let remainingAttention = current.items.filter { !$0.isCorrect || $0.isGuessed }.count
+            if remainingAttention == 0 || remainingAttention >= current.items.count {
+                showOnlyAttentionItems = false
+            }
+        }
         draft = .objectiveTest(current)
     }
 
