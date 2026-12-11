@@ -171,6 +171,10 @@ public struct SettingsView: View {
         }
     }
 
+    private var dismissNoticeButton: some View {
+        DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline, action: clearNotice)
+    }
+
     @ViewBuilder
     private func noticeBanner(for notice: RecorderNotice) -> some View {
         switch notice {
@@ -188,9 +192,7 @@ public struct SettingsView: View {
                         setNotice(.rejected(action: action, message: "该快捷键存在多重冲突，请换用其他按键"))
                     }
                 }
-                DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20) {
-                    clearNotice()
-                }
+                DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: clearNotice)
             }
         case .rejected(let action, let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
@@ -198,9 +200,7 @@ public struct SettingsView: View {
                     clearNotice()
                     recordingAction = action
                 }
-                DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                    clearNotice()
-                }
+                dismissNoticeButton
             }
         case .applied(let message, let undoConfiguration):
             DSInlineBanner(message, icon: .check, style: .compact) {
@@ -209,26 +209,17 @@ public struct SettingsView: View {
                         restoreShortcutConfiguration(undoConfiguration)
                     }
                 }
-                DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                    clearNotice()
-                }
+                dismissNoticeButton
             }
         case .info(let message):
-            DSInlineBanner(message, icon: .infoCircle3, style: .compact) {
-                DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline) {
-                    clearNotice()
-                }
-            }
+            DSInlineBanner(message, icon: .infoCircle3, style: .compact) { dismissNoticeButton }
         }
     }
 
     private func shortcutGroupBlock(_ group: ShortcutGroup) -> some View {
         let actions = group.actions
         return VStack(alignment: .leading, spacing: DS.Space.s2) {
-            Text(group.title)
-                .font(DS.Font.bodyStrong)
-                .foregroundStyle(DS.Color.inkSecondary)
-
+            Text(group.title).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.inkSecondary)
             VStack(spacing: 0) {
                 ForEach(Array(actions.enumerated()), id: \.element.id) { idx, action in
                     ShortcutSettingRow(
@@ -250,9 +241,8 @@ public struct SettingsView: View {
                             )
                         }
                     )
-                    if idx < actions.count - 1 {
-                        DS.Color.hairline.frame(height: 1)
-                    }
+                    .equatable()
+                    if idx < actions.count - 1 { DS.Color.hairline.frame(height: 1) }
                 }
             }
         }
@@ -353,13 +343,18 @@ public struct SettingsView: View {
     }
 }
 
-private struct ShortcutSettingRow: View {
+private struct ShortcutSettingRow: View, Equatable {
     let action: WorkbenchShortcutAction
     let binding: ShortcutBinding
     let isCustomized: Bool
     let isRecording: Bool
     let onToggleRecording: () -> Void
     let onReset: () -> Void
+
+    static func == (lhs: ShortcutSettingRow, rhs: ShortcutSettingRow) -> Bool {
+        lhs.action == rhs.action && lhs.binding == rhs.binding
+            && lhs.isCustomized == rhs.isCustomized && lhs.isRecording == rhs.isRecording
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isRowHovered = false

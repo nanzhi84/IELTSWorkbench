@@ -347,26 +347,37 @@ public struct PracticeStudioView: View {
         return Array(merged.prefix(8))
     }
 
+    nonisolated private static func appendFailureEventMeta(
+        _ event: AutoCaptureFailureEvent, into meta: inout [String: String], runContext: CaptureRunContext?
+    ) {
+        let prefix = runContext != nil ? "recovery_" : ""
+        meta["\(prefix)failure_reason"] = event.reason
+        if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
+            let routeKey = (runContext?.routeToDispatchMs == nil) ? "route_to_dispatch_ms" : "recovery_route_to_dispatch_ms"
+            meta[routeKey] = String(format: "%.2f", max(0, routeMs))
+        }
+        if let trigger = event.triggerSource.dsNonEmpty { meta["\(prefix)trigger_source"] = trigger }
+        if let detail = event.detail.dsNonEmpty {
+            meta[runContext != nil ? "recovery_failure_detail" : "error_detail"] = ObsSanitizer.sanitizeText(detail, maxLength: 160)
+        }
+        let errors = runContext.map { mergedRecentBridgeErrors(primary: $0.recentBridgeErrors, fallback: event.recentErrors) } ?? event.recentErrors
+        if !errors.isEmpty, let encoded = ObsCompactJSON.encode(errors) { meta["recent_bridge_errors"] = encoded }
+        for (k, v) in event.bridgeDiagnostics where v > 0 && (runContext?.bridgeDiagnostics[k, default: 0] ?? 0) == 0 {
+            meta["bridge_\(k)"] = "\(v)"
+        }
+    }
+
     nonisolated public static func makeAutoCaptureFailureRunDraft(
         _ event: AutoCaptureFailureEvent, rawCaptureId: Int64? = nil
     ) -> ObsCaptureRunDraft {
         let pageKind = event.pageKind.dsNonEmpty ?? "unknown"
         let trimmedDetail = event.detail.dsTrimmed
-        let suffix = trimmedDetail.isEmpty ? "" : ": \(trimmedDetail)"
         let anomaly = CaptureQualityAnomaly(
             code: event.reason, severity: "error",
-            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(suffix)."
+            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(trimmedDetail.isEmpty ? "" : ": \(trimmedDetail)")."
         )
-        var meta: [String: String] = ["failure_reason": event.reason]
-        if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
-            meta["route_to_dispatch_ms"] = String(format: "%.2f", max(0, routeMs))
-        }
-        if let trigger = event.triggerSource.dsNonEmpty { meta["trigger_source"] = trigger }
-        if !trimmedDetail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(trimmedDetail, maxLength: 160) }
-        if !event.recentErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(event.recentErrors) {
-            meta["recent_bridge_errors"] = encodedErrors
-        }
-        for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
+        var meta: [String: String] = [:]
+        appendFailureEventMeta(event, into: &meta, runContext: nil)
         return PracticeDraftHelpers.makeCaptureRunDraft(
             draft: nil, fingerprint: event.fingerprint.dsTrimmed, runContext: nil, outcome: .incomplete,
             sourceUrlOverride: event.url, pageKindOverride: pageKind,
@@ -383,41 +394,17 @@ public struct PracticeStudioView: View {
         let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil, persistedStatus: snapshot.status)
         let isTerminalParse = PracticeDraftHelpers.isTerminalParseFailure(runContext)
         let outcome: ObsCaptureOutcome = isTerminalParse ? .parseError : .incomplete
-        let errorCode = isTerminalParse
-            ? (runContext.parseErrorCode ?? "invalid_json")
-            : "recovery_diagnostic_snapshot"
+        let errorCode = isTerminalParse ? (runContext.parseErrorCode ?? "invalid_json") : "recovery_diagnostic_snapshot"
         var metaExtra: [String: String] = ["recovery_bar": "true"]
-        if let failureEvent {
-            metaExtra["recovery_failure_reason"] = failureEvent.reason
-            if let routeMs = failureEvent.routeToDispatchMs, routeMs.isFinite {
-                let formatted = String(format: "%.2f", max(0, routeMs))
-                if runContext.routeToDispatchMs == nil {
-                    metaExtra["route_to_dispatch_ms"] = formatted
-                } else {
-                    metaExtra["recovery_route_to_dispatch_ms"] = formatted
-                }
-            }
-            let mergedErrors = mergedRecentBridgeErrors(primary: runContext.recentBridgeErrors, fallback: failureEvent.recentErrors)
-            if !mergedErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(mergedErrors) {
-                metaExtra["recent_bridge_errors"] = encodedErrors
-            }
-            if let trigger = failureEvent.triggerSource.dsNonEmpty { metaExtra["recovery_trigger_source"] = trigger }
-            if let detail = failureEvent.detail.dsNonEmpty {
-                metaExtra["recovery_failure_detail"] = ObsSanitizer.sanitizeText(detail, maxLength: 160)
-            }
-            for (k, v) in failureEvent.bridgeDiagnostics where v > 0 && runContext.bridgeDiagnostics[k, default: 0] == 0 {
-                metaExtra["bridge_\(k)"] = "\(v)"
-            }
-        }
-        let resolvedSourceUrl = snapshot.sourceUrl.dsNonEmpty
-            ?? runContext.sourceUrl.dsNonEmpty
-            ?? (failureEvent?.url ?? "")
-        let resolvedPageKind = runContext.pageKind.dsNonEmpty ?? failureEvent?.pageKind.dsNonEmpty ?? "unknown"
-        let resolvedFingerprint = runContext.captureFingerprint.dsNonEmpty ?? (failureEvent?.fingerprint.dsTrimmed ?? "")
+        if let failureEvent { appendFailureEventMeta(failureEvent, into: &metaExtra, runContext: runContext) }
         return PracticeDraftHelpers.makeCaptureRunDraft(
-            draft: .snapshot(snapshot), fingerprint: resolvedFingerprint, runContext: runContext, outcome: outcome,
-            sourceUrlOverride: resolvedSourceUrl, pageKindOverride: resolvedPageKind, dbMs: dbMs,
-            errorCode: errorCode, errorDetail: runContext.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
+            draft: .snapshot(snapshot),
+            fingerprint: runContext.captureFingerprint.dsNonEmpty ?? (failureEvent?.fingerprint.dsTrimmed ?? ""),
+            runContext: runContext, outcome: outcome,
+            sourceUrlOverride: snapshot.sourceUrl.dsNonEmpty ?? runContext.sourceUrl.dsNonEmpty ?? (failureEvent?.url ?? ""),
+            pageKindOverride: runContext.pageKind.dsNonEmpty ?? failureEvent?.pageKind.dsNonEmpty ?? "unknown",
+            dbMs: dbMs, errorCode: errorCode,
+            errorDetail: runContext.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
             rawCaptureId: rawCaptureId, qualityJSON: audit.qualityJSON,
             anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: runContext.parseDiagnostics),
             richnessAfter: audit.richnessScore, metaExtra: metaExtra,
@@ -1173,12 +1160,19 @@ private struct PracticeLoadingProgressBar: View {
 }
 
 private struct PracticeLoginNoticeBar: View {
-    @ObservedObject var controller: KoolearnWebController
+    let controller: KoolearnWebController
     @Binding var isDismissed: Bool
+    @State private var shouldShowLogin: Bool
+
+    init(controller: KoolearnWebController, isDismissed: Binding<Bool>) {
+        self.controller = controller
+        self._isDismissed = isDismissed
+        self._shouldShowLogin = State(initialValue: controller.shouldShowLoginButton)
+    }
 
     var body: some View {
         Group {
-            if controller.shouldShowLoginButton && !isDismissed {
+            if shouldShowLogin && !isDismissed {
                 DSInlineBanner("未登录新东方账号，登录后即可做题并自动收录练习记录", icon: .infoCircle3) {
                     DSTextButton("去登录", tooltip: "打开新东方登录页") { controller.triggerLogin() }
                     DSIconButton(.xmark, label: "暂时隐藏登录提示", tooltip: "隐藏", layout: .flushSlot) {
@@ -1187,21 +1181,34 @@ private struct PracticeLoginNoticeBar: View {
                 }
             }
         }
-        .onChange(of: controller.isLoggedIn) { _, loggedIn in
+        .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState)) { loggedIn, resolved in
+            let next = resolved && !loggedIn
+            if shouldShowLogin != next { shouldShowLogin = next }
             if loggedIn && isDismissed { isDismissed = false }
         }
     }
 }
 
 private struct PracticeOfflineFallbackHost: View {
-    @ObservedObject var controller: KoolearnWebController
-    @ObservedObject var loadProgress: KoolearnLoadProgressState
+    let controller: KoolearnWebController
+    let loadProgress: KoolearnLoadProgressState
     let isActive: Bool
     @State private var hasObservedLoadStart = false
+    @State private var isLoading: Bool
+    @State private var hasURL: Bool
+    @State private var needsManualReload: Bool
+
+    init(controller: KoolearnWebController, loadProgress: KoolearnLoadProgressState, isActive: Bool) {
+        self.controller = controller
+        self.loadProgress = loadProgress
+        self.isActive = isActive
+        self._isLoading = State(initialValue: loadProgress.isLoading)
+        self._hasURL = State(initialValue: controller.currentURL != nil)
+        self._needsManualReload = State(initialValue: controller.webProcessTerminatedNeedsManualReload)
+    }
 
     private var showsOfflineFallback: Bool {
-        isActive && hasObservedLoadStart && !loadProgress.isLoading
-            && controller.currentURL == nil && !controller.webProcessTerminatedNeedsManualReload
+        isActive && hasObservedLoadStart && !isLoading && !hasURL && !needsManualReload
     }
 
     var body: some View {
@@ -1221,11 +1228,16 @@ private struct PracticeOfflineFallbackHost: View {
         .onAppear {
             if loadProgress.isLoading { hasObservedLoadStart = true }
         }
-        .onChange(of: loadProgress.isLoading) { _, loading in
+        .onReceive(loadProgress.$isLoading.removeDuplicates()) { loading in
+            if isLoading != loading { isLoading = loading }
             if loading { hasObservedLoadStart = true }
         }
-        .onChange(of: controller.currentURL) { _, url in
-            if url != nil { hasObservedLoadStart = false }
+        .onReceive(controller.$currentURL.map { $0 != nil }.removeDuplicates()) { present in
+            if hasURL != present { hasURL = present }
+            if present { hasObservedLoadStart = false }
+        }
+        .onReceive(controller.$webProcessTerminatedNeedsManualReload.removeDuplicates()) { needed in
+            if needsManualReload != needed { needsManualReload = needed }
         }
     }
 }

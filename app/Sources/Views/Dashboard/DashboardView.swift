@@ -114,21 +114,18 @@ public struct DashboardView: View {
         let diagLayout = mainColumnWidth < 560
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.s12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.s12))
+        func metricSkeleton(_ align: HorizontalAlignment, _ detailW: CGFloat) -> some View {
+            VStack(alignment: align, spacing: DS.Space.s2) {
+                DSSkeletonBar(width: 36, height: DS.Space.s4)
+                DSSkeletonBar(width: 56, height: DS.Space.s6)
+                DSSkeletonBar(width: detailW, height: DS.Space.s4)
+            }
+        }
         return VStack(alignment: .leading, spacing: DS.Space.s12) {
             HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
-                ForEach(0..<5, id: \.self) { _ in
-                    VStack(alignment: .leading, spacing: DS.Space.s2) {
-                        DSSkeletonBar(width: 36, height: DS.Space.s4)
-                        DSSkeletonBar(width: 56, height: DS.Space.s6)
-                        DSSkeletonBar(width: 64, height: DS.Space.s4)
-                    }
-                }
+                ForEach(0..<5, id: \.self) { _ in metricSkeleton(.leading, 64) }
                 Spacer(minLength: DS.Space.s4)
-                VStack(alignment: .trailing, spacing: DS.Space.s2) {
-                    DSSkeletonBar(width: 36, height: DS.Space.s4)
-                    DSSkeletonBar(width: 56, height: DS.Space.s6)
-                    DSSkeletonBar(width: 80, height: DS.Space.s4)
-                }
+                metricSkeleton(.trailing, 80)
             }
             HStack(alignment: .top, spacing: DS.Space.s12) {
                 VStack(alignment: .leading, spacing: DS.Space.s12) {
@@ -140,9 +137,7 @@ public struct DashboardView: View {
                         ForEach(0..<2, id: \.self) { _ in
                             VStack(alignment: .leading, spacing: DS.Space.s4) {
                                 DSSkeletonBar(width: 96, height: DS.Space.s6)
-                                ForEach(0..<4, id: \.self) { _ in
-                                    DSSkeletonBar(height: DS.Space.s4)
-                                }
+                                ForEach(0..<4, id: \.self) { _ in DSSkeletonBar(height: DS.Space.s4) }
                             }
                             .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
@@ -153,66 +148,50 @@ public struct DashboardView: View {
                     ForEach(0..<3, id: \.self) { idx in
                         VStack(alignment: .leading, spacing: DS.Space.s3) {
                             DSSkeletonBar(width: 112, height: DS.Space.s6)
-                            ForEach(0..<(idx == 2 ? 1 : 4), id: \.self) { _ in
-                                DSSkeletonBar(height: DS.Space.s6)
-                            }
+                            ForEach(0..<(idx == 2 ? 1 : 4), id: \.self) { _ in DSSkeletonBar(height: DS.Space.s6) }
                         }
                     }
                 }
                 .frame(width: 280, alignment: .topLeading)
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("正在载入总览数据")
+        .accessibilityElement(children: .ignore).accessibilityLabel("正在载入总览数据")
     }
 
     private func topMetricRow(detailWidth: CGFloat) -> some View {
+        let fmt = DashboardChartStyle.formatOneDecimal
         let overall = snapshot.overallResult.overall.flatMap { $0.isFinite ? $0 : nil }
         let overallTarget = snapshot.config.activeStage == .stage2 ? snapshot.config.stage2Overall : snapshot.config.stage1Overall
         let minTarget = snapshot.config.currentMinTarget
-        let overallTargetText = DashboardChartStyle.formatOneDecimal(overallTarget)
-        let minTargetText = DashboardChartStyle.formatOneDecimal(minTarget)
-        let overallDetail: String = {
-            guard let overall else { return "目标 \(overallTargetText)" }
-            let delta = overallTarget - overall
-            return delta <= 1e-9 ? "已达 \(overallTargetText)" : "差 \(DashboardChartStyle.formatOneDecimal(delta))"
-        }()
-        let overallHelp: String = {
-            let stageLabel = snapshot.config.activeStage == .stage2 ? "第二阶段" : "第一阶段"
-            guard let overall else {
-                return "\(stageLabel)总分目标 \(overallTargetText)，完成四科测验后自动计算综合均分"
-            }
-            let delta = overallTarget - overall
+        let overallTargetText = fmt(overallTarget)
+        let minTargetText = fmt(minTarget)
+        let stageLabel = snapshot.config.activeStage == .stage2 ? "第二阶段" : "第一阶段"
+        let overallDetail = overall.map { overallTarget - $0 <= 1e-9 ? "已达 \(overallTargetText)" : "差 \(fmt(overallTarget - $0))" }
+            ?? "目标 \(overallTargetText)"
+        let overallHelp = overall.map {
+            let delta = overallTarget - $0
             return delta <= 1e-9
-                ? "当前总分 \(DashboardChartStyle.formatOneDecimal(overall))，已达\(stageLabel)目标 \(overallTargetText)"
-                : "当前总分 \(DashboardChartStyle.formatOneDecimal(overall))，距\(stageLabel)目标 \(overallTargetText) 还差 \(DashboardChartStyle.formatOneDecimal(delta))"
-        }()
+                ? "当前总分 \(fmt($0))，已达\(stageLabel)目标 \(overallTargetText)"
+                : "当前总分 \(fmt($0))，距\(stageLabel)目标 \(overallTargetText) 还差 \(fmt(delta))"
+        } ?? "\(stageLabel)总分目标 \(overallTargetText)，完成四科测验后自动计算综合均分"
 
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
                 label: "总分", value: Self.formatBand(overall), detail: overallDetail, emphasis: .focal,
                 valueTone: overall != nil ? DS.Color.accent : DS.Color.inkSecondary, alignment: .leading
             )
-            .fixedSize(horizontal: true, vertical: false)
-            .help(overallHelp)
+            .fixedSize(horizontal: true, vertical: false).help(overallHelp)
 
             ForEach(Skill.allCases) { skill in
                 let score = snapshot.overallResult.skills[skill].flatMap { $0.isFinite ? $0 : nil }
                 let metTarget = score.map { $0 + 1e-9 >= minTarget } ?? false
                 let scoreColor: Color = score.map { $0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink } ?? DS.Color.inkSecondary
-                let detailText: String = {
-                    guard let score else { return "底线 \(minTargetText)" }
-                    return metTarget ? "已达标" : "差 \(DashboardChartStyle.formatOneDecimal(minTarget - score))"
-                }()
-                let tooltipText: String = {
-                    guard let score else {
-                        return "切换至\(skill.displayName)诊断 · 暂无成绩，阶段底线 \(minTargetText)"
-                    }
-                    let formatted = DashboardChartStyle.formatOneDecimal(score)
-                    return metTarget
-                        ? "切换至\(skill.displayName)诊断 · 当前 \(formatted) 已达底线 \(minTargetText)"
-                        : "切换至\(skill.displayName)诊断 · 当前 \(formatted)，距底线 \(minTargetText) 差 \(DashboardChartStyle.formatOneDecimal(minTarget - score))"
-                }()
+                let detailText = score.map { metTarget ? "已达标" : "差 \(fmt(minTarget - $0))" } ?? "底线 \(minTargetText)"
+                let tooltipText = score.map {
+                    metTarget
+                        ? "切换至\(skill.displayName)诊断 · 当前 \(fmt($0)) 已达底线 \(minTargetText)"
+                        : "切换至\(skill.displayName)诊断 · 当前 \(fmt($0))，距底线 \(minTargetText) 差 \(fmt(minTarget - $0))"
+                } ?? "切换至\(skill.displayName)诊断 · 暂无成绩，阶段底线 \(minTargetText)"
                 SkillMetricSelectorColumn(
                     skill: skill, scoreText: Self.formatBand(score), detailText: detailText,
                     tooltipText: tooltipText, scoreColor: scoreColor,
@@ -233,16 +212,12 @@ public struct DashboardView: View {
             Spacer(minLength: DS.Space.s4)
 
             if let days = snapshot.countdownDays {
-                let dateDetail = days == 0 ? "目标日已到" : snapshot.config.returnDate
-                let examHelp = days == 0
-                    ? "目标考试日 \(snapshot.config.returnDate) 已到"
-                    : "距离目标考试日 \(snapshot.config.returnDate) 还有 \(days) 天"
                 DSMetricColumn(
-                    label: "考试", value: "\(days) 天", detail: dateDetail,
+                    label: "考试", value: "\(days) 天", detail: days == 0 ? "目标日已到" : snapshot.config.returnDate,
                     emphasis: .title, valueTone: DS.Color.ink, alignment: .trailing
                 )
                 .fixedSize(horizontal: true, vertical: false)
-                .help(examHelp)
+                .help(days == 0 ? "目标考试日 \(snapshot.config.returnDate) 已到" : "距离目标考试日 \(snapshot.config.returnDate) 还有 \(days) 天")
             }
         }
         .animation(DS.Motion.tabIndicatorAnimation(reduceMotion: reduceMotion), value: selectedSkill)
@@ -511,33 +486,28 @@ private struct PracticeSkillRow: View, Equatable {
     }
 }
 
-private struct PendingCaptureNoticeRow: View, Equatable {
-    let count: Int
+private struct ClosedLoopInteractiveRow<Content: View>: View {
+    let applyOverhang: Bool
+    let tooltip: String
+    let accessibilityLabelText: String
     let action: () -> Void
+    @ViewBuilder let content: (_ engaged: Bool) -> Content
     @State private var isHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static func == (lhs: PendingCaptureNoticeRow, rhs: PendingCaptureNoticeRow) -> Bool { lhs.count == rhs.count }
-
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        DSPressableButton(action: action) { isPressed in
+        let row = DSPressableButton(action: action) { isPressed in
             let engaged = isHovered || isPressed
             let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
             HStack(alignment: .center, spacing: DS.Space.s2) {
-                Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
-                Text("另有 \(count) 条待确认抓取")
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: DS.Space.s2)
+                content(engaged)
                 Reicon(.arrowRight5, size: .chevron, color: engaged ? DS.Color.ink : DS.Color.inkSecondary)
                     .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
                     .padding(.leading, -DS.Space.s1)
                     .intentReveal(isVisible: engaged)
             }
-            .padding(.leading, DS.Space.s3)
-            .padding(.trailing, DS.Space.s2)
+            .padding(.leading, DS.Space.s3).padding(.trailing, DS.Space.s2)
             .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
             .background(
                 shape.fill(fill)
@@ -546,19 +516,42 @@ private struct PendingCaptureNoticeRow: View, Equatable {
             )
             .contentShape(shape)
         }
-        .padding(.leading, -DS.Space.s3)
-        .padding(.trailing, -DashboardView.trailingArrowOverhang)
         .dsTrackHover($isHovered)
-        .help("前往刷题页确认并存入待处理的抓取记录")
-        .accessibilityLabel("另有 \(count) 条待确认抓取，点击前往刷题页处理")
+        .help(tooltip)
+        .accessibilityLabel(accessibilityLabelText)
+
+        if applyOverhang {
+            row.padding(.leading, -DS.Space.s3).padding(.trailing, -DashboardView.trailingArrowOverhang)
+        } else {
+            row
+        }
+    }
+}
+
+private struct PendingCaptureNoticeRow: View, Equatable {
+    let count: Int
+    let action: () -> Void
+
+    static func == (lhs: PendingCaptureNoticeRow, rhs: PendingCaptureNoticeRow) -> Bool { lhs.count == rhs.count }
+
+    var body: some View {
+        ClosedLoopInteractiveRow(
+            applyOverhang: true,
+            tooltip: "前往刷题页确认并存入待处理的抓取记录",
+            accessibilityLabelText: "另有 \(count) 条待确认抓取，点击前往刷题页处理",
+            action: action
+        ) { engaged in
+            Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
+            Text("另有 \(count) 条待确认抓取").font(DS.Font.bodyTabular)
+                .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary).lineLimit(1)
+            Spacer(minLength: DS.Space.s2)
+        }
     }
 }
 
 private struct PendingReviewRow: View, Equatable {
     let item: DashboardPendingReviewItem
     let onSelect: () -> Void
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: PendingReviewRow, rhs: PendingReviewRow) -> Bool { lhs.item == rhs.item }
 
@@ -598,132 +591,55 @@ private struct PendingReviewRow: View, Equatable {
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        DSPressableButton(action: onSelect) { isPressed in
-            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text(item.skill.displayName)
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .fixedSize()
-                Text(item.title)
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text(statusText)
-                    .font(DS.Font.bodyTabular)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .fixedSize()
-                Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
-                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
-                    .padding(.leading, -DS.Space.s1)
-                    .intentReveal(isVisible: isHovered || isPressed)
-            }
-            .padding(.leading, DS.Space.s3)
-            .padding(.trailing, DS.Space.s2)
-            .frame(height: DS.Space.menuRowHeight, alignment: .leading)
-            .background(
-                shape.fill(fill)
-                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
-            )
-            .contentShape(shape)
+        ClosedLoopInteractiveRow(
+            applyOverhang: false, tooltip: tooltipText,
+            accessibilityLabelText: "\(item.skill.displayName) \(item.title)，\(statusText)",
+            action: onSelect
+        ) { _ in
+            Text(item.skill.displayName).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).fixedSize()
+            Text(item.title).font(DS.Font.body).foregroundStyle(DS.Color.ink)
+                .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
+            Text(statusText).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).fixedSize()
         }
-        .dsTrackHover($isHovered)
-        .help(tooltipText)
-        .accessibilityLabel("\(item.skill.displayName) \(item.title)，\(statusText)")
     }
 }
 
 private struct ClipLoopActionRow: View, Equatable {
     let clipLoop: DashboardClipLoopSummary
     let action: () -> Void
-    @State private var isHovered = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func == (lhs: ClipLoopActionRow, rhs: ClipLoopActionRow) -> Bool { lhs.clipLoop == rhs.clipLoop }
 
-    private var accessibilityStatus: String {
-        if clipLoop.totalCount == 0 { return "暂无词句" }
+    private var summarySpec: (text: String, font: Font, tone: Color, a11y: String) {
+        if clipLoop.totalCount == 0 { return ("暂无词句", DS.Font.body, DS.Color.inkSecondary, "暂无词句") }
+        if clipLoop.readyDueCount > 0 && clipLoop.unmasteredCount > 0 {
+            return ("\(clipLoop.readyDueCount) 待练", DS.Font.bodyStrongTabular, DS.Color.ink, "\(clipLoop.readyDueCount) 待练，\(clipLoop.unmasteredCount) 待掌握")
+        }
         if clipLoop.readyDueCount > 0 {
-            return clipLoop.unmasteredCount > 0
-                ? "\(clipLoop.readyDueCount) 待练，\(clipLoop.unmasteredCount) 待掌握"
-                : "\(clipLoop.readyDueCount) 待抽查"
+            return ("\(clipLoop.readyDueCount) 待抽查", DS.Font.bodyStrongTabular, DS.Color.ink, "\(clipLoop.readyDueCount) 待抽查")
         }
-        return clipLoop.unmasteredCount > 0
-            ? "今日已清零，\(clipLoop.unmasteredCount) 待掌握"
-            : "已全部掌握"
-    }
-
-    @ViewBuilder
-    private var trailingSummary: some View {
-        if clipLoop.totalCount == 0 {
-            Text("暂无词句")
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .fixedSize()
-        } else if clipLoop.readyDueCount > 0 && clipLoop.unmasteredCount > 0 {
-            Text("\(clipLoop.readyDueCount) 待练")
-                .font(DS.Font.bodyStrongTabular)
-                .foregroundStyle(DS.Color.ink)
-                .fixedSize()
-        } else if clipLoop.readyDueCount > 0 {
-            Text("\(clipLoop.readyDueCount) 待抽查")
-                .font(DS.Font.bodyStrongTabular)
-                .foregroundStyle(DS.Color.ink)
-                .fixedSize()
-        } else if clipLoop.unmasteredCount > 0 {
-            Text("今日已清零")
-                .font(DS.Font.bodyStrong)
-                .foregroundStyle(DS.Color.ink)
-                .fixedSize()
-        } else {
-            Text("已全部掌握")
-                .font(DS.Font.body)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .fixedSize()
+        if clipLoop.unmasteredCount > 0 {
+            return ("今日已清零", DS.Font.bodyStrong, DS.Color.ink, "今日已清零，\(clipLoop.unmasteredCount) 待掌握")
         }
+        return ("已全部掌握", DS.Font.body, DS.Color.inkSecondary, "已全部掌握")
     }
 
     private var tooltipText: String {
-        if clipLoop.totalCount == 0 {
-            return "前往词句页面 · 在刷题或复盘中划选单词与句子即可统一收藏"
-        }
-        return "前往词句页面 · 共 \(clipLoop.totalCount) 条词句，已掌握 \(clipLoop.masteredCount) 条"
+        clipLoop.totalCount == 0
+            ? "前往词句页面 · 在刷题或复盘中划选单词与句子即可统一收藏"
+            : "前往词句页面 · 共 \(clipLoop.totalCount) 条词句，已掌握 \(clipLoop.masteredCount) 条"
     }
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        DSPressableButton(action: action) { isPressed in
-            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-            HStack(alignment: .center, spacing: DS.Space.s2) {
-                Text("今日待巩固")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .fixedSize()
-                Spacer(minLength: DS.Space.s2)
-                trailingSummary
-                Reicon(.arrowRight5, size: .chevron, color: (isHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
-                    .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Space.iconSlotSize, alignment: .center)
-                    .padding(.leading, -DS.Space.s1)
-                    .intentReveal(isVisible: isHovered || isPressed)
-            }
-            .padding(.leading, DS.Space.s3)
-            .padding(.trailing, DS.Space.s2)
-            .frame(maxWidth: .infinity, minHeight: DS.Space.menuRowHeight, maxHeight: DS.Space.menuRowHeight, alignment: .leading)
-            .background(
-                shape.fill(fill)
-                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.06), value: isPressed)
-            )
-            .contentShape(shape)
+        let spec = summarySpec
+        ClosedLoopInteractiveRow(
+            applyOverhang: true, tooltip: tooltipText,
+            accessibilityLabelText: "词句巩固，\(spec.a11y)",
+            action: action
+        ) { _ in
+            Text("今日待巩固").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).fixedSize()
+            Spacer(minLength: DS.Space.s2)
+            Text(spec.text).font(spec.font).foregroundStyle(spec.tone).fixedSize()
         }
-        .padding(.leading, -DS.Space.s3)
-        .padding(.trailing, -DashboardView.trailingArrowOverhang)
-        .dsTrackHover($isHovered)
-        .help(tooltipText)
-        .accessibilityLabel("词句巩固，\(accessibilityStatus)")
     }
 }

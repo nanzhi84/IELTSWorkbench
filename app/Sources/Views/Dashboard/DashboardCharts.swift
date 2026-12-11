@@ -147,21 +147,28 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
         _ items: [BarInput], isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
     ) -> DashboardPreparedBarChart {
         let maxBound: Double = isPercent ? 100 : 9
-        let safeValues: [(raw: Double, safe: Double)?] = items.map { item in
-            guard let v = item.value, v.isFinite else { return nil }
-            return (v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
+        var topIdx: Int?
+        var bestRaw = -Double.infinity
+        var scaleMax = 0.0
+        for (idx, item) in items.enumerated() {
+            guard let v = item.value, v.isFinite else { continue }
+            if topIdx == nil || v > bestRaw {
+                topIdx = idx
+                bestRaw = v
+            }
+            scaleMax = max(scaleMax, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
         }
-        let topIdx = safeValues.enumerated().compactMap { i, v in v.map { (i, $0.raw) } }.max { $0.1 < $1.1 }?.0
-        let scaleMax = safeValues.compactMap { $0?.safe }.max() ?? 0
-        let rows = zip(items.enumerated(), safeValues).map { pair, val in
-            let (idx, item) = pair
-            let safe = val?.safe ?? 0
-            let text = val != nil ? (isPercent ? "\(Int(safe.rounded()))%" : DashboardChartStyle.formatOneDecimal(safe)) : ""
-            return DashboardPreparedBarRow(
+        var rows: [DashboardPreparedBarRow] = []
+        rows.reserveCapacity(items.count)
+        for (idx, item) in items.enumerated() {
+            let safe = item.value.flatMap { $0.isFinite ? DashboardChartStyle.safeClampedDouble($0, min: 0, max: maxBound) : nil }
+            let clamped = safe ?? 0
+            let text = safe.map { isPercent ? "\(Int($0.rounded()))%" : DashboardChartStyle.formatOneDecimal($0) } ?? ""
+            rows.append(DashboardPreparedBarRow(
                 id: item.id, label: item.label, fullLabel: item.fullLabel,
-                fraction: scaleMax > 0 ? (safe / scaleMax) : 0,
-                valueText: text, isTopItem: idx == topIdx && safe > 0
-            )
+                fraction: scaleMax > 0 ? (clamped / scaleMax) : 0,
+                valueText: text, isTopItem: idx == topIdx && clamped > 0
+            ))
         }
         return .init(rows: rows, hasData: hasData, labelWidth: labelWidth, valueWidth: valueWidth)
     }
@@ -371,7 +378,7 @@ private struct TrendHoverScrubOverlay: View {
                 Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
                     switch phase {
                     case .active(let loc):
-                        guard let frame = proxy.plotFrame, let date: Date = proxy.value(atX: loc.x - geo[frame].origin.x) else { return }
+                        guard plotRect.width > 0, let date: Date = proxy.value(atX: loc.x - plotRect.origin.x) else { return }
                         hoverState.setHoveredPoint(prepared.nearestPoint(to: date, preferredSkill: selectedSkill))
                     case .ended:
                         hoverState.setHoveredPoint(nil)

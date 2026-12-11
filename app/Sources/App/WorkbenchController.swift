@@ -244,79 +244,26 @@ public final class WorkbenchController: ObservableObject {
 
     private struct RefreshFetchOutcome: Sendable {
         let token: String
-        let payload: (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)?
-        let preparedBuildMs: Double
-        let readError: String?
-
-        init(
-            token: String,
-            payload: (DashboardSnapshot, DashboardPreparedModel)? = nil,
-            preparedBuildMs: Double = 0,
-            readError: String? = nil
-        ) {
-            self.token = token
-            self.payload = payload
-            self.preparedBuildMs = preparedBuildMs
-            self.readError = readError
-        }
+        var payload: (snapshot: DashboardSnapshot, prepared: DashboardPreparedModel)? = nil
+        var preparedBuildMs: Double = 0
+        var readError: String? = nil
     }
 
-    private final class HangContextBox: @unchecked Sendable {
+    private final class LockedBox<Value>: @unchecked Sendable {
         private let lock = NSLock()
-        private var tab: String
-        private var segment: String
-
-        init(tab: String, segment: String) {
-            self.tab = tab
-            self.segment = segment
-        }
-
-        func update(tab: String? = nil, segment: String? = nil) {
-            lock.withLock {
-                if let tab { self.tab = tab }
-                if let segment { self.segment = segment }
-            }
-        }
-
-        func snapshot() -> [String: String] {
-            lock.withLock {
-                ["tab": tab, "segment": segment]
-            }
-        }
+        private var value: Value
+        init(_ initial: Value) { self.value = initial }
+        func withLock<R>(_ body: (inout Value) -> R) -> R { lock.withLock { body(&value) } }
+        func load() -> Value { lock.withLock { value } }
+        func store(_ next: Value) { lock.withLock { value = next } }
     }
 
-    private final class TerminationSnapshotBox: @unchecked Sendable {
-        struct Snapshot {
-            let recorder: ObservabilityRecorder?
-            let db: DatabaseManager?
-            let dbPath: String
-            let isBatch: Bool
-            let endState: SessionEndStateBox
-        }
-
-        private let lock = NSLock()
-        private var stored: Snapshot?
-
-        func store(_ snapshot: Snapshot) {
-            lock.withLock { stored = snapshot }
-        }
-
-        func load() -> Snapshot? {
-            lock.withLock { stored }
-        }
-    }
-
-    private final class SessionEndStateBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var hasEnded = false
-
-        func claimOnce() -> Bool {
-            lock.withLock {
-                guard !hasEnded else { return false }
-                hasEnded = true
-                return true
-            }
-        }
+    private struct TerminationSnapshot: @unchecked Sendable {
+        let recorder: ObservabilityRecorder?
+        let db: DatabaseManager?
+        let dbPath: String
+        let isBatch: Bool
+        let endState: LockedBox<Bool>
     }
 
     private struct EnvReader {
@@ -348,7 +295,7 @@ public final class WorkbenchController: ObservableObject {
             webController.isPracticeSurfaceVisible = (newValue == .practice)
             objectWillChange.send()
             _selectedTab = newValue
-            hangContextBox.update(tab: newValue.rawValue)
+            hangContextBox.withLock { $0.tab = newValue.rawValue }
 
             recordUI(
                 .tabSwitch, entityType: "tab", entityId: newValue.rawValue, durationMs: prevDurationMs,
@@ -385,16 +332,17 @@ public final class WorkbenchController: ObservableObject {
         get { reviewStore.selectedSegment }
         set {
             reviewStore.setSelectedSegment(newValue)
-            hangContextBox.update(segment: newValue.rawValue)
+            hangContextBox.withLock { $0.segment = newValue.rawValue }
         }
     }
 
     func updateHangReviewSegment(_ segment: ReviewSegment) {
-        hangContextBox.update(segment: segment.rawValue)
+        hangContextBox.withLock { $0.segment = segment.rawValue }
     }
 
     nonisolated func currentHangContextMeta() -> [String: String] {
-        hangContextBox.snapshot()
+        let s = hangContextBox.load()
+        return ["tab": s.tab, "segment": s.segment]
     }
 
     private let forcedDashboardSkill: Skill?
@@ -406,9 +354,9 @@ public final class WorkbenchController: ObservableObject {
     private var lastForegroundCheckUptime: TimeInterval?
     private var tasks: [TaskSlot: Task<Void, Never>] = [:]
     private var memoryPressureSource: DispatchSourceMemoryPressure?
-    private let hangContextBox: HangContextBox
-    private let sessionEndState = SessionEndStateBox()
-    private let terminationSnapshotBox = TerminationSnapshotBox()
+    private let hangContextBox: LockedBox<(tab: String, segment: String)>
+    private let sessionEndState = LockedBox<Bool>(false)
+    private let terminationSnapshotBox = LockedBox<TerminationSnapshot?>(nil)
 
     private let launchSignposter = ObsSignposter(category: "Launch")
     private var capturedLaunchMetrics: [String: Double] = [:]
@@ -479,7 +427,7 @@ public final class WorkbenchController: ObservableObject {
             else { self.initialClipsSprint ? .clips : .dashboard }
         let resolvedInitialSegment = env.text("IELTS_INITIAL_REVIEW").flatMap(ReviewSegment.init) ?? .listening
         self._selectedTab = resolvedInitialTab
-        self.hangContextBox = HangContextBox(tab: resolvedInitialTab.rawValue, segment: resolvedInitialSegment.rawValue)
+        self.hangContextBox = LockedBox((tab: resolvedInitialTab.rawValue, segment: resolvedInitialSegment.rawValue))
         resolvedWeb.isPracticeSurfaceVisible = (resolvedInitialTab == .practice)
 
         self.dashboardStore = WorkbenchDashboardStore(
@@ -608,82 +556,74 @@ public final class WorkbenchController: ObservableObject {
         recordColdLaunchTTIIfNeeded()
     }
 
+    private func makeTerminationSnapshot() -> TerminationSnapshot {
+        TerminationSnapshot(
+            recorder: observabilityRecorder, db: databaseManager, dbPath: databasePath,
+            isBatch: isCaptureBatchMode, endState: sessionEndState
+        )
+    }
+
+    private nonisolated static func claimAndRecordSessionEnd(
+        db: DatabaseManager, sessionId: String, endState: LockedBox<Bool>, label: String
+    ) {
+        let claimed = endState.withLock { ended -> Bool in
+            guard !ended else { return false }
+            ended = true
+            return true
+        }
+        guard claimed else { return }
+        do {
+            try db.recordSessionEnd(sessionId: sessionId)
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.lifecycle.error("\(label, privacy: .public): \(detail, privacy: .public)")
+        }
+    }
+
     public func prepareForTerminationOnMainActor() {
         guard !hasPreparedForTermination else { return }
         hasPreparedForTermination = true
-        let now = ProcessInfo.processInfo.systemUptime
-        pauseActiveTabTimer(now: now)
+        pauseActiveTabTimer(now: ProcessInfo.processInfo.systemUptime)
         let lastDwellMs = Int(max(0, activeTabAccumulatedSec * 1000.0).rounded())
         activeTabAccumulatedSec = 0
         recordUI(
             .tabSwitch, entityType: "tab", entityId: _selectedTab.rawValue, durationMs: lastDwellMs,
-            meta: [
-                "from": _selectedTab.rawValue,
-                "to": "app_terminate",
-                "reason": "app_terminate",
-            ]
+            meta: ["from": _selectedTab.rawValue, "to": "app_terminate", "reason": "app_terminate"]
         )
         ObservabilityLifecycleBridge.shared.notifyWillTerminate()
-        terminationSnapshotBox.store(TerminationSnapshotBox.Snapshot(
-            recorder: observabilityRecorder,
-            db: databaseManager,
-            dbPath: databasePath,
-            isBatch: isCaptureBatchMode,
-            endState: sessionEndState
-        ))
+        terminationSnapshotBox.store(makeTerminationSnapshot())
     }
 
     public nonisolated func collectTerminationPerfSamplesAndFlush() async {
-        let state: TerminationSnapshotBox.Snapshot
-        if let snap = terminationSnapshotBox.load() {
-            state = snap
-        } else {
-            state = await MainActor.run {
-                TerminationSnapshotBox.Snapshot(
-                    recorder: self.observabilityRecorder,
-                    db: self.databaseManager,
-                    dbPath: self.databasePath,
-                    isBatch: self.isCaptureBatchMode,
-                    endState: self.sessionEndState
-                )
-            }
-        }
+        let state: TerminationSnapshot
+        if let snap = terminationSnapshotBox.load() { state = snap }
+        else { state = await MainActor.run { self.makeTerminationSnapshot() } }
         guard !state.isBatch, let recorder = state.recorder else { return }
         await recorder.recordSelfHealthIfNeeded()
         recorder.recordPerfSamples(
             Self.collectRuntimePerfDrafts(checkpoint: "app_terminate", sessionId: recorder.sessionId, databasePath: state.dbPath)
         )
         _ = await recorder.flushNow()
-        if let db = state.db, state.endState.claimOnce() {
-            do {
-                try db.recordSessionEnd(sessionId: recorder.sessionId)
-            } catch {
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.lifecycle.error("Failed to record obs_sessions end: \(detail, privacy: .public)")
-            }
+        if let db = state.db {
+            Self.claimAndRecordSessionEnd(db: db, sessionId: recorder.sessionId, endState: state.endState, label: "Failed to record obs_sessions end")
         }
     }
 
     public func recordSessionEndSynchronouslyIfNeeded() {
         guard !isCaptureBatchMode, let recorder = observabilityRecorder, let db = databaseManager else { return }
-        guard sessionEndState.claimOnce() else { return }
-        do {
-            try db.recordSessionEnd(sessionId: recorder.sessionId)
-        } catch {
-            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-            ObsLog.lifecycle.error("Synchronous obs_sessions end failed: \(detail, privacy: .public)")
-        }
+        Self.claimAndRecordSessionEnd(db: db, sessionId: recorder.sessionId, endState: sessionEndState, label: "Synchronous obs_sessions end failed")
     }
 
     static func appBuildMetadata() -> (appVersion: String?, buildVersion: String?, gitSha: String?, osVersion: String) {
         let info = Bundle.main.infoDictionary
-        let appVersion = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let buildVersion = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let gitSha = (info?["IELTSGitSHA"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        func infoText(_ key: String) -> String? {
+            let trimmed = (info?[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
         return (
-            appVersion: (appVersion?.isEmpty == false) ? appVersion : nil,
-            buildVersion: (buildVersion?.isEmpty == false) ? buildVersion : nil,
-            gitSha: (gitSha?.isEmpty == false) ? gitSha : nil,
+            appVersion: infoText("CFBundleShortVersionString"),
+            buildVersion: infoText("CFBundleVersion"),
+            gitSha: infoText("IELTSGitSHA"),
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString
         )
     }
@@ -705,58 +645,45 @@ public final class WorkbenchController: ObservableObject {
         return deduped
     }
 
-    private func recordFallbackError(source: String, code: String?, message: String, ts: String) {
-        let entry = ObsRecentErrorEvent(
+    private static func appendBounded<T>(_ value: T, to array: inout [T], limit: Int) {
+        array.append(value)
+        if array.count > limit { array.removeFirst(array.count - limit) }
+    }
+
+    private static func makeRecentError(source: String, code: String?, message: String, ts: String) -> ObsRecentErrorEvent {
+        ObsRecentErrorEvent(
             ts: ts,
             source: ObsSanitizer.sanitizeText(source, maxLength: 64),
             code: ObsSanitizer.sanitizeOptionalText(code, maxLength: 64),
             message: ObsSanitizer.sanitizeText(message, maxLength: 256)
         )
-        fallbackRecentErrors.append(entry)
-        if fallbackRecentErrors.count > 20 {
-            fallbackRecentErrors.removeFirst(fallbackRecentErrors.count - 20)
-        }
+    }
+
+    private func recordFallbackError(source: String, code: String?, message: String, ts: String) {
+        Self.appendBounded(Self.makeRecentError(source: source, code: code, message: message, ts: ts), to: &fallbackRecentErrors, limit: 20)
     }
 
     private func recordUI(
         _ type: ObsUIEventType, entityType: String, entityId: String, durationMs: Int? = nil, meta: [String: String]
     ) {
         if let recorder = observabilityRecorder {
-            recorder.recordUIEvent(
+            return recorder.recordUIEvent(
                 type: type, entityType: entityType, entityId: entityId, durationMs: durationMs, meta: meta
             )
-            return
         }
-        guard !isCaptureBatchMode else { return }
+        guard !isCaptureBatchMode, type == .windowFocus || type == .uiError else { return }
         let nowTS = ObsTimestamp.nowISO8601()
+        let draft = ObsUIEventDraft(
+            ts: nowTS, rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
+            durationMs: durationMs, metaJSON: ObsCompactJSON.encodeDictionary(meta)
+        )
         if type == .windowFocus {
-            let draft = ObsUIEventDraft(
-                ts: nowTS, rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
-                durationMs: durationMs, metaJSON: ObsCompactJSON.encodeDictionary(meta)
-            )
-            pendingEarlyWindowFocusEvents.append(draft)
-            if pendingEarlyWindowFocusEvents.count > 16 {
-                pendingEarlyWindowFocusEvents.removeFirst(pendingEarlyWindowFocusEvents.count - 16)
-            }
-        } else if type == .uiError {
-            let message = meta["message"] ?? entityId
+            Self.appendBounded(draft, to: &pendingEarlyWindowFocusEvents, limit: 16)
+        } else {
             let source = meta["source_module"] ?? meta["source"] ?? entityType
-            let code = meta["code"] ?? entityId
-            let recent = ObsRecentErrorEvent(
-                ts: nowTS,
-                source: ObsSanitizer.sanitizeText(source, maxLength: 64),
-                code: ObsSanitizer.sanitizeOptionalText(code, maxLength: 64),
-                message: ObsSanitizer.sanitizeText(message, maxLength: 256)
-            )
-            let draft = ObsUIEventDraft(
-                ts: nowTS, rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
-                durationMs: durationMs, metaJSON: ObsCompactJSON.encodeDictionary(meta)
-            )
-            pendingEarlyErrorEvents.append((draft, recent))
-            if pendingEarlyErrorEvents.count > 20 {
-                pendingEarlyErrorEvents.removeFirst(pendingEarlyErrorEvents.count - 20)
-            }
-            recordFallbackError(source: source, code: code, message: message, ts: nowTS)
+            let recent = Self.makeRecentError(source: source, code: meta["code"] ?? entityId, message: meta["message"] ?? entityId, ts: nowTS)
+            Self.appendBounded((draft, recent), to: &pendingEarlyErrorEvents, limit: 20)
+            Self.appendBounded(recent, to: &fallbackRecentErrors, limit: 20)
         }
     }
 
@@ -890,34 +817,23 @@ public final class WorkbenchController: ObservableObject {
         guard !isCaptureBatchMode, !hasScheduledRawCapturePrune, let db = databaseManager else { return }
         hasScheduledRawCapturePrune = true
         replaceTask(.rawPrune, with: Task.detached(priority: .utility) {
-            do {
-                let rawRes = try db.pruneOldCleanRawCaptures()
-                ObsLog.database.info(
-                    "Startup raw capture prune completed: pruned=\(rawRes.pruned_count), reclaimed_bytes=\(rawRes.reclaimed_bytes), preserved=\(rawRes.preserved_anomalous_count), kept_clean=\(rawRes.kept_latest_clean_count)"
-                )
-            } catch {
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.database.error("Startup raw capture prune failed: \(detail, privacy: .public)")
+            func runStep(_ label: String, onSuccess: (String) -> Void, onError: (String) -> Void, _ work: () throws -> String) {
+                do { onSuccess("\(label) completed: \(try work())") }
+                catch { onError("\(label) failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256))") }
+            }
+            runStep("Startup raw capture prune", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
+                let r = try db.pruneOldCleanRawCaptures()
+                return "pruned=\(r.pruned_count), reclaimed_bytes=\(r.reclaimed_bytes), preserved=\(r.preserved_anomalous_count), kept_clean=\(r.kept_latest_clean_count)"
             }
             guard !Task.isCancelled else { return }
-            do {
-                let obsRes = try db.pruneObservabilityTables()
-                ObsLog.observability.info(
-                    "Startup observability prune completed: total_deleted=\(obsRes.total_deleted) (ui=\(obsRes.ui_events_deleted), perf=\(obsRes.perf_samples_deleted), audio=\(obsRes.audio_spans_deleted), runs=\(obsRes.capture_runs_deleted))"
-                )
-            } catch {
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.observability.error("Startup observability prune failed: \(detail, privacy: .public)")
+            runStep("Startup observability prune", onSuccess: { ObsLog.observability.info("\($0, privacy: .public)") }, onError: { ObsLog.observability.error("\($0, privacy: .public)") }) {
+                let r = try db.pruneObservabilityTables()
+                return "total_deleted=\(r.total_deleted) (ui=\(r.ui_events_deleted), perf=\(r.perf_samples_deleted), audio=\(r.audio_spans_deleted), runs=\(r.capture_runs_deleted))"
             }
             guard !Task.isCancelled else { return }
-            do {
-                let walRes = try db.checkpointWALPassive()
-                ObsLog.database.info(
-                    "Startup WAL passive checkpoint completed: busy=\(walRes.busy), frames=\(walRes.checkpointed_frames)/\(walRes.log_frames), wal_bytes=\(walRes.wal_bytes_before)->\(walRes.wal_bytes_after)"
-                )
-            } catch {
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.database.error("Startup WAL passive checkpoint failed: \(detail, privacy: .public)")
+            runStep("Startup WAL passive checkpoint", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
+                let r = try db.checkpointWALPassive()
+                return "busy=\(r.busy), frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)"
             }
         })
     }
@@ -1039,9 +955,13 @@ public final class WorkbenchController: ObservableObject {
         }
         bumpReviewAndClips(bumpClips: bumpClips)
         if let err = outcome.readError {
-            showNotice("\(errorPrefix)：\(err)", kind: .error, sourceModule: "database_refresh", actionTitle: "重试") { [weak self] in
-                self?.refreshActiveSurface()
-            }
+            showRetryableRefreshError(errorPrefix, error: err, sourceModule: "database_refresh")
+        }
+    }
+
+    private func showRetryableRefreshError(_ prefix: String, error: String, sourceModule: String) {
+        showNotice("\(prefix)：\(error)", kind: .error, sourceModule: sourceModule, actionTitle: "重试") { [weak self] in
+            self?.refreshActiveSurface()
         }
     }
 
@@ -1287,9 +1207,7 @@ public final class WorkbenchController: ObservableObject {
             else {
                 self.dashboardStore.markInitialLoadComplete()
                 if let err = outcome.readError {
-                    self.showNotice("刷新总览数据失败：\(err)", kind: .error, sourceModule: "dashboard", actionTitle: "重试") { [weak self] in
-                        self?.refreshActiveSurface()
-                    }
+                    self.showRetryableRefreshError("刷新总览数据失败", error: err, sourceModule: "dashboard")
                 }
             }
         })
@@ -1337,10 +1255,7 @@ public final class WorkbenchController: ObservableObject {
         ]
         if let part = item.targetPreferredPart { meta["preferred_part"] = "\(part)" }
         recordUI(.dashboardAction, entityType: "dashboard_pending_review", entityId: item.id, meta: meta)
-        applyReviewTargetNavigation(
-            skill: item.skill, errorFilter: nil, recordId: item.targetRecordId,
-            part: item.targetPreferredPart, explicit: true, emit: true
-        )
+        applyReviewTargetNavigation(skill: item.skill, recordId: item.targetRecordId, part: item.targetPreferredPart)
         selectedTab = .review
     }
 
@@ -1350,16 +1265,14 @@ public final class WorkbenchController: ObservableObject {
         refreshFromDatabase(force: false)
     }
 
-    private func applyReviewTargetNavigation(
-        skill: Skill, errorFilter: String?, recordId: Int64? = nil, part: Int? = nil, explicit: Bool = false, emit: Bool = false
-    ) {
+    private func applyReviewTargetNavigation(skill: Skill, recordId: Int64, part: Int?) {
         let segment = ReviewSegment(rawValue: skill.rawValue) ?? .listening
-        hangContextBox.update(segment: segment.rawValue)
+        hangContextBox.withLock { $0.segment = segment.rawValue }
         reviewStore.updateNavigation(
             segment: segment,
-            listeningErrorFilter: skill == .listening ? .some(errorFilter) : nil,
-            readingErrorFilter: skill == .reading ? .some(errorFilter) : nil,
-            targetRecordId: recordId, preferredPart: part, hasExplicitTarget: explicit, emitNavigationRequest: emit
+            listeningErrorFilter: skill == .listening ? .some(nil) : nil,
+            readingErrorFilter: skill == .reading ? .some(nil) : nil,
+            targetRecordId: recordId, preferredPart: part, hasExplicitTarget: true, emitNavigationRequest: true
         )
     }
 

@@ -173,10 +173,8 @@ private struct DatabaseInitErrorView: View {
             VStack(spacing: DS.Space.s2) {
                 Text("无法打开本地数据库").font(DS.Font.title).foregroundStyle(DS.Color.ink)
                 Text("本地数据文件暂不可访问，已有练习记录不会被删除。可重试打开，或前往数据目录检查文件权限。")
-                    .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
-                    .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                    .multilineTextAlignment(.center)
+                    .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                    .lineSpacing(DS.Font.lineSpacingBodyMultiline).multilineTextAlignment(.center)
             }
             HStack(spacing: DS.Space.s3) {
                 DSPrimaryButton(isRetrying ? "重试中…" : "重试", isDisabled: isRetrying, action: onRetry)
@@ -184,32 +182,22 @@ private struct DatabaseInitErrorView: View {
             }
             DSInlineDisclosure("查看错误详情") {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    Text(errorDetail)
-                        .font(DS.Font.body)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .lineSpacing(DS.Font.lineSpacingBodyMultiline)
-                        .textSelection(.enabled)
+                    Text(errorDetail).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                        .lineSpacing(DS.Font.lineSpacingBodyMultiline).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     HStack(alignment: .center, spacing: DS.Space.s3) {
-                        Text(databasePath)
-                            .font(DS.Font.body)
-                            .foregroundStyle(DS.Color.inkSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
+                        Text(databasePath).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                            .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        DSTextButton("复制路径", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: onCopyPath)
-                            .fixedSize()
+                        DSTextButton("复制路径", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: onCopyPath).fixedSize()
                     }
                 }
                 .padding(.top, DS.Space.s1)
             }
             .frame(maxWidth: 440, alignment: .leading)
         }
-        .frame(maxWidth: 480)
-        .padding(DS.Space.pageInset)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DS.Color.canvas)
+        .frame(maxWidth: 480).padding(DS.Space.pageInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
         .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isRetrying) }
     }
 }

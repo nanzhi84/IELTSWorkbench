@@ -6,14 +6,12 @@ from pathlib import Path
 from conftest import APP_SOURCES, VIEWS_DIR, compile_and_run_swift, extract_method_body
 from test_design_system_lint import lint_swift_source, strip_swift_comments_and_strings
 
-
 APP_DIR = APP_SOURCES / "App"
 DATA_DIR = APP_SOURCES / "Data"
 CLIPS_DIR = VIEWS_DIR / "Clips"
 SETTINGS_DIR = VIEWS_DIR / "Settings"
 SHARED_DIR = VIEWS_DIR / "Shared"
 REVIEW_DIR = VIEWS_DIR / "Review"
-
 
 class TestWorkbenchPreferencesRuntime:
     def test_shortcut_configuration_conflicts_swaps_persistence_and_appkit_matching(self, tmp_path: Path) -> None:
@@ -286,7 +284,6 @@ struct PreferencesProbe {
         )
         assert stdout.strip().splitlines()[-1] == "OK"
 
-
 class TestSettingsAndShortcutContracts:
     def test_sidebar_bottom_settings_entry_and_app_commands(self) -> None:
         ctrl_raw = (APP_DIR / "WorkbenchController.swift").read_text(encoding="utf-8")
@@ -327,7 +324,6 @@ class TestSettingsAndShortcutContracts:
         assert "恢复默认" in raw
         assert "交换" in raw
 
-        # Strictly focused on Accent + Shortcuts only: no target band, database, or diagnostics clutter.
         for forbidden in ("目标分", "诊断", "数据库", "DatabaseManager", "TargetConfig", "agy -p", "openai.com"):
             assert forbidden not in raw, f"SettingsView must not contain unrelated setting {forbidden!r}"
 
@@ -348,7 +344,6 @@ class TestSettingsAndShortcutContracts:
         assert "ielts.workbench.clips.speechAccent" not in dict_popover
         assert "ielts.workbench.clips.speechAccent" not in clips_lexicon
 
-        # Hardcoded shortcut letter tooltips removed from Clips & Verification Sprint & Review panes.
         for label, src in (
             ("VocabClipsView", vocab_clips),
             ("ClipConsolidationSprintView", clips_sprint),
@@ -387,7 +382,6 @@ class TestSettingsAndShortcutContracts:
         assert "event.keyCode == 25" not in strip_swift_comments_and_strings(verification_sprint)
         assert "ShortcutBinding" in (DATA_DIR / "WorkbenchPreferences.swift").read_text(encoding="utf-8")
 
-        # Verify all typing-sensitive callers pass isTextInputFocused defensively and SettingsView passes `for: action`.
         settings_raw = (SETTINGS_DIR / "SettingsView.swift").read_text(encoding="utf-8")
         assert "captureBinding(from: event, for: action)" in settings_raw
         for tok in (
