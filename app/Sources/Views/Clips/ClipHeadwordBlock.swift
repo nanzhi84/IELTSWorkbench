@@ -5,12 +5,13 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     private static var focalAxisHeight: CGFloat { 26 }
 
     let headword: String
-    let phoneticIPA: String?
+    let phoneticState: ClipPhoneticLookupState
     @Binding var dictionaryLookupToken: Int
     let isPlayingAudio: Bool
-    let audioLabel: String
-    let audioTooltip: String
-    let lookupTooltip: String
+    var isAudioDisabled = false
+    var isAudioUnavailable = false
+    let audioLabel, audioTooltip, lookupTooltip: String
+    var phoneticTooltip: String? = nil
     let isControlsRevealed: Bool
     var actionsPlacement: ActionsPlacement = .trailing
     let onPlayAudio: () -> Void
@@ -23,64 +24,65 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     var body: some View {
         let controls = HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
             DSIconButton(
-                .volumeHigh, label: audioLabel, tooltip: audioTooltip, layout: .compactSlot, iconSize: .body,
-                isAccented: isPlayingAudio, action: onPlayAudio
+                isAudioUnavailable ? .volumeSlash : .volumeHigh, label: audioLabel, tooltip: audioTooltip,
+                layout: .compactSlot, iconSize: .body, isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
             )
             DSIconButton(.book2, label: "查词", tooltip: lookupTooltip, layout: .compactSlot, iconSize: .body) {
                 dictionaryLookupToken &+= 1
             }
             extraActions()
         }
-        .frame(height: Self.focalAxisHeight, alignment: .center)
-        .fixedSize()
-        .intentReveal(isVisible: isControlsRevealed)
+        .frame(height: Self.focalAxisHeight, alignment: .center).fixedSize().intentReveal(isVisible: isControlsRevealed)
 
         HStack(alignment: .top, spacing: DS.Space.s3) {
             headwordAndPhonetic
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .background(SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken).allowsHitTesting(false))
             if actionsPlacement == .inline {
-                controls
-                Spacer(minLength: DS.Space.s4)
-                trailing().frame(height: Self.focalAxisHeight, alignment: .center)
+                HStack(alignment: .center, spacing: DS.Space.s4) {
+                    controls
+                    trailing().frame(height: Self.focalAxisHeight, alignment: .center)
+                }
+                .fixedSize()
             } else {
-                Spacer(minLength: DS.Space.s2)
                 controls
             }
         }
     }
 
+    @ViewBuilder
     private var headwordAndPhonetic: some View {
-        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s3) {
-            Text(headword)
-                .font(DS.Font.focal)
-                .foregroundStyle(DS.Color.ink)
-                .lineSpacing(DS.Font.lineSpacingTitle)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-                .background(
-                    SystemDictionaryLookupAnchor(term: headword, triggerToken: $dictionaryLookupToken)
-                        .allowsHitTesting(false)
-                )
-
-            if let phoneticIPA, !phoneticIPA.isEmpty {
-                DSPressableButton { dictionaryLookupToken &+= 1 } label: { isPressed in
-                    let fill = dsInteractiveFill(
-                        isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isPhoneticHovered
-                    )
-                    Text(phoneticIPA)
-                        .font(DS.Font.body)
-                        .foregroundStyle((isPhoneticHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .dsFlushRailPill(
-                            fill: fill, leadingOutset: DS.Space.s1, trailingOutset: DS.Space.s1, verticalOutset: DS.Space.s1
-                        )
-                        .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPhoneticHovered)
+        if let ipa = phoneticState.ipaText, !ipa.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s3) {
+                    headwordText(singleLine: true)
+                    phoneticButton(ipa: ipa)
                 }
-                .dsTrackHover($isPhoneticHovered)
-                .help(lookupTooltip)
-                .accessibilityLabel("音标 \(phoneticIPA)")
+                VStack(alignment: .leading, spacing: DS.Space.s1) {
+                    headwordText(singleLine: false)
+                    phoneticButton(ipa: ipa)
+                }
             }
+        } else {
+            headwordText(singleLine: false)
         }
+    }
+
+    private func headwordText(singleLine: Bool) -> some View {
+        Text(headword).font(DS.Font.focal).foregroundStyle(DS.Color.ink)
+            .lineSpacing(DS.Font.lineSpacingTitle).fixedSize(horizontal: singleLine, vertical: true).textSelection(.enabled)
+    }
+
+    private func phoneticButton(ipa: String) -> some View {
+        DSPressableButton { dictionaryLookupToken &+= 1 } label: { isPressed in
+            let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isPhoneticHovered)
+            Text(ipa).font(DS.Font.body)
+                .foregroundStyle((isPhoneticHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
+                .lineLimit(1).fixedSize()
+                .dsFlushRailPill(fill: fill, leadingOutset: DS.Space.s1, trailingOutset: DS.Space.s1, verticalOutset: DS.Space.s1)
+                .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPhoneticHovered)
+        }
+        .dsTrackHover($isPhoneticHovered).help(phoneticTooltip ?? lookupTooltip).accessibilityLabel("音标 \(ipa)，点击查词")
     }
 }
 
@@ -89,32 +91,29 @@ struct ClipContextSentenceRow: View {
 
     let isFullSentence: Bool
     let plainSentence: String
-    var highlightedSentence: AttributedString = AttributedString()
-    var showsAudioButton: Bool = false
-    var isPlayingAudio: Bool = false
-    var audioLabel: String = "朗读原句"
-    var audioTooltip: String = "朗读原句"
-    var isAudioRevealed: Bool = false
+    var highlightedSentence = AttributedString()
+    var showsAudioButton = false, isPlayingAudio = false, isAudioDisabled = false, isAudioUnavailable = false
+    var audioLabel = "朗读原句", audioTooltip = "朗读原句"
+    var isAudioRevealed = false
     var onPlayAudio: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .top, spacing: DS.Space.s3) {
             Group {
-                if isFullSentence { Text(plainSentence).font(DS.Font.reading).foregroundStyle(DS.Color.ink) }
-                else { Text(highlightedSentence) }
+                if isFullSentence || highlightedSentence.characters.isEmpty {
+                    Text(plainSentence).font(DS.Font.reading).foregroundStyle(DS.Color.ink)
+                } else {
+                    Text(highlightedSentence)
+                }
             }
-            .lineSpacing(DS.Font.lineSpacingReading)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .textSelection(.enabled)
+            .lineSpacing(DS.Font.lineSpacingReading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
 
             if showsAudioButton {
                 DSIconButton(
-                    .volumeHigh, label: audioLabel, tooltip: audioTooltip,
-                    layout: .slot(
-                        width: DS.Space.iconFlushSlotWidth, height: Self.readingAxisHeight, hitSize: DS.Space.iconHitSize
-                    ),
-                    iconSize: .body, isAccented: isPlayingAudio, action: onPlayAudio
+                    isAudioUnavailable ? .volumeSlash : .volumeHigh, label: audioLabel, tooltip: audioTooltip,
+                    layout: .slot(width: DS.Space.iconFlushSlotWidth, height: Self.readingAxisHeight, hitSize: DS.Space.iconHitSize),
+                    iconSize: .body, isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
                 )
                 .intentReveal(isVisible: isAudioRevealed)
             }

@@ -5,14 +5,17 @@ import CoreServices
 import IELTSData
 import SwiftUI
 
+enum ClipPhoneticLookupState: Equatable, Sendable {
+    case notApplicable, loading, resolved(String), unavailable
+    var ipaText: String? { if case .resolved(let ipa) = self { return ipa } else { return nil } }
+}
+
 @MainActor
 final class LocalDictionaryPhonetics {
     static let shared = LocalDictionaryPhonetics()
 
-    private struct CacheKey: Hashable, Sendable {
-        let term: String
-        let accent: ClipSpeechAccent
-    }
+    enum CacheLookupResult { case hit(PhoneticFormatter.ParsedPronunciation?), miss }
+    private struct CacheKey: Hashable, Sendable { let term: String; let accent: ClipSpeechAccent }
 
     private static let edgeTrim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'“”‘’()[].,;:"))
     private static let lookupQueue = DispatchQueue(label: "ielts.workbench.clips.dictionary-phonetics", qos: .utility)
@@ -20,9 +23,16 @@ final class LocalDictionaryPhonetics {
     private var inFlightTasks: [CacheKey: Task<PhoneticFormatter.ParsedPronunciation?, Never>] = [:]
     private init() {}
 
+    static func canLookup(_ term: String) -> Bool { normalizeLookupTerm(term) != nil }
+
     static func lookupKey(for term: String, accent: ClipSpeechAccent) -> String {
         let cleaned = term.dsTrimmed
         return cleaned.isEmpty ? "" : "\(cleaned.lowercased())|\(accent.rawValue)"
+    }
+
+    func cachedLookup(for term: String, accent: ClipSpeechAccent) -> CacheLookupResult {
+        guard let cleaned = Self.normalizeLookupTerm(term) else { return .hit(nil) }
+        return cache.value(for: CacheKey(term: cleaned.lowercased(), accent: accent)).map(CacheLookupResult.hit) ?? .miss
     }
 
     func cachedOrResolved(
@@ -41,12 +51,11 @@ final class LocalDictionaryPhonetics {
         if let existing = inFlightTasks[key] { return await existing.value }
 
         let task = Task<PhoneticFormatter.ParsedPronunciation?, Never> {
-            await withCheckedContinuation { continuation in
+            await withCheckedContinuation { cont in
                 Self.lookupQueue.async {
                     let cf = cleaned as CFString
-                    let def = DCSCopyTextDefinition(nil, cf, CFRangeMake(0, CFStringGetLength(cf)))?
-                        .takeRetainedValue() as String?
-                    continuation.resume(returning: def.flatMap {
+                    let def = DCSCopyTextDefinition(nil, cf, CFRangeMake(0, CFStringGetLength(cf)))?.takeRetainedValue() as String?
+                    cont.resume(returning: def.flatMap {
                         PhoneticFormatter.extractStandardIPA(fromDefinition: $0, queriedTerm: cleaned, preferredAccent: preferredAccent)
                     })
                 }
@@ -72,17 +81,26 @@ final class LocalDictionaryPhonetics {
 struct ClipResolvedPhonetic {
     var key = ""
     var pronunciation: PhoneticFormatter.ParsedPronunciation?
+    var isLoaded = false
 
     func ipa(for term: String, accent: ClipSpeechAccent) -> String? {
-        LocalDictionaryPhonetics.shared.cachedOrResolved(
-            for: term, accent: accent, resolvedKey: key, resolved: pronunciation
-        )?.ipa
+        LocalDictionaryPhonetics.shared.cachedOrResolved(for: term, accent: accent, resolvedKey: key, resolved: pronunciation)?.ipa
+    }
+
+    func state(for term: String, accent: ClipSpeechAccent, isFullSentence: Bool) -> ClipPhoneticLookupState {
+        guard !isFullSentence, LocalDictionaryPhonetics.canLookup(term) else { return .notApplicable }
+        let targetKey = LocalDictionaryPhonetics.lookupKey(for: term, accent: accent)
+        if !targetKey.isEmpty && key == targetKey && isLoaded { return pronunciation.map { .resolved($0.ipa) } ?? .unavailable }
+        switch LocalDictionaryPhonetics.shared.cachedLookup(for: term, accent: accent) {
+        case .hit(let parsed): return parsed.map { .resolved($0.ipa) } ?? .unavailable
+        case .miss: return .loading
+        }
     }
 
     static func load(term: String?, key: String, accent: ClipSpeechAccent) async -> Self? {
         guard !key.isEmpty, let term else { return Self() }
         let fetched = await LocalDictionaryPhonetics.shared.resolvePronunciation(for: term, preferredAccent: accent)
-        return Task.isCancelled ? nil : Self(key: key, pronunciation: fetched)
+        return Task.isCancelled ? nil : Self(key: key, pronunciation: fetched, isLoaded: true)
     }
 }
 
@@ -96,13 +114,11 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     private var accentCancellable: AnyCancellable?
 
     @Published var accent: ClipSpeechAccent {
-        didSet {
-            if oldValue != accent, preferences.speechAccent != accent {
-                preferences.speechAccent = accent
-            }
-        }
+        didSet { if oldValue != accent, preferences.speechAccent != accent { preferences.speechAccent = accent } }
     }
     @Published private(set) var activePlaybackKey: String?
+    @Published private(set) var isVoiceAvailable = true
+    var onUnavailable: ((String) -> Void)?
 
     private var synthesizer: AVSpeechSynthesizer?
     private var activeUtteranceID: ObjectIdentifier?
@@ -111,16 +127,13 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
     private var isTornDown = false
 
     init(preferences: WorkbenchPreferencesStore? = nil) {
-        let resolvedPreferences = preferences ?? .shared
-        self.preferences = resolvedPreferences
-        self.accent = resolvedPreferences.speechAccent
+        let resolved = preferences ?? .shared
+        self.preferences = resolved
+        self.accent = resolved.speechAccent
         super.init()
-        self.accentCancellable = resolvedPreferences.$speechAccent
-            .removeDuplicates()
-            .sink { [weak self] next in
-                guard let self, self.accent != next else { return }
-                self.accent = next
-            }
+        self.accentCancellable = resolved.$speechAccent.removeDuplicates().sink { [weak self] next in
+            if let self, self.accent != next { self.accent = next }
+        }
     }
 
     deinit {
@@ -159,11 +172,11 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
 
     func play(key: String, text: String, isSentence: Bool, toggleIfActive: Bool = false) {
         let trimmed = text.dsTrimmed
-        guard !trimmed.isEmpty else { return }
-        if toggleIfActive && activePlaybackKey == key {
-            stop()
+        guard !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) else {
+            onUnavailable?("当前内容无可朗读英文文本")
             return
         }
+        if toggleIfActive && activePlaybackKey == key { return stop() }
         let cleaned = trimmed.count > 1200 ? String(trimmed.prefix(1200)) : trimmed
         isTornDown = false
         let synth = ensureSynthesizer()
@@ -178,7 +191,6 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
         let wasSpeaking = synth.isSpeaking || synth.isPaused
         if wasSpeaking { synth.stopSpeaking(at: .immediate) }
         if activePlaybackKey != key { activePlaybackKey = key }
-
         if wasSpeaking {
             pendingSpeakTask = Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: 25_000_000)
@@ -206,20 +218,25 @@ final class ClipSpeechPlayer: NSObject, ObservableObject {
 
     private func speakPrepared(text: String, isSentence: Bool, generation: UInt64) {
         guard !isTornDown, playbackGeneration == generation else { return }
-        let utterance = AVSpeechUtterance(string: text)
-        let preferredVoice = Self.cachedVoicesByAccent?[accent] ?? AVSpeechSynthesisVoice(language: accent.rawValue)
-        let resolvedVoice = preferredVoice ?? AVSpeechSynthesisVoice(language: "en-GB") ?? AVSpeechSynthesisVoice(language: "en-US")
-        if preferredVoice == nil, Self.loggedMissingVoiceAccents.insert(accent).inserted {
-            let fallbackId = resolvedVoice?.identifier ?? "none"
-            ObsLog.ui.warning(
-                "TTS voice missing for accent=\(self.accent.rawValue, privacy: .public), fallback=\(fallbackId, privacy: .public)"
-            )
+        let preferred = Self.cachedVoicesByAccent?[accent] ?? AVSpeechSynthesisVoice(language: accent.rawValue)
+        guard let voice = preferred ?? AVSpeechSynthesisVoice(language: "en-GB") ?? AVSpeechSynthesisVoice(language: "en-US") else {
+            if isVoiceAvailable { isVoiceAvailable = false }
+            activeUtteranceID = nil
+            if activePlaybackKey != nil { activePlaybackKey = nil }
+            if Self.loggedMissingVoiceAccents.insert(accent).inserted {
+                ObsLog.ui.warning("TTS voice unavailable for accent=\(self.accent.rawValue, privacy: .public)")
+            }
+            onUnavailable?("当前系统未安装英文语音包，请在系统设置中下载英文朗读语音")
+            return
         }
-        utterance.voice = resolvedVoice
+        if !isVoiceAvailable { isVoiceAvailable = true }
+        if preferred == nil, Self.loggedMissingVoiceAccents.insert(accent).inserted {
+            ObsLog.ui.warning("TTS voice missing for accent=\(self.accent.rawValue, privacy: .public), fallback=\(voice.identifier, privacy: .public)")
+        }
+        let utterance = AVSpeechUtterance(string: text)
+        utterance.voice = voice
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate * (isSentence ? 0.96 : 0.90)
-        utterance.pitchMultiplier = 1.0
-        utterance.preUtteranceDelay = 0.0
-        utterance.postUtteranceDelay = 0.0
+        (utterance.pitchMultiplier, utterance.preUtteranceDelay, utterance.postUtteranceDelay) = (1.0, 0.0, 0.0)
         activeUtteranceID = ObjectIdentifier(utterance)
         ensureSynthesizer().speak(utterance)
     }
