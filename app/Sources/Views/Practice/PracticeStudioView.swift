@@ -8,6 +8,12 @@ public struct PracticeStudioView: View {
         let message: String
         let kind: DSStatusPill.Kind
         let dismissible: Bool
+        var actionTitle: String? = nil
+        var onAction: (() -> Void)? = nil
+
+        static func == (lhs: InlineNotice, rhs: InlineNotice) -> Bool {
+            lhs.message == rhs.message && lhs.kind == rhs.kind && lhs.dismissible == rhs.dismissible && lhs.actionTitle == rhs.actionTitle
+        }
     }
 
     private let controller: KoolearnWebController
@@ -25,6 +31,7 @@ public struct PracticeStudioView: View {
     @State private var isCapturing = false
     @State private var isSavingDiagnosticSnapshot = false
     @State private var captureRecoveryEvent: AutoCaptureFailureEvent?
+    @State private var hasDismissedLoginBanner = false
     @State private var inlineNotice: InlineNotice?
     @State private var inlineNoticeTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -53,8 +60,19 @@ public struct PracticeStudioView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            PracticeToolbarView(controller: controller, isActive: isActive, isCapturing: isCapturing) { Task { await triggerCapture() } }
+            PracticeToolbarView(
+                controller: controller,
+                isActive: isActive,
+                isCapturing: isCapturing,
+                onTabSelected: { captureRecoveryEvent = nil },
+                onTogglePureMode: handlePureModeToggle,
+                onTriggerCapture: { Task { await triggerCapture() } }
+            )
             PracticeWebProcessRecoveryBar(controller: controller)
+            PracticeLoginNoticeBar(
+                controller: controller,
+                isDismissed: $hasDismissedLoginBanner
+            )
             if let failureEvent = captureRecoveryEvent {
                 PracticeCaptureRecoveryBar(
                     event: failureEvent, isSavingSnapshot: isSavingDiagnosticSnapshot,
@@ -65,7 +83,13 @@ public struct PracticeStudioView: View {
             }
             ZStack(alignment: .topLeading) {
                 KoolearnWebView(controller: controller).frame(maxWidth: .infinity, maxHeight: .infinity)
-                PracticeLoadingProgressBar(loadProgress: controller.loadProgress).zIndex(2)
+                PracticeOfflineFallbackHost(
+                    controller: controller,
+                    loadProgress: controller.loadProgress,
+                    isActive: isActive
+                )
+                .zIndex(1)
+                PracticeLoadingProgressBar(loadProgress: controller.loadProgress, isCapturing: isCapturing).zIndex(2)
                 PracticeSelectionClipHost(
                     controller: controller, selectionState: controller.selectionState, databaseManager: databaseManager,
                     observabilityRecorder: resolvedObservabilityRecorder,
@@ -78,10 +102,17 @@ public struct PracticeStudioView: View {
                 if let notice = inlineNotice {
                     DSStatusPill(
                         message: notice.message, kind: notice.kind,
+                        actionTitle: notice.actionTitle,
+                        onAction: notice.onAction.map { handler in
+                            {
+                                dismissInlineNotice()
+                                handler()
+                            }
+                        },
                         onDismiss: notice.dismissible ? { dismissInlineNotice() } : nil
                     )
                     .padding(.top, DS.Space.s3)
-                    .allowsHitTesting(notice.dismissible)
+                    .allowsHitTesting(notice.dismissible || notice.onAction != nil)
                     .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
@@ -250,10 +281,30 @@ public struct PracticeStudioView: View {
     }
 
     @MainActor
+    private func handlePureModeToggle(_ nextEnabled: Bool) {
+        let previous = controller.isPureModeEnabled
+        controller.setPureMode(nextEnabled)
+        let msg = nextEnabled
+            ? "已开启纯净模式，划选词句可快捷收藏"
+            : "已关闭纯净模式，恢复原始页面视图"
+        showInlineNotice(
+            msg,
+            kind: .info,
+            dismissible: true,
+            durationNs: 3_500_000_000,
+            actionTitle: "撤销",
+            onAction: { controller.setPureMode(previous) }
+        )
+    }
+
+    @MainActor
     private func triggerCapture() async {
+        showInlineNotice("正在识别当前页面练习结果…", kind: .info, dismissible: false, durationNs: 10_000_000_000)
         await runManualCapture(setBusy: { isCapturing = $0 }, errorPrefix: "抓取失败") {
+            dismissInlineNotice()
             presentManualDraft($0, runContext: $1)
         }
+        if inlineNotice?.message == "正在识别当前页面练习结果…" { dismissInlineNotice() }
     }
 
     @MainActor
@@ -296,26 +347,37 @@ public struct PracticeStudioView: View {
         return Array(merged.prefix(8))
     }
 
+    nonisolated private static func appendFailureEventMeta(
+        _ event: AutoCaptureFailureEvent, into meta: inout [String: String], runContext: CaptureRunContext?
+    ) {
+        let prefix = runContext != nil ? "recovery_" : ""
+        meta["\(prefix)failure_reason"] = event.reason
+        if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
+            let routeKey = (runContext?.routeToDispatchMs == nil) ? "route_to_dispatch_ms" : "recovery_route_to_dispatch_ms"
+            meta[routeKey] = String(format: "%.2f", max(0, routeMs))
+        }
+        if let trigger = event.triggerSource.dsNonEmpty { meta["\(prefix)trigger_source"] = trigger }
+        if let detail = event.detail.dsNonEmpty {
+            meta[runContext != nil ? "recovery_failure_detail" : "error_detail"] = ObsSanitizer.sanitizeText(detail, maxLength: 160)
+        }
+        let errors = runContext.map { mergedRecentBridgeErrors(primary: $0.recentBridgeErrors, fallback: event.recentErrors) } ?? event.recentErrors
+        if !errors.isEmpty, let encoded = ObsCompactJSON.encode(errors) { meta["recent_bridge_errors"] = encoded }
+        for (k, v) in event.bridgeDiagnostics where v > 0 && (runContext?.bridgeDiagnostics[k, default: 0] ?? 0) == 0 {
+            meta["bridge_\(k)"] = "\(v)"
+        }
+    }
+
     nonisolated public static func makeAutoCaptureFailureRunDraft(
         _ event: AutoCaptureFailureEvent, rawCaptureId: Int64? = nil
     ) -> ObsCaptureRunDraft {
         let pageKind = event.pageKind.dsNonEmpty ?? "unknown"
         let trimmedDetail = event.detail.dsTrimmed
-        let suffix = trimmedDetail.isEmpty ? "" : ": \(trimmedDetail)"
         let anomaly = CaptureQualityAnomaly(
             code: event.reason, severity: "error",
-            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(suffix)."
+            message: "Auto-capture failed on route (\(event.reason), retries=\(event.retries))\(trimmedDetail.isEmpty ? "" : ": \(trimmedDetail)")."
         )
-        var meta: [String: String] = ["failure_reason": event.reason]
-        if let routeMs = event.routeToDispatchMs, routeMs.isFinite {
-            meta["route_to_dispatch_ms"] = String(format: "%.2f", max(0, routeMs))
-        }
-        if let trigger = event.triggerSource.dsNonEmpty { meta["trigger_source"] = trigger }
-        if !trimmedDetail.isEmpty { meta["error_detail"] = ObsSanitizer.sanitizeText(trimmedDetail, maxLength: 160) }
-        if !event.recentErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(event.recentErrors) {
-            meta["recent_bridge_errors"] = encodedErrors
-        }
-        for (k, v) in event.bridgeDiagnostics where v > 0 { meta["bridge_\(k)"] = "\(v)" }
+        var meta: [String: String] = [:]
+        appendFailureEventMeta(event, into: &meta, runContext: nil)
         return PracticeDraftHelpers.makeCaptureRunDraft(
             draft: nil, fingerprint: event.fingerprint.dsTrimmed, runContext: nil, outcome: .incomplete,
             sourceUrlOverride: event.url, pageKindOverride: pageKind,
@@ -332,41 +394,17 @@ public struct PracticeStudioView: View {
         let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil, persistedStatus: snapshot.status)
         let isTerminalParse = PracticeDraftHelpers.isTerminalParseFailure(runContext)
         let outcome: ObsCaptureOutcome = isTerminalParse ? .parseError : .incomplete
-        let errorCode = isTerminalParse
-            ? (runContext.parseErrorCode ?? "invalid_json")
-            : "recovery_diagnostic_snapshot"
+        let errorCode = isTerminalParse ? (runContext.parseErrorCode ?? "invalid_json") : "recovery_diagnostic_snapshot"
         var metaExtra: [String: String] = ["recovery_bar": "true"]
-        if let failureEvent {
-            metaExtra["recovery_failure_reason"] = failureEvent.reason
-            if let routeMs = failureEvent.routeToDispatchMs, routeMs.isFinite {
-                let formatted = String(format: "%.2f", max(0, routeMs))
-                if runContext.routeToDispatchMs == nil {
-                    metaExtra["route_to_dispatch_ms"] = formatted
-                } else {
-                    metaExtra["recovery_route_to_dispatch_ms"] = formatted
-                }
-            }
-            let mergedErrors = mergedRecentBridgeErrors(primary: runContext.recentBridgeErrors, fallback: failureEvent.recentErrors)
-            if !mergedErrors.isEmpty, let encodedErrors = ObsCompactJSON.encode(mergedErrors) {
-                metaExtra["recent_bridge_errors"] = encodedErrors
-            }
-            if let trigger = failureEvent.triggerSource.dsNonEmpty { metaExtra["recovery_trigger_source"] = trigger }
-            if let detail = failureEvent.detail.dsNonEmpty {
-                metaExtra["recovery_failure_detail"] = ObsSanitizer.sanitizeText(detail, maxLength: 160)
-            }
-            for (k, v) in failureEvent.bridgeDiagnostics where v > 0 && runContext.bridgeDiagnostics[k, default: 0] == 0 {
-                metaExtra["bridge_\(k)"] = "\(v)"
-            }
-        }
-        let resolvedSourceUrl = snapshot.sourceUrl.dsNonEmpty
-            ?? runContext.sourceUrl.dsNonEmpty
-            ?? (failureEvent?.url ?? "")
-        let resolvedPageKind = runContext.pageKind.dsNonEmpty ?? failureEvent?.pageKind.dsNonEmpty ?? "unknown"
-        let resolvedFingerprint = runContext.captureFingerprint.dsNonEmpty ?? (failureEvent?.fingerprint.dsTrimmed ?? "")
+        if let failureEvent { appendFailureEventMeta(failureEvent, into: &metaExtra, runContext: runContext) }
         return PracticeDraftHelpers.makeCaptureRunDraft(
-            draft: .snapshot(snapshot), fingerprint: resolvedFingerprint, runContext: runContext, outcome: outcome,
-            sourceUrlOverride: resolvedSourceUrl, pageKindOverride: resolvedPageKind, dbMs: dbMs,
-            errorCode: errorCode, errorDetail: runContext.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
+            draft: .snapshot(snapshot),
+            fingerprint: runContext.captureFingerprint.dsNonEmpty ?? (failureEvent?.fingerprint.dsTrimmed ?? ""),
+            runContext: runContext, outcome: outcome,
+            sourceUrlOverride: snapshot.sourceUrl.dsNonEmpty ?? runContext.sourceUrl.dsNonEmpty ?? (failureEvent?.url ?? ""),
+            pageKindOverride: runContext.pageKind.dsNonEmpty ?? failureEvent?.pageKind.dsNonEmpty ?? "unknown",
+            dbMs: dbMs, errorCode: errorCode,
+            errorDetail: runContext.parseErrorDetail ?? "Diagnostic snapshot saved from recovery bar.",
             rawCaptureId: rawCaptureId, qualityJSON: audit.qualityJSON,
             anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: runContext.parseDiagnostics),
             richnessAfter: audit.richnessScore, metaExtra: metaExtra,
@@ -402,10 +440,15 @@ public struct PracticeStudioView: View {
     }
 
     @MainActor
-    private func showInlineNotice(_ message: String, kind: DSStatusPill.Kind, dismissible: Bool, durationNs: UInt64) {
+    private func showInlineNotice(
+        _ message: String, kind: DSStatusPill.Kind, dismissible: Bool, durationNs: UInt64,
+        actionTitle: String? = nil, onAction: (() -> Void)? = nil
+    ) {
         guard let trimmed = message.dsNonEmpty else { return }
         inlineNoticeTask?.cancel()
-        inlineNotice = InlineNotice(message: trimmed, kind: kind, dismissible: dismissible)
+        inlineNotice = InlineNotice(
+            message: trimmed, kind: kind, dismissible: dismissible, actionTitle: actionTitle, onAction: onAction
+        )
         inlineNoticeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled else { return }
@@ -1099,14 +1142,103 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
 private struct PracticeLoadingProgressBar: View {
     @ObservedObject var loadProgress: KoolearnLoadProgressState
+    let isCapturing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let clamped = loadProgress.estimatedProgress.isFinite ? min(max(loadProgress.estimatedProgress, 0), 1) : 0
-        let isVisible = loadProgress.isLoading || (clamped > 0.001 && clamped < 0.999)
-        DSProgressHairline(progress: isVisible ? max(0.06, clamped) : 1.0)
-            .opacity(isVisible ? 1 : 0)
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: isVisible)
+        let isLoadingVisible = loadProgress.isLoading || (clamped > 0.001 && clamped < 0.999)
+        ZStack(alignment: .top) {
+            DSProgressHairline(progress: isLoadingVisible ? max(0.06, clamped) : 1.0)
+                .opacity(isLoadingVisible ? 1 : 0)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.24), value: isLoadingVisible)
+            if !isLoadingVisible {
+                DSIndeterminateHairline(isActive: isCapturing)
+            }
+        }
+    }
+}
+
+private struct PracticeLoginNoticeBar: View {
+    let controller: KoolearnWebController
+    @Binding var isDismissed: Bool
+    @State private var shouldShowLogin: Bool
+
+    init(controller: KoolearnWebController, isDismissed: Binding<Bool>) {
+        self.controller = controller
+        self._isDismissed = isDismissed
+        self._shouldShowLogin = State(initialValue: controller.shouldShowLoginButton)
+    }
+
+    var body: some View {
+        Group {
+            if shouldShowLogin && !isDismissed {
+                DSInlineBanner("未登录新东方账号，登录后即可做题并自动收录练习记录", icon: .infoCircle3) {
+                    DSTextButton("去登录", tooltip: "打开新东方登录页") { controller.triggerLogin() }
+                    DSIconButton(.xmark, label: "暂时隐藏登录提示", tooltip: "隐藏", layout: .flushSlot) {
+                        isDismissed = true
+                    }
+                }
+            }
+        }
+        .onReceive(controller.$isLoggedIn.combineLatest(controller.$hasResolvedLoginState)) { loggedIn, resolved in
+            let next = resolved && !loggedIn
+            if shouldShowLogin != next { shouldShowLogin = next }
+            if loggedIn && isDismissed { isDismissed = false }
+        }
+    }
+}
+
+private struct PracticeOfflineFallbackHost: View {
+    let controller: KoolearnWebController
+    let loadProgress: KoolearnLoadProgressState
+    let isActive: Bool
+    @State private var hasObservedLoadStart = false
+    @State private var isLoading: Bool
+    @State private var hasURL: Bool
+    @State private var needsManualReload: Bool
+
+    init(controller: KoolearnWebController, loadProgress: KoolearnLoadProgressState, isActive: Bool) {
+        self.controller = controller
+        self.loadProgress = loadProgress
+        self.isActive = isActive
+        self._isLoading = State(initialValue: loadProgress.isLoading)
+        self._hasURL = State(initialValue: controller.currentURL != nil)
+        self._needsManualReload = State(initialValue: controller.webProcessTerminatedNeedsManualReload)
+    }
+
+    private var showsOfflineFallback: Bool {
+        isActive && hasObservedLoadStart && !isLoading && !hasURL && !needsManualReload
+    }
+
+    var body: some View {
+        Group {
+            if showsOfflineFallback {
+                DSEmptyState(
+                    "无法连接新东方雅思题库",
+                    detail: "请检查网络连接或系统代理设置，恢复后点击重新加载即可继续刷题。",
+                    icon: .warning,
+                    actionTitle: "重新加载"
+                ) {
+                    controller.reload()
+                }
+                .background(DS.Color.canvas)
+            }
+        }
+        .onAppear {
+            if loadProgress.isLoading { hasObservedLoadStart = true }
+        }
+        .onReceive(loadProgress.$isLoading.removeDuplicates()) { loading in
+            if isLoading != loading { isLoading = loading }
+            if loading { hasObservedLoadStart = true }
+        }
+        .onReceive(controller.$currentURL.map { $0 != nil }.removeDuplicates()) { present in
+            if hasURL != present { hasURL = present }
+            if present { hasObservedLoadStart = false }
+        }
+        .onReceive(controller.$webProcessTerminatedNeedsManualReload.removeDuplicates()) { needed in
+            if needsManualReload != needed { needsManualReload = needed }
+        }
     }
 }
 
@@ -1117,13 +1249,27 @@ private struct PracticeCaptureRecoveryBar: View {
     let onSaveDiagnosticSnapshot: () -> Void
     let onDismiss: () -> Void
 
+    private var message: String {
+        switch event.reason {
+        case "dom_observer_timeout", "readiness_timeout":
+            return "自动收录超时：页面结果加载较慢，可重试识别或保存诊断快照"
+        case "bridge_not_loaded", "bridge_unavailable":
+            return "自动收录未就绪：页面脚本尚未连接，可重试或保存诊断快照"
+        default:
+            return "自动收录未完成：未能自动识别本页结果，可重试或保存诊断快照"
+        }
+    }
+
     var body: some View {
-        let msg = (event.reason == "dom_observer_timeout" || event.reason == "readiness_timeout")
-            ? "自动收录未完成：页面结果加载超时，可重试或保存诊断快照"
-            : "自动收录未完成：未能自动识别本页结果，可重试或保存诊断快照"
-        DSInlineBanner(msg, icon: .warning) {
-            DSTextButton("重试", isDisabled: isSavingSnapshot, action: onRetry)
-            DSTextButton(isSavingSnapshot ? "保存中" : "保存诊断快照", muted: true, isDisabled: isSavingSnapshot, action: onSaveDiagnosticSnapshot)
+        DSInlineBanner(message, icon: .warning) {
+            DSTextButton("重试", isDisabled: isSavingSnapshot, tooltip: "重新识别当前页面的作答结果", action: onRetry)
+            DSTextButton(
+                isSavingSnapshot ? "保存中" : "保存诊断快照",
+                muted: true,
+                isDisabled: isSavingSnapshot,
+                tooltip: "将本页结构保存至本地以便排查，不会上传云端",
+                action: onSaveDiagnosticSnapshot
+            )
             DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .flushSlot, action: onDismiss)
         }
     }
@@ -1159,12 +1305,22 @@ private struct PracticeToolbarView: View {
     @ObservedObject var controller: KoolearnWebController
     let isActive: Bool
     let isCapturing: Bool
+    let onTabSelected: () -> Void
+    let onTogglePureMode: (Bool) -> Void
     let onTriggerCapture: () -> Void
 
     private var safeZoom: Double { controller.pageZoom.isFinite ? controller.pageZoom : 1.0 }
     private var canZoomOut: Bool { safeZoom > KoolearnWebController.minZoom + 0.001 }
     private var canZoomIn: Bool { safeZoom < KoolearnWebController.maxZoom - 0.001 }
     private var zoomPercentValue: Int { Int(min(max(safeZoom * 100.0, 50.0), 300.0).rounded()) }
+
+    private static func tabTooltip(for tab: KoolearnPracticeTab) -> String {
+        switch tab {
+        case .cambridge: "剑桥雅思官方真题库（听 / 读 / 写 / 说）"
+        case .mock: "新东方全真机考模拟套题"
+        case .zhenjing: "雅思真经专项与写作题库"
+        }
+    }
 
     var body: some View {
         DSPageToolbar {
@@ -1181,14 +1337,22 @@ private struct PracticeToolbarView: View {
         } center: {
             FlatTabs(
                 items: KoolearnPracticeTab.allCases,
-                selection: Binding(get: { controller.activeTab }, set: { controller.selectTab($0) }), title: \.title
+                selection: Binding(
+                    get: { controller.activeTab },
+                    set: {
+                        onTabSelected()
+                        controller.selectTab($0)
+                    }
+                ),
+                tooltip: Self.tabTooltip,
+                title: \.title
             )
             .fixedSize()
         } trailing: {
             HStack(spacing: DS.Space.s3) {
                 DesktopMenuIconButton(
                     .more, label: "更多选项", layout: .flushSlot, debugId: "practice.more",
-                    alignment: .trailing, tooltip: "更多", nodes: buildMoreMenuNodes
+                    alignment: .trailing, tooltip: "缩放、纯净模式与手动抓取", nodes: buildMoreMenuNodes
                 )
                 if controller.shouldShowLoginButton {
                     DSTextButton("登录", flushRail: .trailing, tooltip: "登录新东方") { controller.triggerLogin() }.transition(.opacity)
@@ -1228,8 +1392,13 @@ private struct PracticeToolbarView: View {
                 ]),
             ]),
             .group(id: "practice.pureGroup", items: [
-                .toggle(id: "practice.pureMode", title: "纯净模式", isOn: controller.isPureModeEnabled) {
-                    controller.setPureMode(!controller.isPureModeEnabled)
+                .toggle(
+                    id: "practice.pureMode",
+                    title: "纯净模式",
+                    isOn: controller.isPureModeEnabled,
+                    trailingText: controller.isPureModeEnabled ? "划词可用" : nil
+                ) {
+                    onTogglePureMode(!controller.isPureModeEnabled)
                 },
             ]),
             .group(id: "practice.captureGroup", items: [

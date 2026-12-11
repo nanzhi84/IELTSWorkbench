@@ -3,60 +3,41 @@ import Foundation
 import SQLite3
 
 public struct ObsCaptureAuditReport: Codable, Hashable, Sendable {
-    public let total_runs_scanned: Int
-    public let issue_count: Int
-    public let parse_error_count: Int
-    public let media_failed_count: Int
-    public let incomplete_count: Int
-    public let anomalous_count: Int
-    public let regression_count: Int
+    public let total_runs_scanned, issue_count, parse_error_count, media_failed_count, incomplete_count, anomalous_count, regression_count: Int
     public let outcome_counts: [String: Int]
     public let issues: [ObsCaptureRunRecord]
 }
 
 public struct ObsEntityCount: Codable, Hashable, Sendable {
-    public let entity_type: String
-    public let entity_id: String
+    public let entity_type, entity_id: String
     public let count: Int
     public let total_duration_ms: Int64
 }
 
 public struct ObsSessionSummary: Codable, Hashable, Sendable {
-    public let session_id: String
-    public let first_ts: String
-    public let last_ts: String
+    public let session_id, first_ts, last_ts: String
     public let event_count: Int
 }
 
 public struct ObsUIEventsSummary: Codable, Hashable, Sendable {
-    public let total_events: Int
-    public let session_count: Int
+    public let total_events, session_count: Int
     public let by_event_type: [String: Int]
-    public let top_tests: [ObsEntityCount]
-    public let top_questions: [ObsEntityCount]
-    public let top_clips: [ObsEntityCount]
+    public let top_tests, top_questions, top_clips: [ObsEntityCount]
     public let recent_sessions: [ObsSessionSummary]
 }
 
 public struct ObsAudioLogPartStat: Codable, Hashable, Sendable {
     public let log_id: Int64
-    public let part_index: Int
-    public let span_count: Int
-    public let total_played_sec: Double
-    public let avg_playback_rate: Double
+    public let part_index, span_count: Int
+    public let total_played_sec, avg_playback_rate: Double
     public let triggers: [String: Int]
 }
 
 public struct ObsTranscriptBlockHeat: Codable, Hashable, Sendable {
     public let log_id: Int64
-    public let part_index: Int
-    public let hit_count: Int
-    public let block_id: String
-    public let label: String
-    public let text_preview: String
-    public let start_sec: Double
-    public let end_sec: Double
-    public let total_overlap_sec: Double
+    public let part_index, hit_count: Int
+    public let block_id, label, text_preview: String
+    public let start_sec, end_sec, total_overlap_sec: Double
 }
 
 public struct ObsAudioPlaySummary: Codable, Hashable, Sendable {
@@ -67,61 +48,108 @@ public struct ObsAudioPlaySummary: Codable, Hashable, Sendable {
 }
 
 public struct ObsCaptureRunsSummary: Codable, Hashable, Sendable {
-    public let total_runs: Int
-    public let success_count: Int
-    public let skipped_duplicate_count: Int
-    public let failure_count: Int
-    public let cancelled_count: Int
-    public let user_dismissed_count: Int
-    public let snapshot_fallback_count: Int
-    public let dom_fallback_count: Int
-    public let attempt_group_count: Int
-    public let overall_success_rate: Double
-    public let effective_success_rate: Double
-    public let avg_parse_ms: Double
-    public let p50_parse_ms: Double
-    public let p95_parse_ms: Double
-    public let avg_media_ms: Double
-    public let p50_media_ms: Double
-    public let p95_media_ms: Double
-    public let avg_db_ms: Double
-    public let p50_db_ms: Double
-    public let p95_db_ms: Double
-    public let by_outcome: [String: Int]
+    public let total_runs, success_count, skipped_duplicate_count, failure_count, cancelled_count, user_dismissed_count: Int
+    public let snapshot_fallback_count, dom_fallback_count, attempt_group_count: Int
+    public let overall_success_rate, effective_success_rate: Double
+    public let avg_parse_ms, p50_parse_ms, p95_parse_ms, p99_parse_ms: Double
+    public let avg_media_ms, p50_media_ms, p95_media_ms, p99_media_ms: Double
+    public let avg_db_ms, p50_db_ms, p95_db_ms, p99_db_ms: Double
+    public let dedup_hit_rate: Double
+    public let upgrade_count: Int
+    public let by_parse_source, by_outcome: [String: Int]
+
+    public init(
+        total_runs: Int, success_count: Int, skipped_duplicate_count: Int, failure_count: Int,
+        cancelled_count: Int, user_dismissed_count: Int, snapshot_fallback_count: Int, dom_fallback_count: Int,
+        attempt_group_count: Int, overall_success_rate: Double, effective_success_rate: Double,
+        avg_parse_ms: Double, p50_parse_ms: Double, p95_parse_ms: Double, p99_parse_ms: Double = 0,
+        avg_media_ms: Double, p50_media_ms: Double, p95_media_ms: Double, p99_media_ms: Double = 0,
+        avg_db_ms: Double, p50_db_ms: Double, p95_db_ms: Double, p99_db_ms: Double = 0,
+        dedup_hit_rate: Double = 0, upgrade_count: Int = 0, by_parse_source: [String: Int] = [:],
+        by_outcome: [String: Int]
+    ) {
+        (self.total_runs, self.success_count, self.skipped_duplicate_count, self.failure_count) =
+            (total_runs, success_count, skipped_duplicate_count, failure_count)
+        (self.cancelled_count, self.user_dismissed_count, self.snapshot_fallback_count, self.dom_fallback_count) =
+            (cancelled_count, user_dismissed_count, snapshot_fallback_count, dom_fallback_count)
+        (self.attempt_group_count, self.overall_success_rate, self.effective_success_rate) =
+            (attempt_group_count, overall_success_rate, effective_success_rate)
+        (self.avg_parse_ms, self.p50_parse_ms, self.p95_parse_ms, self.p99_parse_ms) =
+            (avg_parse_ms, p50_parse_ms, p95_parse_ms, p99_parse_ms)
+        (self.avg_media_ms, self.p50_media_ms, self.p95_media_ms, self.p99_media_ms) =
+            (avg_media_ms, p50_media_ms, p95_media_ms, p99_media_ms)
+        (self.avg_db_ms, self.p50_db_ms, self.p95_db_ms, self.p99_db_ms) =
+            (avg_db_ms, p50_db_ms, p95_db_ms, p99_db_ms)
+        (self.dedup_hit_rate, self.upgrade_count, self.by_parse_source, self.by_outcome) =
+            (dedup_hit_rate, upgrade_count, by_parse_source, by_outcome)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let p95P = try c.decode(Double.self, forKey: .p95_parse_ms)
+        let p95M = try c.decode(Double.self, forKey: .p95_media_ms)
+        let p95D = try c.decode(Double.self, forKey: .p95_db_ms)
+        self.init(
+            total_runs: try c.decode(Int.self, forKey: .total_runs),
+            success_count: try c.decode(Int.self, forKey: .success_count),
+            skipped_duplicate_count: try c.decode(Int.self, forKey: .skipped_duplicate_count),
+            failure_count: try c.decode(Int.self, forKey: .failure_count),
+            cancelled_count: try c.decode(Int.self, forKey: .cancelled_count),
+            user_dismissed_count: try c.decode(Int.self, forKey: .user_dismissed_count),
+            snapshot_fallback_count: try c.decode(Int.self, forKey: .snapshot_fallback_count),
+            dom_fallback_count: try c.decode(Int.self, forKey: .dom_fallback_count),
+            attempt_group_count: try c.decode(Int.self, forKey: .attempt_group_count),
+            overall_success_rate: try c.decode(Double.self, forKey: .overall_success_rate),
+            effective_success_rate: try c.decode(Double.self, forKey: .effective_success_rate),
+            avg_parse_ms: try c.decode(Double.self, forKey: .avg_parse_ms),
+            p50_parse_ms: try c.decode(Double.self, forKey: .p50_parse_ms), p95_parse_ms: p95P,
+            p99_parse_ms: try c.decodeIfPresent(Double.self, forKey: .p99_parse_ms) ?? p95P,
+            avg_media_ms: try c.decode(Double.self, forKey: .avg_media_ms),
+            p50_media_ms: try c.decode(Double.self, forKey: .p50_media_ms), p95_media_ms: p95M,
+            p99_media_ms: try c.decodeIfPresent(Double.self, forKey: .p99_media_ms) ?? p95M,
+            avg_db_ms: try c.decode(Double.self, forKey: .avg_db_ms),
+            p50_db_ms: try c.decode(Double.self, forKey: .p50_db_ms), p95_db_ms: p95D,
+            p99_db_ms: try c.decodeIfPresent(Double.self, forKey: .p99_db_ms) ?? p95D,
+            dedup_hit_rate: try c.decodeIfPresent(Double.self, forKey: .dedup_hit_rate) ?? 0,
+            upgrade_count: try c.decodeIfPresent(Int.self, forKey: .upgrade_count) ?? 0,
+            by_parse_source: try c.decodeIfPresent([String: Int].self, forKey: .by_parse_source) ?? [:],
+            by_outcome: try c.decode([String: Int].self, forKey: .by_outcome)
+        )
+    }
+}
+
+public struct ObsScreenDwellStat: Codable, Hashable, Sendable {
+    public let screen: String
+    public let impressions: Int
+    public let total_dwell_ms: Int64
+    public let avg_dwell_ms: Double
+}
+
+public struct ObsUXTelemetrySummary: Codable, Hashable, Sendable {
+    public let screen_impressions: [ObsScreenDwellStat]
+    public let funnel_transitions: [String: Int]
+    public let optimistic_total, optimistic_committed, optimistic_rolled_back: Int
+    public let optimistic_rollback_rate: Double
+    public let edge_state_counts, error_by_category, recovery_by_action, capture_dedup_by_outcome: [String: Int]
+    public let settings_change_count: Int
 }
 
 public struct ObsReviewDrillSkillStat: Codable, Hashable, Sendable {
     public let skill: String
-    public let attempt_count: Int
-    public let passed_count: Int
-    public let failed_count: Int
-    public let submitted_count: Int
+    public let attempt_count, passed_count, failed_count, submitted_count: Int
     public let pass_rate: Double
 }
 
 public struct ObsReviewDrillsSummary: Codable, Hashable, Sendable {
-    public let session_total: Int
-    public let session_passed_count: Int
-    public let session_submitted_count: Int
-    public let session_abandoned_count: Int
+    public let session_total, session_passed_count, session_submitted_count, session_abandoned_count: Int
     public let session_by_outcome: [String: Int]
-    public let attempt_total: Int
-    public let attempt_passed_count: Int
-    public let attempt_failed_count: Int
-    public let attempt_submitted_count: Int
+    public let attempt_total, attempt_passed_count, attempt_failed_count, attempt_submitted_count: Int
     public let attempt_pass_rate: Double
     public let attempt_by_skill: [ObsReviewDrillSkillStat]
     public let attempt_fail_reasons: [String: Int]
-    public let recording_total: Int
-    public let recording_success_count: Int
-    public let recording_failed_count: Int
-    public let recording_mic_denied_count: Int
-    public let recording_too_short_count: Int
+    public let recording_total, recording_success_count, recording_failed_count, recording_mic_denied_count, recording_too_short_count: Int
     public let recording_by_outcome: [String: Int]
-    public let sync_count: Int
-    public let grade_batch_count: Int
-    public let grade_passed_count: Int
-    public let grade_retry_count: Int
+    public let sync_count, grade_batch_count, grade_passed_count, grade_retry_count: Int
 }
 
 public struct ObsSummaryReport: Codable, Hashable, Sendable {
@@ -129,34 +157,48 @@ public struct ObsSummaryReport: Codable, Hashable, Sendable {
     public let audio_play_spans: ObsAudioPlaySummary
     public let capture_runs: ObsCaptureRunsSummary
     public let review_drills_summary: ObsReviewDrillsSummary?
+    public let ux_telemetry: ObsUXTelemetrySummary?
 
     public var reviewDrillsSummary: ObsReviewDrillsSummary? { review_drills_summary }
 
     public init(
-        ui_events: ObsUIEventsSummary,
-        audio_play_spans: ObsAudioPlaySummary,
-        capture_runs: ObsCaptureRunsSummary,
-        review_drills_summary: ObsReviewDrillsSummary? = nil
+        ui_events: ObsUIEventsSummary, audio_play_spans: ObsAudioPlaySummary, capture_runs: ObsCaptureRunsSummary,
+        review_drills_summary: ObsReviewDrillsSummary? = nil, ux_telemetry: ObsUXTelemetrySummary? = nil
     ) {
-        self.ui_events = ui_events
-        self.audio_play_spans = audio_play_spans
-        self.capture_runs = capture_runs
-        self.review_drills_summary = review_drills_summary
+        (self.ui_events, self.audio_play_spans, self.capture_runs, self.review_drills_summary, self.ux_telemetry) =
+            (ui_events, audio_play_spans, capture_runs, review_drills_summary, ux_telemetry)
     }
 }
 
 public struct ObsPerfMetricAggregate: Codable, Hashable, Sendable {
-    public let sample_kind: String
-    public let metric_name: String
-    public let unit: String
-    public let latest_ts: String
+    public let sample_kind, metric_name, unit, latest_ts: String
     public let count: Int
-    public let min: Double
-    public let max: Double
-    public let avg: Double
-    public let p50: Double
-    public let p95: Double
-    public let latest: Double
+    public let min, max, avg, p50, p95, p99, latest: Double
+
+    public init(
+        sample_kind: String, metric_name: String, unit: String, latest_ts: String, count: Int,
+        min: Double, max: Double, avg: Double, p50: Double, p95: Double, p99: Double? = nil, latest: Double
+    ) {
+        (self.sample_kind, self.metric_name, self.unit, self.latest_ts, self.count) =
+            (sample_kind, metric_name, unit, latest_ts, count)
+        (self.min, self.max, self.avg, self.p50, self.p95, self.p99, self.latest) =
+            (min, max, avg, p50, p95, p99 ?? p95, latest)
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let p95Val = try c.decode(Double.self, forKey: .p95)
+        self.init(
+            sample_kind: try c.decode(String.self, forKey: .sample_kind),
+            metric_name: try c.decode(String.self, forKey: .metric_name),
+            unit: try c.decode(String.self, forKey: .unit), latest_ts: try c.decode(String.self, forKey: .latest_ts),
+            count: try c.decode(Int.self, forKey: .count),
+            min: try c.decode(Double.self, forKey: .min), max: try c.decode(Double.self, forKey: .max),
+            avg: try c.decode(Double.self, forKey: .avg), p50: try c.decode(Double.self, forKey: .p50),
+            p95: p95Val, p99: try c.decodeIfPresent(Double.self, forKey: .p99) ?? p95Val,
+            latest: try c.decode(Double.self, forKey: .latest)
+        )
+    }
 }
 
 public struct ObsPerfReport: Codable, Hashable, Sendable {
@@ -170,6 +212,50 @@ public struct ObsPerfReport: Codable, Hashable, Sendable {
         try c.encode(by_category, forKey: .by_category)
         try c.encOrNil(live_sample, forKey: .live_sample)
     }
+}
+
+public enum ObsSLOStatus: String, Codable, CaseIterable, Hashable, Sendable {
+    case healthy, warning, critical
+    case noData = "no_data"
+}
+
+public struct ObsSLOCheckResult: Codable, Hashable, Sendable {
+    public let id, title: String
+    public let status: ObsSLOStatus
+    public let observed_summary, target_summary: String
+    public let sample_count: Int
+    public let metric_value: Double?
+}
+
+public struct ObsSLOReport: Codable, Hashable, Sendable {
+    public let evaluated_at: String
+    public let overall_status: ObsSLOStatus
+    public let healthy_count, warning_count, critical_count, no_data_count: Int
+    public let checks: [ObsSLOCheckResult]
+    public let latency_highlights: [ObsPerfMetricAggregate]
+    public let capture_dedup_rate, capture_effective_success_rate, error_rate, optimistic_rollback_rate: Double
+    public let cache_hit_rates: [String: Double]
+    public let dropped_overflow_total, failed_flush_total: Int
+    public let wal_file_bytes: Int64
+    public let obs_row_ratio: Double
+    public let obs_bytes_ratio: Double?
+}
+
+public struct ObsTraceEntry: Codable, Hashable, Sendable {
+    public let source, ts, session_id: String
+    public let span_id, parent_span_id: String?
+    public let name: String
+    public let kind, status: String?
+    public let duration_ms: Double?
+    public let entity_type, entity_id, meta_json: String?
+}
+
+public struct ObsTraceTimeline: Codable, Hashable, Sendable {
+    public let trace_id: String
+    public let entry_count: Int
+    public let started_at, ended_at: String?
+    public let span_count, error_count: Int
+    public let entries: [ObsTraceEntry]
 }
 
 extension DatabaseManager {
@@ -351,20 +437,6 @@ extension DatabaseManager {
         }
     }
 
-    public func fetchLatestCaptureRichnessScore(
-        forFingerprint fingerprint: String, fallbackDraft draft: CaptureDraft? = nil
-    ) throws -> Int? {
-        guard let trimmed = DataDomainUtil.nonEmpty(fingerprint) else { return nil }
-        if let persisted = try fetchPersistedCaptureRichness(forFingerprint: trimmed, fallbackDraft: draft) {
-            return persisted.detailScore
-        }
-        let sql = """
-        SELECT richness_after FROM obs_capture_runs
-        WHERE capture_fingerprint = ? AND richness_after IS NOT NULL ORDER BY ts DESC, id DESC LIMIT 1;
-        """
-        return try performRead { conn in try conn.queryOne(sql, trimmed) { $0.optInt(0) } ?? nil }
-    }
-
     public func pruneOldCleanRawCaptures(olderThanDays: Int = 14, keepLatestClean: Int = 20) throws -> RawCapturePruneResult {
         let clampedDays = max(0, olderThanDays)
         let clampedKeep = max(0, keepLatestClean)
@@ -418,93 +490,59 @@ extension DatabaseManager {
     }
 
     public func pruneObservabilityTables(
-        uiRetentionDays: Int = 90,
-        perfRetentionDays: Int = 90,
-        audioRetentionDays: Int = 180,
-        captureRetentionDays: Int = 180,
-        maxUIEventsRows: Int = 200_000,
-        maxPerfSamplesRows: Int = 200_000,
-        maxAudioSpansRows: Int = 100_000,
-        maxCaptureRunsRows: Int = 50_000,
+        uiRetentionDays: Int = 90, perfRetentionDays: Int = 90,
+        audioRetentionDays: Int = 180, captureRetentionDays: Int = 180,
+        maxUIEventsRows: Int = 200_000, maxPerfSamplesRows: Int = 200_000,
+        maxAudioSpansRows: Int = 100_000, maxCaptureRunsRows: Int = 50_000,
         now: Date = Date()
     ) throws -> ObsPruneResult {
-        func cutoffISO(days: Int) -> String {
+        func cutoffISO(_ days: Int) -> String {
             ObsTimestamp.formatISO8601(now.addingTimeInterval(-Double(max(0, days)) * 86_400.0))
         }
-        let uiCutoff = cutoffISO(days: uiRetentionDays)
-        let perfCutoff = cutoffISO(days: perfRetentionDays)
-        let audioCutoff = cutoffISO(days: audioRetentionDays)
-        let captureCleanCutoff = cutoffISO(days: captureRetentionDays)
-        let captureAnomalousCutoff = cutoffISO(days: max(captureRetentionDays * 2, captureRetentionDays > 0 ? 365 : 0))
+        let uiCut = cutoffISO(uiRetentionDays), perfCut = cutoffISO(perfRetentionDays), audioCut = cutoffISO(audioRetentionDays)
+        let capCleanCut = cutoffISO(captureRetentionDays)
+        let capAnomCut = cutoffISO(max(captureRetentionDays * 2, captureRetentionDays > 0 ? 365 : 0))
 
         return try performObservabilityWrite { conn in
             try inTransaction(on: conn) {
-                func pruneSimpleTable(_ table: String, cutoffTS: String, maxRows: Int) throws -> Int {
-                    var deleted = 0
-                    try conn.exec("DELETE FROM \(table) WHERE ts < ?;", cutoffTS, cacheable: false)
-                    deleted += Int(sqlite3_changes(conn.handle))
-                    let cap = max(0, maxRows)
+                func pruneSimple(_ table: String, cutoff: String, maxRows: Int) throws -> Int {
+                    try conn.exec("DELETE FROM \(table) WHERE ts < ?;", cutoff, cacheable: false)
+                    var deleted = Int(sqlite3_changes(conn.handle))
                     let total = Int(try conn.queryInt64("SELECT COUNT(*) FROM \(table);", cacheable: false) ?? 0)
-                    if total > cap {
-                        let excess = total - cap
-                        try conn.exec(
-                            "DELETE FROM \(table) WHERE id IN (SELECT id FROM \(table) ORDER BY ts ASC, id ASC LIMIT ?);",
-                            excess, cacheable: false
-                        )
+                    let excess = total - max(0, maxRows)
+                    if excess > 0 {
+                        try conn.exec("DELETE FROM \(table) WHERE id IN (SELECT id FROM \(table) ORDER BY ts ASC, id ASC LIMIT ?);", excess, cacheable: false)
                         deleted += Int(sqlite3_changes(conn.handle))
                     }
                     return deleted
                 }
 
-                let uiDeleted = try pruneSimpleTable("obs_ui_events", cutoffTS: uiCutoff, maxRows: maxUIEventsRows)
-                let perfDeleted = try pruneSimpleTable("obs_perf_samples", cutoffTS: perfCutoff, maxRows: maxPerfSamplesRows)
-                let audioDeleted = try pruneSimpleTable("obs_audio_play_spans", cutoffTS: audioCutoff, maxRows: maxAudioSpansRows)
+                let uiDeleted = try pruneSimple("obs_ui_events", cutoff: uiCut, maxRows: maxUIEventsRows)
+                let perfDeleted = try pruneSimple("obs_perf_samples", cutoff: perfCut, maxRows: maxPerfSamplesRows)
+                let audioDeleted = try pruneSimple("obs_audio_play_spans", cutoff: audioCut, maxRows: maxAudioSpansRows)
 
-                var captureDeleted = 0
-                let cleanCondition = """
-                outcome IN ('saved', 'skipped_duplicate')
-                AND (error_code IS NULL OR TRIM(error_code) = '')
-                AND NOT \(Self.obsAnomalousPredicateSQL)
-                AND NOT \(Self.obsRegressionPredicateSQL)
+                let cleanCond = """
+                outcome IN ('saved', 'skipped_duplicate') AND (error_code IS NULL OR TRIM(error_code) = '')
+                AND NOT \(Self.obsAnomalousPredicateSQL) AND NOT \(Self.obsRegressionPredicateSQL)
                 """
-                try conn.exec(
-                    "DELETE FROM obs_capture_runs WHERE ts < ? AND \(cleanCondition);",
-                    captureCleanCutoff, cacheable: false
-                )
-                captureDeleted += Int(sqlite3_changes(conn.handle))
-
+                try conn.exec("DELETE FROM obs_capture_runs WHERE ts < ? AND \(cleanCond);", capCleanCut, cacheable: false)
+                var capDeleted = Int(sqlite3_changes(conn.handle))
                 if captureRetentionDays > 0 {
-                    try conn.exec(
-                        "DELETE FROM obs_capture_runs WHERE ts < ? AND NOT (\(cleanCondition));",
-                        captureAnomalousCutoff, cacheable: false
-                    )
-                    captureDeleted += Int(sqlite3_changes(conn.handle))
+                    try conn.exec("DELETE FROM obs_capture_runs WHERE ts < ? AND NOT (\(cleanCond));", capAnomCut, cacheable: false)
+                    capDeleted += Int(sqlite3_changes(conn.handle))
                 }
-
-                let capRuns = max(0, maxCaptureRunsRows)
-                let totalRuns = Int(try conn.queryInt64("SELECT COUNT(*) FROM obs_capture_runs;", cacheable: false) ?? 0)
-                if totalRuns > capRuns {
-                    let excess = totalRuns - capRuns
+                let excessRuns = Int(try conn.queryInt64("SELECT COUNT(*) FROM obs_capture_runs;", cacheable: false) ?? 0) - max(0, maxCaptureRunsRows)
+                if excessRuns > 0 {
                     try conn.exec(
-                        """
-                        DELETE FROM obs_capture_runs WHERE id IN (
-                            SELECT id FROM obs_capture_runs
-                            ORDER BY CASE WHEN \(cleanCondition) THEN 0 ELSE 1 END ASC, ts ASC, id ASC
-                            LIMIT ?
-                        );
-                        """,
-                        excess, cacheable: false
+                        "DELETE FROM obs_capture_runs WHERE id IN (SELECT id FROM obs_capture_runs ORDER BY CASE WHEN \(cleanCond) THEN 0 ELSE 1 END ASC, ts ASC, id ASC LIMIT ?);",
+                        excessRuns, cacheable: false
                     )
-                    captureDeleted += Int(sqlite3_changes(conn.handle))
+                    capDeleted += Int(sqlite3_changes(conn.handle))
                 }
-
-                let total = uiDeleted + perfDeleted + audioDeleted + captureDeleted
                 return ObsPruneResult(
-                    ui_events_deleted: uiDeleted,
-                    perf_samples_deleted: perfDeleted,
-                    audio_spans_deleted: audioDeleted,
-                    capture_runs_deleted: captureDeleted,
-                    total_deleted: total
+                    ui_events_deleted: uiDeleted, perf_samples_deleted: perfDeleted,
+                    audio_spans_deleted: audioDeleted, capture_runs_deleted: capDeleted,
+                    total_deleted: uiDeleted + perfDeleted + audioDeleted + capDeleted
                 )
             }
         }
@@ -544,42 +582,89 @@ extension DatabaseManager {
         """
     }
 
-    private static func decodeLegacyCaptureMeta(_ raw: String?) -> [String: Any]? {
-        guard let text = DataDomainUtil.nonEmpty(raw),
-              let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              !obj.isEmpty
-        else { return nil }
-        return obj
+    private struct ObsSQLFilters {
+        let clauses: [String]
+        let values: [String]
+
+        init(since: String? = nil, until: String? = nil, sessionID: String? = nil, extra: [(String, String?)] = []) {
+            var pairs: [(String, String)] = []
+            if let v = DataDomainUtil.nonEmpty(since) { pairs.append(("ts >= ?", v)) }
+            if let v = DataDomainUtil.nonEmpty(until) { pairs.append(("ts <= ?", v)) }
+            if let v = DataDomainUtil.nonEmpty(sessionID) { pairs.append(("session_id = ?", v)) }
+            for (clause, raw) in extra {
+                if let v = DataDomainUtil.nonEmpty(raw) { pairs.append((clause, v)) }
+            }
+            clauses = pairs.map(\.0)
+            values = pairs.map(\.1)
+        }
+
+        var whereClause: String { clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ") }
+        var andPrefix: String { clauses.isEmpty ? "WHERE " : "WHERE " + clauses.joined(separator: " AND ") + " AND " }
     }
 
-    private static func legacyMetaString(_ meta: [String: Any]?, key: String) -> String? {
-        guard let val = meta?[key] else { return nil }
-        if let s = val as? String { return DataDomainUtil.nonEmpty(s) }
-        if let n = val as? NSNumber { return DataDomainUtil.nonEmpty(n.stringValue) }
-        return nil
-    }
+    private struct ObsMetaDict {
+        let raw: [String: Any]
 
-    private static func legacyMetaInt64(_ meta: [String: Any]?, key: String) -> Int64? {
-        guard let val = meta?[key] else { return nil }
-        if let n = val as? NSNumber { return n.int64Value }
-        if let s = val as? String { return Int64(DataDomainUtil.trimWS(s)) }
-        return nil
+        init?(_ text: String?) {
+            guard let t = DataDomainUtil.nonEmpty(text), t.first == "{",
+                  let data = t.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  !obj.isEmpty
+            else { return nil }
+            raw = obj
+        }
+
+        func str(_ keys: String...) -> String? {
+            for key in keys {
+                guard let val = raw[key] else { continue }
+                if let s = val as? String, let ne = DataDomainUtil.nonEmpty(s) { return ne }
+                if let n = val as? NSNumber, let ne = DataDomainUtil.nonEmpty(n.stringValue) { return ne }
+            }
+            return nil
+        }
+
+        func int(_ keys: String...) -> Int? {
+            for key in keys {
+                guard let val = raw[key] else { continue }
+                if let n = val as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
+                if let s = val as? String, let v = Int(s.trimmed) { return v }
+            }
+            return nil
+        }
+
+        func int64(_ key: String) -> Int64? {
+            guard let val = raw[key] else { return nil }
+            if let n = val as? NSNumber { return n.int64Value }
+            if let s = val as? String { return Int64(DataDomainUtil.trimWS(s)) }
+            return nil
+        }
+
+        func bool(_ key: String) -> Bool? {
+            guard let val = raw[key] else { return nil }
+            if let b = val as? Bool { return b }
+            if let n = val as? NSNumber { return n.intValue != 0 }
+            if let s = val as? String {
+                switch s.trimmed.lowercased() {
+                case "1", "true", "yes", "passed", "pass": return true
+                case "0", "false", "no", "failed", "fail": return false
+                default: return nil
+                }
+            }
+            return nil
+        }
     }
 
     private static func readCaptureRunRow(_ r: SQLiteRow) -> ObsCaptureRunRecord {
         let metaJSON = r.optStr(19)
-        var savedLogID = r.optI64(20)
-        var targetTable = DataDomainUtil.nonEmpty(r.optStr(21))
-        var attemptGroupID = DataDomainUtil.nonEmpty(r.optStr(22))
-        var parseSource = DataDomainUtil.nonEmpty(r.optStr(23))
+        var savedLogID = r.optI64(20), targetTable = DataDomainUtil.nonEmpty(r.optStr(21))
+        var attemptGroupID = DataDomainUtil.nonEmpty(r.optStr(22)), parseSource = DataDomainUtil.nonEmpty(r.optStr(23))
         if (savedLogID == nil || targetTable == nil || attemptGroupID == nil || parseSource == nil),
-           let legacyMeta = decodeLegacyCaptureMeta(metaJSON)
+           let meta = ObsMetaDict(metaJSON)
         {
-            if savedLogID == nil { savedLogID = legacyMetaInt64(legacyMeta, key: "saved_log_id") }
-            if targetTable == nil { targetTable = legacyMetaString(legacyMeta, key: "target_table") }
-            if attemptGroupID == nil { attemptGroupID = legacyMetaString(legacyMeta, key: "attempt_group_id") }
-            if parseSource == nil { parseSource = legacyMetaString(legacyMeta, key: "parse_source") }
+            savedLogID = savedLogID ?? meta.int64("saved_log_id")
+            targetTable = targetTable ?? meta.str("target_table")
+            attemptGroupID = attemptGroupID ?? meta.str("attempt_group_id")
+            parseSource = parseSource ?? meta.str("parse_source")
         }
         return ObsCaptureRunRecord(
             id: r.i64(0), run_id: r.str(1), session_id: r.str(2), ts: r.str(3), source_url: r.str(4),
@@ -597,49 +682,31 @@ extension DatabaseManager {
         limit: Int = 100, sinceTS: String? = nil, untilTS: String? = nil, sessionID: String? = nil
     ) throws -> ObsCaptureAuditReport {
         let clampedLimit = max(1, min(limit, 5000))
-        let filters: [(String, String)] = [
-            DataDomainUtil.nonEmpty(sinceTS).map { ("ts >= ?", $0) },
-            DataDomainUtil.nonEmpty(untilTS).map { ("ts <= ?", $0) },
-            DataDomainUtil.nonEmpty(sessionID).map { ("session_id = ?", $0) },
-        ].compactMap { $0 }
-        let baseWhere = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
-        let issueWhere = filters.isEmpty
-            ? "WHERE \(Self.obsIssuePredicateSQL)"
-            : "WHERE \(filters.map(\.0).joined(separator: " AND ")) AND \(Self.obsIssuePredicateSQL)"
-        let filterVals = filters.map(\.1)
-
+        let f = ObsSQLFilters(since: sinceTS, until: untilTS, sessionID: sessionID)
         return try performRead { conn in
             let hasV81 = hasV81CaptureRunColumnsUnlocked(on: conn)
             let statsSQL = """
-            SELECT outcome,
-                   COUNT(*),
+            SELECT outcome, COUNT(*),
                    SUM(CASE WHEN \(Self.obsAnomalousPredicateSQL) THEN 1 ELSE 0 END),
                    SUM(CASE WHEN \(Self.obsRegressionPredicateSQL) THEN 1 ELSE 0 END),
                    SUM(CASE WHEN \(Self.obsIssuePredicateSQL) THEN 1 ELSE 0 END)
-            FROM obs_capture_runs \(baseWhere)
-            GROUP BY outcome;
+            FROM obs_capture_runs \(f.whereClause) GROUP BY outcome;
             """
-            var totalScanned = 0
-            var totalIssues = 0
-            var anomalous = 0
-            var regressions = 0
-            var counts: [String: Int] = [:]
-            try conn.forEachRow(statsSQL, filterVals, cacheable: false) { r in
-                let outcome = r.str(0)
+            var totalScanned = 0, totalIssues = 0, anomalous = 0, regressions = 0, counts: [String: Int] = [:]
+            try conn.forEachRow(statsSQL, f.values, cacheable: false) { r in
                 let cnt = r.i(1)
-                counts[outcome] = cnt
+                counts[r.str(0)] = cnt
                 totalScanned += cnt
                 anomalous += r.i(2)
                 regressions += r.i(3)
                 totalIssues += r.i(4)
             }
-
             let issuesSQL = """
             SELECT \(Self.captureRunSelectColumnsSQL(hasV81: hasV81))
-            FROM obs_capture_runs \(issueWhere)
+            FROM obs_capture_runs \(f.andPrefix)\(Self.obsIssuePredicateSQL)
             ORDER BY ts DESC, id DESC LIMIT ?;
             """
-            let issues = try conn.queryRows(issuesSQL, filterVals, clampedLimit, cacheable: false, map: Self.readCaptureRunRow)
+            let issues = try conn.queryRows(issuesSQL, f.values, clampedLimit, cacheable: false, map: Self.readCaptureRunRow)
             return ObsCaptureAuditReport(
                 total_runs_scanned: totalScanned, issue_count: totalIssues,
                 parse_error_count: counts[ObsCaptureOutcome.parseError.rawValue, default: 0],
@@ -654,147 +721,69 @@ extension DatabaseManager {
         sinceTS: String? = nil, untilTS: String? = nil, sessionID: String? = nil, topLimit: Int = 10
     ) throws -> ObsSummaryReport {
         let clampedTop = max(1, min(topLimit, 200))
-        let filters: [(String, String)] = [
-            DataDomainUtil.nonEmpty(sinceTS).map { ("ts >= ?", $0) },
-            DataDomainUtil.nonEmpty(untilTS).map { ("ts <= ?", $0) },
-            DataDomainUtil.nonEmpty(sessionID).map { ("session_id = ?", $0) },
-        ].compactMap { $0 }
-        let whereClause = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
-        let andPrefix = filters.isEmpty ? "WHERE " : "WHERE " + filters.map(\.0).joined(separator: " AND ") + " AND "
-        let filterVals = filters.map(\.1)
+        let f = ObsSQLFilters(since: sinceTS, until: untilTS, sessionID: sessionID)
 
         return try performRead { conn in
-            // 1. UI Events (SQL GROUP BY pushdown)
-            var totalUI = 0
-            var byEventType: [String: Int] = [:]
+            var totalUI = 0, byEventType: [String: Int] = [:]
             try conn.forEachRow(
-                "SELECT event_type, COUNT(*) FROM obs_ui_events \(whereClause) GROUP BY event_type;",
-                filterVals, cacheable: false
+                "SELECT event_type, COUNT(*) FROM obs_ui_events \(f.whereClause) GROUP BY event_type;",
+                f.values, cacheable: false
             ) { r in
                 let cnt = r.i(1)
                 byEventType[r.str(0)] = cnt
                 totalUI += cnt
             }
-
             let sessionCount = Int(try conn.queryInt64(
-                "SELECT COUNT(DISTINCT session_id) FROM obs_ui_events \(whereClause);",
-                filterVals, cacheable: false
+                "SELECT COUNT(DISTINCT session_id) FROM obs_ui_events \(f.whereClause);", f.values, cacheable: false
             ) ?? 0)
-
             let recentSessions = try conn.queryRows(
                 """
-                SELECT session_id, MIN(ts), MAX(ts), COUNT(*)
-                FROM obs_ui_events \(whereClause)
-                GROUP BY session_id
-                ORDER BY MAX(ts) DESC, session_id ASC
-                LIMIT ?;
-                """,
-                filterVals, clampedTop, cacheable: false
-            ) { r in
-                ObsSessionSummary(session_id: r.str(0), first_ts: r.str(1), last_ts: r.str(2), event_count: r.i(3))
-            }
+                SELECT session_id, MIN(ts), MAX(ts), COUNT(*) FROM obs_ui_events \(f.whereClause)
+                GROUP BY session_id ORDER BY MAX(ts) DESC, session_id ASC LIMIT ?;
+                """, f.values, clampedTop, cacheable: false
+            ) { ObsSessionSummary(session_id: $0.str(0), first_ts: $0.str(1), last_ts: $0.str(2), event_count: $0.i(3)) }
 
-            let topTests = try conn.queryRows(
+            func topEntities(defaultType: String, predicate: String, preferOpenCount: Bool = false) throws -> [ObsEntityCount] {
+                let countSelect = preferOpenCount
+                    ? "CASE WHEN SUM(CASE WHEN event_type = 'test_open' THEN 1 ELSE 0 END) > 0 THEN SUM(CASE WHEN event_type = 'test_open' THEN 1 ELSE 0 END) ELSE COUNT(*) END"
+                    : "COUNT(*)"
+                let sql = """
+                SELECT entity_id, COALESCE(NULLIF(MIN(NULLIF(entity_type, '')), ''), '\(defaultType)'),
+                       \(countSelect) AS cnt, SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
+                FROM obs_ui_events \(f.andPrefix)\(predicate) AND entity_id IS NOT NULL AND entity_id != ''
+                GROUP BY entity_id ORDER BY cnt DESC, total_dur DESC, entity_id ASC LIMIT ?;
                 """
-                SELECT entity_id,
-                       COALESCE(NULLIF(MIN(NULLIF(entity_type, '')), ''), 'test') AS resolved_type,
-                       SUM(CASE WHEN event_type = 'test_open' THEN 1 ELSE 0 END) AS open_cnt,
-                       COUNT(*) AS fallback_cnt,
-                       SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
-                FROM obs_ui_events
-                \(andPrefix)event_type IN ('test_open', 'test_leave')
-                  AND entity_id IS NOT NULL AND entity_id != ''
-                GROUP BY entity_id
-                ORDER BY (CASE WHEN open_cnt > 0 THEN open_cnt ELSE fallback_cnt END) DESC, total_dur DESC, entity_id ASC
-                LIMIT ?;
-                """,
-                filterVals, clampedTop, cacheable: false
-            ) { r in
-                let openCnt = r.i(2)
-                return ObsEntityCount(
-                    entity_type: r.str(1), entity_id: r.str(0),
-                    count: openCnt > 0 ? openCnt : r.i(3), total_duration_ms: r.i64(4)
-                )
+                return try conn.queryRows(sql, f.values, clampedTop, cacheable: false) {
+                    ObsEntityCount(entity_type: $0.str(1), entity_id: $0.str(0), count: $0.i(2), total_duration_ms: $0.i64(3))
+                }
             }
+            let topTests = try topEntities(defaultType: "test", predicate: "event_type IN ('test_open', 'test_leave')", preferOpenCount: true)
+            let topQuestions = try topEntities(defaultType: "question", predicate: "event_type = 'question_click'")
+            let topClips = try topEntities(defaultType: "clip", predicate: "event_type IN ('clip_open', 'clip_recall')")
 
-            let topQuestions = try conn.queryRows(
-                """
-                SELECT entity_id,
-                       COALESCE(NULLIF(MIN(NULLIF(entity_type, '')), ''), 'question') AS resolved_type,
-                       COUNT(*) AS cnt,
-                       SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
-                FROM obs_ui_events
-                \(andPrefix)event_type = 'question_click'
-                  AND entity_id IS NOT NULL AND entity_id != ''
-                GROUP BY entity_id
-                ORDER BY cnt DESC, total_dur DESC, entity_id ASC
-                LIMIT ?;
-                """,
-                filterVals, clampedTop, cacheable: false
-            ) { r in
-                ObsEntityCount(entity_type: r.str(1), entity_id: r.str(0), count: r.i(2), total_duration_ms: r.i64(3))
-            }
-
-            let topClips = try conn.queryRows(
-                """
-                SELECT entity_id,
-                       COALESCE(NULLIF(MIN(NULLIF(entity_type, '')), ''), 'clip') AS resolved_type,
-                       COUNT(*) AS cnt,
-                       SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END) AS total_dur
-                FROM obs_ui_events
-                \(andPrefix)event_type IN ('clip_open', 'clip_recall')
-                  AND entity_id IS NOT NULL AND entity_id != ''
-                GROUP BY entity_id
-                ORDER BY cnt DESC, total_dur DESC, entity_id ASC
-                LIMIT ?;
-                """,
-                filterVals, clampedTop, cacheable: false
-            ) { r in
-                ObsEntityCount(entity_type: r.str(1), entity_id: r.str(0), count: r.i(2), total_duration_ms: r.i64(3))
-            }
-
-            // 2. Audio Play Spans (SQL GROUP BY + batched WHERE log_id IN (...) eliminating N+1)
-            var totalSpans = 0
-            var totalPlayed = 0.0
+            var totalSpans = 0, totalPlayed = 0.0
             var triggersByLogPart: [PairKey<Int64, Int>: [String: Int]] = [:]
             try conn.forEachRow(
-                """
-                SELECT log_id, part_index, trigger, COUNT(*)
-                FROM obs_audio_play_spans \(whereClause)
-                GROUP BY log_id, part_index, trigger;
-                """,
-                filterVals, cacheable: false
-            ) { r in
-                let key = PairKey(a: r.i64(0), b: r.i(1))
-                triggersByLogPart[key, default: [:]][r.str(2)] = r.i(3)
-            }
+                "SELECT log_id, part_index, trigger, COUNT(*) FROM obs_audio_play_spans \(f.whereClause) GROUP BY log_id, part_index, trigger;",
+                f.values, cacheable: false
+            ) { triggersByLogPart[PairKey(a: $0.i64(0), b: $0.i(1)), default: [:]][$0.str(2)] = $0.i(3) }
 
             var logIds = Set<Int64>()
             let perLogPart: [ObsAudioLogPartStat] = try conn.queryRows(
                 """
                 SELECT log_id, part_index, COUNT(*),
-                       SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END),
-                       AVG(playback_rate)
-                FROM obs_audio_play_spans \(whereClause)
-                GROUP BY log_id, part_index
-                ORDER BY COUNT(*) DESC,
-                         SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END) DESC,
-                         log_id ASC, part_index ASC;
-                """,
-                filterVals, cacheable: false
+                       SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END), AVG(playback_rate)
+                FROM obs_audio_play_spans \(f.whereClause) GROUP BY log_id, part_index
+                ORDER BY COUNT(*) DESC, SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END) DESC, log_id ASC, part_index ASC;
+                """, f.values, cacheable: false
             ) { r in
-                let logId = r.i64(0)
-                let part = r.i(1)
-                let cnt = r.i(2)
-                let played = r.dbl(3)
-                let avgRate = r.dbl(4)
+                let logId = r.i64(0), part = r.i(1), cnt = r.i(2), played = r.dbl(3)
                 totalSpans += cnt
                 totalPlayed += played
                 logIds.insert(logId)
                 return ObsAudioLogPartStat(
                     log_id: logId, part_index: part, span_count: cnt,
-                    total_played_sec: Self.roundScale(played),
-                    avg_playback_rate: Self.roundScale(cnt > 0 ? avgRate : 1.0),
+                    total_played_sec: Self.roundScale(played), avg_playback_rate: Self.roundScale(cnt > 0 ? r.dbl(4) : 1.0),
                     triggers: triggersByLogPart[PairKey(a: logId, b: part)] ?? [:]
                 )
             }
@@ -803,45 +792,41 @@ extension DatabaseManager {
             if !logIds.isEmpty {
                 var blocksByLogPart: [PairKey<Int64, Int>: [ContentBlock]] = [:]
                 let sortedIds = logIds.sorted()
-                var offset = 0
-                while offset < sortedIds.count {
+                for offset in stride(from: 0, to: sortedIds.count, by: 500) {
                     let chunk = Array(sortedIds[offset..<min(offset + 500, sortedIds.count)])
-                    offset += chunk.count
-                    let placeholders = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
+                    let ph = Array(repeating: "?", count: chunk.count).joined(separator: ", ")
                     let matSQL = """
-                    SELECT log_id, part, content_blocks_json
-                    FROM practice_materials
-                    WHERE log_id IN (\(placeholders))
-                      AND content_blocks_json IS NOT NULL AND content_blocks_json NOT IN ('', '[]');
+                    SELECT log_id, part, content_blocks_json FROM practice_materials
+                    WHERE log_id IN (\(ph)) AND content_blocks_json IS NOT NULL AND content_blocks_json NOT IN ('', '[]');
                     """
                     try conn.forEachRow(matSQL, chunk, cacheable: false) { r in
                         let decoded = PracticeMaterial.decodeContentBlocks(from: r.str(2))
-                        if !decoded.isEmpty {
-                            blocksByLogPart[PairKey(a: r.i64(0), b: r.i(1))] = decoded
-                        }
+                        if !decoded.isEmpty { blocksByLogPart[PairKey(a: r.i64(0), b: r.i(1))] = decoded }
                     }
                 }
                 if !blocksByLogPart.isEmpty {
                     var rangesByLogPart: [PairKey<Int64, Int>: [(Double, Double)]] = [:]
                     try conn.forEachRow(
-                        "SELECT log_id, part_index, start_sec, end_sec FROM obs_audio_play_spans \(whereClause);",
-                        filterVals, cacheable: false
+                        "SELECT log_id, part_index, start_sec, end_sec FROM obs_audio_play_spans \(f.whereClause);",
+                        f.values, cacheable: false
                     ) { r in
                         let key = PairKey(a: r.i64(0), b: r.i(1))
-                        guard blocksByLogPart[key] != nil else { return }
-                        rangesByLogPart[key, default: []].append((r.dbl(2), r.dbl(3)))
+                        if blocksByLogPart[key] != nil { rangesByLogPart[key, default: []].append((r.dbl(2), r.dbl(3))) }
                     }
                     for (key, ranges) in rangesByLogPart {
-                        guard let blocks = blocksByLogPart[key] else { continue }
-                        for block in blocks {
+                        for block in blocksByLogPart[key] ?? [] {
                             guard let bStart = block.startSec, let bEnd = block.endSec, bEnd > bStart else { continue }
-                            let overlaps = ranges.map { min($0.1, bEnd) - max($0.0, bStart) }.filter { $0 > 0 }
-                            guard !overlaps.isEmpty else { continue }
+                            var hitCount = 0, overlapSum = 0.0
+                            for (rs, re) in ranges {
+                                let ov = min(re, bEnd) - max(rs, bStart)
+                                if ov > 0 { hitCount += 1; overlapSum += ov }
+                            }
+                            guard hitCount > 0 else { continue }
                             let t = block.text.trimmed
                             blockHeats.append(ObsTranscriptBlockHeat(
-                                log_id: key.a, part_index: key.b, hit_count: overlaps.count, block_id: block.id, label: block.label,
+                                log_id: key.a, part_index: key.b, hit_count: hitCount, block_id: block.id, label: block.label,
                                 text_preview: t.count > 120 ? String(t.prefix(120)) + "..." : t,
-                                start_sec: bStart, end_sec: bEnd, total_overlap_sec: Self.roundScale(overlaps.reduce(0, +))
+                                start_sec: bStart, end_sec: bEnd, total_overlap_sec: Self.roundScale(overlapSum)
                             ))
                         }
                     }
@@ -852,52 +837,35 @@ extension DatabaseManager {
                     > ($1.hit_count, $1.total_overlap_sec, $0.log_id, $0.part_index, $0.start_sec)
             }.prefix(clampedTop))
 
-            // 3. Capture Runs (dedup by attempt_group_id, split dismissed/fallback, exclude 0ms for avg/p50/p95)
             let hasV81 = hasV81CaptureRunColumnsUnlocked(on: conn)
-            let groupCol = hasV81 ? "attempt_group_id" : "NULL"
-            let parseSrcCol = hasV81 ? "parse_source" : "NULL"
             let runsSQL = """
             SELECT run_id, outcome, parse_ms, media_ms, db_ms, error_code, anomalies_json, meta_json,
-                   \(groupCol), \(parseSrcCol)
-            FROM obs_capture_runs \(whereClause);
+                   \(hasV81 ? "attempt_group_id, parse_source" : "NULL, NULL")
+            FROM obs_capture_runs \(f.whereClause);
             """
-
-            var totalRuns = 0
-            var byOutcome: [String: Int] = [:]
-            var snapshotFallbackCount = 0
-            var domFallbackCount = 0
-            var parseVals: [Double] = []
-            var mediaVals: [Double] = []
-            var dbVals: [Double] = []
+            var totalRuns = 0, byOutcome: [String: Int] = [:], byParseSource: [String: Int] = [:]
+            var snapshotFallbackCount = 0, domFallbackCount = 0
+            var parseVals: [Double] = [], mediaVals: [Double] = [], dbVals: [Double] = []
             var groupStates: [String: (hasSuccess: Bool, hasFailure: Bool)] = [:]
 
-            try conn.forEachRow(runsSQL, filterVals, cacheable: false) { r in
+            try conn.forEachRow(runsSQL, f.values, cacheable: false) { r in
                 totalRuns += 1
-                let runId = r.str(0)
-                let outcomeStr = r.str(1)
-                let parseMs = r.dbl(2)
-                let mediaMs = r.dbl(3)
-                let dbMs = r.dbl(4)
-                let errorCode = r.optStr(5) ?? ""
-                let anomaliesJSON = r.optStr(6) ?? ""
-                let metaJSON = r.optStr(7) ?? ""
-                let colGroup = DataDomainUtil.nonEmpty(r.optStr(8))
-                let colParseSource = DataDomainUtil.nonEmpty(r.optStr(9))
-                let legacyMeta = (colGroup == nil || colParseSource == nil) ? Self.decodeLegacyCaptureMeta(metaJSON) : nil
-                let attemptGroup = colGroup ?? Self.legacyMetaString(legacyMeta, key: "attempt_group_id") ?? runId
-                let parseSource = colParseSource ?? Self.legacyMetaString(legacyMeta, key: "parse_source")
+                let runId = r.str(0), outcomeStr = r.str(1)
+                let parseMs = r.dbl(2), mediaMs = r.dbl(3), dbMs = r.dbl(4)
+                let colGroup = DataDomainUtil.nonEmpty(r.optStr(8)), colParseSource = DataDomainUtil.nonEmpty(r.optStr(9))
+                let meta = (colGroup == nil || colParseSource == nil) ? ObsMetaDict(r.optStr(7)) : nil
+                let attemptGroup = colGroup ?? meta?.str("attempt_group_id") ?? runId
+                let parseSource = colParseSource ?? meta?.str("parse_source")
 
                 byOutcome[outcomeStr, default: 0] += 1
-                if errorCode == "snapshot_fallback" || anomaliesJSON.contains("\"snapshot_fallback\"") {
+                if let parseSource { byParseSource[parseSource, default: 0] += 1 }
+                if (r.optStr(5) ?? "") == "snapshot_fallback" || (r.optStr(6) ?? "").contains("\"snapshot_fallback\"") {
                     snapshotFallbackCount += 1
                 }
-                if parseSource == "dom_fallback" {
-                    domFallbackCount += 1
-                }
+                if parseSource == "dom_fallback" { domFallbackCount += 1 }
                 if parseMs > 0 && parseMs.isFinite { parseVals.append(parseMs) }
                 if mediaMs > 0 && mediaMs.isFinite { mediaVals.append(mediaMs) }
                 if dbMs > 0 && dbMs.isFinite { dbVals.append(dbMs) }
-
                 if let parsedOutcome = ObsCaptureOutcome(rawValue: outcomeStr) {
                     var st = groupStates[attemptGroup] ?? (false, false)
                     if parsedOutcome == .saved || parsedOutcome == .upgraded { st.hasSuccess = true }
@@ -907,74 +875,61 @@ extension DatabaseManager {
             }
 
             func oc(_ o: ObsCaptureOutcome) -> Int { byOutcome[o.rawValue, default: 0] }
-            let ok = oc(.saved) + oc(.upgraded)
-            let dup = oc(.skippedDuplicate)
-            let fail = oc(.incomplete) + oc(.parseError) + oc(.mediaFailed)
-            let dismissed = oc(.userDismissed)
-            let totalD = Double(totalRuns)
-
-            var effectiveOkGroups = 0
-            var effectiveFailGroups = 0
-            for (_, st) in groupStates {
-                if st.hasSuccess { effectiveOkGroups += 1 }
-                else if st.hasFailure { effectiveFailGroups += 1 }
+            let ok = oc(.saved) + oc(.upgraded), dup = oc(.skippedDuplicate), fail = oc(.incomplete) + oc(.parseError) + oc(.mediaFailed)
+            var effectiveOk = 0, effectiveFail = 0
+            for st in groupStates.values {
+                if st.hasSuccess { effectiveOk += 1 } else if st.hasFailure { effectiveFail += 1 }
             }
-            let effectiveDenom = effectiveOkGroups + effectiveFailGroups
+            let effectiveDenom = effectiveOk + effectiveFail
 
-            func timingStats(_ values: [Double]) -> (avg: Double, p50: Double, p95: Double) {
-                guard !values.isEmpty else { return (0, 0, 0) }
-                let sorted = values.sorted()
-                let avg = sorted.reduce(0.0, +) / Double(sorted.count)
+            func timingStats(_ values: [Double]) -> (avg: Double, p50: Double, p95: Double, p99: Double) {
+                guard !values.isEmpty else { return (0, 0, 0, 0) }
+                let s = values.sorted()
                 return (
-                    Self.roundScale(avg),
-                    Self.roundScale(Self.percentile(sorted, p: 0.50)),
-                    Self.roundScale(Self.percentile(sorted, p: 0.95))
+                    Self.roundScale(s.reduce(0.0, +) / Double(s.count)),
+                    Self.roundScale(Self.percentile(s, p: 0.50)),
+                    Self.roundScale(Self.percentile(s, p: 0.95)),
+                    Self.roundScale(Self.percentile(s, p: 0.99))
                 )
             }
-            let pStat = timingStats(parseVals)
-            let mStat = timingStats(mediaVals)
-            let dStat = timingStats(dbVals)
-
-            // 4. Review Drills, Audio Recording & AGY Grading Telemetry (only queried when drill/recording UI events exist)
-            let reviewDrillsSummary: ObsReviewDrillsSummary?
-            let hasDrillTelemetry = (byEventType[ObsUIEventType.drillSession.rawValue, default: 0]
-                + byEventType[ObsUIEventType.drillAttempt.rawValue, default: 0]
-                + byEventType[ObsUIEventType.audioRecording.rawValue, default: 0]
-                + byEventType[Self.legacySpeechRecognitionEventType, default: 0]
-                + byEventType[ObsUIEventType.drillSync.rawValue, default: 0]
-                + byEventType[ObsUIEventType.drillGrade.rawValue, default: 0]) > 0
-            if hasDrillTelemetry {
-                reviewDrillsSummary = try Self.fetchReviewDrillsSummaryUnlocked(
-                    andPrefix: andPrefix, filterVals: filterVals, on: conn
-                )
-            } else {
-                reviewDrillsSummary = nil
-            }
+            let pStat = timingStats(parseVals), mStat = timingStats(mediaVals), dStat = timingStats(dbVals)
+            let drillKeys = [
+                ObsUIEventType.drillSession.rawValue, ObsUIEventType.drillAttempt.rawValue,
+                ObsUIEventType.audioRecording.rawValue, Self.legacySpeechRecognitionEventType,
+                ObsUIEventType.drillSync.rawValue, ObsUIEventType.drillGrade.rawValue,
+            ]
+            let uxKeys: [ObsUIEventType] = [
+                .screenImpression, .funnelTransition, .optimisticUpdate, .edgeState,
+                .errorRecovery, .captureDedup, .settingsChange, .uiError,
+            ]
+            let reviewDrillsSummary = drillKeys.contains { byEventType[$0, default: 0] > 0 }
+                ? try Self.fetchReviewDrillsSummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, on: conn) : nil
+            let uxTelemetry = uxKeys.contains { byEventType[$0.rawValue, default: 0] > 0 }
+                ? try Self.fetchUXTelemetrySummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, topLimit: clampedTop, on: conn) : nil
 
             return ObsSummaryReport(
                 ui_events: ObsUIEventsSummary(
                     total_events: totalUI, session_count: sessionCount, by_event_type: byEventType,
-                    top_tests: topTests, top_questions: topQuestions,
-                    top_clips: topClips, recent_sessions: recentSessions
+                    top_tests: topTests, top_questions: topQuestions, top_clips: topClips, recent_sessions: recentSessions
                 ),
                 audio_play_spans: ObsAudioPlaySummary(
                     total_spans: totalSpans, total_played_sec: Self.roundScale(totalPlayed),
                     per_log_part: perLogPart, transcript_block_heat: topHeat
                 ),
                 capture_runs: ObsCaptureRunsSummary(
-                    total_runs: totalRuns, success_count: ok, skipped_duplicate_count: dup,
-                    failure_count: fail, cancelled_count: oc(.cancelledSuperseded),
-                    user_dismissed_count: dismissed, snapshot_fallback_count: snapshotFallbackCount,
-                    dom_fallback_count: domFallbackCount, attempt_group_count: groupStates.count,
-                    overall_success_rate: totalRuns > 0 ? Self.roundScale(Double(ok + dup) / totalD, scale: 10_000) : 0,
-                    effective_success_rate: effectiveDenom > 0
-                        ? Self.roundScale(Double(effectiveOkGroups) / Double(effectiveDenom), scale: 10_000) : 0,
-                    avg_parse_ms: pStat.avg, p50_parse_ms: pStat.p50, p95_parse_ms: pStat.p95,
-                    avg_media_ms: mStat.avg, p50_media_ms: mStat.p50, p95_media_ms: mStat.p95,
-                    avg_db_ms: dStat.avg, p50_db_ms: dStat.p50, p95_db_ms: dStat.p95,
-                    by_outcome: byOutcome
+                    total_runs: totalRuns, success_count: ok, skipped_duplicate_count: dup, failure_count: fail,
+                    cancelled_count: oc(.cancelledSuperseded), user_dismissed_count: oc(.userDismissed),
+                    snapshot_fallback_count: snapshotFallbackCount, dom_fallback_count: domFallbackCount,
+                    attempt_group_count: groupStates.count,
+                    overall_success_rate: totalRuns > 0 ? Self.roundScale(Double(ok + dup) / Double(totalRuns), scale: 10_000) : 0,
+                    effective_success_rate: effectiveDenom > 0 ? Self.roundScale(Double(effectiveOk) / Double(effectiveDenom), scale: 10_000) : 0,
+                    avg_parse_ms: pStat.avg, p50_parse_ms: pStat.p50, p95_parse_ms: pStat.p95, p99_parse_ms: pStat.p99,
+                    avg_media_ms: mStat.avg, p50_media_ms: mStat.p50, p95_media_ms: mStat.p95, p99_media_ms: mStat.p99,
+                    avg_db_ms: dStat.avg, p50_db_ms: dStat.p50, p95_db_ms: dStat.p95, p99_db_ms: dStat.p99,
+                    dedup_hit_rate: totalRuns > 0 ? Self.roundScale(Double(dup) / Double(totalRuns), scale: 10_000) : 0,
+                    upgrade_count: oc(.upgraded), by_parse_source: byParseSource, by_outcome: byOutcome
                 ),
-                review_drills_summary: reviewDrillsSummary
+                review_drills_summary: reviewDrillsSummary, ux_telemetry: uxTelemetry
             )
         }
     }
@@ -984,275 +939,184 @@ extension DatabaseManager {
     private static func fetchReviewDrillsSummaryUnlocked(
         andPrefix: String, filterVals: [String], on conn: SQLiteConnection
     ) throws -> ObsReviewDrillsSummary {
-        var sessionRawRows = 0
-        var sessionTerminalTotal = 0
-        var sessionPassed = 0
-        var sessionSubmitted = 0
-        var sessionAbandoned = 0
+        var sessionRawRows = 0, sessionTerminalTotal = 0, sessionPassed = 0, sessionSubmitted = 0, sessionAbandoned = 0
         var sessionByOutcome: [String: Int] = [:]
-
-        var attemptTotal = 0
-        var attemptPassed = 0
-        var attemptFailed = 0
-        var attemptSubmitted = 0
+        var attemptTotal = 0, attemptPassed = 0, attemptFailed = 0, attemptSubmitted = 0
         var attemptBySkillRaw: [String: (passed: Int, failed: Int, submitted: Int)] = [:]
         var attemptFailReasons: [String: Int] = [:]
-
-        var recordingTotal = 0
-        var recordingSuccess = 0
-        var recordingFailed = 0
-        var recordingMicDenied = 0
-        var recordingTooShort = 0
-        var recordingByOutcome: [String: Int] = [:]
-
-        var syncCount = 0
-        var gradeBatchCount = 0
-        var gradePassedCount = 0
-        var gradeRetryCount = 0
-
-        func decodeMeta(_ raw: String?) -> [String: Any] {
-            guard let text = DataDomainUtil.nonEmpty(raw),
-                  let data = text.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { return [:] }
-            return obj
-        }
-
-        func metaString(_ meta: [String: Any], keys: [String]) -> String? {
-            for key in keys {
-                if let s = meta[key] as? String, let nonEmpty = DataDomainUtil.nonEmpty(s) { return nonEmpty }
-                if let n = meta[key] as? NSNumber { return n.stringValue }
-            }
-            return nil
-        }
-
-        func metaInt(_ meta: [String: Any], keys: [String]) -> Int? {
-            for key in keys {
-                if let n = meta[key] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.intValue }
-                if let s = meta[key] as? String, let v = Int(s.trimmed) { return v }
-            }
-            return nil
-        }
-
-        func metaBool(_ meta: [String: Any], key: String) -> Bool? {
-            if let b = meta[key] as? Bool { return b }
-            if let n = meta[key] as? NSNumber { return n.intValue != 0 }
-            if let s = meta[key] as? String {
-                switch s.trimmed.lowercased() {
-                case "1", "true", "yes", "passed", "pass": return true
-                case "0", "false", "no", "failed", "fail": return false
-                default: return nil
-                }
-            }
-            return nil
-        }
+        var recTotal = 0, recSuccess = 0, recFailed = 0, recMicDenied = 0, recTooShort = 0
+        var recByOutcome: [String: Int] = [:]
+        var syncCount = 0, gradeBatchCount = 0, gradePassedCount = 0, gradeRetryCount = 0
 
         let validSkills: Set<String> = ["listening", "reading", "writing", "speaking"]
         let sql = """
-        SELECT event_type, entity_type, meta_json
-        FROM obs_ui_events
-        \(andPrefix)event_type IN (
-            'drill_session', 'drill_attempt', 'audio_recording', 'speech_recognition', 'drill_sync', 'drill_grade'
-        );
+        SELECT event_type, entity_type, meta_json FROM obs_ui_events
+        \(andPrefix)event_type IN ('drill_session', 'drill_attempt', 'audio_recording', 'speech_recognition', 'drill_sync', 'drill_grade');
         """
         try conn.forEachRow(sql, filterVals, cacheable: false) { r in
-            let eventType = r.str(0)
-            let entityType = (r.optStr(1) ?? "").trimmed.lowercased()
-            let meta = decodeMeta(r.optStr(2))
-
+            let eventType = r.str(0), entityType = (r.optStr(1) ?? "").trimmed.lowercased(), meta = ObsMetaDict(r.optStr(2))
             switch eventType {
             case ObsUIEventType.drillSession.rawValue:
                 sessionRawRows += 1
-                let outcome = (metaString(meta, keys: ["outcome", "status", "action"]) ?? "unknown").lowercased()
+                let outcome = (meta?.str("outcome", "status", "action") ?? "unknown").lowercased()
                 sessionByOutcome[outcome, default: 0] += 1
                 switch outcome {
-                case "passed", "completed", "cleared":
-                    sessionPassed += 1
-                    sessionTerminalTotal += 1
-                case "submitted", "awaiting_agy_review":
-                    sessionSubmitted += 1
-                    sessionTerminalTotal += 1
-                case "abandoned", "cancelled", "canceled", "exited", "quit":
-                    sessionAbandoned += 1
-                    sessionTerminalTotal += 1
-                case "started":
-                    break
-                default:
-                    sessionTerminalTotal += 1
+                case "passed", "completed", "cleared": sessionPassed += 1; sessionTerminalTotal += 1
+                case "submitted", "awaiting_agy_review": sessionSubmitted += 1; sessionTerminalTotal += 1
+                case "abandoned", "cancelled", "canceled", "exited", "quit": sessionAbandoned += 1; sessionTerminalTotal += 1
+                case "started": break
+                default: sessionTerminalTotal += 1
                 }
-
             case ObsUIEventType.drillAttempt.rawValue:
                 attemptTotal += 1
-                let explicitPassed = metaBool(meta, key: "passed")
-                let outcome = (metaString(meta, keys: ["outcome", "result"]) ?? "").lowercased()
-                let isSubmitted = explicitPassed == nil
-                    && (outcome == "submitted" || outcome == "awaiting_agy_review")
-                let passed: Bool
-                if let explicit = explicitPassed {
-                    passed = explicit
-                } else {
-                    passed = (outcome == "passed" || outcome == "pass" || outcome == "correct")
-                }
-                let rawSkill = (metaString(meta, keys: ["skill"]) ?? "").lowercased()
-                let resolvedSkill = validSkills.contains(rawSkill)
-                    ? rawSkill : (validSkills.contains(entityType) ? entityType : (rawSkill.isEmpty ? "unknown" : rawSkill))
+                let explicit = meta?.bool("passed"), outcome = (meta?.str("outcome", "result") ?? "").lowercased()
+                let isSubmitted = explicit == nil && (outcome == "submitted" || outcome == "awaiting_agy_review")
+                let passed = explicit ?? (outcome == "passed" || outcome == "pass" || outcome == "correct")
+                let rawSkill = (meta?.str("skill") ?? "").lowercased()
+                let resolvedSkill = validSkills.contains(rawSkill) ? rawSkill : (validSkills.contains(entityType) ? entityType : (rawSkill.isEmpty ? "unknown" : rawSkill))
                 var bucket = attemptBySkillRaw[resolvedSkill] ?? (0, 0, 0)
-                if isSubmitted {
-                    attemptSubmitted += 1
-                    bucket.submitted += 1
-                } else if passed {
-                    attemptPassed += 1
-                    bucket.passed += 1
-                } else {
-                    attemptFailed += 1
-                    bucket.failed += 1
-                    if let reason = metaString(meta, keys: ["fail_reason", "reason", "error_code"]) {
-                        attemptFailReasons[reason, default: 0] += 1
-                    }
+                if isSubmitted { attemptSubmitted += 1; bucket.submitted += 1 }
+                else if passed { attemptPassed += 1; bucket.passed += 1 }
+                else {
+                    attemptFailed += 1; bucket.failed += 1
+                    if let reason = meta?.str("fail_reason", "reason", "error_code") { attemptFailReasons[reason, default: 0] += 1 }
                 }
                 attemptBySkillRaw[resolvedSkill] = bucket
-
             case ObsUIEventType.audioRecording.rawValue, Self.legacySpeechRecognitionEventType:
-                recordingTotal += 1
-                let outcome = (metaString(meta, keys: ["outcome", "stage", "status", "error_code"]) ?? "unknown").lowercased()
-                recordingByOutcome[outcome, default: 0] += 1
+                recTotal += 1
+                let outcome = (meta?.str("outcome", "stage", "status", "error_code") ?? "unknown").lowercased()
+                recByOutcome[outcome, default: 0] += 1
                 switch outcome {
-                case "recorded", "submitted", "success", "ok", "recognized", "finalized":
-                    recordingSuccess += 1
-                case "mic_denied", "micdenied", "permission_denied", "denied", "restricted", "not_authorized", "unauthorized", "speech_denied":
-                    recordingMicDenied += 1
-                case "too_short", "tooshort", "no_speech", "empty", "silence", "no_audio", "empty_transcript":
-                    recordingTooShort += 1
-                case "cancelled", "canceled", "auth_request", "authrequest", "recording_start", "recordingstart":
-                    break
-                default:
-                    recordingFailed += 1
+                case "recorded", "submitted", "success", "ok", "recognized", "finalized": recSuccess += 1
+                case "mic_denied", "micdenied", "permission_denied", "denied", "restricted", "not_authorized", "unauthorized", "speech_denied": recMicDenied += 1
+                case "too_short", "tooshort", "no_speech", "empty", "silence", "no_audio", "empty_transcript": recTooShort += 1
+                case "cancelled", "canceled", "auth_request", "authrequest", "recording_start", "recordingstart": break
+                default: recFailed += 1
                 }
-
             case ObsUIEventType.drillSync.rawValue:
                 syncCount += 1
-
             case ObsUIEventType.drillGrade.rawValue:
                 gradeBatchCount += 1
-                if let p = metaInt(meta, keys: ["passed_count", "passed"]) {
-                    gradePassedCount += max(0, p)
-                } else if metaBool(meta, key: "passed") == true {
-                    gradePassedCount += 1
-                }
-                if let retry = metaInt(meta, keys: ["retry_count", "failed_count", "retry"]) {
-                    gradeRetryCount += max(0, retry)
-                } else if metaBool(meta, key: "passed") == false {
-                    gradeRetryCount += 1
-                }
-
-            default:
-                break
+                if let p = meta?.int("passed_count", "passed") { gradePassedCount += max(0, p) }
+                else if meta?.bool("passed") == true { gradePassedCount += 1 }
+                if let retry = meta?.int("retry_count", "failed_count", "retry") { gradeRetryCount += max(0, retry) }
+                else if meta?.bool("passed") == false { gradeRetryCount += 1 }
+            default: break
             }
         }
-
-        let skillOrder: [String: Int] = ["listening": 0, "reading": 1, "writing": 2, "speaking": 3]
-        let bySkill = attemptBySkillRaw.map { skill, counts -> ObsReviewDrillSkillStat in
-            let total = counts.passed + counts.failed + counts.submitted
-            let graded = counts.passed + counts.failed
+        let skillOrder = ["listening": 0, "reading": 1, "writing": 2, "speaking": 3]
+        let bySkill = attemptBySkillRaw.map { skill, c -> ObsReviewDrillSkillStat in
+            let graded = c.passed + c.failed
             return ObsReviewDrillSkillStat(
-                skill: skill,
-                attempt_count: total,
-                passed_count: counts.passed,
-                failed_count: counts.failed,
-                submitted_count: counts.submitted,
-                pass_rate: graded > 0 ? Self.roundScale(Double(counts.passed) / Double(graded), scale: 10_000) : 0
+                skill: skill, attempt_count: graded + c.submitted, passed_count: c.passed, failed_count: c.failed,
+                submitted_count: c.submitted, pass_rate: graded > 0 ? Self.roundScale(Double(c.passed) / Double(graded), scale: 10_000) : 0
             )
-        }.sorted { lhs, rhs in
-            let lr = skillOrder[lhs.skill] ?? 99
-            let rr = skillOrder[rhs.skill] ?? 99
-            return lr != rr ? lr < rr : lhs.skill < rhs.skill
-        }
-
+        }.sorted { (skillOrder[$0.skill] ?? 99, $0.skill) < (skillOrder[$1.skill] ?? 99, $1.skill) }
         let attemptGraded = attemptPassed + attemptFailed
         return ObsReviewDrillsSummary(
             session_total: sessionTerminalTotal > 0 ? sessionTerminalTotal : sessionRawRows,
-            session_passed_count: sessionPassed,
-            session_submitted_count: sessionSubmitted,
-            session_abandoned_count: sessionAbandoned,
-            session_by_outcome: sessionByOutcome,
-            attempt_total: attemptTotal,
-            attempt_passed_count: attemptPassed,
-            attempt_failed_count: attemptFailed,
+            session_passed_count: sessionPassed, session_submitted_count: sessionSubmitted,
+            session_abandoned_count: sessionAbandoned, session_by_outcome: sessionByOutcome,
+            attempt_total: attemptTotal, attempt_passed_count: attemptPassed, attempt_failed_count: attemptFailed,
             attempt_submitted_count: attemptSubmitted,
             attempt_pass_rate: attemptGraded > 0 ? Self.roundScale(Double(attemptPassed) / Double(attemptGraded), scale: 10_000) : 0,
-            attempt_by_skill: bySkill,
-            attempt_fail_reasons: attemptFailReasons,
-            recording_total: recordingTotal,
-            recording_success_count: recordingSuccess,
-            recording_failed_count: recordingFailed,
-            recording_mic_denied_count: recordingMicDenied,
-            recording_too_short_count: recordingTooShort,
-            recording_by_outcome: recordingByOutcome,
-            sync_count: syncCount,
-            grade_batch_count: gradeBatchCount,
-            grade_passed_count: gradePassedCount,
-            grade_retry_count: gradeRetryCount
+            attempt_by_skill: bySkill, attempt_fail_reasons: attemptFailReasons,
+            recording_total: recTotal, recording_success_count: recSuccess, recording_failed_count: recFailed,
+            recording_mic_denied_count: recMicDenied, recording_too_short_count: recTooShort, recording_by_outcome: recByOutcome,
+            sync_count: syncCount, grade_batch_count: gradeBatchCount, grade_passed_count: gradePassedCount, grade_retry_count: gradeRetryCount
+        )
+    }
+
+    private static func fetchUXTelemetrySummaryUnlocked(
+        andPrefix: String, filterVals: [String], topLimit: Int, on conn: SQLiteConnection
+    ) throws -> ObsUXTelemetrySummary {
+        var screenStats: [String: (count: Int, dwellMs: Int64)] = [:]
+        var funnelTransitions: [String: Int] = [:], edgeStates: [String: Int] = [:]
+        var errorByCategory: [String: Int] = [:], recoveryByAction: [String: Int] = [:], captureDedupByOutcome: [String: Int] = [:]
+        var optimisticTotal = 0, optimisticCommitted = 0, optimisticRolledBack = 0, settingsChangeCount = 0
+
+        let sql = """
+        SELECT event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events
+        \(andPrefix)event_type IN ('screen_impression', 'funnel_transition', 'optimistic_update', 'edge_state', 'error_recovery', 'capture_dedup', 'settings_change', 'ui_error');
+        """
+        try conn.forEachRow(sql, filterVals, cacheable: false) { r in
+            let eventType = r.str(0), entityId = DataDomainUtil.nonEmpty(r.optStr(2)) ?? "unknown"
+            let durationMs = r.optI64(3) ?? 0, meta = ObsMetaDict(r.optStr(4))
+            switch eventType {
+            case ObsUIEventType.screenImpression.rawValue:
+                var cur = screenStats[entityId] ?? (0, 0)
+                cur.count += 1
+                if durationMs > 0 { cur.dwellMs += durationMs }
+                screenStats[entityId] = cur
+            case ObsUIEventType.funnelTransition.rawValue:
+                let key = meta?.str("from").flatMap { f in meta?.str("to").map { "\(f)->\($0)" } } ?? entityId
+                funnelTransitions[key, default: 0] += 1
+            case ObsUIEventType.optimisticUpdate.rawValue:
+                optimisticTotal += 1
+                let outcome = (meta?.str("outcome") ?? "committed").lowercased()
+                if outcome == ObsOptimisticOutcome.rolledBack.rawValue { optimisticRolledBack += 1 }
+                else if outcome == ObsOptimisticOutcome.committed.rawValue { optimisticCommitted += 1 }
+            case ObsUIEventType.edgeState.rawValue:
+                edgeStates[meta?.str("kind") ?? entityId, default: 0] += 1
+            case ObsUIEventType.errorRecovery.rawValue:
+                errorByCategory[meta?.str("category") ?? "unknown", default: 0] += 1
+                if let action = meta?.str("recovery") { recoveryByAction[action, default: 0] += 1 }
+            case ObsUIEventType.uiError.rawValue:
+                errorByCategory[meta?.str("category") ?? DataDomainUtil.nonEmpty(r.optStr(1)) ?? "unknown", default: 0] += 1
+            case ObsUIEventType.captureDedup.rawValue:
+                captureDedupByOutcome[meta?.str("outcome") ?? entityId, default: 0] += 1
+            case ObsUIEventType.settingsChange.rawValue:
+                settingsChangeCount += 1
+            default: break
+            }
+        }
+        let topScreens = screenStats.map { s, st in
+            ObsScreenDwellStat(screen: s, impressions: st.count, total_dwell_ms: st.dwellMs,
+                               avg_dwell_ms: st.count > 0 ? Self.roundScale(Double(st.dwellMs) / Double(st.count)) : 0)
+        }.sorted { ($0.impressions, $0.total_dwell_ms, $1.screen) > ($1.impressions, $1.total_dwell_ms, $0.screen) }.prefix(topLimit)
+        let rollbackRate = optimisticTotal > 0 ? Self.roundScale(Double(optimisticRolledBack) / Double(optimisticTotal), scale: 10_000) : 0
+        return ObsUXTelemetrySummary(
+            screen_impressions: Array(topScreens), funnel_transitions: funnelTransitions,
+            optimistic_total: optimisticTotal, optimistic_committed: optimisticCommitted,
+            optimistic_rolled_back: optimisticRolledBack, optimistic_rollback_rate: rollbackRate,
+            edge_state_counts: edgeStates, error_by_category: errorByCategory,
+            recovery_by_action: recoveryByAction, capture_dedup_by_outcome: captureDedupByOutcome,
+            settings_change_count: settingsChangeCount
         )
     }
 
     public func fetchPerfReport(
-        sinceTS: String? = nil,
-        untilTS: String? = nil,
-        sessionID: String? = nil,
-        sampleKind: String? = nil,
-        metricName: String? = nil,
-        liveSample: RuntimePerfSnapshot? = nil
+        sinceTS: String? = nil, untilTS: String? = nil, sessionID: String? = nil,
+        sampleKind: String? = nil, metricName: String? = nil, liveSample: RuntimePerfSnapshot? = nil
     ) throws -> ObsPerfReport {
-        let validatedKind: String?
-        if let rawKind = DataDomainUtil.nonEmpty(sampleKind) {
-            guard let parsed = ObsPerfSampleKind(rawValue: rawKind.lowercased()) else {
-                let allowed = ObsPerfSampleKind.allCases.map(\.rawValue).joined(separator: ", ")
-                throw DatabaseError.invalidData("Invalid sample_kind '\(rawKind)'. Allowed values: \(allowed).")
+        let validatedKind: String? = try DataDomainUtil.nonEmpty(sampleKind).map { raw in
+            guard let parsed = ObsPerfSampleKind(rawValue: raw.lowercased()) else {
+                throw DatabaseError.invalidData("Invalid sample_kind '\(raw)'. Allowed values: \(ObsPerfSampleKind.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
-            validatedKind = parsed.rawValue
-        } else {
-            validatedKind = nil
+            return parsed.rawValue
         }
-
-        let filters: [(String, String)] = [
-            DataDomainUtil.nonEmpty(sinceTS).map { ("ts >= ?", $0) },
-            DataDomainUtil.nonEmpty(untilTS).map { ("ts <= ?", $0) },
-            DataDomainUtil.nonEmpty(sessionID).map { ("session_id = ?", $0) },
-            validatedKind.map { ("sample_kind = ?", $0) },
-            DataDomainUtil.nonEmpty(metricName).map { ("metric_name = ?", $0) },
-        ].compactMap { $0 }
-
+        let f = ObsSQLFilters(since: sinceTS, until: untilTS, sessionID: sessionID, extra: [("sample_kind = ?", validatedKind), ("metric_name = ?", metricName)])
         return try performRead { conn in
-            let whereClause = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
-            let sql = "SELECT sample_kind, metric_name, value, unit, ts FROM obs_perf_samples \(whereClause) ORDER BY ts ASC, id ASC;"
-
+            let sql = "SELECT sample_kind, metric_name, value, unit, ts FROM obs_perf_samples \(f.whereClause) ORDER BY ts ASC, id ASC;"
             var totalSamples = 0
             var buckets: [PairKey<String, String>: (unit: String, values: [Double], latest: Double, latestTs: String)] = [:]
-            try conn.forEachRow(sql, filters.map(\.1), cacheable: false) { r in
-                let val = r.dbl(2)
-                let unit = r.str(3)
-                let ts = r.str(4)
+            try conn.forEachRow(sql, f.values, cacheable: false) { r in
+                let val = r.dbl(2), unit = r.str(3), ts = r.str(4), key = PairKey(a: r.str(0), b: r.str(1))
                 totalSamples += 1
-                let key = PairKey(a: r.str(0), b: r.str(1))
                 var b = buckets[key] ?? (unit, [], val, ts)
-                b.values.append(val)
-                b.latest = val
-                b.latestTs = ts
+                b.values.append(val); b.latest = val; b.latestTs = ts
                 if !unit.isEmpty { b.unit = unit }
                 buckets[key] = b
             }
-
             var byCategory: [String: [ObsPerfMetricAggregate]] = [:]
             for (key, b) in buckets {
-                let sorted = b.values.sorted()
-                let n = sorted.count
+                let s = b.values.sorted(), n = s.count
                 byCategory[key.a, default: []].append(ObsPerfMetricAggregate(
                     sample_kind: key.a, metric_name: key.b, unit: b.unit, latest_ts: b.latestTs, count: n,
-                    min: Self.roundScale(sorted.first ?? 0), max: Self.roundScale(sorted.last ?? 0),
-                    avg: Self.roundScale(n > 0 ? sorted.reduce(0.0, +) / Double(n) : 0),
-                    p50: Self.roundScale(Self.percentile(sorted, p: 0.50)),
-                    p95: Self.roundScale(Self.percentile(sorted, p: 0.95)),
-                    latest: Self.roundScale(b.latest)
+                    min: Self.roundScale(s.first ?? 0), max: Self.roundScale(s.last ?? 0),
+                    avg: Self.roundScale(n > 0 ? s.reduce(0.0, +) / Double(n) : 0),
+                    p50: Self.roundScale(Self.percentile(s, p: 0.50)), p95: Self.roundScale(Self.percentile(s, p: 0.95)),
+                    p99: Self.roundScale(Self.percentile(s, p: 0.99)), latest: Self.roundScale(b.latest)
                 ))
             }
             for kind in byCategory.keys { byCategory[kind]?.sort { $0.metric_name < $1.metric_name } }
@@ -1261,167 +1125,299 @@ extension DatabaseManager {
     }
 
     public func fetchObservabilityEvents(
-        since: String? = nil,
-        until: String? = nil,
-        sessionID: String? = nil,
-        eventType: String? = nil,
-        limit: Int = 200
+        since: String? = nil, until: String? = nil, sessionID: String? = nil,
+        eventType: String? = nil, traceID: String? = nil, limit: Int = 200
     ) throws -> [ObsUIEventRecord] {
-        let clampedLimit = max(1, min(limit, 5000))
-        let filters: [(String, String)] = [
-            DataDomainUtil.nonEmpty(since).map { ("ts >= ?", $0) },
-            DataDomainUtil.nonEmpty(until).map { ("ts <= ?", $0) },
-            DataDomainUtil.nonEmpty(sessionID).map { ("session_id = ?", $0) },
-            DataDomainUtil.nonEmpty(eventType).map { ("event_type = ?", $0) },
-        ].compactMap { $0 }
-        let whereClause = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
-
+        let clampedLimit = max(1, min(limit, 5000)), trimmedTrace = DataDomainUtil.nonEmpty(traceID)
+        let f = ObsSQLFilters(since: since, until: until, sessionID: sessionID, extra: [
+            ("event_type = ?", eventType),
+            ("meta_json LIKE ?", trimmedTrace.map { "%\"trace_id\":\"\($0)\"%" }),
+        ])
         return try performRead { conn in
-            let sql = """
-            SELECT id, session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json
-            FROM obs_ui_events \(whereClause)
-            ORDER BY ts DESC, id DESC LIMIT ?;
-            """
-            return try conn.queryRows(sql, filters.map(\.1), clampedLimit, cacheable: false) { r in
-                ObsUIEventRecord(
-                    id: r.i64(0), session_id: r.str(1), ts: r.str(2), event_type: r.str(3),
-                    entity_type: r.optStr(4), entity_id: r.optStr(5), duration_ms: r.optInt(6), meta_json: r.optStr(7)
-                )
+            let sql = "SELECT id, session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;"
+            let rows = try conn.queryRows(sql, f.values, clampedLimit, cacheable: false) { r in
+                ObsUIEventRecord(id: r.i64(0), session_id: r.str(1), ts: r.str(2), event_type: r.str(3),
+                                 entity_type: r.optStr(4), entity_id: r.optStr(5), duration_ms: r.optInt(6), meta_json: r.optStr(7))
             }
+            guard let trimmedTrace else { return rows }
+            return rows.filter { ObsMetaDict($0.meta_json)?.str("trace_id") == trimmedTrace }
         }
     }
 
+    public func fetchTraceTimeline(traceID: String, limit: Int = 200) throws -> ObsTraceTimeline {
+        guard let trimmedTrace = DataDomainUtil.nonEmpty(traceID) else {
+            throw DatabaseError.invalidData("trace_id must not be empty.")
+        }
+        let clampedLimit = max(1, min(limit, 2000)), pattern = "%\"trace_id\":\"\(trimmedTrace)\"%"
+        return try performRead { conn in
+            var entries: [ObsTraceEntry] = []
+            try conn.forEachRow(
+                "SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                pattern, clampedLimit, cacheable: false
+            ) { r in
+                let metaRaw = r.optStr(6)
+                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                let evType = r.str(2)
+                entries.append(ObsTraceEntry(
+                    source: "ui_event", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id"),
+                    parent_span_id: meta.str("parent_span_id"), name: evType, kind: r.optStr(3),
+                    status: meta.str("outcome") ?? (evType == ObsUIEventType.uiError.rawValue ? "error" : "ok"),
+                    duration_ms: r.optInt(5).map(Double.init), entity_type: r.optStr(3), entity_id: r.optStr(4), meta_json: metaRaw
+                ))
+            }
+            try conn.forEachRow(
+                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                pattern, clampedLimit, cacheable: false
+            ) { r in
+                let metaRaw = r.optStr(6)
+                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                entries.append(ObsTraceEntry(
+                    source: "perf_sample", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id"),
+                    parent_span_id: meta.str("parent_span_id"), name: meta.str("span_name") ?? r.str(3),
+                    kind: meta.str("span_kind") ?? r.str(2), status: meta.str("status") ?? "ok",
+                    duration_ms: r.str(5) == "ms" ? Self.roundScale(r.dbl(4)) : nil,
+                    entity_type: r.str(2), entity_id: r.str(3), meta_json: metaRaw
+                ))
+            }
+            try conn.forEachRow(
+                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json FROM obs_capture_runs WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                pattern, clampedLimit, cacheable: false
+            ) { r in
+                let metaRaw = r.optStr(8)
+                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                entries.append(ObsTraceEntry(
+                    source: "capture_run", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id") ?? r.str(2),
+                    parent_span_id: meta.str("parent_span_id"), name: "capture:\(r.str(3))", kind: ObsSpanKind.captureStage.rawValue,
+                    status: r.str(4), duration_ms: Self.roundScale(r.dbl(5) + r.dbl(6) + r.dbl(7)),
+                    entity_type: r.str(3), entity_id: r.str(2), meta_json: metaRaw
+                ))
+            }
+            entries.sort { ($0.ts, $0.source, $0.name) < ($1.ts, $1.source, $1.name) }
+            let limited = Array(entries.prefix(clampedLimit))
+            let errStatuses: Set<String> = ["error", "rolled_back", "parse_error", "media_failed", "incomplete"]
+            return ObsTraceTimeline(
+                trace_id: trimmedTrace, entry_count: limited.count, started_at: limited.first?.ts, ended_at: limited.last?.ts,
+                span_count: limited.filter { $0.span_id != nil }.count,
+                error_count: limited.filter { errStatuses.contains(($0.status ?? "").lowercased()) }.count, entries: limited
+            )
+        }
+    }
+
+    public func fetchSLOReport(sinceTS: String? = nil, untilTS: String? = nil, sessionID: String? = nil) throws -> ObsSLOReport {
+        let perf = try fetchPerfReport(sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID)
+        let summary = try fetchObservabilitySummary(sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID)
+        let audit = try fetchCaptureAuditReport(limit: 20, sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID)
+        let health = try fetchDatabaseHealth()
+
+        var metricLookup: [String: ObsPerfMetricAggregate] = [:]
+        for kind in perf.by_category.keys.sorted() {
+            for item in perf.by_category[kind] ?? [] {
+                metricLookup["\(item.sample_kind)/\(item.metric_name)"] = item
+                if metricLookup[item.metric_name] == nil { metricLookup[item.metric_name] = item }
+            }
+        }
+        func fmtMs(_ v: Double) -> String { String(format: "%.1fms", v) }
+        func fmtPct(_ ratio: Double) -> String { String(format: "%.1f%%", ratio * 100.0) }
+        func fmtBytes(_ b: Int64) -> String {
+            let c = max(0, b)
+            if c >= 1_048_576 { return String(format: "%.2f MB", Double(c) / 1_048_576.0) }
+            return c >= 1_024 ? String(format: "%.1f KB", Double(c) / 1_024.0) : "\(c) B"
+        }
+
+        var checks: [ObsSLOCheckResult] = []
+        func addCheck(_ id: String, _ title: String, _ status: ObsSLOStatus, _ obs: String, _ target: String, samples: Int = 0, value: Double? = nil) {
+            checks.append(ObsSLOCheckResult(id: id, title: title, status: status, observed_summary: obs, target_summary: target, sample_count: samples, metric_value: value))
+        }
+        func addLatencyCheck(_ id: String, _ title: String, key: String, emptyMsg: String, target: String, p50Warn: Double, p95Warn: Double, p95Crit: Double) {
+            if let m = metricLookup[key] {
+                let st: ObsSLOStatus = m.p95 > p95Crit ? .critical : ((m.p50 > p50Warn || m.p95 > p95Warn) ? .warning : .healthy)
+                addCheck(id, title, st, "p50 \(fmtMs(m.p50)) · p95 \(fmtMs(m.p95)) · p99 \(fmtMs(m.p99))", target, samples: m.count, value: m.p95)
+            } else {
+                addCheck(id, title, .noData, emptyMsg, target)
+            }
+        }
+        addLatencyCheck("cold_launch_tti", "冷启动 TTI", key: "launch/\(ObsPerfMetricName.ttiMs)", emptyMsg: "暂无启动样本", target: "p50 ≤ 350ms · p95 ≤ 600ms", p50Warn: 350, p95Warn: 600, p95Crit: 800)
+        addLatencyCheck("warm_resume_cache", "前台热恢复", key: "launch/\(ObsPerfMetricName.warmResumeMs)", emptyMsg: "暂无热恢复样本", target: "p50 ≤ 15ms · p95 ≤ 40ms", p50Warn: 15, p95Warn: 40, p95Crit: 100)
+
+        let hang = metricLookup["fluidity/\(ObsPerfMetricName.hangMs)"], hitch = metricLookup["fluidity/\(ObsPerfMetricName.hitchMs)"]
+        if let hang {
+            let st: ObsSLOStatus = (hang.max >= 500.0 || hang.count >= 3) ? .critical : .warning
+            let hitchSuffix = hitch.map { " · 轻卡顿 \($0.count) 次" } ?? ""
+            addCheck("main_thread_fluidity", "主线程流畅度", st, "卡顿 \(hang.count) 次 · 最长 \(fmtMs(hang.max))\(hitchSuffix)",
+                     "≥250ms 卡顿 0 次 · 单次 < 500ms", samples: hang.count + (hitch?.count ?? 0), value: hang.max)
+        } else if let hitch {
+            addCheck("main_thread_fluidity", "主线程流畅度", hitch.p95 >= 120.0 ? .warning : .healthy,
+                     "无 ≥250ms 卡顿 · 轻卡顿 \(hitch.count) 次 (p95 \(fmtMs(hitch.p95)))",
+                     "≥250ms 卡顿 0 次 · 轻卡顿 p95 < 120ms", samples: hitch.count, value: hitch.p95)
+        } else {
+            addCheck("main_thread_fluidity", "主线程流畅度", .healthy, "0 次主线程卡顿", "≥250ms 卡顿 0 次", value: 0)
+        }
+
+        let totalRows = health.tables.reduce(Int64(0)) { $0 + $1.row_count }
+        let obsTables = health.tables.filter { $0.name.hasPrefix("obs_") }
+        let obsRowRatio = totalRows > 0 ? Self.roundScale(Double(obsTables.reduce(Int64(0)) { $0 + $1.row_count }) / Double(totalRows), scale: 10_000) : 0
+        let dbstatAvail = health.tables.contains { $0.approx_bytes != nil }
+        let totalTableBytes = dbstatAvail ? health.tables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
+        let obsTableBytes = dbstatAvail ? obsTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
+        let obsBytesRatio: Double? = (dbstatAvail && totalTableBytes > 0) ? Self.roundScale(Double(obsTableBytes) / Double(totalTableBytes), scale: 10_000) : nil
+        let effectiveObsShare = obsBytesRatio ?? obsRowRatio
+        let walStatus: ObsSLOStatus = (!health.quick_check_ok || health.foreign_key_violations > 0 || health.wal_file_bytes > 4_194_304) ? .critical
+            : ((health.wal_file_bytes > 2_097_152 || (totalRows >= 100 && effectiveObsShare > 0.40) || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+        addCheck("sqlite_wal_health", "SQLite 与 WAL 健康", walStatus,
+                 "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations) · WAL \(fmtBytes(health.wal_file_bytes)) · obs_* \(fmtPct(effectiveObsShare))",
+                 "quick_check OK · FK 0 · WAL ≤ 2 MB · obs_* ≤ 40%", samples: health.tables.count, value: Double(health.wal_file_bytes))
+
+        let cap = summary.capture_runs
+        if cap.total_runs > 0 {
+            let capStatus: ObsSLOStatus = cap.effective_success_rate < 0.90 ? .critical : (cap.effective_success_rate < 0.98 ? .warning : .healthy)
+            addCheck("capture_effective_success", "抓取有效成功率", capStatus,
+                     "有效率 \(fmtPct(cap.effective_success_rate)) · 去重率 \(fmtPct(cap.dedup_hit_rate)) (\(cap.total_runs) 次)",
+                     "按组有效成功率 ≥ 98%", samples: cap.total_runs, value: cap.effective_success_rate)
+            addCheck("capture_regressions", "抓取质量无回归", audit.regression_count > 0 ? .critical : .healthy,
+                     "回归 \(audit.regression_count) 次 · 异常 \(audit.anomalous_count) 次", "regression = 0",
+                     samples: audit.total_runs_scanned, value: Double(audit.regression_count))
+        } else {
+            addCheck("capture_effective_success", "抓取有效成功率", .noData, "暂无抓取样本", "按组有效成功率 ≥ 98%")
+            addCheck("capture_regressions", "抓取质量无回归", .noData, "暂无抓取审计样本", "regression = 0")
+        }
+
+        let drillEval = metricLookup["fluidity/\(ObsPerfMetricName.drillEvalMs)"]
+        let recStart = metricLookup["fluidity/\(ObsPerfMetricName.recordingStartMs)"]
+        let recStop = metricLookup["fluidity/\(ObsPerfMetricName.recordingStopMs)"]
+        let recFailed = summary.review_drills_summary?.recording_failed_count ?? 0
+        if drillEval != nil || recStart != nil || recStop != nil || summary.review_drills_summary != nil {
+            let drillSlow = (drillEval?.p95 ?? 0) > 10.0 || (recStart?.p95 ?? 0) > 300.0 || (recStop?.p95 ?? 0) > 200.0
+            let parts = [
+                drillEval.map { "判分 p95 \(fmtMs($0.p95))" },
+                recStart.map { "起录 p95 \(fmtMs($0.p95))" },
+                recStop.map { "停录 p95 \(fmtMs($0.p95))" },
+                "录音失败 \(recFailed)",
+            ].compactMap { $0 }
+            addCheck("review_drills_recording", "复盘验收与录音", recFailed > 0 ? .critical : (drillSlow ? .warning : .healthy),
+                     parts.joined(separator: " · "), "判分 ≤ 10ms · 起录 ≤ 300ms · 停录 ≤ 200ms · 失败 0",
+                     samples: (drillEval?.count ?? 0) + (recStart?.count ?? 0) + (recStop?.count ?? 0), value: Double(recFailed))
+        } else {
+            addCheck("review_drills_recording", "复盘验收与录音", .noData, "暂无验收与录音样本", "判分 ≤ 10ms · 起录 ≤ 300ms · 停录 ≤ 200ms")
+        }
+
+        let rollbackRate = summary.ux_telemetry?.optimistic_rollback_rate ?? 0
+        if let ux = summary.ux_telemetry, ux.optimistic_total > 0 {
+            addCheck("optimistic_reliability", "乐观更新可靠性", rollbackRate > 0.10 ? .critical : (rollbackRate > 0.02 ? .warning : .healthy),
+                     "回滚率 \(fmtPct(rollbackRate)) (\(ux.optimistic_rolled_back)/\(ux.optimistic_total))", "回滚率 ≤ 2.0%",
+                     samples: ux.optimistic_total, value: rollbackRate)
+        } else {
+            addCheck("optimistic_reliability", "乐观更新可靠性", .noData, "暂无乐观更新样本", "回滚率 ≤ 2.0%")
+        }
+
+        func sumMetric(_ name: String) -> Int { Int((metricLookup["stability/\(name)"].map { $0.avg * Double($0.count) } ?? 0).rounded()) }
+        let droppedTotal = sumMetric(ObsPerfMetricName.obsDroppedOverflow)
+        let failedTotal = sumMetric(ObsPerfMetricName.obsFailedFlush)
+        let backpressureTotal = sumMetric(ObsPerfMetricName.obsBackpressureCount)
+        addCheck("recorder_self_health", "观测队列自健康",
+                 (droppedTotal > 0 || failedTotal > 0) ? .critical : (backpressureTotal > 0 ? .warning : .healthy),
+                 "溢出丢弃 \(droppedTotal) · 刷盘失败 \(failedTotal) · 背压 \(backpressureTotal)", "溢出 0 · 刷盘失败 0",
+                 samples: (metricLookup["stability/\(ObsPerfMetricName.obsDroppedOverflow)"]?.count ?? 0)
+                    + (metricLookup["stability/\(ObsPerfMetricName.obsFailedFlush)"]?.count ?? 0),
+                 value: Double(droppedTotal + failedTotal))
+
+        let priorityMetrics = [
+            ObsPerfMetricName.ttiMs, ObsPerfMetricName.warmResumeMs, ObsPerfMetricName.navSwitchMs,
+            ObsPerfMetricName.viewRenderMs, ObsPerfMetricName.renderMs, ObsPerfMetricName.hangMs,
+            ObsPerfMetricName.hitchMs, ObsPerfMetricName.scrollHitchMs, ObsPerfMetricName.optimisticCommitMs,
+            ObsPerfMetricName.dbQueryMs, ObsPerfMetricName.dbTransactionMs, ObsPerfMetricName.slowQueryMs,
+            ObsPerfMetricName.bridgeExtractMs, ObsPerfMetricName.parseMs, ObsPerfMetricName.dedupCheckMs,
+            ObsPerfMetricName.mediaDownloadMs, ObsPerfMetricName.dbCommitMs, ObsPerfMetricName.drillEvalMs,
+            ObsPerfMetricName.recordingStartMs, ObsPerfMetricName.recordingStopMs, ObsPerfMetricName.obsFlushMs,
+        ]
+        var cacheHitRates: [String: Double] = [:]
+        for agg in perf.by_category[ObsPerfSampleKind.cache.rawValue] ?? [] {
+            cacheHitRates[agg.metric_name] = Self.roundScale(agg.latest, scale: 10_000)
+        }
+        for liveCache in ObsQueryRuntimeTracker.shared.snapshot().caches where (liveCache.hits + liveCache.misses) > 0 {
+            let key = liveCache.cache_name.hasSuffix("_hit_rate") ? liveCache.cache_name : "\(liveCache.cache_name)_hit_rate"
+            if cacheHitRates[key] == nil { cacheHitRates[key] = liveCache.hit_rate }
+        }
+        let uiErrCount = summary.ui_events.by_event_type[ObsUIEventType.uiError.rawValue, default: 0]
+        let errorRate = summary.ui_events.total_events > 0 ? Self.roundScale(Double(uiErrCount) / Double(summary.ui_events.total_events), scale: 10_000) : 0
+        let healthy = checks.filter { $0.status == .healthy }.count, warning = checks.filter { $0.status == .warning }.count
+        let critical = checks.filter { $0.status == .critical }.count, noData = checks.filter { $0.status == .noData }.count
+        let overall: ObsSLOStatus = critical > 0 ? .critical : (warning > 0 ? .warning : (healthy > 0 ? .healthy : .noData))
+        return ObsSLOReport(
+            evaluated_at: ObsTimestamp.nowISO8601(), overall_status: overall,
+            healthy_count: healthy, warning_count: warning, critical_count: critical, no_data_count: noData,
+            checks: checks, latency_highlights: priorityMetrics.compactMap { metricLookup[$0] },
+            capture_dedup_rate: cap.dedup_hit_rate, capture_effective_success_rate: cap.effective_success_rate,
+            error_rate: errorRate, optimistic_rollback_rate: rollbackRate, cache_hit_rates: cacheHitRates,
+            dropped_overflow_total: droppedTotal, failed_flush_total: failedTotal,
+            wal_file_bytes: health.wal_file_bytes, obs_row_ratio: obsRowRatio, obs_bytes_ratio: obsBytesRatio
+        )
+    }
+
     public func fetchObservabilityRuns(
-        since: String? = nil,
-        until: String? = nil,
-        sessionID: String? = nil,
-        runID: String? = nil,
-        outcome: String? = nil,
-        attemptGroupID: String? = nil,
-        limit: Int = 200
+        since: String? = nil, until: String? = nil, sessionID: String? = nil,
+        runID: String? = nil, outcome: String? = nil, attemptGroupID: String? = nil, limit: Int = 200
     ) throws -> [ObsCaptureRunRecord] {
         let clampedLimit = max(1, min(limit, 5000))
         return try performRead { conn in
             let hasV81 = hasV81CaptureRunColumnsUnlocked(on: conn)
-            if DataDomainUtil.nonEmpty(attemptGroupID) != nil && !hasV81 {
-                return []
-            }
-            var filters: [(String, String)] = [
-                DataDomainUtil.nonEmpty(since).map { ("ts >= ?", $0) },
-                DataDomainUtil.nonEmpty(until).map { ("ts <= ?", $0) },
-                DataDomainUtil.nonEmpty(sessionID).map { ("session_id = ?", $0) },
-                DataDomainUtil.nonEmpty(runID).map { ("run_id = ?", $0) },
-                DataDomainUtil.nonEmpty(outcome).map { ("outcome = ?", $0) },
-            ].compactMap { $0 }
-            if hasV81, let gid = DataDomainUtil.nonEmpty(attemptGroupID) {
-                filters.append(("attempt_group_id = ?", gid))
-            }
-            let whereClause = filters.isEmpty ? "" : "WHERE " + filters.map(\.0).joined(separator: " AND ")
-            let sql = """
-            SELECT \(Self.captureRunSelectColumnsSQL(hasV81: hasV81))
-            FROM obs_capture_runs \(whereClause)
-            ORDER BY ts DESC, id DESC LIMIT ?;
-            """
-            return try conn.queryRows(sql, filters.map(\.1), clampedLimit, cacheable: false, map: Self.readCaptureRunRow)
+            if DataDomainUtil.nonEmpty(attemptGroupID) != nil && !hasV81 { return [] }
+            let f = ObsSQLFilters(since: since, until: until, sessionID: sessionID, extra: [
+                ("run_id = ?", runID), ("outcome = ?", outcome),
+                ("attempt_group_id = ?", hasV81 ? attemptGroupID : nil),
+            ])
+            let sql = "SELECT \(Self.captureRunSelectColumnsSQL(hasV81: hasV81)) FROM obs_capture_runs \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;"
+            return try conn.queryRows(sql, f.values, clampedLimit, cacheable: false, map: Self.readCaptureRunRow)
         }
     }
 
     public func fetchRawCapture(id: Int64) throws -> RawCaptureDetail? {
         try performRead { conn in
-            let sql = """
-            SELECT id, source_url, page_title, skill_hint, payload_json, status, linked_log_id, created_at
-            FROM raw_captures WHERE id = ? LIMIT 1;
-            """
-            guard let row = try conn.queryOne(sql, id, cacheable: false, map: { r in
-                (r.i64(0), r.str(1), r.str(2), r.str(3), r.str(4), r.str(5), r.optI64(6), r.str(7))
+            let sql = "SELECT id, source_url, page_title, skill_hint, payload_json, status, linked_log_id, created_at FROM raw_captures WHERE id = ? LIMIT 1;"
+            guard let row = try conn.queryOne(sql, id, cacheable: false, map: {
+                ($0.i64(0), $0.str(1), $0.str(2), $0.str(3), $0.str(4), $0.str(5), $0.optI64(6), $0.str(7))
             }) else { return nil }
-            let relatedRuns: [String] = try conn.queryRows(
-                "SELECT run_id FROM obs_capture_runs WHERE raw_capture_id = ? ORDER BY ts DESC, id DESC;",
-                id, cacheable: false
-            ) { $0.str(0) }
+            let relatedRuns = try conn.queryRows("SELECT run_id FROM obs_capture_runs WHERE raw_capture_id = ? ORDER BY ts DESC, id DESC;", id, cacheable: false) { $0.str(0) }
             return RawCaptureDetail(
-                id: row.0, source_url: row.1, page_title: row.2, skill_hint: row.3,
-                payload_json: row.4, payload_bytes: row.4.utf8.count, status: row.5,
-                linked_log_id: row.6, created_at: row.7, related_run_ids: relatedRuns
+                id: row.0, source_url: row.1, page_title: row.2, skill_hint: row.3, payload_json: row.4,
+                payload_bytes: row.4.utf8.count, status: row.5, linked_log_id: row.6, created_at: row.7, related_run_ids: relatedRuns
             )
         }
     }
 
     public func fetchDatabaseHealth() throws -> DatabaseHealthReport {
-        let dbBytes = Self.statFileBytes(atPath: databasePath)
-        let walBytes = Self.statFileBytes(atPath: databasePath + "-wal")
-        let shmBytes = Self.statFileBytes(atPath: databasePath + "-shm")
-        let rt = runtimeMetrics()
-
+        let dbBytes = Self.statFileBytes(atPath: databasePath), walBytes = Self.statFileBytes(atPath: databasePath + "-wal")
+        let shmBytes = Self.statFileBytes(atPath: databasePath + "-shm"), rt = runtimeMetrics()
         return try performRead { conn in
             let journalMode = try conn.queryOne("PRAGMA journal_mode;", cacheable: false) { $0.str(0) } ?? ""
             let userVersion = try conn.queryInt64("PRAGMA user_version;", cacheable: false) ?? 0
             let pageSize = try conn.queryInt64("PRAGMA page_size;", cacheable: false) ?? 0
             let pageCount = try conn.queryInt64("PRAGMA page_count;", cacheable: false) ?? 0
             let freelistCount = try conn.queryInt64("PRAGMA freelist_count;", cacheable: false) ?? 0
-
-            let schemaVersion = try? conn.queryOne(
-                "SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false
-            ) { $0.str(0) }
-
-            let quickCheckMsgs: [String] = try conn.queryRows("PRAGMA quick_check;", cacheable: false) { $0.str(0) }
+            let schemaVersion = try? conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+            let quickCheckMsgs = try conn.queryRows("PRAGMA quick_check;", cacheable: false) { $0.str(0) }
             let quickCheckOK = quickCheckMsgs.count == 1 && quickCheckMsgs[0].lowercased() == "ok"
-
             var fkViolations = 0
             try conn.forEachRow("PRAGMA foreign_key_check;", cacheable: false) { _ in fkViolations += 1 }
-
-            var approxBytesByName: [String: Int64] = [:]
-            _ = try? conn.forEachRow("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name;", cacheable: false) { r in
-                approxBytesByName[r.str(0)] = r.i64(1)
-            }
-
-            let tableNames: [String] = try conn.queryRows(
-                """
-                SELECT name FROM sqlite_master
-                WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
-                ORDER BY name ASC;
-                """,
-                cacheable: false
-            ) { $0.str(0) }
-
-            var tableStats: [DatabaseHealthTableStat] = []
-            tableStats.reserveCapacity(tableNames.count)
-            for name in tableNames {
+            var approxBytes: [String: Int64] = [:]
+            _ = try? conn.forEachRow("SELECT name, SUM(pgsize) FROM dbstat GROUP BY name;", cacheable: false) { approxBytes[$0.str(0)] = $0.i64(1) }
+            let tableNames = try conn.queryRows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC;", cacheable: false) { $0.str(0) }
+            let tableStats = try tableNames.map { name -> DatabaseHealthTableStat in
                 let escaped = name.replacingOccurrences(of: "\"", with: "\"\"")
                 let count = try conn.queryInt64("SELECT COUNT(*) FROM \"\(escaped)\";", cacheable: false) ?? 0
-                tableStats.append(DatabaseHealthTableStat(
-                    name: name, row_count: count, approx_bytes: approxBytesByName[name]
-                ))
+                return DatabaseHealthTableStat(name: name, row_count: count, approx_bytes: approxBytes[name])
             }
-
             var rawByStatus: [String: Int] = [:]
             if tableNames.contains("raw_captures") {
-                try conn.forEachRow(
-                    "SELECT status, COUNT(*) FROM raw_captures GROUP BY status;", cacheable: false
-                ) { r in
-                    rawByStatus[r.str(0)] = r.i(1)
-                }
+                try conn.forEachRow("SELECT status, COUNT(*) FROM raw_captures GROUP BY status;", cacheable: false) { rawByStatus[$0.str(0)] = $0.i(1) }
             }
-
             return DatabaseHealthReport(
-                database_path: databasePath,
-                is_read_only: isReadOnly,
-                journal_mode: journalMode,
-                user_version: userVersion,
-                schema_version: schemaVersion,
-                page_size: pageSize,
-                page_count: pageCount,
-                freelist_count: freelistCount,
-                db_file_bytes: dbBytes,
-                wal_file_bytes: walBytes,
-                shm_file_bytes: shmBytes,
-                quick_check_ok: quickCheckOK,
-                quick_check_messages: quickCheckMsgs,
-                foreign_key_violations: fkViolations,
-                tables: tableStats,
-                raw_captures_by_status: rawByStatus,
-                db_busy_retries: rt.busy_retry_count,
-                slow_query_count: rt.slow_query_count
+                database_path: databasePath, is_read_only: isReadOnly, journal_mode: journalMode,
+                user_version: userVersion, schema_version: schemaVersion, page_size: pageSize,
+                page_count: pageCount, freelist_count: freelistCount, db_file_bytes: dbBytes,
+                wal_file_bytes: walBytes, shm_file_bytes: shmBytes, quick_check_ok: quickCheckOK,
+                quick_check_messages: quickCheckMsgs, foreign_key_violations: fkViolations,
+                tables: tableStats, raw_captures_by_status: rawByStatus,
+                db_busy_retries: rt.busy_retry_count, slow_query_count: rt.slow_query_count
             )
         }
     }

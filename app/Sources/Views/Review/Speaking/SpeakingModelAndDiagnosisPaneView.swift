@@ -1,7 +1,7 @@
 import IELTSData
 import SwiftUI
 
-struct SpeakingModelAndDiagnosisPaneView: View {
+struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     private struct PrimaryContentVersion: Hashable {
         let sessionId: Int64
         let dataEpoch: Int
@@ -38,6 +38,18 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     let onClipUpgrade: (SpeakingUpgradePhrase, CGRect) -> Void
     let onClipDirectPhrase: (String, String, String, CGRect) -> Void
     let onScrollDismissOverlay: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.session.id == rhs.session.id && lhs.session.topicTitle == rhs.session.topicTitle
+            && lhs.session.status == rhs.session.status
+            && lhs.session.summaryMd == rhs.session.summaryMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.isLoadingInitial == rhs.isLoadingInitial && lhs.activeTurn?.id == rhs.activeTurn?.id
+            && lhs.recordedTurnCount == rhs.recordedTurnCount && lhs.totalTurnCount == rhs.totalTurnCount
+            && lhs.structuredReview == rhs.structuredReview && lhs.summaryEntries == rhs.summaryEntries
+            && lhs.rightTabStore === rhs.rightTabStore && lhs.promptMirrorStore === rhs.promptMirrorStore
+            && lhs.topScrollToken == rhs.topScrollToken && lhs.audioController === rhs.audioController
+            && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
+    }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
@@ -120,7 +132,8 @@ struct SpeakingModelAndDiagnosisPaneView: View {
     private func modelAnswerScrollView(for turn: PreparedSpeakingTurn) -> some View {
         let hasModelText = !turn.trimmedModelAnswer.isEmpty
         let modelAsset = turn.audioAsset(for: .modelAnswer)
-        let hasModelAudio = modelAsset != nil
+        let hasExpectedModelAudio = !turn.turn.modelAnswerAudioLocalPath.dsTrimmed.isEmpty
+        let hasModelAudio = modelAsset != nil || hasExpectedModelAudio
         let isUngradedStatus = (session.status == .recorded && !hasSessionDiagnosis) || turn.isRecordedButUngraded
         let hasMainContent = hasModelText || isUngradedStatus || turn.isUnrecorded || !hasModelAudio
 
@@ -141,6 +154,9 @@ struct SpeakingModelAndDiagnosisPaneView: View {
                             localURL: modelAsset.url, label: "示范音频", knownDuration: modelAsset.duration
                         )
                         .padding(.top, hasModelText ? DS.Space.s3 : 0)
+                    } else if hasExpectedModelAudio {
+                        AudioPlayerStatusRow(icon: .volumeSlash, message: "本地示范音频暂不可用")
+                            .padding(.top, hasModelText ? DS.Space.s3 : 0)
                     }
                     if hasMainContent {
                         modelOrStatusBody(for: turn, hasModelText: hasModelText, isUngradedStatus: isUngradedStatus)
@@ -208,12 +224,19 @@ struct SpeakingModelAndDiagnosisPaneView: View {
                 Spacer(minLength: DS.Space.s4)
                 HStack(alignment: .center, spacing: DS.Space.s2) {
                     if !turn.trimmedModelAnswer.isEmpty {
-                        DSIconButton(.frame5, label: "收入", tooltip: "收入整段示范", layout: .compactSlot) {
+                        let isModelClipped = clipContext.isPhraseClipped(turn.trimmedModelAnswer)
+                        DSIconButton(
+                            isModelClipped ? .check : .frame5,
+                            label: isModelClipped ? "已收入整段示范" : "收入整段示范",
+                            tooltip: isModelClipped ? "已收入词句" : "收入整段示范",
+                            layout: .compactSlot,
+                            isActive: isModelClipped
+                        ) {
                             let rect = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
                             onClipDirectPhrase(turn.trimmedModelAnswer, turn.trimmedModelAnswer, "示范作答", rect)
                         }
                         .intentReveal(
-                            isVisible: isModelTab && !readingFocusCoordinator.isScrolling && (isPaneHovered || isProximityRevealed)
+                            isVisible: isModelTab && !readingFocusCoordinator.isScrolling && (isPaneHovered || isProximityRevealed || isModelClipped)
                         )
                     }
                     if let estBand {
@@ -291,11 +314,19 @@ struct SpeakingModelAndDiagnosisPaneView: View {
             if phrases.indices.contains(row.id) {
                 let phrase = phrases[row.id]
                 let hint = phrase.noteHint.dsTrimmed
-                DSIconButton(.frame5, label: "收入", tooltip: hint.isEmpty ? "收入" : "收入：\(hint)", layout: .flushSlot) {
+                let isClipped = clipContext.isPhraseClipped(phrase.upgraded)
+                let tooltip = isClipped ? "已收入词句" : (hint.isEmpty ? "收入词句" : "收入词句：\(hint)")
+                DSIconButton(
+                    isClipped ? .check : .frame5,
+                    label: isClipped ? "已收入词句" : "收入词句",
+                    tooltip: tooltip,
+                    layout: .flushSlot,
+                    isActive: isClipped
+                ) {
                     let rect = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
                     onClipUpgrade(phrase, rect)
                 }
-                .intentReveal(isVisible: isRowHovered, suppressedBy: readingFocusCoordinator)
+                .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: readingFocusCoordinator)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }

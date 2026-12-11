@@ -28,9 +28,11 @@ struct SelectionPopoverPlacement: Equatable {
     static func compute(for draft: SelectionClipDraft, in viewportSize: CGSize, popoverHeight: CGFloat) -> SelectionPopoverPlacement {
         let pad = DS.Space.s4
         let gap = DS.Space.s2
-        let vw = max(viewportSize.width.isFinite ? viewportSize.width : 0, 360)
-        let vh = max(viewportSize.height.isFinite ? viewportSize.height : 0, 240)
-        let width = min(defaultWidth, max(240, vw - pad * 2))
+        let rawW = (viewportSize.width.isFinite && viewportSize.width > 0) ? viewportSize.width : 360
+        let rawH = (viewportSize.height.isFinite && viewportSize.height > 0) ? viewportSize.height : 240
+        let vw = max(rawW, 240)
+        let vh = max(rawH, 200)
+        let width = min(defaultWidth, max(208, vw - pad * 2))
         let height = (popoverHeight.isFinite && popoverHeight > 40 && popoverHeight < 2000) ? popoverHeight : fallbackHeight
         let anchors = [draft.anchorX, draft.anchorY, draft.anchorWidth, draft.anchorHeight]
         let hasAnchor = anchors.allSatisfy(\.isFinite) && anchors.contains { $0 > 0.5 }
@@ -93,7 +95,7 @@ struct SelectionClipPopoverView: View {
                         )
                     }
                     DSIconButton(
-                        .edit2, label: "备注", tooltip: "备注",
+                        .edit2, label: isNoteExpanded ? "收起备注" : "添加备注", tooltip: isNoteExpanded ? "收起备注" : "添加备注",
                         layout: .compactSlot, iconSize: .body, isActive: isNoteExpanded, action: toggleNoteEditor
                     )
                 }

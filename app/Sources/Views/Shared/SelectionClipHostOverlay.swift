@@ -402,7 +402,8 @@ public struct SelectionClipHostOverlay: View {
         .overlay(alignment: .bottom) {
             if let message = controller.statusMessage {
                 DSStatusPill(message: message, kind: controller.isStatusError ? .error : .success)
-                    .padding(.bottom, DS.Space.s6).allowsHitTesting(false).transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .padding(.bottom, DS.Space.s6).allowsHitTesting(false)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .bottom)))
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: displayedDraft != nil)
@@ -456,8 +457,10 @@ public struct SelectionClipHostOverlay: View {
         .offset(x: placement.x, y: placement.y)
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: placement)
         .transition(
-            .opacity.combined(with: .scale(scale: 0.98, anchor: placement.arrowEdge == .top ? .top : .bottom))
-                .combined(with: .offset(y: placement.arrowEdge == .top ? -DS.Space.s1 : DS.Space.s1))
+            reduceMotion
+                ? .opacity
+                : .opacity.combined(with: .scale(scale: 0.98, anchor: placement.arrowEdge == .top ? .top : .bottom))
+                    .combined(with: .offset(y: placement.arrowEdge == .top ? -DS.Space.s1 : DS.Space.s1))
         )
     }
 }

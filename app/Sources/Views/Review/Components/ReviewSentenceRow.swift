@@ -92,14 +92,20 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
             if hovering { readingFocusCoordinator.hoveredRowId = prepared.rowId }
             else if readingFocusCoordinator.hoveredRowId == prepared.rowId { readingFocusCoordinator.hoveredRowId = nil }
         }
+        .accessibilityValue(prepared.isExpandable ? (isExpanded ? "已展开" : "已收起") : "")
+        .accessibilityHint(prepared.isExpandable ? (isExpanded ? "收起句子解析" : "展开句子解析") : "")
     }
 }
 
 private struct SentenceHoverFill: View {
     @ObservedObject var coordinator: ScrollReadingFocusCoordinator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
+        let isVisible = !coordinator.isScrolling
         RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-            .fill(coordinator.isScrolling ? Color.clear : DS.Color.fillHover)
+            .fill(isVisible ? DS.Color.fillHover : Color.clear)
+            .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isVisible)
     }
 }
 

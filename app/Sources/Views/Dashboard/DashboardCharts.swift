@@ -129,6 +129,7 @@ public struct DashboardPreparedTrendData: Equatable, Sendable {
 struct DashboardPreparedBarRow: Identifiable, Equatable, Sendable {
     let id: String
     let label: String
+    let fullLabel: String
     let fraction: Double
     let valueText: String
     let isTopItem: Bool
@@ -140,26 +141,34 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     let labelWidth: CGFloat
     let valueWidth: CGFloat
 
-    private typealias BarInput = (id: String, label: String, value: Double?)
+    private typealias BarInput = (id: String, label: String, fullLabel: String, value: Double?)
 
     private static func build(
         _ items: [BarInput], isPercent: Bool, hasData: Bool, labelWidth: CGFloat, valueWidth: CGFloat
     ) -> DashboardPreparedBarChart {
         let maxBound: Double = isPercent ? 100 : 9
-        let safeValues: [(raw: Double, safe: Double)?] = items.map { item in
-            guard let v = item.value, v.isFinite else { return nil }
-            return (v, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
+        var topIdx: Int?
+        var bestRaw = -Double.infinity
+        var scaleMax = 0.0
+        for (idx, item) in items.enumerated() {
+            guard let v = item.value, v.isFinite else { continue }
+            if topIdx == nil || v > bestRaw {
+                topIdx = idx
+                bestRaw = v
+            }
+            scaleMax = max(scaleMax, DashboardChartStyle.safeClampedDouble(v, min: 0, max: maxBound))
         }
-        let topIdx = safeValues.enumerated().compactMap { i, v in v.map { (i, $0.raw) } }.max { $0.1 < $1.1 }?.0
-        let scaleMax = safeValues.compactMap { $0?.safe }.max() ?? 0
-        let rows = zip(items.enumerated(), safeValues).map { pair, val in
-            let (idx, item) = pair
-            let safe = val?.safe ?? 0
-            let text = val != nil ? (isPercent ? "\(Int(safe.rounded()))%" : DashboardChartStyle.formatOneDecimal(safe)) : ""
-            return DashboardPreparedBarRow(
-                id: item.id, label: item.label, fraction: scaleMax > 0 ? (safe / scaleMax) : 0,
-                valueText: text, isTopItem: idx == topIdx && safe > 0
-            )
+        var rows: [DashboardPreparedBarRow] = []
+        rows.reserveCapacity(items.count)
+        for (idx, item) in items.enumerated() {
+            let safe = item.value.flatMap { $0.isFinite ? DashboardChartStyle.safeClampedDouble($0, min: 0, max: maxBound) : nil }
+            let clamped = safe ?? 0
+            let text = safe.map { isPercent ? "\(Int($0.rounded()))%" : DashboardChartStyle.formatOneDecimal($0) } ?? ""
+            rows.append(DashboardPreparedBarRow(
+                id: item.id, label: item.label, fullLabel: item.fullLabel,
+                fraction: scaleMax > 0 ? (clamped / scaleMax) : 0,
+                valueText: text, isTopItem: idx == topIdx && clamped > 0
+            ))
         }
         return .init(rows: rows, hasData: hasData, labelWidth: labelWidth, valueWidth: valueWidth)
     }
@@ -169,7 +178,8 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
             let label = (skill == .reading ? ReadingErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (skill == .listening ? ListeningErrorType(rawValue: s.errorType)?.shortName : nil)
                 ?? (!s.shortName.isEmpty ? s.shortName : (s.displayName.isEmpty ? s.errorType : s.displayName))
-            return (s.id, label, s.percentage)
+            let full = !s.displayName.isEmpty ? s.displayName : label
+            return (s.id, label, full, s.percentage)
         }
         return build(items, isPercent: true, hasData: !items.isEmpty, labelWidth: 112, valueWidth: 40)
     }
@@ -177,14 +187,14 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     static func fromPartAccuracies(_ stats: [PartAccuracyStat]) -> DashboardPreparedBarChart {
         let sorted = stats.sorted { $0.part < $1.part }
         return build(
-            sorted.map { ("\($0.id)", $0.label, $0.totalCount > 0 ? Optional($0.accuracyPercent) : nil) },
+            sorted.map { ("\($0.id)", $0.label, $0.label, $0.totalCount > 0 ? Optional($0.accuracyPercent) : nil) },
             isPercent: true, hasData: sorted.contains { $0.totalCount > 0 }, labelWidth: 40, valueWidth: 40
         )
     }
 
     static func fromCriteria(items: [CriteriaScoreItem], hasData: Bool) -> DashboardPreparedBarChart {
         build(
-            items.map { ($0.id, $0.label, $0.score) }, isPercent: false,
+            items.map { ($0.id, $0.label, $0.label, $0.score) }, isPercent: false,
             hasData: hasData && !items.isEmpty, labelWidth: 40, valueWidth: 36
         )
     }
@@ -192,13 +202,13 @@ struct DashboardPreparedBarChart: Equatable, Sendable {
     static func fromWritingTasks(_ stats: [WritingTaskAverageStat]) -> DashboardPreparedBarChart {
         let ordered = stats.sorted { $0.taskType != $1.taskType && $0.taskType == .task1 }
         return build(
-            ordered.map { ($0.id, $0.label, $0.count > 0 ? $0.averageBand : nil) },
+            ordered.map { ($0.id, $0.label, $0.label, $0.count > 0 ? $0.averageBand : nil) },
             isPercent: false, hasData: ordered.contains { $0.count > 0 }, labelWidth: 56, valueWidth: 36
         )
     }
 
     static func fromRecentSpeaking(_ points: [SpeakingScorePoint]) -> DashboardPreparedBarChart {
-        let items = points.suffix(5).map { ("\($0.id)", $0.shortDateLabel, Optional($0.bandOverall)) }
+        let items = points.suffix(5).map { ("\($0.id)", $0.shortDateLabel, $0.shortDateLabel, Optional($0.bandOverall)) }
         return build(items, isPercent: false, hasData: !items.isEmpty, labelWidth: 48, valueWidth: 36)
     }
 }
@@ -231,19 +241,34 @@ private final class TrendChartHoverState: ObservableObject {
 struct DashboardTrendChartView: View, Equatable {
     let prepared: DashboardPreparedTrendData
     let selectedSkill: Skill
+    var onStartPractice: (() -> Void)? = nil
     @State private var hoverBox = UnobservedBox(TrendChartHoverState())
 
     static func == (lhs: DashboardTrendChartView, rhs: DashboardTrendChartView) -> Bool {
         lhs.prepared == rhs.prepared && lhs.selectedSkill == rhs.selectedSkill
     }
 
+    private var scopeSubtitle: String {
+        if prepared.dailyPoints.isEmpty { return "" }
+        if prepared.activePoints(for: selectedSkill).isEmpty {
+            return "\(selectedSkill.displayName)待测"
+        }
+        return selectedSkill.displayName
+    }
+
     var body: some View {
         let hoverState = hoverBox.value
         VStack(alignment: .leading, spacing: DS.Space.s6) {
-            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
-                Text("趋势").font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                Spacer(minLength: DS.Space.s4)
-                TrendHoverReadoutLeaf(hoverState: hoverState)
+            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                Text("趋势").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
+                if !scopeSubtitle.isEmpty {
+                    Text(scopeSubtitle)
+                        .font(DS.Font.body)
+                        .foregroundStyle(DS.Color.inkSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: DS.Space.s3)
+                TrendHoverReadoutLeaf(hoverState: hoverState, targetBand: prepared.clampedTargetBand)
             }
             if prepared.dailyPoints.isEmpty {
                 ZStack {
@@ -251,7 +276,13 @@ struct DashboardTrendChartView: View, Equatable {
                         .chartYScale(domain: DashboardPreparedTrendData.emptyYScale.domain)
                         .chartXAxis(.hidden)
                         .trendBandYAxis(ticks: DashboardPreparedTrendData.emptyYScale.ticks, clampedTarget: prepared.clampedTargetBand)
-                    DSEmptyState("暂无记录", layout: .compact)
+                    DSEmptyState(
+                        "暂无分数走势",
+                        detail: "完成首套练习并存入后将自动绘制四科走势",
+                        actionTitle: onStartPractice != nil ? "开始刷题" : nil,
+                        layout: .compact,
+                        action: onStartPractice
+                    )
                 }
                 .frame(height: 240)
             } else {
@@ -270,27 +301,65 @@ struct DashboardTrendChartView: View, Equatable {
 
 private struct TrendHoverReadoutLeaf: View {
     @ObservedObject var hoverState: TrendChartHoverState
+    let targetBand: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var restingTargetLabel: String {
+        "虚线为底线 \(DashboardChartStyle.formatOneDecimal(targetBand))"
+    }
+
+    private var hoveredReadout: String? {
+        guard let point = hoverState.hoveredPoint else { return nil }
+        let bandText = DashboardChartStyle.formatOneDecimal(point.bandScore)
+        let delta = point.bandScore - targetBand
+        let gapText: String
+        if delta + 1e-9 >= 0 {
+            gapText = delta > 0.05 ? "+\(DashboardChartStyle.formatOneDecimal(delta))" : "已达底线"
+        } else {
+            gapText = "-\(DashboardChartStyle.formatOneDecimal(abs(delta)))"
+        }
+        return "\(point.shortDateLabel)  \(point.skill.displayName) \(bandText)（\(gapText)）"
+    }
 
     var body: some View {
-        let text = hoverState.hoveredPoint.map {
-            "\($0.shortDateLabel)  \($0.skill.displayName) \(DashboardChartStyle.formatOneDecimal($0.bandScore))"
-        } ?? "00/00  0.0"
-        Text(text).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
-            .intentReveal(isVisible: hoverState.hoveredPoint != nil)
+        let isHovering = hoveredReadout != nil
+        ZStack(alignment: .trailing) {
+            Text(restingTargetLabel)
+                .font(DS.Font.bodyTabular)
+                .foregroundStyle(DS.Color.inkSecondary)
+                .lineLimit(1)
+                .opacity(isHovering ? 0 : 1)
+                .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: isHovering)
+            Text(hoveredReadout ?? "00/00  听力 0.0（+0.0）")
+                .font(DS.Font.bodyTabular)
+                .foregroundStyle(DS.Color.ink)
+                .lineLimit(1)
+                .intentReveal(isVisible: isHovering)
+        }
+        .fixedSize()
     }
 }
 
 private struct TrendHoverDotLeaf: View {
     let proxy: ChartProxy
-    let plotOrigin: CGPoint
+    let plotRect: CGRect
     @ObservedObject var hoverState: TrendChartHoverState
 
     var body: some View {
         if let point = hoverState.hoveredPoint,
            let px = proxy.position(forX: point.date), let py = proxy.position(forY: point.bandScore)
         {
-            Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
-                .position(x: plotOrigin.x + px, y: plotOrigin.y + py).allowsHitTesting(false)
+            ZStack(alignment: .topLeading) {
+                if plotRect.height > 0 {
+                    Rectangle()
+                        .fill(DS.Color.hairline)
+                        .frame(width: 1, height: plotRect.height)
+                        .position(x: plotRect.minX + px, y: plotRect.midY)
+                }
+                Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
+                    .position(x: plotRect.minX + px, y: plotRect.minY + py)
+            }
+            .allowsHitTesting(false)
         }
     }
 }
@@ -303,12 +372,13 @@ private struct TrendHoverScrubOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            let plotRect = proxy.plotFrame.map { geo[$0] } ?? .zero
             ZStack(alignment: .topLeading) {
-                TrendHoverDotLeaf(proxy: proxy, plotOrigin: proxy.plotFrame.map { geo[$0].origin } ?? .zero, hoverState: hoverState)
+                TrendHoverDotLeaf(proxy: proxy, plotRect: plotRect, hoverState: hoverState)
                 Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
                     switch phase {
                     case .active(let loc):
-                        guard let frame = proxy.plotFrame, let date: Date = proxy.value(atX: loc.x - geo[frame].origin.x) else { return }
+                        guard plotRect.width > 0, let date: Date = proxy.value(atX: loc.x - plotRect.origin.x) else { return }
                         hoverState.setHoveredPoint(prepared.nearestPoint(to: date, preferredSkill: selectedSkill))
                     case .ended:
                         hoverState.setHoveredPoint(nil)
@@ -408,9 +478,14 @@ private struct DashboardHorizontalBarRow: View {
     let valueWidth: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var tooltipText: String {
+        let value = row.valueText.isEmpty ? "暂无数据" : row.valueText
+        return row.isTopItem ? "\(row.fullLabel)：\(value)（当前最高）" : "\(row.fullLabel)：\(value)"
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: DS.Space.s3) {
-            Text(row.label).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
+            Text(row.label).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1).truncationMode(.tail)
                 .frame(width: labelWidth, alignment: .leading)
             GeometryReader { geo in
                 let barWidth = DashboardChartStyle.safeBarWidth(fraction: row.fraction, containerWidth: geo.size.width)
@@ -422,11 +497,14 @@ private struct DashboardHorizontalBarRow: View {
                 }
             }
             .frame(height: DS.Space.s4)
-            Text(row.valueText).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+            Text(row.valueText.isEmpty ? "—" : row.valueText)
+                .font(DS.Font.bodyTabular)
+                .foregroundStyle(DS.Color.inkSecondary)
                 .frame(width: valueWidth, alignment: .trailing)
         }
+        .help(tooltipText)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(row.label)，\(row.valueText)")
+        .accessibilityLabel(tooltipText)
     }
 }
 
@@ -434,16 +512,17 @@ struct DashboardPreparedBarChartView: View, Equatable {
     let title: String
     let model: DashboardPreparedBarChart
     let scopeSkill: Skill
+    var emptyDetail: String = ""
 
     static func == (lhs: DashboardPreparedBarChartView, rhs: DashboardPreparedBarChartView) -> Bool {
-        lhs.title == rhs.title && lhs.model == rhs.model && lhs.scopeSkill == rhs.scopeSkill
+        lhs.title == rhs.title && lhs.model == rhs.model && lhs.scopeSkill == rhs.scopeSkill && lhs.emptyDetail == rhs.emptyDetail
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s6) {
             Text(title).font(DS.Font.title).foregroundStyle(DS.Color.ink)
             if !model.hasData {
-                DSEmptyState("暂无数据", layout: .compact)
+                DSEmptyState("暂无数据", detail: emptyDetail.isEmpty ? nil : emptyDetail, layout: .compact)
             } else {
                 VStack(alignment: .leading, spacing: DS.Space.s4) {
                     ForEach(model.rows) { row in

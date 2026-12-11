@@ -100,6 +100,7 @@ struct WritingReviewView: View {
 
         SubjectiveReviewSplitShell(
             record: submission, ratioStorageKey: "ielts.review.splitRatio.writing",
+            emptyMessage: "暂无写作复盘记录，完成刷题交卷后将自动同步",
             isActive: isActive, isKeyDownActive: isActive && zoomedImageItem == nil,
             leftVersion: { paneVersion(for: $0, tag: hasPromptOrChart ? 1 : 0, sourceTest: sourceTest, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, tag: $0.taskType == .task1 ? 1 : 2, sourceTest: sourceTest, matcherId: matcherId) },
@@ -124,6 +125,7 @@ struct WritingReviewView: View {
             rightTabStore.onTabSwitched = nil
             auxLoadGate.cancel()
             dismissAllOverlaysAndSelections()
+            fallbackSurfaceController.clearActions()
             promptPopoverStore.resetCharts(isResolving: false)
             clipState.reset(clearTexts: true)
             derivedDataEpoch &+= 1
@@ -243,6 +245,7 @@ struct WritingReviewView: View {
                 },
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -253,6 +256,7 @@ struct WritingReviewView: View {
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
+            .equatable()
         }
         .background(DS.Color.canvas)
     }
@@ -366,14 +370,10 @@ struct WritingReviewView: View {
             let charts = ObjectiveReviewNavigation.collectUniqueTexts([
                 rawPaths.compactMap { Self.resolveLocalChartPath($0, databaseManager: db) },
             ])
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if elapsedMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "writing_review_aux_load", "submission_id": "\(sub.id)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "writing_review_aux_load", startNs: t0,
+                meta: ["submission_id": "\(sub.id)"]
+            )
             return (clips, charts)
         }) { result in
             guard submission?.id == sub.id, case .success(let loaded) = result,

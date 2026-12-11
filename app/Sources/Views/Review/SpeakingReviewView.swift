@@ -98,6 +98,7 @@ struct SpeakingReviewView: View {
 
         SubjectiveReviewSplitShell(
             record: session, ratioStorageKey: "ielts.review.splitRatio.speaking",
+            emptyMessage: "暂无口语复盘记录，完成口语练习后将自动同步",
             isActive: isActive, isKeyDownActive: isKeyboardNavEnabled,
             leftVersion: { paneVersion(for: $0, status: nil, sessionTitle: sessionTitle, matcherId: matcherId) },
             rightVersion: { paneVersion(for: $0, status: $0.status, sessionTitle: sessionTitle, matcherId: matcherId) },
@@ -205,6 +206,7 @@ struct SpeakingReviewView: View {
                 onClipDirectPhrase: directClipHandler(in: .left, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
+            .equatable()
         }
     }
 
@@ -223,6 +225,7 @@ struct SpeakingReviewView: View {
                 onClipDirectPhrase: directClipHandler(in: .right, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
+            .equatable()
         }
     }
 
@@ -326,14 +329,10 @@ struct SpeakingReviewView: View {
                 ? ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody)
                 : []
             let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
-            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-            if elapsedMs > 50.0 {
-                recorder?.recordPerfSample(
-                    kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-                    value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms",
-                    meta: ["component": "speaking_build_session_turns", "session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
-                )
-            }
+            ReviewPerfLog.recordRenderIfSlow(
+                recorder: recorder, component: "speaking_build_session_turns", startNs: t0,
+                meta: ["session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
+            )
             return (sessionTurns, review, summaryEntries, clippedTexts)
         }) { result in
             guard session?.id == sessionId, !loadGate.deferIfInactive(isActive, flag: dismissOverlay) else { return }

@@ -456,6 +456,11 @@ public struct ReviewQuestionClipContext {
         (clippedMatcher === other.clippedMatcher || clippedTexts == other.clippedTexts)
             && overlayAnchorRef === other.overlayAnchorRef && selectionCoordinator === other.selectionCoordinator
     }
+
+    public func isPhraseClipped(_ phrase: String) -> Bool {
+        guard let needle = phrase.dsNonEmpty else { return false }
+        return clippedTexts.contains { $0.caseInsensitiveCompare(needle) == .orderedSame }
+    }
 }
 
 internal extension NSAttributedString.Key {

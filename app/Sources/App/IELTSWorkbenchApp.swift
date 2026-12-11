@@ -87,45 +87,40 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 drafts.append(makeSample(end, .stability, name, Double(count), "count", summaryMeta))
             }
 
+            func appendDiagnostic(
+                _ kind: String, _ name: String, _ sampleKind: ObsPerfSampleKind, _ value: Double, _ unit: String,
+                _ stackTree: MXCallStackTree, _ extraFields: [String: String] = [:]
+            ) -> [String: String] {
+                var extra = extraFields
+                extra["diagnostic_kind"] = kind
+                if let stack = truncatedCallStack(stackTree) { extra["call_stack_tree"] = stack }
+                drafts.append(makeSample(end, sampleKind, name, value, unit, makeMeta("diagnostic", payload.timeStampBegin, end, extra)))
+                return extra
+            }
+
             for crash in crashes {
-                var extra: [String: String] = ["diagnostic_kind": "crash"]
+                var extra: [String: String] = [:]
                 if let excType = crash.exceptionType { extra["exception_type"] = excType.stringValue }
                 if let excCode = crash.exceptionCode { extra["exception_code"] = excCode.stringValue }
                 if let sig = crash.signal { extra["signal"] = sig.stringValue }
                 if let reason = crash.terminationReason, !reason.isEmpty {
                     extra["termination_reason"] = ObsSanitizer.sanitizeText(reason, maxLength: 512)
                 }
-                if let stack = truncatedCallStack(crash.callStackTree) { extra["call_stack_tree"] = stack }
-                let crashMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
-                drafts.append(makeSample(end, .stability, "metrickit_crash_diagnostic", 1, "count", crashMeta))
-                let msg = extra["termination_reason"] ?? "MetricKit crash (signal=\(extra["signal"] ?? "?"), exc=\(extra["exception_type"] ?? "?"))"
+                let recorded = appendDiagnostic("crash", "metrickit_crash_diagnostic", .stability, 1, "count", crash.callStackTree, extra)
+                let msg = recorded["termination_reason"] ?? "MetricKit crash (signal=\(recorded["signal"] ?? "?"), exc=\(recorded["exception_type"] ?? "?"))"
                 ObsLog.performance.error("MetricKit crash diagnostic received: \(msg, privacy: .public)")
-                activeRecorder?.recordRecentError(source: "metrickit_crash", code: extra["signal"] ?? extra["exception_type"], message: msg, ts: end)
+                activeRecorder?.recordRecentError(source: "metrickit_crash", code: recorded["signal"] ?? recorded["exception_type"], message: msg, ts: end)
             }
-
             for hang in hangs {
                 let ms = hang.hangDuration.converted(to: .milliseconds).value
-                var extra: [String: String] = ["diagnostic_kind": "hang"]
-                if let stack = truncatedCallStack(hang.callStackTree) { extra["call_stack_tree"] = stack }
-                let hangMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
-                drafts.append(makeSample(end, .fluidity, ObsPerfMetricName.hangMs, ms, "ms", hangMeta))
+                _ = appendDiagnostic("hang", ObsPerfMetricName.hangMs, .fluidity, ms, "ms", hang.callStackTree)
                 ObsLog.performance.warning("MetricKit hang diagnostic received: \(String(format: "%.1f", ms), privacy: .public)ms")
             }
-
             for cpuExc in cpuExcs {
-                var extra: [String: String] = ["diagnostic_kind": "cpu_exception"]
-                if let stack = truncatedCallStack(cpuExc.callStackTree) { extra["call_stack_tree"] = stack }
-                let excMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
-                let cpuSec = cpuExc.totalCPUTime.converted(to: .seconds).value
-                drafts.append(makeSample(end, .stability, "metrickit_cpu_exception_s", cpuSec, "s", excMeta))
+                _ = appendDiagnostic("cpu_exception", "metrickit_cpu_exception_s", .stability, cpuExc.totalCPUTime.converted(to: .seconds).value, "s", cpuExc.callStackTree)
             }
-
             for diskExc in diskExcs {
-                var extra: [String: String] = ["diagnostic_kind": "disk_write_exception"]
-                if let stack = truncatedCallStack(diskExc.callStackTree) { extra["call_stack_tree"] = stack }
-                let excMeta = makeMeta("diagnostic", payload.timeStampBegin, end, extra)
-                let bytes = diskExc.totalWritesCaused.converted(to: .bytes).value
-                drafts.append(makeSample(end, .stability, "metrickit_disk_exception_bytes", bytes, "bytes", excMeta))
+                _ = appendDiagnostic("disk_write_exception", "metrickit_disk_exception_bytes", .stability, diskExc.totalWritesCaused.converted(to: .bytes).value, "bytes", diskExc.callStackTree)
             }
         }
         enqueueOrDeliver(drafts)

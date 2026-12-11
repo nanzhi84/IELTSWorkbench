@@ -129,36 +129,61 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
 }
 
 private enum ComparisonLeftTextMeasurer {
+    private struct CacheKey: Hashable {
+        let texts: [String]
+        let widthBucket: Int
+    }
+
+    private final class TextKitStack: @unchecked Sendable {
+        let lock = NSLock()
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 16, height: CGFloat.greatestFiniteMagnitude))
+
+        init() {
+            container.lineFragmentPadding = 0
+            storage.addLayoutManager(layoutManager)
+            layoutManager.addTextContainer(container)
+        }
+    }
+
+    private static let reusableStack = TextKitStack()
+    private static let widthCache = BoundedValueCache<CacheKey, CGFloat>(countLimit: 256, label: "ComparisonLeftTextMeasurer")
+
     static func maxTightWrappedWidth(texts: [String], maxWidth: CGFloat) -> CGFloat {
         guard !texts.isEmpty, maxWidth.isFinite, maxWidth > 0 else { return 0 }
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: DS.Font.nsBody, .paragraphStyle: ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline),
-        ]
-        let storage = NSTextStorage()
-        let lm = NSLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: max(16, maxWidth), height: CGFloat.greatestFiniteMagnitude))
-        container.lineFragmentPadding = 0
-        storage.addLayoutManager(lm)
-        lm.addTextContainer(container)
-        var maxW: CGFloat = 0
-        for text in texts where !text.isEmpty {
-            storage.setAttributedString(NSAttributedString(string: text, attributes: attrs))
-            lm.ensureLayout(for: container)
-            let glyphRange = lm.glyphRange(for: container)
-            guard glyphRange.length > 0 else { continue }
-            let nsText = text as NSString
-            lm.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, lineGlyphs, _ in
-                var cr = lm.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
-                guard cr.location != NSNotFound, cr.location < nsText.length else { return }
-                cr.length = min(cr.length, nsText.length - cr.location)
-                while cr.length > 0, [0x20, 0x09, 0x0A, 0x0D, 0x00A0].contains(nsText.character(at: NSMaxRange(cr) - 1)) { cr.length -= 1 }
-                guard cr.length > 0 else { return }
-                let trimmed = lm.glyphRange(forCharacterRange: cr, actualCharacterRange: nil)
-                let rect = trimmed.length > 0 ? lm.boundingRect(forGlyphRange: trimmed, in: container) : .zero
-                if rect.maxX.isFinite { maxW = max(maxW, rect.maxX) }
+        let clampedWidth = max(16, maxWidth)
+        let bucket = Int((clampedWidth / 2.0).rounded()) * 2
+        let key = CacheKey(texts: texts, widthBucket: bucket)
+        return widthCache.getOrInsert(key) {
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsBody, .paragraphStyle: ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline),
+            ]
+            let stack = reusableStack
+            return stack.lock.withLock {
+                stack.container.size = NSSize(width: CGFloat(bucket), height: CGFloat.greatestFiniteMagnitude)
+                var maxW: CGFloat = 0
+                for text in texts where !text.isEmpty {
+                    stack.storage.setAttributedString(NSAttributedString(string: text, attributes: attrs))
+                    stack.layoutManager.ensureLayout(for: stack.container)
+                    let glyphRange = stack.layoutManager.glyphRange(for: stack.container)
+                    guard glyphRange.length > 0 else { continue }
+                    let nsText = text as NSString
+                    stack.layoutManager.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, lineGlyphs, _ in
+                        var cr = stack.layoutManager.characterRange(forGlyphRange: lineGlyphs, actualGlyphRange: nil)
+                        guard cr.location != NSNotFound, cr.location < nsText.length else { return }
+                        cr.length = min(cr.length, nsText.length - cr.location)
+                        while cr.length > 0, [0x20, 0x09, 0x0A, 0x0D, 0x00A0].contains(nsText.character(at: NSMaxRange(cr) - 1)) { cr.length -= 1 }
+                        guard cr.length > 0 else { return }
+                        let trimmed = stack.layoutManager.glyphRange(forCharacterRange: cr, actualCharacterRange: nil)
+                        let rect = trimmed.length > 0 ? stack.layoutManager.boundingRect(forGlyphRange: trimmed, in: stack.container) : .zero
+                        if rect.maxX.isFinite { maxW = max(maxW, rect.maxX) }
+                    }
+                }
+                stack.storage.setAttributedString(NSAttributedString())
+                return maxW > 0 ? ceil(maxW + 1) : 0
             }
         }
-        return maxW > 0 ? ceil(maxW + 1) : 0
     }
 }
 

@@ -33,29 +33,57 @@ enum DiagnosisFormatter {
         return rest.dsTrimmed.isEmpty ? (nil, trimmed) : (String(trimmed[...periodIdx]), rest)
     }
 
+    private struct RunInCacheKey: Hashable {
+        let lead: String?
+        let rest: String
+        let secondaryRest: Bool
+        let appearance: String
+    }
+
+    private struct DiagnosisCacheKey: Hashable {
+        let diagnosis: String
+        let correctAnswer: String
+        let appearance: String
+    }
+
+    private static let runInCache = BoundedValueCache<RunInCacheKey, NSAttributedString>(
+        countLimit: 256, label: "DiagnosisFormatterRunIn"
+    )
+    private static let diagnosisCache = BoundedValueCache<
+        DiagnosisCacheKey, (attributed: NSAttributedString, displayText: String, hasHeadline: Bool)
+    >(countLimit: 256, label: "DiagnosisFormatterDiagnosis")
+
     @MainActor
     static func nsRunInAttributed(lead: String?, rest: String, secondaryRest: Bool = true) -> NSAttributedString {
-        let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
-        var bodyAttrs: [NSAttributedString.Key: Any] = [
-            .font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInkSecondary, .paragraphStyle: paragraph,
-        ]
-        if !secondaryRest { bodyAttrs[.foregroundColor] = DS.Color.nsInk }
-        guard let lead, !lead.isEmpty else { return NSAttributedString(string: rest, attributes: bodyAttrs) }
-        let mutable = NSMutableAttributedString(
-            string: lead,
-            attributes: [.font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph]
-        )
-        mutable.append(NSAttributedString(string: rest, attributes: bodyAttrs))
-        return mutable
+        let appearance = NSApp?.effectiveAppearance.name.rawValue ?? ""
+        let key = RunInCacheKey(lead: lead, rest: rest, secondaryRest: secondaryRest, appearance: appearance)
+        return runInCache.getOrInsert(key) {
+            let paragraph = ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingBodyMultiline)
+            var bodyAttrs: [NSAttributedString.Key: Any] = [
+                .font: DS.Font.nsBody, .foregroundColor: DS.Color.nsInkSecondary, .paragraphStyle: paragraph,
+            ]
+            if !secondaryRest { bodyAttrs[.foregroundColor] = DS.Color.nsInk }
+            guard let lead, !lead.isEmpty else { return NSAttributedString(string: rest, attributes: bodyAttrs) }
+            let mutable = NSMutableAttributedString(
+                string: lead,
+                attributes: [.font: DS.Font.nsBodyStrong, .foregroundColor: DS.Color.nsInk, .paragraphStyle: paragraph]
+            )
+            mutable.append(NSAttributedString(string: rest, attributes: bodyAttrs))
+            return NSAttributedString(attributedString: mutable)
+        }
     }
 
     @MainActor
     static func attributedDiagnosis(
         diagnosis: String, correctAnswer: String
     ) -> (attributed: NSAttributedString, displayText: String, hasHeadline: Bool) {
-        let cleaned = stripAnswerEcho(from: diagnosis, correctAnswer: correctAnswer)
-        let (headline, rest) = splitHeadline(cleaned)
-        return (nsRunInAttributed(lead: headline, rest: rest), cleaned, headline != nil)
+        let appearance = NSApp?.effectiveAppearance.name.rawValue ?? ""
+        let key = DiagnosisCacheKey(diagnosis: diagnosis, correctAnswer: correctAnswer, appearance: appearance)
+        return diagnosisCache.getOrInsert(key) {
+            let cleaned = stripAnswerEcho(from: diagnosis, correctAnswer: correctAnswer)
+            let (headline, rest) = splitHeadline(cleaned)
+            return (nsRunInAttributed(lead: headline, rest: rest), cleaned, headline != nil)
+        }
     }
 
     private static func normalizedAnswerVariants(from rawAnswer: String) -> [String] {

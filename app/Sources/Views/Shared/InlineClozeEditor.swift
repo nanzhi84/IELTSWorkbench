@@ -31,7 +31,7 @@ public enum ClozeKeyboardRouting {
     }
 }
 
-public enum InlineClozeToken: Identifiable, Equatable, Sendable {
+public enum InlineClozeToken: Identifiable, Hashable, Sendable {
     case word(id: String, text: String, gluedToPrevious: Bool)
     case blank(id: String, index: Int, leadingText: String, trailingText: String, gluedToPrevious: Bool)
     case lineBreak(id: String)
@@ -315,31 +315,29 @@ public struct InlineClozeEditorView: View {
     let evaluation: ClozeDrillEvaluation?
     @FocusState.Binding var focusedBlankIndex: Int?
     let simulatedFocusedBlankIndex: Int?
+    let orderedBlanks: [ClozeBlank]
+    let tokens: [InlineClozeToken]
 
     public init(
         payload: ClozeDrillPayload,
         inputs: Binding<[Int: String]>,
         evaluation: ClozeDrillEvaluation?,
         focusedBlankIndex: FocusState<Int?>.Binding,
-        simulatedFocusedBlankIndex: Int? = nil
+        simulatedFocusedBlankIndex: Int? = nil,
+        orderedBlanks: [ClozeBlank]? = nil,
+        pretokenizedTokens: [InlineClozeToken]? = nil
     ) {
         self.payload = payload
         self._inputs = inputs
         self.evaluation = evaluation
         self._focusedBlankIndex = focusedBlankIndex
         self.simulatedFocusedBlankIndex = simulatedFocusedBlankIndex
-    }
-
-    private var orderedBlanks: [ClozeBlank] {
-        payload.blanks.sorted { $0.index < $1.index }
+        self.orderedBlanks = orderedBlanks ?? payload.blanks.sorted { $0.index < $1.index }
+        self.tokens = pretokenizedTokens ?? InlineClozeTokenizer.tokenize(payload.templateSegments())
     }
 
     private var isMultiBlank: Bool {
         orderedBlanks.count > 1
-    }
-
-    private var tokens: [InlineClozeToken] {
-        InlineClozeTokenizer.tokenize(payload.templateSegments())
     }
 
     private var activeFocusedIndex: Int? {
@@ -604,6 +602,15 @@ private final class ClozeSlotNSTextField: NSTextField {
         syncFieldEditorGeometry()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        textColor = DS.Color.nsInk
+        if let editor = currentEditor() as? NSTextView {
+            editor.textColor = DS.Color.nsInk
+            editor.insertionPointColor = DS.Color.nsAccent
+        }
+    }
+
     func scheduleDeferredGeometrySync() {
         guard !pendingGeometrySync else { return }
         pendingGeometrySync = true
@@ -614,11 +621,6 @@ private final class ClozeSlotNSTextField: NSTextField {
         }
     }
 
-    /// AppKit's shared single-line field editor (`NSTextView`) is horizontally resizable with a
-    /// 40,000pt text container. When focus moves from a wider field to a narrower empty blank—or
-    /// when a blank shrinks back to `minBlankWidth` after clearing text—AppKit retains the stale
-    /// wider `editor.frame.width` and clip-view scroll offset, causing centered alignment to place
-    /// the empty-state caret to the right of the blank's true center.
     func syncFieldEditorGeometry() {
         guard let editor = currentEditor() as? NSTextView,
               let cell = self.cell as? NSTextFieldCell else { return }
@@ -634,7 +636,6 @@ private final class ClozeSlotNSTextField: NSTextField {
         let contentWidth: CGFloat
         if editor.string.isEmpty && !editor.hasMarkedText() {
             contentWidth = 0
-            // Clear any leftover paragraph alignment from a previously focused left-aligned field.
             var attrs = editor.typingAttributes
             let para = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
                 ?? NSMutableParagraphStyle()
