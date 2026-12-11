@@ -246,9 +246,13 @@ public struct VocabClipsView: View {
     }
 
     private func loadBrowseIfNeeded() {
-        guard isActive, !hasLoadedInitialClips || (needsReloadWhenBrowseVisible && !isConsolidating) else { return }
-        (hasLoadedInitialClips, needsReloadWhenBrowseVisible) = (true, false)
-        reloadClipsAsync(preserveSelection: true)
+        guard isActive else { return }
+        if !hasLoadedInitialClips || (needsReloadWhenBrowseVisible && !isConsolidating) {
+            (hasLoadedInitialClips, needsReloadWhenBrowseVisible) = (true, false)
+            reloadClipsAsync(preserveSelection: true)
+        } else if !isConsolidating && searchQuery.dsTrimmed != appliedSearchQuery {
+            recomputeFilteredRows()
+        }
     }
 
     private func handleSprintNotification(_ object: Any?) {
@@ -390,12 +394,14 @@ public struct VocabClipsView: View {
     }
 
     private func reloadAfterFilterChange() {
+        cancelSearchCoalesce()
         enqueuePendingNoteFlushIfNeeded()
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
         reloadClipsAsync(preserveSelection: true, scrollToSelectionOnComplete: true)
     }
 
     private func suspendBrowseInteractions() {
+        cancelSearchCoalesce()
         enqueuePendingNoteFlushIfNeeded()
         isSearchFieldFocused = false
         ClipsOverlayHelpers.clearFirstResponder()
@@ -416,6 +422,8 @@ public struct VocabClipsView: View {
         if needsReloadWhenBrowseVisible {
             needsReloadWhenBrowseVisible = false
             reloadClipsAsync(preserveSelection: true)
+        } else if searchQuery.dsTrimmed != appliedSearchQuery {
+            recomputeFilteredRows()
         }
     }
 
@@ -487,7 +495,6 @@ public struct VocabClipsView: View {
     }
 
     private func submitSearchQuery() {
-        cancelSearchCoalesce()
         recomputeFilteredRows()
         isSearchFieldFocused = false
         let q = searchQuery.dsTrimmed
@@ -497,7 +504,6 @@ public struct VocabClipsView: View {
     }
 
     private func clearAndCloseSearch() {
-        cancelSearchCoalesce()
         let hadQuery = !searchQuery.dsTrimmed.isEmpty
         if hadQuery || isSearchExpanded { recordClipAction("search_clear", meta: ["had_query": hadQuery ? "1" : "0"]) }
         (searchQuery, isSearchExpanded, isSearchFieldFocused) = ("", false, false)
@@ -508,6 +514,7 @@ public struct VocabClipsView: View {
 
     private func scheduleSearchFilterUpdate() {
         cancelSearchCoalesce()
+        guard isActive && !isConsolidating else { return }
         if searchQuery.dsTrimmed.isEmpty || data.rowModels.count < Self.searchCoalesceThreshold {
             recomputeFilteredRows()
             return
@@ -538,6 +545,7 @@ public struct VocabClipsView: View {
     }
 
     private func recomputeFilteredRows(bumpRevision: Bool = true) {
+        cancelSearchCoalesce()
         let trimmed = searchQuery.dsTrimmed
         appliedSearchQuery = trimmed
         let lowerQuery = trimmed.lowercased()

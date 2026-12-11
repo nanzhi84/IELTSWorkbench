@@ -1858,5 +1858,10 @@ class TestClipsStage3ViewPerfContracts:
             'isSearchEmptyInSplit ? appliedSearchQuery : ""',
         ):
             assert tok in src
+        for method in (
+            r"private func suspendBrowseInteractions\s*\(\s*\)\s*\{",
+            r"private func recomputeFilteredRows\s*\([^{]*\{",
+        ):
+            assert "cancelSearchCoalesce()" in extract_method_body(src, method)
 
 
