@@ -911,47 +911,64 @@ public enum StudyClipConsolidationEngine {
         case invalid
     }
 
+    private static func parseLocalTimestampParts(_ buf: UnsafeBufferPointer<UInt8>) -> FastTimestampParseResult {
+        let (s, e) = DataDomainUtil.trimASCIIBounds(buf)
+        let len = e - s
+        guard len >= 10 else { return .invalid }
+        if len > 19 {
+            for idx in (s + 19)..<e where buf[idx] == 90 || buf[idx] == 122 || buf[idx] == 43 || buf[idx] == 45 {
+                return .needsISO8601(String(decoding: UnsafeBufferPointer(rebasing: buf[s..<e]), as: UTF8.self))
+            }
+        }
+        guard buf[s + 4] == 45, buf[s + 7] == 45,
+              let y = DataDomainUtil.parseASCIIInt(buf, start: s, length: 4),
+              let mo = DataDomainUtil.parseASCIIInt(buf, start: s + 5, length: 2),
+              let d = DataDomainUtil.parseASCIIInt(buf, start: s + 8, length: 2),
+              (1...12).contains(mo), (1...31).contains(d)
+        else { return .invalid }
+        if len == 10 { return .local(y: y, mo: mo, d: d, h: 0, mi: 0, s: 0, ns: 0) }
+        guard len >= 19, (buf[s + 10] == 32 || buf[s + 10] == 84 || buf[s + 10] == 116),
+              buf[s + 13] == 58, buf[s + 16] == 58,
+              let h = DataDomainUtil.parseASCIIInt(buf, start: s + 11, length: 2),
+              let mi = DataDomainUtil.parseASCIIInt(buf, start: s + 14, length: 2),
+              let sc = DataDomainUtil.parseASCIIInt(buf, start: s + 17, length: 2),
+              (0...23).contains(h), (0...59).contains(mi), (0...59).contains(sc)
+        else { return .invalid }
+        var ns = 0
+        if len > 19 {
+            guard buf[s + 19] == 46, len > 20 else { return .invalid }
+            var scale = 100_000_000
+            for fi in (s + 20)..<e {
+                let b = buf[fi]
+                guard DataDomainUtil.isASCIIDigit(b) else { return .invalid }
+                if scale > 0 {
+                    ns += Int(b - 48) * scale
+                    scale /= 10
+                }
+            }
+        }
+        return .local(y: y, mo: mo, d: d, h: h, mi: mi, s: sc, ns: ns)
+    }
+
     private static func parseLocalTimestampParts(_ raw: String?) -> FastTimestampParseResult {
         guard let raw else { return .invalid }
         var copy = raw
-        return copy.withUTF8 { buf in
-            let (s, e) = DataDomainUtil.trimASCIIBounds(buf)
-            let len = e - s
-            guard len >= 10 else { return .invalid }
-            if len > 19 {
-                for idx in (s + 19)..<e where buf[idx] == 90 || buf[idx] == 122 || buf[idx] == 43 || buf[idx] == 45 {
-                    return .needsISO8601(String(decoding: UnsafeBufferPointer(rebasing: buf[s..<e]), as: UTF8.self))
-                }
-            }
-            guard buf[s + 4] == 45, buf[s + 7] == 45,
-                  let y = DataDomainUtil.parseASCIIInt(buf, start: s, length: 4),
-                  let mo = DataDomainUtil.parseASCIIInt(buf, start: s + 5, length: 2),
-                  let d = DataDomainUtil.parseASCIIInt(buf, start: s + 8, length: 2),
-                  (1...12).contains(mo), (1...31).contains(d)
-            else { return .invalid }
-            if len == 10 { return .local(y: y, mo: mo, d: d, h: 0, mi: 0, s: 0, ns: 0) }
-            guard len >= 19, (buf[s + 10] == 32 || buf[s + 10] == 84 || buf[s + 10] == 116),
-                  buf[s + 13] == 58, buf[s + 16] == 58,
-                  let h = DataDomainUtil.parseASCIIInt(buf, start: s + 11, length: 2),
-                  let mi = DataDomainUtil.parseASCIIInt(buf, start: s + 14, length: 2),
-                  let sc = DataDomainUtil.parseASCIIInt(buf, start: s + 17, length: 2),
-                  (0...23).contains(h), (0...59).contains(mi), (0...59).contains(sc)
-            else { return .invalid }
-            var ns = 0
-            if len > 19 {
-                guard buf[s + 19] == 46, len > 20 else { return .invalid }
-                var scale = 100_000_000
-                for fi in (s + 20)..<e {
-                    let b = buf[fi]
-                    guard DataDomainUtil.isASCIIDigit(b) else { return .invalid }
-                    if scale > 0 {
-                        ns += Int(b - 48) * scale
-                        scale /= 10
-                    }
-                }
-            }
-            return .local(y: y, mo: mo, d: d, h: h, mi: mi, s: sc, ns: ns)
+        return copy.withUTF8(parseLocalTimestampParts(_:))
+    }
+
+    internal static func parseLocalGregorianCivilDay(utf8 ptr: UnsafePointer<UInt8>?, count: Int) -> Int? {
+        guard let ptr, count >= 10 else { return nil }
+        switch parseLocalTimestampParts(UnsafeBufferPointer(start: ptr, count: count)) {
+        case .invalid: return nil
+        case .needsISO8601(let t): return parseISO8601Date(t).flatMap(currentLocalGregorianCivilDay(for:))
+        case .local(let y, let mo, let d, _, _, _, _):
+            return DateFormatting.isValidGregorianDate(year: y, month: mo, day: d)
+                ? DateFormatting.civilDaysFromEpoch(year: y, month: mo, day: d) : nil
         }
+    }
+
+    internal static func currentLocalGregorianCivilDay(for now: Date) -> Int? {
+        DateFormatting.localYMD(for: now).map { DateFormatting.civilDaysFromEpoch(year: $0.year, month: $0.month, day: $0.day) }
     }
 
     private static func parseISO8601Date(_ trimmed: String) -> Date? {
@@ -960,6 +977,9 @@ public enum StudyClipConsolidationEngine {
 
     private static func gregorianCivilDay(for date: Date, calendar: Calendar) -> Int? {
         guard calendar.identifier == .gregorian else { return nil }
+        if calendar.timeZone == TimeZone.current, let ymd = DateFormatting.localYMD(for: date) {
+            return DateFormatting.civilDaysFromEpoch(year: ymd.year, month: ymd.month, day: ymd.day)
+        }
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         guard let y = c.year, let m = c.month, let d = c.day else { return nil }
         return DateFormatting.civilDaysFromEpoch(year: y, month: m, day: d)
@@ -1032,10 +1052,9 @@ public enum StudyClipConsolidationEngine {
         }
 
         func daysSinceVerification(lastRecalledAt: String?, masteredAt: String?, updatedAt: String) -> Int? {
-            for raw in [lastRecalledAt, masteredAt, updatedAt] {
-                if let elapsed = elapsedDays(from: raw) { return elapsed }
-            }
-            return nil
+            if let elapsed = elapsedDays(from: lastRecalledAt) { return elapsed }
+            if let elapsed = elapsedDays(from: masteredAt) { return elapsed }
+            return elapsedDays(from: updatedAt)
         }
 
         func daysSinceVerification(for clip: StudyClip) -> Int? {

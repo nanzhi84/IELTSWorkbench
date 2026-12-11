@@ -305,7 +305,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, str | None, bool], ...] = (
     ("idx_sturns_session_qkey", "speaking_turns(session_id, source_question_key) WHERE source_question_key != ''", None, False),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", None, True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", "is_correct", False),
-    ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type) WHERE is_correct = 0 OR is_guessed = 1", None, False),
+    ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1", "agy_diagnosis", False),
     ("idx_clips_mastered_date", "study_clips(is_mastered, created_at DESC, id DESC)", "id desc", False),
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", "id desc", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", None, False),

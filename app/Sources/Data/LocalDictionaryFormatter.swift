@@ -230,20 +230,36 @@ public enum LocalDictionaryFormatter {
         return nil
     }
 
+    private struct ParseCacheKey: Hashable {
+        let definition: String
+        let queriedTerm: String
+        let preferredAccent: ClipSpeechAccent
+
+        func hash(into hasher: inout Hasher) {
+            DataDomainUtil.fastHashASCII(definition, into: &hasher)
+            DataDomainUtil.fastHashASCII(queriedTerm, into: &hasher)
+            hasher.combine(preferredAccent)
+        }
+    }
+    private static let parseCache = DataDomainUtil.BoundedCache<ParseCacheKey, LocalDictionaryEntry?>(capacity: 128)
+
     public static func parse(
         definition: String, queriedTerm: String, preferredAccent: ClipSpeechAccent = .british
     ) -> LocalDictionaryEntry? {
-        let norm = DataDomainUtil.normalizeLineEndings(definition)
-        let raw = (isGuaranteedAlreadyNFC(norm) ? norm : norm.precomposedStringWithCanonicalMapping).trimmed
-        guard !raw.isEmpty else { return nil }
-        let query = normalizeQuery(queriedTerm)
-        if isOxfordBilingualFormat(raw), let e = parseOxfordBilingual(raw: raw, queriedTerm: query, preferredAccent: preferredAccent) {
-            return e
+        let key = ParseCacheKey(definition: definition, queriedTerm: queriedTerm, preferredAccent: preferredAccent)
+        return parseCache.getOrInsert(key) {
+            let norm = DataDomainUtil.normalizeLineEndings(definition)
+            let raw = (isGuaranteedAlreadyNFC(norm) ? norm : norm.precomposedStringWithCanonicalMapping).trimmed
+            guard !raw.isEmpty else { return nil }
+            let query = normalizeQuery(queriedTerm)
+            if isOxfordBilingualFormat(raw), let e = parseOxfordBilingual(raw: raw, queriedTerm: query, preferredAccent: preferredAccent) {
+                return e
+            }
+            if isOxfordEnglishFormat(raw), let e = parseOxfordEnglish(raw: raw, queriedTerm: query, preferredAccent: preferredAccent) {
+                return e
+            }
+            return parseGenericFallback(raw: raw, queriedTerm: query, preferredAccent: preferredAccent)
         }
-        if isOxfordEnglishFormat(raw), let e = parseOxfordEnglish(raw: raw, queriedTerm: query, preferredAccent: preferredAccent) {
-            return e
-        }
-        return parseGenericFallback(raw: raw, queriedTerm: query, preferredAccent: preferredAccent)
     }
 
     private static func isOxfordBilingualFormat(_ text: String) -> Bool {
@@ -257,18 +273,25 @@ public enum LocalDictionaryFormatter {
         }
         if foundE2 { return true }
         let sample = String(text.prefix(1200))
-        return [bilingualPipePronRegex, bilingualSlashPronRegex, bilingualLetterSectionRegex].contains {
-            DataDomainUtil.firstMatch($0, in: sample) != nil
-        }
+        if sample.utf8.contains(0x7C), DataDomainUtil.firstMatch(bilingualPipePronRegex, in: sample) != nil { return true }
+        if sample.utf8.contains(0x2F), DataDomainUtil.firstMatch(bilingualSlashPronRegex, in: sample) != nil { return true }
+        if sample.utf8.contains(0x2E), DataDomainUtil.firstMatch(bilingualLetterSectionRegex, in: sample) != nil { return true }
+        return false
     }
 
     private static func isOxfordEnglishFormat(_ text: String) -> Bool {
         let sample = String(text.prefix(1600))
-        let afterFirst = sample.firstIndex(where: \.isWhitespace).map { sample[$0...].trimmed } ?? ""
-        return DataDomainUtil.firstMatch(oxfordGluedSyllablePOSRegex, in: afterFirst) != nil
-            || DataDomainUtil.firstMatch(oxfordMajorSectionRegex, in: text) != nil
-            || (sample.contains("|") && (sample.contains("•") || DataDomainUtil.firstMatch(oxfordPOSStartRegex, in: sample) != nil))
-            || DataDomainUtil.firstMatch(pipePronunciationRegex, in: String(sample.prefix(160))) != nil
+        if sample.utf8.contains(0xC2) {
+            let afterFirst = sample.firstIndex(where: \.isWhitespace).map { sample[$0...].trimmed } ?? ""
+            if DataDomainUtil.firstMatch(oxfordGluedSyllablePOSRegex, in: afterFirst) != nil { return true }
+        }
+        if text.utf8.contains(where: { $0 == 0x50 || $0 == 0x44 || $0 == 0x4F || $0 == 0x55 || $0 == 0x54 }),
+           DataDomainUtil.firstMatch(oxfordMajorSectionRegex, in: text) != nil { return true }
+        if sample.utf8.contains(0x7C) {
+            if sample.contains("•") || DataDomainUtil.firstMatch(oxfordPOSStartRegex, in: sample) != nil { return true }
+            if DataDomainUtil.firstMatch(pipePronunciationRegex, in: String(sample.prefix(160))) != nil { return true }
+        }
+        return false
     }
 
     private static func makeEntry(

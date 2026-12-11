@@ -6,6 +6,53 @@ internal enum DataDomainUtil {
         for b in text.utf8 where b >= 0x80 { return false }
         return true
     }
+
+    @inline(__always)
+    static func fastHashASCII(_ s: String, into hasher: inout Hasher) {
+        let ok: Bool = s.utf8.withContiguousStorageIfAvailable { buf in
+            let n = buf.count
+            hasher.combine(n)
+            if n == 0 { return true }
+            guard let base = buf.baseAddress else { return false }
+            let raw = UnsafeRawPointer(base)
+            var i = 0
+            var hi: UInt64 = 0
+            while i + 8 <= n {
+                hi |= raw.loadUnaligned(fromByteOffset: i, as: UInt64.self)
+                i += 8
+            }
+            if (hi & 0x8080_8080_8080_8080) != 0 { return false }
+            while i < n {
+                if base[i] >= 0x80 { return false }
+                i += 1
+            }
+            if n >= 8 {
+                hasher.combine(raw.loadUnaligned(as: UInt64.self))
+                hasher.combine(raw.loadUnaligned(fromByteOffset: n >> 1, as: UInt64.self))
+                hasher.combine(raw.loadUnaligned(fromByteOffset: n - 8, as: UInt64.self))
+            } else {
+                var acc: UInt64 = 0
+                for k in 0..<n { acc = (acc << 8) | UInt64(base[k]) }
+                hasher.combine(acc)
+            }
+            return true
+        } ?? false
+        if !ok { hasher.combine(s) }
+    }
+
+    static func fnv1a64Hex(_ input: String) -> String {
+        var h: UInt64 = 0xcbf2_9ce4_8422_2325
+        for b in input.utf8 { h = (h ^ UInt64(b)) &* 0x0000_0100_0000_01b3 }
+        var chars = [UInt8](repeating: 0, count: 16)
+        let hex: StaticString = "0123456789abcdef"
+        hex.withUTF8Buffer { lut in
+            for i in stride(from: 15, through: 0, by: -1) {
+                chars[i] = lut[Int(h & 0xF)]
+                h >>= 4
+            }
+        }
+        return String(decoding: chars, as: UTF8.self)
+    }
     @inline(__always) static func lowerASCII(_ b: UInt8) -> UInt8 { (b >= 0x41 && b <= 0x5A) ? (b &+ 32) : b }
     @inline(__always) static func isASCIIDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
     @inline(__always) static func isASCIIWhitespace(_ b: UInt8) -> Bool { b == 0x20 || (b >= 0x09 && b <= 0x0D) }
@@ -109,6 +156,23 @@ internal enum DataDomainUtil {
         if includeDouble { out = out.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\"") }
         if includeDashes { out = out.replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "—", with: "-") }
         return out
+    }
+
+    @inline(__always)
+    static func containsUTF8Bytes(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
+        let nLen = needle.count, hLen = haystack.count
+        guard nLen > 0, nLen <= hLen, let hBase = haystack.baseAddress else { return false }
+        let first = needle[0], limit = hLen - nLen
+        var i = 0
+        while i <= limit {
+            if hBase[i] == first {
+                var j = 1
+                while j < nLen && hBase[i + j] == needle[j] { j += 1 }
+                if j == nLen { return true }
+            }
+            i += 1
+        }
+        return false
     }
 
     @inline(__always)
