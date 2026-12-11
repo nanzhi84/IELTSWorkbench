@@ -256,8 +256,6 @@ internal struct LocalAudioFileCloseSummary: Sendable {
     }
 }
 
-/// Thread-safe `.m4a` (MPEG-4 AAC) writer accepting arbitrary macOS hardware `AVAudioFormat`
-/// tap buffers (1ch/2ch/multi-channel, 8kHz..96kHz, Float32/Int16, interleaved/non-interleaved).
 internal final class LocalAudioFileWriter: @unchecked Sendable {
     let outputURL: URL
     let outputSampleRate: Double
@@ -362,7 +360,6 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
         )
     }
 
-    /// Writes a PCM buffer and returns `(audioDurationSec, firstWriteErrorIfJustOccurred)`.
     func append(_ buffer: AVAudioPCMBuffer) -> (durationSec: Double, newError: (domain: String, code: Int, message: String)?) {
         let rate = outputSampleRate
         return stateLock.withLock { state in
@@ -407,7 +404,6 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
         }
     }
 
-    /// Synchronously flushes and closes the underlying `AVAudioFile` (`moov` atom written to disk).
     func close() -> LocalAudioFileCloseSummary {
         let rate = outputSampleRate
         let channels = outputChannelCount
@@ -415,7 +411,6 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
             state.isClosed = true
             state.converter = nil
             state.converterInputFormat = nil
-            // Releasing the last reference to AVAudioFile flushes AAC packets and finalizes the .m4a container.
             state.audioFile = nil
             return LocalAudioFileCloseSummary(
                 writtenFrames: state.writtenFrames,
@@ -637,13 +632,6 @@ public final class LocalAudioRecorder: ObservableObject {
             state = .microphonePermissionDenied
         }
         return state
-    }
-
-    @discardableResult
-    public func requestPermissions() async -> Bool {
-        if state.isActive { return true }
-        guard state != .requestingPermission else { return false }
-        return await performPermissionRequest()
     }
 
     public func startRecording() {

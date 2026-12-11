@@ -623,11 +623,6 @@ private final class ClozeSlotNSTextField: NSTextField {
         }
     }
 
-    /// AppKit's shared single-line field editor (`NSTextView`) is horizontally resizable with a
-    /// 40,000pt text container. When focus moves from a wider field to a narrower empty blank—or
-    /// when a blank shrinks back to `minBlankWidth` after clearing text—AppKit retains the stale
-    /// wider `editor.frame.width` and clip-view scroll offset, causing centered alignment to place
-    /// the empty-state caret to the right of the blank's true center.
     func syncFieldEditorGeometry() {
         guard let editor = currentEditor() as? NSTextView,
               let cell = self.cell as? NSTextFieldCell else { return }
@@ -643,7 +638,6 @@ private final class ClozeSlotNSTextField: NSTextField {
         let contentWidth: CGFloat
         if editor.string.isEmpty && !editor.hasMarkedText() {
             contentWidth = 0
-            // Clear any leftover paragraph alignment from a previously focused left-aligned field.
             var attrs = editor.typingAttributes
             let para = (attrs[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
                 ?? NSMutableParagraphStyle()
