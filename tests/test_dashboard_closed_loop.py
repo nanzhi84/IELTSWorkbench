@@ -734,8 +734,16 @@ struct SkillJumpProbe {{
         practice = (VIEWS_DIR / "Practice" / "PracticeStudioView.swift").read_text(encoding="utf-8")
         capture_sheet = (VIEWS_DIR / "Practice" / "CaptureSheetView.swift").read_text(encoding="utf-8")
 
-        for tok in ("showDelayedSkeleton", "DSSkeletonBar(", "DSIndeterminateHairline(", "PendingCaptureNoticeRow(", "已达标", "目标日已到"):
+        for tok in ("showDelayedSkeleton", "DSSkeletonBar(", "DSIndeterminateHairline(", "PendingCaptureNoticeRow("):
             assert tok in dv, f"DashboardView missing Stage 1 polish token: {tok}"
+        top_row = extract_method_body(dv, r"\bprivate\s+func\s+topMetricRow\b[^{]*\{")
+        for forbidden in ("detail:", "overallDetail", "detailText", "已达标", "目标日已到"):
+            assert forbidden not in top_row, f"DashboardView topMetricRow must not render 3rd-line detail subtitles ({forbidden})"
+        skill_col_idx = dv.index("private struct SkillMetricSelectorColumn:")
+        skill_col = extract_brace_block(dv, dv.index("{", skill_col_idx))
+        assert "detail:" not in skill_col and "detailText" not in skill_col
+        metric_skeleton = extract_method_body(dv, r"\bfunc\s+metricSkeleton\b[^{]*\{")
+        assert metric_skeleton.count("DSSkeletonBar(") == 2
         for tok in ("虚线为底线", "暂无分数走势", "fullLabel", "emptyDetail"):
             assert tok in dc, f"DashboardCharts missing Stage 1 polish token: {tok}"
         for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure("):

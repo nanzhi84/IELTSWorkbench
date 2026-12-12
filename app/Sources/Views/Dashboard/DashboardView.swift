@@ -156,18 +156,17 @@ public struct DashboardView: View {
         let diagLayout = mainColumnWidth < 560
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: DS.Space.s12))
             : AnyLayout(HStackLayout(alignment: .top, spacing: DS.Space.s12))
-        func metricSkeleton(_ align: HorizontalAlignment, _ detailW: CGFloat) -> some View {
+        func metricSkeleton(_ align: HorizontalAlignment) -> some View {
             VStack(alignment: align, spacing: DS.Space.s2) {
                 DSSkeletonBar(width: 36, height: DS.Space.s4)
                 DSSkeletonBar(width: 56, height: DS.Space.s6)
-                DSSkeletonBar(width: detailW, height: DS.Space.s4)
             }
         }
         return VStack(alignment: .leading, spacing: DS.Space.s12) {
             HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
-                ForEach(0..<5, id: \.self) { _ in metricSkeleton(.leading, 64) }
+                ForEach(0..<5, id: \.self) { _ in metricSkeleton(.leading) }
                 Spacer(minLength: DS.Space.s4)
-                metricSkeleton(.trailing, 80)
+                metricSkeleton(.trailing)
             }
             HStack(alignment: .top, spacing: DS.Space.s12) {
                 VStack(alignment: .leading, spacing: DS.Space.s12) {
@@ -208,8 +207,6 @@ public struct DashboardView: View {
         let overallTargetText = fmt(overallTarget)
         let minTargetText = fmt(minTarget)
         let stageLabel = snapshot.config.activeStage == .stage2 ? "第二阶段" : "第一阶段"
-        let overallDetail = overall.map { overallTarget - $0 <= 1e-9 ? "已达 \(overallTargetText)" : "差 \(fmt(overallTarget - $0))" }
-            ?? "目标 \(overallTargetText)"
         let overallHelp = overall.map {
             let delta = overallTarget - $0
             return delta <= 1e-9
@@ -219,7 +216,7 @@ public struct DashboardView: View {
 
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
-                label: "总分", value: Self.formatBand(overall), detail: overallDetail, emphasis: .focal,
+                label: "总分", value: Self.formatBand(overall), emphasis: .focal,
                 valueTone: overall != nil ? DS.Color.accent : DS.Color.inkSecondary, alignment: .leading
             )
             .fixedSize(horizontal: true, vertical: false).help(overallHelp)
@@ -228,14 +225,13 @@ public struct DashboardView: View {
                 let score = snapshot.overallResult.skills[skill].flatMap { $0.isFinite ? $0 : nil }
                 let metTarget = score.map { $0 + 1e-9 >= minTarget } ?? false
                 let scoreColor: Color = score.map { $0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink } ?? DS.Color.inkSecondary
-                let detailText = score.map { metTarget ? "已达标" : "差 \(fmt(minTarget - $0))" } ?? "底线 \(minTargetText)"
                 let tooltipText = score.map {
                     metTarget
                         ? "切换至\(skill.displayName)诊断 · 当前 \(fmt($0)) 已达底线 \(minTargetText)"
                         : "切换至\(skill.displayName)诊断 · 当前 \(fmt($0))，距底线 \(minTargetText) 差 \(fmt(minTarget - $0))"
                 } ?? "切换至\(skill.displayName)诊断 · 暂无成绩，阶段底线 \(minTargetText)"
                 SkillMetricSelectorColumn(
-                    skill: skill, scoreText: Self.formatBand(score), detailText: detailText,
+                    skill: skill, scoreText: Self.formatBand(score),
                     tooltipText: tooltipText, scoreColor: scoreColor,
                     isSelected: selectedSkill == skill, indicatorNamespace: skillIndicatorNamespace
                 ) {
@@ -255,7 +251,7 @@ public struct DashboardView: View {
 
             if let days = snapshot.countdownDays {
                 DSMetricColumn(
-                    label: "考试", value: "\(days) 天", detail: days == 0 ? "目标日已到" : snapshot.config.returnDate,
+                    label: "考试", value: "\(days) 天",
                     emphasis: .title, valueTone: DS.Color.ink, alignment: .trailing
                 )
                 .fixedSize(horizontal: true, vertical: false)
@@ -426,7 +422,6 @@ public struct DashboardView: View {
 private struct SkillMetricSelectorColumn: View {
     let skill: Skill
     let scoreText: String
-    let detailText: String
     let tooltipText: String
     let scoreColor: Color
     let isSelected: Bool
@@ -439,7 +434,7 @@ private struct SkillMetricSelectorColumn: View {
         DSPressableButton(action: onSelect) { isPressed in
             VStack(alignment: .leading, spacing: 0) {
                 DSMetricColumn(
-                    label: skill.displayName, value: scoreText, detail: detailText,
+                    label: skill.displayName, value: scoreText,
                     emphasis: .title, valueTone: scoreColor, alignment: .leading
                 )
                 ZStack(alignment: .leading) {
@@ -459,7 +454,7 @@ private struct SkillMetricSelectorColumn: View {
         }
         .dsTrackHover($isHovered)
         .help(tooltipText)
-        .accessibilityLabel("\(skill.displayName)，\(scoreText)，\(detailText)")
+        .accessibilityLabel("\(skill.displayName)，\(scoreText)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 }
