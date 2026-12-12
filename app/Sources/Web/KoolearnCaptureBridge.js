@@ -3,6 +3,17 @@
 
   if (window.__ieltsWorkbenchBridge?.__installed) return;
 
+  const isTopFrame = (() => {
+    try {
+      if (typeof window === "undefined") return true;
+      if (window.top === undefined || window.self === undefined) return true;
+      return window.top === window.self;
+    } catch (_) {
+      return false;
+    }
+  })();
+  if (!isTopFrame) return;
+
   const MAX_CACHE_ENTRIES = 15, MAX_PINNED_PASSAGES = 4, MAX_PINNED_SLOTS_PER_PASSAGE = 24;
   const MAX_CACHE_TOTAL_BYTES = 16 * 1024 * 1024, MAX_OBSERVED_MEDIA_URLS = 40, MAX_REPORTED_MEDIA_URLS = 500;
   const MAX_PAYLOAD_BYTES = 4 * 1024 * 1024, MAX_POST_MESSAGE_BYTES = 3.5 * 1024 * 1024;
@@ -21,6 +32,7 @@
   const clsSel = (list) => list.map((s) => `[class*="${s}"]`).join(", ");
   const IGNORED_PATH_PATTERNS = [
     "/api/report/web/action", "/chuguoapi/util/upload/state", "cmp.koolearn.com/api/report", "rumlol.staff.xdf.cn", "/heartbeat",
+    "userwordbook", "wordbook", "/dict/", "/dictionary/", "searchword", "queryword", "lookupword",
     ...prefixAll("/chuguoapi/ielts/", [
       "wishing/", "course/", "product/", "navbar/", "ad/", "banner/", "recommend/", "vip/", "user/info", "user/vip",
       "dict/", "word/", "wordbook/", "collect/", "sentence/collect", "label/visitrecord", "question/visitrecord",
@@ -163,6 +175,27 @@
   const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
   const tryRun = (fn, fallback, stage) => { try { return fn(); } catch (err) { if (stage) recordBridgeError(stage, err); return fallback; } };
   const safeRun = (fn, stage) => { try { fn(); } catch (err) { recordBridgeError(stage || "safe_run", err); } };
+  const safeHref = () => tryRun(() => String(window.location?.href || ""), "") || tryRun(() => String(doc()?.URL || ""), "");
+  let cachedResolveRaw = "";
+  let cachedResolveBase = "";
+  let cachedResolveResult = null;
+  const resolveUrl = (rawUrl) => {
+    if (!rawUrl) return null;
+    const raw = String(rawUrl);
+    const base = safeHref() || "https://ielts.koolearn.com/";
+    if (raw === cachedResolveRaw && base === cachedResolveBase) return cachedResolveResult;
+    const parsed = tryRun(() => new URL(raw, base), null);
+    cachedResolveRaw = raw;
+    cachedResolveBase = base;
+    cachedResolveResult = parsed;
+    return parsed;
+  };
+  const initialParsedOrigin = resolveUrl(safeHref());
+  const initialOriginProtocol = lower(initialParsedOrigin?.protocol);
+  const initialOriginHost = lower(initialParsedOrigin?.hostname).replace(/\.+$/, "");
+  const isHttpInitialOrigin = initialOriginProtocol === "https:" || initialOriginProtocol === "http:";
+  const isKoolearnOrigin = isHttpInitialOrigin && KOOLEARN_HOSTS.has(initialOriginHost);
+  const isAuthSignalOrigin = isHttpInitialOrigin && AUTH_SIGNAL_HOSTS.has(initialOriginHost);
   const entryRid = (e) => normalizeEntityToken(e?.__resultId || e?.result_id || "");
   const entryPKey = (e) => lower(e?.__passageKey || e?.passage_key);
   const firstToken = (keys, ...objs) => {
@@ -331,7 +364,7 @@
   const pendingVis = { resultDom: false, loginDom: false, loginStop: false, hlRestore: false };
   const pendingResultMutationNodes = new Set(), autoCaptureFailureEmittedKeys = new Set();
   const dispatchedTierByFp = new Map(), acceptedFingerprints = new Set(), lastDispatchedCoverageByFp = new Map();
-  const lastPostedSnapshotHashByFp = new Map(), incompleteRetryCountByFp = new Map();
+  const lastPostedSnapshotHashByFp = new Map(), incompleteRetryCountByFp = new Map(), lastSpeakingMyRecordSigByRoute = new Map();
   const dispatchedTierByAlias = new Map(), acceptedAliases = new Set(), lastDispatchedCoverageByAlias = new Map();
   const AUTO_CAPTURE_FAILURE_REASONS = new Set(["dom_observer_timeout", "readiness_timeout", "incomplete_exhausted", "bridge_exception"]);
   const FP_RESET_MAPS = [dispatchedTierByFp, acceptedFingerprints, lastDispatchedCoverageByFp, lastPostedSnapshotHashByFp, incompleteRetryCountByFp];
@@ -402,6 +435,7 @@
   let authApiState = null;
   let lastPostedLoginValue = null;
   let lastPostedLoginWasFinalFalse = false;
+  let lastPostedLoginRouteKey = "";
   let loginObserverStartedAt = 0;
   let loginObserverCapMs = LOGIN_OBSERVER_HYDRATION_CAP_MS;
 
@@ -470,39 +504,26 @@
   const subscribeBodySubtree = (id, cb) => subscribeObserver(bodySubtreeSubscribers, id, cb);
   const unsubscribeBodySubtree = (id) => unsubscribeObserver(bodySubtreeSubscribers, id);
 
-  window.__ieltsWorkbenchDomObserver = {
-    subscribeBodySubtree, unsubscribeBodySubtree,
-    getStats() {
-      let containerTargets = 0;
-      containerObserverEntries.forEach((s) => { containerTargets += s?.elements?.size || 0; });
-      return {
-        bodySubtreeSubscribers: bodySubtreeSubscribers.size,
-        bodySubtreeSubscriberIds: Array.from(bodySubtreeSubscribers.keys()),
-        bodyPortalSubscribers: bodyPortalSubscribers.size,
-        containerTargets,
-      };
-    },
-  };
-  for (const item of asArr(window.__ieltsWbPendingDomSubscribers).splice(0)) {
-    if (item?.id && typeof item.callback === "function") subscribeBodySubtree(item.id, item.callback);
+  if (isKoolearnOrigin) {
+    window.__ieltsWorkbenchDomObserver = {
+      subscribeBodySubtree, unsubscribeBodySubtree,
+      getStats() {
+        let containerTargets = 0;
+        containerObserverEntries.forEach((s) => { containerTargets += s?.elements?.size || 0; });
+        return {
+          bodySubtreeSubscribers: bodySubtreeSubscribers.size,
+          bodySubtreeSubscriberIds: Array.from(bodySubtreeSubscribers.keys()),
+          bodyPortalSubscribers: bodyPortalSubscribers.size,
+          containerTargets,
+        };
+      },
+    };
+    for (const item of asArr(window.__ieltsWbPendingDomSubscribers).splice(0)) {
+      if (item?.id && typeof item.callback === "function") subscribeBodySubtree(item.id, item.callback);
+    }
   }
 
-  const safeHref = () => tryRun(() => String(window.location?.href || ""), "") || tryRun(() => String(doc()?.URL || ""), "");
   lastObservedHref = safeHref();
-  let cachedResolveRaw = "";
-  let cachedResolveBase = "";
-  let cachedResolveResult = null;
-  const resolveUrl = (rawUrl) => {
-    if (!rawUrl) return null;
-    const raw = String(rawUrl);
-    const base = safeHref() || "https://ielts.koolearn.com/";
-    if (raw === cachedResolveRaw && base === cachedResolveBase) return cachedResolveResult;
-    const parsed = tryRun(() => new URL(raw, base), null);
-    cachedResolveRaw = raw;
-    cachedResolveBase = base;
-    cachedResolveResult = parsed;
-    return parsed;
-  };
   const canonicalPracticeHost = (host) => {
     const h = lower(host).trim();
     return h === "ielts.koolearn.com" ? "liuxue.koolearn.com" : h;
@@ -608,6 +629,20 @@
     }
     const isFD = typeof FormData !== "undefined" && rawBody instanceof FormData;
     if (isFD || (typeof URLSearchParams !== "undefined" && rawBody instanceof URLSearchParams)) return collect(rawBody, isFD);
+    const isAB = typeof ArrayBuffer !== "undefined" && (rawBody instanceof ArrayBuffer || Object.prototype.toString.call(rawBody) === "[object ArrayBuffer]");
+    const isABView = typeof ArrayBuffer !== "undefined" && typeof ArrayBuffer.isView === "function" && ArrayBuffer.isView(rawBody);
+    if (isAB || isABView) {
+      const byteLen = rawBody.byteLength;
+      if (!byteLen || byteLen > MAX_PAYLOAD_BYTES) return null;
+      const decoded = tryRun(() => {
+        const bytes = isAB ? new Uint8Array(rawBody) : new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength);
+        if (typeof TextDecoder === "function") return new TextDecoder("utf-8").decode(bytes);
+        let rawStr = "";
+        for (let i = 0; i < bytes.length; i += 1) rawStr += String.fromCharCode(bytes[i]);
+        return tryRun(() => decodeURIComponent(escape(rawStr)), rawStr);
+      }, "", "net_decode_req_bytes");
+      return decoded ? parseRequestBody(decoded) : null;
+    }
     if (typeof rawBody !== "object" || typeof rawBody.getReader === "function" ||
       typeof rawBody.arrayBuffer === "function" || typeof rawBody.byteLength === "number") return null;
     return tryRun(() => (Object.prototype.toString.call(rawBody) === "[object Object]" ? rawBody : null), null);
@@ -640,12 +675,19 @@
     if (!isObj(body)) return [];
     if (Array.isArray(body.data)) return body.data.filter(isObj);
     const data = unwrapDataObj(body) || body;
-    const listKey = ["list", "records", "items", "noteList", "rows"].find((k) => Array.isArray(data[k]));
-    return listKey ? data[listKey].filter(isObj) : [isPlainObj(body.data) ? body.data : body];
+    const listKeys = ["list", "records", "items", "noteList", "rows", "resultList"];
+    const listKey = listKeys.find((k) => Array.isArray(data[k]));
+    if (listKey) return data[listKey].filter(isObj);
+    if (listKeys.some((k) => Object.prototype.hasOwnProperty.call(data, k) && data[k] == null)) return [];
+    if (numericField(data.count) === 0 || numericField(data.total) === 0) return [];
+    return [isPlainObj(body.data) ? body.data : body];
   }
 
+  const hasNonEmptyEssayPlainText = (raw) =>
+    typeof raw === "string" && Boolean(cleanText(raw.replace(RE_HTML_TAG, " ").replace(/&nbsp;/gi, " ")));
+
   const extractEssayTextFromWritingRecord = (rec) =>
-    isObj(rec) ? rec[ESSAY_TEXT_KEYS.find((k) => typeof rec[k] === "string" && cleanText(rec[k]))] || "" : "";
+    isObj(rec) ? rec[ESSAY_TEXT_KEYS.find((k) => hasNonEmptyEssayPlainText(rec[k]))] || "" : "";
 
   function selectBestWritingRecord(records) {
     let best = null;
@@ -666,9 +708,10 @@
     return best;
   }
 
-  const writingApiResponseHasEssay = (respBody, reqBodyParsed, requireSubmitted) => {
+  const writingApiResponseHasEssay = (respBody, reqBodyParsed, requireSubmitted, responseOnly = false) => {
     const okRec = (r) => Boolean(extractEssayTextFromWritingRecord(r) && (!requireSubmitted || !isNumStatus(r.status, 0)));
-    return extractWritingRecordsFromBody(respBody).some(okRec) || (isObj(reqBodyParsed) && okRec(reqBodyParsed));
+    if (extractWritingRecordsFromBody(respBody).some(okRec)) return true;
+    return !responseOnly && isObj(reqBodyParsed) && okRec(reqBodyParsed);
   };
 
   const isSpeakingPath = (normPath) => Boolean(normPath) && !isCatalogPathname(normPath) && /^\/ielts\/speak(?:\/|$)/i.test(normPath);
@@ -1190,7 +1233,7 @@
     const href = ctx?.href || safeHref();
     const writingReadAllowed = isWritingReadUrl(u, false) &&
       (route.writingSubmit || isDedicatedWritingResultRoute(href) || u.includes("writing/report")) &&
-      writingApiResponseHasEssay(entry.body, entry.request_body, true);
+      writingApiResponseHasEssay(entry.body, entry.request_body, true, true);
     const spkRec = extractSpeakingRecordings(u, entry.request_body, entry.body);
     const speakAllowed = Boolean(spkRec?.items.length && (
       spkRec.kind !== "speaking_my_record" || route.speakingSubmit || isDedicatedSpeakingResultRoute(href)
@@ -1244,7 +1287,7 @@
     if (isWritingReadUrl(target, false)) {
       const allowedRoute = route.writingSubmit || isDedicatedWritingResultRoute(href) || target.includes("writing/report");
       if (!allowedRoute) return null;
-      return writingApiResponseHasEssay(respBody, reqBodyParsed, true) ? "writing_result" : null;
+      return writingApiResponseHasEssay(respBody, reqBodyParsed, true, true) ? "writing_result" : null;
     }
     if (isQuestionEndpointUrl(target, false)) return isAutoCaptureResultRoute(href) || hasCachedResultResponse(0) ? "question_data" : null;
     return target.includes("getieltstreename") && isAutoCaptureResultRoute(href) && (route.ready || hasCachedResultResponse(0))
@@ -1734,6 +1777,8 @@
     touchLru(incompleteRetryCountByFp, fp, retryCount + 1, 64);
     clearDispatchedTierCov(fp, aliasKey, true);
     if (fpMatchesDispatched && dispatchedFp !== fp) clearDispatchedTierCov(dispatchedFp, dispatchedAlias, true);
+    const incompleteRouteKey = canonicalPageIdentity(currentUrl) || canonicalRouteUrl(currentUrl);
+    if (incompleteRouteKey) lastSpeakingMyRecordSigByRoute.delete(incompleteRouteKey);
     if ((isAutoCaptureResultRoute(currentUrl) || route.writingSubmit || route.speakingSubmit) && !hasTimer("autoCapture")) {
       scheduleAutoCaptureCheck(AUTO_CAPTURE_BACKOFF_DELAYS[retryCount], true, retryCount + 1, "incomplete_retry");
     }
@@ -1743,11 +1788,14 @@
     const fp = fingerprint != null ? String(fingerprint).trim() : "";
     if (fp) { clearFpState(fp); clearAutoCaptureFailureKeysForRoute(safeHref(), [fp]); return; }
     FP_RESET_MAPS.forEach((c) => c.clear()); ALIAS_RESET_MAPS.forEach((c) => c.clear()); autoCaptureFailureEmittedKeys.clear();
+    lastSpeakingMyRecordSigByRoute.clear();
   }
 
   function retryAutoCapture() {
     const currentUrl = safeHref();
     clearTimer("autoCapture"); stopResultDomObserver(true); route.accepted = false;
+    const retryRouteKey = canonicalPageIdentity(currentUrl) || canonicalRouteUrl(currentUrl);
+    if (retryRouteKey) lastSpeakingMyRecordSigByRoute.delete(retryRouteKey);
     const fps = collectRouteFingerprints(currentUrl, FP_RESET_MAPS);
     fps.forEach(clearFpState);
     const rid = extractRouteResultId(currentUrl);
@@ -1791,6 +1839,23 @@
     }
     const kind = classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody);
     if (!kind) return;
+    if (kind === "speaking_my_record") {
+      const routeSigKey = ctx.key || canonicalRouteUrl(currentUrl);
+      const pinnedForRoute = getPinnedEntriesRaw([]);
+      const byCode = extractSpeakingRecordingMapFromEntries(pinnedForRoute.concat(networkCache), currentUrl, ctx.key || "");
+      for (const cand of extractSpeakingRecordings(parsedUrl.href, reqBodyParsed, respBody)?.items || []) {
+        const prev = byCode.get(cand.code);
+        const samePriBetter = prev && cand.priority === prev.priority && (
+          (cand.timeMs > 0 && (prev.timeMs <= 0 || cand.timeMs >= prev.timeMs)) || (cand.timeMs <= 0 && prev.timeMs <= 0)
+        );
+        if (!prev || cand.priority > prev.priority || samePriBetter) byCode.set(cand.code, cand);
+      }
+      const spkRecSig = byCode.size > 0
+        ? fnv1aHex(Array.from(byCode.keys()).sort().map((c) => `${c}=${byCode.get(c).url}`).join("|"))
+        : "";
+      if (!spkRecSig || (routeSigKey && lastSpeakingMyRecordSigByRoute.get(routeSigKey) === spkRecSig)) return;
+      if (routeSigKey) touchLru(lastSpeakingMyRecordSigByRoute, routeSigKey, spkRecSig, 64);
+    }
     const cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
     if (cands.size > 0) clearAutoCaptureFailureKeysForRoute(currentUrl, cands);
     for (const fp of cands) {
@@ -1839,6 +1904,10 @@
           unsubscribeObserver(containerObserverEntries, "login_containers");
           enforceCacheHeapBudget(syncStickyMetaKey(after));
           scheduleHighlightRestoreForCurrentPage();
+          if (authApiState?.logged_in === true && isAllowedPracticeHostNow() && !/\/(?:sso\/)?logout(?:\.do|\/|$)/.test(normPathOf(after))) {
+            authApiState = { ...authApiState, routeKey: currentAuthRouteKey() };
+            postLoginStateToHost(true, "authoritative", `${authApiState.source}:spa_route`, authApiState.reason);
+          }
           startLoginObservers(LOGIN_OBSERVER_HYDRATION_CAP_MS, lastPostedLoginValue !== true || loginRoute.dxPortalOpen);
           scheduleDebouncedLoginDomCheck(effectiveTrigger);
         }, "route_reset_state");
@@ -1983,14 +2052,20 @@
 
   function postLoginStateToHost(loggedIn, confidence, source, reason) {
     if (typeof loggedIn !== "boolean") return;
+    const routeKey = currentAuthRouteKey();
+    const sameRoute = Boolean(routeKey && routeKey === lastPostedLoginRouteKey);
     const isFinalFalse =
       !loggedIn && (confidence === "authoritative" || confidence === "dom_header_logout" || confidence === "dom_logout_transition");
-    const dedup = (loggedIn && lastPostedLoginValue === true) ||
-      (!loggedIn && lastPostedLoginValue === false && (lastPostedLoginWasFinalFalse || !isFinalFalse));
+    const allowSpaReemit = !sameRoute && (isSettledLoginConfidence(confidence) || confidence === "dom_logout_transition");
+    const dedup = !allowSpaReemit && (
+      (loggedIn && lastPostedLoginValue === true) ||
+      (!loggedIn && lastPostedLoginValue === false && (lastPostedLoginWasFinalFalse || !isFinalFalse))
+    );
     const handler = !dedup ? getMessageHandler("ieltsWorkbenchLoginState") : null;
     if (!handler) return;
     lastPostedLoginValue = loggedIn;
     lastPostedLoginWasFinalFalse = isFinalFalse;
+    lastPostedLoginRouteKey = routeKey;
     const fallbackReason = loggedIn ? "dom_logged_in" : "dom_logged_out";
     const msg = {
       logged_in: loggedIn,
@@ -2222,36 +2297,38 @@
     return detectLoginState();
   }
 
-  tryRun(() => {
-    if (window.history) {
-      const proto = typeof window.History === "function" && window.History.prototype
-        ? window.History.prototype : Object.getPrototypeOf(window.history);
-      const patchHistory = (name, wrapFn) => {
-        const inherited = !Object.prototype.hasOwnProperty.call(window.history, name) &&
-          typeof proto?.[name] === "function" && window.history[name] === proto[name];
-        if (inherited) try { proto[name] = wrapFn(proto[name]); } catch (_) { window.history[name] = wrapFn(proto[name]); }
-        else if (typeof window.history[name] === "function") window.history[name] = wrapFn(window.history[name]);
-      };
-      for (const isReplace of [false, true]) {
-        patchHistory(isReplace ? "replaceState" : "pushState", (origFn) => function wrappedHistoryState() {
-          const prev = safeHref();
-          const argUrl = arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
-          const candNext = argUrl ? resolveUrl(argUrl)?.href || prev : prev;
-          if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) {
-            safeRun(() => flushPendingAutoCaptureBeforeLeave(prev, candNext), "history_leave_flush");
-          }
-          const result = origFn.apply(this, arguments);
-          const after = safeHref();
-          if (isReplace && isSpeakingQueryOnlyReplace(prev, after)) {
-            lastObservedHref = after;
-            if (isActivePracticeMediaRoute(after)) discoverAndReportMediaFromDOM();
-          } else handleRouteChange(prev, after);
-          return result;
-        });
+  if (isKoolearnOrigin) {
+    tryRun(() => {
+      if (window.history) {
+        const proto = typeof window.History === "function" && window.History.prototype
+          ? window.History.prototype : Object.getPrototypeOf(window.history);
+        const patchHistory = (name, wrapFn) => {
+          const inherited = !Object.prototype.hasOwnProperty.call(window.history, name) &&
+            typeof proto?.[name] === "function" && window.history[name] === proto[name];
+          if (inherited) try { proto[name] = wrapFn(proto[name]); } catch (_) { window.history[name] = wrapFn(proto[name]); }
+          else if (typeof window.history[name] === "function") window.history[name] = wrapFn(window.history[name]);
+        };
+        for (const isReplace of [false, true]) {
+          patchHistory(isReplace ? "replaceState" : "pushState", (origFn) => function wrappedHistoryState() {
+            const prev = safeHref();
+            const argUrl = arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
+            const candNext = argUrl ? resolveUrl(argUrl)?.href || prev : prev;
+            if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) {
+              safeRun(() => flushPendingAutoCaptureBeforeLeave(prev, candNext), "history_leave_flush");
+            }
+            const result = origFn.apply(this, arguments);
+            const after = safeHref();
+            if (isReplace && isSpeakingQueryOnlyReplace(prev, after)) {
+              lastObservedHref = after;
+              if (isActivePracticeMediaRoute(after)) discoverAndReportMediaFromDOM();
+            } else handleRouteChange(prev, after);
+            return result;
+          });
+        }
       }
-    }
-    window.addEventListener?.("popstate", () => handleRouteChange(lastObservedHref, safeHref()));
-  }, undefined, "route_history_patch");
+      window.addEventListener?.("popstate", () => handleRouteChange(lastObservedHref, safeHref()));
+    }, undefined, "route_history_patch");
+  }
 
   function handleNonRelevantAuthStatus(authKind, statusCode) {
     const src = authKind === "logout" && statusCode >= 200 && statusCode < 400 ? "api_logout"
@@ -2284,7 +2361,7 @@
   function inspectNetworkResponse(respUrl, status, contentType, onSniffAuth, onRelevant) {
     const authUrl = resolveUrl(respUrl);
     const authKind = classifyAuthEndpoint(authUrl);
-    const parsedUrl = shouldInspectResponse(respUrl, status, contentType);
+    const parsedUrl = isKoolearnOrigin ? shouldInspectResponse(respUrl, status, contentType) : null;
     if (parsedUrl) return onRelevant(parsedUrl, authUrl, authKind);
     if (!handleNonRelevantAuthStatus(authKind, status) &&
       (authKind === "auth_info" || authKind === "chuguo_api") && status >= 200 && status < 300 && isJsonContentType(contentType)) {
@@ -2292,26 +2369,28 @@
     }
   }
 
-  if (typeof window.fetch === "function" && !window.fetch.__ieltsWbWrapped) {
+  if (isAuthSignalOrigin && typeof window.fetch === "function" && !window.fetch.__ieltsWbWrapped) {
     const originalFetch = window.fetch;
     const wrappedFetch = function wrappedFetch(input, init) {
       let reqUrl = "", reqMethod = "GET", reqBody = null, reqBodyPromise = null, prefetch = false;
       const reqSeq = (nextSequence += 1);
-      const reqKey = canonicalPageIdentity(safeHref());
+      const reqKey = isKoolearnOrigin ? canonicalPageIdentity(safeHref()) : "";
       tryRun(() => {
-        prefetch = isPrefetchRequest(input, init);
+        prefetch = isKoolearnOrigin ? isPrefetchRequest(input, init) : false;
         reqUrl = typeof input === "string" ? input : typeof input?.url === "string" ? input.url : input != null ? String(input) : "";
         reqMethod = String(init?.method || (typeof input?.url === "string" && input.method) || "GET");
-        if (init && init.body !== undefined) reqBody = parseRequestBody(init.body);
-        else if (isObj(input)) {
-          if (typeof input.clone === "function" && input.body != null) {
-            tryRun(() => {
-              const reqClone = input.clone();
-              if (typeof reqClone?.text === "function") {
-                reqBodyPromise = reqClone.text().then(parseRequestBody).catch((err) => { recordBridgeError("fetch_req_body", err); return null; });
-              }
-            }, undefined, "net_fetch_req_clone");
-          } else if ("body" in input) reqBody = parseRequestBody(input.body);
+        if (isKoolearnOrigin) {
+          if (init && init.body !== undefined) reqBody = parseRequestBody(init.body);
+          else if (isObj(input)) {
+            if (typeof input.clone === "function" && input.body != null) {
+              tryRun(() => {
+                const reqClone = input.clone();
+                if (typeof reqClone?.text === "function") {
+                  reqBodyPromise = reqClone.text().then(parseRequestBody).catch((err) => { recordBridgeError("fetch_req_body", err); return null; });
+                }
+              }, undefined, "net_fetch_req_clone");
+            } else if ("body" in input) reqBody = parseRequestBody(input.body);
+          }
         }
       }, undefined, "net_fetch_req");
       const resultPromise = originalFetch.apply(this, arguments);
@@ -2344,15 +2423,43 @@
     window.fetch = wrappedFetch;
   }
 
-  function cloneResponseShallow(raw) {
-    if (!isObj(raw)) return null;
-    if (Array.isArray(raw)) return raw.slice();
-    const copy = { ...raw };
-    if (isObj(copy.data)) copy.data = Array.isArray(copy.data) ? copy.data.slice() : { ...copy.data };
-    return copy;
+  function boundedDeepClone(value, seen, depth, budget) {
+    if (value === null || typeof value !== "object") {
+      return typeof value === "function" || typeof value === "symbol" ? undefined : value;
+    }
+    if (depth > 24 || budget.remaining <= 0) return Array.isArray(value) ? [] : {};
+    if (seen.has(value)) return seen.get(value);
+    budget.remaining -= 1;
+    if (value instanceof Date) return new Date(value.getTime());
+    if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+    if (Array.isArray(value)) {
+      const arr = [];
+      seen.set(value, arr);
+      for (let i = 0; i < value.length && budget.remaining > 0; i += 1) {
+        const cloned = boundedDeepClone(value[i], seen, depth + 1, budget);
+        arr.push(cloned === undefined ? null : cloned);
+      }
+      return arr;
+    }
+    const out = {};
+    seen.set(value, out);
+    for (const key of Object.keys(value)) {
+      if (budget.remaining <= 0) break;
+      const cloned = boundedDeepClone(value[key], seen, depth + 1, budget);
+      if (cloned !== undefined) out[key] = cloned;
+    }
+    return out;
   }
 
-  if (typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype) {
+  function cloneResponseDeep(raw) {
+    if (!isObj(raw)) return null;
+    if (typeof structuredClone === "function") {
+      try { return structuredClone(raw); } catch (_) {}
+    }
+    return boundedDeepClone(raw, new WeakMap(), 0, { remaining: 50000 });
+  }
+
+  if (isAuthSignalOrigin && typeof window.XMLHttpRequest === "function" && window.XMLHttpRequest.prototype) {
     const xhrProto = window.XMLHttpRequest.prototype, originalOpen = xhrProto.open, originalSend = xhrProto.send;
     if (typeof originalOpen === "function" && typeof originalSend === "function" && !originalOpen.__ieltsWbWrapped) {
       const wrappedOpen = function wrappedOpen(method, url) {
@@ -2364,8 +2471,8 @@
       xhrProto.send = function wrappedSend(body) {
         tryRun(() => {
           this.__ieltsWbRequestSeq = (nextSequence += 1);
-          this.__ieltsWbRequestBody = parseRequestBody(body);
-          this.__ieltsWbRequestPassageKey = canonicalPageIdentity(safeHref());
+          this.__ieltsWbRequestBody = isKoolearnOrigin ? parseRequestBody(body) : null;
+          this.__ieltsWbRequestPassageKey = isKoolearnOrigin ? canonicalPageIdentity(safeHref()) : "";
           if (this.__ieltsWbListenerAttached || typeof this.addEventListener !== "function") return;
           this.__ieltsWbListenerAttached = true;
           this.addEventListener("load", function onBridgeLoad() {
@@ -2380,7 +2487,7 @@
                 (parsedUrl, authUrl, authKind) => {
                   let jsonBody = null;
                   if (respType === "json" && isObj(this.response)) {
-                    try { jsonBody = cloneResponseShallow(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
+                    try { jsonBody = cloneResponseDeep(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
                   } else if (respType === "" || respType === "text") jsonBody = tryParseJson(safeXhrText(), "net_parse_json");
                   commitInterceptedResponse(parsedUrl, this.status, jsonBody, makeInterceptInfo(
                     this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null, this.__ieltsWbRequestPassageKey || "",
@@ -2552,7 +2659,7 @@
 
   function recordObservedAudioUrl(rawUrl) {
     const norm = normalizeMediaUrl(rawUrl);
-    if (!norm) return;
+    if (!norm || isExcludedSpeakingAudioUrl(norm)) return;
     const href = safeHref();
     const key = canonicalPageIdentity(href) || "__global__";
     let list = observedMediaByPassage.get(key);
@@ -2579,7 +2686,7 @@
       const kind = item?.kind === "audio" ? "audio" : "image";
       const norm = typeof item?.url === "string" ? normalizeMediaUrl(item.url) : "";
       const dedupKey = `${kind}:${norm}`;
-      if (!norm || (kind === "image" && isJunkImageUrl(norm)) || reportedMediaUrls.has(dedupKey)) continue;
+      if (!norm || (kind === "image" && isJunkImageUrl(norm)) || (kind === "audio" && isExcludedSpeakingAudioUrl(norm)) || reportedMediaUrls.has(dedupKey)) continue;
       reportedMediaUrls.add(dedupKey);
       capCollectionSize(reportedMediaUrls, MAX_REPORTED_MEDIA_URLS);
       fresh.push({ url: norm, kind });
@@ -4958,10 +5065,12 @@
     if (d?.body) startObs(); else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
   }
 
-  installPassiveMediaObservers();
-  installLiveSelectionListeners();
-  scheduleHighlightRestoreForCurrentPage();
-  installLifecycleListeners();
+  if (isKoolearnOrigin) {
+    installPassiveMediaObservers();
+    installLiveSelectionListeners();
+    scheduleHighlightRestoreForCurrentPage();
+    installLifecycleListeners();
+  }
 
   const serializeCacheEntry = (e) => ({
     url: e.url, method: e.method, status: e.status, timestamp: e.timestamp, body: e.body,
@@ -5195,15 +5304,40 @@
     return payload;
   }
 
-  window.__ieltsWorkbenchBridge = {
-    __installed: true,
-    getCachedResponses, getPinnedResponses, getCacheStats, pruneMemoryCaches,
-    capture,
-    syncRouteFromHost,
-    notifyAutoCaptureResult, resetFingerprint, retryAutoCapture,
-    extractSelectionClip, extractSelectionFromDOM,
-    highlightCurrentSelection, removeHighlightsInCurrentSelection, clearPageHighlights,
-    getPageHighlightState, renderHighlights,
-    detectLoginState, checkLoginState, armLoginWatch,
-  };
+  if (isKoolearnOrigin) {
+    window.__ieltsWorkbenchBridge = {
+      __installed: true,
+      __mode: "full",
+      getCachedResponses, getPinnedResponses, getCacheStats, pruneMemoryCaches,
+      capture,
+      syncRouteFromHost,
+      notifyAutoCaptureResult, resetFingerprint, retryAutoCapture,
+      extractSelectionClip, extractSelectionFromDOM,
+      highlightCurrentSelection, removeHighlightsInCurrentSelection, clearPageHighlights,
+      getPageHighlightState, renderHighlights,
+      detectLoginState, checkLoginState, armLoginWatch,
+    };
+  } else if (isAuthSignalOrigin) {
+    window.__ieltsWorkbenchBridge = {
+      __installed: true,
+      __mode: "auth_only",
+      getCachedResponses: () => [],
+      getPinnedResponses: () => [],
+      notifyAutoCaptureResult: () => {},
+      resetFingerprint: () => {},
+      retryAutoCapture: () => false,
+      detectLoginState, checkLoginState, armLoginWatch,
+    };
+  } else {
+    window.__ieltsWorkbenchBridge = {
+      __installed: true,
+      __mode: "disabled",
+      getCachedResponses: () => [],
+      getPinnedResponses: () => [],
+      notifyAutoCaptureResult: () => {},
+      resetFingerprint: () => {},
+      retryAutoCapture: () => false,
+      detectLoginState: () => makeLoginResult(null, "unknown", "none", "non_koolearn", "non_koolearn"),
+    };
+  }
 })();

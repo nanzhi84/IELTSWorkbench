@@ -11,6 +11,7 @@ from conftest import (
     FIXTURES_DIR,
     compile_and_run_swift,
     create_attachment,
+    init_db,
     open_conn,
     run_bridge_harness,
     run_cli_json,
@@ -1116,7 +1117,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
     def test_backfill_candidates_detects_missing_reading_and_listening_materials(self, tmp_path: Path) -> None:
         db_path = tmp_path / "backfill_candidates.db"
         env = {"IELTS_DB_PATH": str(db_path)}
-        _cli("practice-logs", {}, env=env)
+        init_db(db_path)
         create_attachment(db_path, "audio/present_part4.mp3", b"ID3\x03\x00\x00\x00\x00\x00\x00")
 
         with open_conn(db_path) as conn:

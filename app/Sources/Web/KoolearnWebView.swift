@@ -37,6 +37,26 @@ public enum KoolearnLoginSignalConfidence: String, Sendable {
     case domSidebarLogout = "dom_sidebar_logout"
 }
 
+public struct WebScriptMessageOrigin: Equatable, Sendable {
+    public let isMainFrame: Bool
+    public let scheme: String
+    public let host: String
+    public let url: URL?
+
+    public init(isMainFrame: Bool, scheme: String, host: String, url: URL? = nil) {
+        self.isMainFrame = isMainFrame
+        self.scheme = scheme
+        self.host = host
+        self.url = url
+    }
+}
+
+public enum WebNavigationDecision: Equatable, Sendable {
+    case allow
+    case openExternally
+    case cancel
+}
+
 public struct AutoCaptureFailureEvent: Equatable, Sendable {
     public let reason, url, pageKind, fingerprint: String
     public let retries: Int
@@ -235,8 +255,10 @@ public final class KoolearnWebController: ObservableObject {
     @Published public var isLoggedIn: Bool = false
     @Published public private(set) var hasResolvedLoginState: Bool = false
     @Published public private(set) var webProcessTerminatedNeedsManualReload: Bool = false
+    @Published public private(set) var lastNavigationError: String? = nil
 
     public var shouldShowLoginButton: Bool { hasResolvedLoginState && !isLoggedIn }
+    public var isAwaitingLogin: Bool { isAwaitingLoginCompletion }
     public var pendingNavigationURL: URL? { pendingURL }
     public var activeSelectionClip: SelectionClipDraft? {
         get { selectionState.activeSelectionClip }
@@ -582,6 +604,7 @@ public final class KoolearnWebController: ObservableObject {
         let reloadRouteKey = Self.canonicalPrefetchRouteKey(for: reloadURL)
         webProcessTerminatedNeedsManualReload = false
         didLastNavigationFail = false
+        lastNavigationError = nil
         invalidateRecentAutoCapture(forRouteURL: reloadURL)
         resetNavigationState(reason: "reload")
         recordPracticeNavEvent(action: "reload", url: reloadURL, tab: activeTab)
@@ -608,6 +631,7 @@ public final class KoolearnWebController: ObservableObject {
         contentProcessCrashTimestamps.removeAll()
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         didLastNavigationFail = false
+        lastNavigationError = nil
         resetNavigationState(reason: "web_process_manual_recovery", resetLoginAuth: true)
         observabilityRecorder?.recordErrorAndRecovery(
             category: .network, source: "KoolearnWebController", code: "web_process_manual_recovery",
@@ -789,7 +813,9 @@ public final class KoolearnWebController: ObservableObject {
         if managedTasks[.loginState] != nil || !hasResolvedLoginState { needsLoginStateCheckWhenVisible = true }
         cancelManagedTask(.loginState)
         cancelManagedTask(.cookieRecheck)
-        guard let wv = webView, !wv.isHidden else { return }
+        guard let wv = webView else { return }
+        wv.pauseAllMediaPlayback(completionHandler: nil)
+        guard !wv.isHidden else { return }
         if !isWindowVisible || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return wv.isHidden = true }
         scheduleManagedTask(.visibilityHide) { [weak self, weak wv] in
             try? await Task.sleep(nanoseconds: 160_000_000)
@@ -942,16 +968,26 @@ public final class KoolearnWebController: ObservableObject {
         clearFailureCache()
         clearRecentAutoCaptureCache()
         lastInstalledPureMode = nil
+        lastNavigationError = nil
+        activeSelectionClip = nil
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         if let wv = webView {
+            wv.pauseAllMediaPlayback(completionHandler: nil)
+            wv.stopLoading()
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
+            wv.controller = nil
         }
+        webView = nil
+        navigationBridge = nil
         cookieObserver = nil
         onAutoCaptureDetectedWithContext = nil
         onAutoCaptureFailed = nil
         onExplicitReload = nil
         onExplicitReloadRoute = nil
+        onQuickSaveSelection = nil
+        onHighlightStatusChanged = nil
+        onHighlightActionFailed = nil
         onPresentLocalDictionaryLookup = nil
         teardownBox.clearAndCancelTasks()
     }
@@ -1143,7 +1179,26 @@ public final class KoolearnWebController: ObservableObject {
           return false;
         })();
         """
-        webView.evaluateJavaScript(script, completionHandler: nil)
+        evalJS(script, in: webView) { this, _, result, error in
+            let triggered = (error == nil) && ((result as? Bool) ?? ((result as? NSNumber)?.boolValue ?? false))
+            this.handleTriggerLoginEvaluation(
+                triggered: triggered,
+                errorDetail: error.map { ObsSanitizer.sanitizeText($0.localizedDescription, maxLength: 200) }
+            )
+        }
+    }
+
+    public func handleTriggerLoginEvaluation(triggered: Bool, errorDetail: String? = nil) {
+        guard !triggered else { return }
+        clearAwaitingLoginCompletion()
+        let reason = (errorDetail?.isEmpty == false) ? "js_error" : "no_login_trigger"
+        var meta: [String: String] = ["event": "trigger_login_failed", "reason": reason]
+        if let errorDetail, !errorDetail.isEmpty { meta["error_detail"] = errorDetail }
+        Self.logger.warning("triggerLogin did not open login UI (reason=\(reason, privacy: .public))")
+        recordWebHealthEvent(entityType: "auth", entityId: "trigger_login_failed", meta: meta)
+        if let wv = webView, isEffectiveWebViewVisible, !wv.isLoading {
+            scheduleLoginStateChecks(in: wv)
+        }
     }
 
     private func injectLateCaptureBridge(
@@ -1351,9 +1406,23 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     internal func handleNavigationCommitted(in webView: WKWebView) {
+        let previousURL = lastLoadedURL ?? currentURL
+        let preserveSettledLogin: Bool = {
+            guard !isAwaitingLoginCompletion,
+                  loginAuthConfirmedValue == true,
+                  let prev = previousURL, let next = webView.url,
+                  Self.isAllowedPracticeURL(prev), Self.isAllowedPracticeURL(next),
+                  !Self.isKoolearnLogoutURL(next)
+            else { return false }
+            return true
+        }()
         didCommitCurrentNavigation = true
         didLastNavigationFail = false
+        lastNavigationError = nil
         navigationGeneration &+= 1
+        if preserveSettledLogin {
+            loginAuthConfirmedGeneration = navigationGeneration
+        }
         if webProcessTerminatedNeedsManualReload { webProcessTerminatedNeedsManualReload = false }
         applyDesiredZoom(to: webView)
         activeSelectionClip = nil
@@ -1420,6 +1489,49 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
+    public static func isBridgeRecoveryEligibleURL(_ url: URL?) -> Bool {
+        guard let url, isAllowedPracticeURL(url) else { return false }
+        if isAutoCaptureResultURL(url) { return true }
+        let s = url.path.lowercased().split(separator: "/")
+        guard s.count >= 3, s[0] == "ielts",
+              !["practice", "my", "user", "account", "history", "record", "records"].contains(s[1]),
+              !s.contains("end"), !s.contains("list"), !s.contains("history"), !s.contains("records"),
+              !(s.count >= 3 && ["mock", "newmock", "paper"].contains(s[1]) && s[2] == "result")
+        else { return false }
+        if ["write", "speak"].contains(s[1]) && (s[2] == "answer" || s[2].hasSuffix(".html")) { return true }
+        return false
+    }
+
+    private static func inferredPageKind(for url: URL?) -> String {
+        guard let path = url?.path.lowercased() else { return "unknown" }
+        if path.contains("/write/report") { return "writing_report" }
+        if path.contains("/analysis/write") { return "mock_writing_analysis" }
+        if path.contains("/write/") { return path.contains("/answer") ? "writing_submit" : "writing_result" }
+        if path.contains("/speak/") { return path.contains("/answer") ? "speaking_answer" : "speaking_detail" }
+        if path.contains("/analysis/listen") { return "mock_listening_analysis" }
+        if path.contains("/analysis/read") { return "mock_reading_analysis" }
+        if path.contains("/listen/") { return "listening_result" }
+        if path.contains("/read/") { return "reading_result" }
+        if path.contains("/analysis/") { return "mock_analysis" }
+        return "unknown"
+    }
+
+    @discardableResult
+    public func reportLateBridgeInjectionFailure(url: URL, detail: String? = nil) -> Bool {
+        guard Self.isBridgeRecoveryEligibleURL(url) else { return false }
+        let event = AutoCaptureFailureEvent(
+            reason: "bridge_not_loaded",
+            url: url.absoluteString,
+            pageKind: Self.inferredPageKind(for: url),
+            fingerprint: "",
+            retries: 0,
+            triggerSource: "late_bridge_inject",
+            detail: detail ?? "late_bridge_inject_failed"
+        )
+        handleAutoCaptureFailure(event)
+        return true
+    }
+
     private func ensureCaptureBridgeInstalledIfNeeded(in webView: WKWebView) {
         guard let url = webView.url, Self.isAllowedPracticeURL(url) else { return }
         let expectedGen = navigationGeneration
@@ -1446,7 +1558,14 @@ public final class KoolearnWebController: ObservableObject {
                 let late = await this.injectLateCaptureBridge(
                     in: webView, caller: "deferred_install", prefix: "", url: activeURL, withTimeout: false
                 )
-                if late.injected && needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
+                if late.injected {
+                    if needsSync { this.syncBridgeRouteFromHost(in: webView, url: activeURL, allowDeferredInstall: false) }
+                } else if this.navigationGeneration == expectedGen {
+                    this.reportLateBridgeInjectionFailure(
+                        url: activeURL,
+                        detail: late.errorDetail ?? "late_bridge_source_missing"
+                    )
+                }
             }
         }
     }
@@ -1463,6 +1582,7 @@ public final class KoolearnWebController: ObservableObject {
         let domain = nsError?.domain ?? "unknown"
         let code = nsError?.code ?? 0
         let desc = ObsSanitizer.sanitizeText(error?.localizedDescription ?? "Navigation failed", maxLength: 256)
+        lastNavigationError = desc
         let failingURL = (nsError?.userInfo[NSURLErrorFailingURLErrorKey] as? URL)
             ?? (nsError?.userInfo["NSErrorFailingURLStringKey"] as? String).flatMap(URL.init(string:))
             ?? url ?? webView?.url ?? currentURL
@@ -1571,23 +1691,59 @@ public final class KoolearnWebController: ObservableObject {
         return true
     }
 
-    internal func handleScriptMessage(name: String, body: Any) {
+    nonisolated public static func isAllowedScriptMessage(name: String, origin: WebScriptMessageOrigin) -> Bool {
+        guard origin.isMainFrame, origin.scheme.webLowerTrimmed == "https" else { return false }
+        var host = origin.host.webLowerTrimmed
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        switch name {
+        case ScriptMessageName.loginState:
+            return isAllowedAuthSignalHost(host)
+        case ScriptMessageName.autoCapture, ScriptMessageName.selection,
+             ScriptMessageName.quickSaveSelection, ScriptMessageName.quickHighlight,
+             ScriptMessageName.mediaDiscovered:
+            return isAllowedPracticeHost(host)
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    public func handleScriptMessage(name: String, body: Any, origin: WebScriptMessageOrigin) -> Bool {
+        guard Self.isAllowedScriptMessage(name: name, origin: origin) else {
+            let safeChannel = ObsSanitizer.sanitizeText(name, maxLength: 64)
+            let safeScheme = ObsSanitizer.sanitizeText(origin.scheme.webLowerTrimmed, maxLength: 32)
+            let safeHost = ObsSanitizer.sanitizeText(origin.host.webLowerTrimmed, maxLength: 128)
+            Self.logger.warning(
+                "Rejected untrusted WKScriptMessage (channel=\(safeChannel, privacy: .public), main_frame=\(origin.isMainFrame), scheme=\(safeScheme, privacy: .public), host=\(safeHost, privacy: .public))"
+            )
+            recordWebHealthEvent(
+                entityType: "ipc_security", entityId: "rejected_script_message", url: origin.url,
+                meta: [
+                    "event": "rejected_script_message", "channel": safeChannel,
+                    "is_main_frame": origin.isMainFrame ? "true" : "false",
+                    "origin_scheme": safeScheme, "origin_host": safeHost,
+                ]
+            )
+            return false
+        }
         switch name {
         case ScriptMessageName.autoCapture: handleAutoCaptureMessage(body)
         case ScriptMessageName.selection:
             activeSelectionClip = (isPureModeEnabled && !(body is NSNull))
                 ? (body as? [String: Any]).flatMap(parseSelectionClipDraft(from:)) : nil
         case ScriptMessageName.quickSaveSelection:
-            guard isPureModeEnabled else { return }
+            guard isPureModeEnabled else { return true }
             emitQuickSaveSelection((body as? [String: Any]).flatMap(parseSelectionClipDraft(from:)))
         case ScriptMessageName.quickHighlight:
-            guard isPureModeEnabled else { return }
+            guard isPureModeEnabled else { return true }
             activeSelectionClip = nil
             if let dict = body as? [String: Any] { applyHighlightActionResult(dict, requestedAction: nil) }
         case ScriptMessageName.mediaDiscovered: handleMediaDiscoveredMessage(body)
         case ScriptMessageName.loginState: handleLoginStateMessage(body)
-        default: break
+        default: return false
         }
+        return true
     }
 
     private func emitQuickSaveSelection(_ draft: SelectionClipDraft?) {
@@ -2110,11 +2266,25 @@ public final class KoolearnWebController: ObservableObject {
                 audit: nil, parseDiagnostics: parseResult.diagnostics, extraAnomalies: [anomaly]
             )
             _ = traceSpan?.end(status: .error, attributes: ["error_code": "empty_fingerprint"])
-            return recordContextFailure(
+            recordContextFailure(
                 runContext, outcome: .parseError, fp: nil, code: "empty_fingerprint", detail: anomaly.message,
                 anomaliesJSON: anomalies, rawData: payloadData, title: info.title, skillHint: info.skillHint,
                 dedupKey: "emptyfp|\(routeKey)|\(info.skillHint)"
             )
+            notifyIncompleteIfNeeded(resolvedOuterFp)
+            if resolvedOuterFp.isEmpty && Self.isAutoCaptureResultURL(resolvedURL) {
+                onAutoCaptureFailed?(AutoCaptureFailureEvent(
+                    reason: "empty_fingerprint",
+                    url: resolvedSourceUrl,
+                    pageKind: runContext.pageKind,
+                    fingerprint: "",
+                    retries: 0,
+                    triggerSource: runContext.triggerSource,
+                    detail: anomaly.message,
+                    attemptGroupID: resolvedAttemptGroupID
+                ))
+            }
+            return
         }
         guard let handlerWithContext = onAutoCaptureDetectedWithContext else {
             let kindPart = info.kindLabel == "objective" ? "" : "\(info.kindLabel) "
@@ -2285,6 +2455,7 @@ public final class KoolearnWebController: ObservableObject {
         let items: [(url: String, kind: AttachmentKind)] = rawItems.compactMap { item in
             guard let url = item["url"] as? String, !url.webTrimmed.isEmpty else { return nil }
             let kind: AttachmentKind = ((item["kind"] as? String) ?? "image").lowercased() == "audio" ? .audio : .image
+            if kind == .audio && KoolearnMediaDownloader.isExcludedSpeakingAudioURL(url) { return nil }
             return (url, kind)
         }
         guard !items.isEmpty else { return }
@@ -2384,6 +2555,7 @@ public final class KoolearnWebController: ObservableObject {
     private func load(url: URL) {
         guard Self.isAllowedPracticeURL(url) else { return }
         didLastNavigationFail = false
+        lastNavigationError = nil
         if webProcessTerminatedNeedsManualReload {
             webProcessTerminatedNeedsManualReload = false
             if let webView {
@@ -2773,8 +2945,60 @@ public final class KoolearnWebController: ObservableObject {
             && normalizedLowerPath(of: lhs) == normalizedLowerPath(of: rhs)
     }
 
+    nonisolated private static let allowedAuthSignalHosts: Set<String> = [
+        "ielts.koolearn.com", "liuxue.koolearn.com", "i.koolearn.com", "login.koolearn.com",
+    ]
+    nonisolated private static let allowedNavigationHostSuffixes: [String] = [
+        "koolearn.com", "koocdn.com", "xdf.cn", "weixin.qq.com", "wx.qq.com", "geetest.com",
+    ]
+
     nonisolated internal static func isAllowedPracticeHost(_ host: String) -> Bool {
-        ["ielts.koolearn.com", "liuxue.koolearn.com"].contains(host.webLowerTrimmed)
+        var h = host.webLowerTrimmed
+        while h.hasSuffix(".") { h.removeLast() }
+        return ["ielts.koolearn.com", "liuxue.koolearn.com"].contains(h)
+    }
+
+    nonisolated public static func isAllowedAuthSignalHost(_ host: String) -> Bool {
+        var h = host.webLowerTrimmed
+        while h.hasSuffix(".") { h.removeLast() }
+        return allowedAuthSignalHosts.contains(h)
+    }
+
+    nonisolated public static func isAllowedNavigationHost(_ rawHost: String?) -> Bool {
+        guard var host = rawHost?.webLowerTrimmed, !host.isEmpty else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        return allowedNavigationHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    nonisolated public static func navigationDecision(
+        for url: URL?, isMainFrame: Bool, isUserInitiatedLink: Bool
+    ) -> WebNavigationDecision {
+        guard let url else { return .cancel }
+        let scheme = url.scheme?.lowercased() ?? ""
+        if scheme == "about" {
+            let lowerAbs = url.absoluteString.lowercased()
+            return (lowerAbs == "about:blank" || lowerAbs == "about:srcdoc") ? .allow : .cancel
+        }
+        if scheme == "data" || scheme == "blob" {
+            return (!isMainFrame || !isUserInitiatedLink) ? .allow : .cancel
+        }
+        guard scheme == "https" || scheme == "http" else { return .cancel }
+        if isAllowedNavigationHost(url.host) { return .allow }
+        if isUserInitiatedLink && scheme == "https" { return .openExternally }
+        return .cancel
+    }
+
+    internal func recordNavigationPolicyEvent(entityId: String, url: URL?, isMainFrame: Bool, isPopup: Bool = false) {
+        let safeScheme = ObsSanitizer.sanitizeText(url?.scheme?.lowercased() ?? "", maxLength: 32)
+        recordWebHealthEvent(
+            entityType: "navigation_policy", entityId: entityId, url: url,
+            meta: [
+                "event": entityId, "scheme": safeScheme,
+                "is_main_frame": isMainFrame ? "true" : "false",
+                "is_popup": isPopup ? "true" : "false",
+            ]
+        )
     }
 
     nonisolated internal static func isAllowedPracticeURL(_ url: URL) -> Bool {
@@ -2920,7 +3144,14 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     private weak var controller: KoolearnWebController?
     init(controller: KoolearnWebController) { self.controller = controller }
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        controller?.handleScriptMessage(name: message.name, body: message.body)
+        let frameInfo = message.frameInfo
+        let origin = WebScriptMessageOrigin(
+            isMainFrame: frameInfo.isMainFrame,
+            scheme: frameInfo.securityOrigin.protocol,
+            host: frameInfo.securityOrigin.host,
+            url: frameInfo.request.url
+        )
+        controller?.handleScriptMessage(name: message.name, body: message.body, origin: origin)
     }
 }
 
@@ -3011,13 +3242,31 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
         let isMain = navigationAction.targetFrame?.isMainFrame ?? false
-        if let controller, isMain, KoolearnWebController.isKoolearnLogoutURL(navigationAction.request.url) {
+        let decisionIsMain = navigationAction.targetFrame?.isMainFrame ?? true
+        let isUserLink = navigationAction.navigationType == .linkActivated
+        let targetURL = navigationAction.request.url
+        let decision = KoolearnWebController.navigationDecision(
+            for: targetURL, isMainFrame: decisionIsMain, isUserInitiatedLink: isUserLink
+        )
+        switch decision {
+        case .cancel:
+            controller?.recordNavigationPolicyEvent(entityId: "navigation_policy_blocked", url: targetURL, isMainFrame: decisionIsMain)
+            return decisionHandler(.cancel)
+        case .openExternally:
+            controller?.recordNavigationPolicyEvent(entityId: "navigation_opened_externally", url: targetURL, isMainFrame: decisionIsMain)
+            decisionHandler(.cancel)
+            if let targetURL { NSWorkspace.shared.open(targetURL) }
+            return
+        case .allow:
+            break
+        }
+        if let controller, isMain, KoolearnWebController.isKoolearnLogoutURL(targetURL) {
             controller.applyLoginStateSignal(
                 loggedIn: false, confidence: .authoritative, source: "navigation_policy", reason: "logout_url"
             )
         }
         if let controller, controller.isPureModeEnabled, isMain,
-           KoolearnWebController.shouldRedirectMarketingEntry(url: navigationAction.request.url),
+           KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
            controller.allowMarketingRedirect() {
             decisionHandler(.cancel)
             return controller.selectTab(.cambridge)
@@ -3061,8 +3310,25 @@ private final class WebViewNavigationDelegate: NSObject, WKNavigationDelegate, W
         _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
         for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        if navigationAction.targetFrame == nil || !(navigationAction.targetFrame?.isMainFrame ?? true) {
-            webView.load(navigationAction.request)
+        let targetURL = navigationAction.request.url
+        let isUserLink = navigationAction.navigationType == .linkActivated
+        let decision = KoolearnWebController.navigationDecision(
+            for: targetURL, isMainFrame: true, isUserInitiatedLink: isUserLink
+        )
+        switch decision {
+        case .cancel:
+            controller?.recordNavigationPolicyEvent(entityId: "popup_policy_blocked", url: targetURL, isMainFrame: true, isPopup: true)
+        case .openExternally:
+            controller?.recordNavigationPolicyEvent(entityId: "popup_opened_externally", url: targetURL, isMainFrame: true, isPopup: true)
+            if let targetURL { NSWorkspace.shared.open(targetURL) }
+        case .allow:
+            if let controller, controller.isPureModeEnabled,
+               KoolearnWebController.shouldRedirectMarketingEntry(url: targetURL),
+               controller.allowMarketingRedirect() {
+                controller.selectTab(.cambridge)
+            } else if navigationAction.targetFrame == nil || !(navigationAction.targetFrame?.isMainFrame ?? true) {
+                webView.load(navigationAction.request)
+            }
         }
         return nil
     }

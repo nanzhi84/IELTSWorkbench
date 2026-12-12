@@ -1,10 +1,12 @@
+import CryptoKit
 import Foundation
 import IELTSData
 import WebKit
 
-internal enum AdBlockRules {
+public enum AdBlockRules {
     private static let logger = ObsLog.logger(category: "AdBlockRules")
-    private static let identifier = "com.ieltsworkbench.koolearn.adblock.v3"
+    private static let identifierPrefix = "com.ieltsworkbench.koolearn.adblock."
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
 
     private static let blockSpecs: [String] = [
         #"*.meiqia\.com/"#, #"*.meiqiacloud\.com/"#, #"*.easemob\.com/"#, #"*.googletagmanager\.com/"#,
@@ -29,7 +31,32 @@ internal enum AdBlockRules {
 
     private static let postAllowBlockSpecs: [String] = [#"rumlol\.staff\.xdf\.cn/"#]
 
-    private static let rulesJSON: String = {
+    private static func contentHashPrefix16(for text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        var bytes = [UInt8](repeating: 0, count: 16)
+        for (i, byte) in digest.prefix(8).enumerated() {
+            bytes[i * 2] = hexDigits[Int(byte >> 4)]
+            bytes[i * 2 + 1] = hexDigits[Int(byte & 0x0F)]
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    internal static func encodeRulesJSON(_ rules: [[String: Any]]) -> Result<String, Error> {
+        guard JSONSerialization.isValidJSONObject(rules) else {
+            return .failure(NSError(
+                domain: "AdBlockRules", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "AdBlock rule payload is not a valid JSON object"]
+            ))
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys, .withoutEscapingSlashes])
+            return .success(String(decoding: data, as: UTF8.self))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private static let encodedRules: (json: String?, error: String?) = {
         func urlFilter(_ spec: String) -> String {
             spec.hasPrefix("*.") ? #"^https?://([^/]+\.)?"# + spec.dropFirst(2) : "^https?://" + spec
         }
@@ -40,9 +67,26 @@ internal enum AdBlockRules {
             ["trigger": ["url-filter": urlFilter(spec)], "action": ["type": "ignore-previous-rules"]]
         }
         let rules = blockSpecs.map(blockRule) + allowSpecs.map(allowRule) + postAllowBlockSpecs.map(blockRule)
-        let data = try! JSONSerialization.data(withJSONObject: rules, options: [.sortedKeys, .withoutEscapingSlashes])
-        return String(decoding: data, as: UTF8.self)
+        switch encodeRulesJSON(rules) {
+        case .success(let json):
+            return (json, nil)
+        case .failure(let err):
+            let desc = ObsSanitizer.sanitizeText(err.localizedDescription, maxLength: 200)
+            logger.error("Failed encoding AdBlock rules JSON: \(desc, privacy: .public)")
+            return (nil, desc)
+        }
     }()
+
+    public static var rulesJSON: String? { encodedRules.json }
+
+    public static let identifier: String = {
+        guard let json = encodedRules.json else { return "\(identifierPrefix)invalid" }
+        return "\(identifierPrefix)\(contentHashPrefix16(for: json))"
+    }()
+
+    public static func contentIdentifier(forRulesJSON json: String) -> String {
+        "\(identifierPrefix)\(contentHashPrefix16(for: json))"
+    }
 
     @MainActor private static var cachedRuleList: WKContentRuleList?
     @MainActor private static var inFlightTask: Task<WKContentRuleList?, Never>?
@@ -57,6 +101,12 @@ internal enum AdBlockRules {
             meta["event"] = event
             meta["rule_id"] = identifier
             recorder?.recordUIEvent(type: .webHealth, entityType: "adblock", entityId: id, meta: meta)
+        }
+        guard let rulesJSON = encodedRules.json else {
+            let desc = encodedRules.error ?? "unknown_encode_error"
+            recordHealth("adblock_encode_failed", "adblock_encode_failed", extra: ["error_detail": desc])
+            recorder?.recordRecentError(source: "adblock", code: "encode_failed", message: "Failed to encode AdBlock rule list: \(desc)")
+            return nil
         }
         guard let store = WKContentRuleListStore.default() else {
             logger.error("WKContentRuleListStore.default() unavailable (rule_id=\(identifier, privacy: .public))")

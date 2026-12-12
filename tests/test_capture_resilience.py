@@ -12,6 +12,7 @@ from conftest import (
     PURIFIER_SWIFT,
     REPO_ROOT,
     compile_and_run_swift,
+    init_db,
     run_bridge_harness,
     run_cli_json,
 )
@@ -882,7 +883,7 @@ class TestProactiveMediaPersistenceContract:
     def test_proactively_indexed_media_survives_orphan_pruning_and_hits_cache_instantly(self, tmp_path: Path) -> None:
         db_path = tmp_path / "proactive_media.db"
         env = {"IELTS_DB_PATH": str(db_path)}
-        _invoke_cli("practice-logs", {}, env=env)
+        init_db(db_path)
 
         remote_audio = "https://chuguo-cos.koocdn.com/ielts/cam16_t1_p2.mp3"
         fake_mp3 = base64.b64encode(b"ID3\x03\x00\x00\x00\x00\x00\x00\x00" + b"\x00" * 64).decode("ascii")

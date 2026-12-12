@@ -47,7 +47,8 @@ class TestStage3WebKitAndAppPerfContracts:
         bridge = BRIDGE_JS.read_text(encoding="utf-8")
         assert "JSON.parse(JSON.stringify(this.response))" not in bridge
         for token in (
-            "function cloneResponseShallow(",
+            "function cloneResponseDeep(",
+            "structuredClone",
             "MAX_CACHE_TOTAL_BYTES",
             "function enforceCacheHeapBudget(",
             "function pruneMemoryCaches(",

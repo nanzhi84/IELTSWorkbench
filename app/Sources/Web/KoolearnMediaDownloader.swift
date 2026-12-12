@@ -1,4 +1,5 @@
 import AVFoundation
+import CryptoKit
 import Foundation
 import IELTSData
 import OSLog
@@ -121,7 +122,19 @@ public enum KoolearnMediaDownloader {
         return sanitizedHostAndPath(fromCleanURL: ObsSanitizer.sanitizeURL(candidate), fallbackHost: "invalid_url")
     }
 
-    private typealias DownloadContext = (referer: String, cookies: [HTTPCookie], store: AttachmentStore)
+    private typealias DownloadContext = (
+        referer: String, cookies: [HTTPCookie], store: AttachmentStore,
+        cookieProvider: @Sendable () async -> [HTTPCookie]
+    )
+
+    public static func isExcludedSpeakingAudioURL(_ raw: String) -> Bool {
+        raw.lowercased().contains("/yd/imfile/teacher/")
+    }
+
+    public static func isExcludedSpeakingAudioURL(_ url: URL) -> Bool {
+        url.path.lowercased().contains("/yd/imfile/teacher/")
+            || url.absoluteString.lowercased().contains("/yd/imfile/teacher/")
+    }
 
     public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host) }
 
@@ -190,7 +203,9 @@ public enum KoolearnMediaDownloader {
         guard !urls.isEmpty, !Task.isCancelled else { return }
         var seen = Set<String>()
         let uniqueJobs: [(url: URL, kind: AttachmentKind)] = urls.compactMap { entry in
+            if entry.kind == .audio && isExcludedSpeakingAudioURL(entry.url) { return nil }
             guard let url = normalizedDownloadURL(from: entry.url, sourceUrl: sourceUrl),
+                  !(entry.kind == .audio && isExcludedSpeakingAudioURL(url)),
                   seen.insert("\(entry.kind.rawValue):\(canonicalMediaLookupKey(for: url))").inserted else { return nil }
             if attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
@@ -201,7 +216,7 @@ public enum KoolearnMediaDownloader {
         guard !uniqueJobs.isEmpty, !(await downloadGate.shouldSkipProactiveBatch()) else { return }
         let cookies = await fetchWebKitCookies()
         guard !Task.isCancelled else { return }
-        let ctx: DownloadContext = (resolveReferer(from: sourceUrl), cookies, attachmentStore)
+        let ctx: DownloadContext = (resolveReferer(from: sourceUrl), cookies, attachmentStore, { await fetchWebKitCookies() })
         for job in uniqueJobs where !Task.isCancelled && attachmentStore.cachedRelativePath(forRemoteURL: job.url.absoluteString) == nil {
             do { _ = try await resolveOrDownloadSingle(url: job.url, kind: job.kind, context: ctx, mode: .proactivePrefetch) }
             catch is CancellationError { return }
@@ -330,10 +345,12 @@ public enum KoolearnMediaDownloader {
             if isExistingLocalPath(local, in: attachmentStore, allowAbsoluteFile: allowAbsoluteFile) { return local }
             let trimmedRemote = remote.webTrimmed
             guard !trimmedRemote.isEmpty else { return nil }
+            if kind == .audio && isExcludedSpeakingAudioURL(trimmedRemote) { return nil }
             guard let url = normalizedDownloadURL(from: trimmedRemote, sourceUrl: sourceUrl) else {
                 recordRejectedHost(rawURL: trimmedRemote, sourceUrl: sourceUrl, kind: kind, rejectNotice: rejectNotice, tally: &tally)
                 return nil
             }
+            if kind == .audio && isExcludedSpeakingAudioURL(url) { return nil }
             if let cached = attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                 onCacheHit(cached); tally.hits += 1; return cached
@@ -548,25 +565,45 @@ public enum KoolearnMediaDownloader {
     private actor SingleFlightMediaCoordinator {
         private final class Flight {
             let id = UUID()
+            let ticketId = UUID()
+            var mode: DownloadMode
+            let onPromote: (@Sendable (UUID) -> Void)?
             var waiters: [UUID: CancellableWaiter<MediaResolveResult>] = [:]
             var task: Task<Void, Never>?
+
+            init(mode: DownloadMode, onPromote: (@Sendable (UUID) -> Void)?) {
+                self.mode = mode
+                self.onPromote = onPromote
+            }
         }
         private var flights: [String: Flight] = [:]
 
         func run(
-            key: String, mode: DownloadMode, operation: @escaping @Sendable () async throws -> MediaResolveResult
+            key: String, mode: DownloadMode,
+            onPromote: (@Sendable (UUID) -> Void)? = nil,
+            operation: @escaping @Sendable (_ ticketId: UUID) async throws -> MediaResolveResult
         ) async throws -> MediaResolveResult {
             if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: 0) }
             let waiter = CancellableWaiter<MediaResolveResult>()
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { cont in
                     guard waiter.attach(cont) else { return cont.resume(throwing: DownloadFailure(error: .cancelled, retries: 0)) }
-                    if let existing = flights[key] { return existing.waiters[waiter.id] = waiter }
-                    let flight = Flight(); flight.waiters[waiter.id] = waiter; flights[key] = flight
+                    if let existing = flights[key] {
+                        existing.waiters[waiter.id] = waiter
+                        if mode == .userSave && existing.mode == .proactivePrefetch {
+                            existing.mode = .userSave
+                            existing.onPromote?(existing.ticketId)
+                        }
+                        return
+                    }
+                    let flight = Flight(mode: mode, onPromote: onPromote)
+                    flight.waiters[waiter.id] = waiter
+                    flights[key] = flight
                     let flightId = flight.id
+                    let ticketId = flight.ticketId
                     flight.task = Task { [weak self] in
                         let result: Result<MediaResolveResult, Error>
-                        do { result = .success(try await operation()) }
+                        do { result = .success(try await operation(ticketId)) }
                         catch {
                             let df = KoolearnMediaDownloader.mapDownloadFailure(error)
                             result = .failure(FlightFailure(underlying: df.error, retries: df.retries, executedMode: mode))
@@ -594,9 +631,16 @@ public enum KoolearnMediaDownloader {
     }
 
     private actor MediaDownloadGate {
+        private struct GateWaiter {
+            let ticketId: UUID
+            let waiter: CancellableWaiter<DownloadMode>
+        }
+
         private let observabilityBox: WeakObservabilityBox
         private var active: [DownloadMode: Int] = [.proactivePrefetch: 0, .userSave: 0]
-        private var waiters: [DownloadMode: [CancellableWaiter<Void>]] = [.proactivePrefetch: [], .userSave: []]
+        private var waiters: [DownloadMode: [GateWaiter]] = [.proactivePrefetch: [], .userSave: []]
+        private var promotedTickets: Set<UUID> = []
+        private var sleepingProactiveTickets: [UUID: CancellableWaiter<Void>] = [:]
         private var consecutiveForbiddenCount = 0, budgetExhaustedAlerted = false
         private var proactiveCooldownUntil: Date = .distantPast, lastProactiveFinishedAt: Date = .distantPast, lastBudgetAlertAt: Date = .distantPast
         private var recentProactiveTimestamps: [Date] = []
@@ -605,30 +649,81 @@ public enum KoolearnMediaDownloader {
 
         private func count(_ mode: DownloadMode) -> Int { active[mode] ?? 0 }
         func shouldSkipProactiveBatch() -> Bool { proactiveRejectionError(now: Date(), recordAlert: true) != nil }
+        func isInProactiveCooldown(now: Date = Date()) -> Bool { now < proactiveCooldownUntil }
+
+        func promote(ticketId: UUID) {
+            promotedTickets.insert(ticketId)
+            if let idx = waiters[.proactivePrefetch]?.firstIndex(where: { $0.ticketId == ticketId }),
+               let entry = waiters[.proactivePrefetch]?.remove(at: idx)
+            {
+                waiters[.userSave, default: []].insert(entry, at: 0)
+                drainWaiters(now: Date())
+            }
+            if let sleeper = sleepingProactiveTickets.removeValue(forKey: ticketId) {
+                sleeper.finish(with: .success(()))
+            }
+        }
 
         func withGate<T: Sendable>(
-            mode: DownloadMode, host: String = "", operation: @escaping @Sendable () async throws -> T
+            mode: DownloadMode, host: String = "", ticketId: UUID = UUID(),
+            operation: @escaping @Sendable () async throws -> T
         ) async throws -> T {
-            try await acquire(mode: mode)
+            let grantedMode = try await acquire(mode: mode, ticketId: ticketId)
             do {
-                if mode == .proactivePrefetch {
+                if grantedMode == .proactivePrefetch && !promotedTickets.contains(ticketId) {
                     if lastProactiveFinishedAt != .distantPast {
                         let rem = Double.random(in: 0.5...0.9) - Date().timeIntervalSince(lastProactiveFinishedAt)
-                        if rem > 0 { try await Task.sleep(nanoseconds: UInt64(rem * 1_000_000_000)) }
+                        if rem > 0 { try await sleepProactivePacing(seconds: rem, ticketId: ticketId) }
                     }
                     if Task.isCancelled { throw DownloadError.cancelled }
-                    let now = Date()
-                    if let rejection = proactiveRejectionError(now: now, recordAlert: true) { throw rejection }
-                    recentProactiveTimestamps.append(now)
+                    if !promotedTickets.contains(ticketId) {
+                        let now = Date()
+                        if let rejection = proactiveRejectionError(now: now, recordAlert: true) { throw rejection }
+                        recentProactiveTimestamps.append(now)
+                    }
                 }
                 let value = try await operation()
-                release(mode: mode, succeeded: true, host: host)
+                promotedTickets.remove(ticketId)
+                release(mode: grantedMode, succeeded: true, host: host)
                 return value
             } catch {
+                promotedTickets.remove(ticketId)
                 let unwrapped = (error as? DownloadFailure)?.error ?? (error as? DownloadError)
-                release(mode: mode, succeeded: false, error: unwrapped, host: host)
+                release(mode: grantedMode, succeeded: false, error: unwrapped, host: host)
                 throw error is CancellationError ? DownloadError.cancelled : error
             }
+        }
+
+        private func sleepProactivePacing(seconds: TimeInterval, ticketId: UUID) async throws {
+            if promotedTickets.contains(ticketId) { return }
+            if Task.isCancelled { throw DownloadError.cancelled }
+            let sleeper = CancellableWaiter<Void>()
+            let sleepTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+                await self?.finishProactiveSleep(ticketId: ticketId)
+            }
+            defer { sleepTask.cancel() }
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    guard sleeper.attach(cont) else { return cont.resume(throwing: DownloadError.cancelled) }
+                    if promotedTickets.contains(ticketId) {
+                        return sleeper.finish(with: .success(()))
+                    }
+                    sleepingProactiveTickets[ticketId] = sleeper
+                }
+            } onCancel: {
+                if sleeper.markCancelled() {
+                    Task(priority: .utility) { await self.cancelProactiveSleep(ticketId: ticketId) }
+                }
+            }
+        }
+
+        private func finishProactiveSleep(ticketId: UUID) {
+            sleepingProactiveTickets.removeValue(forKey: ticketId)?.finish(with: .success(()))
+        }
+
+        private func cancelProactiveSleep(ticketId: UUID) {
+            sleepingProactiveTickets.removeValue(forKey: ticketId)?.finish(with: .failure(DownloadError.cancelled))
         }
 
         private var hasUserSaveSlot: Bool { (count(.userSave) + count(.proactivePrefetch)) < 2 }
@@ -642,30 +737,55 @@ public enum KoolearnMediaDownloader {
             return hasUserSaveSlot
         }
 
-        private func grantOrCancel(_ waiter: CancellableWaiter<Void>, mode: DownloadMode) {
-            if let activeCont = waiter.claim(onlyIfActive: true) { active[mode, default: 0] += 1; activeCont.resume() }
-            else { waiter.finish(with: .failure(DownloadError.cancelled)) }
-        }
-
-        private func acquire(mode: DownloadMode) async throws {
-            if Task.isCancelled { throw DownloadError.cancelled }
-            if try canAcquireImmediately(mode: mode, now: Date()) { active[mode, default: 0] += 1; return }
-            let waiter = CancellableWaiter<Void>()
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { cont in
-                    guard waiter.attach(cont) else { return cont.resume(throwing: DownloadError.cancelled) }
-                    do { if try canAcquireImmediately(mode: mode, now: Date()) { return grantOrCancel(waiter, mode: mode) } }
-                    catch { return waiter.finish(with: .failure(error)) }
-                    waiters[mode, default: []].append(waiter)
-                }
-            } onCancel: {
-                if waiter.markCancelled() { Task(priority: .utility) { await self.cancelWaiter(id: waiter.id, mode: mode) } }
+        private func grantOrCancel(_ waiter: CancellableWaiter<DownloadMode>, mode: DownloadMode) {
+            if let activeCont = waiter.claim(onlyIfActive: true) {
+                active[mode, default: 0] += 1
+                activeCont.resume(returning: mode)
+            } else {
+                waiter.finish(with: .failure(DownloadError.cancelled))
             }
         }
 
-        private func cancelWaiter(id: UUID, mode: DownloadMode) {
-            guard let idx = waiters[mode]?.firstIndex(where: { $0.id == id }) else { return }
-            waiters[mode]?.remove(at: idx).finish(with: .failure(DownloadError.cancelled))
+        private func acquire(mode: DownloadMode, ticketId: UUID) async throws -> DownloadMode {
+            if Task.isCancelled {
+                promotedTickets.remove(ticketId)
+                throw DownloadError.cancelled
+            }
+            let effectiveMode: DownloadMode = (mode == .proactivePrefetch && promotedTickets.contains(ticketId)) ? .userSave : mode
+            if try canAcquireImmediately(mode: effectiveMode, now: Date()) {
+                active[effectiveMode, default: 0] += 1
+                return effectiveMode
+            }
+            let waiter = CancellableWaiter<DownloadMode>()
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { cont in
+                    guard waiter.attach(cont) else { return cont.resume(throwing: DownloadError.cancelled) }
+                    let currentMode: DownloadMode = (mode == .proactivePrefetch && promotedTickets.contains(ticketId)) ? .userSave : mode
+                    do {
+                        if try canAcquireImmediately(mode: currentMode, now: Date()) {
+                            return grantOrCancel(waiter, mode: currentMode)
+                        }
+                    } catch {
+                        promotedTickets.remove(ticketId)
+                        return waiter.finish(with: .failure(error))
+                    }
+                    waiters[currentMode, default: []].append(GateWaiter(ticketId: ticketId, waiter: waiter))
+                }
+            } onCancel: {
+                if waiter.markCancelled() {
+                    Task(priority: .utility) { await self.cancelWaiter(id: waiter.id, ticketId: ticketId) }
+                }
+            }
+        }
+
+        private func cancelWaiter(id: UUID, ticketId: UUID) {
+            promotedTickets.remove(ticketId)
+            for bucketMode in [DownloadMode.userSave, DownloadMode.proactivePrefetch] {
+                if let idx = waiters[bucketMode]?.firstIndex(where: { $0.waiter.id == id }) {
+                    waiters[bucketMode]?.remove(at: idx).waiter.finish(with: .failure(DownloadError.cancelled))
+                    return
+                }
+            }
         }
 
         private func applyCooldown(
@@ -706,19 +826,22 @@ public enum KoolearnMediaDownloader {
         }
 
         private func drainWaiters(now: Date) {
-            while hasUserSaveSlot, let w = popWaiter(for: .userSave) { grantOrCancel(w, mode: .userSave) }
+            while hasUserSaveSlot, let entry = popWaiter(for: .userSave) { grantOrCancel(entry.waiter, mode: .userSave) }
             if let rejection = proactiveRejectionError(now: now, recordAlert: true) { return abortProactiveWaiters(with: rejection) }
-            while hasProactiveSlot, let w = popWaiter(for: .proactivePrefetch) { grantOrCancel(w, mode: .proactivePrefetch) }
+            while hasProactiveSlot, let entry = popWaiter(for: .proactivePrefetch) { grantOrCancel(entry.waiter, mode: .proactivePrefetch) }
         }
 
-        private func popWaiter(for mode: DownloadMode) -> CancellableWaiter<Void>? {
+        private func popWaiter(for mode: DownloadMode) -> GateWaiter? {
             waiters[mode]?.isEmpty == false ? waiters[mode]?.removeFirst() : nil
         }
 
         private func abortProactiveWaiters(with error: DownloadError) {
             let pending = waiters[.proactivePrefetch] ?? []
             waiters[.proactivePrefetch] = []
-            pending.forEach { $0.finish(with: .failure(error)) }
+            pending.forEach { entry in
+                promotedTickets.remove(entry.ticketId)
+                entry.waiter.finish(with: .failure(error))
+            }
         }
 
         private func proactiveRejectionError(now: Date, recordAlert: Bool = false) -> DownloadError? {
@@ -745,13 +868,14 @@ public enum KoolearnMediaDownloader {
     private typealias BatchJob<Tag: Sendable> = (tag: Tag, url: URL, kind: AttachmentKind)
 
     private enum DownloadError: Error, LocalizedError, Sendable {
-        case hostNotAllowed(String), httpStatus(Int, retryAfter: TimeInterval?), payloadTooLarge(Int)
+        case hostNotAllowed(String), excludedMedia(String), httpStatus(Int, retryAfter: TimeInterval?), payloadTooLarge(Int)
         case invalidMagicBytes, timeout, cancelled, proactivePaused, proactiveBudgetExhausted
         case network(String), storage(String)
 
         var errorCode: String {
             switch self {
             case .hostNotAllowed: "host_not_allowed"
+            case .excludedMedia: "excluded_media"
             case .httpStatus: "http_status"
             case .payloadTooLarge: "payload_too_large"
             case .invalidMagicBytes: "invalid_magic_bytes"
@@ -780,6 +904,7 @@ public enum KoolearnMediaDownloader {
         var errorDescription: String? {
             switch self {
             case .hostNotAllowed(let host): "Disallowed media host: \(host)"
+            case .excludedMedia(let path): "Excluded media path: \(path)"
             case .httpStatus(let code, _): "Unexpected HTTP status \(code)"
             case .payloadTooLarge(let limit): "Media exceeded safety cap (\(limit) bytes)"
             case .invalidMagicBytes: "Media payload failed magic-byte validation"
@@ -797,7 +922,7 @@ public enum KoolearnMediaDownloader {
         _ uniqueJobs: [(key: String, url: URL, kind: AttachmentKind)],
         sourceUrl: String, attachmentStore: AttachmentStore
     ) async -> [String: Result<MediaResolveResult, DownloadFailure>] {
-        let ctx: DownloadContext = (resolveReferer(from: sourceUrl), await fetchWebKitCookies(), attachmentStore)
+        let ctx: DownloadContext = (resolveReferer(from: sourceUrl), await fetchWebKitCookies(), attachmentStore, { await fetchWebKitCookies() })
         var resultByKey: [String: Result<MediaResolveResult, DownloadFailure>] = [:]
         await withTaskGroup(of: (String, Result<MediaResolveResult, DownloadFailure>).self) { group in
             var nextIdx = 0
@@ -819,11 +944,14 @@ public enum KoolearnMediaDownloader {
 
     private static func runSingleFlightWithModeUpgrade(
         coordinator: SingleFlightMediaCoordinator, key: String, mode: DownloadMode,
+        onPromote: (@Sendable (UUID) -> Void)? = nil,
         retryDelayNanoseconds: UInt64 = transientRetryDelayNs,
-        performAttempt: @escaping @Sendable (_ effectiveMode: DownloadMode, _ initialAttempt: Int) async throws -> MediaResolveResult
+        performAttempt: @escaping @Sendable (_ effectiveMode: DownloadMode, _ initialAttempt: Int, _ ticketId: UUID) async throws -> MediaResolveResult
     ) async throws -> MediaResolveResult {
         do {
-            return try await coordinator.run(key: key, mode: mode) { try await performAttempt(mode, 0) }
+            return try await coordinator.run(key: key, mode: mode, onPromote: onPromote) { ticketId in
+                try await performAttempt(mode, 0, ticketId)
+            }
         } catch let flightFailure as FlightFailure {
             let err = flightFailure.underlying
             if mode == .userSave, flightFailure.executedMode == .proactivePrefetch,
@@ -832,7 +960,7 @@ public enum KoolearnMediaDownloader {
                     try? await Task.sleep(nanoseconds: retryDelayNanoseconds)
                     if Task.isCancelled { throw DownloadFailure(error: .cancelled, retries: flightFailure.retries) }
                 }
-                return try await performAttempt(.userSave, err.isTransientRetryable ? 1 : 0)
+                return try await performAttempt(.userSave, err.isTransientRetryable ? 1 : 0, UUID())
             }
             throw DownloadFailure(error: err, retries: flightFailure.retries)
         }
@@ -848,7 +976,7 @@ public enum KoolearnMediaDownloader {
         @Sendable func invoke(_ mode: DownloadMode) async throws -> String {
             let res = try await runSingleFlightWithModeUpgrade(
                 coordinator: localCoordinator, key: key, mode: mode, retryDelayNanoseconds: 5_000_000
-            ) { effectiveMode, initialAttempt in
+            ) { effectiveMode, initialAttempt, _ in
                 var attempt = initialAttempt
                 while await counter.next() == 1 {
                     try? await Task.sleep(nanoseconds: 60_000_000)
@@ -873,11 +1001,92 @@ public enum KoolearnMediaDownloader {
         }
     }
 
+    public static func verifySingleFlightPriorityPromotion() async -> (
+        promotedBeforeBlockerFinished: Bool, userSaveResult: String, totalAttempts: Int
+    ) {
+        let localCoordinator = SingleFlightMediaCoordinator()
+        let localGate = MediaDownloadGate(observabilityBox: WeakObservabilityBox())
+        let key = "verify-promote-\(UUID().uuidString)"
+        actor State {
+            var blockerFinished = false
+            var promotedCompletedBeforeBlocker = false
+            var attempts = 0
+            func markBlockerDone() { blockerFinished = true }
+            func recordAttempt() {
+                attempts += 1
+                if !blockerFinished { promotedCompletedBeforeBlocker = true }
+            }
+        }
+        let state = State()
+        let blockerTask = Task {
+            try? await localGate.withGate(mode: .userSave, host: "blocker.koocdn.com") {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                await state.markBlockerDone()
+            }
+        }
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        @Sendable func invoke(_ mode: DownloadMode) async throws -> String {
+            let res = try await runSingleFlightWithModeUpgrade(
+                coordinator: localCoordinator, key: key, mode: mode,
+                onPromote: { ticketId in Task { await localGate.promote(ticketId: ticketId) } },
+                retryDelayNanoseconds: 5_000_000
+            ) { effectiveMode, _, ticketId in
+                try await localGate.withGate(mode: effectiveMode, host: "promo.koocdn.com", ticketId: ticketId) {
+                    await state.recordAttempt()
+                    return MediaResolveResult(path: "attachments/audio/promoted_ok.mp3", fromCache: false)
+                }
+            }
+            return res.path
+        }
+        let proactiveTask = Task { try? await invoke(.proactivePrefetch) }
+        try? await Task.sleep(nanoseconds: 25_000_000)
+        let savedPath = (try? await invoke(.userSave)) ?? ""
+        _ = await proactiveTask.value
+        _ = await blockerTask.value
+        return (await state.promotedCompletedBeforeBlocker, savedPath, await state.attempts)
+    }
+
+    public static func verifyAuthRefreshBeforeCooldown() async -> (
+        succeededAfterRefresh: Bool, refreshCalls: Int, gateInCooldownAfterSuccess: Bool
+    ) {
+        let localGate = MediaDownloadGate(observabilityBox: WeakObservabilityBox())
+        let testURL = URL(string: "https://chuguo-cos.koocdn.com/ielts/auth_refresh_test.mp3")!
+        let staleCookie = HTTPCookie(properties: [
+            .domain: ".koocdn.com", .path: "/", .name: "sid", .value: "expired_token", .secure: "TRUE",
+        ])!
+        let freshCookie = HTTPCookie(properties: [
+            .domain: ".koocdn.com", .path: "/", .name: "sid", .value: "fresh_token", .secure: "TRUE",
+        ])!
+        actor MockState {
+            let freshCookie: HTTPCookie
+            var refreshCalls = 0
+            init(freshCookie: HTTPCookie) { self.freshCookie = freshCookie }
+            func refresh() -> [HTTPCookie] { refreshCalls += 1; return [freshCookie] }
+        }
+        let mock = MockState(freshCookie: freshCookie)
+        let succeeded: Bool = (try? await localGate.withGate(mode: .userSave, host: "chuguo-cos.koocdn.com") {
+            try await executeWithCookieRefreshRetry(
+                url: testURL, initialCookies: [staleCookie], mode: .userSave, initialAttempt: 0,
+                cookieProvider: { await mock.refresh() },
+                performFetch: { cookies in
+                    let matched = matchingCookies(for: testURL, from: cookies)
+                    if matched.first?.value == "fresh_token" { return "attachments/audio/refreshed.mp3" }
+                    throw DownloadError.httpStatus(401, retryAfter: nil)
+                }
+            )
+        }) != nil
+        let inCooldown = await localGate.isInProactiveCooldown()
+        return (succeeded, await mock.refreshCalls, inCooldown)
+    }
+
     private static func resolveOrDownloadSingle(
         url: URL, kind: AttachmentKind, context: DownloadContext, mode: DownloadMode
     ) async throws -> MediaResolveResult {
         guard isAllowedMediaURL(url) else {
             throw DownloadFailure(error: .hostNotAllowed(url.host ?? url.absoluteString), retries: 0)
+        }
+        if kind == .audio && isExcludedSpeakingAudioURL(url) {
+            throw DownloadFailure(error: .excludedMedia(url.path), retries: 0)
         }
         let canonicalKey = canonicalMediaLookupKey(for: url)
         let flightKey = "\(context.store.attachmentsDirectoryURL.path)|\(canonicalKey)"
@@ -895,12 +1104,14 @@ public enum KoolearnMediaDownloader {
         }
         let host = sanitizedHostAndPath(from: url).host
         do {
-            let resolved = try await runSingleFlightWithModeUpgrade(coordinator: singleFlight, key: flightKey, mode: mode) {
-                effectiveMode, initialAttempt in
+            let resolved = try await runSingleFlightWithModeUpgrade(
+                coordinator: singleFlight, key: flightKey, mode: mode,
+                onPromote: { ticketId in Task { await downloadGate.promote(ticketId: ticketId) } }
+            ) { effectiveMode, initialAttempt, ticketId in
                 if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
                     return MediaResolveResult(path: existing, fromCache: true)
                 }
-                return try await downloadGate.withGate(mode: effectiveMode, host: host) {
+                return try await downloadGate.withGate(mode: effectiveMode, host: host, ticketId: ticketId) {
                     if let existing = context.store.cachedRelativePath(forRemoteURL: url.absoluteString) {
                         return MediaResolveResult(path: existing, fromCache: true)
                     }
@@ -919,46 +1130,48 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    private static func downloadAndStore(
-        url: URL, kind: AttachmentKind, context: DownloadContext, mode: DownloadMode, initialAttempt: Int = 0
-    ) async throws -> String {
+    private struct CookieIdentity: Equatable {
+        let name, value, domain, path: String
+        let isSecure: Bool
+    }
+
+    private static func cookieSignature(for url: URL, cookies: [HTTPCookie]) -> [CookieIdentity] {
+        matchingCookies(for: url, from: cookies)
+            .map { CookieIdentity(name: $0.name, value: $0.value, domain: $0.domain.lowercased(), path: $0.path, isSecure: $0.isSecure) }
+            .sorted { lhs, rhs in
+                if lhs.name != rhs.name { return lhs.name < rhs.name }
+                if lhs.domain != rhs.domain { return lhs.domain < rhs.domain }
+                return lhs.path < rhs.path
+            }
+    }
+
+    private static func executeWithCookieRefreshRetry<T>(
+        url: URL, initialCookies: [HTTPCookie], mode: DownloadMode, initialAttempt: Int,
+        cookieProvider: @Sendable () async -> [HTTPCookie],
+        performFetch: (_ cookies: [HTTPCookie]) async throws -> T
+    ) async throws -> T {
+        var activeCookies = initialCookies
+        var didRefreshCookies = false
         var attempt = initialAttempt
         var retries = max(0, initialAttempt)
         while true {
             do {
-                guard isAllowedMediaURL(url) else { throw DownloadError.hostNotAllowed(url.host ?? url.absoluteString) }
                 if Task.isCancelled { throw DownloadError.cancelled }
-                var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: requestTimeoutSeconds)
-                request.httpMethod = "GET"
-                let accept = kind == .audio
-                    ? "audio/mpeg, audio/mp4, audio/aac, audio/wav, audio/ogg, audio/*;q=0.9, */*;q=0.5"
-                    : "image/webp, image/png, image/jpeg, image/gif, image/*;q=0.9, */*;q=0.5"
-                for (field, val) in [
-                    ("Referer", context.referer), ("User-Agent", KoolearnWebController.desktopSafariUserAgent),
-                    ("Accept-Language", "zh-CN,zh-Hans;q=0.9"), ("Accept", accept),
-                ] { request.setValue(val, forHTTPHeaderField: field) }
-                let matched = matchingCookies(for: url, from: context.cookies)
-                if !matched.isEmpty,
-                   let cookieHeader = HTTPCookie.requestHeaderFields(with: matched)["Cookie"], !cookieHeader.isEmpty {
-                    request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
-                }
-                let maxBytes = kind == .audio ? (60 * 1024 * 1024) : (10 * 1024 * 1024)
-                let streamed = try await sharedSessionManager.fetchBoundedToTempFile(request: request, maxBytes: maxBytes)
-                defer { try? FileManager.default.removeItem(at: streamed.tempFileURL) }
-                guard let ext = detectValidatedExtension(
-                    data: streamed.headerBytes, kind: kind, contentType: streamed.contentType, url: streamed.finalURL
-                ) else { throw DownloadError.invalidMagicBytes }
-                do {
-                    return try context.store.saveAndRecordCachedMedia(
-                        fromFileURL: streamed.tempFileURL, kind: kind, preferredExtension: ext, remoteURL: url.absoluteString
-                    )
-                } catch {
-                    let host = url.host ?? "media"
-                    let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
-                    logger.warning("Atomic media save failed for \(host, privacy: .public): \(desc, privacy: .public)")
-                    throw DownloadError.storage(desc)
-                }
+                return try await performFetch(activeCookies)
             } catch let err as DownloadError {
+                if case .httpStatus(let code, _) = err, (code == 401 || code == 403), !didRefreshCookies, !Task.isCancelled {
+                    didRefreshCookies = true
+                    let prevSig = cookieSignature(for: url, cookies: activeCookies)
+                    let refreshed = await cookieProvider()
+                    let nextSig = cookieSignature(for: url, cookies: refreshed)
+                    if !nextSig.isEmpty && nextSig != prevSig {
+                        activeCookies = refreshed
+                        retries += 1
+                        let host = sanitizedHostAndPath(from: url).host
+                        logger.info("Refreshed WebKit cookies after HTTP \(code) on \(host, privacy: .public); retrying once before cooldown")
+                        continue
+                    }
+                }
                 guard mode == .userSave && attempt < transientRetryDelaysNs.count && err.isTransientRetryable && !Task.isCancelled else {
                     throw DownloadFailure(error: err, retries: retries)
                 }
@@ -973,15 +1186,76 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    private typealias StreamedDownloadResult = (tempFileURL: URL, headerBytes: Data, contentType: String?, finalURL: URL)
+    private static func downloadAndStore(
+        url: URL, kind: AttachmentKind, context: DownloadContext, mode: DownloadMode, initialAttempt: Int = 0
+    ) async throws -> String {
+        try await executeWithCookieRefreshRetry(
+            url: url, initialCookies: context.cookies, mode: mode, initialAttempt: initialAttempt,
+            cookieProvider: context.cookieProvider
+        ) { activeCookies in
+            guard isAllowedMediaURL(url) else { throw DownloadError.hostNotAllowed(url.host ?? url.absoluteString) }
+            if kind == .audio && isExcludedSpeakingAudioURL(url) { throw DownloadError.excludedMedia(url.path) }
+            if Task.isCancelled { throw DownloadError.cancelled }
+            var request = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy, timeoutInterval: requestTimeoutSeconds)
+            request.httpMethod = "GET"
+            let accept = kind == .audio
+                ? "audio/mpeg, audio/mp4, audio/aac, audio/wav, audio/ogg, audio/*;q=0.9, */*;q=0.5"
+                : "image/webp, image/png, image/jpeg, image/gif, image/*;q=0.9, */*;q=0.5"
+            for (field, val) in [
+                ("Referer", context.referer), ("User-Agent", KoolearnWebController.desktopSafariUserAgent),
+                ("Accept-Language", "zh-CN,zh-Hans;q=0.9"), ("Accept", accept),
+            ] { request.setValue(val, forHTTPHeaderField: field) }
+            let matched = matchingCookies(for: url, from: activeCookies)
+            if !matched.isEmpty,
+               let cookieHeader = HTTPCookie.requestHeaderFields(with: matched)["Cookie"], !cookieHeader.isEmpty {
+                request.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+            }
+            let maxBytes = kind == .audio ? (60 * 1024 * 1024) : (10 * 1024 * 1024)
+            let tempFileURL: URL
+            do {
+                tempFileURL = try context.store.prepareStreamingTempFileURL(prefix: kind.rawValue)
+            } catch {
+                let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+                throw DownloadError.storage(desc)
+            }
+            let streamed = try await sharedSessionManager.fetchBoundedToTempFile(
+                request: request, maxBytes: maxBytes, tempFileURL: tempFileURL
+            )
+            guard let ext = detectValidatedExtension(
+                data: streamed.headerBytes, kind: kind, contentType: streamed.contentType, url: streamed.finalURL
+            ) else {
+                try? FileManager.default.removeItem(at: streamed.tempFileURL)
+                throw DownloadError.invalidMagicBytes
+            }
+            do {
+                return try context.store.commitStreamedCachedMedia(
+                    tempFileURL: streamed.tempFileURL, sha256Digest: streamed.sha256Digest,
+                    byteCount: streamed.byteCount, kind: kind, preferredExtension: ext, remoteURL: url.absoluteString
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: streamed.tempFileURL)
+                let host = url.host ?? "media"
+                let desc = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+                logger.warning("Atomic media commit failed for \(host, privacy: .public): \(desc, privacy: .public)")
+                throw DownloadError.storage(desc)
+            }
+        }
+    }
+
+    private typealias StreamedDownloadResult = (
+        tempFileURL: URL, headerBytes: Data, contentType: String?, finalURL: URL,
+        sha256Digest: SHA256.Digest, byteCount: Int64
+    )
 
     @MainActor
     private static func fetchWebKitCookies() async -> [HTTPCookie] { await WKWebsiteDataStore.default().httpCookieStore.allCookies() }
 
-    private static func matchingCookies(for url: URL, from cookies: [HTTPCookie]) -> [HTTPCookie] {
+    public static func matchingCookies(for url: URL, from cookies: [HTTPCookie]) -> [HTTPCookie] {
         guard let rawHost = url.host?.lowercased(), !rawHost.isEmpty else { return [] }
+        let isHTTPS = url.scheme?.lowercased() == "https"
         let requestPath = url.path.isEmpty ? "/" : url.path, now = Date()
         return cookies.filter { cookie in
+            if cookie.isSecure && !isHTTPS { return false }
             if let expires = cookie.expiresDate, expires <= now { return false }
             var domain = cookie.domain.webLowerTrimmed
             while domain.hasPrefix(".") { domain.removeFirst() }
@@ -1043,6 +1317,7 @@ public enum KoolearnMediaDownloader {
             let tempFileURL: URL
             let maxBytes: Int
             var fileHandle: FileHandle?
+            var hasher = SHA256()
             var bytesWritten = 0, cancelled = false, finished = false
             var headerBytes = Data()
             var contentType: String?
@@ -1081,11 +1356,10 @@ public enum KoolearnMediaDownloader {
             lock.withLock { if let current = states[taskID], overwrite || current.failureError == nil { current.failureError = error } }
         }
 
-        func fetchBoundedToTempFile(request: URLRequest, maxBytes: Int) async throws -> StreamedDownloadResult {
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("ielts-media-\(UUID().uuidString).tmp", isDirectory: false)
+        func fetchBoundedToTempFile(request: URLRequest, maxBytes: Int, tempFileURL: URL) async throws -> StreamedDownloadResult {
             let dataTask = sharedSession().dataTask(with: request)
             let taskID = dataTask.taskIdentifier
-            let state = TaskState(tempFileURL: tempURL, maxBytes: maxBytes, initialURL: request.url)
+            let state = TaskState(tempFileURL: tempFileURL, maxBytes: maxBytes, initialURL: request.url)
             return try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { continuation in
                     let alreadyDone = lock.withLock { () -> Bool in
@@ -1161,6 +1435,7 @@ public enum KoolearnMediaDownloader {
                 guard let state = states[taskID], state.isActive else { return (true, nil) }
                 if state.bytesWritten + data.count > state.maxBytes { state.failureError = .payloadTooLarge(state.maxBytes); return (true, nil) }
                 if state.headerBytes.count < 64 { state.headerBytes.append(data.prefix(64 - state.headerBytes.count)) }
+                state.hasher.update(data: data)
                 state.bytesWritten += data.count
                 return (false, state.fileHandle)
             }
@@ -1188,7 +1463,8 @@ public enum KoolearnMediaDownloader {
             } ?? (state.bytesWritten == 0 ? .invalidMagicBytes : nil)
             if let failErr { try? FileManager.default.removeItem(at: state.tempFileURL); cont?.resume(throwing: failErr); return }
             let resolvedURL = state.finalURL ?? task.originalRequest?.url ?? URL(string: "https://koolearn.com")!
-            cont?.resume(returning: (state.tempFileURL, state.headerBytes, state.contentType, resolvedURL))
+            let digest = state.hasher.finalize()
+            cont?.resume(returning: (state.tempFileURL, state.headerBytes, state.contentType, resolvedURL, digest, Int64(state.bytesWritten)))
         }
     }
 }
