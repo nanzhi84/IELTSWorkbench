@@ -445,10 +445,6 @@ internal enum DataDomainUtil {
         body.components(separatedBy: .newlines).compactMap(nonEmpty)
     }
 
-    static func stripMarkdown(_ s: String) -> String {
-        trimWS(s.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: ""))
-    }
-
     static func derivedFixId(_ category: String, _ originalSlice: String, _ replacement: String) -> String {
         "\(category)|\(originalSlice)|\(replacement)"
     }

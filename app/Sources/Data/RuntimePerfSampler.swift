@@ -521,10 +521,6 @@ public final class MainThreadHangObserver: @unchecked Sendable {
         (self.onHang, self.onHitch) = (onHang, onHitch)
     }
 
-    public convenience init(thresholdMs: Double = 250.0, onHang: @escaping @Sendable (Double) -> Void) {
-        self.init(thresholdMs: thresholdMs, hitchThresholdMs: nil, onHang: onHang)
-    }
-
     private static func makeFluidityHandler(
         metric: String, thresholdMs: Double, logHang: Bool, recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])?
     ) -> @Sendable (Double) -> Void {
@@ -536,12 +532,6 @@ public final class MainThreadHangObserver: @unchecked Sendable {
             recorder.recordPerfSample(kind: .fluidity, metricName: metric, value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: meta)
             if logHang { ObsLog.performance.warning("Main thread hang detected: \(String(format: "%.1f", elapsedMs), privacy: .public)ms") }
         }
-    }
-
-    public convenience init(thresholdMs: Double = 250.0, recorder: ObservabilityRecorder, metaProvider: (@Sendable () -> [String: String])? = nil) {
-        self.init(thresholdMs: thresholdMs, onHang: Self.makeFluidityHandler(
-            metric: ObsPerfMetricName.hangMs, thresholdMs: thresholdMs, logHang: true, recorder: recorder, metaProvider: metaProvider
-        ))
     }
 
     public convenience init(

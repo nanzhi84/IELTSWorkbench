@@ -89,9 +89,7 @@ public enum ReviewRecordHierarchy {
         let fallbackTitle: String
         let trailingText: String
         let primaryDate: String
-        let secondaryDate: String
         let monthDay: String
-        let timestamp: String
     }
 
     private static let compactCambridgeCodeRegex = DataDomainUtil.rx(
@@ -174,7 +172,6 @@ public enum ReviewRecordHierarchy {
                 if $0.unitSortOrder != $1.unitSortOrder { return $0.unitSortOrder < $1.unitSortOrder }
                 if $0.unitLabel != $1.unitLabel { return $0.unitLabel < $1.unitLabel }
                 if $0.primaryDate != $1.primaryDate { return $0.primaryDate > $1.primaryDate }
-                if $0.secondaryDate != $1.secondaryDate { return $0.secondaryDate > $1.secondaryDate }
                 return $0.recordId > $1.recordId
             }
             return .submenu(
@@ -212,10 +209,24 @@ public enum ReviewRecordHierarchy {
         for e in entries where (counts[e[keyPath: baseTitle]] ?? 0) > 1 {
             dayCounts["\(e[keyPath: baseTitle])|\(e.monthDay)", default: 0] += 1
         }
+        var seenDayCounts: [String: Int] = [:]
         return entries.map { e in
             let base = e[keyPath: baseTitle]
-            let suffix = (counts[base] ?? 0) > 1
-                ? ((dayCounts["\(base)|\(e.monthDay)"] ?? 0) > 1 ? e.timestamp : e.monthDay) : ""
+            let suffix: String
+            if (counts[base] ?? 0) > 1 {
+                let dayKey = "\(base)|\(e.monthDay)"
+                let totalOnDay = dayCounts[dayKey] ?? 0
+                if totalOnDay > 1 {
+                    let seen = seenDayCounts[dayKey, default: 0]
+                    seenDayCounts[dayKey] = seen + 1
+                    let ordinal = totalOnDay - seen
+                    suffix = e.monthDay.isEmpty ? "#\(ordinal)" : "\(e.monthDay) #\(ordinal)"
+                } else {
+                    suffix = e.monthDay
+                }
+            } else {
+                suffix = ""
+            }
             return .item(
                 id: "\(leafIdPrefix)\(e.recordId)", title: suffix.isEmpty ? base : "\(base) \(suffix)",
                 trailingText: e.trailingText, isSelected: e.recordId == selectedId, recordId: e.recordId
@@ -252,15 +263,15 @@ public enum ReviewRecordHierarchy {
                 ?? DataDomainUtil.firstIntCapture(unitRegex, in: normalized).map { ("\(compactLabel) \($0)", $0) }
             let unitLabel = unit?.label ?? ""
             let hasTest = identity.canonicalTestTitle != nil
+            let dayLabel = shortMonthDay(log.practicedDate)
             return HierarchyEntry(
                 recordId: log.id, groupKey: makeGroupKey(identity: identity, allowBookSeries: !unitLabel.isEmpty),
                 unitLabel: hasTest && unitLabel.isEmpty ? "全套" : unitLabel,
                 unitSortOrder: hasTest && unitLabel.isEmpty ? 0 : (unit?.number ?? Int.max),
                 fallbackTitle: collapsed.isEmpty ? "未命名练习" : collapsed,
                 trailingText: objectiveMenuScoreText(for: log),
-                primaryDate: log.practicedDate, secondaryDate: log.createdAt,
-                monthDay: shortMonthDay(log.practicedDate),
-                timestamp: shortTimestamp(log.createdAt, fallbackDate: log.practicedDate)
+                primaryDate: log.practicedDate,
+                monthDay: dayLabel
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-test-", leafIdPrefix: "hier-log-")
@@ -270,13 +281,14 @@ public enum ReviewRecordHierarchy {
         let entries: [HierarchyEntry] = submissions.map { sub in
             let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(sub.testName))
             let groupKey = makeGroupKey(identity: parseTestIdentity(from: normalized, allowWritingTaskStrip: true), allowBookSeries: true)
+            let dayLabel = shortMonthDay(sub.practicedDate)
             return HierarchyEntry(
                 recordId: sub.id, groupKey: groupKey,
                 unitLabel: sub.taskType.displayName, unitSortOrder: sub.taskType == .task1 ? 1 : 2,
                 fallbackTitle: groupKey == nil ? writingDisplayTitle(for: sub) : "",
                 trailingText: (sub.status == .graded ? sub.bandOverall.map(formatBand) : nil) ?? "待批改",
-                primaryDate: sub.createdAt, secondaryDate: sub.createdAt,
-                monthDay: shortMonthDay(sub.createdAt), timestamp: shortTimestamp(sub.createdAt)
+                primaryDate: sub.practicedDate,
+                monthDay: dayLabel
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-w-test-", leafIdPrefix: "hier-w-")
@@ -342,9 +354,7 @@ public enum ReviewRecordHierarchy {
         public let taskType: WritingTaskType
         private let subCanonical: String
         private let subTestTrim: String
-        private let subRawTrim: String
         private let subId: ParsedTestIdentity
-        private let rawId: ParsedTestIdentity
         private let subSeriesTitle: String?
         private let subCustomBase: String?
 
@@ -352,16 +362,11 @@ public enum ReviewRecordHierarchy {
             typealias H = ReviewRecordHierarchy
             self.taskType = submission.taskType
             let testTrim = DataDomainUtil.collapseWhitespace(submission.testName)
-            let rawTrim = DataDomainUtil.collapseWhitespace(submission.rawStoredTestName)
             let testNorm = H.normalizeCompactCambridgeCode(testTrim)
             let parsedSubId = H.parseTestIdentity(from: testNorm, allowWritingTaskStrip: true)
-            let parsedRawId = (rawTrim == testTrim) ? parsedSubId
-                : H.parseTestIdentity(from: H.normalizeCompactCambridgeCode(rawTrim), allowWritingTaskStrip: true)
             self.subTestTrim = testTrim
-            self.subRawTrim = rawTrim
             self.subId = parsedSubId
-            self.rawId = parsedRawId
-            self.subSeriesTitle = parsedRawId.canonicalBookOrSeriesTitle ?? parsedSubId.canonicalBookOrSeriesTitle
+            self.subSeriesTitle = parsedSubId.canonicalBookOrSeriesTitle
             let resolved = H.resolveWritingDisplayTitle(
                 normalized: testNorm, identity: parsedSubId, taskType: submission.taskType, promptText: submission.promptText
             )
@@ -373,20 +378,17 @@ public enum ReviewRecordHierarchy {
             typealias H = ReviewRecordHierarchy
             let clipRaw = DataDomainUtil.collapseWhitespace(clipSourceTest)
             guard !clipRaw.isEmpty else { return false }
-            if clipRaw == subCanonical || (!subTestTrim.isEmpty && clipRaw == subTestTrim)
-                || (!subRawTrim.isEmpty && clipRaw == subRawTrim)
-            { return true }
+            if clipRaw == subCanonical || (!subTestTrim.isEmpty && clipRaw == subTestTrim) { return true }
             let clipFormatted = H.normalizeCompactCambridgeCode(StudyClipSourceOrganizer.formatDisplayName(for: clipRaw))
             if H.fastCaseInsensitiveEquals(clipFormatted, subCanonical)
                 || (!subTestTrim.isEmpty && H.fastCaseInsensitiveEquals(clipRaw, subTestTrim))
-                || (!subRawTrim.isEmpty && H.fastCaseInsensitiveEquals(clipRaw, subRawTrim))
             { return true }
             let clipId = H.parseTestIdentity(from: clipFormatted, allowWritingTaskStrip: true)
             if let clipTask = clipId.inlineTaskType, clipTask != taskType { return false }
             if let clipTest = clipId.canonicalTestTitle, let subTest = subId.canonicalTestTitle {
                 return H.fastCaseInsensitiveEquals(clipTest, subTest)
             }
-            if !clipId.hasTestLevel, !rawId.hasTestLevel,
+            if !clipId.hasTestLevel, !subId.hasTestLevel,
                let cs = clipId.canonicalBookOrSeriesTitle, let ss = subSeriesTitle, H.fastCaseInsensitiveEquals(cs, ss)
             { return true }
             if !clipId.hasTestLevel && !subId.hasTestLevel
@@ -413,9 +415,8 @@ public enum ReviewRecordHierarchy {
                 unitLabel: partUnit?.label ?? "全套", unitSortOrder: partUnit?.sortOrder ?? 0,
                 fallbackTitle: groupKey == nil ? speakingDisplayTitle(for: session) : "",
                 trailingText: (session.status == .graded ? session.bandOverall.map(formatBand) : nil) ?? "待批改",
-                primaryDate: session.practicedDate, secondaryDate: session.createdAt,
-                monthDay: practicedDay.isEmpty ? shortMonthDay(session.createdAt) : practicedDay,
-                timestamp: shortTimestamp(session.createdAt, fallbackDate: session.practicedDate)
+                primaryDate: session.practicedDate,
+                monthDay: practicedDay
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-s-test-", leafIdPrefix: "hier-s-")
@@ -623,29 +624,6 @@ public enum ReviewRecordHierarchy {
         let dateToken = trimmed.replacingOccurrences(of: "T", with: " ").split(separator: " ").first.map(String.init) ?? trimmed
         let parts = dateToken.split(separator: "-")
         return parts.count >= 3 ? "\(parts[1])-\(parts[2].prefix(2))" : dateToken
-    }
-
-    private static func shortTimestamp(_ raw: String, fallbackDate: String = "") -> String {
-        var copy = raw
-        if let fast: String = copy.withUTF8({ buf in
-            let (s, e) = DataDomainUtil.trimASCIIBounds(buf)
-            guard e - s >= 16, buf[s + 10] == 0x20 || buf[s + 10] == 0x54, buf[s + 13] == 0x3A, isDatePrefix(buf, s),
-                  DataDomainUtil.isASCIIDigit(buf[s + 11]), DataDomainUtil.isASCIIDigit(buf[s + 12]),
-                  DataDomainUtil.isASCIIDigit(buf[s + 14]), DataDomainUtil.isASCIIDigit(buf[s + 15])
-            else { return nil }
-            return String(decoding: [
-                buf[s + 5], buf[s + 6], 0x2D, buf[s + 8], buf[s + 9], 0x20,
-                buf[s + 11], buf[s + 12], 0x3A, buf[s + 14], buf[s + 15],
-            ], as: UTF8.self)
-        }) { return fast }
-        let comps = raw.trimmed.replacingOccurrences(of: "T", with: " ").split(separator: " ")
-        guard let datePart = comps.first else { return shortMonthDay(fallbackDate) }
-        let mmdd = shortMonthDay(String(datePart))
-        if comps.count >= 2 {
-            let tt = comps[1].split(separator: ":")
-            if tt.count >= 2 { return "\(mmdd) \(tt[0]):\(tt[1])" }
-        }
-        return mmdd.isEmpty ? shortMonthDay(fallbackDate) : mmdd
     }
 
     private static func normalizeCompactCambridgeCode(_ raw: String, compactPartLabel: String = "Part") -> String {

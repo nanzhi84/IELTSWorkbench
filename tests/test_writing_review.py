@@ -154,25 +154,25 @@ def _seed_graded_essay(
     task_type: str = "task1",
     test_name: str = "剑16",
     essay_text: str = SAMPLE_ESSAY,
-    feedback_md: str = SAMPLE_LEGACY_FEEDBACK_MD,
     review_json: str = "{}",
     status: str = "graded",
+    practiced_date: str = "2026-12-05",
 ) -> int:
     score = 5.0 if status == "graded" else None
     with open_conn(db_path) as conn:
         cur = conn.execute(
             """
             INSERT INTO writing_submissions (
-                task_type, test_name, prompt_text, image_path, essay_text,
+                practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                 word_count, duration_sec, status, band_overall, tr_score, cc_score,
-                lr_score, gra_score, feedback_md, review_json, graded_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 1020, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                lr_score, gra_score, review_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1020, ?, ?, ?, ?, ?, ?, ?);
             """,
-            (task_type, test_name,
+            (practiced_date, task_type, test_name,
              "The charts below show changes in public transit ridership and average daily commute times in Harbor City.",
-             "attachments/images/sample.png" if task_type == "task1" else "",
+             json.dumps(["attachments/images/sample.png"]) if task_type == "task1" else "[]",
              essay_text, len(essay_text.split()), status, score, score, score, score, score,
-             feedback_md, review_json, "2026-12-05 10:49:14" if status == "graded" else None),
+             review_json),
         )
         conn.commit()
         assert cur.lastrowid is not None
@@ -183,9 +183,9 @@ def _immutable_snapshot_hash(db_path: Path, sub_id: int) -> str:
     with open_conn(db_path) as conn:
         row = conn.execute(
             """
-            SELECT task_type, test_name, prompt_text, image_path, essay_text,
+            SELECT practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text,
                    word_count, duration_sec, status, band_overall, tr_score,
-                   cc_score, lr_score, gra_score, feedback_md
+                   cc_score, lr_score, gra_score
             FROM writing_submissions WHERE id = ?;
             """,
             (sub_id,),
@@ -194,53 +194,7 @@ def _immutable_snapshot_hash(db_path: Path, sub_id: int) -> str:
     return hashlib.sha256(json.dumps(list(row), ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
-class TestWritingReviewMigrationAndRoundTrip:
-    def test_swift_database_manager_auto_migrates_v5_table_on_inspect(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "legacy_v5_swift.db"
-        init_db(db_path)
-
-        with open_conn(db_path) as conn:
-            conn.execute("PRAGMA foreign_keys = OFF;")
-            conn.executescript(
-                """
-                DROP TABLE writing_submissions;
-                CREATE TABLE writing_submissions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    task_type TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
-                    test_name TEXT DEFAULT '', prompt_text TEXT NOT NULL, image_path TEXT DEFAULT '',
-                    extra_image_paths_json TEXT NOT NULL DEFAULT '[]', essay_text TEXT NOT NULL,
-                    word_count INTEGER NOT NULL, duration_sec INTEGER DEFAULT 0,
-                    status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
-                    band_overall REAL, tr_score REAL, cc_score REAL, lr_score REAL, gra_score REAL,
-                    feedback_md TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-                    graded_at TEXT, capture_fingerprint TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT ''
-                );
-                UPDATE settings SET value = '5.0' WHERE key = 'schema_version';
-                PRAGMA user_version = 501;
-                """
-            )
-            conn.execute(
-                """
-                INSERT INTO writing_submissions (
-                    task_type, test_name, prompt_text, essay_text, word_count,
-                    duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md
-                ) VALUES ('task1', '剑16', 'Prompt', ?, 156, 1020, 'graded', 5.0, 5.0, 5.0, 5.0, 5.0, ?);
-                """,
-                (SAMPLE_ESSAY, SAMPLE_LEGACY_FEEDBACK_MD),
-            )
-            conn.execute("PRAGMA foreign_keys = ON;")
-            conn.commit()
-
-        inspected = _inspect(db_path, 1)
-        assert inspected["has_review_json"] is False
-        assert inspected["review_source"] == "fallback"
-        assert inspected["alignment_errors"] == []
-
-        with open_conn(db_path) as conn:
-            assert "review_json" in table_columns(conn, "writing_submissions")
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("11.0",)
-
+class TestWritingReviewRoundTrip:
     def test_review_json_update_and_inspect_round_trip_preserves_immutable_fields(
         self, tmp_path: Path
     ) -> None:
@@ -249,7 +203,7 @@ class TestWritingReviewMigrationAndRoundTrip:
         sub1_id = _seed_graded_essay(db_path, task_type="task1", test_name="剑16")
         sub2_id = _seed_graded_essay(
             db_path, task_type="task2", test_name="剑17 Task 2",
-            essay_text="Public transport should be funded generously by governments.", feedback_md="", status="submitted",
+            essay_text="Public transport should be funded generously by governments.", status="submitted",
         )
 
         before_hash = _immutable_snapshot_hash(db_path, sub1_id)
@@ -257,7 +211,7 @@ class TestWritingReviewMigrationAndRoundTrip:
         payload_file.write_text(json.dumps(_build_valid_review_payload(), ensure_ascii=False, indent=2), encoding="utf-8")
 
         updated = run_cli_json(
-            ["writing-review-update", "--db", str(db_path), "--id", str(sub1_id), "--review-json-file", str(payload_file)],
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub1_id), "--input-file", str(payload_file)],
             db_path=db_path,
         )
         assert updated["id"] == sub1_id
@@ -353,44 +307,8 @@ class TestWritingReviewVerbatimAlignment:
             assert expected in joined
 
 
-class TestLegacyMarkdownFallback:
-    def test_legacy_feedback_md_parses_sections_cleanly_without_fragment_anchors(
-        self, tmp_path: Path
-    ) -> None:
-        db_path = tmp_path / "legacy_fallback.db"
-        init_db(db_path)
-        sub_id = _seed_graded_essay(db_path, review_json="{}")
-
-        inspected = _inspect(db_path, sub_id)
-        assert inspected["has_review_json"] is False
-        assert inspected["review_source"] == "fallback"
-        assert inspected["alignment_errors"] == []
-        review = inspected["effective_review"]
-        assert review is not None
-        assert "structural_tag" not in review
-        assert "156 词" in review["executive_diagnosis"]
-
-        criteria = review["criteria"]
-        assert [c["code"] for c in criteria] == ["TA", "CC", "LR", "GRA"]
-        assert all("score" not in c and "code_tokens" not in c for c in criteria)
-        assert "proprotion" in next(c["summary"] for c in criteria if c["code"] == "LR")
-
-        sentences = review["sentences"]
-        assert len(sentences) == 8
-        assert all(s["paragraph_index"] == 1 for s in sentences)
-        originals = [s["original"] for s in sentences]
-        assert "Basically" not in originals and "The curve of it" not in originals
-        assert all(orig in SAMPLE_ESSAY for orig in originals) and all(s["band7_rewrite"] for s in sentences)
-        assert any(f["original_slice"] == "proprotion" and f["replacement"] == "proportion" for f in sentences[2]["inline_fixes"])
-        assert any(f["original_slice"] == "fo" and f["replacement"] == "of" for f in sentences[3]["inline_fixes"])
-
-        model = review["model_essay"]
-        assert len(model["paragraphs"]) == 4
-        assert not ({"title", "word_count", "paragraph_count"} & set(model.keys()))
-        assert all("role_kind" not in p and "role_label" not in p for p in model["paragraphs"])
-        assert sum(len(p["text"].split()) for p in model["paragraphs"]) >= 170 and len(review["next_rules"]) == 3
-
-    def test_corrupted_review_json_falls_back_to_feedback_md_without_crashing(
+class TestCorruptReviewJSONResilience:
+    def test_corrupted_review_json_returns_none_without_crashing(
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "corrupt_json.db"
@@ -398,9 +316,8 @@ class TestLegacyMarkdownFallback:
         sub_id = _seed_graded_essay(db_path, review_json="not-json-at-all")
 
         inspected = _inspect(db_path, sub_id)
-        assert (inspected["has_review_json"], inspected["review_source"]) == (False, "fallback")
-        assert inspected["effective_review"] is not None
-        assert len(inspected["effective_review"]["sentences"]) == 8
+        assert (inspected["has_review_json"], inspected["review_source"]) == (False, "none")
+        assert inspected["effective_review"] is None
 
 
 class TestWritingClipCaptureIntegration:

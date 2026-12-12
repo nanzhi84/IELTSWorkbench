@@ -6,15 +6,6 @@ public enum SpeakingErrorCategory: String, Codable, CaseIterable, Identifiable, 
     public var displayName: String {
         switch self { case .grammar: return "语法"; case .lexical: return "用词"; case .pronunciation: return "发音"; case .fluency: return "流利度" }
     }
-    public init(from decoder: Decoder) throws {
-        switch ((try? decoder.singleValueContainer().decode(String.self)) ?? "").trimmed.lowercased() {
-        case "grammar", "gra": self = .grammar
-        case "lexical", "lr", "vocab", "vocabulary", "collocation": self = .lexical
-        case "pronunciation", "p", "phonetics", "phonetic", "stress", "intonation", "linking": self = .pronunciation
-        case "fluency", "fc", "coherence", "filler", "hesitation": self = .fluency
-        default: self = .lexical
-        }
-    }
 }
 
 public struct SpeakingInlineAnnotation: Codable, Identifiable, Hashable, Sendable {
@@ -74,19 +65,15 @@ public struct ReviewNextRule: Codable, Identifiable, Hashable, Sendable {
     public var id: String { "\(title)|\(detail)" }
     public let title: String, detail: String
     private enum CodingKeys: String, CodingKey { case title, detail }
-    private enum LegacyCodingKeys: String, CodingKey { case rule }
 }
 
 extension ReviewNextRule {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         title = c.decStr(.title)
-        let d = c.decStr(.detail)
-        detail = !d.isEmpty ? d : ((try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.rule) ?? "")
+        detail = c.decStr(.detail)
     }
 }
-
-public typealias SpeakingNextRule = ReviewNextRule
 
 public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
     public var schemaVersion: Int = 1, estimatedBand: Double? = nil, summary: String = ""
@@ -107,7 +94,6 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
         case fluencyNotes = "fluency_notes", modelAnswerHighlights = "model_answer_highlights"
         case clippablePhrases = "clippable_phrases"
     }
-    private enum LegacyCodingKeys: String, CodingKey { case inlineFixes = "inline_fixes" }
 
     public static func decode(from json: String) -> SpeakingTurnAnalysisPayload? {
         DataDomainUtil.decodeNonEmptyPayload(Self.self, from: json) { $0.schemaVersion > 0 && !$0.isEmpty }
@@ -148,25 +134,6 @@ public struct SpeakingTurnAnalysisPayload: Codable, Hashable, Sendable {
         }
         return errors
     }
-
-    public static func fallback(from turn: SpeakingTurn) -> SpeakingTurnAnalysisPayload? {
-        guard let raw = DataDomainUtil.nonEmpty(turn.turnFeedback) else { return nil }
-        let quoteSet = CharacterSet(charactersIn: "\"'`“”‘’* ")
-        var upgrades: [SpeakingUpgradeItem] = [], summaryLines: [String] = []
-        for rawLine in DataDomainUtil.nonEmptyLines(raw) {
-            var cleaned = rawLine
-            for prefix in ["- ", "* ", "• "] where cleaned.hasPrefix(prefix) { cleaned = cleaned.dropFirst(prefix.count).trimmed; break }
-            if let r = cleaned.range(of: "→") ?? cleaned.range(of: "->") {
-                var lhs = String(cleaned[..<r.lowerBound])
-                if let colon = lhs.range(of: "：", options: .backwards) ?? lhs.range(of: ":", options: .backwards) { lhs = String(lhs[colon.upperBound...]) }
-                let orig = lhs.trimmingCharacters(in: quoteSet), upg = String(cleaned[r.upperBound...]).trimmingCharacters(in: quoteSet)
-                if !upg.isEmpty { upgrades.append(SpeakingUpgradeItem(original: orig, upgraded: upg, context: upg, meaningHint: "")) }
-            }
-            summaryLines.append(cleaned)
-        }
-        let payload = SpeakingTurnAnalysisPayload(summary: summaryLines.joined(separator: "\n"), upgrades: upgrades)
-        return payload.isEmpty ? nil : payload
-    }
 }
 
 extension SpeakingTurnAnalysisPayload {
@@ -175,7 +142,7 @@ extension SpeakingTurnAnalysisPayload {
         schemaVersion = c.decInt(.schemaVersion) ?? 1
         estimatedBand = DataDomainUtil.clampedBand(c.decDbl(.estimatedBand))
         summary = c.decStr(.summary)
-        inlineAnnotations = c.decLossyFallback(SpeakingInlineAnnotation.self, .inlineAnnotations, decoder, fallback: LegacyCodingKeys.inlineFixes)
+        inlineAnnotations = c.decLossy(SpeakingInlineAnnotation.self, .inlineAnnotations)
         pronunciationNotes = c.decTrimmedStrings(.pronunciationNotes)
         fluencyNotes = c.decTrimmedStrings(.fluencyNotes)
         upgrades = c.decLossy(SpeakingUpgradeItem.self, .upgrades)
@@ -193,7 +160,6 @@ public struct ReviewCriterionFeedback: Codable, Identifiable, Hashable, Sendable
     public internal(set) var score: Double? = nil, summary: String = "", codeTokens: [String] = []
     public var displayName: String { Self.displayNames[code.uppercased()] ?? code }
     private enum CodingKeys: String, CodingKey { case code, score, summary, codeTokens = "code_tokens" }
-    private enum LegacyCodingKeys: String, CodingKey { case tokens }
 }
 
 extension ReviewCriterionFeedback {
@@ -202,7 +168,7 @@ extension ReviewCriterionFeedback {
         code = c.decStr(.code).trimmed.uppercased()
         score = DataDomainUtil.clampedBand(c.decDbl(.score))
         summary = c.decStr(.summary)
-        codeTokens = c.decLossyFallback(String.self, .codeTokens, decoder, fallback: LegacyCodingKeys.tokens)
+        codeTokens = c.decLossy(String.self, .codeTokens)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -211,11 +177,9 @@ extension ReviewCriterionFeedback {
     }
 }
 
-public typealias SpeakingCriterionFeedback = ReviewCriterionFeedback
-
 public struct SpeakingSessionReviewPayload: Codable, Hashable, Sendable {
     public var schemaVersion: Int = 1, executiveDiagnosis: String = ""
-    public var criteria: [SpeakingCriterionFeedback] = [], nextRules: [SpeakingNextRule] = []
+    public var criteria: [ReviewCriterionFeedback] = [], nextRules: [ReviewNextRule] = []
     public var isEmpty: Bool { DataDomainUtil.isBlank(executiveDiagnosis) && criteria.isEmpty && nextRules.isEmpty }
     private enum CodingKeys: String, CodingKey {
         case criteria, schemaVersion = "schema_version", executiveDiagnosis = "executive_diagnosis", nextRules = "next_rules"
@@ -229,7 +193,7 @@ extension SpeakingSessionReviewPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = c.decInt(.schemaVersion) ?? 1; executiveDiagnosis = c.decStr(.executiveDiagnosis)
-        criteria = c.decLossy(SpeakingCriterionFeedback.self, .criteria); nextRules = c.decLossy(SpeakingNextRule.self, .nextRules)
+        criteria = c.decLossy(ReviewCriterionFeedback.self, .criteria); nextRules = c.decLossy(ReviewNextRule.self, .nextRules)
     }
 }
 
@@ -238,7 +202,7 @@ public struct SpeakingTurnReviewUpdate: Codable, Hashable, Sendable {
     public var sourceQuestionKey: String? = nil, examinerQuestion: String? = nil
     public var questionAudioUrl: String? = nil, questionAudioLocalPath: String? = nil, questionAudioDurationSec: Double? = nil
     public var userAudioUrl: String? = nil, userAudioLocalPath: String? = nil, userAudioDurationSec: Double? = nil
-    public var userTranscript: String? = nil, turnFeedback: String? = nil
+    public var userTranscript: String? = nil
     public var analysisPayload: SpeakingTurnAnalysisPayload? = nil, analysisJSON: String? = nil
     public var modelAnswerText: String? = nil, modelAnswerAudioLocalPath: String? = nil, modelAnswerAudioDurationSec: Double? = nil
 
@@ -248,11 +212,10 @@ public struct SpeakingTurnReviewUpdate: Codable, Hashable, Sendable {
         case questionAudioLocalPath = "question_audio_local_path", questionAudioDurationSec = "question_audio_duration_sec"
         case userAudioUrl = "user_audio_url", userAudioLocalPath = "user_audio_local_path"
         case userAudioDurationSec = "user_audio_duration_sec", userTranscript = "user_transcript"
-        case turnFeedback = "turn_feedback", analysisPayload = "analysis", analysisJSON = "analysis_json"
+        case analysisPayload = "analysis", analysisJSON = "analysis_json"
         case modelAnswerText = "model_answer_text", modelAnswerAudioLocalPath = "model_answer_audio_local_path"
         case modelAnswerAudioDurationSec = "model_answer_audio_duration_sec"
     }
-    private enum AliasCodingKeys: String, CodingKey { case id }
 
     public func resolvedAnalysisJSON() throws -> String? {
         try DataDomainUtil.resolveValidatedJSONObject(payload: analysisPayload, isEmpty: \.isEmpty, rawJSON: analysisJSON, fieldName: "analysis_json")
@@ -262,14 +225,14 @@ public struct SpeakingTurnReviewUpdate: Codable, Hashable, Sendable {
 extension SpeakingTurnReviewUpdate {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        turnId = c.decInt(.turnId).map(Int64.init) ?? (try? decoder.container(keyedBy: AliasCodingKeys.self))?.decInt(.id).map(Int64.init)
+        turnId = c.decInt(.turnId).map(Int64.init)
         part = c.decInt(.part); turnOrder = c.decInt(.turnOrder)
         sourceQuestionKey = try c.opt(.sourceQuestionKey); examinerQuestion = try c.opt(.examinerQuestion)
         questionAudioUrl = try c.opt(.questionAudioUrl); questionAudioLocalPath = try c.opt(.questionAudioLocalPath)
         questionAudioDurationSec = c.decDbl(.questionAudioDurationSec)
         userAudioUrl = try c.opt(.userAudioUrl); userAudioLocalPath = try c.opt(.userAudioLocalPath)
         userAudioDurationSec = c.decDbl(.userAudioDurationSec)
-        userTranscript = try c.opt(.userTranscript); turnFeedback = try c.opt(.turnFeedback)
+        userTranscript = try c.opt(.userTranscript)
         analysisPayload = try c.opt(.analysisPayload); analysisJSON = try c.opt(.analysisJSON)
         modelAnswerText = try c.opt(.modelAnswerText); modelAnswerAudioLocalPath = try c.opt(.modelAnswerAudioLocalPath)
         modelAnswerAudioDurationSec = c.decDbl(.modelAnswerAudioDurationSec)
@@ -279,13 +242,13 @@ extension SpeakingTurnReviewUpdate {
 public struct SpeakingSessionReviewUpdate: Codable, Hashable, Sendable {
     public var topicTitle: String? = nil, partScope: String? = nil, practicedDate: String? = nil, status: SpeakingStatus? = nil
     public var bandOverall: Double? = nil, fcScore: Double? = nil, lrScore: Double? = nil, graScore: Double? = nil, pScore: Double? = nil
-    public var summaryMd: String? = nil, reviewPayload: SpeakingSessionReviewPayload? = nil, reviewJSON: String? = nil
-    public var turns: [SpeakingTurnReviewUpdate] = [], syncPracticeLog: Bool = true
+    public var reviewPayload: SpeakingSessionReviewPayload? = nil, reviewJSON: String? = nil
+    public var turns: [SpeakingTurnReviewUpdate] = []
 
     private enum CodingKeys: String, CodingKey {
         case status, turns, topicTitle = "topic_title", partScope = "part_scope", practicedDate = "practiced_date"
         case bandOverall = "band_overall", fcScore = "fc_score", lrScore = "lr_score", graScore = "gra_score", pScore = "p_score"
-        case summaryMd = "summary_md", reviewPayload = "review", reviewJSON = "review_json", syncPracticeLog = "sync_practice_log"
+        case reviewPayload = "review", reviewJSON = "review_json"
     }
 
     public func resolvedReviewJSON() throws -> String? {
@@ -299,11 +262,11 @@ extension SpeakingSessionReviewUpdate {
         topicTitle = c.decOptStr(.topicTitle); partScope = c.decOptStr(.partScope); practicedDate = c.decOptStr(.practicedDate)
         status = try? c.opt(.status); bandOverall = c.decDbl(.bandOverall)
         fcScore = c.decDbl(.fcScore); lrScore = c.decDbl(.lrScore); graScore = c.decDbl(.graScore); pScore = c.decDbl(.pScore)
-        summaryMd = c.decOptStr(.summaryMd); reviewPayload = try? c.opt(.reviewPayload); reviewJSON = c.decOptStr(.reviewJSON)
-        turns = try c.def(.turns, []); syncPracticeLog = c.decBool(.syncPracticeLog) ?? true
+        reviewPayload = try? c.opt(.reviewPayload); reviewJSON = c.decOptStr(.reviewJSON)
+        turns = try c.def(.turns, [])
     }
 }
 
 public struct SpeakingReviewUpdateResult: Hashable, Sendable {
-    public let session: SpeakingSession, turns: [SpeakingTurn], linkedLogId: Int64?, turnsUpdated: Int
+    public let session: SpeakingSession, turns: [SpeakingTurn], turnsUpdated: Int
 }

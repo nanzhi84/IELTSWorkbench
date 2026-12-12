@@ -50,55 +50,11 @@ def _reading_payload(title: str, questions: list[dict[str, Any]]) -> dict[str, A
     }
 
 
-LEGACY_V4_DDL = """
-CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')));
-INSERT INTO settings (key, value) VALUES ('schema_version', '4.0');
-CREATE TABLE writing_submissions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, task_type TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
-    test_name TEXT DEFAULT '', prompt_text TEXT NOT NULL, image_path TEXT DEFAULT '', essay_text TEXT NOT NULL,
-    word_count INTEGER NOT NULL, duration_sec INTEGER DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
-    band_overall REAL, tr_score REAL, cc_score REAL, lr_score REAL, gra_score REAL, feedback_md TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now')), graded_at TEXT
-);
-CREATE TABLE speaking_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL, topic_title TEXT NOT NULL,
-    duration_min INTEGER DEFAULT 0, band_overall REAL NOT NULL, fc_score REAL NOT NULL, lr_score REAL NOT NULL,
-    gra_score REAL NOT NULL, p_score REAL NOT NULL, summary_md TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE practice_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL,
-    skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-    source_site TEXT NOT NULL DEFAULT 'koolearn', test_name TEXT NOT NULL, duration_min INTEGER, raw_score INTEGER,
-    band_score REAL NOT NULL, part_breakdown_json TEXT DEFAULT '{}', criteria_json TEXT DEFAULT '{}', notes TEXT DEFAULT '',
-    writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE SET NULL,
-    speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-CREATE TABLE question_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
-    q_num INTEGER NOT NULL, part INTEGER NOT NULL, question_type TEXT DEFAULT '', question_text TEXT DEFAULT '',
-    user_answer TEXT DEFAULT '', correct_answer TEXT NOT NULL, is_correct INTEGER NOT NULL,
-    is_guessed INTEGER NOT NULL DEFAULT 0, transcript_excerpt TEXT DEFAULT '', auto_error_type TEXT DEFAULT '',
-    agy_error_type TEXT DEFAULT '', agy_diagnosis TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now'))
-);
-INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
-VALUES (1, '2026-12-01', 'reading', '剑16 Test 1 Passage 1', 10, 6.5);
-INSERT INTO question_items (id, log_id, q_num, part, user_answer, correct_answer, is_correct, agy_error_type, agy_diagnosis)
-VALUES
-    (1, 1, 1, 1, 'FALSE', 'TRUE', 0, '', ''),
-    (2, 1, 1, 1, 'FALSE', 'TRUE', 0, 'tfng_logic', 'AGY diagnosis must win dedup');
-"""
-
-
 class TestConcurrentInitAndAtomicMigrations:
     def test_parallel_init_db_and_cli_startup_succeed_without_busy_or_duplicate_column(
         self, tmp_path: Path
     ) -> None:
-        db_path = tmp_path / "concurrent_legacy.db"
-        with sqlite3.connect(str(db_path)) as conn:
-            conn.executescript(LEGACY_V4_DDL)
+        db_path = tmp_path / "concurrent_v12.db"
 
         def worker(idx: int) -> tuple[int, str]:
             res = init_db(db_path, check=False) if idx % 2 == 0 else run_cli_raw("practice-logs", raw_input="", db_path=db_path)
@@ -108,31 +64,31 @@ class TestConcurrentInitAndAtomicMigrations:
             outcomes = list(pool.map(worker, range(6)))
 
         for rc, stderr in outcomes:
-            assert rc == 0, f"Concurrent startup/migration failed: rc={rc}, stderr={stderr}"
+            assert rc == 0, f"Concurrent startup failed: rc={rc}, stderr={stderr}"
 
         with open_conn(db_path) as check:
-            assert check.execute("PRAGMA user_version;").fetchone() == (1100,)
-            rows = check.execute(
-                "SELECT id, agy_error_type, agy_diagnosis FROM question_items WHERE log_id = 1 AND q_num = 1;"
-            ).fetchall()
-            assert rows == [(2, "tfng_logic", "AGY diagnosis must win dedup")]
-
+            assert check.execute("PRAGMA user_version;").fetchone() == (1200,)
             indexes = db_indexes(check)
             required = {
                 "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_clips_skill_source",
-                "idx_raw_captures_status_created", "idx_raw_captures_linked_log", "idx_writing_status_task",
-                "idx_logs_writing_sub", "idx_logs_speaking_sess",
+                "idx_raw_captures_status_created", "idx_writing_status_task", "idx_writing_date_id",
                 "idx_review_drills_log", "idx_review_drills_writing", "idx_review_drills_speaking",
                 "idx_review_drills_qitem", "idx_review_drills_sturn",
             }
             assert required.issubset(indexes), f"Missing indexes: {required - indexes}"
-            assert "idx_raw_captures_status" not in indexes
-            assert "idx_plans_active_id" not in indexes
-            assert "idx_plan_tasks_plan_sort" not in indexes
 
+            log_id = int(check.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-01', 'reading', '剑16 Test 1 Passage 1', 10, 6.5);"
+            ).lastrowid)
+            check.execute(
+                "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, 1, 1, 'TRUE', 1);",
+                (log_id,),
+            )
             with pytest.raises(sqlite3.IntegrityError):
                 check.execute(
-                    "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (1, 1, 1, 'TRUE', 1);"
+                    "INSERT INTO question_items (log_id, q_num, part, correct_answer, is_correct) VALUES (?, 1, 1, 'TRUE', 1);",
+                    (log_id,),
                 )
 
 
@@ -165,7 +121,7 @@ class TestRichnessPreservingMerges:
         }])
         with open_conn(db_path) as conn:
             conn.execute(
-                "UPDATE practice_logs SET notes = '我的手动复盘备注', test_name = '剑18 Test 1（整套模考）' WHERE id = ?;",
+                "UPDATE practice_logs SET test_name = '剑18 Test 1（整套模考）' WHERE id = ?;",
                 (log_id,),
             )
             conn.execute(
@@ -189,10 +145,11 @@ class TestRichnessPreservingMerges:
 
         with open_conn(db_path) as conn:
             row = conn.execute(
-                "SELECT test_name, raw_score, band_score, total_questions, notes FROM practice_logs WHERE id = ?;",
+                "SELECT test_name, raw_score, band_score FROM practice_logs WHERE id = ?;",
                 (log_id,),
             ).fetchone()
-            assert row == ("剑18 Test 1（整套模考）", 33, 7.5, 40, "我的手动复盘备注")
+            assert row == ("剑18 Test 1（整套模考）", 33, 7.5)
+            assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (log_id,)).fetchone() == (40,)
             assert conn.execute(
                 "SELECT is_guessed, auto_error_type FROM question_items WHERE log_id = ? AND q_num = 1;", (log_id,)
             ).fetchone() == (1, "guessed_lucky")
@@ -282,10 +239,10 @@ class TestCorruptDataAndNumericResilience:
             )
             conn.execute(
                 """
-                INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, part_breakdown_json)
+                INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score)
                 VALUES
-                    ('2026-12-01', 'reading', '剑18 Test 1', 30, 7.0, 40, '{"p1": 10, "p2": "10", "p3": "bad"}'),
-                    ('2026-12-02', 'listening', 'Corrupt Score Row', -5, 99.0, 40, '{not json');
+                    ('2026-12-01', 'reading', '剑18 Test 1', 30, 7.0),
+                    ('2026-12-02', 'listening', 'Corrupt Score Row', -5, 99.0);
                 """
             )
             conn.execute(
@@ -363,10 +320,9 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
             conn.execute(
                 """
                 INSERT INTO writing_submissions (
-                    task_type, test_name, prompt_text, image_path,
-                    extra_image_paths_json, essay_text, word_count
+                    practiced_date, task_type, test_name, prompt_text, image_paths_json, essay_text, word_count
                 )
-                VALUES ('task1', '剑16 Test 1 Task 1', 'Two charts', '', ?, 'Essay', 180);
+                VALUES ('2026-12-05', 'task1', '剑16 Test 1 Task 1', 'Two charts', ?, 'Essay', 180);
                 """,
                 (json.dumps([extra_chart_rel]),),
             )
@@ -555,7 +511,7 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         classify_resp = _cli(
             "classify-listening",
             [{"q_num": 1, "part": 1, "user_answer": long_a, "correct_answer": long_b,
-              "is_correct": False, "is_guessed": False, "transcript_excerpt": ""}],
+              "is_correct": False, "is_guessed": False, "official_explanation": ""}],
             db_path,
         )
         elapsed = time.monotonic() - t0
@@ -658,12 +614,23 @@ class TestDPCapAnswerVariantsCLIAndRecovery:
         stats_guessed = _cli("db-stats", {"skill": "reading", "only_wrong": True, "error_code": "guessed_lucky"}, db_path)
         assert stats_guessed["first_matching_log_id"] is None
 
-        recovered = _cli("legacy-recover", {"log_id": log1}, db_path)
-        assert len(recovered["groups"]) == 1
-        group = recovered["groups"][0]
-        assert "from the list of headings below" in group["instruction"]
-        assert "on your answer sheet" in group["instruction"]
-        assert [o["key"] for o in group["options"]] == ["i", "ii"]
+        swift_src = f"""
+import Foundation
+import IELTSData
+
+let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+let bundle = ObjectiveMaterialNormalizer.recoverGroups(
+    for: try db.fetchQuestionItems(logId: {log1}),
+    existingMaterials: try db.fetchPracticeMaterials(logId: {log1})
+)
+precondition(bundle.groups.count == 1, "Expected 1 recovered heading group")
+let g = bundle.groups[0]
+precondition(g.instruction.contains("from the list of headings below"), "Missing heading instruction")
+precondition(g.instruction.contains("on your answer sheet"), "Missing answer sheet instruction")
+precondition(g.options.map(\\.key) == ["i", "ii"], "Unexpected heading options: \\(g.options.map(\\.key))")
+print("OK")
+"""
+        assert compile_and_run_swift(tmp_path, "heading_normalizer_probe", swift_src).strip() == "OK"
 
     def test_concurrent_multi_instance_capture_idempotency_zero_duplicates(self, tmp_path: Path) -> None:
         db_path = tmp_path / "concurrent_capture_idem.db"

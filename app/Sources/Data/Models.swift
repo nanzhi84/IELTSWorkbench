@@ -85,15 +85,7 @@ public enum WritingTaskType: String, Codable, CaseIterable, Hashable, Sendable {
 
 public enum WritingStatus: String, Codable, CaseIterable, Hashable, Sendable { case submitted, graded }
 
-public enum SpeakingStatus: String, Codable, CaseIterable, Hashable, Sendable {
-    case recorded, graded
-    internal static func parse(_ raw: String) -> SpeakingStatus {
-        switch raw.trimmed.lowercased() { case "recorded", "pending", "submitted": return .recorded; default: return .graded }
-    }
-    public init(from decoder: Decoder) throws {
-        self = Self.parse((try? decoder.singleValueContainer().decode(String.self)) ?? "")
-    }
-}
+public enum SpeakingStatus: String, Codable, CaseIterable, Hashable, Sendable { case recorded, graded }
 
 public struct TargetConfig: Codable, Hashable, Sendable {
     public let schemaVersion: String
@@ -105,7 +97,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public let activeStage: TargetStage
 
     public init(
-        schemaVersion: String = "11.0", returnDate: String = "2027-03-01",
+        schemaVersion: String = "12.0", returnDate: String = "2027-03-01",
         stage1Overall: Double = 6.5, stage1Min: Double = 6.0,
         stage2Overall: Double = 7.0, stage2Min: Double = 6.5, activeStage: TargetStage = .stage1
     ) {
@@ -117,7 +109,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public init(settingsMap: [String: String]) {
         func band(_ key: String, fallback: Double) -> Double { DataDomainUtil.clampedBand(Double((settingsMap[key] ?? "").trimmed)) ?? fallback }
         self.init(
-            schemaVersion: settingsMap["schema_version"] ?? "11.0", returnDate: settingsMap["return_date"] ?? "2027-03-01",
+            schemaVersion: settingsMap["schema_version"] ?? "12.0", returnDate: settingsMap["return_date"] ?? "2027-03-01",
             stage1Overall: band("stage1_overall", fallback: 6.5), stage1Min: band("stage1_min", fallback: 6.0),
             stage2Overall: band("stage2_overall", fallback: 7.0), stage2Min: band("stage2_min", fallback: 6.5),
             activeStage: TargetStage(rawValue: Int((settingsMap["active_stage"] ?? "").trimmed) ?? 1) ?? .stage1
@@ -253,9 +245,6 @@ internal extension KeyedDecodingContainer {
     func decTrimmedStrings(_ key: K) -> [String] { decLossy(String.self, key).map(\.trimmed).filter { !$0.isEmpty } }
     func decTrimmedStringsOrNil(_ key: K) -> [String]? {
         guard contains(key) else { return nil }; let v = decTrimmedStrings(key); return v.isEmpty ? nil : v
-    }
-    func decLossyFallback<T: Decodable, L: CodingKey>(_ type: T.Type, _ key: K, _ decoder: Decoder, fallback: L) -> [T] {
-        let p = decLossy(type, key); return !p.isEmpty ? p : ((try? decoder.container(keyedBy: L.self))?.decLossy(type, fallback) ?? [])
     }
     @inline(__always) func req<T: Decodable>(_ key: K) throws -> T { try decode(T.self, forKey: key) }
     @inline(__always) func opt<T: Decodable>(_ key: K) throws -> T? { try decodeIfPresent(T.self, forKey: key) }
@@ -420,18 +409,15 @@ public struct PracticeMaterial: Codable, Identifiable, Hashable, Sendable {
     public let questionGroups: [QuestionGroup]
     public let audioUrl: String
     public let audioLocalPath: String
-    public let createdAt: String
-    public let updatedAt: String
 
     public init(
         id: Int64, logId: Int64, part: Int, title: String = "",
         contentBlocks: [ContentBlock] = [], questionGroups: [QuestionGroup] = [],
-        audioUrl: String = "", audioLocalPath: String = "", createdAt: String = "", updatedAt: String = ""
+        audioUrl: String = "", audioLocalPath: String = ""
     ) {
         self.id = id; self.logId = logId; self.part = part; self.title = title
         self.contentBlocks = contentBlocks; self.questionGroups = questionGroups
         self.audioUrl = audioUrl; self.audioLocalPath = audioLocalPath
-        self.createdAt = createdAt; self.updatedAt = updatedAt
     }
 
     public var hasContentBlocks: Bool { !contentBlocks.isEmpty }
@@ -481,18 +467,15 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
     public let rawScore: Int?
     public let bandScore: Double?
     public var totalQuestions: Int = 0
-    public let partBreakdownJSON: String
-    public let notes: String
-    public let writingSubmissionId: Int64?
-    public let speakingSessionId: Int64?
-    public let createdAt: String
     public var captureFingerprint: String = ""
     public var sourceUrl: String = ""
 
     public var isObjectiveSkill: Bool { skill == .listening || skill == .reading }
     public var isSingleSectionDrill: Bool {
         guard isObjectiveSkill else { return false }
-        return totalQuestions > 0 ? totalQuestions < BandCalculator.fullTestMinimumQuestions : bandScore == nil
+        if totalQuestions > 0 { return totalQuestions < BandCalculator.fullTestMinimumQuestions }
+        if bandScore == nil { return true }
+        return ObjectiveSetAssembler.parseTestName(testName, skill: skill).sectionPart != nil
     }
     public var officialBandScore: Double? {
         guard !isSingleSectionDrill else { return nil }
@@ -506,42 +489,6 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
         guard let rawScore, totalQuestions > 0 else { return nil }
         let safeRaw = max(0, rawScore), denom = max(totalQuestions, safeRaw)
         return "\(safeRaw)/\(denom) (\(Int((Double(safeRaw) / Double(denom) * 100.0).rounded()))%)"
-    }
-    public var partBreakdown: [String: Int] {
-        Self.parseFastFlatIntMap(partBreakdownJSON)
-            ?? DataDomainUtil.decodeNonEmptyPayload(LenientJSON.LossyIntDict.self, from: partBreakdownJSON) { _ in true }?.values ?? [:]
-    }
-
-    private static func parseFastFlatIntMap(_ json: String) -> [String: Int]? {
-        var copy = json
-        return copy.withUTF8 { buf -> [String: Int]? in
-            let n = buf.count
-            var i = 0
-            @inline(__always) func skipWS() { while i < n && DataDomainUtil.isASCIIWhitespace(buf[i]) { i += 1 } }
-            @inline(__always) func atEndAfterBrace() -> Bool { i += 1; skipWS(); return i == n }
-            skipWS(); if i == n { return [:] }
-            guard buf[i] == 123 else { return nil }; i += 1; skipWS()
-            if i < n && buf[i] == 125 { return atEndAfterBrace() ? [:] : nil }
-            var result: [String: Int] = [:]; result.reserveCapacity(4)
-            while i < n {
-                skipWS(); guard i < n && buf[i] == 34 else { return nil }; i += 1; let ks = i
-                while i < n && buf[i] != 34 { if buf[i] == 92 { return nil }; i += 1 }
-                guard i < n else { return nil }
-                let key = String(decoding: UnsafeBufferPointer(rebasing: buf[ks..<i]), as: UTF8.self)
-                i += 1; skipWS(); guard i < n && buf[i] == 58 else { return nil }
-                i += 1; skipWS(); guard i < n else { return nil }
-                let neg = buf[i] == 45; if neg { i += 1 }; let ns = i; var val = 0
-                while i < n && buf[i] >= 48 && buf[i] <= 57 {
-                    let (m, o1) = val.multipliedReportingOverflow(by: 10)
-                    let (s, o2) = m.addingReportingOverflow(Int(buf[i] - 48))
-                    if o1 || o2 { return nil }; val = s; i += 1
-                }
-                guard i > ns, i == n || (buf[i] != 46 && buf[i] != 101 && buf[i] != 69) else { return nil }
-                result[key] = neg ? -val : val; skipWS(); guard i < n else { return nil }
-                if buf[i] == 44 { i += 1 } else if buf[i] == 125 { return atEndAfterBrace() ? result : nil } else { return nil }
-            }
-            return nil
-        }
     }
 }
 
@@ -563,12 +510,11 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
     public let optionsJson: String
     public let officialExplanation: String
     public let evidenceAnchorJson: String
-    public let createdAt: String
 
     public init(
         id: Int64, logId: Int64, qNum: Int, part: Int, questionType: String, questionText: String,
         userAnswer: String, correctAnswer: String, isCorrect: Bool, isGuessed: Bool,
-        autoErrorType: String, agyErrorType: String, agyDiagnosis: String, createdAt: String,
+        autoErrorType: String, agyErrorType: String, agyDiagnosis: String,
         groupIndex: Int? = nil, optionsJson: String = "[]", officialExplanation: String = "", evidenceAnchorJson: String = "{}"
     ) {
         self.id = id; self.logId = logId; self.qNum = qNum; self.part = part; self.questionType = questionType
@@ -576,7 +522,7 @@ public struct QuestionItem: Codable, Identifiable, Hashable, Sendable {
         self.isCorrect = isCorrect; self.isGuessed = isGuessed; self.autoErrorType = autoErrorType
         self.agyErrorType = agyErrorType; self.agyDiagnosis = agyDiagnosis; self.groupIndex = groupIndex
         self.optionsJson = optionsJson; self.officialExplanation = officialExplanation
-        self.evidenceAnchorJson = evidenceAnchorJson; self.createdAt = createdAt
+        self.evidenceAnchorJson = evidenceAnchorJson
     }
 
     public var decodedOptions: [QuestionOption] { LenientJSON.decodeLossyArray(QuestionOption.self, from: optionsJson) }
@@ -595,18 +541,16 @@ public struct RawCapture: Codable, Identifiable, Hashable, Sendable {
     public let skillHint: String
     public let payloadJson: String
     public let status: RawCaptureStatus
-    public let linkedLogId: Int64?
     public let createdAt: String
 }
 
 public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
     public let id: Int64
+    public let practicedDate: String
     public let taskType: WritingTaskType
     public let testName: String
-    public let rawStoredTestName: String
     public let promptText: String
-    public let imagePath: String
-    public let extraImagePaths: [String]
+    public let imagePaths: [String]
     public let essayText: String
     public let wordCount: Int
     public let durationSec: Int
@@ -616,36 +560,30 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
     public let ccScore: Double?
     public let lrScore: Double?
     public let graScore: Double?
-    public let feedbackMd: String
     public let reviewJSON: String
-    public let createdAt: String
-    public let gradedAt: String?
     public let captureFingerprint: String
     public let sourceUrl: String
 
     public init(
-        id: Int64, taskType: WritingTaskType, testName: String, rawStoredTestName: String? = nil,
-        promptText: String, imagePath: String, essayText: String, wordCount: Int, durationSec: Int,
+        id: Int64, practicedDate: String, taskType: WritingTaskType, testName: String,
+        promptText: String, imagePaths: [String] = [], essayText: String, wordCount: Int, durationSec: Int,
         status: WritingStatus, bandOverall: Double?, trScore: Double?, ccScore: Double?, lrScore: Double?,
-        graScore: Double?, feedbackMd: String, createdAt: String, gradedAt: String?,
-        captureFingerprint: String = "", sourceUrl: String = "", extraImagePaths: [String] = [], reviewJSON: String = "{}"
+        graScore: Double?, captureFingerprint: String = "", sourceUrl: String = "", reviewJSON: String = "{}"
     ) {
-        self.id = id; self.taskType = taskType; self.testName = testName; self.rawStoredTestName = rawStoredTestName ?? testName
-        self.promptText = promptText; self.imagePath = imagePath; self.extraImagePaths = extraImagePaths
+        self.id = id; self.practicedDate = practicedDate; self.taskType = taskType; self.testName = testName
+        self.promptText = promptText; self.imagePaths = imagePaths
         self.essayText = essayText; self.wordCount = wordCount; self.durationSec = durationSec; self.status = status
         self.bandOverall = bandOverall; self.trScore = trScore; self.ccScore = ccScore; self.lrScore = lrScore; self.graScore = graScore
-        self.feedbackMd = feedbackMd; self.reviewJSON = reviewJSON; self.createdAt = createdAt; self.gradedAt = gradedAt
+        self.reviewJSON = reviewJSON
         self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
     }
 
     public var decodedReview: WritingReviewPayload? { WritingReviewPayload.decode(from: reviewJSON) }
-    public var allImagePaths: [String] { LenientJSON.dedupTrimmedStrings([imagePath] + extraImagePaths) }
-    public var effectiveReview: WritingReviewPayload? { decodedReview ?? (status == .graded ? WritingReviewPayload.fallback(from: self) : nil) }
-    internal static func decodeExtraImagePaths(from json: String) -> [String] {
+    internal static func decodeImagePaths(from json: String) -> [String] {
         guard !json.isEmpty && json != "[]" else { return [] }
         return LenientJSON.dedupTrimmedStrings(LenientJSON.decodeLossyArray(String.self, from: json))
     }
-    internal static func encodeExtraImagePaths(_ paths: [String]) -> String { LenientJSON.encodeArray(LenientJSON.dedupTrimmedStrings(paths)) }
+    internal static func encodeImagePaths(_ paths: [String]) -> String { LenientJSON.encodeArray(LenientJSON.dedupTrimmedStrings(paths)) }
 }
 
 public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
@@ -659,13 +597,9 @@ public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
     public var lrScore: Double? = nil
     public var graScore: Double? = nil
     public var pScore: Double? = nil
-    public var summaryMd: String = ""
     public var reviewJSON: String = "{}"
     public var captureFingerprint: String = ""
     public var sourceUrl: String = ""
-    public var gradedAt: String? = nil
-    public let createdAt: String
-    public let updatedAt: String
 
     public var isGraded: Bool { status == .graded }
     public var decodedReview: SpeakingSessionReviewPayload? { SpeakingSessionReviewPayload.decode(from: reviewJSON) }
@@ -685,19 +619,15 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
     public var userAudioLocalPath: String = ""
     public var userAudioDurationSec: Double? = nil
     public var userTranscript: String = ""
-    public var turnFeedback: String = ""
     public var analysisJSON: String = "{}"
     public var modelAnswerText: String = ""
     public var modelAnswerAudioLocalPath: String = ""
     public var modelAnswerAudioDurationSec: Double? = nil
-    public let createdAt: String
-    public let updatedAt: String
 
     public var decodedAnalysis: SpeakingTurnAnalysisPayload? { SpeakingTurnAnalysisPayload.decode(from: analysisJSON) }
-    public var effectiveAnalysis: SpeakingTurnAnalysisPayload? { decodedAnalysis ?? SpeakingTurnAnalysisPayload.fallback(from: self) }
     public var hasQuestionAudio: Bool { !questionAudioLocalPath.trimmed.isEmpty || !questionAudioUrl.trimmed.isEmpty }
     public var hasUserAudio: Bool { !userAudioLocalPath.trimmed.isEmpty || !userAudioUrl.trimmed.isEmpty }
-    public var needsAgyReview: Bool { hasUserAudio && userTranscript.trimmed.isEmpty && decodedAnalysis == nil && turnFeedback.trimmed.isEmpty }
+    public var needsAgyReview: Bool { hasUserAudio && userTranscript.trimmed.isEmpty && decodedAnalysis == nil }
     public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
     internal var audioStamp: PersistedSpeakingTurnStamp {
         PersistedSpeakingTurnStamp(
@@ -1057,13 +987,6 @@ public struct ClipSkillSourceGroup: Codable, Identifiable, Hashable, Sendable {
     private enum CodingKeys: String, CodingKey { case skill, sources, totalCount = "total_count" }
 }
 
-public struct ClipGroupCount: Codable, Identifiable, Hashable, Sendable {
-    public var id: String { sourceTest }
-    public let sourceTest: String
-    public let count: Int
-    private enum CodingKeys: String, CodingKey { case sourceTest = "source_test", count }
-}
-
 public struct ClipUpsertResult: Codable, Hashable, Sendable {
     public let id: Int64
     public let inserted: Bool
@@ -1073,10 +996,9 @@ public struct ClipUpsertResult: Codable, Hashable, Sendable {
 public struct ClipListResult: Codable, Hashable, Sendable {
     public let clips: [StudyClip]
     public let totalCount: Int
-    public let testGroups: [ClipGroupCount]
     public var skillSourceGroups: [ClipSkillSourceGroup] = []
     private enum CodingKeys: String, CodingKey {
-        case clips, totalCount = "total_count", testGroups = "test_groups", skillSourceGroups = "skill_source_groups"
+        case clips, totalCount = "total_count", skillSourceGroups = "skill_source_groups"
     }
 }
 
@@ -1149,7 +1071,7 @@ public struct DashboardOverallResult: Codable, Hashable, Sendable {
 }
 
 public struct SkillTrendPoint: Codable, Identifiable, Hashable, Sendable {
-    public var id: Int64 { logId }
+    public var id: String { "\(skill.rawValue):\(logId)" }
     public let logId: Int64, practicedDate: String, date: Date, skill: Skill, bandScore: Double, testName: String
     public init(logId: Int64, practicedDate: String, date: Date, skill: Skill, bandScore: Double, testName: String) {
         self.logId = logId; self.practicedDate = practicedDate; self.date = date
@@ -1382,19 +1304,16 @@ public struct CapturedQuestionDraft: Codable, Identifiable, Hashable, Sendable {
         case isGuessed = "is_guessed", autoErrorType = "auto_error_type", groupIndex = "group_index"
         case officialExplanation = "official_explanation"
     }
-    private enum LegacyCodingKeys: String, CodingKey { case transcriptExcerpt = "transcript_excerpt" }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let rawExplanation = try c.def(.officialExplanation, "")
-        let legacyTranscript = (try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.transcriptExcerpt) ?? ""
         self.init(
             qNum: try c.req(.qNum), part: try c.def(.part, 1),
             questionType: try c.def(.questionType, ""), questionText: try c.def(.questionText, ""),
             userAnswer: try c.def(.userAnswer, ""), correctAnswer: try c.def(.correctAnswer, ""),
             isCorrect: try c.req(.isCorrect), isGuessed: try c.def(.isGuessed, false),
             autoErrorType: try c.def(.autoErrorType, ""), groupIndex: try c.opt(.groupIndex),
-            options: try c.def(.options, []), officialExplanation: DataDomainUtil.nonEmpty(rawExplanation) ?? legacyTranscript
+            options: try c.def(.options, []), officialExplanation: try c.def(.officialExplanation, "")
         )
     }
 }
@@ -1545,13 +1464,13 @@ public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
 }
 
 public struct RawSnapshotDraft: Codable, Hashable, Sendable {
-    public var sourceUrl: String, pageTitle: String, skillHint: String, payloadJson: String, status: RawCaptureStatus, linkedLogId: Int64?
+    public var sourceUrl: String, pageTitle: String, skillHint: String, payloadJson: String, status: RawCaptureStatus
     public init(
         sourceUrl: String, pageTitle: String = "", skillHint: String = "unknown",
-        payloadJson: String, status: RawCaptureStatus = .pending, linkedLogId: Int64? = nil
+        payloadJson: String, status: RawCaptureStatus = .pending
     ) {
         self.sourceUrl = sourceUrl; self.pageTitle = pageTitle; self.skillHint = skillHint
-        self.payloadJson = payloadJson; self.status = status; self.linkedLogId = linkedLogId
+        self.payloadJson = payloadJson; self.status = status
     }
 }
 

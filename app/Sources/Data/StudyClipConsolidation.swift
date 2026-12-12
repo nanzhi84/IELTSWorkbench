@@ -206,13 +206,6 @@ public enum ConsolidationMode: String, Codable, CaseIterable, Identifiable, Hash
     }
 }
 
-public enum ConsolidationModePreference: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
-    case smart = "smart"
-
-    public var id: String { rawValue }
-    public var displayName: String { "智能路由" }
-}
-
 public struct ClozePrompt: Codable, Hashable, Sendable {
     public let before: String
     public let blankLength: Int
@@ -515,12 +508,6 @@ public enum StudyClipConsolidationEngine {
         return order.first {
             $0 == .audioDictation || ($0 == .contextCloze && s.hasUsableCloze) || ($0 == .cueToExpression && hasCue)
         } ?? .sentenceRecall
-    }
-
-    public static func resolveMode(
-        for clip: StudyClip, preference _: ConsolidationModePreference, isMuted _: Bool = false
-    ) -> ConsolidationMode {
-        resolveMode(for: clip)
     }
 
     private static func buildClozePrompt(

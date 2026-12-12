@@ -373,23 +373,47 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
         "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
     )
     writing_review_json = json.dumps({
-        "overall_comment": "Clear overview with accurate trend comparisons.",
-        "sentences": [
-            {
-                "index": i,
-                "original": f"The percentage of households with appliance {i} is growing so fast.",
-                "revised": f"The percentage of households owning appliance {i} rose rapidly.",
-                "upgraded": f"The two line graphs illustrate the proportion of households owning appliance {i}.",
-                "rationale": "Replace informal phrasing with precise academic collocations.",
-            }
-            for i in range(1, 7)
+        "overall_verdict": "Clear overview with accurate trend comparisons.",
+        "criteria": [
+            {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
+            {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
+            {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
+            {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
         ],
-        "model_paragraphs": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-        "criteria": {
-            "ta": "Covers main trends accurately.", "cc": "Logical paragraph progression.",
-            "lr": "Good range of trend verbs.", "gra": "Mostly accurate complex sentences.",
-        },
-        "next_steps": ["Check subject-verb agreement in complex clauses."],
+        "paragraphs": [
+            {
+                "index": 1,
+                "role": "overview",
+                "original": writing_essay,
+                "diagnosis": "Replace informal phrasing with precise academic collocations.",
+                "inline_fixes": [],
+                "revised": writing_essay,
+                "upgraded": "The charts illustrate clear long-term gains in household appliance ownership alongside falling domestic workload.",
+                "upgrade_highlights": ["long-term gains", "falling domestic workload"],
+            }
+        ],
+        "model_essay": [
+            "The two line graphs compare the proportion of households owning three electrical appliances."
+        ],
+        "clippable_phrases": [],
+        "next_rules": [{"title": "Check agreement", "detail": "Verify subject-verb agreement in complex clauses."}],
+    }, ensure_ascii=False)
+    speaking_review_json = json.dumps({
+        "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
+        "criteria": [
+            {"code": "FC", "score": 6.5, "summary": "Steady flow with minor hesitation."},
+            {"code": "LR", "score": 6.5, "summary": "Effective everyday topic vocabulary."},
+            {"code": "GRA", "score": 6.0, "summary": "Mostly accurate simple and compound structures."},
+            {"code": "P", "score": 6.5, "summary": "Generally clear stress and rhythm."},
+        ],
+        "next_rules": [{"title": "Upgrade collocations", "detail": "Use consolidated academic phrases in Part 3."}],
+    }, ensure_ascii=False)
+    speaking_turn_analysis_json = json.dumps({
+        "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+        "inline_fixes": [],
+        "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
+        "upgrade_highlights": ["consolidated revision notes"],
+        "clippable_phrases": [],
     }, ensure_ascii=False)
     sample_blocks = json.dumps([
         {
@@ -411,54 +435,44 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             conn.execute(pragma)
 
         w_sub_sql = (
-            "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, duration_sec, "
-            "status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, review_json, capture_fingerprint) "
-            "VALUES (?, ?, 'Summarize the information by selecting and reporting the main features.', ?, ?, 1200, "
-            "'graded', ?, 6.0, 6.5, 6.0, 6.0, 'Structured response.', ?, ?);"
-        )
-        w_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) "
-            "VALUES (?, 'writing', ?, ?, ?, ?);"
+            "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, "
+            "status, band_overall, tr_score, cc_score, lr_score, gra_score, review_json, capture_fingerprint) "
+            "VALUES (?, ?, ?, 'Summarize the information by selecting and reporting the main features.', ?, ?, 1200, "
+            "'graded', ?, 6.0, 6.5, 6.0, 6.0, ?, ?);"
         )
         for idx in range(1, 10 * scale + 1):
             book, test_no, task_num = 15 + (idx % 5), ((idx - 1) % 4) + 1, 1 if idx % 2 == 1 else 2
             canon_name = f"剑{book} Test {test_no} Task {task_num}"
             test_name = canon_name if idx % 3 != 0 else f"剑{book} C{book}-T{test_no}-T{task_num}"
             band, fp = 6.0 + (idx % 3) * 0.5, f"bench-writing-{idx}"
-            sub_id = int(conn.execute(w_sub_sql, (f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp)).lastrowid)
-            conn.execute(w_log_sql, (_date(idx), canon_name, band, sub_id, fp))
+            conn.execute(w_sub_sql, (_date(idx), f"task{task_num}", test_name, writing_essay, 186 + (idx % 60), band, writing_review_json, fp))
 
         turn_rows: list[tuple[Any, ...]] = []
         s_sess_sql = (
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, lr_score, gra_score, p_score, summary_md) "
-            "VALUES (?, ?, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');"
-        )
-        s_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id) "
-            "VALUES (?, 'speaking', ?, ?, ?);"
+            "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, lr_score, gra_score, p_score, review_json) "
+            "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);"
         )
         for idx in range(1, 10 * scale + 1):
             band, topic = 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
-            sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, band, band, band)).lastrowid)
+            sess_id = int(conn.execute(s_sess_sql, (_date(idx), topic, band, band, band, speaking_review_json)).lastrowid)
             turn_rows.extend(
                 (
                     sess_id, part, f"Part {part} prompt for session {idx}",
                     f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
-                    "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+                    speaking_turn_analysis_json,
                 )
                 for part in (1, 2, 3)
             )
-            conn.execute(s_log_sql, (_date(idx), topic, band, sess_id))
         conn.executemany(
-            "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
+            "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, analysis_json) VALUES (?, ?, 1, ?, ?, ?);",
             turn_rows,
         )
 
         objective_count, question_rows, material_rows = 40 * scale, [], []
         half = objective_count // 2
         obj_log_sql = (
-            "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint) "
-            "VALUES (?, ?, ?, ?, ?, 50, ?);"
+            "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint) "
+            "VALUES (?, ?, ?, ?, ?, ?);"
         )
         for idx in range(1, objective_count + 1):
             is_l = idx <= half
@@ -987,8 +1001,8 @@ def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dic
             conn.execute("BEGIN IMMEDIATE;")
             log_id = int(
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions, capture_fingerprint) "
-                    "VALUES ('2026-12-01', 'listening', ?, 32, 7.5, 40, ?);",
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, capture_fingerprint) "
+                    "VALUES ('2026-12-01', 'listening', ?, 32, 7.5, ?);",
                     (f"剑19 Test {(b % 4) + 1}", f"wal-batch-{b}"),
                 ).lastrowid
             )

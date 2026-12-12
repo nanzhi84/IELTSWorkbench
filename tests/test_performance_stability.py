@@ -122,71 +122,79 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             "In 1920, washing machines stood at 40 percent before climbing steadily to 75 percent by 2019."
         )
         writing_review_json = json.dumps({
-            "overall_comment": "Clear overview with accurate trend comparisons.",
-            "sentences": [{
+            "overall_verdict": "Clear overview with accurate trend comparisons.",
+            "criteria": [
+                {"code": "TA", "score": 6.5, "summary": "Covers main trends accurately."},
+                {"code": "CC", "score": 6.5, "summary": "Logical paragraph progression."},
+                {"code": "LR", "score": 6.0, "summary": "Good range of trend verbs."},
+                {"code": "GRA", "score": 6.0, "summary": "Mostly accurate complex sentences."},
+            ],
+            "paragraphs": [{
                 "index": 1,
-                "original": "The percentage of households with appliances is growing so fast.",
-                "revised": "The percentage of households owning appliances rose rapidly.",
+                "role": "overview",
+                "original": writing_essay,
+                "diagnosis": "Replace informal phrasing with precise academic collocations.",
+                "inline_fixes": [],
+                "revised": writing_essay,
                 "upgraded": "The two line graphs illustrate the proportion of households owning three appliances.",
-                "rationale": "Replace informal phrasing with precise academic collocations.",
+                "upgrade_highlights": ["proportion of households"],
             }],
-            "model_paragraphs": ["The two line graphs compare the proportion of households owning three electrical appliances."],
-            "criteria": {
-                "ta": "Covers main trends accurately.",
-                "cc": "Logical paragraph progression.",
-                "lr": "Good range of trend verbs.",
-                "gra": "Mostly accurate complex sentences.",
-            },
-            "next_steps": ["Check subject-verb agreement in complex clauses."],
+            "model_essay": ["The two line graphs compare the proportion of households owning three electrical appliances."],
+            "clippable_phrases": [],
+            "next_rules": [{"title": "Agreement", "detail": "Check subject-verb agreement in complex clauses."}],
+        }, ensure_ascii=False)
+        speaking_review_json = json.dumps({
+            "overall_verdict": "Fluent delivery with minor tense slips in Part 3.",
+            "criteria": [
+                {"code": "FC", "score": 6.5, "summary": "Fluent delivery."},
+                {"code": "LR", "score": 6.5, "summary": "Appropriate vocabulary."},
+                {"code": "GRA", "score": 6.0, "summary": "Minor tense slips."},
+                {"code": "P", "score": 6.5, "summary": "Clear pronunciation."},
+            ],
+            "next_rules": [{"title": "Collocations", "detail": "Upgrade study phrases."}],
+        }, ensure_ascii=False)
+        speaking_turn_json = json.dumps({
+            "verdict": "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+            "inline_fixes": [],
+            "upgraded_transcript": "I rely on consolidated revision notes to review academic passages efficiently.",
+            "upgrade_highlights": ["consolidated revision notes"],
+            "clippable_phrases": [],
         }, ensure_ascii=False)
 
         for idx in range(1, 11):
             t_num = 1 if idx % 2 == 1 else 2
             t_name = f"剑16 Test {(idx - 1) % 4 + 1} Task {t_num}"
             band = 6.0 + (idx % 3) * 0.5
-            sub_id = int(conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, "
-                "duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, "
-                "review_json, capture_fingerprint) "
-                "VALUES (?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, 'Structured response.', ?, ?);",
-                (
-                    f"task{t_num}", t_name, "Summarize the information by selecting and reporting the main features.",
-                    writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"
-                ),
-            ).lastrowid)
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
-                "writing_submission_id, capture_fingerprint) "
-                "VALUES (?, 'writing', ?, ?, ?, ?);",
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, "
+                "duration_sec, status, band_overall, tr_score, cc_score, lr_score, gra_score, "
+                "review_json, capture_fingerprint) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1200, 'graded', ?, 6.0, 6.5, 6.0, 6.0, ?, ?);",
                 (
-                    f"2026-10-{idx:02d}", t_name, band, sub_id,
-                    f"stress-writing-{idx}"
+                    f"2026-10-{idx:02d}", f"task{t_num}", t_name,
+                    "Summarize the information by selecting and reporting the main features.",
+                    writing_essay, 186 + idx, band, writing_review_json, f"stress-writing-{idx}"
                 ),
             )
 
         for idx in range(1, 11):
             day, band, title = f"2026-10-{10 + idx:02d}", 6.0 + (idx % 3) * 0.5, f"话题演练 #{idx} / Technology & Work"
             sess_id = int(conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
-                "lr_score, gra_score, p_score, summary_md) "
-                "VALUES (?, ?, ?, ?, ?, 6.0, 6.5, 'Fluent delivery with minor tense slips in Part 3.');",
-                (day, title, band, band, band),
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
+                "lr_score, gra_score, p_score, review_json) "
+                "VALUES (?, ?, 'graded', ?, ?, ?, 6.0, 6.5, ?);",
+                (day, title, band, band, band, speaking_review_json),
             ).lastrowid)
             conn.executemany(
                 "INSERT INTO speaking_turns (session_id, part, turn_order, examiner_question, user_transcript, "
-                "turn_feedback) VALUES (?, ?, 1, ?, ?, ?);",
+                "analysis_json) VALUES (?, ?, 1, ?, ?, ?);",
                 [(
                     sess_id,
                     p,
                     f"Part {p} prompt for session {idx}",
                     f"I rely on structured study notes to review academic passages efficiently in session {idx}.",
-                    "自然流畅；可将 study notes 升档为 consolidated revision notes。",
+                    speaking_turn_json,
                 ) for p in (1, 2, 3)],
-            )
-            conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
-                "speaking_session_id) VALUES (?, 'speaking', ?, ?, ?);",
-                (day, title, band, sess_id),
             )
 
         sample_blocks = json.dumps(
@@ -216,7 +224,7 @@ def build_stress_sqlite_db(db_path: Path) -> dict[str, int]:
             practiced_date = f"2026-{11 if idx <= 30 else 12:02d}-{idx if idx <= 30 else idx - 30:02d}"
             log_id = int(conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
-                "band_score, total_questions, capture_fingerprint) VALUES (?, ?, ?, ?, ?, 50, ?);",
+                "band_score, capture_fingerprint) VALUES (?, ?, ?, ?, ?, ?);",
                 (practiced_date, skill, test_name, 26 + (idx % 12), 6.0 + (idx % 4) * 0.5, f"stress-{skill}-{idx}"),
             ).lastrowid)
             if idx <= 20:
@@ -314,7 +322,7 @@ class TestPerformanceStressFixtureBuilder:
         prod_sha_before = hashlib.sha256(prod_db.read_bytes()).hexdigest() if prod_db.is_file() else None
         counts = build_stress_sqlite_db(tmp_path / "stress_ielts.db")
         assert counts == {
-            "practice_logs": 60, "question_items": 2000, "study_clips": 500, "writing_submissions": 10,
+            "practice_logs": 40, "question_items": 2000, "study_clips": 500, "writing_submissions": 10,
             "speaking_sessions": 10, "speaking_turns": 30, "practice_materials": 20,
         }
         if prod_sha_before is not None:

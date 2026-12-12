@@ -22,7 +22,7 @@ def _item(
     part: int = 1,
     is_correct: bool = False,
     is_guessed: bool = False,
-    transcript_excerpt: str = "",
+    official_explanation: str = "",
 ) -> dict[str, Any]:
     return {
         "q_num": q_num,
@@ -31,7 +31,7 @@ def _item(
         "correct_answer": correct_answer,
         "is_correct": is_correct,
         "is_guessed": is_guessed,
-        "transcript_excerpt": transcript_excerpt,
+        "official_explanation": official_explanation,
     }
 
 
@@ -103,9 +103,9 @@ class TestListeningSpellingAndFormClassification:
 class TestListeningDistractorClassification:
     def test_wrong_answer_as_whole_word_in_transcript_marked_as_distractor_trap(self) -> None:
         labels = _classify_listening([
-            _item(1, "Monday", "Friday", transcript_excerpt="The club used to meet on Monday, however they moved it to Friday."),
-            _item(2, "station", "harbour", transcript_excerpt="Wait outside the old Station before heading toward the harbour."),
-            _item(3, "red", "blue", transcript_excerpt="We ordered red folders originally, actually the blue ones arrived."),
+            _item(1, "Monday", "Friday", official_explanation="The club used to meet on Monday, however they moved it to Friday."),
+            _item(2, "station", "harbour", official_explanation="Wait outside the old Station before heading toward the harbour."),
+            _item(3, "red", "blue", official_explanation="We ordered red folders originally, actually the blue ones arrived."),
         ])
         assert all(labels[q] == "distractor_trap" for q in range(1, 4))
 
@@ -130,7 +130,7 @@ class TestListeningDistractorClassification:
         ],
     )
     def test_non_distractor_wrong_answers_fall_back_to_needs_review(self, cases: list[tuple[str, str, str]]) -> None:
-        labels = _classify_listening([_item(i + 1, u, c, transcript_excerpt=t) for i, (u, c, t) in enumerate(cases)])
+        labels = _classify_listening([_item(i + 1, u, c, official_explanation=t) for i, (u, c, t) in enumerate(cases)])
         assert all(labels[i + 1] == "needs_review" for i in range(len(cases)))
 
 
