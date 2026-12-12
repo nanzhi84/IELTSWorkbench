@@ -65,10 +65,10 @@ struct ClipsMultilineNoteEditor: View {
         let borderColor: Color = isFocused ? DS.Color.hairline : .clear
 
         ZStack(alignment: .topLeading) {
-            if text.isEmpty {
+            if text.isEmpty && !isFocused {
                 Text(placeholder)
                     .font(DS.Font.body)
-                    .foregroundStyle(DS.Color.inkSecondary)
+                    .foregroundStyle(DS.Color.inkSecondary.opacity(DS.Color.disabledOpacity))
                     .lineSpacing(lineSpacing)
                     .allowsHitTesting(false)
             }

@@ -1577,6 +1577,7 @@ class TestClipsStage1UIPolishContracts:
         sprint_src = (clips_dir / "ClipConsolidationSprintView.swift").read_text(encoding="utf-8")
         vocab_src = (clips_dir / "VocabClipsView.swift").read_text(encoding="utf-8")
         lexicon_src = (clips_dir / "ClipLexiconServices.swift").read_text(encoding="utf-8")
+        note_editor_src = (clips_dir / "ClipsNoteEditor.swift").read_text(encoding="utf-8")
 
         for tok in (
             "enum ClipConsolidationReadiness",
@@ -1588,19 +1589,25 @@ class TestClipsStage1UIPolishContracts:
             "func hasSpeakableContent(_ text: String)",
         ):
             assert tok in tokens_src
+        assert "func shortDateLabel(" not in tokens_src
 
         for tok in (
             "ClipConsolidationReadiness.evaluate(for: clip)",
             "ClipsHelpers.originDisplayText(for: clip)",
             "private var masteryToggleButton: some View",
             "private func meaningSection(",
-            "private var lifecycleFooter: some View",
             "private var noteStatusTrailingView: some View",
             "noteSaveSuccessToken",
             "noteFlusher.clearFailedDraft(for: loadedClipId)",
             "geo.size.width < 520 ? DS.Space.splitInset : DS.Space.pageInset",
         ):
             assert tok in detail_src
+
+        for forbidden_lifecycle in ("lifecycleFooter", "收录于", "上次复验", "掌握于"):
+            assert forbidden_lifecycle not in detail_src
+
+        assert "if text.isEmpty && !isFocused {" in note_editor_src
+        assert ".foregroundStyle(DS.Color.inkSecondary.opacity(DS.Color.disabledOpacity))" in note_editor_src
 
         for forbidden_note_hint in ("⌘↩ 完成", "⌘↩ 保存"):
             assert forbidden_note_hint not in detail_src

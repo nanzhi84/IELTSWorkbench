@@ -33,12 +33,6 @@ enum ClipsHelpers {
         }
     }
 
-    static func shortDateLabel(from raw: String?) -> String? {
-        guard let trimmed = raw?.dsNonEmpty, trimmed.count >= 10 else { return nil }
-        let prefix = String(trimmed.prefix(10))
-        return StudyClipConsolidationEngine.parseLocalTimestamp(prefix) != nil ? prefix : nil
-    }
-
     static func localTimestampString(for date: Date = Date(), calendar: Calendar = .current) -> String {
         let c = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
         return String(format: "%04d-%02d-%02d %02d:%02d:%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1, c.hour ?? 0, c.minute ?? 0, c.second ?? 0)

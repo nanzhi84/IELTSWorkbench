@@ -155,7 +155,6 @@ struct ClipDetailPaneView: View, Equatable {
                             }
                             meaningSection(isFullSentence: metadata.isFullSentence, showsContext: showsContext)
                             personalNoteSection.padding(.top, DS.Space.s6)
-                            lifecycleFooter
                         }
                         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
                         .padding(inset)
@@ -428,20 +427,6 @@ struct ClipDetailPaneView: View, Equatable {
             Text("待保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
         case .idle:
             EmptyView()
-        }
-    }
-
-    @ViewBuilder
-    private var lifecycleFooter: some View {
-        let parts: [String] = [
-            ClipsHelpers.shortDateLabel(from: clip.createdAt).map { "收录于 \($0)" },
-            ClipsHelpers.shortDateLabel(from: clip.lastRecalledAt).map { "上次复验 \($0)" },
-            (clip.isMastered ? ClipsHelpers.shortDateLabel(from: clip.masteredAt) : nil).map { "掌握于 \($0)" },
-        ].compactMap { $0 }
-        if !parts.isEmpty {
-            Text(parts.joined(separator: " · "))
-                .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.top, DS.Space.s6)
         }
     }
 
