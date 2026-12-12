@@ -300,33 +300,40 @@ public final class WorkbenchController: ObservableObject {
             _selectedTab = newValue
             hangContextBox.withLock { $0.tab = newValue.rawValue }
 
-            recordUI(
-                .tabSwitch, entityType: "tab", entityId: newValue.rawValue, durationMs: prevDurationMs,
-                meta: ["from": previousTab.rawValue, "to": newValue.rawValue]
-            )
-            if let recorder = observabilityRecorder {
-                let prevSegment = previousTab == .review ? reviewStore.selectedSegment.rawValue : nil
-                let nextSegment = newValue == .review ? reviewStore.selectedSegment.rawValue : nil
-                recorder.recordScreenImpression(
-                    screen: previousTab.rawValue, tab: previousTab.rawValue, segment: prevSegment,
-                    dwellMs: prevDurationMs, extra: ["to": newValue.rawValue]
-                )
-                recorder.recordScreenImpression(
-                    screen: newValue.rawValue, tab: newValue.rawValue, segment: nextSegment,
-                    extra: ["from": previousTab.rawValue]
-                )
-                recorder.recordFunnelTransition(
-                    from: previousTab.funnelStage, to: transition?.target ?? newValue.funnelStage,
-                    trigger: transition?.trigger ?? "sidebar_switch", entityId: transition?.entityId, extra: transition?.extra
-                )
-                let fromTab = previousTab.rawValue
-                let toTab = newValue.rawValue
-                DispatchQueue.main.async {
-                    let navMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- navStartNs) / 1_000_000.0
-                    recorder.recordNavigationLatency(from: fromTab, to: toTab, durationMs: navMs)
+            let fromTab = previousTab.rawValue
+            let toTab = newValue.rawValue
+            let prevSegment = previousTab == .review ? reviewStore.selectedSegment.rawValue : nil
+            let fromStage = previousTab.funnelStage
+            let targetStage = transition?.target ?? newValue.funnelStage
+            let funnelTrigger = transition?.trigger ?? "sidebar_switch"
+            let funnelEntityId = transition?.entityId
+            let funnelExtra = transition?.extra
+            let shouldRecordFunnel = transition != nil || (previousTab != .settings && newValue != .settings)
+            let recorder = observabilityRecorder
+            let isBatch = isCaptureBatchMode
+            DispatchQueue.main.async { [weak self] in
+                let navMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- navStartNs) / 1_000_000.0
+                if !isBatch, let recorder {
+                    Task.detached(priority: .utility) {
+                        recorder.recordUIEvent(
+                            type: .tabSwitch, entityType: "tab", entityId: toTab, durationMs: prevDurationMs,
+                            meta: ["from": fromTab, "to": toTab]
+                        )
+                        recorder.recordScreenImpression(
+                            screen: fromTab, tab: fromTab, segment: prevSegment,
+                            dwellMs: prevDurationMs, extra: ["to": toTab]
+                        )
+                        if shouldRecordFunnel {
+                            recorder.recordFunnelTransition(
+                                from: fromStage, to: targetStage,
+                                trigger: funnelTrigger, entityId: funnelEntityId, extra: funnelExtra
+                            )
+                        }
+                        recorder.recordNavigationLatency(from: fromTab, to: toTab, durationMs: navMs)
+                    }
                 }
+                self?.recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
             }
-            recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
         }
     }
 
@@ -392,7 +399,7 @@ public final class WorkbenchController: ObservableObject {
     private var hasScheduledRawCapturePrune = false
     private var hasScheduledObsSmokeExit = false
     private var hasPreparedForTermination = false
-    private var hasRecordedInitialImpression = false
+    private var hasCompletedTerminationShutdown = false
     private var pendingFunnelTransition: (target: ObsFunnelStage?, trigger: String, entityId: String?, extra: [String: String]?)?
     private var pendingEarlyWindowFocusEvents: [ObsUIEventDraft] = []
     private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
@@ -510,7 +517,15 @@ public final class WorkbenchController: ObservableObject {
         let beforeBytes = Self.currentPhysFootprintBytes()
         webController.handleMemoryPressure()
         AttachmentStore.purgeAllMemoryCaches()
-        databaseManager?.invalidateReadCache()
+        if let db = databaseManager {
+            db.purgeMemoryCaches(includeStaticCaches: true)
+        } else {
+            DatabaseManager.purgeSharedMemoryCaches()
+        }
+        let store = databaseManager?.attachmentStore ?? AttachmentStore(databasePath: databasePath)
+        Task.detached(priority: .utility) {
+            _ = store.sweepStaleTempFiles()
+        }
         let purgeReport = ViewsMemoryCacheRegistry.shared.purgeAll()
         let afterBytes = Self.currentPhysFootprintBytes()
         let reclaimedBytes = beforeBytes >= afterBytes ? (beforeBytes - afterBytes) : 0
@@ -646,6 +661,21 @@ public final class WorkbenchController: ObservableObject {
         Self.claimAndRecordSessionEnd(db: db, sessionId: recorder.sessionId, endState: sessionEndState, label: "Synchronous obs_sessions end failed")
     }
 
+    public func shutdownForTermination() {
+        guard !hasCompletedTerminationShutdown else { return }
+        hasCompletedTerminationShutdown = true
+        prepareForTerminationOnMainActor()
+        memoryPressureSource?.cancel()
+        memoryPressureSource = nil
+        tasks.values.forEach { $0.cancel() }
+        tasks.removeAll()
+        webController.tearDown()
+        if !isCaptureBatchMode {
+            _ = observabilityRecorder?.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: true)
+            recordSessionEndSynchronouslyIfNeeded()
+        }
+    }
+
     static func appBuildMetadata() -> (appVersion: String?, buildVersion: String?, gitSha: String?, osVersion: String) {
         let info = Bundle.main.infoDictionary
         func infoText(_ key: String) -> String? {
@@ -665,9 +695,6 @@ public final class WorkbenchController: ObservableObject {
         var deduped: [ObsRecentErrorEvent] = []
         deduped.reserveCapacity(min(limit, raw.count))
         for item in raw {
-            if item.message.hasPrefix("{"), let prev = deduped.last, prev.source == item.source {
-                continue
-            }
             if let prev = deduped.last, prev.source == item.source, prev.message == item.message, prev.code == item.code {
                 continue
             }
@@ -726,6 +753,7 @@ public final class WorkbenchController: ObservableObject {
 
     private func configureObservabilityIfNeeded(for db: DatabaseManager) {
         guard !isCaptureBatchMode else {
+            db.attachObservabilityRecorder(nil)
             observabilityRecorder = nil
             webController.observabilityRecorder = nil
             LocalDictionaryPopoverPresenter.shared.observabilityRecorder = nil
@@ -735,10 +763,12 @@ public final class WorkbenchController: ObservableObject {
         }
         webController.configureDatabaseManager(db)
         if let existing = observabilityRecorder {
+            db.attachObservabilityRecorder(existing)
             webController.observabilityRecorder = existing
             return
         }
         let recorder = ObservabilityRecorder(database: db)
+        db.attachObservabilityRecorder(recorder)
         observabilityRecorder = recorder
         webController.observabilityRecorder = recorder
         LocalDictionaryPopoverPresenter.shared.observabilityRecorder = recorder
@@ -777,14 +807,6 @@ public final class WorkbenchController: ObservableObject {
             }
         }
         flushPendingLaunchMetricsIfReady()
-        if !hasRecordedInitialImpression {
-            hasRecordedInitialImpression = true
-            recorder.recordScreenImpression(
-                screen: _selectedTab.rawValue, tab: _selectedTab.rawValue,
-                segment: _selectedTab == .review ? reviewStore.selectedSegment.rawValue : nil,
-                extra: ["trigger": "launch"]
-            )
-        }
     }
 
     private func flushPendingLaunchMetricsIfReady() {
@@ -872,6 +894,11 @@ public final class WorkbenchController: ObservableObject {
                 return "total_deleted=\(r.total_deleted) (ui=\(r.ui_events_deleted), perf=\(r.perf_samples_deleted), audio=\(r.audio_spans_deleted), runs=\(r.capture_runs_deleted))"
             }
             guard !Task.isCancelled else { return }
+            runStep("Startup stale temp attachment sweep", onSuccess: { ObsLog.attachments.info("\($0, privacy: .public)") }, onError: { ObsLog.attachments.error("\($0, privacy: .public)") }) {
+                let removed = db.attachmentStore.sweepStaleTempFiles()
+                return "removed=\(removed)"
+            }
+            guard !Task.isCancelled else { return }
             runStep("Startup WAL passive checkpoint", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 let r = try db.checkpointWALPassive()
@@ -916,24 +943,10 @@ public final class WorkbenchController: ObservableObject {
     ) -> [ObsPerfSampleDraft] {
         let snapshot = RuntimePerfSampler.shared.sample(checkpoint: checkpoint)
         var drafts = snapshot.toPerfSampleDrafts(sessionId: sessionId)
-        func statFileSizeBytes(_ path: String) -> UInt64? {
-            var st = stat()
-            return (stat(path, &st) == 0 && st.st_size >= 0) ? UInt64(st.st_size) : nil
-        }
-        let diskEntries: [(String, UInt64?)] = [
-            ("db_file_bytes", statFileSizeBytes(databasePath)),
-            ("db_wal_bytes", statFileSizeBytes(databasePath + "-wal") ?? 0),
-        ]
-        drafts += diskEntries.compactMap { name, bytes in
-            bytes.map {
-                ObsPerfSampleDraft(
-                    sessionId: sessionId, ts: snapshot.timestamp, sampleKind: .disk,
-                    metricName: name, value: Double($0), unit: "bytes", metaJSON: nil
-                )
-            }
-        }
-        let (_, storageDrafts) = RuntimePerfSampler.shared.sampleDatabaseStorage(databasePath: databasePath, sessionId: sessionId)
-        drafts += storageDrafts.filter { $0.sampleKind == ObsPerfSampleKind.database.rawValue }
+        let (_, storageDrafts) = RuntimePerfSampler.shared.sampleDatabaseStorage(
+            databasePath: databasePath, sessionId: sessionId
+        )
+        drafts.append(contentsOf: storageDrafts)
         return drafts
     }
 
@@ -972,12 +985,6 @@ public final class WorkbenchController: ObservableObject {
 
     private func recordSlowRenderIfNeeded(component: String, elapsedMs: Double, extra: [String: String] = [:]) {
         guard !isCaptureBatchMode, elapsedMs > 50.0, elapsedMs.isFinite, let recorder = observabilityRecorder else { return }
-        var meta = extra
-        meta["component"] = component
-        recorder.recordPerfSample(
-            kind: .fluidity, metricName: ObsPerfMetricName.renderMs,
-            value: (elapsedMs * 1000.0).rounded() / 1000.0, unit: "ms", meta: meta
-        )
         recorder.recordViewRender(view: component, durationMs: elapsedMs, minThresholdMs: 50.0, extra: extra)
     }
 
@@ -1151,14 +1158,19 @@ public final class WorkbenchController: ObservableObject {
 
         tasks[.foreground] = Task { @MainActor [weak self] in
             defer { self?.tasks[.foreground] = nil }
-            guard let outcome: (changed: Bool, fetch: RefreshFetchOutcome) = try? await db.performAsync(qos: .utility, { db in
+            guard let outcome: (changed: Bool, fetch: RefreshFetchOutcome) = try? await db.performAsync(qos: .userInitiated, { db in
                 let token = db.databaseChangeToken()
-                guard token != previousToken else { return (false, RefreshFetchOutcome(token: token)) }
+                guard DatabaseManager.hasExternalChange(from: previousToken, to: token) else {
+                    return (false, RefreshFetchOutcome(token: token))
+                }
                 let fetch = shouldFetchDashboardNow ? Self.fetchDashboardBundle(from: db, forcedSkill: forcedSkill) : RefreshFetchOutcome(token: token)
                 return (true, fetch)
             }), let self, !Task.isCancelled else { return }
 
             guard outcome.changed, self.refreshGeneration == expectedGen else {
+                if self.refreshGeneration == expectedGen {
+                    self.adoptLocalWriteChangeToken(outcome.fetch.token)
+                }
                 return self.emitWarmResume(warmResume, dbChanged: false, async: false)
             }
             self.finishRefresh(

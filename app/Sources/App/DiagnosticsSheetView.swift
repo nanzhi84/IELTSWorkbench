@@ -549,7 +549,8 @@ struct DiagnosticsSheetView: View {
         let dbResult: (health: DatabaseHealthReport?, runtime: DatabaseRuntimeMetrics?, slo: ObsSLOReport?, summary: ObsSummaryReport?, error: String?) = if let db {
             await Task.detached(priority: .userInitiated) {
                 do {
-                    return (try db.fetchDatabaseHealth(), db.runtimeMetrics(), try? db.fetchSLOReport(), try? db.fetchObservabilitySummary(topLimit: 8), nil)
+                    let bundle = try db.fetchDiagnosticsBundle(topLimit: 8)
+                    return (bundle.health, db.runtimeMetrics(), bundle.slo, bundle.summary, nil)
                 } catch {
                     return (nil, db.runtimeMetrics(), nil, nil, ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256))
                 }

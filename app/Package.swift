@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "IELTSData", targets: ["IELTSData"]),
         .library(name: "IELTSWeb", targets: ["IELTSWeb"]),
         .library(name: "IELTSViews", targets: ["IELTSViews"]),
+        .library(name: "IELTSAppCore", targets: ["IELTSAppCore"]),
     ],
     targets: [
         .target(
@@ -37,15 +38,25 @@ let package = Package(
                 .copy("Resources/Fonts")
             ]
         ),
+        .target(
+            name: "IELTSAppCore",
+            dependencies: ["IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Sources/App"
+        ),
         .executableTarget(
             name: "IELTSWorkbench",
-            dependencies: ["IELTSData", "IELTSWeb", "IELTSViews"],
-            path: "Sources/App"
+            dependencies: ["IELTSAppCore"],
+            path: "Sources/AppMain"
         ),
         .executableTarget(
             name: "ielts-cli",
             dependencies: ["IELTSData", "IELTSWeb"],
             path: "Sources/CoreCLI"
+        ),
+        .testTarget(
+            name: "IELTSAppCoreTests",
+            dependencies: ["IELTSAppCore", "IELTSData", "IELTSViews", "IELTSWeb"],
+            path: "Tests/IELTSAppCoreTests"
         ),
     ]
 )

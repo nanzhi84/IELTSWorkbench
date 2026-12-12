@@ -247,9 +247,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         stopHangObserverIfNeeded()
         unregisterMetricKitIfNeeded()
-        controller?.prepareForTerminationOnMainActor()
-        _ = controller?.observabilityRecorder?.flushSynchronouslyForTermination()
-        controller?.recordSessionEndSynchronouslyIfNeeded()
+        controller?.shutdownForTermination()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
@@ -261,18 +259,17 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
-struct IELTSWorkbenchApp: App {
+public struct IELTSWorkbenchApp: App {
     @NSApplicationDelegateAdaptor(WorkbenchAppDelegate.self) private var appDelegate
     @StateObject private var controller: WorkbenchController
 
-    init() {
+    public init() {
         WorkbenchLaunchClock.markMainEntryIfNeeded()
         GeistFontRegistry.registerIfNeeded()
         self._controller = StateObject(wrappedValue: WorkbenchController())
     }
 
-    var body: some Scene {
+    public var body: some Scene {
         let initialSize = controller.captureWindowSize ?? CGSize(width: 1280, height: 820)
         Window("IELTS Workbench", id: "main") {
             let main = MainWindowView(controller: controller).onAppear { appDelegate.attachController(controller) }

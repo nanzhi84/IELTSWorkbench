@@ -327,9 +327,18 @@ class TestLaunchLifecycleMetricKitAndPerf:
             ".terminateLater", ".milliseconds(500)", "reply(toApplicationShouldTerminate: true)",
         ):
             assert token in term_body
-        assert "flushSynchronouslyForTermination()" in extract_method_body(
-            delegate, r"\bfunc\s+applicationWillTerminate\b[^{]*\{"
-        )
+        will_term_body = extract_method_body(delegate, r"\bfunc\s+applicationWillTerminate\b[^{]*\{")
+        assert "shutdownForTermination()" in will_term_body
+
+        _, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
+        shutdown_body = extract_method_body(ctrl_code, r"\bfunc\s+shutdownForTermination\b[^{]*\{")
+        for token in (
+            "prepareForTerminationOnMainActor()",
+            "webController.tearDown()",
+            "flushSynchronouslyForTermination(includeSQLiteCacheHitRates: true)",
+            "recordSessionEndSynchronouslyIfNeeded()",
+        ):
+            assert token in shutdown_body
 
     def test_metrickit_subscriber_handles_metric_and_diagnostic_payloads_off_main_actor(self) -> None:
         _, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
@@ -361,8 +370,11 @@ class TestLaunchLifecycleMetricKitAndPerf:
         assert re.search(r"perfSampleCooldownSeconds\s*:\s*TimeInterval\s*=\s*30\.0", ctrl_code)
 
         collect_body = extract_method_body(ctrl_code, r"\bnonisolated\s+static\s+func\s+collectRuntimePerfDrafts\b[^{]*\{")
-        assert "RuntimePerfSampler.shared.sample" in collect_body and "statFileSizeBytes" in collect_body
-        assert '"db_file_bytes"' in ctrl_raw and '"db_wal_bytes"' in ctrl_raw
+        assert "RuntimePerfSampler.shared.sample(" in collect_body
+        assert "RuntimePerfSampler.shared.sampleDatabaseStorage(" in collect_body
+        assert "statFileSizeBytes" not in collect_body
+        sampler_raw, _ = _read(APP_SOURCES / "Data" / "RuntimePerfSampler.swift")
+        assert '"db_file_bytes"' in sampler_raw and '"db_wal_bytes"' in sampler_raw
 
     def test_unified_memory_pressure_wiring_single_source_and_capture_autoreleasepool(self) -> None:
         _, reg_code = _read(VIEWS_DIR / "DesignSystem" / "ViewsMemoryCacheRegistry.swift")
@@ -387,7 +399,8 @@ class TestLaunchLifecycleMetricKitAndPerf:
         mem_body = extract_method_body(ctrl_code, r"\bfunc\s+handleMemoryPressure\b[^{]*\{")
         for token in (
             "webController.handleMemoryPressure()", "AttachmentStore.purgeAllMemoryCaches()",
-            "invalidateReadCache()", "ViewsMemoryCacheRegistry.shared.purgeAll()",
+            "purgeMemoryCaches(includeStaticCaches: true)", "DatabaseManager.purgeSharedMemoryCaches()",
+            "sweepStaleTempFiles()", "ViewsMemoryCacheRegistry.shared.purgeAll()",
             "recordRuntimePerfCheckpoint(", "bypassCooldown: true",
         ):
             assert token in mem_body
@@ -603,8 +616,7 @@ struct HangObserverProbe {{
         assert not re.search(r"@(?:Published|ObservedObject|StateObject)[^\n]*ObservabilityRecorder", diag_code)
 
         for token in (
-            "fetchDatabaseHealth()",
-            "fetchSLOReport()",
+            "fetchDiagnosticsBundle(topLimit: 8)",
             "runtimeMetrics()",
             "recorder.stats()",
             "recentSpans(limit: 30)",
@@ -617,6 +629,8 @@ struct HangObserverProbe {{
             "NSPasteboard.general",
         ):
             assert token in diag_code, f"DiagnosticsSheetView missing {token}"
+        assert "try? db.fetchSLOReport" not in diag_code
+        assert "try? db.fetchObservabilitySummary" not in diag_code
         for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"', '"概览与 SLO"', '"性能与链路"', '"存储与队列"', '"事件与错误"'):
             assert label in diag_raw, f"DiagnosticsSheetView missing UI label {label}"
 
