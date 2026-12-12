@@ -55,17 +55,25 @@ public enum ReviewRecordHierarchy {
         public internal(set) var customTestPrefix: String? = nil
         public internal(set) var mockNumber: Int? = nil
         public internal(set) var inlineTaskType: WritingTaskType? = nil
+        public internal(set) var canonicalTestKey: String = ""
+        public internal(set) var subtitle: String? = nil
 
         public var hasTestLevel: Bool { testNumber != nil || mockNumber != nil }
 
         public var canonicalTestTitle: String? {
-            if let book = bookNumber, let test = testNumber { return "剑\(book) Test \(test)" }
+            if let book = bookNumber {
+                if let test = testNumber { return "剑\(book) Test \(test)" }
+                if let mock = mockNumber { return "剑\(book) 模考 \(mock)" }
+                return nil
+            }
             if let test = testNumber {
                 if let prefix = customTestPrefix, !prefix.isEmpty { return "\(prefix) Test \(test)" }
-                if let bookLabel, !bookLabel.isEmpty { return "\(bookLabel) Test \(test)" }
-                return "Test \(test)"
+                return nil
             }
-            return mockNumber.map { "模考 \($0)" }
+            if let mock = mockNumber, let prefix = customTestPrefix, !prefix.isEmpty {
+                return "\(prefix) \(mock)"
+            }
+            return nil
         }
 
         public var canonicalBookOrSeriesTitle: String? {
@@ -90,73 +98,59 @@ public enum ReviewRecordHierarchy {
         let trailingText: String
         let primaryDate: String
         let monthDay: String
+        let canonicalDedupKey: String
+        let richnessRank: Int
     }
 
-    private static let compactCambridgeCodeRegex = DataDomainUtil.rx(
-        #"(?:剑(?:桥)?(?:雅(?:思)?)?\s*\d+\s+)?\bC0*(\d{1,2})[-_\s]*T0*(\d{1,2})"#
-            + #"(?:[-_\s]*(?:(?:Task\s*|T)([12])|(?:Part\s*|P)([1-4])))?(?![A-Za-z0-9])"#,
-        [.caseInsensitive]
-    )
-    private static let cambridgeBookRegex = DataDomainUtil.rx(
-        #"(?:(?:剑桥(?:雅思)?|剑雅|剑|Cambridge(?:\s+IELTS)?)\s*0*(\d{1,2})(?!\d)|(?<![A-Za-z])C0*(\d{1,2})(?=\b|[-_\s]))"#,
-        [.caseInsensitive]
-    )
-    private static let testNumberRegex = DataDomainUtil.rx(#"(?i)\bTest\s*0*(\d{1,2})\b"#)
-    private static let mockNumberRegex = DataDomainUtil.rx(#"模考\s*0*(\d{1,2})(?!\d)"#)
-    private static let listeningPartRegex = DataDomainUtil.rx(#"(?i)\b(?:Part|Section)\s*0*([1-4])\b|\b[PS]([1-4])\b"#)
-    private static let readingPassageRegex = DataDomainUtil.rx(#"(?i)\bPassage\s*0*([1-3])\b|\bP([1-3])\b"#)
-    private static let speakingMultiPartRules: [(NSRegularExpression?, String, Int)] = {
-        let (p, e, o) = (#"(?<![A-Za-z0-9])(?:Part|P)"#, #"(?![A-Za-z0-9])"#, #"(?:(?:Part|P)\s*)?"#)
-        func pair(_ a: Int, _ b: Int, _ sep: String, _ lbl: String, _ ord: Int) -> (NSRegularExpression?, String, Int) {
-            (DataDomainUtil.rx("(?i)(?:\(p)\\s*\(a)\\s*(?:\(sep))\\s*\(o)\(b)\(e)|\(p)\(a)\(b)\(e))"), lbl, ord)
-        }
-        let fullPat = "(?i)(?:\(p)\\s*1\\s*(?:[-–—~至]\\s*\(o)3|[,\\s&/]+\(o)2[,\\s&/]+\(o)3)\(e)|\(p)1(?:_2_3|23)\(e)|全套)"
-        return [
-            (DataDomainUtil.rx(fullPat), "全套", 0),
-            pair(2, 3, "&|and|\\/|_|[-–—]", "Part 2 & 3", 23),
-            pair(1, 2, "&|and|\\/|_|[-–—]", "Part 1 & 2", 12),
-            pair(1, 3, "&|and|\\/|_", "Part 1 & 3", 13),
-        ]
-    }()
-    private static let speakingSinglePartRegex = DataDomainUtil.rx(#"(?i)(?<![A-Za-z0-9])(?:Part\s*0*([1-3])|P0*([1-3]))(?![A-Za-z0-9])"#)
-    private static let writingTaskTokenRegex = DataDomainUtil.rx(#"(?i)(?:\bTask\s*([12])\b|\bT([12])\b|(小作文)|(大作文))"#)
-    private static let leadingOrTrailingTaskStripRegex = DataDomainUtil.rx(
-        #"(?i)(?:^(?:Writing\s+)?(?:Task\s*[12]|小作文|大作文)[\s\-_/·|:—–]*|[\s\-_/·|:—–]*(?:Writing\s+)?(?:Task\s*[12]|小作文|大作文)$)"#
-    )
-    private static let leadingOrTrailingWritingWordRegex = DataDomainUtil.rx(
-        #"(?i)(?:^(?:IELTS\s+)?(?:Writing|写作)[\s\-_/·|:—–]*|[\s\-_/·|:—–]*(?:IELTS\s+)?(?:Writing|写作)$)"#
-    )
-    private static let separatorTrimSet = CharacterSet(charactersIn: "-_/·|:—– ")
     private static let genericWritingTitles: Set<String> = [
         "", "ielts writing", "ielts writing practice", "writing", "writing practice",
         "作文练习", "写作练习", "雅思写作", "雅思写作练习", "未命名", "未命名作文",
     ]
-    private static let speakingScopeMap: [String: (String, Int)] = {
-        let groups: [(String, Int, String)] = [
-            ("全套", 0,
-                "full all 全套 part1_2_3 part1-3 part1–3 part1—3 part1~3 part1-part3 part1–part3 part123"
-                + " p1_2_3 p1-3 p1–3 p1—3 p1~3 p123"),
-            ("Part 1", 10, "part1 p1"),
-            ("Part 1 & 2", 12, "part1_2 part1-2 part1–2 part1&2 part1/2 part1&part2 part12 p1_2 p1-2 p1–2 p1&2 p1/2 p1&p2 p12"),
-            ("Part 1 & 3", 13, "part1_3 part1&3 part1/3 part1&part3 part13 p1_3 p1&3 p1/3 p1&p3 p13"),
-            ("Part 2", 20, "part2 p2"),
-            ("Part 2 & 3", 23, "part2_3 part2-3 part2–3 part2&3 part2/3 part2&part3 part23 p2_3 p2-3 p2–3 p2&3 p2/3 p2&p3 p23"),
-            ("Part 3", 30, "part3 p3"),
-        ]
-        var map: [String: (String, Int)] = [:]
-        for (label, order, keys) in groups {
-            for k in keys.split(separator: " ") { map[String(k)] = (label, order) }
+
+    // MARK: - Defensive Canonical Projection + Menu Builder
+
+    private static func deduplicateEntries(_ entries: [HierarchyEntry]) -> [HierarchyEntry] {
+        guard entries.count > 1 else { return entries }
+        var winnerByKey: [String: HierarchyEntry] = [:]
+        var unkeyed: [HierarchyEntry] = []
+        var keyOrder: [String] = []
+        winnerByKey.reserveCapacity(entries.count)
+        keyOrder.reserveCapacity(entries.count)
+
+        @inline(__always)
+        func isBetter(_ candidate: HierarchyEntry, than existing: HierarchyEntry) -> Bool {
+            if candidate.richnessRank != existing.richnessRank { return candidate.richnessRank > existing.richnessRank }
+            if candidate.primaryDate != existing.primaryDate { return candidate.primaryDate > existing.primaryDate }
+            return candidate.recordId > existing.recordId
         }
-        return map
-    }()
+
+        for entry in entries {
+            guard !entry.canonicalDedupKey.isEmpty else {
+                unkeyed.append(entry)
+                continue
+            }
+            if let current = winnerByKey[entry.canonicalDedupKey] {
+                if isBetter(entry, than: current) { winnerByKey[entry.canonicalDedupKey] = entry }
+            } else {
+                winnerByKey[entry.canonicalDedupKey] = entry
+                keyOrder.append(entry.canonicalDedupKey)
+            }
+        }
+        var out: [HierarchyEntry] = []
+        out.reserveCapacity(keyOrder.count + unkeyed.count)
+        for k in keyOrder { if let w = winnerByKey[k] { out.append(w) } }
+        out.append(contentsOf: unkeyed)
+        return out
+    }
 
     private static func buildHierarchyMenu(
         entries: [HierarchyEntry], selectedId: Int64?, submenuIdPrefix: String, leafIdPrefix: String
     ) -> [ReviewRecordMenuNode] {
-        guard !entries.isEmpty else { return [] }
+        let deduped = deduplicateEntries(entries)
+        guard !deduped.isEmpty else { return [] }
         var buckets: [GroupKey: [HierarchyEntry]] = [:]
         var fallback: [HierarchyEntry] = []
-        for entry in entries {
+        for entry in deduped {
             if let key = entry.groupKey { buckets[key, default: []].append(entry) } else { fallback.append(entry) }
         }
 
@@ -234,84 +228,132 @@ public enum ReviewRecordHierarchy {
         }
     }
 
-    private static func makeGroupKey(identity: ParsedTestIdentity, allowBookSeries: Bool) -> GroupKey? {
-        if let testTitle = identity.canonicalTestTitle {
-            let id = identity.bookNumber.flatMap { b in identity.testNumber.map { "cambridge:\(b):test:\($0)" } }
-                ?? identity.mockNumber.map { "mock:\($0)" } ?? "custom:\(testTitle.lowercased())"
-            return GroupKey(
-                id: id, title: testTitle, bookSortOrder: sortOrder(for: identity),
-                testNumber: identity.testNumber ?? identity.mockNumber ?? Int.max
-            )
-        }
-        if allowBookSeries, let seriesTitle = identity.canonicalBookOrSeriesTitle {
-            return GroupKey(
-                id: "series:\(seriesTitle.lowercased())", title: seriesTitle,
-                bookSortOrder: sortOrder(for: identity), testNumber: Int.max
-            )
-        }
-        return nil
+    private static func makeGroupKey(from resolved: CanonicalTestIdentityResult) -> GroupKey? {
+        guard let testTitle = resolved.canonicalTestTitle, !resolved.canonicalTestKey.isEmpty else { return nil }
+        return GroupKey(
+            id: resolved.canonicalTestKey,
+            title: testTitle,
+            bookSortOrder: resolved.bookSortOrder,
+            testNumber: resolved.testNumber ?? resolved.mockNumber ?? Int.max
+        )
     }
 
+    // MARK: - Objective (Listening / Reading)
+
     public static func buildObjectiveMenu(logs: [PracticeLog], skill: Skill, selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let compactLabel = (skill == .reading) ? "Passage" : "Part"
-        let unitRegex = (skill == .reading) ? readingPassageRegex : listeningPartRegex
-        let entries: [HierarchyEntry] = logs.map { log in
+        let activeLogs = logs.filter { $0.attemptStatus == .active }
+        let entries: [HierarchyEntry] = activeLogs.map { log in
             let collapsed = DataDomainUtil.collapseWhitespace(log.testName)
-            let normalized = normalizeCompactCambridgeCode(collapsed, compactPartLabel: compactLabel)
-            let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-            let unit = fastExtractObjectiveUnit(from: normalized, skill: skill)
-                ?? DataDomainUtil.firstIntCapture(unitRegex, in: normalized).map { ("\(compactLabel) \($0)", $0) }
-            let unitLabel = unit?.label ?? ""
-            let hasTest = identity.canonicalTestTitle != nil
-            let dayLabel = shortMonthDay(log.practicedDate)
+            let resolved = CanonicalTestIdentity.resolveObjective(
+                testName: collapsed, skill: skill, totalQuestions: log.totalQuestions,
+                coveredParts: Set(log.coveredParts), bandScore: log.bandScore,
+                sourceEntityId: log.sourceEntityId, sourceUrl: log.sourceUrl,
+                captureFingerprint: log.captureFingerprint
+            )
+            let groupKey = makeGroupKey(from: resolved)
+            let canonTestKey = !log.canonicalTestKey.isEmpty ? log.canonicalTestKey : resolved.canonicalTestKey
+            let canonUnitKey = !log.canonicalUnitKey.isEmpty ? log.canonicalUnitKey : resolved.canonicalUnitKey
+            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
+                ? "\(skill.rawValue)|\(canonTestKey)|\(canonUnitKey)" : ""
+            let effectiveUnitLabel: String
+            if !resolved.unitDisplayLabel.isEmpty {
+                effectiveUnitLabel = resolved.unitDisplayLabel
+            } else if groupKey != nil && !log.isSingleSectionDrill {
+                effectiveUnitLabel = CanonicalTestIdentity.mockDisplayLabel
+            } else {
+                effectiveUnitLabel = collapsed.isEmpty ? "未命名练习" : collapsed
+            }
+            let effectiveSortOrder = (effectiveUnitLabel == CanonicalTestIdentity.mockDisplayLabel) ? 0 : resolved.unitSortOrder
+            let richnessRank = (log.officialBandScore != nil ? 10_000 : 0) + log.totalQuestions * 10 + (log.rawScore ?? 0)
             return HierarchyEntry(
-                recordId: log.id, groupKey: makeGroupKey(identity: identity, allowBookSeries: !unitLabel.isEmpty),
-                unitLabel: hasTest && unitLabel.isEmpty ? "全套" : unitLabel,
-                unitSortOrder: hasTest && unitLabel.isEmpty ? 0 : (unit?.number ?? Int.max),
+                recordId: log.id,
+                groupKey: (groupKey != nil && !resolved.unitDisplayLabel.isEmpty) ? groupKey : (groupKey != nil && !log.isSingleSectionDrill ? groupKey : nil),
+                unitLabel: effectiveUnitLabel,
+                unitSortOrder: effectiveSortOrder,
                 fallbackTitle: collapsed.isEmpty ? "未命名练习" : collapsed,
                 trailingText: objectiveMenuScoreText(for: log),
                 primaryDate: log.practicedDate,
-                monthDay: dayLabel
+                monthDay: shortMonthDay(log.practicedDate),
+                canonicalDedupKey: dedupKey,
+                richnessRank: richnessRank
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-test-", leafIdPrefix: "hier-log-")
     }
 
+    public static func objectiveDisplayTitle(for log: PracticeLog) -> String {
+        let collapsed = DataDomainUtil.collapseWhitespace(log.testName)
+        let resolved = CanonicalTestIdentity.resolveObjective(
+            testName: collapsed, skill: log.skill, totalQuestions: log.totalQuestions,
+            coveredParts: Set(log.coveredParts), bandScore: log.bandScore,
+            sourceEntityId: log.sourceEntityId, sourceUrl: log.sourceUrl,
+            captureFingerprint: log.captureFingerprint
+        )
+        if let testTitle = resolved.canonicalTestTitle {
+            if !resolved.unitDisplayLabel.isEmpty { return "\(testTitle) \(resolved.unitDisplayLabel)" }
+            return testTitle
+        }
+        return collapsed.isEmpty ? "未命名练习" : collapsed
+    }
+
+    // MARK: - Writing
+
     public static func buildWritingMenu(submissions: [WritingSubmission], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let entries: [HierarchyEntry] = submissions.map { sub in
-            let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(sub.testName))
-            let groupKey = makeGroupKey(identity: parseTestIdentity(from: normalized, allowWritingTaskStrip: true), allowBookSeries: true)
-            let dayLabel = shortMonthDay(sub.practicedDate)
+        let activeSubs = submissions.filter { $0.attemptStatus == .active }
+        let entries: [HierarchyEntry] = activeSubs.map { sub in
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: sub.testName, taskType: sub.taskType, isMockHint: sub.isMock,
+                sourceEntityId: sub.sourceEntityId, sourceUrl: sub.sourceUrl,
+                captureFingerprint: sub.captureFingerprint
+            )
+            let groupKey = makeGroupKey(from: resolved)
+            let canonTestKey = !sub.canonicalTestKey.isEmpty ? sub.canonicalTestKey : resolved.canonicalTestKey
+            let canonUnitKey = !sub.canonicalUnitKey.isEmpty ? sub.canonicalUnitKey : resolved.canonicalUnitKey
+            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
+                ? "writing|\(sub.taskType.rawValue)|\(canonTestKey)|\(canonUnitKey)" : ""
+            let hasReview = sub.reviewJSON.trimmed != "" && sub.reviewJSON.trimmed != "{}"
+            let richnessRank = (sub.status == .graded ? 100_000 : 0) + (hasReview ? 10_000 : 0) + sub.wordCount
             return HierarchyEntry(
-                recordId: sub.id, groupKey: groupKey,
-                unitLabel: sub.taskType.displayName, unitSortOrder: sub.taskType == .task1 ? 1 : 2,
+                recordId: sub.id,
+                groupKey: groupKey,
+                unitLabel: resolved.unitDisplayLabel,
+                unitSortOrder: resolved.unitSortOrder,
                 fallbackTitle: groupKey == nil ? writingDisplayTitle(for: sub) : "",
                 trailingText: (sub.status == .graded ? sub.bandOverall.map(formatBand) : nil) ?? "待批改",
                 primaryDate: sub.practicedDate,
-                monthDay: dayLabel
+                monthDay: shortMonthDay(sub.practicedDate),
+                canonicalDedupKey: dedupKey,
+                richnessRank: richnessRank
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-w-test-", leafIdPrefix: "hier-w-")
     }
 
     public static func writingDisplayTitle(for submission: WritingSubmission) -> String {
-        writingDisplayTitle(testName: submission.testName, taskType: submission.taskType, promptText: submission.promptText)
+        writingDisplayTitle(
+            testName: submission.testName, taskType: submission.taskType,
+            promptText: submission.promptText, isMock: submission.isMock
+        )
     }
 
-    public static func writingDisplayTitle(testName: String, taskType: WritingTaskType, promptText: String = "") -> String {
-        let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(testName))
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: true)
-        return resolveWritingDisplayTitle(normalized: normalized, identity: identity, taskType: taskType, promptText: promptText).title
+    public static func writingDisplayTitle(
+        testName: String, taskType: WritingTaskType, promptText: String = "", isMock: Bool = false
+    ) -> String {
+        let resolved = CanonicalTestIdentity.resolveWriting(testName: testName, taskType: taskType, isMockHint: isMock)
+        return resolveWritingDisplayTitle(
+            rawName: DataDomainUtil.collapseWhitespace(testName),
+            resolved: resolved, taskType: taskType, promptText: promptText
+        ).title
     }
 
     private static func resolveWritingDisplayTitle(
-        normalized: String, identity: ParsedTestIdentity, taskType: WritingTaskType, promptText: String
+        rawName: String, resolved: CanonicalTestIdentityResult, taskType: WritingTaskType, promptText: String
     ) -> (title: String, customBase: String?) {
-        let taskLabel = taskType.displayName
-        if let testTitle = identity.canonicalTestTitle { return ("\(testTitle) \(taskLabel)", nil) }
-        if let seriesTitle = identity.canonicalBookOrSeriesTitle { return ("\(seriesTitle) \(taskLabel)", nil) }
+        let taskLabel = resolved.unitDisplayLabel
+        if let testTitle = resolved.canonicalTestTitle { return ("\(testTitle) \(taskLabel)", nil) }
+        if let seriesTitle = resolved.canonicalBookOrSeriesTitle { return ("\(seriesTitle) \(taskLabel)", nil) }
 
-        let strippedCustom = stripTaskAndWritingLabels(from: normalized)
+        let strippedCustom = CanonicalTestIdentity.stripWritingTaskAndLabels(rawName)
         if !strippedCustom.isEmpty && !genericWritingTitles.contains(strippedCustom.lowercased()) {
             return ("\(strippedCustom) \(taskLabel)", strippedCustom)
         }
@@ -335,43 +377,43 @@ public enum ReviewRecordHierarchy {
         let logTrim = DataDomainUtil.collapseWhitespace(rawLog)
         guard !logTrim.isEmpty, logTrim != subTrim else { return subTrim }
 
-        let (subNorm, logNorm) = (normalizeCompactCambridgeCode(subTrim), normalizeCompactCambridgeCode(logTrim))
-        let subId = parseTestIdentity(from: subNorm, allowWritingTaskStrip: true)
-        let logId = parseTestIdentity(from: logNorm, allowWritingTaskStrip: true)
+        let subId = parseTestIdentity(from: subTrim, allowWritingTaskStrip: true)
+        let logId = parseTestIdentity(from: logTrim, allowWritingTaskStrip: true)
         if subId.hasTestLevel { return subTrim }
         if let logTask = logId.inlineTaskType, logTask != taskType { return subTrim }
         if let subBook = subId.bookNumber, let logBook = logId.bookNumber, subBook != logBook { return subTrim }
         if logId.hasTestLevel { return logTrim }
 
-        let isGeneric: (String, String) -> Bool = { trim, norm in
+        let isGeneric: (String) -> Bool = { trim in
             trim.isEmpty || genericWritingTitles.contains(trim.lowercased())
-                || genericWritingTitles.contains(stripTaskAndWritingLabels(from: norm).lowercased())
+                || genericWritingTitles.contains(CanonicalTestIdentity.stripWritingTaskAndLabels(trim).lowercased())
         }
-        return (isGeneric(subTrim, subNorm) && !isGeneric(logTrim, logNorm)) ? logTrim : subTrim
+        return (isGeneric(subTrim) && !isGeneric(logTrim)) ? logTrim : subTrim
     }
 
     public struct WritingSubmissionClipMatcher: Sendable {
         public let taskType: WritingTaskType
         private let subCanonical: String
         private let subTestTrim: String
-        private let subId: ParsedTestIdentity
-        private let subSeriesTitle: String?
+        private let subResolved: CanonicalTestIdentityResult
         private let subCustomBase: String?
 
         public init(submission: WritingSubmission) {
             typealias H = ReviewRecordHierarchy
             self.taskType = submission.taskType
             let testTrim = DataDomainUtil.collapseWhitespace(submission.testName)
-            let testNorm = H.normalizeCompactCambridgeCode(testTrim)
-            let parsedSubId = H.parseTestIdentity(from: testNorm, allowWritingTaskStrip: true)
-            self.subTestTrim = testTrim
-            self.subId = parsedSubId
-            self.subSeriesTitle = parsedSubId.canonicalBookOrSeriesTitle
-            let resolved = H.resolveWritingDisplayTitle(
-                normalized: testNorm, identity: parsedSubId, taskType: submission.taskType, promptText: submission.promptText
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: testTrim, taskType: submission.taskType, isMockHint: submission.isMock,
+                sourceEntityId: submission.sourceEntityId, sourceUrl: submission.sourceUrl,
+                captureFingerprint: submission.captureFingerprint
             )
-            self.subCanonical = resolved.title
-            self.subCustomBase = resolved.customBase
+            self.subTestTrim = testTrim
+            self.subResolved = resolved
+            let disp = H.resolveWritingDisplayTitle(
+                rawName: testTrim, resolved: resolved, taskType: submission.taskType, promptText: submission.promptText
+            )
+            self.subCanonical = disp.title
+            self.subCustomBase = disp.customBase
         }
 
         public func matches(clipSourceTest: String) -> Bool {
@@ -379,23 +421,24 @@ public enum ReviewRecordHierarchy {
             let clipRaw = DataDomainUtil.collapseWhitespace(clipSourceTest)
             guard !clipRaw.isEmpty else { return false }
             if clipRaw == subCanonical || (!subTestTrim.isEmpty && clipRaw == subTestTrim) { return true }
-            let clipFormatted = H.normalizeCompactCambridgeCode(StudyClipSourceOrganizer.formatDisplayName(for: clipRaw))
+            let clipFormatted = StudyClipSourceOrganizer.formatDisplayName(for: clipRaw)
             if H.fastCaseInsensitiveEquals(clipFormatted, subCanonical)
                 || (!subTestTrim.isEmpty && H.fastCaseInsensitiveEquals(clipRaw, subTestTrim))
             { return true }
-            let clipId = H.parseTestIdentity(from: clipFormatted, allowWritingTaskStrip: true)
-            if let clipTask = clipId.inlineTaskType, clipTask != taskType { return false }
-            if let clipTest = clipId.canonicalTestTitle, let subTest = subId.canonicalTestTitle {
-                return H.fastCaseInsensitiveEquals(clipTest, subTest)
+            let clipResolved = CanonicalTestIdentity.resolveWriting(testName: clipFormatted, taskType: taskType)
+            if let clipTask = clipResolved.inlineTaskType, clipTask != taskType { return false }
+            if !clipResolved.canonicalTestKey.isEmpty && !subResolved.canonicalTestKey.isEmpty {
+                return clipResolved.canonicalTestKey == subResolved.canonicalTestKey
             }
-            if !clipId.hasTestLevel, !subId.hasTestLevel,
-               let cs = clipId.canonicalBookOrSeriesTitle, let ss = subSeriesTitle, H.fastCaseInsensitiveEquals(cs, ss)
+            if !clipResolved.hasTestLevel, !subResolved.hasTestLevel,
+               let cs = clipResolved.canonicalBookOrSeriesTitle, let ss = subResolved.canonicalBookOrSeriesTitle,
+               H.fastCaseInsensitiveEquals(cs, ss)
             { return true }
-            if !clipId.hasTestLevel && !subId.hasTestLevel
-                && clipId.canonicalBookOrSeriesTitle == nil && subId.canonicalBookOrSeriesTitle == nil,
+            if !clipResolved.hasTestLevel && !subResolved.hasTestLevel
+                && clipResolved.canonicalBookOrSeriesTitle == nil && subResolved.canonicalBookOrSeriesTitle == nil,
                let subBase = subCustomBase, !subBase.isEmpty
             {
-                let clipBase = H.stripTaskAndWritingLabels(from: clipFormatted)
+                let clipBase = CanonicalTestIdentity.stripWritingTaskAndLabels(clipFormatted)
                 return !clipBase.isEmpty && !H.genericWritingTitles.contains(clipBase.lowercased())
                     && H.fastCaseInsensitiveEquals(clipBase, subBase)
             }
@@ -403,47 +446,90 @@ public enum ReviewRecordHierarchy {
         }
     }
 
+    // MARK: - Speaking
+
     public static func buildSpeakingMenu(sessions: [SpeakingSession], selectedId: Int64?) -> [ReviewRecordMenuNode] {
-        let entries: [HierarchyEntry] = sessions.map { session in
-            let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(session.topicTitle))
-            let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-            let partUnit = parseSpeakingPartUnit(partScope: session.partScope, normalizedTitle: normalized)
-            let groupKey = makeGroupKey(identity: identity, allowBookSeries: partUnit != nil)
-            let practicedDay = shortMonthDay(session.practicedDate)
+        let activeSessions = sessions.filter { $0.attemptStatus == .active }
+        let entries: [HierarchyEntry] = activeSessions.map { session in
+            let resolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: session.topicTitle, partScope: session.partScope,
+                coveredParts: Set(session.coveredParts),
+                sourceEntityId: session.sourceEntityId, sourceUrl: session.sourceUrl,
+                captureFingerprint: session.captureFingerprint
+            )
+            let groupKey = makeGroupKey(from: resolved)
+            let canonTestKey = !session.canonicalTestKey.isEmpty ? session.canonicalTestKey : resolved.canonicalTestKey
+            let canonUnitKey = !session.canonicalUnitKey.isEmpty ? session.canonicalUnitKey : resolved.canonicalUnitKey
+            let dedupKey = (!canonTestKey.isEmpty && !canonUnitKey.isEmpty)
+                ? "speaking|\(canonTestKey)|\(canonUnitKey)" : ""
+            let unitLabel: String
+            let unitSortOrder: Int
+            if !resolved.unitDisplayLabel.isEmpty {
+                unitLabel = resolved.unitDisplayLabel
+                unitSortOrder = resolved.unitSortOrder
+            } else if groupKey != nil {
+                unitLabel = CanonicalTestIdentity.mockDisplayLabel
+                unitSortOrder = 0
+            } else {
+                unitLabel = ""
+                unitSortOrder = Int.max
+            }
+            let hasReview = session.reviewJSON.trimmed != "" && session.reviewJSON.trimmed != "{}"
+            let richnessRank = (session.status == .graded ? 100_000 : 0) + (hasReview ? 10_000 : 0) + session.coveredParts.count * 100
             return HierarchyEntry(
-                recordId: session.id, groupKey: groupKey,
-                unitLabel: partUnit?.label ?? "全套", unitSortOrder: partUnit?.sortOrder ?? 0,
+                recordId: session.id,
+                groupKey: groupKey,
+                unitLabel: unitLabel,
+                unitSortOrder: unitSortOrder,
                 fallbackTitle: groupKey == nil ? speakingDisplayTitle(for: session) : "",
                 trailingText: (session.status == .graded ? session.bandOverall.map(formatBand) : nil) ?? "待批改",
                 primaryDate: session.practicedDate,
-                monthDay: practicedDay
+                monthDay: shortMonthDay(session.practicedDate),
+                canonicalDedupKey: dedupKey,
+                richnessRank: richnessRank
             )
         }
         return buildHierarchyMenu(entries: entries, selectedId: selectedId, submenuIdPrefix: "hier-s-test-", leafIdPrefix: "hier-s-")
     }
 
     public static func speakingDisplayTitle(for session: SpeakingSession) -> String {
-        speakingDisplayTitle(topicTitle: session.topicTitle, partScope: session.partScope)
+        speakingDisplayTitle(
+            topicTitle: session.topicTitle, partScope: session.partScope,
+            coveredParts: Set(session.coveredParts)
+        )
     }
 
-    public static func speakingDisplayTitle(topicTitle: String, partScope: String = "") -> String {
+    public static func speakingDisplayTitle(
+        topicTitle: String, partScope: String = "", coveredParts: Set<Int> = []
+    ) -> String {
         let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
-        let normalized = normalizeCompactCambridgeCode(collapsed)
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-        let partUnit = parseSpeakingPartUnit(partScope: partScope, normalizedTitle: normalized)
-        if let testTitle = identity.canonicalTestTitle { return "\(testTitle) \(partUnit?.label ?? "全套")" }
-        if let seriesTitle = identity.canonicalBookOrSeriesTitle, let partUnit { return "\(seriesTitle) \(partUnit.label)" }
+        let resolved = CanonicalTestIdentity.resolveSpeaking(
+            topicTitle: collapsed, partScope: partScope, coveredParts: coveredParts
+        )
+        if let testTitle = resolved.canonicalTestTitle {
+            let unit = !resolved.unitDisplayLabel.isEmpty ? resolved.unitDisplayLabel : CanonicalTestIdentity.mockDisplayLabel
+            return "\(testTitle) \(unit)"
+        }
         if !collapsed.isEmpty { return collapsed }
-        return partUnit.map { "口语模考 \($0.label)" } ?? "口语模考"
+        return !resolved.unitDisplayLabel.isEmpty ? "口语\(resolved.unitDisplayLabel)" : "口语模考"
     }
 
     public static func speakingClipSourceTest(for session: SpeakingSession) -> String {
         speakingDisplayTitle(for: session)
     }
 
+    // MARK: - Group Info & Identity Queries
+
     public struct ParsedSpeakingIdentity: Equatable, Hashable, Sendable {
         public let canonicalTestTitle: String?
         public let partSlots: Set<Int>
+        public let canonicalTestKey: String
+
+        public init(canonicalTestTitle: String?, partSlots: Set<Int>, canonicalTestKey: String = "") {
+            self.canonicalTestTitle = canonicalTestTitle
+            self.partSlots = partSlots
+            self.canonicalTestKey = canonicalTestKey
+        }
 
         public var isPartialTest: Bool { canonicalTestTitle != nil && !partSlots.isEmpty && partSlots.count < 3 }
     }
@@ -464,125 +550,100 @@ public enum ReviewRecordHierarchy {
         }
     }
 
-    public static func objectiveTestGroupInfo(testName: String, skill: Skill) -> TestGroupInfo {
+    public static func objectiveTestGroupInfo(
+        testName: String, skill: Skill, totalQuestions: Int = 0, coveredParts: Set<Int> = [],
+        sourceEntityId: String = "", sourceUrl: String = "", captureFingerprint: String = ""
+    ) -> TestGroupInfo {
         let collapsed = DataDomainUtil.collapseWhitespace(testName)
-        let compactLabel = (skill == .reading) ? "Passage" : "Part"
-        let unitRegex = (skill == .reading) ? readingPassageRegex : listeningPartRegex
-        let normalized = normalizeCompactCambridgeCode(collapsed, compactPartLabel: compactLabel)
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-        let unit = fastExtractObjectiveUnit(from: normalized, skill: skill)
-            ?? DataDomainUtil.firstIntCapture(unitRegex, in: normalized).map { ("\(compactLabel) \($0)", $0) }
-        let sectionPart = unit?.number ?? ObjectiveSetAssembler.parseTestName(collapsed, skill: skill).sectionPart
-        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
-        let hasTest = groupKey != nil
+        let resolved = CanonicalTestIdentity.resolveObjective(
+            testName: collapsed, skill: skill, totalQuestions: totalQuestions, coveredParts: coveredParts,
+            sourceEntityId: sourceEntityId, sourceUrl: sourceUrl, captureFingerprint: captureFingerprint
+        )
+        let groupKey = makeGroupKey(from: resolved)
         return TestGroupInfo(
             groupId: groupKey?.id,
             groupTitle: groupKey?.title,
-            unitSortOrder: hasTest && sectionPart == nil ? 0 : (sectionPart ?? Int.max),
-            sectionPart: sectionPart,
+            unitSortOrder: resolved.isMock ? 0 : resolved.unitSortOrder,
+            sectionPart: resolved.sectionPart,
             fallbackTitle: collapsed.isEmpty ? "未命名练习" : collapsed
         )
     }
 
     public static func writingTestGroupInfo(
-        reconciledTestName: String, taskType: WritingTaskType, promptText: String = ""
+        reconciledTestName: String, taskType: WritingTaskType, promptText: String = "",
+        isMock: Bool = false, sourceEntityId: String = "", sourceUrl: String = "", captureFingerprint: String = ""
     ) -> TestGroupInfo {
-        let normalized = normalizeCompactCambridgeCode(DataDomainUtil.collapseWhitespace(reconciledTestName))
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: true)
-        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
+        let raw = DataDomainUtil.collapseWhitespace(reconciledTestName)
+        let resolved = CanonicalTestIdentity.resolveWriting(
+            testName: raw, taskType: taskType, isMockHint: isMock,
+            sourceEntityId: sourceEntityId, sourceUrl: sourceUrl, captureFingerprint: captureFingerprint
+        )
+        let groupKey = makeGroupKey(from: resolved)
         let fallbackTitle = resolveWritingDisplayTitle(
-            normalized: normalized, identity: identity, taskType: taskType, promptText: promptText
+            rawName: raw, resolved: resolved, taskType: taskType, promptText: promptText
         ).title
         return TestGroupInfo(
             groupId: groupKey?.id,
             groupTitle: groupKey?.title,
-            unitSortOrder: taskType == .task1 ? 1 : 2,
+            unitSortOrder: resolved.unitSortOrder,
             sectionPart: nil,
             fallbackTitle: fallbackTitle
         )
     }
 
     public static func speakingTestGroupInfo(
-        topicTitle: String, partScope: String = ""
+        topicTitle: String, partScope: String = "", coveredParts: Set<Int> = [],
+        sourceEntityId: String = "", sourceUrl: String = "", captureFingerprint: String = ""
     ) -> (group: TestGroupInfo, partSlots: Set<Int>) {
         let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
-        let normalized = normalizeCompactCambridgeCode(collapsed)
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-        let unit = parseSpeakingPartUnit(partScope: partScope, normalizedTitle: normalized)
-        let groupKey = makeGroupKey(identity: identity, allowBookSeries: false)
-        let slots: Set<Int>
-        switch unit?.sortOrder {
-        case 10: slots = [1]
-        case 12: slots = [1, 2]
-        case 13: slots = [1, 3]
-        case 20: slots = [2]
-        case 23: slots = [2, 3]
-        case 30: slots = [3]
-        default: slots = [1, 2, 3]
-        }
-        let fallback: String
-        if let testTitle = identity.canonicalTestTitle {
-            fallback = "\(testTitle) \(unit?.label ?? "全套")"
-        } else if let seriesTitle = identity.canonicalBookOrSeriesTitle, let unit {
-            fallback = "\(seriesTitle) \(unit.label)"
-        } else if !collapsed.isEmpty {
-            fallback = collapsed
-        } else {
-            fallback = unit.map { "口语模考 \($0.label)" } ?? "口语模考"
-        }
+        let resolved = CanonicalTestIdentity.resolveSpeaking(
+            topicTitle: collapsed, partScope: partScope, coveredParts: coveredParts,
+            sourceEntityId: sourceEntityId, sourceUrl: sourceUrl, captureFingerprint: captureFingerprint
+        )
+        let groupKey = makeGroupKey(from: resolved)
+        let fallback = speakingDisplayTitle(topicTitle: collapsed, partScope: partScope, coveredParts: coveredParts)
         return (
             TestGroupInfo(
                 groupId: groupKey?.id,
                 groupTitle: groupKey?.title,
-                unitSortOrder: unit?.sortOrder ?? 0,
-                sectionPart: nil,
+                unitSortOrder: resolved.unitSortOrder == Int.max ? 0 : resolved.unitSortOrder,
+                sectionPart: resolved.sectionPart,
                 fallbackTitle: fallback
             ),
-            slots
+            resolved.coveredParts
         )
     }
 
-    public static func parseSpeakingIdentity(topicTitle: String, partScope: String = "") -> ParsedSpeakingIdentity {
-        let collapsed = DataDomainUtil.collapseWhitespace(topicTitle)
-        let normalized = normalizeCompactCambridgeCode(collapsed)
-        let identity = parseTestIdentity(from: normalized, allowWritingTaskStrip: false)
-        let unit = parseSpeakingPartUnit(partScope: partScope, normalizedTitle: normalized)
-        let slots: Set<Int>
-        switch unit?.sortOrder {
-        case 10: slots = [1]
-        case 12: slots = [1, 2]
-        case 13: slots = [1, 3]
-        case 20: slots = [2]
-        case 23: slots = [2, 3]
-        case 30: slots = [3]
-        default: slots = [1, 2, 3]
-        }
-        return ParsedSpeakingIdentity(canonicalTestTitle: identity.canonicalTestTitle, partSlots: slots)
+    public static func parseSpeakingIdentity(
+        topicTitle: String, partScope: String = "", coveredParts: Set<Int> = []
+    ) -> ParsedSpeakingIdentity {
+        let resolved = CanonicalTestIdentity.resolveSpeaking(
+            topicTitle: topicTitle, partScope: partScope, coveredParts: coveredParts
+        )
+        return ParsedSpeakingIdentity(
+            canonicalTestTitle: resolved.canonicalTestTitle,
+            partSlots: resolved.coveredParts,
+            canonicalTestKey: resolved.canonicalTestKey
+        )
     }
 
-    private static func parseSpeakingPartUnit(partScope: String, normalizedTitle: String) -> (label: String, sortOrder: Int)? {
-        let trimmedScope = partScope.trimmed
-        if !trimmedScope.isEmpty {
-            let compactScope = trimmedScope.lowercased().replacingOccurrences(of: " ", with: "")
-            if let hit = speakingScopeMap[compactScope] { return hit }
-            if let hit = matchSpeakingPart(in: trimmedScope) { return hit }
-        }
-        guard !normalizedTitle.isEmpty else { return nil }
-        return matchSpeakingPart(in: normalizedTitle)
+    public static func parseTestIdentity(from raw: String, allowWritingTaskStrip: Bool) -> ParsedTestIdentity {
+        let resolved = CanonicalTestIdentity.parseTestHeader(
+            from: raw, skill: allowWritingTaskStrip ? .writing : nil, allowWritingTaskStrip: allowWritingTaskStrip
+        )
+        return ParsedTestIdentity(
+            bookNumber: resolved.bookNumber,
+            bookLabel: resolved.bookLabel,
+            testNumber: resolved.testNumber,
+            customTestPrefix: resolved.customTestPrefix,
+            mockNumber: resolved.mockNumber,
+            inlineTaskType: resolved.inlineTaskType,
+            canonicalTestKey: resolved.canonicalTestKey,
+            subtitle: resolved.subtitle
+        )
     }
 
-    private static func matchSpeakingPart(in text: String) -> (label: String, sortOrder: Int)? {
-        let hasP = text.utf8.contains { $0 == 0x50 || $0 == 0x70 }
-        let hasFull = text.contains("全套")
-        guard hasP || hasFull else { return nil }
-        for (regex, label, order) in speakingMultiPartRules where DataDomainUtil.firstMatch(regex, in: text) != nil {
-            return (label, order)
-        }
-        if hasP, let num = DataDomainUtil.firstIntCapture(speakingSinglePartRegex, in: text), (1...3).contains(num) {
-            return ("Part \(num)", num * 10)
-        }
-        return nil
-    }
+    // MARK: - Formatting Helpers
 
     private static func objectiveMenuScoreText(for log: PracticeLog) -> String {
         let ratio = log.rawScore.flatMap { log.totalQuestions > 0 ? "\($0)/\(max(log.totalQuestions, $0))" : nil }
@@ -626,219 +687,6 @@ public enum ReviewRecordHierarchy {
         return parts.count >= 3 ? "\(parts[1])-\(parts[2].prefix(2))" : dateToken
     }
 
-    private static func normalizeCompactCambridgeCode(_ raw: String, compactPartLabel: String = "Part") -> String {
-        let cleaned = DataDomainUtil.collapseWhitespace(raw)
-        guard !cleaned.isEmpty, DataDomainUtil.hasDigitAfterC(cleaned) else { return cleaned }
-        if let fast = fastNormalizeCompactCambridgeCode(cleaned, compactPartLabel: compactPartLabel) { return fast }
-
-        let matches = DataDomainUtil.matches(compactCambridgeCodeRegex, in: cleaned)
-        guard !matches.isEmpty else { return cleaned }
-        var result = cleaned
-        for m in matches.reversed() {
-            guard let wholeR = Range(m.range(at: 0), in: result),
-                  let bookNum = DataDomainUtil.capture(m, 1, in: result).flatMap(Int.init),
-                  let testNum = DataDomainUtil.capture(m, 2, in: result).flatMap(Int.init)
-            else { continue }
-            var repl = "剑\(bookNum) Test \(testNum)"
-            if let t = DataDomainUtil.capture(m, 3, in: result) { repl += " Task \(t)" }
-            else if let p = DataDomainUtil.capture(m, 4, in: result) { repl += " \(compactPartLabel) \(p)" }
-            result.replaceSubrange(wholeR, with: repl)
-        }
-        return DataDomainUtil.collapseWhitespace(result)
-    }
-
-    private static let utf8ZuoWen = Array("作文".utf8)
-    private static let utf8Jian = Array("剑".utf8)
-    private static let utf8ZhenJing = Array("真经".utf8)
-    private static let utf8MoKao = Array("模考".utf8)
-    private static let utf8MoNi = Array("模拟".utf8)
-
-    public static func parseTestIdentity(from raw: String, allowWritingTaskStrip: Bool) -> ParsedTestIdentity {
-        let trimmed = DataDomainUtil.collapseWhitespace(raw)
-        guard !trimmed.isEmpty else { return ParsedTestIdentity() }
-        if let fast = fastParseCambridgeTestIdentity(trimmed) { return fast }
-
-        let cleaned = normalizeCompactCambridgeCode(trimmed)
-        var copy = cleaned
-        let flags: (
-            mayTask: Bool, mayBook: Bool, mayTest: Bool, hasDigit: Bool,
-            hasZuoWen: Bool, hasJian: Bool, hasZhenJing: Bool, hasMoKao: Bool, hasMoNi: Bool
-        ) = copy.withUTF8 { buf in
-            let n = buf.count
-            var mayTask = false, mayBook = false, mayTest = false, hasDigit = false, hasNonASCII = false
-            var i = 0
-            while i < n {
-                let b = buf[i]
-                if b >= 0x80 {
-                    hasNonASCII = true
-                } else if b >= 0x30 && b <= 0x39 {
-                    hasDigit = true
-                } else if b == 0x54 || b == 0x74 {
-                    if i + 1 < n {
-                        let nb = buf[i + 1]
-                        if nb == 0x31 || nb == 0x32 { mayTask = true }
-                        else if (nb | 0x20) == 0x61 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "task") { mayTask = true }
-                        else if (nb | 0x20) == 0x65 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "test") { mayTest = true }
-                    }
-                } else if b == 0x43 || b == 0x63 {
-                    if i + 1 < n {
-                        let nb = buf[i + 1]
-                        if DataDomainUtil.isASCIIDigit(nb)
-                            || ((nb | 0x20) == 0x61 && DataDomainUtil.matchASCIIWord(buf, at: i, lower: "cambridge"))
-                        { mayBook = true }
-                    }
-                }
-                i += 1
-            }
-            if !hasNonASCII { return (mayTask, mayBook, mayTest, hasDigit, false, false, false, false, false) }
-            return (
-                mayTask, mayBook, mayTest, hasDigit,
-                DataDomainUtil.containsUTF8Bytes(buf, utf8ZuoWen),
-                DataDomainUtil.containsUTF8Bytes(buf, utf8Jian),
-                DataDomainUtil.containsUTF8Bytes(buf, utf8ZhenJing),
-                DataDomainUtil.containsUTF8Bytes(buf, utf8MoKao),
-                DataDomainUtil.containsUTF8Bytes(buf, utf8MoNi)
-            )
-        }
-        var inlineTask: WritingTaskType?
-        if flags.mayTask || flags.hasZuoWen,
-           let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: cleaned)
-        {
-            if let num = DataDomainUtil.capture(m, 1, in: cleaned) ?? DataDomainUtil.capture(m, 2, in: cleaned) {
-                inlineTask = num == "1" ? .task1 : .task2
-            } else if m.range(at: 3).location != NSNotFound { inlineTask = .task1 }
-            else if m.range(at: 4).location != NSNotFound { inlineTask = .task2 }
-        }
-        let bookNum: Int? = (flags.hasDigit && (flags.mayBook || flags.hasJian))
-            ? DataDomainUtil.firstIntCapture(cambridgeBookRegex, in: cleaned) : nil
-        let bookLabel: String? = bookNum.map { "剑\($0)" }
-            ?? (flags.hasZhenJing ? "真经" : (flags.hasMoKao || flags.hasMoNi ? "模考" : nil))
-
-        var testNum: Int?
-        var customTestPrefix: String?
-        if flags.mayTest && flags.hasDigit,
-           let m = DataDomainUtil.firstMatch(testNumberRegex, in: cleaned),
-           let parsedTest = DataDomainUtil.capture(m, 1, in: cleaned).flatMap(Int.init)
-        {
-            testNum = parsedTest
-            if bookNum == nil, let testStart = Range(m.range(at: 0), in: cleaned)?.lowerBound {
-                var prefix = DataDomainUtil.collapseWhitespace(String(cleaned[..<testStart]))
-                if allowWritingTaskStrip { prefix = stripTaskAndWritingLabels(from: prefix) }
-                prefix = prefix.trimmingCharacters(in: separatorTrimSet)
-                if !prefix.isEmpty { customTestPrefix = prefix }
-            }
-        }
-        let mockNum = (testNum == nil && bookNum == nil && flags.hasDigit && flags.hasMoKao)
-            ? DataDomainUtil.firstIntCapture(mockNumberRegex, in: cleaned) : nil
-        return ParsedTestIdentity(
-            bookNumber: bookNum, bookLabel: bookLabel, testNumber: testNum,
-            customTestPrefix: customTestPrefix, mockNumber: mockNum, inlineTaskType: inlineTask
-        )
-    }
-
-    private static func fastNormalizeCompactCambridgeCode(_ cleaned: String, compactPartLabel: String = "Part") -> String? {
-        var copy = cleaned
-        return copy.withUTF8 { buf -> String? in
-            guard let start = DataDomainUtil.skipLeadingJianBookPrefix(buf),
-                  let parsed = DataDomainUtil.parseCompactCT(buf, from: start)
-            else { return nil }
-            if let task = parsed.task { return "剑\(parsed.book) Test \(parsed.test) Task \(task == .task1 ? "1" : "2")" }
-            if let part = parsed.part { return "剑\(parsed.book) Test \(parsed.test) \(compactPartLabel) \(part)" }
-            return "剑\(parsed.book) Test \(parsed.test)"
-        }
-    }
-
-    private static func fastParseCambridgeTestIdentity(_ cleaned: String) -> ParsedTestIdentity? {
-        var copy = cleaned
-        return copy.withUTF8 { buf -> ParsedTestIdentity? in
-            let n = buf.count
-            guard n >= 4 else { return nil }
-            var i = 0
-            @inline(__always) func skipSpaces() { while i < n && buf[i] == 0x20 { i += 1 } }
-            @inline(__always) func compactIdentity(from pos: Int) -> ParsedTestIdentity? {
-                guard let ct = DataDomainUtil.parseCompactCT(buf, from: pos), ct.part == nil else { return nil }
-                return ParsedTestIdentity(bookNumber: ct.book, bookLabel: "剑\(ct.book)", testNumber: ct.test, inlineTaskType: ct.task)
-            }
-            let isJian = buf[0] == 0xE5 && buf[1] == 0x89 && buf[2] == 0x91
-            if isJian {
-                i = (n >= 7 && buf[3] == 0xE9 && buf[4] == 0x9B && buf[5] == 0x85) ? 6 : 3
-                skipSpaces()
-            } else if DataDomainUtil.matchASCIIWord(buf, at: 0, lower: "cambridge") {
-                guard n > 10 && buf[9] == 0x20 else { return nil }
-                i = 10
-            } else if buf[0] == 0x43 || buf[0] == 0x63 {
-                return compactIdentity(from: 0)
-            } else { return nil }
-
-            guard let resolvedBook = DataDomainUtil.parse1To2Digits(buf, index: &i) else { return nil }
-            @inline(__always) func makeId(_ test: Int? = nil, task: WritingTaskType? = nil) -> ParsedTestIdentity {
-                ParsedTestIdentity(bookNumber: resolvedBook, bookLabel: "剑\(resolvedBook)", testNumber: test, inlineTaskType: task)
-            }
-            if i == n { return makeId() }
-            guard buf[i] == 0x20 else { return nil }
-            i += 1
-            if isJian && i < n && (buf[i] == 0x43 || buf[i] == 0x63) { return compactIdentity(from: i) }
-
-            var testNum: Int?
-            if DataDomainUtil.matchASCIIWord(buf, at: i, lower: "test") {
-                let after = i + 4
-                guard after < n && (buf[after] == 0x20 || DataDomainUtil.isASCIIDigit(buf[after])) else { return nil }
-                i = after
-                skipSpaces()
-                guard let t = DataDomainUtil.parse1To2Digits(buf, index: &i) else { return nil }
-                testNum = t
-                if i == n { return makeId(t) }
-                guard buf[i] == 0x20 else { return nil }
-                i += 1
-            }
-
-            if DataDomainUtil.matchASCIIWord(buf, at: i, lower: "task") {
-                i += 4
-                skipSpaces()
-                guard i + 1 == n && (buf[i] == 0x31 || buf[i] == 0x32) else { return nil }
-                return makeId(testNum, task: buf[i] == 0x31 ? .task1 : .task2)
-            }
-            if testNum != nil {
-                let unitSpec: (Int, UInt8)? =
-                    DataDomainUtil.matchASCIIWord(buf, at: i, lower: "part") ? (4, 0x34)
-                    : DataDomainUtil.matchASCIIWord(buf, at: i, lower: "passage") ? (7, 0x33)
-                    : DataDomainUtil.matchASCIIWord(buf, at: i, lower: "section") ? (7, 0x34) : nil
-                if let (len, maxDigit) = unitSpec {
-                    i += len
-                    skipSpaces()
-                    guard i + 1 == n && buf[i] >= 0x31 && buf[i] <= maxDigit else { return nil }
-                    return makeId(testNum)
-                }
-            }
-            return nil
-        }
-    }
-
-    private static func fastExtractObjectiveUnit(from normalized: String, skill: Skill) -> (label: String, number: Int)? {
-        var copy = normalized
-        return copy.withUTF8 { buf -> (label: String, number: Int)? in
-            let n = buf.count
-            guard n >= 2 else { return nil }
-            let last = buf[n - 1]
-            guard last >= 0x31 && last <= (skill == .reading ? 0x33 : 0x34) else { return nil }
-            var j = n - 2
-            while j >= 0 && buf[j] == 0x30 { j -= 1 }
-            while j >= 0 && buf[j] == 0x20 { j -= 1 }
-            let wordEnd = j + 1
-            guard wordEnd > 0 else { return nil }
-
-            @inline(__always) func matchesTrailing(_ word: StaticString) -> Bool {
-                let len = word.utf8CodeUnitCount
-                return wordEnd >= len && DataDomainUtil.matchASCIIWord(buf, at: wordEnd - len, lower: word)
-                    && (wordEnd == len || buf[wordEnd - len - 1] == 0x20)
-            }
-
-            let num = Int(last - 0x30)
-            if skill == .reading { return matchesTrailing("passage") ? ("Passage \(num)", num) : nil }
-            return (matchesTrailing("part") || matchesTrailing("section")) ? ("Part \(num)", num) : nil
-        }
-    }
-
     @inline(__always)
     private static func fastCaseInsensitiveEquals(_ lhs: String, _ rhs: String) -> Bool {
         if lhs == rhs { return true }
@@ -858,25 +706,5 @@ public enum ReviewRecordHierarchy {
             rUTF8.formIndex(after: &rIdx)
         }
         return true
-    }
-
-    private static func sortOrder(for identity: ParsedTestIdentity) -> Int {
-        if let book = identity.bookNumber { return 1000 - book }
-        if identity.bookLabel == "真经" { return 2000 }
-        if identity.bookLabel == "模考" || identity.mockNumber != nil { return 3000 }
-        return identity.customTestPrefix != nil ? 4000 : 4500
-    }
-
-    private static func stripTaskAndWritingLabels(from raw: String) -> String {
-        var working = DataDomainUtil.collapseWhitespace(raw)
-        for _ in 0..<3 {
-            let before = working
-            for rx in [leadingOrTrailingTaskStripRegex, leadingOrTrailingWritingWordRegex] {
-                working = DataDomainUtil.collapseWhitespace(DataDomainUtil.replaceMatches(rx, in: working, with: ""))
-            }
-            working = working.trimmingCharacters(in: separatorTrimSet)
-            if working == before { break }
-        }
-        return working
     }
 }

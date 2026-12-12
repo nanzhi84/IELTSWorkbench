@@ -10,8 +10,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "12.0"
-USER_VERSION = 1200
+SCHEMA_VERSION = "13.0"
+USER_VERSION = 1300
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -36,7 +36,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         gra_score           REAL,
         review_json         TEXT NOT NULL DEFAULT '{}',
         capture_fingerprint TEXT NOT NULL DEFAULT '',
-        source_url          TEXT NOT NULL DEFAULT ''
+        source_url          TEXT NOT NULL DEFAULT '',
+        canonical_test_key  TEXT NOT NULL DEFAULT '',
+        canonical_unit_key  TEXT NOT NULL DEFAULT '',
+        source_entity_id    TEXT NOT NULL DEFAULT '',
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
     )""",
     "speaking_sessions": """(
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,7 +55,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         p_score             REAL,
         review_json         TEXT NOT NULL DEFAULT '{}',
         capture_fingerprint TEXT NOT NULL DEFAULT '',
-        source_url          TEXT NOT NULL DEFAULT ''
+        source_url          TEXT NOT NULL DEFAULT '',
+        canonical_test_key  TEXT NOT NULL DEFAULT '',
+        canonical_unit_key  TEXT NOT NULL DEFAULT '',
+        source_entity_id    TEXT NOT NULL DEFAULT '',
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
     )""",
     "practice_logs": """(
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -61,7 +69,11 @@ TABLE_SCHEMAS: dict[str, str] = {
         raw_score           INTEGER,
         band_score          REAL,
         capture_fingerprint TEXT NOT NULL DEFAULT '',
-        source_url          TEXT NOT NULL DEFAULT ''
+        source_url          TEXT NOT NULL DEFAULT '',
+        canonical_test_key  TEXT NOT NULL DEFAULT '',
+        canonical_unit_key  TEXT NOT NULL DEFAULT '',
+        source_entity_id    TEXT NOT NULL DEFAULT '',
+        attempt_status      TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))
     )""",
     "question_items": """(
         id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -241,14 +253,21 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_logs_skill_date", "practice_logs(skill, practiced_date DESC, id DESC)", False),
     ("idx_logs_date_id", "practice_logs(practiced_date DESC, id DESC)", False),
     ("idx_logs_capture_fingerprint", "practice_logs(capture_fingerprint)", False),
+    ("idx_logs_status_skill_date", "practice_logs(attempt_status, skill, practiced_date DESC, id DESC)", False),
+    ("idx_logs_active_canonical", "practice_logs(skill, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
     ("idx_writing_capture_fingerprint", "writing_submissions(capture_fingerprint)", False),
     ("idx_writing_date_id", "writing_submissions(practiced_date DESC, id DESC)", False),
     ("idx_writing_status_task", "writing_submissions(status, task_type, band_overall, tr_score, cc_score, lr_score, gra_score)", False),
+    ("idx_writing_status_active_date", "writing_submissions(attempt_status, practiced_date DESC, id DESC)", False),
+    ("idx_writing_active_canonical", "writing_submissions(task_type, canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
     ("idx_speaking_date_id", "speaking_sessions(practiced_date DESC, id DESC)", False),
     ("idx_speaking_capture_fingerprint", "speaking_sessions(capture_fingerprint)", False),
     ("idx_speaking_status_date_id", "speaking_sessions(status, practiced_date DESC, id DESC)", False),
+    ("idx_speaking_status_active_date", "speaking_sessions(attempt_status, practiced_date DESC, id DESC)", False),
+    ("idx_speaking_active_canonical", "speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
     ("idx_sturns_session", "speaking_turns(session_id, part, turn_order)", False),
     ("idx_sturns_session_qkey", "speaking_turns(session_id, source_question_key) WHERE source_question_key != ''", False),
+    ("idx_sturns_session_qkey_uniq", "speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != ''", True),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", False),
     ("idx_qitems_wrong_or_guessed_cover", "question_items(log_id, is_correct, is_guessed, agy_error_type, auto_error_type, (CASE WHEN TRIM(agy_diagnosis) != '' OR (TRIM(evidence_anchor_json) != '' AND TRIM(evidence_anchor_json) != '{}') THEN 1 ELSE 0 END)) WHERE is_correct = 0 OR is_guessed = 1", False),

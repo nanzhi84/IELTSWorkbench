@@ -87,6 +87,8 @@ public enum WritingStatus: String, Codable, CaseIterable, Hashable, Sendable { c
 
 public enum SpeakingStatus: String, Codable, CaseIterable, Hashable, Sendable { case recorded, graded }
 
+public enum AttemptStatus: String, Codable, CaseIterable, Hashable, Sendable { case active, archived }
+
 public struct TargetConfig: Codable, Hashable, Sendable {
     public let schemaVersion: String
     public let returnDate: String
@@ -97,7 +99,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public let activeStage: TargetStage
 
     public init(
-        schemaVersion: String = "12.0", returnDate: String = "2027-03-01",
+        schemaVersion: String = "13.0", returnDate: String = "2027-03-01",
         stage1Overall: Double = 6.5, stage1Min: Double = 6.0,
         stage2Overall: Double = 7.0, stage2Min: Double = 6.5, activeStage: TargetStage = .stage1
     ) {
@@ -109,7 +111,7 @@ public struct TargetConfig: Codable, Hashable, Sendable {
     public init(settingsMap: [String: String]) {
         func band(_ key: String, fallback: Double) -> Double { DataDomainUtil.clampedBand(Double((settingsMap[key] ?? "").trimmed)) ?? fallback }
         self.init(
-            schemaVersion: settingsMap["schema_version"] ?? "12.0", returnDate: settingsMap["return_date"] ?? "2027-03-01",
+            schemaVersion: settingsMap["schema_version"] ?? "13.0", returnDate: settingsMap["return_date"] ?? "2027-03-01",
             stage1Overall: band("stage1_overall", fallback: 6.5), stage1Min: band("stage1_min", fallback: 6.0),
             stage2Overall: band("stage2_overall", fallback: 7.0), stage2Min: band("stage2_min", fallback: 6.5),
             activeStage: TargetStage(rawValue: Int((settingsMap["active_stage"] ?? "").trimmed) ?? 1) ?? .stage1
@@ -469,13 +471,56 @@ public struct PracticeLog: Codable, Identifiable, Hashable, Sendable {
     public var totalQuestions: Int = 0
     public var captureFingerprint: String = ""
     public var sourceUrl: String = ""
+    public var canonicalTestKey: String = ""
+    public var canonicalUnitKey: String = ""
+    public var sourceEntityId: String = ""
+    public var attemptStatus: AttemptStatus = .active
+    public var coveredParts: [Int] = []
+
+    public init(
+        id: Int64, practicedDate: String, skill: Skill, testName: String,
+        rawScore: Int?, bandScore: Double?, totalQuestions: Int = 0,
+        captureFingerprint: String = "", sourceUrl: String = "",
+        canonicalTestKey: String = "", canonicalUnitKey: String = "",
+        sourceEntityId: String = "", attemptStatus: AttemptStatus = .active,
+        coveredParts: [Int] = []
+    ) {
+        self.id = id; self.practicedDate = practicedDate; self.skill = skill; self.testName = testName
+        self.rawScore = rawScore; self.bandScore = bandScore; self.totalQuestions = totalQuestions
+        self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
+        self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
+        self.coveredParts = coveredParts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, practicedDate, skill, testName, rawScore, bandScore, totalQuestions
+        case captureFingerprint, sourceUrl, canonicalTestKey, canonicalUnitKey
+        case sourceEntityId, attemptStatus, coveredParts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.req(.id), practicedDate: try c.req(.practicedDate), skill: try c.req(.skill),
+            testName: try c.req(.testName), rawScore: try c.opt(.rawScore), bandScore: try c.opt(.bandScore),
+            totalQuestions: try c.def(.totalQuestions, 0), captureFingerprint: try c.def(.captureFingerprint, ""),
+            sourceUrl: try c.def(.sourceUrl, ""), canonicalTestKey: try c.def(.canonicalTestKey, ""),
+            canonicalUnitKey: try c.def(.canonicalUnitKey, ""), sourceEntityId: try c.def(.sourceEntityId, ""),
+            attemptStatus: try c.def(.attemptStatus, .active), coveredParts: try c.def(.coveredParts, [])
+        )
+    }
 
     public var isObjectiveSkill: Bool { skill == .listening || skill == .reading }
     public var isSingleSectionDrill: Bool {
         guard isObjectiveSkill else { return false }
         if totalQuestions > 0 { return totalQuestions < BandCalculator.fullTestMinimumQuestions }
+        if !coveredParts.isEmpty {
+            let valid = Set(coveredParts.filter { (skill == .reading ? 1...3 : 1...4).contains($0) })
+            if !valid.isEmpty { return valid.count < (skill == .reading ? 3 : 4) }
+        }
         if bandScore == nil { return true }
-        return ObjectiveSetAssembler.parseTestName(testName, skill: skill).sectionPart != nil
+        return CanonicalTestIdentity.resolveObjective(testName: testName, skill: skill, bandScore: bandScore).sectionPart != nil
     }
     public var officialBandScore: Double? {
         guard !isSingleSectionDrill else { return nil }
@@ -563,12 +608,18 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
     public let reviewJSON: String
     public let captureFingerprint: String
     public let sourceUrl: String
+    public let canonicalTestKey: String
+    public let canonicalUnitKey: String
+    public let sourceEntityId: String
+    public let attemptStatus: AttemptStatus
 
     public init(
         id: Int64, practicedDate: String, taskType: WritingTaskType, testName: String,
         promptText: String, imagePaths: [String] = [], essayText: String, wordCount: Int, durationSec: Int,
         status: WritingStatus, bandOverall: Double?, trScore: Double?, ccScore: Double?, lrScore: Double?,
-        graScore: Double?, captureFingerprint: String = "", sourceUrl: String = "", reviewJSON: String = "{}"
+        graScore: Double?, captureFingerprint: String = "", sourceUrl: String = "", reviewJSON: String = "{}",
+        canonicalTestKey: String = "", canonicalUnitKey: String = "",
+        sourceEntityId: String = "", attemptStatus: AttemptStatus = .active
     ) {
         self.id = id; self.practicedDate = practicedDate; self.taskType = taskType; self.testName = testName
         self.promptText = promptText; self.imagePaths = imagePaths
@@ -576,8 +627,35 @@ public struct WritingSubmission: Codable, Identifiable, Hashable, Sendable {
         self.bandOverall = bandOverall; self.trScore = trScore; self.ccScore = ccScore; self.lrScore = lrScore; self.graScore = graScore
         self.reviewJSON = reviewJSON
         self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
+        self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, practicedDate, taskType, testName, promptText, imagePaths, essayText, wordCount, durationSec
+        case status, bandOverall, trScore, ccScore, lrScore, graScore, reviewJSON, captureFingerprint, sourceUrl
+        case canonicalTestKey, canonicalUnitKey, sourceEntityId, attemptStatus
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.req(.id), practicedDate: try c.req(.practicedDate), taskType: try c.req(.taskType),
+            testName: try c.def(.testName, ""), promptText: try c.def(.promptText, ""),
+            imagePaths: try c.def(.imagePaths, []), essayText: try c.def(.essayText, ""),
+            wordCount: try c.def(.wordCount, 0), durationSec: try c.def(.durationSec, 0),
+            status: try c.def(.status, .submitted), bandOverall: try c.opt(.bandOverall),
+            trScore: try c.opt(.trScore), ccScore: try c.opt(.ccScore), lrScore: try c.opt(.lrScore),
+            graScore: try c.opt(.graScore), captureFingerprint: try c.def(.captureFingerprint, ""),
+            sourceUrl: try c.def(.sourceUrl, ""), reviewJSON: try c.def(.reviewJSON, "{}"),
+            canonicalTestKey: try c.def(.canonicalTestKey, ""), canonicalUnitKey: try c.def(.canonicalUnitKey, ""),
+            sourceEntityId: try c.def(.sourceEntityId, ""), attemptStatus: try c.def(.attemptStatus, .active)
+        )
+    }
+
+    public var isMock: Bool {
+        canonicalUnitKey.hasPrefix("mock:") || CanonicalTestIdentity.isMockWriting(sourceUrl: sourceUrl, captureFingerprint: captureFingerprint)
+    }
     public var decodedReview: WritingReviewPayload? { WritingReviewPayload.decode(from: reviewJSON) }
     internal static func decodeImagePaths(from json: String) -> [String] {
         guard !json.isEmpty && json != "[]" else { return [] }
@@ -600,6 +678,49 @@ public struct SpeakingSession: Codable, Identifiable, Hashable, Sendable {
     public var reviewJSON: String = "{}"
     public var captureFingerprint: String = ""
     public var sourceUrl: String = ""
+    public var canonicalTestKey: String = ""
+    public var canonicalUnitKey: String = ""
+    public var sourceEntityId: String = ""
+    public var attemptStatus: AttemptStatus = .active
+    public var coveredParts: [Int] = []
+
+    public init(
+        id: Int64, practicedDate: String, topicTitle: String, partScope: String = "",
+        status: SpeakingStatus = .graded, bandOverall: Double? = nil, fcScore: Double? = nil,
+        lrScore: Double? = nil, graScore: Double? = nil, pScore: Double? = nil,
+        reviewJSON: String = "{}", captureFingerprint: String = "", sourceUrl: String = "",
+        canonicalTestKey: String = "", canonicalUnitKey: String = "",
+        sourceEntityId: String = "", attemptStatus: AttemptStatus = .active,
+        coveredParts: [Int] = []
+    ) {
+        self.id = id; self.practicedDate = practicedDate; self.topicTitle = topicTitle; self.partScope = partScope
+        self.status = status; self.bandOverall = bandOverall; self.fcScore = fcScore
+        self.lrScore = lrScore; self.graScore = graScore; self.pScore = pScore
+        self.reviewJSON = reviewJSON; self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.canonicalTestKey = canonicalTestKey; self.canonicalUnitKey = canonicalUnitKey
+        self.sourceEntityId = sourceEntityId; self.attemptStatus = attemptStatus
+        self.coveredParts = coveredParts
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, practicedDate, topicTitle, partScope, status, bandOverall, fcScore, lrScore, graScore, pScore
+        case reviewJSON, captureFingerprint, sourceUrl, canonicalTestKey, canonicalUnitKey
+        case sourceEntityId, attemptStatus, coveredParts
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.req(.id), practicedDate: try c.req(.practicedDate), topicTitle: try c.req(.topicTitle),
+            partScope: try c.def(.partScope, ""), status: try c.def(.status, .graded),
+            bandOverall: try c.opt(.bandOverall), fcScore: try c.opt(.fcScore), lrScore: try c.opt(.lrScore),
+            graScore: try c.opt(.graScore), pScore: try c.opt(.pScore), reviewJSON: try c.def(.reviewJSON, "{}"),
+            captureFingerprint: try c.def(.captureFingerprint, ""), sourceUrl: try c.def(.sourceUrl, ""),
+            canonicalTestKey: try c.def(.canonicalTestKey, ""), canonicalUnitKey: try c.def(.canonicalUnitKey, ""),
+            sourceEntityId: try c.def(.sourceEntityId, ""), attemptStatus: try c.def(.attemptStatus, .active),
+            coveredParts: try c.def(.coveredParts, [])
+        )
+    }
 
     public var isGraded: Bool { status == .graded }
     public var decodedReview: SpeakingSessionReviewPayload? { SpeakingSessionReviewPayload.decode(from: reviewJSON) }
@@ -628,7 +749,7 @@ public struct SpeakingTurn: Codable, Identifiable, Hashable, Sendable {
     public var hasQuestionAudio: Bool { !questionAudioLocalPath.trimmed.isEmpty || !questionAudioUrl.trimmed.isEmpty }
     public var hasUserAudio: Bool { !userAudioLocalPath.trimmed.isEmpty || !userAudioUrl.trimmed.isEmpty }
     public var needsAgyReview: Bool { hasUserAudio && userTranscript.trimmed.isEmpty && decodedAnalysis == nil }
-    public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
+    public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey)?.lowercased() ?? "p\(part)#\(turnOrder)" }
     internal var audioStamp: PersistedSpeakingTurnStamp {
         PersistedSpeakingTurnStamp(
             userAudioUrl: userAudioUrl.trimmed, userAudioLocalPath: userAudioLocalPath.trimmed,
@@ -1329,18 +1450,42 @@ public struct CapturedObjectiveTestDraft: Codable, Hashable, Sendable {
     public var testName: String, practicedDate: String, rawScore: Int, bandScore: Double?, totalQuestions: Int
     public var partBreakdown: [String: Int], items: [CapturedQuestionDraft], notes: String
     public var captureFingerprint: String, sourceUrl: String, materials: [PracticeMaterialDraft]
+    public var sourceEntityId: String, isMock: Bool
 
     public init(
         skill: Skill, testName: String, practicedDate: String = DateFormatting.todayISODate(),
         rawScore: Int, bandScore: Double?, totalQuestions: Int? = nil, partBreakdown: [String: Int],
         items: [CapturedQuestionDraft], notes: String = "", captureFingerprint: String = "",
-        sourceUrl: String = "", materials: [PracticeMaterialDraft] = []
+        sourceUrl: String = "", materials: [PracticeMaterialDraft] = [],
+        sourceEntityId: String = "", isMock: Bool = false
     ) {
         self.skill = skill; self.testName = testName; self.practicedDate = practicedDate
         self.rawScore = rawScore; self.bandScore = bandScore; self.totalQuestions = totalQuestions ?? items.count
         self.partBreakdown = partBreakdown; self.items = items; self.notes = notes
         self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl; self.materials = materials
+        self.sourceEntityId = sourceEntityId; self.isMock = isMock
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case skill, testName, practicedDate, rawScore, bandScore, totalQuestions, partBreakdown, items, notes
+        case captureFingerprint, sourceUrl, materials, sourceEntityId, isMock
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let items = try c.def(.items, [CapturedQuestionDraft]())
+        self.init(
+            skill: try c.req(.skill), testName: try c.req(.testName),
+            practicedDate: try c.def(.practicedDate, DateFormatting.todayISODate()),
+            rawScore: try c.def(.rawScore, 0), bandScore: try c.opt(.bandScore),
+            totalQuestions: try c.opt(.totalQuestions) ?? items.count,
+            partBreakdown: try c.def(.partBreakdown, [:]), items: items,
+            notes: try c.def(.notes, ""), captureFingerprint: try c.def(.captureFingerprint, ""),
+            sourceUrl: try c.def(.sourceUrl, ""), materials: try c.def(.materials, []),
+            sourceEntityId: try c.def(.sourceEntityId, ""), isMock: try c.def(.isMock, false)
+        )
+    }
+
     public var resolvedTotalQuestions: Int { totalQuestions > 0 ? totalQuestions : items.count }
     public var isSingleSection: Bool { resolvedTotalQuestions < BandCalculator.fullTestMinimumQuestions || bandScore == nil }
 }
@@ -1349,23 +1494,44 @@ public struct CapturedWritingDraft: Codable, Hashable, Sendable {
     public var taskType: WritingTaskType, testName: String, promptText: String, essayText: String
     public var wordCount: Int, durationSec: Int, imageUrl: String, imagePath: String
     public var extraImageUrls: [String], extraImagePaths: [String], captureFingerprint: String, sourceUrl: String
+    public var sourceEntityId: String, isMock: Bool
 
     public init(
         taskType: WritingTaskType, testName: String, promptText: String, essayText: String,
         wordCount: Int, durationSec: Int = 0, imageUrl: String = "", imagePath: String = "",
-        captureFingerprint: String = "", sourceUrl: String = "", extraImageUrls: [String] = [], extraImagePaths: [String] = []
+        captureFingerprint: String = "", sourceUrl: String = "", extraImageUrls: [String] = [], extraImagePaths: [String] = [],
+        sourceEntityId: String = "", isMock: Bool = false
     ) {
         self.taskType = taskType; self.testName = testName; self.promptText = promptText; self.essayText = essayText
         self.wordCount = wordCount; self.durationSec = durationSec; self.imageUrl = imageUrl; self.imagePath = imagePath
         self.extraImageUrls = extraImageUrls; self.extraImagePaths = extraImagePaths
         self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.sourceEntityId = sourceEntityId; self.isMock = isMock
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case taskType, testName, promptText, essayText, wordCount, durationSec, imageUrl, imagePath
+        case extraImageUrls, extraImagePaths, captureFingerprint, sourceUrl, sourceEntityId, isMock
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            taskType: try c.req(.taskType), testName: try c.def(.testName, ""),
+            promptText: try c.def(.promptText, ""), essayText: try c.def(.essayText, ""),
+            wordCount: try c.def(.wordCount, 0), durationSec: try c.def(.durationSec, 0),
+            imageUrl: try c.def(.imageUrl, ""), imagePath: try c.def(.imagePath, ""),
+            captureFingerprint: try c.def(.captureFingerprint, ""), sourceUrl: try c.def(.sourceUrl, ""),
+            extraImageUrls: try c.def(.extraImageUrls, []), extraImagePaths: try c.def(.extraImagePaths, []),
+            sourceEntityId: try c.def(.sourceEntityId, ""), isMock: try c.def(.isMock, false)
+        )
     }
 }
 
 public struct PersistedSpeakingTurnStamp: Equatable, Hashable, Sendable {
     public var userAudioUrl: String = "", userAudioLocalPath: String = ""
     public var questionAudioUrl: String = "", questionAudioLocalPath: String = ""
-    private static func canonicalMediaURL(_ raw: String) -> String { AttachmentStore.canonicalRemoteURLKey(raw) ?? "" }
+    private static func canonicalMediaURL(_ raw: String) -> String { DatabaseManager.canonicalSpeakingAudioMatchKey(raw) }
 
     public func hasUserAudioChanged(comparedTo incoming: PersistedSpeakingTurnStamp) -> Bool {
         let inLocal = incoming.userAudioLocalPath.trimmed, exLocal = userAudioLocalPath.trimmed
@@ -1410,7 +1576,7 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
         self.userTranscript = userTranscript
     }
 
-    public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey) ?? "p\(part)#\(turnOrder)" }
+    public var normalizedMergeKey: String { DataDomainUtil.nonEmpty(sourceQuestionKey)?.lowercased() ?? "p\(part)#\(turnOrder)" }
     public var hasUserAudio: Bool { !userAudioLocalPath.trimmed.isEmpty || !userAudioUrl.trimmed.isEmpty }
     public var hasQuestionAudio: Bool { !questionAudioLocalPath.trimmed.isEmpty || !questionAudioUrl.trimmed.isEmpty }
     public var audioStamp: PersistedSpeakingTurnStamp {
@@ -1443,19 +1609,23 @@ public struct CapturedSpeakingQuestionDraft: Codable, Identifiable, Hashable, Se
 public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
     public var topicTitle: String, partScope: String, practicedDate: String
     public var questions: [CapturedSpeakingQuestionDraft], captureFingerprint: String, sourceUrl: String
+    public var sourceEntityId: String, isMock: Bool
 
     public init(
         topicTitle: String, partScope: String = "", practicedDate: String = DateFormatting.todayISODate(),
-        questions: [CapturedSpeakingQuestionDraft], captureFingerprint: String = "", sourceUrl: String = ""
+        questions: [CapturedSpeakingQuestionDraft], captureFingerprint: String = "", sourceUrl: String = "",
+        sourceEntityId: String = "", isMock: Bool = false
     ) {
         self.topicTitle = topicTitle; self.partScope = partScope; self.practicedDate = practicedDate
         self.questions = questions; self.captureFingerprint = captureFingerprint; self.sourceUrl = sourceUrl
+        self.sourceEntityId = sourceEntityId; self.isMock = isMock
     }
     public var recordedQuestionCount: Int { questions.filter(\.hasUserAudio).count }
 
     private enum CodingKeys: String, CodingKey {
         case questions, topicTitle = "topic_title", partScope = "part_scope", practicedDate = "practiced_date"
         case captureFingerprint = "capture_fingerprint", sourceUrl = "source_url"
+        case sourceEntityId = "source_entity_id", isMock = "is_mock"
     }
 
     public init(from decoder: Decoder) throws {
@@ -1464,7 +1634,8 @@ public struct CapturedSpeakingDraft: Codable, Hashable, Sendable {
             topicTitle: c.decStr(.topicTitle), partScope: c.decStr(.partScope),
             practicedDate: DataDomainUtil.nonEmpty(c.decStr(.practicedDate)) ?? DateFormatting.todayISODate(),
             questions: c.decLossy(CapturedSpeakingQuestionDraft.self, .questions),
-            captureFingerprint: c.decStr(.captureFingerprint), sourceUrl: c.decStr(.sourceUrl)
+            captureFingerprint: c.decStr(.captureFingerprint), sourceUrl: c.decStr(.sourceUrl),
+            sourceEntityId: c.decStr(.sourceEntityId), isMock: c.decBool(.isMock) ?? false
         )
     }
 }

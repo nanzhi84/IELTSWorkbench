@@ -6,6 +6,38 @@ public struct ObsCaptureAuditReport: Codable, Hashable, Sendable {
     public let total_runs_scanned, issue_count, parse_error_count, media_failed_count, incomplete_count, anomalous_count, regression_count: Int
     public let outcome_counts: [String: Int]
     public let issues: [ObsCaptureRunRecord]
+    public let duplicate_active_canonical_count: Int
+
+    public init(
+        total_runs_scanned: Int, issue_count: Int, parse_error_count: Int, media_failed_count: Int,
+        incomplete_count: Int, anomalous_count: Int, regression_count: Int,
+        outcome_counts: [String: Int], issues: [ObsCaptureRunRecord],
+        duplicate_active_canonical_count: Int = 0
+    ) {
+        self.total_runs_scanned = total_runs_scanned; self.issue_count = issue_count
+        self.parse_error_count = parse_error_count; self.media_failed_count = media_failed_count
+        self.incomplete_count = incomplete_count; self.anomalous_count = anomalous_count
+        self.regression_count = regression_count; self.outcome_counts = outcome_counts
+        self.issues = issues; self.duplicate_active_canonical_count = duplicate_active_canonical_count
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case total_runs_scanned, issue_count, parse_error_count, media_failed_count
+        case incomplete_count, anomalous_count, regression_count, outcome_counts, issues
+        case duplicate_active_canonical_count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            total_runs_scanned: try c.def(.total_runs_scanned, 0), issue_count: try c.def(.issue_count, 0),
+            parse_error_count: try c.def(.parse_error_count, 0), media_failed_count: try c.def(.media_failed_count, 0),
+            incomplete_count: try c.def(.incomplete_count, 0), anomalous_count: try c.def(.anomalous_count, 0),
+            regression_count: try c.def(.regression_count, 0), outcome_counts: try c.def(.outcome_counts, [:]),
+            issues: try c.def(.issues, []),
+            duplicate_active_canonical_count: try c.def(.duplicate_active_canonical_count, 0)
+        )
+    }
 }
 
 public struct ObsEntityCount: Codable, Hashable, Sendable {
@@ -624,12 +656,33 @@ extension DatabaseManager {
             ORDER BY ts DESC, id DESC LIMIT ?;
             """
             let issues = try conn.queryRows(issuesSQL, f.values, clampedLimit, cacheable: false, map: Self.readCaptureRunRow)
+            let dupActiveCanonicalSQL = """
+            SELECT (
+                (SELECT COUNT(*) FROM (
+                    SELECT 1 FROM practice_logs
+                    WHERE canonical_test_key != '' AND attempt_status = 'active'
+                    GROUP BY skill, canonical_test_key, canonical_unit_key HAVING COUNT(*) > 1
+                ))
+                + (SELECT COUNT(*) FROM (
+                    SELECT 1 FROM writing_submissions
+                    WHERE canonical_test_key != '' AND attempt_status = 'active'
+                    GROUP BY task_type, canonical_test_key, canonical_unit_key HAVING COUNT(*) > 1
+                ))
+                + (SELECT COUNT(*) FROM (
+                    SELECT 1 FROM speaking_sessions
+                    WHERE canonical_test_key != '' AND attempt_status = 'active'
+                    GROUP BY canonical_test_key, canonical_unit_key HAVING COUNT(*) > 1
+                ))
+            );
+            """
+            let duplicateActiveCanonical = Int((try? conn.queryInt64(dupActiveCanonicalSQL, cacheable: false)) ?? 0)
             return ObsCaptureAuditReport(
                 total_runs_scanned: totalScanned, issue_count: totalIssues,
                 parse_error_count: counts[ObsCaptureOutcome.parseError.rawValue, default: 0],
                 media_failed_count: counts[ObsCaptureOutcome.mediaFailed.rawValue, default: 0],
                 incomplete_count: counts[ObsCaptureOutcome.incomplete.rawValue, default: 0],
-                anomalous_count: anomalous, regression_count: regressions, outcome_counts: counts, issues: issues
+                anomalous_count: anomalous, regression_count: regressions, outcome_counts: counts, issues: issues,
+                duplicate_active_canonical_count: duplicateActiveCanonical
             )
         }
     }

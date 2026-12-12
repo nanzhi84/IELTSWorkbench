@@ -2,41 +2,32 @@ import Foundation
 
 public enum StudyClipSourceOrganizer {
     public static let unclassifiedDisplayName = "未归类来源"
-    private static let cambridgeWritingCodeRegex = DataDomainUtil.rx(
-        #"(?i)(?:剑(?:桥)?(?:雅(?:思)?)?\s*(\d+)\s+)?\bC(\d+)[-_\s]+T(\d+)[-_\s]+(?:Task\s*|T)([12])\b"#
-    )
-    private static let suiteAndSectionRegex = DataDomainUtil.rx(#"(?i)^(.*?)(?:^|\s+)(Part|Passage|Section|Task)\s*(\d+)\s*$"#)
+    private static let suiteAndSectionRegex = DataDomainUtil.rx(#"(?i)^(.*?)(?:^|\s+)(?:模考\s*·\s*)?(Part|Passage|Section|Task)\s*(\d+)\s*$"#)
+    private static let suiteMockSuffixRegex = DataDomainUtil.rx(#"^(.*?)(?:^|\s+)(?:模考|全套)\s*$"#)
 
     public static func formatDisplayName(for rawSourceTest: String) -> String {
         guard let trimmed = DataDomainUtil.nonEmpty(rawSourceTest) else { return unclassifiedDisplayName }
-        guard DataDomainUtil.hasDigitAfterC(trimmed) else { return trimmed }
-        if let fast = fastFormatCambridgeWritingCode(trimmed) { return fast }
-        let matches = DataDomainUtil.matches(cambridgeWritingCodeRegex, in: trimmed)
-        guard !matches.isEmpty else { return trimmed }
-        var result = trimmed
-        for m in matches.reversed() {
-            guard let wholeR = Range(m.range(at: 0), in: result),
-                  let book = DataDomainUtil.capture(m, 2, in: result),
-                  let test = DataDomainUtil.capture(m, 3, in: result),
-                  let task = DataDomainUtil.capture(m, 4, in: result)
-            else { continue }
-            result.replaceSubrange(wholeR, with: "剑\(book) Test \(test) Task \(task)")
+        let parsed = CanonicalTestIdentity.parseTestHeader(from: trimmed, skill: nil, allowWritingTaskStrip: true)
+        if let testTitle = parsed.canonicalTestTitle {
+            if let task = parsed.inlineTaskType {
+                let isMock = trimmed.contains("模考 ·") || trimmed.contains("模考·")
+                let label = isMock ? "\(CanonicalTestIdentity.mockDisplayLabel) · \(task.displayName)" : task.displayName
+                return "\(testTitle) \(label)"
+            }
+            if let part = parsed.sectionPart {
+                let lower = trimmed.lowercased()
+                let word = lower.contains("passage") ? "Passage" : "Part"
+                if let sub = parsed.subtitle, !sub.isEmpty {
+                    return "\(testTitle) \(word) \(part) · \(sub)"
+                }
+                return "\(testTitle) \(word) \(part)"
+            }
+            if parsed.isMock {
+                return "\(testTitle) \(CanonicalTestIdentity.mockDisplayLabel)"
+            }
+            return testTitle
         }
-        return result.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-
-    private static func fastFormatCambridgeWritingCode(_ trimmed: String) -> String? {
-        var copy = trimmed
-        return copy.withUTF8 { buf -> String? in
-            guard let start = DataDomainUtil.skipLeadingJianBookPrefix(buf),
-                  let parsed = DataDomainUtil.parseCompactCT(buf, from: start),
-                  let task = parsed.task,
-                  parsed.bookRange.count <= 2, parsed.testRange.count <= 2
-            else { return nil }
-            let book = String(decoding: UnsafeBufferPointer(rebasing: buf[parsed.bookRange]), as: UTF8.self)
-            let test = String(decoding: UnsafeBufferPointer(rebasing: buf[parsed.testRange]), as: UTF8.self)
-            return "剑\(book) Test \(test) Task \(task == .task1 ? "1" : "2")"
-        }
+        return trimmed
     }
 
     public static func buildSkillSourceGroups(from rawBuckets: [ClipSourceBucket]) -> [ClipSkillSourceGroup] {
@@ -138,6 +129,11 @@ public enum StudyClipSourceOrganizer {
 
     private static func parseSuiteAndSection(from displayName: String) -> (suiteKey: String, rank: Int?, num: Int?) {
         let trimmed = displayName.trimmed
+        if let m = DataDomainUtil.firstMatch(suiteMockSuffixRegex, in: trimmed),
+           let prefix = DataDomainUtil.capture(m, 1, in: trimmed, trimmed: true), !prefix.isEmpty
+        {
+            return (prefix.lowercased(), 0, 0)
+        }
         if let fast = fastParseSuiteAndSection(trimmed) { return fast }
         let mayEndDigit = trimmed.unicodeScalars.last.map {
             let v = $0.value
@@ -152,6 +148,10 @@ public enum StudyClipSourceOrganizer {
             let kind = kindRaw.lowercased()
             let spec = sectionKindSpecs.first { $0.key == kind }
             return (prefix.isEmpty ? (spec?.bare ?? "__bare_\(kind)__") : prefix.lowercased(), spec?.rank ?? 9, num)
+        }
+        let parsed = CanonicalTestIdentity.parseTestHeader(from: trimmed, skill: nil, allowWritingTaskStrip: true)
+        if let testTitle = parsed.canonicalTestTitle {
+            return (testTitle.lowercased(), parsed.sectionPart != nil ? 1 : 0, parsed.sectionPart ?? 0)
         }
         return ("topic::\(trimmed.lowercased())", nil, nil)
     }

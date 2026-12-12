@@ -602,7 +602,7 @@ public enum ObjectiveMaterialNormalizer {
             }
             return ParsedGroupComponents(
                 instruction: instruction, sharedStem: prompt, options: opts,
-                stemByQNum: Dictionary(uniqueKeysWithValues: cluster.map { ($0.qNum, prompt) })
+                stemByQNum: Dictionary(cluster.map { ($0.qNum, prompt) }, uniquingKeysWith: { first, _ in first })
             )
         case "gap_fill":
             return ParsedGroupComponents(

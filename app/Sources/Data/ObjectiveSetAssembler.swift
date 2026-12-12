@@ -11,6 +11,15 @@ internal struct CompactPartCounts: Sendable {
     @inline(__always) var isEmpty: Bool { mask == 0 && otherTotal == 0 }
     @inline(__always) var totalQuestionsSum: Int { Int(p1Total) + Int(p2Total) + Int(p3Total) + Int(p4Total) + Int(otherTotal) }
 
+    var coveredParts: Set<Int> {
+        var s = Set<Int>()
+        if (mask & 1) != 0 && p1Total > 0 { s.insert(1) }
+        if (mask & 2) != 0 && p2Total > 0 { s.insert(2) }
+        if (mask & 4) != 0 && p3Total > 0 { s.insert(3) }
+        if (mask & 8) != 0 && p4Total > 0 { s.insert(4) }
+        return s
+    }
+
     @inline(__always)
     private static func addSlot(_ c: inout Int32, _ t: inout Int32, _ mask: inout UInt8, _ bit: UInt8, _ correct: Int, _ total: Int) {
         c &+= Int32(correct); t &+= Int32(total); mask |= bit
@@ -90,6 +99,10 @@ internal struct WritingOfficialInput: Sendable {
     let testName: String
     let taskType: WritingTaskType
     let bandOverall: Double
+    var canonicalTestKey: String = ""
+    var canonicalUnitKey: String = ""
+    var sourceUrl: String = ""
+    var captureFingerprint: String = ""
 }
 
 internal struct SpeakingOfficialInput: Sendable {
@@ -98,6 +111,11 @@ internal struct SpeakingOfficialInput: Sendable {
     let topicTitle: String
     let partScope: String
     let bandOverall: Double
+    var coveredParts: Set<Int> = []
+    var canonicalTestKey: String = ""
+    var canonicalUnitKey: String = ""
+    var sourceUrl: String = ""
+    var captureFingerprint: String = ""
 }
 
 extension BandCalculator {
@@ -116,6 +134,11 @@ public enum ObjectiveSetAssembler {
     @inline(__always)
     private static func isLaterSubjective(_ lhs: SubjectiveCandidate, than rhs: SubjectiveCandidate) -> Bool {
         lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate : lhs.id > rhs.id
+    }
+
+    @inline(__always)
+    private static func isLaterRecord(_ lhs: OfficialBandRecord, than rhs: OfficialBandRecord) -> Bool {
+        lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate : lhs.logId > rhs.logId
     }
 
     @inline(__always)
@@ -143,12 +166,13 @@ public enum ObjectiveSetAssembler {
             if slots.contains(2) { ObjectiveSetAssembler.pickLatest(&p2, candidate) }
             if slots.contains(3) { ObjectiveSetAssembler.pickLatest(&p3, candidate) }
         }
-        @inline(__always) func complete() -> (band: Double, latest: SubjectiveCandidate)? {
+        @inline(__always) func complete() -> (band: Double, latest: SubjectiveCandidate, earliestDate: String)? {
             guard let s1 = p1, let s2 = p2, let s3 = p3 else { return nil }
             var latest = s1
             if ObjectiveSetAssembler.isLaterSubjective(s2, than: latest) { latest = s2 }
             if ObjectiveSetAssembler.isLaterSubjective(s3, than: latest) { latest = s3 }
-            return (BandCalculator.roundToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest)
+            let earliestDate = min(s1.practicedDate, min(s2.practicedDate, s3.practicedDate))
+            return (BandCalculator.roundToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest, earliestDate)
         }
     }
 
@@ -167,53 +191,26 @@ public enum ObjectiveSetAssembler {
             default: break
             }
         }
-        @inline(__always) func complete(for skill: Skill) -> (raw: Int, total: Int, latest: PartCandidate)? {
+        @inline(__always) func complete(for skill: Skill) -> (raw: Int, total: Int, latest: PartCandidate, earliestDate: String)? {
             guard let c1 = p1, let c2 = p2, let c3 = p3 else { return nil }
             var raw = c1.performance.correctCount + c2.performance.correctCount + c3.performance.correctCount
             var total = c1.performance.totalCount + c2.performance.totalCount + c3.performance.totalCount
             var latest = c1
+            var earliestDate = c1.log.practicedDate
             if ObjectiveSetAssembler.isLaterAttempt(c2.log, than: latest.log) { latest = c2 }
+            if c2.log.practicedDate < earliestDate { earliestDate = c2.log.practicedDate }
             if ObjectiveSetAssembler.isLaterAttempt(c3.log, than: latest.log) { latest = c3 }
+            if c3.log.practicedDate < earliestDate { earliestDate = c3.log.practicedDate }
             if skill == .listening {
                 guard let c4 = p4 else { return nil }
                 raw += c4.performance.correctCount
                 total += c4.performance.totalCount
                 if ObjectiveSetAssembler.isLaterAttempt(c4.log, than: latest.log) { latest = c4 }
+                if c4.log.practicedDate < earliestDate { earliestDate = c4.log.practicedDate }
             }
-            return (raw, total, latest)
+            return (raw, total, latest, earliestDate)
         }
     }
-
-    private static let genericFallbackNames: Set<String> = [
-        "ielts reading practice", "ielts listening practice", "ielts reading", "ielts listening", "阅读套题", "听力套题",
-    ]
-    private static let cnNumeralMap: [String: Int] = ["一": 1, "二": 2, "三": 3, "四": 4]
-    private static let englishSectionSuffixRegex = DataDomainUtil.rx(
-        #"(?:[\s\-_/·|:—–]*[\(（]\s*(?:passage|part|section|sec\.?|[ps])\s*([1-4])\s*[\)）]"#
-            + #"|(?:^|[\s\-_/·|:—–]+|(?<=\d))(?:passage|part|section|sec\.?)\s*([1-4])"#
-            + #"|(?:[\s\-_/·|:—–]+|(?<=\d))[ps]\s*([1-4]))$"#,
-        [.caseInsensitive]
-    )
-    private static let chineseSectionSuffixRegex = DataDomainUtil.rx(
-        #"(?:[\s\-_/·|:—–]*[\(（]\s*第\s*([1-4一二三四])\s*(?:篇|部分|节)\s*[\)）]|(?:^|[\s\-_/·|:—–]+|(?<=\d))第\s*([1-4一二三四])\s*(?:篇|部分|节))$"#
-    )
-    private static let trailingSkillWordRegex = DataDomainUtil.rx(
-        #"(?:[\s\-_/·|:—–]+(?:reading|listening|阅读|听力)|(?<=[\d\)）])(?:阅读|听力))$"#,
-        [.caseInsensitive]
-    )
-    private static let prefixedTestRegexes: [NSRegularExpression] = [
-        DataDomainUtil.rx(#"^(.+?)[\s\-_/·|—–]+(?:test|t)\s*(\d+)$"#, [.caseInsensitive]),
-        DataDomainUtil.rx(#"^((?:剑桥(?:雅思)?|剑雅|剑|cambridge(?:\s+ielts)?|c)\s*\d+)(?:test|t)\s*(\d+)$"#, [.caseInsensitive]),
-    ].compactMap { $0 }
-    private static let numberedSetRegex = DataDomainUtil.rx(
-        #"^(?:.+[\s\-_/·|—–]+)?(?:set|paper|exam|mock)\s*\d+$|^(?:.+[\s\-_/·|—–]*)?(?:模考|套题?)\s*\d+$|^(?:.+[\s\-_/·|—–]*)?第\s*\d+\s*套$"#,
-        [.caseInsensitive]
-    )
-    private static let compactPrefixNumberRegex = DataDomainUtil.rx(#"^(剑桥(?:雅思)?|剑雅|剑|c)\s*0*(\d+)\b"#, [.caseInsensitive])
-    private static let trailingNumberedSetKeyRegex = DataDomainUtil.rx(#"(set|paper|exam|mock|模考|套题?)\s*0*(\d+)$"#, [.caseInsensitive])
-    private static let chineseOrdinalSetKeyRegex = DataDomainUtil.rx(#"第\s*0*(\d+)\s*套$"#)
-    private static let separatorRunRegex = DataDomainUtil.rx(#"[-_/·|—–]+"#)
-    private static let separatorTrimSet = CharacterSet(charactersIn: " \t\n\r-_/·|:：—–")
 
     private static let parseCacheLock = UnfairLock()
     private static var parseCache: [ParseCacheKey: ParsedObjectiveTestName] = [:]
@@ -237,7 +234,12 @@ public enum ObjectiveSetAssembler {
         }
         let cacheKey = ParseCacheKey(raw: raw, skill: skill)
         if let cached = parseCacheLock.withLock({ parseCache[cacheKey] }) { return cached }
-        let parsed = computeParsedTestName(raw, skill: skill)
+        let resolved = CanonicalTestIdentity.resolveObjective(testName: raw, skill: skill)
+        let parsed = ParsedObjectiveTestName(
+            parentKey: (resolved.canonicalTestTitle != nil && !resolved.canonicalTestKey.isEmpty) ? resolved.canonicalTestKey : nil,
+            parentDisplayName: resolved.canonicalTestTitle,
+            sectionPart: resolved.sectionPart
+        )
         parseCacheLock.withLock {
             if parseCache.count >= maxParseCacheEntries { parseCache.removeAll(keepingCapacity: true) }
             parseCache[cacheKey] = parsed
@@ -245,187 +247,66 @@ public enum ObjectiveSetAssembler {
         return parsed
     }
 
-    private static func computeParsedTestName(_ raw: String, skill: Skill) -> ParsedObjectiveTestName {
-        if let fast = fastParseCambridgeTestName(raw, skill: skill) { return fast }
-        let validRange = validPartRange(for: skill)
-        var working = DataDomainUtil.collapseWhitespace(raw)
-        guard !working.isEmpty else {
-            return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: nil)
-        }
-        var parsedPart: Int?
-        working = stripTrailingSkillWord(trimSeparators(working))
-        if let v = working.unicodeScalars.last?.value, ((v >= 49 && v <= 52) || v == 41 || v == 0xFF09),
-           let (stripped, part) = stripTrailingSectionSuffix(working, regex: englishSectionSuffixRegex, validRange: validRange)
-        {
-            working = stripped; parsedPart = part
-        } else if working.contains("第"),
-                  let (stripped, part) = stripTrailingSectionSuffix(working, regex: chineseSectionSuffixRegex, validRange: validRange)
-        {
-            working = stripped; parsedPart = part
-        }
-        working = stripTrailingSkillWord(trimSeparators(working))
-        let candidate = DataDomainUtil.collapseWhitespace(trimSeparators(working))
-        guard !candidate.isEmpty, !genericFallbackNames.contains(candidate.lowercased()) else {
-            return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: parsedPart)
-        }
-        if let (prefix, rawTestNum) = extractPrefixedTest(from: candidate) {
-            let cleanPrefix = DataDomainUtil.collapseWhitespace(trimSeparators(prefix))
-            guard cleanPrefix.unicodeScalars.contains(where: {
-                CharacterSet.alphanumerics.contains($0) || (0x4E00...0x9FFF).contains($0.value)
-            }) else {
-                return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: parsedPart)
-            }
-            let num = Int(rawTestNum).map(String.init) ?? rawTestNum
-            return ParsedObjectiveTestName(
-                parentKey: "\(normalizeKeySegment(cleanPrefix)) test \(num)",
-                parentDisplayName: "\(cleanPrefix) Test \(num)", sectionPart: parsedPart
-            )
-        }
-        if let v = candidate.unicodeScalars.last?.value, ((v >= 48 && v <= 57) || v == 0x5957),
-           DataDomainUtil.firstMatch(numberedSetRegex, in: candidate) != nil
-        {
-            return ParsedObjectiveTestName(
-                parentKey: normalizeKeySegment(candidate), parentDisplayName: candidate, sectionPart: parsedPart
-            )
-        }
-        return ParsedObjectiveTestName(parentKey: nil, parentDisplayName: nil, sectionPart: parsedPart)
-    }
-
-    private static func fastParseCambridgeTestName(_ raw: String, skill: Skill) -> ParsedObjectiveTestName? {
-        let validRange = validPartRange(for: skill)
-        var rawCopy = raw
-        return rawCopy.withUTF8 { bytes -> ParsedObjectiveTestName? in
-            let n = bytes.count
-            guard n >= 5 else { return nil }
-            var i = 0, end = n
-            while i < end && bytes[i] == 0x20 { i += 1 }
-            while end > i && bytes[end - 1] == 0x20 { end -= 1 }
-            guard i < end else { return nil }
-
-            @inline(__always) func skipSpaces() { while i < end && bytes[i] == 0x20 { i += 1 } }
-            @inline(__always) func match3(_ a: UInt8, _ b: UInt8, _ c: UInt8) -> Bool {
-                end - i >= 3 && bytes[i] == a && bytes[i + 1] == b && bytes[i + 2] == c
-            }
-            @inline(__always) func readUpTo3Digits() -> (value: Int, start: Int)? {
-                let start = i
-                var value = 0
-                while i < end && DataDomainUtil.isASCIIDigit(bytes[i]) {
-                    value = value * 10 + Int(bytes[i] - 0x30)
-                    i += 1
-                    if i - start > 3 { return nil }
-                }
-                return i > start ? (value, start) : nil
-            }
-
-            let prefixTag: String
-            var rejectLeadingZero = false
-            let prefixStart = i
-            if match3(0xE5, 0x89, 0x91) {
-                i += 3
-                if match3(0xE9, 0x9B, 0x85) { i += 3; prefixTag = "剑雅" }
-                else if match3(0xE6, 0xA1, 0xA5) {
-                    i += 3
-                    if end - i >= 6 && bytes[i] == 0xE9 && bytes[i + 1] == 0x9B && bytes[i + 2] == 0x85
-                        && bytes[i + 3] == 0xE6 && bytes[i + 4] == 0x80 && bytes[i + 5] == 0x9D
-                    {
-                        i += 6
-                        prefixTag = "剑桥雅思"
-                    } else { prefixTag = "剑桥" }
-                } else { prefixTag = "剑" }
-            } else if (bytes[i] | 0x20) == 0x63 {
-                if end - i >= 9 && DataDomainUtil.matchASCIIWord(bytes, at: i, lower: "cambridge") {
-                    i += 9
-                    guard i + 1 < end && bytes[i] == 0x20 && bytes[i + 1] != 0x20 else { return nil }
-                    i += 1
-                    prefixTag = "cambridge "
-                    rejectLeadingZero = true
-                } else {
-                    i += 1
-                    prefixTag = "c"
-                }
-            } else { return nil }
-
-            guard let book = readUpTo3Digits(), !(rejectLeadingZero && bytes[book.start] == 0x30) else { return nil }
-            let prefixEnd = i
-            guard i < end && bytes[i] == 0x20 else { return nil }
-            skipSpaces()
-            guard end - i >= 4 && DataDomainUtil.matchASCIIWord(bytes, at: i, lower: "test") else { return nil }
-            i += 4
-            skipSpaces()
-            guard let test = readUpTo3Digits() else { return nil }
-
-            var sectionPart: Int? = nil
-            if i < end {
-                guard bytes[i] == 0x20 else { return nil }
-                skipSpaces()
-                if end - i >= 4 && DataDomainUtil.matchASCIIWord(bytes, at: i, lower: "part") { i += 4 }
-                else if end - i >= 7 && DataDomainUtil.matchASCIIWord(bytes, at: i, lower: "passage") { i += 7 }
-                else if end - i >= 7 && DataDomainUtil.matchASCIIWord(bytes, at: i, lower: "section") { i += 7 }
-                else if end - i == 2 && ((bytes[i] | 0x20) == 0x70 || (bytes[i] | 0x20) == 0x73) { i += 1 }
-                else { return nil }
-                skipSpaces()
-                guard i + 1 == end, bytes[i] >= 0x31 && bytes[i] <= 0x34 else { return nil }
-                let part = Int(bytes[i] - 0x30)
-                guard validRange.contains(part) else { return nil }
-                sectionPart = part
-            }
-
-            let cleanPrefix = String(decoding: UnsafeBufferPointer(rebasing: bytes[prefixStart..<prefixEnd]), as: UTF8.self)
-            return ParsedObjectiveTestName(
-                parentKey: "\(prefixTag)\(book.value) test \(test.value)",
-                parentDisplayName: "\(cleanPrefix) Test \(test.value)", sectionPart: sectionPart
-            )
-        }
-    }
-
     internal static func resolveOfficialRecords(
         logs: [PracticeLog], compactItemParts: CompactItemPartsTable,
         writingSubmissions: [WritingOfficialInput] = [], speakingSessions: [SpeakingOfficialInput] = []
     ) throws -> [OfficialBandRecord] {
-        var directRecords: [OfficialBandRecord] = []
-        directRecords.reserveCapacity(logs.count + writingSubmissions.count + speakingSessions.count)
-        var fullObjectiveLogs: [(skill: Skill, testName: String, practicedDate: String)] = []
-        var groupedParts = [GroupKey: PartSlotGroup](minimumCapacity: min(logs.count, 64))
-        var groupedWriting: [String: WritingTaskSlotGroup] = [:]
-        var groupedSpeaking: [String: SpeakingPartSlotGroup] = [:]
-        var fullSpeakingMaxDateByKey: [String: String] = [:]
-        var localParseCache = [ParseCacheKey: ParsedObjectiveTestName](minimumCapacity: min(logs.count, 128))
-        var newlyParsed: [(ParseCacheKey, ParsedObjectiveTestName)] = []
+        // Keyed canonical records guarantee at most 1 OfficialBandRecord per (skill, canonicalTestKey).
+        var canonicalRecordsByKey: [GroupKey: OfficialBandRecord] = [:]
+        var unkeyedRecords: [OfficialBandRecord] = []
+        var fullObjectiveDateByKey: [GroupKey: String] = [:]
+        var groupedParts: [GroupKey: PartSlotGroup] = [:]
+
+        var mockWritingGroups: [String: WritingTaskSlotGroup] = [:]
+        var practiceWritingGroups: [String: WritingTaskSlotGroup] = [:]
+        var speakingPartialGroups: [String: SpeakingPartSlotGroup] = [:]
+        var fullSpeakingDateByKey: [String: String] = [:]
 
         @inline(__always)
-        func resolveName(_ raw: String, skill: Skill) -> ParsedObjectiveTestName {
-            let key = ParseCacheKey(raw: raw, skill: skill)
-            if let local = localParseCache[key] { return local }
-            let resolved: ParsedObjectiveTestName
-            if let fast = fastParseCambridgeTestName(raw, skill: skill) { resolved = fast }
-            else if let globalHit = parseCacheLock.withLock({ parseCache[key] }) { resolved = globalHit }
-            else {
-                resolved = computeParsedTestName(raw, skill: skill)
-                newlyParsed.append((key, resolved))
+        func upsertCanonical(_ rec: OfficialBandRecord, key: GroupKey) {
+            if let existing = canonicalRecordsByKey[key] {
+                if isLaterRecord(rec, than: existing) { canonicalRecordsByKey[key] = rec }
+            } else {
+                canonicalRecordsByKey[key] = rec
             }
-            localParseCache[key] = resolved
-            return resolved
         }
 
-        @inline(__always)
-        func appendRecord(id: Int64, practicedDate: String, skill: Skill, band: Double, title: String, isAssembled: Bool = false) {
-            directRecords.append(OfficialBandRecord(
-                logId: id, practicedDate: practicedDate, skill: skill, bandScore: band, testName: title, isAssembled: isAssembled
-            ))
-        }
-        @inline(__always)
-        func recordMaxDate(_ dict: inout [String: String], key: String, date: String) {
-            if dict[key].map({ date > $0 }) ?? true { dict[key] = date }
-        }
+        // 1. Listening & Reading
+        for log in logs where (log.skill == .listening || log.skill == .reading) && log.attemptStatus == .active {
+            let compact = compactItemParts.counts(forLogId: log.id)
+            let covered = compact?.coveredParts ?? Set(log.coveredParts)
+            let parsedName = parseTestName(log.testName, skill: log.skill)
+            let canonKey: String = {
+                if !log.canonicalTestKey.isEmpty { return log.canonicalTestKey }
+                if let pk = parsedName.parentKey { return pk }
+                let r = CanonicalTestIdentity.resolveObjective(
+                    testName: log.testName, skill: log.skill, totalQuestions: log.totalQuestions,
+                    coveredParts: covered, bandScore: log.bandScore,
+                    sourceEntityId: log.sourceEntityId, sourceUrl: log.sourceUrl,
+                    captureFingerprint: log.captureFingerprint
+                )
+                return r.canonicalTestKey
+            }()
 
-        for log in logs where log.skill == .listening || log.skill == .reading {
             if !log.isSingleSectionDrill {
                 guard let band = log.officialBandScore else { continue }
-                appendRecord(id: log.id, practicedDate: log.practicedDate, skill: log.skill, band: band, title: log.testName)
-                fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate))
+                let displayTitle = parsedName.parentDisplayName ?? log.testName
+                let rec = OfficialBandRecord(
+                    logId: log.id, practicedDate: log.practicedDate, skill: log.skill,
+                    bandScore: band, testName: displayTitle, isAssembled: false
+                )
+                if !canonKey.isEmpty {
+                    let gk = GroupKey(skill: log.skill, parentKey: canonKey)
+                    upsertCanonical(rec, key: gk)
+                    if fullObjectiveDateByKey[gk].map({ log.practicedDate > $0 }) ?? true {
+                        fullObjectiveDateByKey[gk] = log.practicedDate
+                    }
+                } else {
+                    unkeyedRecords.append(rec)
+                }
                 continue
             }
-            let parsedName = resolveName(log.testName, skill: log.skill)
+
             guard let parentKey = parsedName.parentKey, let parentDisplayName = parsedName.parentDisplayName else { continue }
             let groupKey = GroupKey(skill: log.skill, parentKey: parentKey)
             let maxPart = log.skill == .listening ? 4 : 3
@@ -435,7 +316,7 @@ public enum ObjectiveSetAssembler {
                 )
             }
             var matchedCompact = false
-            if let compact = compactItemParts.counts(forLogId: log.id), compact.mask != 0 {
+            if let compact, compact.mask != 0 {
                 for part in 1...maxPart {
                     if let perf = compact.performance(forPart: part), perf.totalCount > 0 {
                         matchedCompact = true; recordPart(perf)
@@ -447,94 +328,132 @@ public enum ObjectiveSetAssembler {
             }
         }
 
-        for sub in writingSubmissions {
-            guard let band = DataDomainUtil.clampedBand(sub.bandOverall) else { continue }
-            let parsed = ReviewRecordHierarchy.parseTestIdentity(from: sub.testName, allowWritingTaskStrip: true)
-            if let canonicalTest = parsed.canonicalTestTitle {
-                let key = canonicalTest.lowercased()
-                let taskType = parsed.inlineTaskType ?? sub.taskType
-                groupedWriting[key, default: WritingTaskSlotGroup()].update(
-                    taskType: taskType,
-                    with: SubjectiveCandidate(id: sub.id, practicedDate: sub.practicedDate, band: band, displayTitle: canonicalTest)
-                )
-                continue
-            }
-            appendRecord(id: sub.id, practicedDate: sub.practicedDate, skill: .writing, band: band, title: sub.testName)
-        }
-
-        for sess in speakingSessions {
-            guard let band = DataDomainUtil.clampedBand(sess.bandOverall) else { continue }
-            let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: sess.topicTitle, partScope: sess.partScope)
-            if let canonicalTest = parsed.canonicalTestTitle {
-                let key = canonicalTest.lowercased()
-                if parsed.isPartialTest {
-                    groupedSpeaking[key, default: SpeakingPartSlotGroup()].update(
-                        slots: parsed.partSlots,
-                        with: SubjectiveCandidate(id: sess.id, practicedDate: sess.practicedDate, band: band, displayTitle: canonicalTest)
-                    )
-                    continue
-                }
-                recordMaxDate(&fullSpeakingMaxDateByKey, key: key, date: sess.practicedDate)
-            }
-            appendRecord(id: sess.id, practicedDate: sess.practicedDate, skill: .speaking, band: band, title: sess.topicTitle)
-        }
-
-        var fullTestMaxDateByGroup: [GroupKey: String] = [:]
-        var fullTestMapBuilt = false
-        var combined = directRecords
-        let extraCapacity = groupedParts.count + groupedWriting.count + groupedSpeaking.count
-        if extraCapacity > 0 { combined.reserveCapacity(directRecords.count + extraCapacity) }
-        func appendAssembled(id: Int64, practicedDate: String, skill: Skill, band: Double, title: String) {
-            combined.append(OfficialBandRecord(
-                logId: id, practicedDate: practicedDate, skill: skill, bandScore: band, testName: title, isAssembled: true
-            ))
-        }
-
+        // Assemble objective single-part sets with anti-Frankenstein & deduplication against full mocks
         for (groupKey, slots) in groupedParts {
             guard let completed = slots.complete(for: groupKey.skill),
                   completed.total >= BandCalculator.fullTestMinimumQuestions else { continue }
-            if !fullTestMapBuilt && !fullObjectiveLogs.isEmpty {
-                fullTestMapBuilt = true
-                fullTestMaxDateByGroup.reserveCapacity(fullObjectiveLogs.count)
-                for item in fullObjectiveLogs {
-                    if let pk = resolveName(item.testName, skill: item.skill).parentKey {
-                        let fk = GroupKey(skill: item.skill, parentKey: pk)
-                        if fullTestMaxDateByGroup[fk].map({ item.practicedDate > $0 }) ?? true { fullTestMaxDateByGroup[fk] = item.practicedDate }
-                    }
-                }
+            if let fullDate = fullObjectiveDateByKey[groupKey] {
+                // Only supersede an existing full mock if ALL component parts are strictly newer than the full mock!
+                guard completed.earliestDate > fullDate else { continue }
             }
-            if let existing = fullTestMaxDateByGroup[groupKey], existing >= completed.latest.log.practicedDate { continue }
             guard let band = try BandCalculator.fullTestBandScore(
                 skill: groupKey.skill, rawScore: completed.raw, totalQuestions: completed.total
             ) else { continue }
-            appendAssembled(
-                id: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
-                skill: groupKey.skill, band: band, title: completed.latest.displayParent
+            let assembled = OfficialBandRecord(
+                logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
+                skill: groupKey.skill, bandScore: band, testName: completed.latest.displayParent, isAssembled: true
             )
+            // Replaces any older full mock record for the same (skill, canonicalTestKey) so count is strictly 1
+            canonicalRecordsByKey[groupKey] = assembled
         }
-        for (_, slots) in groupedWriting {
-            if let c = slots.complete() {
-                appendAssembled(
-                    id: c.latest.id, practicedDate: c.latest.practicedDate,
-                    skill: .writing, band: c.band, title: c.latest.displayTitle
+
+        // 2. Writing (pair mock:task1+mock:task2 separately from task1+task2, then deduplicate to 1 per canonicalTestKey)
+        for sub in writingSubmissions {
+            guard let band = DataDomainUtil.clampedBand(sub.bandOverall) else { continue }
+            let isMockHint = sub.canonicalUnitKey.hasPrefix("mock:")
+                || CanonicalTestIdentity.isMockWriting(sourceUrl: sub.sourceUrl, captureFingerprint: sub.captureFingerprint)
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: sub.testName, taskType: sub.taskType, isMockHint: isMockHint,
+                sourceUrl: sub.sourceUrl, captureFingerprint: sub.captureFingerprint
+            )
+            let canonTestKey = !sub.canonicalTestKey.isEmpty ? sub.canonicalTestKey : resolved.canonicalTestKey
+            if let canonicalTitle = resolved.canonicalTestTitle, !canonTestKey.isEmpty {
+                let candidate = SubjectiveCandidate(id: sub.id, practicedDate: sub.practicedDate, band: band, displayTitle: canonicalTitle)
+                let effectiveTask = resolved.inlineTaskType ?? sub.taskType
+                if resolved.isMock {
+                    mockWritingGroups[canonTestKey, default: WritingTaskSlotGroup()].update(taskType: effectiveTask, with: candidate)
+                } else {
+                    practiceWritingGroups[canonTestKey, default: WritingTaskSlotGroup()].update(taskType: effectiveTask, with: candidate)
+                }
+            } else {
+                let rec = OfficialBandRecord(
+                    logId: sub.id, practicedDate: sub.practicedDate, skill: .writing,
+                    bandScore: band, testName: sub.testName, isAssembled: false
                 )
+                if !canonTestKey.isEmpty {
+                    upsertCanonical(rec, key: GroupKey(skill: .writing, parentKey: canonTestKey))
+                } else {
+                    unkeyedRecords.append(rec)
+                }
             }
         }
-        for (key, slots) in groupedSpeaking {
-            if let c = slots.complete(), fullSpeakingMaxDateByKey[key].map({ $0 < c.latest.practicedDate }) ?? true {
-                appendAssembled(
-                    id: c.latest.id, practicedDate: c.latest.practicedDate,
-                    skill: .speaking, band: c.band, title: c.latest.displayTitle
+
+        let allWritingKeys = Set(mockWritingGroups.keys).union(practiceWritingGroups.keys)
+        for key in allWritingKeys {
+            let mockComplete = mockWritingGroups[key]?.complete()
+            let practiceComplete = practiceWritingGroups[key]?.complete()
+            let chosen: (band: Double, latest: SubjectiveCandidate)?
+            switch (mockComplete, practiceComplete) {
+            case let (m?, p?):
+                if m.latest.practicedDate != p.latest.practicedDate {
+                    chosen = m.latest.practicedDate > p.latest.practicedDate ? m : p
+                } else {
+                    // Prefer mock set on tie
+                    chosen = m
+                }
+            case let (m?, nil): chosen = m
+            case let (nil, p?): chosen = p
+            case (nil, nil): chosen = nil
+            }
+            if let c = chosen {
+                canonicalRecordsByKey[GroupKey(skill: .writing, parentKey: key)] = OfficialBandRecord(
+                    logId: c.latest.id, practicedDate: c.latest.practicedDate,
+                    skill: .writing, bandScore: c.band, testName: c.latest.displayTitle, isAssembled: true
                 )
             }
         }
 
-        if !newlyParsed.isEmpty {
-            parseCacheLock.withLock {
-                if parseCache.count + newlyParsed.count >= maxParseCacheEntries { parseCache.removeAll(keepingCapacity: true) }
-                for (k, v) in newlyParsed { parseCache[k] = v }
+        // 3. Speaking (structural part coverage, seasonal partial gating, anti-Frankenstein, deduplication)
+        for sess in speakingSessions {
+            guard let band = DataDomainUtil.clampedBand(sess.bandOverall) else { continue }
+            let resolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: sess.topicTitle, partScope: sess.partScope, coveredParts: sess.coveredParts,
+                sourceUrl: sess.sourceUrl, captureFingerprint: sess.captureFingerprint
+            )
+            let canonTestKey = !sess.canonicalTestKey.isEmpty ? sess.canonicalTestKey : resolved.canonicalTestKey
+            let slots = resolved.coveredParts
+            let isPartial = !slots.isEmpty && slots.count < 3
+            if isPartial {
+                // Only named multi-part tests assemble across Part 1 + Part 2 + Part 3; partial seasonal drills are gated out of full official band
+                if let canonicalTitle = resolved.canonicalTestTitle, !canonTestKey.isEmpty {
+                    speakingPartialGroups[canonTestKey, default: SpeakingPartSlotGroup()].update(
+                        slots: slots,
+                        with: SubjectiveCandidate(id: sess.id, practicedDate: sess.practicedDate, band: band, displayTitle: canonicalTitle)
+                    )
+                }
+                continue
+            }
+            // Full 3-part mock (or manual un-scoped full-band row with 0 turns and empty partScope)
+            let displayTitle = resolved.canonicalTestTitle ?? sess.topicTitle
+            let rec = OfficialBandRecord(
+                logId: sess.id, practicedDate: sess.practicedDate, skill: .speaking,
+                bandScore: band, testName: displayTitle, isAssembled: false
+            )
+            if !canonTestKey.isEmpty {
+                upsertCanonical(rec, key: GroupKey(skill: .speaking, parentKey: canonTestKey))
+                if fullSpeakingDateByKey[canonTestKey].map({ sess.practicedDate > $0 }) ?? true {
+                    fullSpeakingDateByKey[canonTestKey] = sess.practicedDate
+                }
+            } else {
+                unkeyedRecords.append(rec)
             }
         }
+
+        for (key, slots) in speakingPartialGroups {
+            guard let completed = slots.complete() else { continue }
+            if let fullDate = fullSpeakingDateByKey[key] {
+                guard completed.earliestDate > fullDate else { continue }
+            }
+            canonicalRecordsByKey[GroupKey(skill: .speaking, parentKey: key)] = OfficialBandRecord(
+                logId: completed.latest.id, practicedDate: completed.latest.practicedDate,
+                skill: .speaking, bandScore: completed.band, testName: completed.latest.displayTitle, isAssembled: true
+            )
+        }
+
+        var combined: [OfficialBandRecord] = []
+        combined.reserveCapacity(canonicalRecordsByKey.count + unkeyedRecords.count)
+        combined.append(contentsOf: canonicalRecordsByKey.values)
+        combined.append(contentsOf: unkeyedRecords)
 
         @inline(__always) func skillRank(_ s: Skill) -> Int {
             switch s { case .listening: return 0; case .reading: return 1; case .writing: return 2; case .speaking: return 3 }
@@ -560,63 +479,5 @@ public enum ObjectiveSetAssembler {
     @inline(__always)
     private static func isLaterAttempt(_ lhs: PracticeLog, than rhs: PracticeLog) -> Bool {
         lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate : lhs.id > rhs.id
-    }
-
-    private static func stripTrailingSectionSuffix(
-        _ text: String, regex: NSRegularExpression?, validRange: ClosedRange<Int>
-    ) -> (String, Int)? {
-        guard let match = DataDomainUtil.firstMatch(regex, in: text), let fullRange = Range(match.range, in: text) else { return nil }
-        for idx in 1..<match.numberOfRanges {
-            if let tok = DataDomainUtil.capture(match, idx, in: text, trimmed: true),
-               let part = cnNumeralMap[tok] ?? Int(tok), validRange.contains(part)
-            { return (String(text[..<fullRange.lowerBound]), part) }
-        }
-        return nil
-    }
-
-    private static func extractPrefixedTest(from text: String) -> (String, String)? {
-        guard let lastByte = text.utf8.last, DataDomainUtil.isASCIIDigit(lastByte),
-              text.utf8.contains(where: { $0 == 116 || $0 == 84 }) else { return nil }
-        for regex in prefixedTestRegexes {
-            if let m = DataDomainUtil.firstMatch(regex, in: text),
-               let p1 = DataDomainUtil.capture(m, 1, in: text), let p2 = DataDomainUtil.capture(m, 2, in: text)
-            { return (p1, p2) }
-        }
-        return nil
-    }
-
-    private static func stripTrailingSkillWord(_ text: String) -> String {
-        guard let v = text.unicodeScalars.last?.value, v == 103 || v == 71 || v == 0x8BFB || v == 0x529B,
-              let match = DataDomainUtil.firstMatch(trailingSkillWordRegex, in: text),
-              let swiftRange = Range(match.range, in: text) else { return text }
-        let withoutSkill = trimSeparators(String(text[..<swiftRange.lowerBound]))
-        return withoutSkill.isEmpty ? text : withoutSkill
-    }
-
-    private static func normalizeKeySegment(_ text: String) -> String {
-        let lower = text.lowercased()
-        let needsSep = lower.unicodeScalars.contains {
-            let v = $0.value
-            return v == 45 || v == 95 || v == 47 || v == 124 || v == 0x00B7 || v == 0x2014 || v == 0x2013
-        }
-        var collapsed = DataDomainUtil.collapseWhitespace(
-            needsSep ? DataDomainUtil.replaceMatches(separatorRunRegex, in: lower, with: " ") : lower
-        )
-        if let first = collapsed.unicodeScalars.first?.value, first == 99 || first == 0x5251 {
-            collapsed = DataDomainUtil.replaceMatches(compactPrefixNumberRegex, in: collapsed, with: "$1$2")
-        }
-        if let lastByte = collapsed.utf8.last, DataDomainUtil.isASCIIDigit(lastByte) {
-            collapsed = DataDomainUtil.replaceMatches(trailingNumberedSetKeyRegex, in: collapsed, with: "$1 $2")
-        }
-        if collapsed.unicodeScalars.last?.value == 0x5957 {
-            collapsed = DataDomainUtil.replaceMatches(chineseOrdinalSetKeyRegex, in: collapsed, with: "第$1套")
-        }
-        return DataDomainUtil.collapseWhitespace(collapsed)
-    }
-
-    private static func trimSeparators(_ text: String) -> String {
-        guard let first = text.unicodeScalars.first, let last = text.unicodeScalars.last,
-              separatorTrimSet.contains(first) || separatorTrimSet.contains(last) else { return text }
-        return text.trimmingCharacters(in: separatorTrimSet)
     }
 }

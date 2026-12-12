@@ -3,14 +3,22 @@ import Foundation
 public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
     public let canonicalFingerprint, canonicalTestKey, contentDigest, canonicalSourceURL: String
     public let authoritativeRecordKey: String?
+    public let canonicalUnitKey: String
+    public let sourceEntityId: String
     public var hasAuthoritativeId: Bool { authoritativeRecordKey != nil }
+    public var canonicalCompositeKey: String {
+        guard !canonicalTestKey.isEmpty else { return "" }
+        return canonicalUnitKey.isEmpty ? canonicalTestKey : "\(canonicalTestKey)|\(canonicalUnitKey)"
+    }
 
     public init(
         canonicalFingerprint: String, authoritativeRecordKey: String?,
-        canonicalTestKey: String, contentDigest: String, canonicalSourceURL: String
+        canonicalTestKey: String, contentDigest: String, canonicalSourceURL: String,
+        canonicalUnitKey: String = "", sourceEntityId: String = ""
     ) {
         self.canonicalFingerprint = canonicalFingerprint; self.authoritativeRecordKey = authoritativeRecordKey
         self.canonicalTestKey = canonicalTestKey; self.contentDigest = contentDigest; self.canonicalSourceURL = canonicalSourceURL
+        self.canonicalUnitKey = canonicalUnitKey; self.sourceEntityId = sourceEntityId
     }
 
     private static let authoritativeIdKinds: Set<String> = ["result", "report", "note", "record", "exam", "attempt"]
@@ -19,11 +27,14 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         "practice", "test", "mock", "newmock", "paper", "practical", "end", "lyric",
         "part1", "part2", "part3", "part23", "task1", "task2", "null", "undefined",
     ]
-    private static let authoritativeQueryKeys: [String] = [
+    private static let strongAuthoritativeQueryKeys: [String] = [
         "testResultId", "test_result_id", "resultId", "result_id",
         "reportId", "report_id", "recordId", "record_id",
         "examId", "exam_id", "attemptId", "attempt_id",
-        "writingNoteId", "writing_note_id", "test",
+        "writingNoteId", "writing_note_id",
+    ]
+    private static let authoritativeTestQueryRouteTokens: [String] = [
+        "/result", "/report", "/answer", "/analysis", "/detail",
     ]
     private static let authoritativePathSegments: Set<String> = ["report", "result", "analysis", "detail"]
     private static let volatileQueryParams: Set<String> = [
@@ -95,13 +106,25 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         return norm
     }
 
-    private static func skillMatches(_ token: Substring, expected: Skill) -> Bool {
-        switch expected {
-        case .listening: return token == "listening" || token == "listen"
-        case .reading: return token == "reading" || token == "read"
-        case .writing: return token == "writing" || token == "write"
-        case .speaking: return token == "speaking" || token == "speak"
+    private static func isValidTestResultQueryToken(_ raw: String?) -> String? {
+        guard let tok = validAttemptToken(raw), tok.utf8.count >= 5,
+              tok.utf8.allSatisfy({ DataDomainUtil.isASCIIDigit($0) })
+        else { return nil }
+        return tok
+    }
+
+    private static func skillFromToken(_ token: Substring) -> Skill? {
+        switch token {
+        case "listening", "listen": return .listening
+        case "reading", "read": return .reading
+        case "writing", "write": return .writing
+        case "speaking", "speak": return .speaking
+        default: return nil
         }
+    }
+
+    private static func skillMatches(_ token: Substring, expected: Skill) -> Bool {
+        skillFromToken(token) == expected
     }
 
     public static func authoritativeIdFromFingerprint(_ fingerprint: String, expectedSkill: Skill?) -> String? {
@@ -115,16 +138,23 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
 
     public static func authoritativeIdFromURL(_ sourceUrl: String) -> String? {
         guard let trimmed = DataDomainUtil.nonEmpty(sourceUrl), let comps = URLComponents(string: trimmed) else { return nil }
+        let lowerPath = comps.path.lowercased()
         if let items = comps.queryItems {
-            for key in authoritativeQueryKeys {
+            for key in strongAuthoritativeQueryKeys {
                 if let val = items.first(where: { $0.name.caseInsensitiveCompare(key) == .orderedSame })?.value,
                    let tok = validAttemptToken(val)
                 {
                     return tok
                 }
             }
+            if authoritativeTestQueryRouteTokens.contains(where: lowerPath.contains),
+               let val = items.first(where: { $0.name.caseInsensitiveCompare("test") == .orderedSame })?.value,
+               let tok = isValidTestResultQueryToken(val)
+            {
+                return tok
+            }
         }
-        let segs = comps.path.split(separator: "/").map { String($0).lowercased() }
+        let segs = lowerPath.split(separator: "/").map(String.init)
         if segs.count >= 2 {
             for idx in 0..<(segs.count - 1) where authoritativePathSegments.contains(segs[idx]) {
                 if let tok = validAttemptToken(segs[idx + 1]) { return tok }
@@ -141,7 +171,16 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         fingerprint: String, sourceUrl: String, skill: Skill, taskType: WritingTaskType? = nil
     ) -> String? {
         guard let id = authoritativeId(fingerprint: fingerprint, sourceUrl: sourceUrl, skill: skill) else { return nil }
-        if skill == .writing, let task = taskType { return "writing:rec:\(id):\(task.rawValue)" }
+        if skill == .writing {
+            if let task = taskType { return "writing:rec:\(id):\(task.rawValue)" }
+            let norm = normalizeLookupFingerprint(fingerprint)
+            let parts = norm.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count > 4 {
+                for seg in parts[4...] {
+                    if seg == "task1" || seg == "task2" { return "writing:rec:\(id):\(seg)" }
+                }
+            }
+        }
         return "\(skill.rawValue):rec:\(id)"
     }
 
@@ -165,24 +204,19 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
         return normParts.joined(separator: ":")
     }
 
-    public static func canonicalRecordAliasKey(fromFingerprint raw: String, skillHint: Skill? = nil) -> String? {
-        let norm = normalizeFingerprint(raw)
-        guard !norm.isEmpty else { return nil }
-        let parts = norm.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 4 else { return nil }
-        let skill = skillHint?.rawValue ?? parts[1]
-        let kind = parts[2]
-        let id = parts[3]
-        guard !id.isEmpty else { return nil }
-        if authoritativeIdKinds.contains(kind) {
-            let qual = parts.count > 4 ? ":" + parts[4...].filter { !$0.isEmpty }.joined(separator: ":") : ""
-            return "\(skill):rec:\(id)\(qual == ":" ? "" : qual)"
+    public static func canonicalRecordAliasKey(
+        fromFingerprint raw: String, sourceUrl: String = "", skillHint: Skill? = nil, taskType: WritingTaskType? = nil
+    ) -> String? {
+        let norm = normalizeLookupFingerprint(raw)
+        let resolvedSkill: Skill?
+        if let skillHint {
+            resolvedSkill = skillHint
+        } else {
+            let parts = norm.split(separator: ":", omittingEmptySubsequences: false)
+            resolvedSkill = parts.count >= 2 ? skillFromToken(parts[1]) : nil
         }
-        if skill == "speaking", (kind == "q" || kind == "part23"), parts.count >= 5, !id.hasPrefix("h") {
-            let date = parts[4]
-            if !date.isEmpty && date != "unknown" { return "speaking:\(kind):\(id):\(date)" }
-        }
-        return nil
+        guard let skill = resolvedSkill else { return nil }
+        return authoritativeRecordKey(fingerprint: norm, sourceUrl: sourceUrl, skill: skill, taskType: taskType)
     }
 
     public static func canonicalSourceURL(_ raw: String, normalizeHost: ((String) -> String)? = nil) -> String {
@@ -257,18 +291,32 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
 
     internal static func areObjectiveTitlesCompatible(
         incoming: String, existing: String, overlapCount: Int, hasNonEmptyUserAnswer: Bool,
-        isGenericName: (String) -> Bool
+        isGenericName: (String) -> Bool, skill: Skill? = nil
     ) -> Bool {
-        let inId = ReviewRecordHierarchy.parseTestIdentity(from: incoming, allowWritingTaskStrip: false)
-        let exId = ReviewRecordHierarchy.parseTestIdentity(from: existing, allowWritingTaskStrip: false)
+        if isGenericName(incoming) || isGenericName(existing) { return true }
+        let inId = CanonicalTestIdentity.parseTestHeader(from: incoming, skill: skill, allowWritingTaskStrip: false)
+        let exId = CanonicalTestIdentity.parseTestHeader(from: existing, skill: skill, allowWritingTaskStrip: false)
+        if !inId.canonicalTestKey.isEmpty && !exId.canonicalTestKey.isEmpty {
+            if inId.canonicalTestKey != exId.canonicalTestKey { return false }
+            if let ip = inId.sectionPart, let ep = exId.sectionPart, ip != ep { return false }
+            return true
+        }
+        if let iser = inId.series, let eser = exId.series, iser != eser { return false }
         if let ib = inId.bookNumber, let eb = exId.bookNumber, ib != eb { return false }
         if let it = inId.testNumber, let et = exId.testNumber, it != et { return false }
-        if inId.hasTestLevel || exId.hasTestLevel || inId.bookNumber != nil || exId.bookNumber != nil { return true }
-        if isGenericName(incoming) || isGenericName(existing) { return true }
+        if let im = inId.mockNumber, let em = exId.mockNumber, im != em { return false }
+        if let il = inId.bookLabel, let el = exId.bookLabel, il.lowercased() != el.lowercased() { return false }
+        if inId.hasTestLevel != exId.hasTestLevel {
+            // One is a specifically identified test (e.g. "剑16 Test 1") and the other is an unrelated ungrouped title
+            if (inId.bookNumber != nil && exId.bookNumber == nil && exId.bookLabel != nil)
+                || (exId.bookNumber != nil && inId.bookNumber == nil && inId.bookLabel != nil)
+            { return false }
+        }
+        if let ip = inId.sectionPart, let ep = exId.sectionPart, ip != ep { return false }
         let inNorm = DataDomainUtil.collapseWhitespace(incoming).lowercased()
         let exNorm = DataDomainUtil.collapseWhitespace(existing).lowercased()
         if inNorm == exNorm || inNorm.contains(exNorm) || exNorm.contains(inNorm) { return true }
-        return hasNonEmptyUserAnswer && overlapCount >= 5
+        return !inId.hasTestLevel && !exId.hasTestLevel && hasNonEmptyUserAnswer && overlapCount >= 5
     }
 
     public static func isObjectiveAnswerSubsetCompatible(
@@ -310,30 +358,61 @@ public struct CaptureCanonicalIdentity: Equatable, Hashable, Sendable {
     public static func compute(
         for draft: CaptureDraft, normalizeHost: ((String) -> String)? = nil
     ) -> CaptureCanonicalIdentity {
-        func make(fp: String, skill: Skill, testKey: String, digest: String, url: String) -> CaptureCanonicalIdentity {
+        func make(
+            fp: String, skill: Skill, taskType: WritingTaskType? = nil,
+            testKey: String, unitKey: String, entityId: String, digest: String, url: String
+        ) -> CaptureCanonicalIdentity {
             let normFp = normalizeFingerprint(fp)
             return CaptureCanonicalIdentity(
-                canonicalFingerprint: normFp, authoritativeRecordKey: canonicalRecordAliasKey(fromFingerprint: normFp, skillHint: skill),
-                canonicalTestKey: testKey, contentDigest: digest, canonicalSourceURL: canonicalSourceURL(url, normalizeHost: normalizeHost)
+                canonicalFingerprint: normFp,
+                authoritativeRecordKey: authoritativeRecordKey(fingerprint: normFp, sourceUrl: url, skill: skill, taskType: taskType),
+                canonicalTestKey: testKey, contentDigest: digest,
+                canonicalSourceURL: canonicalSourceURL(url, normalizeHost: normalizeHost),
+                canonicalUnitKey: unitKey, sourceEntityId: entityId
             )
         }
         switch draft {
         case .objectiveTest(let o):
-            let baseTest = ObjectiveSetAssembler.parseTestName(o.testName, skill: o.skill).parentKey ?? normalizeAnswerToken(o.testName)
-            let parts = Set(o.items.map(\.part)).filter { $0 > 0 }.sorted()
-            let partSuffix = parts.isEmpty ? "" : "|p" + parts.map(String.init).joined(separator: ",")
-            return make(fp: o.captureFingerprint, skill: o.skill, testKey: "\(o.skill.rawValue)|\(baseTest)\(partSuffix)",
-                        digest: objectiveContentDigest(skill: o.skill, items: o.items), url: o.sourceUrl)
+            let covered = Set(o.items.map(\.part).filter { $0 > 0 })
+            let resolved = CanonicalTestIdentity.resolveObjective(
+                testName: o.testName, skill: o.skill, totalQuestions: o.resolvedTotalQuestions,
+                coveredParts: covered, bandScore: o.bandScore, isMockHint: o.isMock,
+                sourceEntityId: o.sourceEntityId, sourceUrl: o.sourceUrl, captureFingerprint: o.captureFingerprint
+            )
+            let baseTest = !resolved.canonicalTestKey.isEmpty ? resolved.canonicalTestKey : normalizeAnswerToken(o.testName)
+            let unitSuffix = resolved.canonicalUnitKey.isEmpty ? "" : "|\(resolved.canonicalUnitKey)"
+            return make(
+                fp: o.captureFingerprint, skill: o.skill,
+                testKey: "\(o.skill.rawValue)|\(baseTest)\(unitSuffix)",
+                unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId,
+                digest: objectiveContentDigest(skill: o.skill, items: o.items), url: o.sourceUrl
+            )
         case .writing(let w):
-            let baseTest = ReviewRecordHierarchy.parseTestIdentity(from: w.testName, allowWritingTaskStrip: true).canonicalTestTitle?.lowercased()
-                ?? normalizeAnswerToken(w.testName)
-            return make(fp: w.captureFingerprint, skill: .writing, testKey: "writing|\(baseTest)|\(w.taskType.rawValue)",
-                        digest: writingContentDigest(taskType: w.taskType, promptText: w.promptText, essayText: w.essayText), url: w.sourceUrl)
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: w.testName, taskType: w.taskType, isMockHint: w.isMock,
+                sourceEntityId: w.sourceEntityId, sourceUrl: w.sourceUrl, captureFingerprint: w.captureFingerprint
+            )
+            let baseTest = !resolved.canonicalTestKey.isEmpty ? resolved.canonicalTestKey : normalizeAnswerToken(w.testName)
+            return make(
+                fp: w.captureFingerprint, skill: .writing, taskType: w.taskType,
+                testKey: "writing|\(baseTest)|\(resolved.canonicalUnitKey)",
+                unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId,
+                digest: writingContentDigest(taskType: w.taskType, promptText: w.promptText, essayText: w.essayText), url: w.sourceUrl
+            )
         case .speaking(let s):
-            let baseTest = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: s.topicTitle, partScope: s.partScope).canonicalTestTitle?.lowercased()
-                ?? normalizeAnswerToken(s.topicTitle)
-            return make(fp: s.captureFingerprint, skill: .speaking, testKey: "speaking|\(baseTest)|\(s.partScope.trimmed.lowercased())",
-                        digest: speakingContentDigest(questions: s.questions), url: s.sourceUrl)
+            let covered = Set(s.questions.map(\.part).filter { (1...3).contains($0) })
+            let resolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: s.topicTitle, partScope: s.partScope, coveredParts: covered, isMockHint: s.isMock,
+                sourceEntityId: s.sourceEntityId, sourceUrl: s.sourceUrl, captureFingerprint: s.captureFingerprint
+            )
+            let baseTest = !resolved.canonicalTestKey.isEmpty ? resolved.canonicalTestKey : normalizeAnswerToken(s.topicTitle)
+            let unitSuffix = resolved.canonicalUnitKey.isEmpty ? "" : "|\(resolved.canonicalUnitKey)"
+            return make(
+                fp: s.captureFingerprint, skill: .speaking,
+                testKey: "speaking|\(baseTest)\(unitSuffix)",
+                unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId,
+                digest: speakingContentDigest(questions: s.questions), url: s.sourceUrl
+            )
         case .snapshot(let snap):
             let url = canonicalSourceURL(snap.sourceUrl, normalizeHost: normalizeHost)
             return CaptureCanonicalIdentity(

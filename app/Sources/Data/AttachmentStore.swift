@@ -307,8 +307,21 @@ public struct AttachmentStore: Sendable {
     public func cachedRelativePath(forRemoteURL urlString: String) -> String? {
         guard let primary = Self.canonicalRemoteURLKey(urlString) else { return nil }
         guard Self.mediaIndexFileExists(atPath: mediaIndexURL.path) else { return nil }
-        let keys: [String] = primary.hasPrefix("https://") ? [primary, "http://" + primary.dropFirst(8)]
-            : (primary.hasPrefix("http://") ? [primary, "https://" + primary.dropFirst(7)] : [primary])
+        var keys: [String] = []
+        func appendWithSchemeVariant(_ key: String) {
+            if !keys.contains(key) { keys.append(key) }
+            if key.hasPrefix("https://") {
+                let alt = "http://" + key.dropFirst(8)
+                if !keys.contains(alt) { keys.append(alt) }
+            } else if key.hasPrefix("http://") {
+                let alt = "https://" + key.dropFirst(7)
+                if !keys.contains(alt) { keys.append(alt) }
+            }
+        }
+        appendWithSchemeVariant(primary)
+        if let legacy = Self.legacyRemoteURLKey(urlString), legacy != primary {
+            appendWithSchemeVariant(legacy)
+        }
         let fast: (found: String?, mutated: Bool)
         do {
             fast = try withMediaIndexLock(shared: true) { () -> (found: String?, mutated: Bool) in
@@ -522,11 +535,61 @@ public struct AttachmentStore: Sendable {
         }
     }
 
-    internal static func canonicalRemoteURLKey(_ raw: String) -> String? {
+    private static let staticMediaExtensions: Set<String> = [
+        ".mp3", ".m4a", ".wav", ".aac", ".ogg", ".webm", ".mp4",
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".bmp",
+    ]
+    private static let volatileSignedQueryKeys: Set<String> = [
+        "expires", "expire", "signature", "sig", "sign", "ossaccesskeyid", "accesskeyid",
+        "security-token", "security_token", "auth_key", "auth", "token", "access_token",
+        "e", "t", "_t", "ts", "timestamp", "nonce", "rnd", "_", "spm", "from", "ref",
+        "v", "ver", "version", "policy", "key-pair-id", "response-content-disposition",
+        "x-oss-signature", "x-oss-expires", "x-oss-access-key-id", "x-oss-security-token",
+        "x-oss-credential", "x-oss-date", "x-oss-signature-version", "x-oss-additional-headers",
+        "q-sign-algorithm", "q-ak", "q-sign-time", "q-key-time", "q-header-list", "q-url-param-list", "q-signature",
+    ]
+    private static let ieltsRecordTokenRegex = DataDomainUtil.rx(#"ieltsrecord_\d{10,}"#, [.caseInsensitive])
+
+    private static func legacyRemoteURLKey(_ raw: String) -> String? {
         guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return nil }
         if var comps = URLComponents(string: trimmed) {
             comps.scheme = comps.scheme?.lowercased()
             comps.host = comps.host?.lowercased()
+            if let normalized = comps.string, !normalized.isEmpty { return normalized }
+        }
+        return trimmed
+    }
+
+    public static func canonicalRemoteURLKey(_ raw: String) -> String? {
+        guard let trimmed = DataDomainUtil.nonEmpty(raw) else { return nil }
+        if var comps = URLComponents(string: trimmed) {
+            comps.fragment = nil
+            if let scheme = comps.scheme?.lowercased() {
+                comps.scheme = scheme
+                if (scheme == "https" && comps.port == 443) || (scheme == "http" && comps.port == 80) { comps.port = nil }
+            }
+            comps.host = comps.host?.lowercased()
+            var path = comps.path
+            while path.contains("//") { path = path.replacingOccurrences(of: "//", with: "/") }
+            comps.path = path
+            let lowerPath = path.lowercased()
+            let hasStaticMediaExt = staticMediaExtensions.contains { lowerPath.hasSuffix($0) }
+            let hasRecordToken = DataDomainUtil.firstMatch(ieltsRecordTokenRegex, in: lowerPath) != nil
+            if hasStaticMediaExt || hasRecordToken {
+                comps.queryItems = nil
+                comps.query = nil
+            } else if let items = comps.queryItems, !items.isEmpty {
+                let kept: [URLQueryItem] = items.compactMap { item in
+                    let k = item.name.trimmed.lowercased()
+                    guard !k.isEmpty, !k.hasPrefix("x-amz-"), !k.hasPrefix("x-oss-"), !k.hasPrefix("utm_"),
+                          !volatileSignedQueryKeys.contains(k)
+                    else { return nil }
+                    return URLQueryItem(name: k, value: item.value?.trimmed)
+                }.sorted { lhs, rhs in
+                    lhs.name != rhs.name ? lhs.name < rhs.name : (lhs.value ?? "") < (rhs.value ?? "")
+                }
+                comps.queryItems = kept.isEmpty ? nil : kept
+            }
             if let normalized = comps.string, !normalized.isEmpty { return normalized }
         }
         return trimmed
