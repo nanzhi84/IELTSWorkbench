@@ -97,7 +97,7 @@ private enum QuestionGroupSheetCache {
                 .filter(\.isFinite).max() ?? 0
             let isNoteGroup = ["gap_fill", "summary_word_bank", "word_bank"].contains(effectiveGroupType)
             let noteLines: [CachedNoteLine] = (isNoteGroup && !trimmedSharedStem.isEmpty)
-                ? LegacyReviewRecovery.formatStructuredNotesStem(trimmedSharedStem).map { line in
+                ? ObjectiveMaterialNormalizer.formatStructuredNotesStem(trimmedSharedStem).map { line in
                     let nums = QuestionGroupSection.blankQuestionNumbers(in: line.text, validQuestionNumbers: validQuestionNumbers)
                     return CachedNoteLine(
                         line: line,

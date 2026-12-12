@@ -20,7 +20,7 @@ enum SpeakingDisplayFormatting {
         return partLabels[trimmed.lowercased()] ?? trimmed
     }
 
-    static func criterionDisplayTitle(for criterion: SpeakingCriterionFeedback) -> String {
+    static func criterionDisplayTitle(for criterion: ReviewCriterionFeedback) -> String {
         guard let trimmed = criterion.code.dsNonEmpty else { return "评分项" }
         return criterionTitles[trimmed.uppercased()] ?? trimmed
     }
@@ -54,12 +54,6 @@ struct SpeakingTurnNavGroup: Identifiable, Equatable, Sendable {
     var id: Int { part }
     let part: Int
     let items: [SpeakingTurnNavItem]
-}
-
-struct SpeakingTranscriptContentKey: Hashable, Sendable {
-    let turnId: Int64
-    let transcript: String
-    let spans: [NSRange]
 }
 
 private struct SpeakingSentenceDiffContentKey: Hashable, Sendable {
@@ -102,10 +96,9 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     let trimmedTranscript: String
     let trimmedModelAnswer: String
     let modelAnswerWordCount: Int
-    let effectiveAnalysis: SpeakingTurnAnalysisPayload?
+    let analysis: SpeakingTurnAnalysisPayload?
     let sentenceUnits: [SpeakingSentenceUnit]
     let firstExpandableSentenceIndex: Int?
-    let transcriptHighlightSpans: [NSRange]
     let effectiveSummaryText: String
     let mergedPointBullets: [String]
     let upgradePhrases: [SpeakingUpgradePhrase]
@@ -167,16 +160,14 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
     static func build(from turn: SpeakingTurn, attachmentStore: AttachmentStore) async -> PreparedSpeakingTurn {
         let trimmedQuestion = turn.examinerQuestion.dsTrimmed
         let trimmedTranscript = turn.userTranscript.dsTrimmed
-        let trimmedFeedback = turn.turnFeedback.dsTrimmed
         let trimmedModelAnswer = turn.modelAnswerText.dsTrimmed
 
         let analysis = turn.decodedAnalysis
-        let fallbackAnalysis = analysis == nil ? SpeakingTurnAnalysisPayload.fallback(from: turn) : nil
         let (sentenceUnits, unlocated) = buildSentenceUnits(
             turnId: turn.id, transcript: trimmedTranscript, annotations: analysis?.inlineAnnotations ?? []
         )
 
-        let structuredUpgrades: [SpeakingUpgradePhrase] = (analysis?.upgrades ?? []).enumerated().compactMap { idx, item in
+        let upgrades: [SpeakingUpgradePhrase] = (analysis?.upgrades ?? []).enumerated().compactMap { idx, item in
             let upg = item.upgraded.dsTrimmed
             guard !upg.isEmpty else { return nil }
             let orig = item.original.dsTrimmed
@@ -189,12 +180,8 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
                 noteHint: !meaningHint.isEmpty ? meaningHint : (orig.isEmpty ? "" : "原表达：\(orig)")
             )
         }
-        let upgrades = !structuredUpgrades.isEmpty
-            ? structuredUpgrades
-            : (trimmedFeedback.isEmpty ? [] : SpeakingUpgradePhrase.extract(from: trimmedFeedback, transcript: trimmedTranscript))
 
-        let effectiveSummaryText = analysis?.summary.dsNonEmpty
-            ?? stripDuplicateUpgradeLines(from: fallbackAnalysis?.summary.dsNonEmpty ?? trimmedFeedback, upgrades: upgrades)
+        let effectiveSummaryText = analysis?.summary.dsTrimmed ?? ""
 
         async let qAsset = resolveAudioAsset(turn.questionAudioLocalPath, stored: turn.questionAudioDurationSec, store: attachmentStore)
         async let uAsset = resolveAudioAsset(turn.userAudioLocalPath, stored: turn.userAudioDurationSec, store: attachmentStore)
@@ -211,17 +198,14 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             $0.estimatedBand != nil || !$0.summary.dsTrimmed.isEmpty || !$0.inlineAnnotations.isEmpty
                 || !$0.pronunciationNotes.isEmpty || !$0.fluencyNotes.isEmpty
         } ?? false
-        let isUnrecorded = !(hasUserRecording || !trimmedTranscript.isEmpty || !trimmedFeedback.isEmpty || hasUserSignals)
+        let isUnrecorded = !(hasUserRecording || !trimmedTranscript.isEmpty || hasUserSignals)
         let cueCardLines = turn.part == 2 ? turn.examinerQuestion.speakingCueCardLines : []
 
         return PreparedSpeakingTurn(
             turn: turn, trimmedQuestion: trimmedQuestion, trimmedTranscript: trimmedTranscript,
             trimmedModelAnswer: trimmedModelAnswer, modelAnswerWordCount: countWords(in: trimmedModelAnswer),
-            effectiveAnalysis: analysis ?? fallbackAnalysis, sentenceUnits: sentenceUnits,
+            analysis: analysis, sentenceUnits: sentenceUnits,
             firstExpandableSentenceIndex: sentenceUnits.first(where: \.isExpandable)?.index,
-            transcriptHighlightSpans: sentenceUnits.isEmpty
-                ? resolveTranscriptHighlightSpans(in: trimmedTranscript, feedback: trimmedFeedback, upgrades: upgrades)
-                : [],
             effectiveSummaryText: effectiveSummaryText,
             mergedPointBullets: buildMergedPointBullets(
                 fluencyNotes: analysis?.fluencyNotes ?? [], pronunciationNotes: analysis?.pronunciationNotes ?? [],
@@ -230,7 +214,7 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
             upgradePhrases: upgrades,
             modelAnswerClippableTargets: buildModelAnswerClippableTargets(modelAnswerText: trimmedModelAnswer, analysis: analysis),
             cueCardLines: cueCardLines, audioAssets: audioAssets, isUnrecorded: isUnrecorded,
-            isRecordedButUngraded: hasUserRecording && trimmedTranscript.isEmpty && !hasUserSignals && trimmedFeedback.isEmpty
+            isRecordedButUngraded: hasUserRecording && trimmedTranscript.isEmpty && !hasUserSignals
         )
     }
 
@@ -349,25 +333,6 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         return result
     }
 
-    private static func stripDuplicateUpgradeLines(from rawSummary: String, upgrades: [SpeakingUpgradePhrase]) -> String {
-        let loweredUpgrades = upgrades.compactMap { $0.upgraded.dsNonEmpty?.lowercased() }
-        guard !rawSummary.isEmpty, !loweredUpgrades.isEmpty else { return rawSummary }
-        func isDup(_ s: String) -> Bool {
-            (s.contains("→") || s.contains("->") || s.contains("⇒")) && loweredUpgrades.contains(where: s.lowercased().contains)
-        }
-        return rawSummary.components(separatedBy: .newlines).compactMap { line -> String? in
-            guard let trimmed = line.dsNonEmpty else { return nil }
-            guard isDup(trimmed) else { return trimmed }
-            for sep in ["；", ";", "。"] where trimmed.contains(sep) {
-                let kept = trimmed.components(separatedBy: sep).compactMap(\.dsNonEmpty).filter { !isDup($0) }
-                guard !kept.isEmpty else { return nil }
-                let joined = kept.joined(separator: sep)
-                return sep == "。" && !joined.hasSuffix("。") ? (joined + "。") : joined
-            }
-            return nil
-        }.joined(separator: "\n")
-    }
-
     private static func countWords(in text: String) -> Int {
         guard !text.isEmpty else { return 0 }
         let tokenizer = NLTokenizer(unit: .word)
@@ -414,31 +379,6 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
         }
         return ReviewTextSpanSearch.buildClippableTargets(in: modelAnswerText, items: highlightItems + phraseItems)
     }
-
-    private static func resolveTranscriptHighlightSpans(
-        in transcript: String, feedback: String, upgrades: [SpeakingUpgradePhrase]
-    ) -> [NSRange] {
-        guard !transcript.isEmpty, !feedback.isEmpty else { return [] }
-        var spans: [NSRange] = []
-        func appendMatch(_ phrase: String) -> Bool {
-            guard phrase.count >= 4, let range = SpeakingUpgradePhrase.findTranscriptRange(of: phrase, in: transcript) else {
-                return false
-            }
-            let ns = NSRange(range, in: transcript)
-            guard ns.length > 0, !spans.contains(where: { NSIntersectionRange($0, ns).length > 0 }) else { return false }
-            spans.append(ns)
-            return true
-        }
-        upgrades.filter { !$0.original.isEmpty }.forEach { _ = appendMatch($0.original) }
-        if spans.isEmpty {
-            for marker in ["→", "->"] {
-                guard let markerRange = feedback.range(of: marker) else { continue }
-                let prefix = SpeakingUpgradePhrase.stripAfterLastColon(String(feedback[..<markerRange.lowerBound]))
-                if appendMatch(prefix.dsTrimmed.trimmingCharacters(in: SpeakingUpgradePhrase.quoteTrimChars)) { break }
-            }
-        }
-        return spans
-    }
 }
 
 struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
@@ -448,30 +388,6 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
     let originalContextSentence: String
     let upgradedContextSentence: String
     var noteHint = ""
-
-    static let quoteTrimChars = CharacterSet(charactersIn: "\"'“”`")
-    private static let stopChars = CharacterSet(charactersIn: "。！？（(")
-    private static let spanTrimChars = quoteTrimChars.union(CharacterSet(charactersIn: "‘’`。.,，"))
-    private static let quotedRecommendationRegex: NSRegularExpression? = try? NSRegularExpression(
-        pattern: "[\"“‘`]([^\"”’`\\n]{4,140})[\"”’`]"
-    )
-
-    static func extract(from feedback: String, transcript: String = "") -> [SpeakingUpgradePhrase] {
-        let trimmed = feedback.dsTrimmed
-        guard !trimmed.isEmpty else { return [] }
-        var results: [SpeakingUpgradePhrase] = []
-        var seen = Set<String>()
-        for rawClause in trimmed.components(separatedBy: CharacterSet(charactersIn: "；;\n")) {
-            guard let clause = rawClause.dsNonEmpty, let ex = extractUpgradeFromClause(clause),
-                  seen.insert(ex.upgraded.lowercased()).inserted else { continue }
-            results.append(.init(
-                id: "upg-\(results.count)-\(ex.upgraded.lowercased().prefix(18))", original: ex.original, upgraded: ex.upgraded,
-                originalContextSentence: resolveOriginalContextSentence(original: ex.original, in: transcript),
-                upgradedContextSentence: ex.upgraded
-            ))
-        }
-        return results
-    }
 
     static func resolveOriginalContextSentence(original: String, in transcript: String) -> String {
         guard !original.isEmpty, !transcript.isEmpty, let range = findTranscriptRange(of: original, in: transcript) else {
@@ -484,43 +400,4 @@ struct SpeakingUpgradePhrase: Identifiable, Hashable, Sendable {
         ReviewTextSpanSearch.findWordBoundedRange(of: needle, in: haystack, options: [.caseInsensitive], allowUnderscore: true)
             ?? haystack.range(of: needle, options: [.caseInsensitive])
     }
-
-    static func stripAfterLastColon(_ raw: String) -> String {
-        (raw.range(of: "：", options: .backwards) ?? raw.range(of: ":", options: .backwards))
-            .map { String(raw[$0.upperBound...]) } ?? raw
-    }
-
-    private static func extractUpgradeFromClause(_ clause: String) -> (original: String, upgraded: String)? {
-        for marker in ["→", "->", "⇒", "升档为", "替换为", "改为"] {
-            guard let markerRange = clause.range(of: marker) else { continue }
-            var left = stripAfterLastColon(String(clause[..<markerRange.lowerBound]))
-            for leadIn in ["建议将", "可将", "把", "将"] {
-                if let leadRange = left.range(of: leadIn, options: .backwards) {
-                    let cand = String(left[leadRange.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    if containsLatinLetters(cand) {
-                        left = cand
-                        break
-                    }
-                }
-            }
-            let rightRaw = String(clause[markerRange.upperBound...])
-            let cleanOrig = cleanSpan(left)
-            let cleanUpg = cleanSpan(rightRaw.rangeOfCharacter(from: stopChars).map { String(rightRaw[..<$0.lowerBound]) } ?? rightRaw)
-            if cleanUpg.count >= 3, containsLatinLetters(cleanUpg) { return (containsLatinLetters(cleanOrig) ? cleanOrig : "", cleanUpg) }
-        }
-        if ["推荐", "可用", "搭配", "地道", "升档", "表达"].contains(where: clause.contains),
-           let match = quotedRecommendationRegex?.firstMatch(in: clause, range: NSRange(clause.startIndex..., in: clause)),
-           match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: clause) {
-            let phrase = cleanSpan(String(clause[range]))
-            if phrase.count >= 4 && containsLatinLetters(phrase) { return ("", phrase) }
-        }
-        return nil
-    }
-
-    private static func cleanSpan(_ raw: String) -> String {
-        raw.replacingOccurrences(of: "**", with: "")
-            .dsTrimmed.trimmingCharacters(in: spanTrimChars).dsTrimmed
-    }
-
-    private static func containsLatinLetters(_ text: String) -> Bool { text.contains { $0.isASCII && $0.isLetter } }
 }

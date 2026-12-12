@@ -29,7 +29,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
         lhs.submission.id == rhs.submission.id && lhs.submission.testName == rhs.submission.testName
             && lhs.submission.sourceUrl == rhs.submission.sourceUrl && lhs.submission.status == rhs.submission.status
             && lhs.submission.taskType == rhs.submission.taskType && lhs.submission.wordCount == rhs.submission.wordCount
-            && lhs.submission.feedbackMd == rhs.submission.feedbackMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.dataEpoch == rhs.dataEpoch
             && lhs.review == rhs.review && lhs.rightTabStore === rhs.rightTabStore
             && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
     }
@@ -137,7 +137,7 @@ struct WritingBenchmarkPaperView: View, Equatable {
     }
 
     private func diagnosisSection(
-        executiveDiagnosis: String, criteria: [WritingCriterionFeedback], clip: ClippableTextContext
+        executiveDiagnosis: String, criteria: [ReviewCriterionFeedback], clip: ClippableTextContext
     ) -> some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
             if !executiveDiagnosis.isEmpty {
@@ -162,30 +162,17 @@ struct WritingBenchmarkPaperView: View, Equatable {
 
     @ViewBuilder
     private var fallbackBody: some View {
-        let trimmedFeedback = submission.feedbackMd.dsTrimmed
-        if submission.status == .submitted && trimmedFeedback.isEmpty {
+        if submission.status == .submitted {
             let summary = submission.wordCount > 0
                 ? "已提交 \(submission.wordCount) 词，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
                 : "已提交作答，打开 Antigravity 生成逐句批改、示范作答与整场诊断"
             DSEmptyState(summary)
-        } else if !trimmedFeedback.isEmpty {
-            ReviewProseScrollPane(
-                coordinateSpaceName: Self.scrollViewportSpace, coordinator: scrollFocusCoordinator,
-                onScrollActivity: onScrollDismissOverlay, onClearSelection: clipContext.clearSelectionAndOverlay
-            ) {
-                VStack(alignment: .leading, spacing: DS.Space.s6) {
-                    Text("示范作答")
-                        .font(DS.Font.title).foregroundStyle(DS.Color.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading).frame(height: DS.Space.primaryButtonHeight)
-                    ReviewFlatMarkdownView(markdown: trimmedFeedback, style: .structured, clip: clipContext).equatable()
-                }
-            }
         } else {
             DSEmptyState("暂无诊断")
         }
     }
 
-    private static func criterionDisplayTitle(for criterion: WritingCriterionFeedback, taskType: WritingTaskType) -> String {
+    private static func criterionDisplayTitle(for criterion: ReviewCriterionFeedback, taskType: WritingTaskType) -> String {
         switch criterion.code.dsTrimmed.uppercased() {
         case "TA", "TR": taskType == .task1 ? "任务完成" : "任务回应"
         case "CC": "连贯衔接"

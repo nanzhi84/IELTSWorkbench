@@ -512,8 +512,6 @@ public final class LocalAudioRecorder: ObservableObject {
 
     @Published public private(set) var state: LocalAudioRecorderState = .idle
     public let meterState = LocalAudioRecorderMeterState()
-    public var inputLevel: Double { meterState.inputLevel }
-    public var elapsedSeconds: Double { meterState.elapsedSeconds }
 
     public var onRecordingFinished: ((URL, Double, LocalAudioRecordingMetrics) -> Void)?
     public var onRecordingTooShort: ((Double, LocalAudioRecordingMetrics) -> Void)?
@@ -580,10 +578,6 @@ public final class LocalAudioRecorder: ObservableObject {
             state = .microphonePermissionDenied
         }
         return state
-    }
-
-    public func startRecording() {
-        startRecording(autoStartAfterPermission: false)
     }
 
     public func startRecording(autoStartAfterPermission: Bool) {
@@ -669,10 +663,6 @@ public final class LocalAudioRecorder: ObservableObject {
         )
         emitTelemetry(LocalAudioRecordingTelemetryEvent(stage: .recorded, metrics: metrics))
         onRecordingFinished?(run.tempFileURL, resolvedDurationSec, metrics)
-    }
-
-    public func cancelRecording() {
-        cancelRecording(reason: "user_cancelled")
     }
 
     public func cancelRecording(reason: String) {

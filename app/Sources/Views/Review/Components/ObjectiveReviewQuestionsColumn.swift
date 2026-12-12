@@ -212,7 +212,6 @@ private struct ObjectiveLeftPaneVersion: Hashable {
 
 private struct ObjectiveRightPaneVersion: Hashable {
     let logId: Int64
-    let notes: String
     let dataEpoch: UInt64
     let clipsVersion: UInt64
     let onlyWrong: Bool
@@ -393,7 +392,7 @@ enum ObjectiveReviewNavigation {
         let bundle = try db.fetchObjectiveLogReviewBundle(logId: log.id)
         let clips: [String]
         do {
-            clips = try db.fetchStudyClips(mastered: .all, skill: skill, sourceTest: log.testName)
+            clips = try db.fetchStudyClips(mastered: .all, filter: .source(skill: skill, sourceTest: log.testName))
                 .clips.map(\.selectedText)
         } catch {
             let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
@@ -760,7 +759,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                         clipsVersion: state.clips.version
                     )
                     let rightVersion = ObjectiveRightPaneVersion(
-                        logId: log.id, notes: log.notes, dataEpoch: dataEpoch, clipsVersion: state.clips.version,
+                        logId: log.id, dataEpoch: dataEpoch, clipsVersion: state.clips.version,
                         onlyWrong: onlyWrong, errorType: selectedErrorType, selectedQId: state.selectedQuestionId,
                         activeSelectedQId: activeSelectedQuestionId, isAudioReady: isAudioReady,
                         scrollToQToken: state.scrollToQuestionToken, scrollToTopToken: state.scrollToCardsTopToken
@@ -922,9 +921,6 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
             actions: hosts.actionBox, hasPlayAudio: onPlayAudio != nil, hasTapParaphrase: onTapParaphrase != nil
         )
         return VStack(alignment: .leading, spacing: DS.Space.s6) {
-            if let trimmedNotes = log.notes.dsNonEmpty {
-                ClippableText(trimmedNotes, tone: .secondary, menuTitle: "笔记", clip: clipContext)
-            }
             if derivedListState.filteredQuestions.isEmpty {
                 emptyFilterState
             } else {

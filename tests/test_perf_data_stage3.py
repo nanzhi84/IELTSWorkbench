@@ -71,12 +71,11 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert set(rich_writing.keys()) == {"tier", "detail_score", "essay_normalized_text", "has_uncached_media"}
         assert "tightenedword1" in (rich_writing["essay_normalized_text"] or "")
 
-        review_payload = json.dumps({"schema_version": 1, "executive_diagnosis": "Strong cohesion."})
+        review_payload = json.dumps({"schema_version": 1, "overall_verdict": "Strong cohesion."})
         with open_conn(db_path) as conn:
             conn.execute(
                 """UPDATE writing_submissions SET status = 'graded', band_overall = 7.0, tr_score = 7.0,
-                   cc_score = 7.0, lr_score = 7.0, gra_score = 6.5, feedback_md = '## 总体诊断\n结构清晰。',
-                   review_json = ?, graded_at = '2026-12-07 10:00:00' WHERE id = ?;""",
+                   cc_score = 7.0, lr_score = 7.0, gra_score = 6.5, review_json = ? WHERE id = ?;""",
                 (review_payload, sub_id),
             )
             conn.commit()
@@ -96,11 +95,11 @@ print(String(data: try JSONSerialization.data(withJSONObject: ["sub_id_after": t
 
         with open_conn(db_path) as conn:
             locked = conn.execute(
-                "SELECT essay_text, word_count, status, band_overall, feedback_md, review_json FROM writing_submissions WHERE id = ?;",
+                "SELECT essay_text, word_count, status, band_overall, review_json FROM writing_submissions WHERE id = ?;",
                 (sub_id,),
             ).fetchone()
             assert locked[:4] == (essay_240, 240, "graded", 7.0)
-            assert "结构清晰" in locked[4] and locked[5] == review_payload
+            assert locked[4] == review_payload
 
     def test_multipart_missing_part_material_marks_richness_incomplete_and_avoids_aliasing(self, tmp_path: Path) -> None:
         db_path = tmp_path / "richness_multipart.db"
@@ -304,67 +303,6 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert res["speedup_x"] >= 10.0, f"Expected >=10x ReadCache speedup, got {res['speedup_x']:.2f}x"
 
 class TestSchemaIndexPruningAndQueryPlans:
-    def test_legacy_db_migration_prunes_obsolete_indexes_and_upgrades_in_place(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "legacy_indexes.db"
-        init_db(db_path, timeout=15.0)
-        with open_conn(db_path) as conn:
-            conn.executescript(
-                """
-                DROP INDEX IF EXISTS idx_logs_skill_date;
-                DROP INDEX IF EXISTS idx_clips_mastered_date;
-                DROP INDEX IF EXISTS idx_clips_mastered_priority_date;
-                DROP INDEX IF EXISTS idx_logs_writing_sub;
-                DROP INDEX IF EXISTS idx_qitems_log_part_qnum;
-                DROP INDEX IF EXISTS idx_writing_status_task;
-                CREATE INDEX idx_logs_skill_date ON practice_logs(skill, practiced_date);
-                CREATE INDEX idx_logs_skill_date_id ON practice_logs(skill, practiced_date DESC, id DESC);
-                CREATE INDEX idx_qitems_log ON question_items(log_id);
-                CREATE INDEX idx_qitems_error ON question_items(is_correct, is_guessed, agy_error_type, auto_error_type);
-                CREATE INDEX idx_qitems_log_part_correct ON question_items(log_id, part, is_correct);
-                CREATE INDEX idx_qitems_log_part_qnum ON question_items(log_id, part, q_num);
-                CREATE INDEX idx_writing_status_task ON writing_submissions(status, task_type);
-                CREATE INDEX idx_writing_status_band ON writing_submissions(status, task_type, band_overall);
-                CREATE INDEX idx_logs_writing_sub ON practice_logs(writing_submission_id);
-                CREATE INDEX idx_clips_mastered_date ON study_clips(is_mastered, created_at DESC);
-                CREATE INDEX idx_clips_mastered_priority_date ON study_clips(is_mastered, priority DESC, created_at DESC);
-                CREATE INDEX idx_clips_test ON study_clips(source_test, skill);
-                CREATE INDEX idx_clips_mastered_skill_date ON study_clips(is_mastered, skill, created_at DESC);
-                CREATE INDEX idx_materials_log ON practice_materials(log_id);
-                CREATE INDEX idx_raw_captures_status ON raw_captures(status);
-                CREATE INDEX idx_obs_ui_events_entity ON obs_ui_events(entity_type, entity_id);
-                CREATE INDEX idx_obs_perf_samples_session ON obs_perf_samples(session_id, ts);
-                PRAGMA user_version = 600;
-                """
-            )
-
-        run_cli_json("practice-logs", raw_input="", db_path=db_path)
-        run_cli_json(["db-stats", "--db", str(db_path)], raw_input="", db_path=db_path)
-        with open_conn(db_path) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
-            assert conn.execute("PRAGMA integrity_check;").fetchone() == ("ok",)
-            idx_rows = conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'index';").fetchall()
-            idx_sql = {r[0]: (r[1] or "").lower() for r in idx_rows}
-            for obsolete in (
-                "idx_qitems_log", "idx_qitems_error", "idx_qitems_log_part_correct", "idx_logs_skill_date_id",
-                "idx_writing_status_band", "idx_clips_test", "idx_clips_mastered_skill_date",
-                "idx_materials_log", "idx_raw_captures_status",
-                "idx_plans_active_id", "idx_plan_tasks_plan_sort",
-                "idx_obs_ui_events_entity", "idx_obs_perf_samples_session",
-            ):
-                assert obsolete not in idx_sql, f"Obsolete index {obsolete} was not pruned"
-
-            clip_idx_rows = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'study_clips' AND sql IS NOT NULL;"
-            ).fetchall()
-            clip_indexes = {r[0] for r in clip_idx_rows}
-            assert clip_indexes == {"idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source"}
-            for name, needle in (
-                ("idx_logs_skill_date", "id desc"), ("idx_logs_writing_sub", "where"),
-                ("idx_qitems_log_part_qnum", "is_correct"), ("idx_writing_status_task", "band_overall"),
-                ("idx_clips_mastered_date", "id desc"), ("idx_clips_mastered_priority_date", "id desc"),
-            ):
-                assert needle in idx_sql[name]
-
     def test_hot_queries_use_covering_or_exact_indexes_without_temp_btree(self, tmp_path: Path) -> None:
         db_path = tmp_path / "plans.db"
         init_db(db_path, timeout=15.0)
@@ -408,9 +346,13 @@ class TestSchemaIndexPruningAndQueryPlans:
                 "idx_speaking_date_id",
             ),
             (
-                "SELECT id, practiced_date, band_overall, topic_title, part_scope, fc_score, lr_score, gra_score, p_score, created_at "
+                "SELECT id, practiced_date, band_overall, topic_title, part_scope, fc_score, lr_score, gra_score, p_score "
                 "FROM speaking_sessions WHERE status = 'graded' AND band_overall IS NOT NULL ORDER BY practiced_date DESC, id DESC;",
                 "idx_speaking_status_date_id",
+            ),
+            (
+                "SELECT id, practiced_date, task_type, test_name FROM writing_submissions ORDER BY practiced_date DESC, id DESC;",
+                "idx_writing_date_id",
             ),
             ("SELECT id FROM practice_logs WHERE capture_fingerprint = 'fp-1' LIMIT 1;", "idx_logs_capture_fingerprint"),
         ]
@@ -489,32 +431,32 @@ class TestSchemaIndexPruningAndQueryPlans:
 
         v90_checks = [
             (
-                "SELECT id, sort_order, is_passed FROM review_drills "
+                "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE log_id = 1 ORDER BY sort_order ASC, id ASC;",
                 "idx_review_drills_log",
             ),
             (
-                "SELECT log_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "SELECT log_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE log_id IS NOT NULL AND skill = 'listening' GROUP BY log_id;",
                 "idx_review_drills_log",
             ),
             (
-                "SELECT id, sort_order, is_passed FROM review_drills "
+                "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE writing_submission_id = 1 ORDER BY sort_order ASC, id ASC;",
                 "idx_review_drills_writing",
             ),
             (
-                "SELECT writing_submission_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "SELECT writing_submission_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE writing_submission_id IS NOT NULL GROUP BY writing_submission_id;",
                 "idx_review_drills_writing",
             ),
             (
-                "SELECT id, sort_order, is_passed FROM review_drills "
+                "SELECT id, sort_order, review_status FROM review_drills "
                 "WHERE speaking_session_id = 1 ORDER BY sort_order ASC, id ASC;",
                 "idx_review_drills_speaking",
             ),
             (
-                "SELECT speaking_session_id, COUNT(*), COALESCE(SUM(CASE WHEN is_passed = 1 THEN 1 ELSE 0 END), 0) "
+                "SELECT speaking_session_id, COUNT(*), COALESCE(SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END), 0) "
                 "FROM review_drills WHERE speaking_session_id IS NOT NULL GROUP BY speaking_session_id;",
                 "idx_review_drills_speaking",
             ),
@@ -600,10 +542,11 @@ let dictUs = measureUs(100) {
 
 let sub1 = WritingSubmission(
     id: 1,
+    practicedDate: "2026-12-07",
     taskType: .task1,
     testName: "剑16 Test 1 Task 1",
     promptText: "Chart prompt",
-    imagePath: "",
+    imagePaths: [],
     essayText: "Essay one",
     wordCount: 160,
     durationSec: 900,
@@ -612,10 +555,7 @@ let sub1 = WritingSubmission(
     trScore: nil,
     ccScore: nil,
     lrScore: nil,
-    graScore: nil,
-    feedbackMd: "",
-    createdAt: "2026-12-07 10:00:00",
-    gradedAt: nil
+    graScore: nil
 )
 let writingClipFixtures = [
     ("sharp surge", "There was a sharp surge.", "剑16 Test 1 Task 1"),
@@ -667,12 +607,11 @@ let prioSortExact = prioAll.clips.map(\.id) == prioAll.clips
     .sorted(by: ClipSortOrder.priorityFirst.areInIncreasingOrder)
     .map(\.id)
 let prioHigh = try db.fetchStudyClips(
-    mastered: .unmastered, skill: nil, sourceTest: nil, priorityFilter: .high, sortOrder: .priorityFirst
+    mastered: .unmastered, filter: .all, priorityFilter: .high, sortOrder: .priorityFirst
 )
 let prioHighOk = prioHigh.clips.allSatisfy { $0.priority == .high }
     && prioHigh.clips.contains { $0.selectedText == "p_high" }
     && prioHigh.totalCount == prioAll.totalCount
-    && !prioHigh.testGroups.isEmpty
     && !prioHigh.skillSourceGroups.isEmpty
 
 var bandMismatches = 0
@@ -744,7 +683,7 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
             db_path=db_path,
             timeout=15.0,
         )
-        assert list(parsed.keys()) == ["clips", "skill_source_groups", "test_groups", "total_count"]
+        assert list(parsed.keys()) == ["clips", "skill_source_groups", "total_count"]
         assert parsed["total_count"] == 1 and len(parsed["clips"]) == 1
         clip = parsed["clips"][0]
         assert list(clip.keys()) == sorted(clip.keys())
@@ -922,8 +861,8 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         with open_conn(db_path) as conn:
             conn.executescript(
                 """
-                INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score, total_questions)
-                VALUES (1, '2026-12-10', 'reading', '剑18 Test 1 Reading', 30, 7.0, 40);
+                INSERT INTO practice_logs (id, practiced_date, skill, test_name, raw_score, band_score)
+                VALUES (1, '2026-12-10', 'reading', '剑18 Test 1 Reading', 30, 7.0);
                 INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed, auto_error_type, agy_diagnosis)
                 VALUES
                     (1, 1, 1, 'FALSE', 'TRUE', 0, 0, 'detail_miss', 'Detailed diagnosis'),

@@ -745,14 +745,14 @@ struct PipelineE2EHarness {{
         assert audit["incomplete_count"] >= 2
         assert audit["regression_count"] >= 1 and audit["issue_count"] >= 6
 
-    def test_save_raw_snapshot_honors_status_linked_log_and_cache_isolation(self, tmp_path: Path) -> None:
+    def test_save_raw_snapshot_honors_status_and_cache_isolation(self, tmp_path: Path) -> None:
         db_path = tmp_path / "raw_snapshot_status.db"
         init_db(db_path, timeout=15.0)
         with open_conn(db_path) as conn:
-            seeded_log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
-                "total_questions) VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 2', 31, 7.0, 40);"
-            ).lastrowid)
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 2', 31, 7.0);"
+            )
             conn.commit()
 
         swift_code = f"""
@@ -787,8 +787,7 @@ struct RawSnapshotStatusHarness {{
                 pageTitle: "Parsed Snapshot",
                 skillHint: "listening",
                 payloadJson: #"{{ "diagnostic": "parsed" }}"#,
-                status: .parsed,
-                linkedLogId: {seeded_log_id}
+                status: .parsed
             )
         )
         let p2 = try db.countPendingRawCaptures()
@@ -809,9 +808,9 @@ struct RawSnapshotStatusHarness {{
         precondition(pendingId > parsedId && db.currentMutationEpoch > epochBefore && p3 == 1 && d3 == 1)
 
         let byId = Dictionary(uniqueKeysWithValues: (try db.fetchRawCaptures()).map {{ ($0.id, $0) }})
-        precondition(byId[failedId]?.status == .failed && byId[failedId]?.linkedLogId == nil)
-        precondition(byId[parsedId]?.status == .parsed && byId[parsedId]?.linkedLogId == {seeded_log_id})
-        precondition(byId[pendingId]?.status == .pending && byId[pendingId]?.linkedLogId == nil)
+        precondition(byId[failedId]?.status == .failed)
+        precondition(byId[parsedId]?.status == .parsed)
+        precondition(byId[pendingId]?.status == .pending)
         print("OK")
     }}
 }}
@@ -821,12 +820,11 @@ struct RawSnapshotStatusHarness {{
             rows = [(
                 r["page_title"],
                 r["status"],
-                r["linked_log_id"],
-            ) for r in conn.execute("SELECT page_title, status, linked_log_id FROM raw_captures ORDER BY id ASC;").fetchall()]
+            ) for r in conn.execute("SELECT page_title, status FROM raw_captures ORDER BY id ASC;").fetchall()]
             assert rows == [
-                ("Failed Auto Capture", "failed", None),
-                ("Parsed Snapshot", "parsed", seeded_log_id),
-                ("User Recovery Snapshot", "pending", None),
+                ("Failed Auto Capture", "failed"),
+                ("Parsed Snapshot", "parsed"),
+                ("User Recovery Snapshot", "pending"),
             ]
             assert conn.execute("SELECT COUNT(*) FROM raw_captures WHERE status = 'pending';").fetchone()[0] == 1
 

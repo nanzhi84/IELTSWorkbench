@@ -95,8 +95,6 @@ private func adaptiveBarRow<Primary: View, Trailing: View>(
 }
 
 public struct AudioPlayerBar<Trailing: View>: View {
-    public typealias SecondaryControlsVisibility = AudioPlayerSecondaryControlsVisibility
-
     var timeState: AudioPlaybackTimeState
     var wholeSecondState: AudioPlaybackWholeSecondState
     var isActiveTrack: Bool = true
@@ -111,7 +109,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
     var playbackRate: Float
     var supportedRates: [Float]
     var errorMessage: String? = nil
-    var secondaryControls: SecondaryControlsVisibility = .intentRevealed
+    var secondaryControls: AudioPlayerSecondaryControlsVisibility = .intentRevealed
     var accessibilityLabel: String = "音频播放器"
     var playLabel: String = "播放"
     var pauseLabel: String = "暂停"

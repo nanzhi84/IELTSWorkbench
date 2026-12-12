@@ -53,24 +53,29 @@ class TestIsolatedVisualDatabase:
         assert summary["speaking_seed"]["seeded"] is True
         assert summary["table_counts"]["speaking_sessions"] == 1
         assert summary["table_counts"]["speaking_turns"] == 3
-        assert summary["table_counts"]["practice_logs"] == 2
+        assert summary["table_counts"]["practice_logs"] == 1
 
         with open_conn(temp_db) as conn:
             assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
             p2_prompt = conn.execute("SELECT examiner_question FROM speaking_turns WHERE part = 2;").fetchone()[0]
             assert "You should say:" in p2_prompt and "\n- " in p2_prompt
 
-            speaking_log = conn.execute(
-                "SELECT skill, band_score, speaking_session_id FROM practice_logs WHERE skill = 'speaking';"
+            session_id = summary["speaking_seed"]["speaking_session_id"]
+            speaking_row = conn.execute(
+                "SELECT status, band_overall, fc_score, lr_score, gra_score, p_score, review_json "
+                "FROM speaking_sessions WHERE id = ?;",
+                (session_id,),
             ).fetchone()
-            assert speaking_log is not None
-            assert speaking_log[:2] == ("speaking", 6.5)
-            assert speaking_log[2] == summary["speaking_seed"]["speaking_session_id"]
-            speaking_scores = conn.execute(
-                "SELECT fc_score, lr_score, gra_score, p_score FROM speaking_sessions WHERE id = ?;",
-                (speaking_log[2],),
-            ).fetchone()
-            assert speaking_scores == (6.5, 6.5, 6.0, 6.5)
+            assert speaking_row is not None
+            assert speaking_row[:6] == ("graded", 6.5, 6.5, 6.5, 6.0, 6.5)
+            review_obj = json.loads(speaking_row[6])
+            assert review_obj.get("schema_version") == 1 and review_obj.get("executive_diagnosis")
+            turn_rows = conn.execute(
+                "SELECT analysis_json, model_answer_text FROM speaking_turns WHERE session_id = ? ORDER BY part, turn_order;",
+                (session_id,),
+            ).fetchall()
+            assert len(turn_rows) == 3
+            assert all(json.loads(r[0]).get("schema_version") == 1 and r[1] for r in turn_rows)
 
         cloned_img = work_dir / "attachments" / "images" / "chart_sample.png"
         assert cloned_img.is_file() and not cloned_img.is_symlink()

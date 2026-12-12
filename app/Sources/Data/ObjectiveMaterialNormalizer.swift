@@ -35,7 +35,7 @@ public struct RecoveredQuestionGroupBundle: Hashable, Sendable {
     }
 }
 
-public enum LegacyReviewRecovery {
+public enum ObjectiveMaterialNormalizer {
     private static func makeKeyRegexes(_ keys: [String], ci: Bool) -> [(key: String, regex: NSRegularExpression?)] {
         let opts: NSRegularExpression.Options = ci ? [.caseInsensitive] : []
         return keys.map { key in
@@ -338,8 +338,7 @@ public enum LegacyReviewRecovery {
             PracticeMaterial(
                 id: material.id, logId: material.logId, part: material.part, title: title,
                 contentBlocks: blocks, questionGroups: material.questionGroups, audioUrl: material.audioUrl,
-                audioLocalPath: material.audioLocalPath,
-                createdAt: material.createdAt, updatedAt: material.updatedAt
+                audioLocalPath: material.audioLocalPath
             )
         }
         func rekey(_ b: ContentBlock, id: String, label: String, text: String? = nil) -> ContentBlock {
@@ -497,7 +496,7 @@ public enum LegacyReviewRecovery {
                 refinedTypeByQNum[item.qNum] = group.questionType
                 let stem = specificStems[item.qNum]
                 cleanStemByQNum[item.qNum] = (stem?.isEmpty == false)
-                    ? (stem ?? "") : LegacyReviewRecovery.extractCleanStem(for: item, groupType: group.questionType)
+                    ? (stem ?? "") : ObjectiveMaterialNormalizer.extractCleanStem(for: item, groupType: group.questionType)
                 let decoded = item.decodedOptions
                 if !decoded.isEmpty { optionsByQNum[item.qNum] = decoded }
                 else if !group.options.isEmpty { optionsByQNum[item.qNum] = group.options }

@@ -12,7 +12,6 @@ import pytest
 from conftest import (
     APP_SOURCES,
     FIXTURES_DIR,
-    LEGACY_V6_STUDY_CLIPS_DDL,
     REPO_ROOT,
     VIEWS_DIR,
     compile_and_run_swift,
@@ -35,70 +34,6 @@ EXPECTED_STUDY_CLIPS_COLUMNS = {
 EXPECTED_STUDY_CLIPS_INDEXES = {
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
 }
-
-LEGACY_V40_DDL = """
-PRAGMA journal_mode = WAL;
-PRAGMA foreign_keys = ON;
-CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')));
-CREATE TABLE writing_submissions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, task_type TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
-    test_name TEXT NOT NULL DEFAULT '', prompt_text TEXT NOT NULL, image_path TEXT NOT NULL DEFAULT '',
-    essay_text TEXT NOT NULL, word_count INTEGER NOT NULL, duration_sec INTEGER,
-    status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
-    band_overall REAL, tr_score REAL, cc_score REAL, lr_score REAL, gra_score REAL,
-    feedback_md TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')), graded_at TEXT
-);
-CREATE TABLE speaking_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL, topic_title TEXT NOT NULL, duration_min INTEGER,
-    band_overall REAL NOT NULL, fc_score REAL NOT NULL, lr_score REAL NOT NULL, gra_score REAL NOT NULL, p_score REAL NOT NULL,
-    summary_md TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE practice_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL,
-    skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-    source_site TEXT NOT NULL DEFAULT 'koolearn', test_name TEXT NOT NULL, duration_min INTEGER, raw_score INTEGER,
-    band_score REAL NOT NULL, part_breakdown_json TEXT NOT NULL DEFAULT '{}', criteria_json TEXT NOT NULL DEFAULT '{}',
-    notes TEXT NOT NULL DEFAULT '',
-    writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE SET NULL,
-    speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE question_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
-    q_num INTEGER NOT NULL, part INTEGER NOT NULL, question_type TEXT NOT NULL DEFAULT '', question_text TEXT NOT NULL DEFAULT '',
-    user_answer TEXT NOT NULL DEFAULT '', correct_answer TEXT NOT NULL DEFAULT '', is_correct INTEGER NOT NULL DEFAULT 0,
-    is_guessed INTEGER NOT NULL DEFAULT 0, transcript_excerpt TEXT NOT NULL DEFAULT '', auto_error_type TEXT NOT NULL DEFAULT '',
-    agy_error_type TEXT NOT NULL DEFAULT '', agy_diagnosis TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE raw_captures (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, source_url TEXT NOT NULL, page_title TEXT NOT NULL DEFAULT '',
-    skill_hint TEXT NOT NULL DEFAULT 'unknown', payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','parsed','failed')),
-    linked_log_id INTEGER REFERENCES practice_logs(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE speaking_turns (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, session_id INTEGER NOT NULL REFERENCES speaking_sessions(id) ON DELETE CASCADE,
-    part INTEGER NOT NULL CHECK (part IN (1,2,3)), turn_order INTEGER NOT NULL, examiner_question TEXT NOT NULL,
-    user_transcript TEXT NOT NULL, turn_feedback TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE plans (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, is_active INTEGER NOT NULL DEFAULT 1, diagnosis_summary TEXT NOT NULL,
-    top_weaknesses_json TEXT NOT NULL DEFAULT '[]', speaking_focus_json TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE plan_tasks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id INTEGER NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-    sort_order INTEGER NOT NULL, skill TEXT NOT NULL, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '',
-    target_path TEXT NOT NULL DEFAULT '', is_done INTEGER NOT NULL DEFAULT 0, done_at TEXT
-);
-CREATE INDEX idx_logs_skill_date ON practice_logs(skill, practiced_date DESC);
-CREATE INDEX idx_qitems_log ON question_items(log_id, q_num);
-CREATE INDEX idx_qitems_error ON question_items(auto_error_type, agy_error_type);
-CREATE INDEX idx_sturns_session ON speaking_turns(session_id, part, turn_order);
-"""
 
 def _cmd(subcommand: str, payload: dict[str, Any], db_path: Path) -> dict[str, Any]:
     return run_cli_json(subcommand, payload=payload, db_path=db_path, timeout=15.0)
@@ -129,32 +64,21 @@ def _seed_four_skill_database(db_path: Path, seed: dict[str, Any]) -> None:
                   it["is_correct"], it["is_guessed"], it["auto_error_type"], it["agy_error_type"]) for it in log["items"]],
             )
         for e in seed["writing_submissions"]:
-            sub_id = conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, "
+            conn.execute(
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, "
                 "band_overall, tr_score, cc_score, lr_score, gra_score, capture_fingerprint) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
-                (e["task_type"], e["test_name"], e["prompt_text"], e["essay_text"], e["word_count"], e["status"],
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                (e["practiced_date"], e["task_type"], e["test_name"], e["prompt_text"], e["essay_text"], e["word_count"], e["status"],
                  e["band_overall"], e["tr_score"], e["cc_score"], e["lr_score"], e["gra_score"], e.get("capture_fingerprint", "")),
-            ).lastrowid
-            if e["status"] == "graded" and e["band_overall"] is not None:
-                conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
-                    "writing_submission_id) VALUES (?, 'writing', ?, ?, ?);",
-                    (e["practiced_date"], e["test_name"], e["band_overall"], sub_id),
-                )
+            )
         for s in seed["speaking_sessions"]:
-            sid = conn.execute(
-                "INSERT INTO speaking_sessions (practiced_date, topic_title, band_overall, fc_score, "
-                "lr_score, gra_score, p_score, summary_md) VALUES (?, ?, ?, ?, ?, ?, ?, '');",
+            conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, status, band_overall, fc_score, "
+                "lr_score, gra_score, p_score) VALUES (?, ?, 'graded', ?, ?, ?, ?, ?);",
                 (
                     s["practiced_date"], s["topic_title"], s["band_overall"], s["fc_score"], s["lr_score"],
                     s["gra_score"], s["p_score"]
                 ),
-            ).lastrowid
-            conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, "
-                "speaking_session_id) VALUES (?, 'speaking', ?, ?, ?);",
-                (s["practiced_date"], s["topic_title"], s["band_overall"], sid),
             )
         conn.commit()
 
@@ -205,138 +129,6 @@ class TestStudyClipsSchemaAndMigration:
                         "VALUES ('invalid', 'Invalid skill test sentence.', ?);",
                         (invalid_skill,),
                     )
-
-    def test_legacy_database_migrates_idempotently_and_preserves_existing_records(
-        self, tmp_path: Path
-    ) -> None:
-        db_path = tmp_path / "legacy_v40.db"
-        with open_conn(db_path) as conn:
-            conn.executescript(LEGACY_V40_DDL)
-            conn.execute("INSERT INTO settings (key, value) VALUES ('return_date', '2027-04-10'), ('schema_version', '4.0');")
-            sub_id = conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, "
-                "band_overall) VALUES ('task2', '剑18 Test 2', 'Transit prompt', 'Existing essay body', 260, "
-                "'graded', 6.5);"
-            ).lastrowid
-            log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, "
-                "writing_submission_id) "
-                "VALUES ('2026-12-02', 'listening', 'koolearn', '剑18 Test 1', 26, 6.5, NULL), ('2026-12-03', "
-                "'writing', 'koolearn', '剑18 Test 2', NULL, 6.5, ?);",
-                (sub_id,),
-            ).lastrowid
-            conn.execute(
-                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
-                "VALUES (?, 4, 1, '', 'suitcases', 0);",
-                (log_id - 1,),
-            )
-            conn.commit()
-
-        init_db(db_path)
-        init_db(db_path)
-
-        with open_conn(db_path) as conn:
-            assert "study_clips" in db_tables(conn)
-            assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
-            assert EXPECTED_STUDY_CLIPS_INDEXES.issubset(db_indexes(conn))
-            assert "capture_fingerprint" in table_columns(conn, "practice_logs")
-            assert "capture_fingerprint" in table_columns(conn, "writing_submissions")
-            assert conn.execute("SELECT value FROM settings WHERE key = 'return_date';").fetchone() == ("2027-04-10",)
-            assert conn.execute("SELECT test_name, band_score, capture_fingerprint FROM practice_logs ORDER BY id ASC;").fetchall() == [
-                ("剑18 Test 1", 6.5, ""), ("剑18 Test 2", 6.5, ""),
-            ]
-            assert conn.execute("SELECT test_name, essay_text, capture_fingerprint FROM writing_submissions;").fetchall() == [
-                ("剑18 Test 2", "Existing essay body", "")
-            ]
-            assert conn.execute("SELECT q_num, correct_answer FROM question_items;").fetchall() == [(4, "suitcases")]
-
-    def test_legacy_study_clips_without_meaning_migrates_non_destructively_and_preserves_notes(
-        self, tmp_path: Path
-    ) -> None:
-        db_path = tmp_path / "legacy_study_clips_no_meaning.db"
-        with open_conn(db_path) as conn:
-            conn.executescript(
-                """
-                PRAGMA journal_mode = WAL;
-                PRAGMA foreign_keys = ON;
-                CREATE TABLE study_clips (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT, selected_text TEXT NOT NULL, context_sentence TEXT NOT NULL,
-                    highlight_start INTEGER NOT NULL DEFAULT 0, highlight_end INTEGER NOT NULL DEFAULT 0,
-                    note TEXT NOT NULL DEFAULT '',
-                    skill TEXT NOT NULL DEFAULT 'reading' CHECK (skill IN ('listening','reading','writing','speaking')),
-                    source_test TEXT NOT NULL DEFAULT '', source_url TEXT NOT NULL DEFAULT '',
-                    is_mastered INTEGER NOT NULL DEFAULT 0, mastered_at TEXT,
-                    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-                    updated_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-                );
-                INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, note, skill, source_test)
-                VALUES
-                    (
-                        'capable', 'Increasingly capable machines are reshaping work.',
-                        13, 20, '易和 capital 混淆\n注意读音', 'reading', '剑16 Test 1 Passage 3'
-                    ),
-                    (
-                        'virtuous', 'Happiness could be achieved by leading a virtuous life.',
-                        41, 49, '', 'listening', '剑16 Test 1 Part 4'
-                    );
-                """
-            )
-            conn.commit()
-
-        listed = _cmd("clip-list", {"mastered": "all", "skill": None, "source_test": None}, db_path)
-        assert listed["total_count"] == 2
-        by_term = {c["selected_text"]: c for c in listed["clips"]}
-        assert by_term["capable"]["note"] == "易和 capital 混淆\n注意读音"
-        assert by_term["capable"]["meaning"] == ""
-        assert by_term["capable"]["priority"] == 0
-        assert by_term["virtuous"]["note"] == ""
-        assert by_term["virtuous"]["meaning"] == ""
-        assert by_term["virtuous"]["priority"] == 0
-
-        init_db(db_path)
-        init_db(db_path)
-        with open_conn(db_path) as conn:
-            assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
-            assert conn.execute("SELECT selected_text, note, meaning, priority FROM study_clips ORDER BY id ASC;").fetchall() == [
-                ("capable", "易和 capital 混淆\n注意读音", "", 0), ("virtuous", "", "", 0),
-            ]
-
-    def test_swift_database_manager_migrates_legacy_v6_study_clips_without_priority_idempotently(
-        self, tmp_path: Path
-    ) -> None:
-        db_path = tmp_path / "legacy_v6_swift_priority_migration.db"
-        init_db(db_path)
-
-        with open_conn(db_path) as conn:
-            conn.executescript(
-                LEGACY_V6_STUDY_CLIPS_DDL
-                + """
-                INSERT INTO study_clips (
-                    selected_text, context_sentence, highlight_start, highlight_end,
-                    note, meaning, skill, source_test, recall_streak, last_recalled_at
-                ) VALUES ('excavated', 'Archaeologists excavated the monument in 1924.', 15, 24,
-                          '个人笔记保留', 'v. 发掘、出土', 'reading', '剑16 Test 1 Passage 2', 2, '2026-12-01 09:00:00');
-                PRAGMA user_version = 600;
-                """
-            )
-            conn.commit()
-
-        listed = _cmd("clip-list", {"mastered": "all", "skill": None, "source_test": None}, db_path)
-        assert listed["total_count"] == 1
-        clip = listed["clips"][0]
-        assert clip["selected_text"] == "excavated"
-        assert clip["note"] == "个人笔记保留"
-        assert clip["meaning"] == "v. 发掘、出土"
-        assert clip["priority"] == 0
-        assert clip["recall_streak"] == 2
-        assert clip["last_recalled_at"] == "2026-12-01 09:00:00"
-
-        with open_conn(db_path) as conn:
-            assert table_columns(conn, "study_clips") == EXPECTED_STUDY_CLIPS_COLUMNS
-            assert "idx_clips_mastered_priority_date" in db_indexes(conn)
-            for invalid_priority in (-1, 4):
-                with pytest.raises(sqlite3.IntegrityError):
-                    conn.execute("UPDATE study_clips SET priority = ? WHERE id = 1;", (invalid_priority,))
 
 class TestStudyClipsStorageAndDeduplication:
     def test_unified_clip_upsert_stores_word_phrase_clause_and_full_sentence(
@@ -525,8 +317,16 @@ class TestStudyClipsFilteringAndLifecycle:
 
         all_resp = _cmd("clip-list", {"mastered": "all", "skill": None, "source_test": None}, db_path)
         assert all_resp["total_count"] == 5 and len(all_resp["clips"]) == 5
-        assert {g["source_test"]: g["count"] for g in all_resp["test_groups"]} == {
-            "剑18 Test 1": 2, "剑18 Test 2": 1, "剑17 Test 3": 1, "当季口语 9-12月": 1,
+        assert "test_groups" not in all_resp
+        assert {
+            (g["skill"], src["source_test"]): src["count"]
+            for g in all_resp["skill_source_groups"]
+            for src in g["sources"]
+        } == {
+            ("reading", "剑18 Test 1"): 2,
+            ("listening", "剑17 Test 3"): 1,
+            ("writing", "剑18 Test 2"): 1,
+            ("speaking", "当季口语 9-12月"): 1,
         }
 
         unmastered = _cmd("clip-list", {"mastered": "unmastered", "skill": None, "source_test": None}, db_path)
@@ -542,7 +342,7 @@ class TestStudyClipsFilteringAndLifecycle:
         reading = _cmd("clip-list", {"mastered": "all", "skill": "reading", "source_test": None}, db_path)
         assert len(reading["clips"]) == 2 and all(c["skill"] == "reading" for c in reading["clips"])
 
-        by_test = _cmd("clip-list", {"mastered": "all", "skill": None, "source_test": "剑18 Test 1"}, db_path)
+        by_test = _cmd("clip-list", {"mastered": "all", "skill": "reading", "source_test": "剑18 Test 1"}, db_path)
         assert len(by_test["clips"]) == 2 and all(c["source_test"] == "剑18 Test 1" for c in by_test["clips"])
 
         combined = _cmd("clip-list", {"mastered": "unmastered", "skill": "reading", "source_test": "剑18 Test 1"}, db_path)
@@ -1286,10 +1086,7 @@ class TestStudyClipsSkillGroupingAndConsolidation:
 
     def test_sprint_single_algorithm_no_mute_and_desktop_menu_gutter_contract(self, tmp_path: Path) -> None:
         consolidation_src = (APP_SOURCES / "Data" / "StudyClipConsolidation.swift").read_text(encoding="utf-8")
-        pref_body = extract_method_body(consolidation_src, r"public enum ConsolidationModePreference\b[^{]*\{")
-        assert 'case smart = "smart"' in pref_body
-        for removed_case in ("case audioDictation", "case contextCloze", "case sentenceRecall", "纯回想翻卡"):
-            assert removed_case not in pref_body
+        assert "ConsolidationModePreference" not in consolidation_src
         resolve_body = extract_method_body(
             consolidation_src, r"public static func resolveMode\s*\(\s*for\s+clip\s*:\s*StudyClip\s*\)[^{]*\{"
         )
@@ -1538,7 +1335,33 @@ class TestDashboardFourSkillDiagnostics:
             db = tmp_path / fname
             init_db(db)
             with open_conn(db) as conn:
-                conn.executemany("INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES (?, ?, ?, ?);", rows)
+                for dt, skill, name, band in rows:
+                    if skill in ("listening", "reading"):
+                        conn.execute(
+                            "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES (?, ?, ?, ?);",
+                            (dt, skill, name, band),
+                        )
+                    elif skill == "writing":
+                        if "Task 1" in name or "Task 2" in name:
+                            tt = "task1" if "Task 1" in name else "task2"
+                            conn.execute(
+                                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, "
+                                "essay_text, word_count, status, band_overall) VALUES (?, ?, ?, 'P', 'E', 200, 'graded', ?);",
+                                (dt, tt, name, band),
+                            )
+                        else:
+                            for tt, suffix in (("task1", "Task 1"), ("task2", "Task 2")):
+                                conn.execute(
+                                    "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, "
+                                    "essay_text, word_count, status, band_overall) VALUES (?, ?, ?, 'P', 'E', 200, 'graded', ?);",
+                                    (dt, tt, f"{name} {suffix}", band),
+                                )
+                    else:
+                        conn.execute(
+                            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+                            "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, 'full', 'graded', ?, ?, ?, ?, ?);",
+                            (dt, name, band, band, band, band, band),
+                        )
                 conn.commit()
             assert _cmd("dashboard-diagnostics", {}, db)["weakest_skill"] == expected
 
@@ -1559,9 +1382,9 @@ class TestCaptureFingerprintLookup:
             )
             conn.execute(
                 """
-                INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, capture_fingerprint)
-                VALUES ('task2', '剑18 Test 2 Task 2', 'Prompt', 'Essay body', 260, 'submitted', 'koolearn:writing:note-4412'),
-                       ('task1', '剑18 Test 1 Task 1', 'Chart prompt', 'Chart essay', 160, 'submitted', '');
+                INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, capture_fingerprint)
+                VALUES ('2026-12-03', 'task2', '剑18 Test 2 Task 2', 'Prompt', 'Essay body', 260, 'submitted', 'koolearn:writing:note-4412'),
+                       ('2026-12-03', 'task1', '剑18 Test 1 Task 1', 'Chart prompt', 'Chart essay', 160, 'submitted', '');
                 """
             )
             conn.commit()

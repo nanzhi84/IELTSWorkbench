@@ -34,7 +34,7 @@ class TestPerfBenchmarkHarness:
         counts = bench.build_scaled_benchmark_db(tmp_path / "scaled_1x.db", scale=1)
         assert counts == {
             **counts,
-            "practice_logs": 60, "question_items": 2000, "study_clips": 500,
+            "practice_logs": 40, "question_items": 2000, "study_clips": 500,
             "writing_submissions": 10, "speaking_sessions": 10, "speaking_turns": 30,
         }
         if prod_sha_before is not None:

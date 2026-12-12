@@ -144,7 +144,6 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
             "turns": [{
                 "source_question_key": "ielts--c16_ky_t1_p1__1",
                 "user_transcript": transcript_v1,
-                "turn_feedback": "study alone in library -> study on my own in the library",
                 "analysis": {
                     "schema_version": 1, "estimated_band": 5.5,
                     "summary": "主体意思清晰，但存在冠词遗漏与重音偏差。",
@@ -169,7 +168,7 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         })
         assert upd1["updated"] is True
         assert upd1["status"] == "recorded"
-        assert upd1["linked_log_id"] is None
+        assert "linked_log_id" not in upd1
         assert upd1["turns_updated"] == 1
         assert upd1["alignment_errors"] == []
         assert len(upd1["ingested_audio_paths"]) == 1
@@ -219,7 +218,6 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         assert q1_rr["user_audio_local_path"] != q1_v1_local_path
         assert q1_rr["user_audio_exists"] is True
         assert q1_rr["user_transcript"] == ""
-        assert q1_rr["turn_feedback"] == ""
         assert q1_rr["has_analysis_json"] is False
         assert q1_rr["needs_agy_review"] is True
         assert q1_rr["question_audio_local_path"] == q1_prompt_local_path
@@ -261,7 +259,7 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
 
         ok_upd = _upd(db_path, session_id, {
             "turns": [{
-                "id": str(turn_id), "part": "1", "turn_order": "1",
+                "turn_id": str(turn_id), "part": "1", "turn_order": "1",
                 "user_transcript": "Yes, I really enjoy reading mystery novels.",
                 "model_answer_text": "I'm quite an avid reader, especially when it comes to detective fiction.",
                 "model_answer_audio_duration_sec": "11.5",
@@ -302,21 +300,12 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
             legacy_id = conn.execute(
                 """
                 INSERT INTO speaking_sessions (
-                    practiced_date, topic_title, band_overall,
-                    fc_score, lr_score, gra_score, p_score, summary_md
+                    practiced_date, topic_title, status, band_overall,
+                    fc_score, lr_score, gra_score, p_score
                 )
-                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 6.5, 6.5, 6.0, 6.5, 6.5, 'Solid baseline.');
+                VALUES ('2026-12-05', 'Legacy AGY Voice Mock', 'graded', 6.5, 6.5, 6.0, 6.5, 6.5);
                 """
             ).lastrowid
-            conn.execute(
-                """
-                INSERT INTO practice_logs (
-                    practiced_date, skill, test_name, band_score, speaking_session_id
-                )
-                VALUES ('2026-12-05', 'speaking', 'Legacy AGY Voice Mock', 6.5, ?);
-                """,
-                (legacy_id,),
-            )
             conn.commit()
 
         diag_before = _cli(["dashboard-diagnostics"], db_path)
@@ -362,7 +351,6 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
 
         graded = _upd(db_path, recorded_id, {
             "status": "graded", "band_overall": 7.0, "fc_score": 7.0, "lr_score": 7.0, "gra_score": 7.0, "p_score": 7.0,
-            "summary_md": "流畅度与用词明显提升。",
             "review": {
                 "schema_version": 1, "executive_diagnosis": "回答自然，结构完整。",
                 "criteria": [
@@ -375,24 +363,23 @@ class TestDashboardIsolationSwitcherAndPruneProtection:
             },
         })
         assert graded["status"] == "graded"
-        assert isinstance(graded["linked_log_id"], int)
-        assert graded["linked_log_id"] > 0
+        assert "linked_log_id" not in graded
         assert graded["has_review_json"] is True
         with open_conn(db_path) as conn:
-            sp_summary_md, sp_review_raw = conn.execute(
-                "SELECT summary_md, review_json FROM speaking_sessions WHERE id = ?;", (recorded_id,)
+            (sp_review_raw,) = conn.execute(
+                "SELECT review_json FROM speaking_sessions WHERE id = ?;", (recorded_id,)
             ).fetchone()
-        assert sp_summary_md == ""
         assert "\n" not in sp_review_raw and ": " not in sp_review_raw
         sp_review_obj = json.loads(sp_review_raw)
         assert all("code_tokens" not in c and c["score"] == 7.0 for c in sp_review_obj["criteria"])
 
         graded2 = _upd(db_path, recorded_id, {"band_overall": 7.5, "fc_score": 7.5})
-        assert graded2["linked_log_id"] == graded["linked_log_id"]
+        assert graded2["status"] == "graded"
         with open_conn(db_path) as conn:
             assert conn.execute(
-                "SELECT COUNT(*), MAX(band_score) FROM practice_logs WHERE speaking_session_id = ?;", (recorded_id,)
-            ).fetchone() == (1, 7.5)
+                "SELECT band_overall, fc_score FROM speaking_sessions WHERE id = ?;", (recorded_id,)
+            ).fetchone() == (7.5, 7.5)
+            assert conn.execute("SELECT COUNT(*) FROM practice_logs;").fetchone()[0] == 0
 
         diag_after = _cli(["dashboard-diagnostics"], db_path)
         assert diag_after["speaking_criteria"]["session_count"] == 2

@@ -1002,24 +1002,23 @@ struct SpeakingCrossFingerprintDedupHarness {{
             "lr_score": 5.0,
             "gra_score": 5.0,
             "p_score": 5.5,
-            "summary_md": "Graded summary",
+            "review": {"schema_version": 1, "executive_diagnosis": "Graded summary"},
             "turns": [
                 {
                     "source_question_key": "ielts--c16_ky_t1_p1__1",
                     "user_transcript": "I spend most of my time studying myself.",
-                    "turn_feedback": "Q1 graded feedback",
+                    "analysis": {"schema_version": 1, "summary": "Q1 graded feedback"},
                 },
                 {
                     "source_question_key": "ielts--c16_ky_t1_p1__2",
                     "user_transcript": "I study math with classmates.",
-                    "turn_feedback": "Q2 graded feedback",
+                    "analysis": {"schema_version": 1, "summary": "Q2 graded feedback"},
                 },
             ],
         }))}
         let reviewUpdate = try JSONDecoder().decode(SpeakingSessionReviewUpdate.self, from: Data(reviewJSON.utf8))
         _ = try db.updateSpeakingReview(sessionId: session1Id, update: reviewUpdate)
 
-        // Seed stale pre-merge obs_capture_runs history for the old 12-07 fingerprint
         recorder.recordCaptureRun(ObsCaptureRunDraft(
             runId: "run-historical-1207",
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/4179.html?tab=my",
@@ -1032,7 +1031,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
         ))
         _ = await recorder.flushNow()
 
-        // 1. Revisit 4179.html?tab=my on 12-10: only Q1 (12-07 recording) arrives with 12-07 fingerprint
         let staleMyRecordDraft = CapturedSpeakingDraft(
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
@@ -1121,7 +1119,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let countAfterStale = try db.fetchSpeakingSessions().count
         precondition(countAfterStale == 1, "Ghost 12-07 session must NOT be inserted")
 
-        // 2. URL drift (http, single slash, signed COS query params) must still dedup & preserve graded feedback on manual save
         var urlDriftDraft = staleMyRecordDraft
         urlDriftDraft.questions[0].userAudioUrl =
             "http://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796713700243.mp3?sign=tmp&t=999"
@@ -1146,10 +1143,9 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let s1TurnsAfter = try db.fetchSpeakingTurns(sessionId: session1Id)
         precondition(s1TurnsAfter.count == 4 && s1TurnsAfter.filter(\\.hasUserAudio).count == 4,
                      "All 4 recorded turns must remain intact")
-        precondition(s1TurnsAfter[0].turnFeedback == "Q1 graded feedback" && s1TurnsAfter[0].userTranscript.contains("studying myself"),
+        precondition(s1TurnsAfter[0].decodedAnalysis?.summary == "Q1 graded feedback" && s1TurnsAfter[0].userTranscript.contains("studying myself"),
                      "URL drift merge must NOT wipe Q1 graded feedback/transcript")
 
-        // 3. Genuine new-day attempt with brand-new recording must create a NEW session & fire toast
         let newDayDraft = CapturedSpeakingDraft(
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
@@ -1189,7 +1185,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let countAfterNewDay = try db.fetchSpeakingSessions().count
         precondition(countAfterNewDay == 2, "Genuine new-day recording must create session 2")
 
-        // 4. Mixed draft (old cached Q1 + brand-new Q2) must NOT overwrite graded session 1
         let mixedDraft = CapturedSpeakingDraft(
             topicTitle: "剑16 Test 1 Part 1",
             partScope: "part1",
@@ -1220,9 +1215,8 @@ struct SpeakingCrossFingerprintDedupHarness {{
         let mixedId = try db.saveSpeakingCapture(mixedDraft)
         precondition(mixedId != session1Id, "Mixed draft must create its own session, not overwrite session 1")
         let s1TurnsAfterMixed = try db.fetchSpeakingTurns(sessionId: session1Id)
-        precondition(s1TurnsAfterMixed[1].turnFeedback == "Q2 graded feedback", "Session 1 Q2 graded feedback must stay intact")
+        precondition(s1TurnsAfterMixed[1].decodedAnalysis?.summary == "Q2 graded feedback", "Session 1 Q2 graded feedback must stay intact")
 
-        // 5. Missing local cache on matched session allows in-place cache backfill without creating ghost session
         let p2Url = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/09/ieltsRecord_1796781172639.mp3"
         let uncachedP2 = CapturedSpeakingDraft(
             topicTitle: "剑16 Test 1 Part 2",
@@ -1271,7 +1265,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
             "After cache backfill, revisit must be suppressed"
         )
 
-        // 6. Multi-session coverage suppresses creating a 3rd duplicate session
         let uMultiA = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/01/ieltsRecord_1796100000001.mp3"
         let uMultiB = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/02/ieltsRecord_1796186400002.mp3"
         _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
@@ -1320,7 +1313,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
             "Cross-session full audio coverage must suppress duplicate save"
         )
 
-        // 7. Stale historical obs_capture_runs must NOT mislabel a fresh INSERT as upgraded
         recorder.recordCaptureRun(ObsCaptureRunDraft(
             runId: "run-orphan-history",
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/6001.html?tab=my",

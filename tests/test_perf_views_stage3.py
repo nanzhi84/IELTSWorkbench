@@ -307,8 +307,7 @@ class TestStage3ViewsStaticContracts:
         for token in ("class TextKitStack", "reusableStack", "widthCache = BoundedValueCache<"):
             assert token in table_code
 
-        _, md_code = _read(VIEWS_DIR / "Review" / "Components" / "ReviewFlatMarkdownView.swift")
-        assert "attributedCache = BoundedValueCache<" in md_code and "effectiveAppearance" in md_code
+        assert not (VIEWS_DIR / "Review" / "Components" / "ReviewFlatMarkdownView.swift").exists()
 
         _, diag_fmt_code = _read(VIEWS_DIR / "Review" / "Components" / "Explanation" / "DiagnosisFormatter.swift")
         assert "runInCache = BoundedValueCache<" in diag_fmt_code and "diagnosisCache = BoundedValueCache<" in diag_fmt_code
@@ -817,7 +816,7 @@ struct Phase2PerfRuntimeRunner {
         let cRec = rec.objectWillChange.sink { _ in recPub += 1 }
         let cMeter = rec.meterState.objectWillChange.sink { _ in meterPub += 1 }
         _ = (cRec, cMeter)
-        guard recPub == 0 && meterPub == 0 && rec.inputLevel == 0 && rec.elapsedSeconds == 0 else { exit(17) }
+        guard recPub == 0 && meterPub == 0 && rec.meterState.inputLevel == 0 && rec.meterState.elapsedSeconds == 0 else { exit(17) }
         print("OK")
     }
 }

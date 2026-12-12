@@ -1,34 +1,102 @@
 {
   "practiced_date": "2026-12-08",
   "topic_title": "科技与日常 / Part 2 创新产品",
-  "duration_min": 14,
+  "part_scope": "full",
+  "status": "graded",
   "band_overall": 6.5,
   "fc_score": 6.5,
   "lr_score": 6.5,
   "gra_score": 6.0,
   "p_score": 6.5,
-  "summary_md": "整体流利度稳定，Part 3 抽象延展时偶发主谓一致失误，建议加强虚拟条件句与精准学术搭配。",
+  "review": {
+    "schema_version": 1,
+    "executive_diagnosis": "整体流利度稳定，Part 3 抽象延展时偶发主谓一致失误，建议加强虚拟条件句与精准学术搭配。",
+    "criteria": [
+      {"code": "FC", "score": 6.5, "summary": "语流连贯，长段回答衔接自然。"},
+      {"code": "LR", "score": 6.5, "summary": "日常与学术科技词汇运用较准确。"},
+      {"code": "GRA", "score": 6.0, "summary": "复杂句中偶发主谓一致失误。"},
+      {"code": "P", "score": 6.5, "summary": "重音与语调清晰稳定。"}
+    ],
+    "next_rules": [
+      {"title": "主谓一致检查", "detail": "复数主语后保持动词原形，避免 they feels 等失误。"}
+    ]
+  },
   "turns": [
     {
       "part": 1,
       "turn_order": 1,
       "examiner_question": "Do you use technology often in your daily studies?",
       "user_transcript": "Yes, I rely on my laptop and tablet every day for reading academic papers and organizing revision notes.",
-      "turn_feedback": "自然流畅；可将 organizing revision notes 升档为 consolidating my study notes。"
+      "model_answer_text": "Yes, I rely on my laptop and tablet every day for reading academic papers and consolidating my study notes.",
+      "analysis": {
+        "schema_version": 1,
+        "estimated_band": 6.5,
+        "summary": "自然流畅；可将 organizing revision notes 升档为 consolidating my study notes。",
+        "inline_annotations": [],
+        "upgrades": [
+          {
+            "original": "organizing revision notes",
+            "upgraded": "consolidating my study notes",
+            "context": "Yes, I rely on my laptop and tablet every day for reading academic papers and consolidating my study notes.",
+            "meaning_hint": "整合复习笔记"
+          }
+        ],
+        "model_answer_highlights": ["consolidating my study notes"],
+        "clippable_phrases": []
+      }
     },
     {
       "part": 2,
       "turn_order": 1,
       "examiner_question": "Describe an innovative product that made your life easier.",
       "user_transcript": "I would like to talk about noise-cancelling headphones which help me concentrate in crowded libraries and cafes.",
-      "turn_feedback": "切题清晰；建议补充具体场景细节以延长展开时间。"
+      "model_answer_text": "I would like to talk about noise-cancelling headphones, which help me stay focused in crowded libraries and cafes.",
+      "analysis": {
+        "schema_version": 1,
+        "estimated_band": 6.5,
+        "summary": "切题清晰；建议补充具体场景细节以延长展开时间。",
+        "inline_annotations": [],
+        "upgrades": [
+          {
+            "original": "concentrate",
+            "upgraded": "stay focused",
+            "context": "I would like to talk about noise-cancelling headphones, which help me stay focused in crowded libraries and cafes.",
+            "meaning_hint": "保持专注"
+          }
+        ],
+        "model_answer_highlights": ["stay focused"],
+        "clippable_phrases": []
+      }
     },
     {
       "part": 3,
       "turn_order": 1,
       "examiner_question": "Do you think older generations find modern technology harder to adopt?",
       "user_transcript": "Sometimes they feels overwhelmed because interfaces change rapidly without clear guidance.",
-      "turn_feedback": "语法纠错：they feels -> they feel；overwhelmed 用词准确。"
+      "model_answer_text": "Sometimes they feel overwhelmed because interfaces evolve rapidly without intuitive guidance.",
+      "analysis": {
+        "schema_version": 1,
+        "estimated_band": 6.0,
+        "summary": "语法纠错：they feels -> they feel；overwhelmed 用词准确。",
+        "inline_annotations": [
+          {
+            "original_slice": "they feels",
+            "replacement": "they feel",
+            "category": "grammar",
+            "note": "复数主语 they 后应使用动词原形 feel，不能加第三人称单数 -s。"
+          }
+        ],
+        "upgrades": [
+          {
+            "original": "change rapidly",
+            "upgraded": "evolve rapidly",
+            "context": "Sometimes they feel overwhelmed because interfaces evolve rapidly without intuitive guidance.",
+            "meaning_hint": "快速演进"
+          }
+        ],
+        "model_answer_highlights": ["evolve rapidly", "intuitive guidance"],
+        "clippable_phrases": []
+      }
     }
   ]
 }

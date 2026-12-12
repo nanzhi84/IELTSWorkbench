@@ -15,7 +15,7 @@ struct WritingPromptPopoverView: View {
     @StateObject private var scrollFocusCoordinator = ScrollReadingFocusCoordinator()
     private static let scrollViewportSpace = "writingPromptScrollViewport"
 
-    private var hasCharts: Bool { !resolvedChartPaths.isEmpty || isResolvingCharts || !submission.allImagePaths.isEmpty }
+    private var hasCharts: Bool { !resolvedChartPaths.isEmpty || isResolvingCharts || !submission.imagePaths.isEmpty }
 
     private func clampedDim(_ actual: CGFloat?, target: CGFloat, floor: CGFloat, inset: CGFloat) -> CGFloat {
         guard let v = actual, v.isFinite, v > floor else { return target }
@@ -58,7 +58,7 @@ struct WritingPromptPopoverView: View {
                             }
                         } else if isResolvingCharts {
                             ReviewImageSkeletonPlaceholder()
-                        } else if !submission.allImagePaths.isEmpty {
+                        } else if !submission.imagePaths.isEmpty {
                             DSMediaPlaceholder(message: "本地图表暂不可用")
                         } else if trimmedPrompt.isEmpty {
                             DSEmptyState("暂无原题内容", layout: .compact)

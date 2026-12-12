@@ -27,7 +27,6 @@ APP_SWIFT = APP_SOURCES / "App" / "IELTSWorkbenchApp.swift"
 CONTROLLER_SWIFT = APP_SOURCES / "App" / "WorkbenchController.swift"
 WRITING_DRAFT_SWIFT = APP_SOURCES / "Views" / "Review" / "Writing" / "WritingDraftPaperView.swift"
 WRITING_BENCHMARK_SWIFT = APP_SOURCES / "Views" / "Review" / "Writing" / "WritingBenchmarkPaperView.swift"
-REVIEW_FLAT_MARKDOWN_SWIFT = APP_SOURCES / "Views" / "Review" / "Components" / "ReviewFlatMarkdownView.swift"
 BUILD_APP_SH = REPO_ROOT / "app" / "scripts" / "build_app.sh"
 UI_FRAMEWORKS = ("WebKit", "AppKit", "AVFoundation", "SwiftUI")
 
@@ -169,11 +168,10 @@ struct ParserPerfParityProbe {{
         webview = WEBVIEW_SWIFT.read_text(encoding="utf-8")
         draft_paper = WRITING_DRAFT_SWIFT.read_text(encoding="utf-8")
         bench_paper = WRITING_BENCHMARK_SWIFT.read_text(encoding="utf-8")
-        flat_markdown = REVIEW_FLAT_MARKDOWN_SWIFT.read_text(encoding="utf-8")
 
         assert "private struct DraftRichness" not in practice
+        assert "typealias DraftRichness" not in practice
         for token in (
-            "public typealias DraftRichness = CaptureRichnessScore",
             "persisted.shouldUpgrade(for:",
             "persisted.hasIncompletePartMaterials",
             "CaptureRichnessScore.evaluate(",
@@ -191,13 +189,8 @@ struct ParserPerfParityProbe {{
 
         for token in ("struct PreparedSentenceRow", "lhs.dataEpoch == rhs.dataEpoch", "lhs.clippedMatcher === rhs.clippedMatcher"):
             assert token in draft_paper
-        assert "ReviewFlatMarkdownView(" in bench_paper
-        for token in (
-            "hasInlineMarkdownSyntax(",
-            "struct ReviewFlatMarkdownEntry: Identifiable",
-            "lhs.clippedMatcher === rhs.clippedMatcher",
-        ):
-            assert token in flat_markdown
+        assert "ReviewFlatMarkdownView" not in bench_paper
+        assert not (APP_SOURCES / "Views" / "Review" / "Components" / "ReviewFlatMarkdownView.swift").exists()
 
     def test_practice_auto_capture_richness_upgrade_decisions_end_to_end(self, tmp_path: Path) -> None:
         db_path = tmp_path / "wave2_richness_e2e.db"

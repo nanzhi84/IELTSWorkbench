@@ -91,18 +91,18 @@ def _add_writing(
     word_count: int,
     fp: str,
     *,
-    image_path: str = "",
-    extra_images: str = "[]",
+    image_paths: list[str] | None = None,
+    date: str = "2026-12-06",
 ) -> int:
     return int(
         conn.execute(
             """
             INSERT INTO writing_submissions (
-                task_type, test_name, prompt_text, image_path, extra_image_paths_json,
+                practiced_date, task_type, test_name, prompt_text, image_paths_json,
                 essay_text, word_count, capture_fingerprint
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
             """,
-            (task_type, test_name, prompt, image_path, extra_images, essay, word_count, fp),
+            (date, task_type, test_name, prompt, json.dumps(image_paths or []), essay, word_count, fp),
         ).lastrowid
     )
 
@@ -245,7 +245,8 @@ class TestPersistedCaptureRichness:
                 "Overall, the trend rose steadily.",
                 175,
                 "fp:writing:t3_uncached_primary",
-                         image_path="https://uploadimg.koolearn.com/chart1.png")
+                image_paths=["https://uploadimg.koolearn.com/chart1.png"],
+            )
             _add_writing(
                 conn,
                 "task1",
@@ -254,7 +255,8 @@ class TestPersistedCaptureRichness:
                 "  The island underwent major changes.  ",
                 180,
                 "fp:writing:t3_uncached_extra",
-                         image_path=chart_primary, extra_images='["https://uploadimg.koolearn.com/chart2.png"]')
+                image_paths=[chart_primary, "https://uploadimg.koolearn.com/chart2.png"],
+            )
             _add_writing(
                 conn,
                 "task1",
@@ -263,16 +265,10 @@ class TestPersistedCaptureRichness:
                 "Both charts show divergence.",
                 190,
                 "fp:writing:t3_cached_all",
-                         image_path=chart_primary, extra_images=json.dumps([chart_extra]))
-            sub_linked = _add_writing(conn, "task2", "剑18 Test 4 Task 2", "Some argue cities should expand parks.",
-                                      "Urban green space improves mental health.", 250, "fp:writing:linked_log")
-            conn.execute(
-                """
-                INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint)
-                VALUES ('2026-12-06', 'writing', '剑18 Test 4 Task 2', 6.5, ?, 'fp:writing:linked_log');
-                """,
-                (sub_linked,),
+                image_paths=[chart_primary, chart_extra],
             )
+            _add_writing(conn, "task2", "剑18 Test 4 Task 2", "Some argue cities should expand parks.",
+                         "Urban green space improves mental health.", 250, "fp:writing:linked_log")
             conn.commit()
 
         expected = [
@@ -543,23 +539,28 @@ class TestPerPartAndDiagramMaterialBackfill:
                      groups=[_sample_group(0, 1, 4, question_type="diagram", image_urls=[diag_url], image_local_paths=[cached_diag])])
             conn.commit()
 
-        rec_listen = _cli("legacy-recover", {"log_id": log_listen}, db_path)
-        assert len(rec_listen["groups"]) == 2
-        assert rec_listen["groups"][0].get("image_urls") is None
-        assert rec_listen["groups"][0].get("image_local_paths") is None
-        assert rec_listen["groups"][1]["image_urls"] == [map_url]
-        assert rec_listen["groups"][1]["image_local_paths"] == [cached_map]
-
-        rec_read = _cli("legacy-recover", {"log_id": log_read}, db_path)
-        assert len(rec_read["groups"]) == 1
-        assert rec_read["groups"][0]["image_urls"] == [diag_url]
-        assert rec_read["groups"][0]["image_local_paths"] == [cached_diag]
-
         swift_src = f"""
 import Foundation
 import IELTSData
 
 let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+let recListen = ObjectiveMaterialNormalizer.recoverGroups(
+    for: try db.fetchQuestionItems(logId: {log_listen}),
+    existingMaterials: try db.fetchPracticeMaterials(logId: {log_listen})
+)
+precondition(recListen.groups.count == 2)
+precondition(recListen.groups[0].imageUrls == nil && recListen.groups[0].imageLocalPaths == nil)
+precondition(recListen.groups[1].imageUrls == [{json.dumps(map_url)}])
+precondition(recListen.groups[1].imageLocalPaths == [{json.dumps(cached_map)}])
+
+let recRead = ObjectiveMaterialNormalizer.recoverGroups(
+    for: try db.fetchQuestionItems(logId: {log_read}),
+    existingMaterials: try db.fetchPracticeMaterials(logId: {log_read})
+)
+precondition(recRead.groups.count == 1)
+precondition(recRead.groups[0].imageUrls == [{json.dumps(diag_url)}])
+precondition(recRead.groups[0].imageLocalPaths == [{json.dumps(cached_diag)}])
+
 let listenBundle = try db.fetchObjectiveLogReviewBundle(logId: {log_listen})
 precondition(listenBundle.recoveredGroups.groups.count == 2)
 let mapGroup = listenBundle.recoveredGroups.groups[1]

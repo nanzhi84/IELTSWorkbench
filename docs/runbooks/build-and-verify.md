@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构、迁移与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v11.0，`PRAGMA user_version = 1100`，共 15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引；v11.0 将 `review_drills` 扩展至 22 列并将口语验收升级为 `spoken_retell`，延续 v10.0 移除 `plans`、`plan_tasks` 及对应 2 条索引 `idx_plans_active_id` / `idx_plan_tasks_plan_sort`）。
+- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v12.0，`PRAGMA user_version = 1200`，共 15 张表 = 10 张业务表 + 5 张 `obs_*` 表、37 条显式索引；`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 精简至 15 列）。
 
 ---
 
@@ -78,7 +78,7 @@ uv run --with pytest python -m pytest tests/ -v
 ```
 
 测试套件按领域组织在 `tests/` 目录，核心入口包括：
-- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v11.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、40 条显式索引，含 22 列 `review_drills` 与 5 条局部索引，v11.0 升级 `spoken_retell` 状态与录音/评语列，延续 v10.0 移除 `plans` / `plan_tasks` 及 2 条计划索引、v9.1 移除 12 个零 UI 死列与 4 条冗余索引）、v10.0 → v11.0（及历史版本）幂等迁移、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
+- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v12.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、37 条显式索引，含 15 列 `review_drills` 与 5 条局部索引，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
 - [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位与总览近 3 次均值计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。
@@ -148,7 +148,7 @@ Release 主程序经 `strip -x` 去除本地符号后，遇到崩溃时需结合
 
 ### 6.1 严格只读巡检子命令
 
-以下只读子命令统一经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层启用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过建库与迁移 DDL），可在正式运行库、`chmod 444` 只读文件或历史备份上安全执行，零写入、零改写 WAL：
+以下只读子命令统一经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层启用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过建库 DDL），可在正式运行库、`chmod 444` 只读文件或历史备份上安全执行，零写入、零改写 WAL：
 
 ```bash
 # 0. 输出结构化 JSON 命令目录（含子命令只读/读写属性与参数说明）

@@ -45,10 +45,10 @@ def _insert_cloze_drill(
     return int(
         conn.execute(
             """
-            INSERT INTO review_drills (skill, drill_kind, log_id, writing_submission_id, sort_order, payload_json, is_passed)
-            VALUES (?, 'cloze', ?, ?, ?, ?, ?);
+            INSERT INTO review_drills (skill, log_id, writing_submission_id, sort_order, payload_json, review_status)
+            VALUES (?, ?, ?, ?, ?, ?);
             """,
-            (skill, log_id, writing_id, sort_order, payload, is_passed),
+            (skill, log_id, writing_id, sort_order, payload, "passed" if is_passed else "pending"),
         ).lastrowid
     )
 
@@ -70,12 +70,12 @@ def _insert_speaking_drill(
         conn.execute(
             """
             INSERT INTO review_drills (
-                skill, drill_kind, speaking_session_id, speaking_turn_id, sort_order,
-                payload_json, review_status, is_passed
+                skill, speaking_session_id, speaking_turn_id, sort_order,
+                payload_json, review_status
             )
-            VALUES ('speaking', 'spoken_retell', ?, ?, ?, ?, ?, ?);
+            VALUES ('speaking', ?, ?, ?, ?, ?);
             """,
-            (session_id, speaking_turn_id, sort_order, payload, resolved_status, is_passed),
+            (session_id, speaking_turn_id, sort_order, payload, resolved_status),
         ).lastrowid
     )
 
@@ -89,70 +89,61 @@ class TestDashboardClosedLoopPracticeVolume:
         with open_conn(db_path) as conn:
             for part in (1, 2, 3, 4):
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                    "VALUES ('2026-12-04', 'listening', ?, 8, 10, ?);",
-                    (f"剑16 Test 1 Part {part}", json.dumps({f"p{part}": 8})),
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-04', 'listening', ?, 8);",
+                    (f"剑16 Test 1 Part {part}",),
                 )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                "VALUES ('2026-12-08', 'listening', '剑16 Test 2 Part 1', 7, 10, '{\"p1\":7}');"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-08', 'listening', '剑16 Test 2 Part 1', 7);"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
-                "VALUES ('2026-12-03', 'listening', '剑15 Test 1', 30, 7.0, 40);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-03', 'listening', '剑15 Test 1', 30, 7.0);"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                "VALUES ('2026-12-09', 'listening', '精听单节 Part 3', 6, 10, '{\"p3\":6}');"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'listening', '精听单节 Part 3', 6);"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
-                "VALUES ('2026-12-11', 'listening', '全真模考听力', 32, 7.5, 40);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-11', 'listening', '全真模考听力', 32, 7.5);"
             )
 
-            for idx, name in enumerate(
-                ("C18-T1-P1", "Cambridge 18 Test 1 Passage 2", "剑雅18 Test 1 Passage 3"), start=1
-            ):
+            for name in ("C18-T1-P1", "Cambridge 18 Test 1 Passage 2", "剑雅18 Test 1 Passage 3"):
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                    "VALUES ('2026-12-10', 'reading', ?, 11, 13, ?);",
-                    (name, json.dumps({f"p{idx}": 11})),
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-10', 'reading', ?, 11);",
+                    (name,),
                 )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 1', 10, 13, '{\"p1\":10}');"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 1', 10);"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 2', 9, 13, '{\"p2\":9}');"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'reading', '剑17 Test 3 Passage 2', 9);"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                "VALUES ('2026-12-09', 'reading', '剑16 Passage 2', 10, 13, '{\"p2\":10}');"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'reading', '剑16 Passage 2', 10);"
             )
 
-            w1_id = int(
-                conn.execute(
-                    "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) "
-                    "VALUES ('task1', '剑16', 'Chart', 'Essay 1', 165, 'graded', 6.0, '2026-12-05 10:00:00', 'fp:w1');"
-                ).lastrowid
+            conn.execute(
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) "
+                "VALUES ('2026-12-05', 'task1', '剑16 Test 1 Task 1', 'Chart', 'Essay 1', 165, 'graded', 6.0, 'fp:w1');"
             )
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) "
-                "VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 6.0, ?, 'fp:w1');",
-                (w1_id,),
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) "
+                "VALUES ('2026-12-07', 'task2', '剑16 Test 1 Task 2', 'Opinion', 'Essay 2', 270, 'graded', 6.5);"
             )
             conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at) "
-                "VALUES ('task2', '剑16 Test 1 Task 2', 'Opinion', 'Essay 2', 270, 'graded', 6.5, '2026-12-07 10:00:00');"
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                "VALUES ('2026-12-08', 'task1', '剑17 Test 2 Task 1', 'Map', 'Essay 3', 155, 'submitted');"
             )
             conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
-                "VALUES ('task1', '剑17 Test 2 Task 1', 'Map', 'Essay 3', 155, 'submitted', '2026-12-08 10:00:00');"
-            )
-            conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
-                "VALUES ('task2', '剑16', 'Bare book essay', 'Essay 4', 260, 'submitted', '2026-12-08 12:00:00');"
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                "VALUES ('2026-12-08', 'task2', '剑16', 'Bare book essay', 'Essay 4', 260, 'submitted');"
             )
 
             s1_id = int(
@@ -230,23 +221,23 @@ class TestDashboardClosedLoopPendingReviews:
 
         with open_conn(db_path) as conn:
             r_p1 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12, 13);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);"
             ).lastrowid)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p1, sort_order=0, is_passed=1)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p1, sort_order=1, is_passed=1)
 
             r_p2 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10, 13);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 10);"
             ).lastrowid)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=0, is_passed=1)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=1, is_passed=0)
             _insert_cloze_drill(conn, skill="reading", log_id=r_p2, sort_order=2, is_passed=0)
 
             r_p3 = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-06', 'reading', '剑16 Test 1 Passage 3', 12, 14);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-06', 'reading', '剑16 Test 1 Passage 3', 12);"
             ).lastrowid)
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) "
@@ -255,8 +246,8 @@ class TestDashboardClosedLoopPendingReviews:
             )
 
             l_clean = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-09', 'listening', '剑16 Test 1 Part 1', 10, 10);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'listening', '剑16 Test 1 Part 1', 10);"
             ).lastrowid)
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, is_guessed) "
@@ -265,8 +256,8 @@ class TestDashboardClosedLoopPendingReviews:
             )
 
             l_missing = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-09', 'listening', '剑16 Test 2 Part 2', 8, 10);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-09', 'listening', '剑16 Test 2 Part 2', 8);"
             ).lastrowid)
             conn.execute(
                 "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct, agy_diagnosis) "
@@ -275,8 +266,8 @@ class TestDashboardClosedLoopPendingReviews:
             )
 
             w_ungraded = int(conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, created_at) "
-                "VALUES ('task2', '剑17 Test 1 Task 2', 'Prompt', 'Body', 260, 'submitted', '2026-12-10 09:00:00');"
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                "VALUES ('2026-12-10', 'task2', '剑17 Test 1 Task 2', 'Prompt', 'Body', 260, 'submitted');"
             ).lastrowid)
 
             s_missing = int(conn.execute(
@@ -286,8 +277,8 @@ class TestDashboardClosedLoopPendingReviews:
 
             for idx in range(1, 10):
                 lid = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                    "VALUES (?, 'listening', ?, 7, 10);",
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES (?, 'listening', ?, 7);",
                     (f"2026-11-{10 + idx:02d}", f"随机精听 #{idx}"),
                 ).lastrowid)
                 _insert_cloze_drill(conn, skill="listening", log_id=lid, sort_order=0, is_passed=0)
@@ -393,8 +384,8 @@ class TestDashboardClosedLoopPendingReviews:
         assert item_b["total_drill_count"] == 4
 
         item_c = by_id["speaking::cambridge:17:test:4"]
-        assert item_c["passed_drill_count"] == 1
-        assert item_c["submitted_drill_count"] == 0
+        assert item_c["passed_drill_count"] == 0
+        assert item_c["submitted_drill_count"] == 1
         assert item_c["total_drill_count"] == 2
 
         dv = DASHBOARD_VIEW_SWIFT.read_text(encoding="utf-8")
@@ -445,16 +436,16 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            r1 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12, 13, '{\"p1\":12}');").lastrowid)
-            r2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6, 13, '{\"p2\":6}');").lastrowid)
-            r3 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11, 14, '{\"p3\":11}');").lastrowid)
+            r1 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-04', 'reading', '剑16 Test 1 Passage 1', 12);").lastrowid)
+            r2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6);").lastrowid)
+            r3 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 3', 11);").lastrowid)
             for lid, count in ((r1, 4), (r2, 9), (r3, 3)):
                 for i in range(count):
                     _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=i, is_passed=0)
 
-            r4 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 1', 9, 13, '{\"p1\":9}');").lastrowid)
-            r5 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 2', 12, 13, '{\"p2\":12}');").lastrowid)
-            r6 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 3', 11, 14, '{\"p3\":11}');").lastrowid)
+            r4 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 1', 9);").lastrowid)
+            r5 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 2', 12);").lastrowid)
+            r6 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-08', 'reading', '剑16 Test 2 Passage 3', 11);").lastrowid)
             for lid, count in ((r4, 4), (r5, 1), (r6, 3)):
                 for i in range(count):
                     _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=i, is_passed=0)
@@ -462,21 +453,19 @@ class TestDashboardClosedLoopRealShapeAndContracts:
             l_ids = []
             for part, drill_n in ((1, 5), (2, 8), (3, 9), (4, 6)):
                 lid = int(conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) "
-                    "VALUES ('2026-12-05', 'listening', ?, 5, 10, ?);",
-                    (f"剑16 Test 1 Part {part}", json.dumps({f"p{part}": 5})),
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                    "VALUES ('2026-12-05', 'listening', ?, 5);",
+                    (f"剑16 Test 1 Part {part}",),
                 ).lastrowid)
                 l_ids.append(lid)
                 for i in range(drill_n):
                     _insert_cloze_drill(conn, skill="listening", log_id=lid, sort_order=i, is_passed=0)
-            l_t2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions, part_breakdown_json) VALUES ('2026-12-07', 'listening', '剑16 Test 2 Part 1', 6, 10, '{\"p1\":6}');").lastrowid)
+            l_t2 = int(conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) VALUES ('2026-12-07', 'listening', '剑16 Test 2 Part 1', 6);").lastrowid)
             for i in range(4):
                 _insert_cloze_drill(conn, skill="listening", log_id=l_t2, sort_order=i, is_passed=0)
 
-            w1 = int(conn.execute("INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) VALUES ('task1', '剑16', 'Chart', 'Essay 1', 160, 'graded', 5.0, '2026-12-05 05:08:22', 'fp:real:w1');").lastrowid)
-            conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 5.0, ?, 'fp:real:w1');", (w1,))
-            w2 = int(conn.execute("INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, created_at, capture_fingerprint) VALUES ('task2', '剑16 Test 1 Task 2', 'Essay', 'Essay 2', 260, 'graded', 5.0, '2026-12-07 22:25:10', 'fp:real:w2');").lastrowid)
-            conn.execute("INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, capture_fingerprint) VALUES ('2026-12-07', 'writing', '剑16 Test 1 Task 2', 5.0, ?, 'fp:real:w2');", (w2,))
+            w1 = int(conn.execute("INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-05', 'task1', '剑16 Test 1 Task 1', 'Chart', 'Essay 1', 160, 'graded', 5.0, 'fp:real:w1');").lastrowid)
+            w2 = int(conn.execute("INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status, band_overall, capture_fingerprint) VALUES ('2026-12-07', 'task2', '剑16 Test 1 Task 2', 'Essay', 'Essay 2', 260, 'graded', 5.0, 'fp:real:w2');").lastrowid)
             for i in range(8):
                 _insert_cloze_drill(conn, skill="writing", writing_id=w1, sort_order=i, is_passed=0)
             for i in range(8):
@@ -530,8 +519,8 @@ class TestDashboardClosedLoopRealShapeAndContracts:
         init_db(db_path)
         with open_conn(db_path) as conn:
             lid = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, total_questions) "
-                "VALUES ('2026-12-10', 'reading', '剑16 Test 1 Passage 1', 10, 13);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score) "
+                "VALUES ('2026-12-10', 'reading', '剑16 Test 1 Passage 1', 10);"
             ).lastrowid)
             drill_id = _insert_cloze_drill(conn, skill="reading", log_id=lid, sort_order=0, is_passed=0)
             conn.commit()
