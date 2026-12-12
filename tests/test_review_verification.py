@@ -54,8 +54,8 @@ def _seed_listening_log(db_path: Path) -> tuple[int, int]:
     with open_conn(db_path) as conn:
         log_id = int(
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
-                "VALUES ('2026-12-10', 'listening', '剑18 Test 1 Listening', 32, 7.5, 40);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-10', 'listening', '剑18 Test 1 Listening', 32, 7.5);"
             ).lastrowid
         )
         qitem_id = int(
@@ -92,8 +92,8 @@ def _seed_reading_log(db_path: Path) -> tuple[int, int]:
     with open_conn(db_path) as conn:
         log_id = int(
             conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
-                "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Reading', 31, 7.0, 40);"
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-10', 'reading', '剑18 Test 1 Reading', 31, 7.0);"
             ).lastrowid
         )
         qitem_id = int(
@@ -123,10 +123,10 @@ def _seed_writing_submission(db_path: Path, *, review_json: str = "{}", status: 
         sub_id = int(
             conn.execute(
                 "INSERT INTO writing_submissions ("
-                "task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, "
-                "band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md, review_json"
-                ") VALUES ('task2', '剑18 Test 2 Task 2', 'Should public transport be free?', ?, ?, 1800, ?, "
-                "6.0, 6.0, 6.0, 6.0, 6.0, 'Initial feedback.', ?);",
+                "practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec, status, "
+                "band_overall, tr_score, cc_score, lr_score, gra_score, review_json"
+                ") VALUES ('2026-12-10', 'task2', '剑18 Test 2 Task 2', 'Should public transport be free?', ?, ?, 1800, ?, "
+                "6.0, 6.0, 6.0, 6.0, 6.0, ?);",
                 (SAMPLE_WRITING_ESSAY, len(SAMPLE_WRITING_ESSAY.split()), status, review_json),
             ).lastrowid
         )
@@ -335,7 +335,6 @@ struct ListeningValidationProbe {
             ClozeDrillPayload(schemaVersion: schemaVersion, template: template, blanks: blanks, stimulus: stimulus)
         }
 
-        // Buffered audio window checks (default lead-in 3.5s, tail-out 2.0s)
         let mid = ClozeStimulus(kind: .audioClip, part: 1, audioStartSec: 10.0, audioEndSec: 20.0)
             .bufferedAudioWindow(totalDurationSec: 120.0)!
         let startClamp = ClozeStimulus(kind: .audioClip, part: 1, audioStartSec: 1.5, audioEndSec: 8.0)
@@ -453,7 +452,7 @@ struct ListeningValidationProbe {
 
         valid_payload = {
             "log_id": log_id,
-            "drills": [
+            "review_drills": [
                 {
                     "question_item_id": qitem_id,
                     "sort_order": 0,
@@ -478,7 +477,7 @@ struct ListeningValidationProbe {
                 "missing_block_id",
                 {
                     "log_id": log_id,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {
                             "schema_version": 1,
@@ -494,7 +493,7 @@ struct ListeningValidationProbe {
                 "partial_word_boundary_rejected",
                 {
                     "log_id": log_id,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {
                             "schema_version": 1,
@@ -510,7 +509,7 @@ struct ListeningValidationProbe {
                 "too_many_block_ids",
                 {
                     "log_id": log_id,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {
                             "schema_version": 1,
@@ -526,7 +525,7 @@ struct ListeningValidationProbe {
                 "duplicate_block_ids",
                 {
                     "log_id": log_id,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {
                             "schema_version": 1,
@@ -542,7 +541,7 @@ struct ListeningValidationProbe {
                 "reading_part_4_rejected",
                 {
                     "log_id": log_id,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {
                             "schema_version": 1,
@@ -572,13 +571,13 @@ struct ListeningValidationProbe {
         ok = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"writing_submission_id": sub_id, "drills": [_valid_writing_drill()]},
+            payload={"writing_submission_id": sub_id, "review_drills": [_valid_writing_drill()]},
         )
         assert ok["total_count"] == 1 and ok["alignment_errors"] == []
 
         near_copy = {
             "writing_submission_id": sub_id,
-            "drills": [{
+            "review_drills": [{
                 "sort_order": 0,
                 "payload": {
                     "schema_version": 1,
@@ -611,7 +610,7 @@ struct ListeningValidationProbe {
         for cue in bad_cues:
             bad_cue_payload = {
                 "writing_submission_id": sub_id,
-                "drills": [{
+                "review_drills": [{
                     "sort_order": 0,
                     "payload": {
                         "schema_version": 1,
@@ -632,7 +631,7 @@ struct ListeningValidationProbe {
             res_fk = run_cli_raw(
                 ["review-drills-sync", "--db", str(db_path), "--strict"],
                 db_path=db_path,
-                payload={"writing_submission_id": sub_id, "drills": [drill]},
+                payload={"writing_submission_id": sub_id, "review_drills": [drill]},
             )
             assert res_fk.returncode == 1
 
@@ -672,7 +671,7 @@ struct ListeningValidationProbe {
         ok = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"speaking_session_id": sid1, "drills": boundary_drills},
+            payload={"speaking_session_id": sid1, "review_drills": boundary_drills},
         )
         assert ok["total_count"] == 2 and ok["alignment_errors"] == []
         assert all(d["drill_kind"] == "spoken_retell" and d["review_status"] == "pending" for d in ok["drills"])
@@ -689,7 +688,7 @@ struct ListeningValidationProbe {
             if "payload_overrides" in overrides:
                 drill["payload"].update(overrides.pop("payload_overrides"))
             drill.update(overrides)
-            return {"speaking_session_id": sid1, "drills": [drill]}
+            return {"speaking_session_id": sid1, "review_drills": [drill]}
 
         negative_cases: list[tuple[str, dict[str, Any], str]] = [
             ("schema_version_2", _base_retell(payload_overrides={"schema_version": 2}), "schema_version must be 1"),
@@ -733,7 +732,7 @@ struct ListeningValidationProbe {
                 "missing_speaking_turn_id",
                 {
                     "speaking_session_id": sid1,
-                    "drills": [{
+                    "review_drills": [{
                         "sort_order": 0,
                         "payload": {"schema_version": 1, "semantic_points_zh": ["直接表明自己更喜欢独自学习"]},
                     }],
@@ -749,7 +748,7 @@ struct ListeningValidationProbe {
                 "duplicate_speaking_turn_id",
                 {
                     "speaking_session_id": sid1,
-                    "drills": [
+                    "review_drills": [
                         _valid_speaking_drill(turn_id=tid1, sort_order=0),
                         _valid_speaking_drill(turn_id=tid1, sort_order=1, semantic_points_zh=["补充另一个理由"]),
                     ],
@@ -772,7 +771,7 @@ struct ListeningValidationProbe {
 
         legacy_kind_payload = {
             "speaking_session_id": sid1,
-            "drills": [{
+            "review_drills": [{
                 "drill_kind": "spoken_short_answer",
                 "speaking_turn_id": tid1,
                 "sort_order": 0,
@@ -835,7 +834,6 @@ struct ClozeEvalProbe {
             stimulus: ClozeStimulus(kind: .transferPrompt)
         )
 
-        // 1. Pass via US spelling equivalence + smart quotes/dashes + edge punctuation + extra spaces
         let passEval = ReviewVerificationEngine.evaluateCloze(
             payload,
             answers: [
@@ -846,7 +844,6 @@ struct ClozeEvalProbe {
             ]
         )
 
-        // 2. Smart apostrophe normalization matching alternate accepted answer
         let smartQuoteEval = ReviewVerificationEngine.evaluateCloze(
             payload,
             answersByBlankIndex: [
@@ -857,7 +854,6 @@ struct ClozeEvalProbe {
             ]
         )
 
-        // 3. ourExceptions protection: "flour" must NOT equate to "flor"
         let flourPayload = ClozeDrillPayload(
             template: "Add {{1}} and {{2}}.",
             blanks: [
@@ -868,7 +864,6 @@ struct ClozeEvalProbe {
         )
         let flourEval = ReviewVerificationEngine.evaluateCloze(flourPayload, answers: ["flor", "pediatric"])
 
-        // 4. Multi-blank failure: picks closest accepted answer, computes char-level AnswerDiffSegment & failReason
         let diffPayload = ClozeDrillPayload(
             template: "He chose {{1}} over {{2}}.",
             blanks: [
@@ -965,7 +960,7 @@ struct ClozeEvalProbe {
         l_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"log_id": l_log_id, "drills": [_valid_listening_drill(qitem_id=l_qitem_id)]},
+            payload={"log_id": l_log_id, "review_drills": [_valid_listening_drill(qitem_id=l_qitem_id)]},
         )
         cloze_drill_id = int(l_sync["drills"][0]["id"])
 
@@ -981,7 +976,7 @@ struct ClozeEvalProbe {
         s_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"speaking_session_id": sid, "drills": s_drills_payload},
+            payload={"speaking_session_id": sid, "review_drills": s_drills_payload},
         )
         assert s_sync["total_count"] == 3 and s_sync["alignment_errors"] == []
         d1_id = int(s_sync["drills"][0]["id"])
@@ -1029,13 +1024,11 @@ struct SpokenSubmitProbe {{
         let sub1 = try db.submitSpokenReviewDrillRecording(drillID: d1Id, audioLocalPath: rel1, audioDurationSec: 18.4)
         let sub2 = try db.submitSpokenReviewDrillRecording(drillID: d2Id, audioLocalPath: rel2, audioDurationSec: 46.2)
 
-        // Prune orphans with minimumAgeSeconds: 0 -> orphan MUST be deleted while review_drills.user_audio_local_path MUST survive!
         let prunedCount = try db.pruneOrphanAttachments(minimumAgeSeconds: 0)
         let rel1Exists = db.attachmentStore.existingFileURL(forRelativePath: rel1) != nil
         let rel2Exists = db.attachmentStore.existingFileURL(forRelativePath: rel2) != nil
         let orphanExists = db.attachmentStore.existingFileURL(forRelativePath: orphanRel) != nil
 
-        // Guard checks: empty path, cloze drill, read-only DB
         var emptyPathRejected = false
         do {{ _ = try db.submitSpokenReviewDrillRecording(drillID: d1Id, audioLocalPath: "   ") }}
         catch DatabaseError.invalidData {{ emptyPathRejected = true }}
@@ -1061,7 +1054,6 @@ struct SpokenSubmitProbe {{
             "rel1": rel1,
             "rel2": rel2,
             "sub1_status": sub1.reviewStatus.rawValue,
-            "sub1_attempts": sub1.attemptCount,
             "sub1_is_passed": sub1.isPassed,
             "sub1_duration": sub1.userAudioDurationSec ?? -1,
             "sub2_status": sub2.reviewStatus.rawValue,
@@ -1083,7 +1075,7 @@ struct SpokenSubmitProbe {{
 }}
 """
         sub_res = _run_swift_data_json(tmp_path, "spoken_submit_probe", submit_probe)
-        assert sub_res["sub1_status"] == "submitted" and sub_res["sub1_attempts"] == 1 and sub_res["sub1_is_passed"] is False
+        assert sub_res["sub1_status"] == "submitted" and sub_res["sub1_is_passed"] is False
         assert sub_res["sub1_duration"] == pytest.approx(18.4, abs=1e-3)
         assert sub_res["sub2_status"] == "submitted"
         assert sub_res["pruned_count"] == 1
@@ -1099,7 +1091,7 @@ struct SpokenSubmitProbe {{
             db_path=db_path,
         )
         assert insp_sub["submitted_only"] is True
-        assert insp_sub["submitted_count"] == 2 and insp_sub["total_submitted_drill_count"] == 2
+        assert insp_sub["submitted_count"] == 2 and "total_submitted_drill_count" not in insp_sub
         assert len(insp_sub["items"]) == 1
         sess_item = insp_sub["items"][0]
         assert sess_item["total_count"] == 3 and sess_item["submitted_count"] == 2 and sess_item["is_awaiting_agy_review"] is False
@@ -1162,10 +1154,10 @@ struct SpokenSubmitProbe {{
             assert "error" in json.loads(res_bad.stderr)
             with open_conn(db_path) as conn:
                 d1_state = conn.execute(
-                    "SELECT review_status, is_passed, user_transcript, agy_feedback FROM review_drills WHERE id = ?;",
+                    "SELECT review_status, user_transcript, agy_feedback FROM review_drills WHERE id = ?;",
                     (d1_id,),
                 ).fetchone()
-                assert d1_state == ("submitted", 0, "", ""), f"Rollback case #{idx} leaked partial write: {d1_state}"
+                assert d1_state == ("submitted", "", ""), f"Rollback case #{idx} leaked partial write: {d1_state}"
 
         grade_file = tmp_path / "grades_batch.json"
         grade_file.write_text(
@@ -1199,10 +1191,9 @@ struct SpokenSubmitProbe {{
         assert grade_res["retry_count"] == 1
         assert grade_res["drills"][0]["review_status"] == "passed"
         assert grade_res["drills"][0]["is_passed"] is True
-        assert grade_res["drills"][0]["passed_at"] is not None
+        assert "passed_at" not in grade_res["drills"][0]
         assert grade_res["drills"][1]["review_status"] == "retry"
         assert grade_res["drills"][1]["is_passed"] is False
-        assert grade_res["drills"][1]["passed_at"] is None
         assert "漏掉了" in grade_res["drills"][1]["agy_feedback"]
         assert grade_res["session_progress"][0]["passed_count"] == 1
         assert grade_res["session_progress"][0]["submitted_count"] == 0
@@ -1220,7 +1211,7 @@ struct SpokenSubmitProbe {{
         resync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"speaking_session_id": sid, "drills": s_drills_payload},
+            payload={"speaking_session_id": sid, "review_drills": s_drills_payload},
         )
         assert resync["preserved_passed_count"] == 1
         assert resync["inserted_count"] == 0 and resync["deleted_count"] == 0
@@ -1229,7 +1220,6 @@ struct SpokenSubmitProbe {{
         assert resync["drills"][1]["id"] == d2_id and resync["drills"][1]["review_status"] == "retry"
         assert "漏掉了" in resync["drills"][1]["agy_feedback"]
 
-        original_passed_at = grade_res["drills"][0]["passed_at"]
         retest_probe = f"""
 import Foundation
 import IELTSData
@@ -1248,18 +1238,16 @@ struct SpokenRetestProbe {{
             preferredExtension: "m4a"
         )
         let afterResubmit = try db.submitSpokenReviewDrillRecording(drillID: d1Id, audioLocalPath: retestRel, audioDurationSec: 21.0)
-        // Also submit d2 & d3 so session enters isAwaitingAgyReview (1 passed + 2 submitted == 3 total)
         _ = try db.submitSpokenReviewDrillRecording(drillID: d2Id, audioLocalPath: {json.dumps(sub_res["rel2"])}, audioDurationSec: 39.0)
         _ = try db.submitSpokenReviewDrillRecording(drillID: d3Id, audioLocalPath: retestRel, audioDurationSec: 17.5)
         let awaitingProg = try db.fetchReviewDrillProgressMap(forSkill: .speaking)[{sid}]!
 
-        // Fail d1 on retest grading -> review_status becomes 'retry', yet historical is_passed=true & passed_at MUST survive!
         let retestGrade = try db.gradeReviewDrills(grades: [
             ReviewDrillGradeInput(
                 drillId: d1Id,
                 passed: false,
                 userTranscript: "I study alone.",
-                agyFeedback: "重测版本过于简短，但历史已通过记录保留。"
+                agyFeedback: "重测版本过于简短，请补充细节后重新提交。"
             )
         ])
         let d1AfterFail = retestGrade.drills[0]
@@ -1267,15 +1255,12 @@ struct SpokenRetestProbe {{
         let out: [String: Any] = [
             "resubmit_status": afterResubmit.reviewStatus.rawValue,
             "resubmit_is_passed": afterResubmit.isPassed,
-            "resubmit_passed_at": afterResubmit.passedAt ?? "",
-            "resubmit_attempts": afterResubmit.attemptCount,
             "awaiting_total": awaitingProg.totalCount,
             "awaiting_passed": awaitingProg.passedCount,
             "awaiting_submitted": awaitingProg.submittedCount,
             "awaiting_flag": awaitingProg.isAwaitingAgyReview,
             "retest_fail_status": d1AfterFail.reviewStatus.rawValue,
             "retest_fail_is_passed": d1AfterFail.isPassed,
-            "retest_fail_passed_at": d1AfterFail.passedAt ?? "",
         ]
         print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .utf8)!)
     }}
@@ -1283,12 +1268,11 @@ struct SpokenRetestProbe {{
 """
         rt = _run_swift_data_json(tmp_path, "spoken_retest_probe", retest_probe)
         assert rt["resubmit_status"] == "submitted"
-        assert rt["resubmit_is_passed"] is True and rt["resubmit_passed_at"] == original_passed_at
-        assert rt["resubmit_attempts"] == 2
-        assert rt["awaiting_total"] == 3 and rt["awaiting_passed"] == 1 and rt["awaiting_submitted"] == 2
+        assert rt["resubmit_is_passed"] is False
+        assert rt["awaiting_total"] == 3 and rt["awaiting_passed"] == 0 and rt["awaiting_submitted"] == 3
         assert rt["awaiting_flag"] is True
         assert rt["retest_fail_status"] == "retry"
-        assert rt["retest_fail_is_passed"] is True and rt["retest_fail_passed_at"] == original_passed_at
+        assert rt["retest_fail_is_passed"] is False
 
 class TestDrillSyncLifecycleAndAtomicBackfill:
     def test_review_drills_sync_strict_rollback_retest_preserve_and_reset_progress(self, tmp_path: Path) -> None:
@@ -1309,7 +1293,7 @@ class TestDrillSyncLifecycleAndAtomicBackfill:
         }
 
         input_file = tmp_path / "listening_drills.json"
-        input_file.write_text(json.dumps({"log_id": log_id, "drills": [d0, d1]}, ensure_ascii=False), encoding="utf-8")
+        input_file.write_text(json.dumps({"log_id": log_id, "review_drills": [d0, d1]}, ensure_ascii=False), encoding="utf-8")
         sync1 = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--input-file", str(input_file), "--strict"],
             db_path=db_path,
@@ -1336,8 +1320,6 @@ struct AttemptProbe {{
 
         let afterFailD1 = try db.recordReviewDrillAttempt(drillID: d1Id, passed: false)
         let afterPassD0 = try db.recordReviewDrillAttempt(drillID: d0Id, passed: true)
-        let originalPassedAt = afterPassD0.passedAt ?? ""
-        // Critical invariant: failed retest MUST keep is_passed=true and preserve original passed_at!
         let afterRetestFailD0 = try db.recordReviewDrillAttempt(drillID: d0Id, passed: false)
         let progMap = try db.fetchReviewDrillProgressMap(forSkill: .listening)
         let logProg = progMap[logId]!
@@ -1357,13 +1339,12 @@ struct AttemptProbe {{
         }}
 
         let out: [String: Any] = [
+            "d1_status": afterFailD1.reviewStatus.rawValue,
             "d1_passed": afterFailD1.isPassed,
-            "d1_attempts": afterFailD1.attemptCount,
+            "d0_status_after_pass": afterPassD0.reviewStatus.rawValue,
             "d0_passed_after_pass": afterPassD0.isPassed,
-            "d0_passed_at_nonempty": !originalPassedAt.isEmpty,
             "d0_still_passed_after_retest_fail": afterRetestFailD0.isPassed,
-            "d0_passed_at_preserved": afterRetestFailD0.passedAt == originalPassedAt,
-            "d0_attempts_after_retest_fail": afterRetestFailD0.attemptCount,
+            "d0_status_after_retest_fail": afterRetestFailD0.reviewStatus.rawValue,
             "prog_total": logProg.totalCount,
             "prog_passed": logProg.passedCount,
             "prog_pending": logProg.pendingCount,
@@ -1376,11 +1357,9 @@ struct AttemptProbe {{
 }}
 """
         attempt_res = _run_swift_data_json(tmp_path, "drill_attempt_probe", swift_attempt_probe)
-        assert attempt_res["d1_passed"] is False and attempt_res["d1_attempts"] == 1
-        assert attempt_res["d0_passed_after_pass"] is True and attempt_res["d0_passed_at_nonempty"] is True
-        assert attempt_res["d0_still_passed_after_retest_fail"] is True
-        assert attempt_res["d0_passed_at_preserved"] is True
-        assert attempt_res["d0_attempts_after_retest_fail"] == 2
+        assert attempt_res["d1_status"] == "retry" and attempt_res["d1_passed"] is False
+        assert attempt_res["d0_status_after_pass"] == "passed" and attempt_res["d0_passed_after_pass"] is True
+        assert attempt_res["d0_still_passed_after_retest_fail"] is True and attempt_res["d0_status_after_retest_fail"] == "passed"
         assert attempt_res["prog_total"] == 2 and attempt_res["prog_passed"] == 1 and attempt_res["prog_pending"] == 1
         assert attempt_res["prog_is_record_passed"] is False
         assert attempt_res["ro_blocked_attempt"] is True and attempt_res["ro_blocked_sync"] is True
@@ -1390,7 +1369,7 @@ struct AttemptProbe {{
             db_path=db_path,
             payload={
                 "log_id": log_id,
-                "drills": [{
+                "review_drills": [{
                     "sort_order": 0,
                     "payload": {
                         "schema_version": 1,
@@ -1406,8 +1385,8 @@ struct AttemptProbe {{
         assert bad_err["target_type"] == "practice_log" and bad_err["record_id"] == log_id
         assert len(bad_err["alignment_errors"]) >= 2
         with open_conn(db_path) as conn:
-            rows = conn.execute("SELECT id, is_passed, attempt_count FROM review_drills ORDER BY sort_order;").fetchall()
-            assert rows == [(drill0_id, 1, 2), (drill1_id, 0, 1)]
+            rows = conn.execute("SELECT id, review_status FROM review_drills ORDER BY sort_order;").fetchall()
+            assert rows == [(drill0_id, "passed"), (drill1_id, "retry")]
 
         d0_meta_updated = json.loads(json.dumps(d0))
         d0_meta_updated["focus_label"] = "已下线字段应被静默忽略"
@@ -1415,14 +1394,14 @@ struct AttemptProbe {{
         sync2 = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"log_id": log_id, "drills": [d0_meta_updated, d1]},
+            payload={"log_id": log_id, "review_drills": [d0_meta_updated, d1]},
         )
         assert sync2["preserved_passed_count"] == 1
         assert sync2["updated_count"] == 1
         assert sync2["inserted_count"] == 0 and sync2["deleted_count"] == 0
         assert sync2["drills"][0]["id"] == drill0_id
         assert sync2["drills"][0]["is_passed"] is True
-        assert sync2["drills"][0]["attempt_count"] == 2
+        assert sync2["drills"][0]["review_status"] == "passed"
         assert all("focus_label" not in drill for drill in sync2["drills"])
 
         d1_changed = json.loads(json.dumps(d1))
@@ -1431,7 +1410,7 @@ struct AttemptProbe {{
         sync_partial_change = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"log_id": log_id, "drills": [d0_meta_updated, d1_changed]},
+            payload={"log_id": log_id, "review_drills": [d0_meta_updated, d1_changed]},
         )
         assert sync_partial_change["preserved_passed_count"] == 1
         assert sync_partial_change["inserted_count"] == 1 and sync_partial_change["deleted_count"] == 1
@@ -1441,12 +1420,12 @@ struct AttemptProbe {{
         sync_reset = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict", "--reset-progress"],
             db_path=db_path,
-            payload={"log_id": log_id, "drills": [d0_meta_updated, d1]},
+            payload={"log_id": log_id, "review_drills": [d0_meta_updated, d1]},
         )
         assert sync_reset["reset_progress"] is True
         assert sync_reset["preserved_passed_count"] == 0
         assert sync_reset["progress"]["passed_count"] == 0
-        assert all(d["is_passed"] is False and d["attempt_count"] == 0 and d["passed_at"] is None for d in sync_reset["drills"])
+        assert all(d["review_status"] == "pending" and d["is_passed"] is False for d in sync_reset["drills"])
 
     def test_writing_review_update_atomic_drills_sync_strip_and_rollback(self, tmp_path: Path) -> None:
         db_path = tmp_path / "writing_atomic.db"
@@ -1522,11 +1501,9 @@ struct AttemptProbe {{
             "lr_score": 6.0,
             "gra_score": 6.5,
             "p_score": 6.5,
-            "summary_md": "Solid Part 1 response.",
             "turns": [{
                 "source_question_key": qkey,
                 "user_transcript": "I very like study alone because I can focus better.",
-                "turn_feedback": "very like -> prefer",
                 "model_answer_text": "Honestly, I prefer working solo because it keeps me completely focused.",
                 "model_answer_audio_source_file": str(model_wav),
             }],
@@ -1592,12 +1569,12 @@ struct AttemptProbe {{
         l_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"log_id": l_log_id, "drills": [_valid_listening_drill(qitem_id=l_qitem_id)]},
+            payload={"log_id": l_log_id, "review_drills": [_valid_listening_drill(qitem_id=l_qitem_id)]},
         )
         l_drill_id = l_sync["drills"][0]["id"]
         with open_conn(db_path) as conn:
             conn.execute(
-                "UPDATE review_drills SET is_passed = 1, passed_at = datetime('now', 'localtime'), attempt_count = 1 WHERE id = ?;",
+                "UPDATE review_drills SET review_status = 'passed' WHERE id = ?;",
                 (l_drill_id,),
             )
             conn.commit()
@@ -1605,14 +1582,14 @@ struct AttemptProbe {{
         run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"writing_submission_id": w_sub_id, "drills": [_valid_writing_drill()]},
+            payload={"writing_submission_id": w_sub_id, "review_drills": [_valid_writing_drill()]},
         )
         s_sync = run_cli_json(
             ["review-drills-sync", "--db", str(db_path)],
             db_path=db_path,
             payload={
                 "speaking_session_id": s_sess_id,
-                "drills": [{
+                "review_drills": [{
                     "speaking_turn_id": s_turn_id,
                     "sort_order": 0,
                     "payload": {
@@ -1630,7 +1607,7 @@ struct AttemptProbe {{
             conn.execute(
                 "UPDATE review_drills SET review_status = 'submitted', "
                 "user_audio_local_path = 'attachments/audio/ro_submitted_retell.m4a', "
-                "user_audio_duration_sec = 12.5, attempt_count = 1 WHERE id = ?;",
+                "user_audio_duration_sec = 12.5 WHERE id = ?;",
                 (s_drill_id,),
             )
             conn.commit()
@@ -1752,7 +1729,7 @@ class TestReviewVerificationObservabilitySpeechAndUI:
         run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"writing_submission_id": sub_id, "drills": [_valid_writing_drill()]},
+            payload={"writing_submission_id": sub_id, "review_drills": [_valid_writing_drill()]},
         )
         sync_events = run_cli_json(
             ["obs-events", "--db", str(db_path), "--event-type", "drill_sync"],
@@ -1843,26 +1820,6 @@ class TestReviewVerificationObservabilitySpeechAndUI:
                         "meta_json": json.dumps({"outcome": "cancelled", "stage": "cancelled"}),
                     },
                     {
-                        "ts": "2026-12-10T02:00:46.000Z", "event_type": "speech_recognition",
-                        "entity_type": "review_drill", "entity_id": "4", "duration_ms": 220,
-                        "meta_json": json.dumps({"outcome": "success"}),
-                    },
-                    {
-                        "ts": "2026-12-10T02:00:47.000Z", "event_type": "speech_recognition",
-                        "entity_type": "review_drill", "entity_id": "4",
-                        "meta_json": json.dumps({"outcome": "speech_denied"}),
-                    },
-                    {
-                        "ts": "2026-12-10T02:00:48.000Z", "event_type": "speech_recognition",
-                        "entity_type": "review_drill", "entity_id": "4",
-                        "meta_json": json.dumps({"outcome": "no_speech"}),
-                    },
-                    {
-                        "ts": "2026-12-10T02:00:49.000Z", "event_type": "speech_recognition",
-                        "entity_type": "review_drill", "entity_id": "4",
-                        "meta_json": json.dumps({"outcome": "error"}),
-                    },
-                    {
                         "ts": "2026-12-10T02:05:00.000Z", "event_type": "drill_grade",
                         "entity_type": "speaking_sessions", "entity_id": "8", "duration_ms": 14,
                         "meta_json": json.dumps({"graded_count": 3, "passed_count": 2, "retry_count": 1, "source": "review-drills-grade"}),
@@ -1909,14 +1866,13 @@ class TestReviewVerificationObservabilitySpeechAndUI:
             "skill": "speaking", "attempt_count": 2, "passed_count": 0, "failed_count": 0, "submitted_count": 2, "pass_rate": 0.0,
         }
         assert rds["attempt_fail_reasons"] == {"mismatch": 1}
-        assert rds["recording_total"] == 9
-        assert rds["recording_success_count"] == 2
-        assert rds["recording_mic_denied_count"] == 2
-        assert rds["recording_too_short_count"] == 2
-        assert rds["recording_failed_count"] == 2
+        assert rds["recording_total"] == 5
+        assert rds["recording_success_count"] == 1
+        assert rds["recording_mic_denied_count"] == 1
+        assert rds["recording_too_short_count"] == 1
+        assert rds["recording_failed_count"] == 1
         assert rds["recording_by_outcome"] == {
-            "recorded": 1, "mic_denied": 1, "too_short": 1, "error": 2, "cancelled": 1,
-            "success": 1, "speech_denied": 1, "no_speech": 1,
+            "recorded": 1, "mic_denied": 1, "too_short": 1, "error": 1, "cancelled": 1,
         }
         assert rds["sync_count"] == 1
         assert rds["grade_batch_count"] == 2
@@ -2101,14 +2057,12 @@ struct LocalAudioRecorderProbe {{
             ])
         }}
 
-        // RMS silence vs sine
         let rmsFmt = formats[0].1
         let silentBuf = makeSineBuffer(format: rmsFmt, frames: 1024, amplitude: 0.0)
         let loudBuf = makeSineBuffer(format: rmsFmt, frames: 1024, amplitude: 0.5)
         let silentRMS = LocalAudioRecorder.normalizedRMSLevel(from: silentBuf)
         let loudRMS = LocalAudioRecorder.normalizedRMSLevel(from: loudBuf)
 
-        // Metrics & Telemetry serialization + ObsSanitizer redaction
         let okEv = LocalAudioRecordingTelemetryEvent(
             runId: "rec-run-1",
             stage: .recorded,
@@ -2129,7 +2083,6 @@ struct LocalAudioRecorderProbe {{
         )
         let errMeta = errEv.toObservabilityMeta()
 
-        // discardTempFile cleanup check
         let recorder = LocalAudioRecorder(autoCancelOnLifecycleLoss: false)
         let disposable = outDir.appendingPathComponent("disposable.m4a")
         try Data("tmp".utf8).write(to: disposable)
@@ -2194,7 +2147,7 @@ struct LocalAudioRecorderProbe {{
         synced = run_cli_json(
             ["review-drills-sync", "--db", str(db_path), "--strict"],
             db_path=db_path,
-            payload={"speaking_session_id": sid, "drills": [_valid_speaking_drill(turn_id=tid)]},
+            payload={"speaking_session_id": sid, "review_drills": [_valid_speaking_drill(turn_id=tid)]},
         )
         drill_id = int(synced["drills"][0]["id"])
         temp_rec = tmp_path / "in_progress_spoken.m4a"
@@ -2249,7 +2202,7 @@ struct TeardownRecordingTelemetryProbe {{
         let recEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "audio_recording")
         let sessEvents = try db.fetchObservabilityEvents(sessionID: sessionId, eventType: "drill_session")
         let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
-        let rds = summary.reviewDrillsSummary
+        let rds = summary.review_drills_summary
 
         var firstMeta: [String: Any] = [:]
         if let raw = recEvents.first?.meta_json,
@@ -2632,7 +2585,6 @@ struct InlineClozeTokenizerProbe {{
             }}
         }}
 
-        // Runtime DrillClipAudioController.skip(by:) slice-clamped probe
         let wavURL = URL(fileURLWithPath: {json.dumps(str(probe_wav))})
         let audio = DrillClipAudioController()
         let stimulus = ClozeStimulus(kind: .audioClip, part: 2, audioStartSec: 10.0, audioEndSec: 22.0)
@@ -2851,7 +2803,6 @@ struct ClozeCaretCenteringProbe {
             let drawRect = cell.drawingRect(forBounds: tf.bounds)
             let extraRect = lm.extraLineFragmentRect
             let origin = editor.textContainerOrigin
-            // Empty-state centered caret sits at the insertion point inside extraLineFragmentRect (aligned center)
             let caretXInEditor: CGFloat
             if editor.string.isEmpty {
                 let caretRect = lm.boundingRect(forGlyphRange: NSRange(location: 0, length: 0), in: tc)
@@ -2882,19 +2833,16 @@ struct ClozeCaretCenteringProbe {
             ]
         }
 
-        // Transition 1: Wide left-aligned sibling (360pt) -> empty narrow blank 2
         _ = window.makeFirstResponder(wideLeftField)
         pump(0.06)
         _ = window.makeFirstResponder(blank2)
         let t1 = measureEmptyCaret(on: blank2, label: "left_field_to_empty_blank2")
 
-        // Transition 2: Wide populated blank 1 ("accommodation") -> empty narrow blank 2
         _ = window.makeFirstResponder(blank1)
         pump(0.06)
         _ = window.makeFirstResponder(blank2)
         let t2 = measureEmptyCaret(on: blank2, label: "wide_blank1_to_empty_blank2")
 
-        // Transition 3: Type long word into blank 2 (expanding it), then delete back to "" (shrinking back to minBlankWidth)
         if let ed = blank2.currentEditor() as? NSTextView {
             ed.string = "accommodation"
             ed.didChangeText()

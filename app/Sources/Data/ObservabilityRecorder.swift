@@ -23,25 +23,6 @@ public struct ObservabilityRecorderStats: Codable, Equatable, Hashable, Sendable
         (self.last_flush_duration_ms, self.max_flush_duration_ms, self.recent_spans_count) =
             (last_flush_duration_ms, max_flush_duration_ms, recent_spans_count)
     }
-
-    public init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(
-            buffered_count: try c.decode(Int.self, forKey: .buffered_count),
-            total_flushed_count: try c.decode(Int.self, forKey: .total_flushed_count),
-            flush_count: try c.decode(Int.self, forKey: .flush_count),
-            dropped_overflow_count: try c.decode(Int.self, forKey: .dropped_overflow_count),
-            dropped_short_audio_span_count: try c.decode(Int.self, forKey: .dropped_short_audio_span_count),
-            failed_flush_count: try c.decode(Int.self, forKey: .failed_flush_count),
-            is_timer_scheduled: try c.decode(Bool.self, forKey: .is_timer_scheduled),
-            total_enqueued_count: try c.decodeIfPresent(Int.self, forKey: .total_enqueued_count) ?? 0,
-            backpressure_events_count: try c.decodeIfPresent(Int.self, forKey: .backpressure_events_count) ?? 0,
-            peak_buffered_count: try c.decodeIfPresent(Int.self, forKey: .peak_buffered_count) ?? 0,
-            last_flush_duration_ms: try c.decodeIfPresent(Double.self, forKey: .last_flush_duration_ms) ?? 0,
-            max_flush_duration_ms: try c.decodeIfPresent(Double.self, forKey: .max_flush_duration_ms) ?? 0,
-            recent_spans_count: try c.decodeIfPresent(Int.self, forKey: .recent_spans_count) ?? 0
-        )
-    }
 }
 
 public actor ObservabilityRecorder {

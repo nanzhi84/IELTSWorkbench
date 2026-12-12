@@ -9,50 +9,6 @@ import pytest
 
 from conftest import init_db, open_conn, run_cli_json
 
-_LEGACY_V41_DDL = """
-CREATE TABLE writing_submissions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, task_type TEXT NOT NULL CHECK (task_type IN ('task1','task2')),
-    test_name TEXT DEFAULT '', prompt_text TEXT NOT NULL, image_path TEXT DEFAULT '',
-    essay_text TEXT NOT NULL, word_count INTEGER NOT NULL, duration_sec INTEGER DEFAULT 0,
-    status TEXT NOT NULL DEFAULT 'submitted' CHECK (status IN ('submitted','graded')),
-    band_overall REAL, tr_score REAL, cc_score REAL, lr_score REAL, gra_score REAL,
-    feedback_md TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    graded_at TEXT, capture_fingerprint TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE speaking_sessions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL, topic_title TEXT NOT NULL,
-    duration_min INTEGER DEFAULT 0, band_overall REAL NOT NULL, fc_score REAL NOT NULL,
-    lr_score REAL NOT NULL, gra_score REAL NOT NULL, p_score REAL NOT NULL,
-    summary_md TEXT DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE practice_logs (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, practiced_date TEXT NOT NULL,
-    skill TEXT NOT NULL CHECK (skill IN ('listening','reading','writing','speaking')),
-    source_site TEXT NOT NULL DEFAULT 'koolearn', test_name TEXT NOT NULL, duration_min INTEGER,
-    raw_score INTEGER, band_score REAL NOT NULL, part_breakdown_json TEXT DEFAULT '{}',
-    criteria_json TEXT DEFAULT '{}', notes TEXT DEFAULT '',
-    writing_submission_id INTEGER REFERENCES writing_submissions(id) ON DELETE SET NULL,
-    speaking_session_id INTEGER REFERENCES speaking_sessions(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    capture_fingerprint TEXT NOT NULL DEFAULT ''
-);
-CREATE TABLE question_items (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, log_id INTEGER NOT NULL REFERENCES practice_logs(id) ON DELETE CASCADE,
-    q_num INTEGER NOT NULL, part INTEGER NOT NULL, question_type TEXT DEFAULT '', question_text TEXT DEFAULT '',
-    user_answer TEXT DEFAULT '', correct_answer TEXT NOT NULL, is_correct INTEGER NOT NULL,
-    is_guessed INTEGER NOT NULL DEFAULT 0, transcript_excerpt TEXT DEFAULT '', auto_error_type TEXT DEFAULT '',
-    agy_error_type TEXT DEFAULT '', agy_diagnosis TEXT DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-CREATE TABLE raw_captures (
-    id INTEGER PRIMARY KEY AUTOINCREMENT, source_url TEXT NOT NULL, page_title TEXT DEFAULT '',
-    skill_hint TEXT DEFAULT '', payload_json TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','parsed','failed')),
-    linked_log_id INTEGER REFERENCES practice_logs(id) ON DELETE SET NULL,
-    created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-"""
-
 def _open(db_path: Path) -> sqlite3.Connection:
     conn = open_conn(db_path)
     conn.execute("PRAGMA busy_timeout = 5000;")
@@ -69,26 +25,14 @@ def _insert_obj(
     test_name: str,
     part_specs: list[tuple[int, int, int]],
     band_score: float | None = None,
-    total_questions: int | None = None,
-    part_breakdown_json: str | None = None,
-    created_at: str | None = None,
     create_items: bool = True,
     error_type: str = "tfng_logic",
 ) -> int:
     raw_score = sum(c for _, c, _ in part_specs)
-    stored_total = sum(t for _, _, t in part_specs) if total_questions is None else total_questions
-    if part_breakdown_json is None:
-        part_breakdown_json = json.dumps({f"p{p}": c for p, c, _ in part_specs})
-
-    cols = "practiced_date, skill, test_name, raw_score, band_score, total_questions, part_breakdown_json"
-    vals: tuple[Any, ...] = (practiced_date, skill, test_name, raw_score, band_score, stored_total, part_breakdown_json)
-    if created_at is not None:
-        log_id = int(conn.execute(
-            f"INSERT INTO practice_logs ({cols}, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
-            (*vals, created_at),
-        ).lastrowid)
-    else:
-        log_id = int(conn.execute(f"INSERT INTO practice_logs ({cols}) VALUES (?, ?, ?, ?, ?, ?, ?);", vals).lastrowid)
+    log_id = int(conn.execute(
+        "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) VALUES (?, ?, ?, ?, ?);",
+        (practiced_date, skill, test_name, raw_score, band_score),
+    ).lastrowid)
 
     if create_items:
         rows = []
@@ -104,100 +48,6 @@ def _insert_obj(
             rows,
         )
     return log_id
-
-class TestSchemaMigrationOptionA:
-    def test_legacy_not_null_band_score_migrates_preserving_fks_and_backfilling_total_questions(self, tmp_path: Path) -> None:
-        db_path = tmp_path / "legacy_v41.db"
-        with _open(db_path) as conn:
-            conn.executescript(_LEGACY_V41_DDL)
-            log_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, source_site, test_name, raw_score, band_score, part_breakdown_json) "
-                "VALUES ('2026-12-04', 'reading', 'koolearn', '剑16 Test 1 Passage 1', 12, 8.5, '{\"p1\":12,\"p2\":0,\"p3\":0}');"
-            ).lastrowid
-            conn.executemany(
-                "INSERT INTO question_items (log_id, q_num, part, user_answer, correct_answer, is_correct) VALUES (?, ?, 1, ?, 'A', ?);",
-                [(log_id, q, "A" if q <= 12 else "B", 1 if q <= 12 else 0) for q in range(1, 14)],
-            )
-            cap_id = conn.execute(
-                "INSERT INTO raw_captures (source_url, page_title, skill_hint, payload_json, status, linked_log_id) "
-                "VALUES ('https://ielts.koolearn.com/r/1', 'P1', 'reading', '{}', 'parsed', ?);", (log_id,),
-            ).lastrowid
-            conn.commit()
-
-        py_db = tmp_path / "legacy_v41_python_first.db"
-        py_db.write_bytes(db_path.read_bytes())
-        init_db(py_db)
-        init_db(py_db)
-        with _open(py_db) as conn:
-            py_cols = {row[1]: row for row in conn.execute("PRAGMA table_info(practice_logs);").fetchall()}
-            assert py_cols["band_score"][3] == 0
-            assert conn.execute(
-                "SELECT test_name, raw_score, band_score, total_questions FROM practice_logs WHERE id = ?;",
-                (log_id,),
-            ).fetchone() == ("剑16 Test 1 Passage 1", 12, 8.5, 13)
-            assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (log_id,)).fetchone()[0] == 13
-            assert conn.execute("SELECT linked_log_id FROM raw_captures WHERE id = ?;", (cap_id,)).fetchone() == (log_id,)
-            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-
-        snap = _cli("dashboard-snapshot", {}, db_path)
-        assert snap["skills"]["reading"] is None and snap["trend_points"] == []
-        init_db(db_path)
-        init_db(db_path)
-
-        with _open(db_path) as conn:
-            cols = {row[1]: row for row in conn.execute("PRAGMA table_info(practice_logs);").fetchall()}
-            assert "total_questions" in cols and cols["band_score"][3] == 0
-            assert conn.execute(
-                "SELECT test_name, raw_score, band_score, total_questions FROM practice_logs WHERE id = ?;",
-                (log_id,),
-            ).fetchone() == ("剑16 Test 1 Passage 1", 12, 8.5, 13)
-            assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (log_id,)).fetchone()[0] == 13
-            assert conn.execute("SELECT linked_log_id FROM raw_captures WHERE id = ?;", (cap_id,)).fetchone() == (log_id,)
-            new_id = conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions) "
-                "VALUES ('2026-12-05', 'reading', '剑16 Test 1 Passage 2', 6, NULL, 13);"
-            ).lastrowid
-            assert new_id > log_id
-            conn.execute("DELETE FROM practice_logs WHERE id = ?;", (log_id,))
-            conn.commit()
-            assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (log_id,)).fetchone()[0] == 0
-            assert conn.execute("SELECT linked_log_id FROM raw_captures WHERE id = ?;", (cap_id,)).fetchone() == (None,)
-            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-
-    def test_migration_preserves_sqlite_sequence_after_tail_deletions_in_both_python_and_swift(self, tmp_path: Path) -> None:
-        def _make_seq_db(name: str, delete_all: bool) -> Path:
-            p = tmp_path / name
-            with _open(p) as conn:
-                conn.executescript(_LEGACY_V41_DDL)
-                conn.executemany(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-01', 'reading', ?, 6.5);",
-                    [(f"剑16 Test {i}",) for i in (1, 2, 3)],
-                )
-                conn.execute("DELETE FROM practice_logs;" if delete_all else "DELETE FROM practice_logs WHERE id = 3;")
-                conn.commit()
-                assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'practice_logs';").fetchone() == (3,)
-            return p
-
-        for delete_all in (False, True):
-            tag = "empty" if delete_all else "tail"
-            py_db = _make_seq_db(f"seq_py_{tag}.db", delete_all)
-            init_db(py_db)
-            swift_db = _make_seq_db(f"seq_swift_{tag}.db", delete_all)
-            _cli("dashboard-snapshot", {}, swift_db)
-
-            for migrated in (py_db, swift_db):
-                with _open(migrated) as conn:
-                    assert conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'practice_logs';").fetchone() == (3,)
-                    next_id = conn.execute(
-                        "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
-                        "VALUES ('2026-12-05', 'reading', '剑16 Test 4', NULL);"
-                    ).lastrowid
-                    assert next_id == 4
-                    idx_rows = conn.execute(
-                        "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='practice_logs';"
-                    ).fetchall()
-                    indexes = {r[0] for r in idx_rows}
-                    assert {"idx_logs_skill_date", "idx_logs_capture_fingerprint"}.issubset(indexes)
 
 class TestPartialCaptureAndPersistence:
     def test_partial_capture_persists_null_band_total_questions_and_no_zero_fill(self, tmp_path: Path) -> None:
@@ -231,13 +81,15 @@ class TestPartialCaptureAndPersistence:
         assert saved["mode"] == "objective"
         with _open(db_path) as conn:
             row = conn.execute(
-                "SELECT raw_score, band_score, total_questions, part_breakdown_json FROM practice_logs WHERE id = ?;",
+                "SELECT raw_score, band_score FROM practice_logs WHERE id = ?;",
                 (saved["id"],),
             ).fetchone()
-            assert row[:3] == (6, None, 13) and json.loads(row[3]) == {"p2": 6}
+            assert row == (6, None)
+            assert conn.execute("SELECT COUNT(*) FROM question_items WHERE log_id = ?;", (saved["id"],)).fetchone() == (13,)
 
         entry = _cli("practice-logs", {"skill": "reading"}, db_path)["logs"][0]
         assert entry["is_single_section"] is True
+        assert entry["total_questions"] == 13
         assert entry["band_score"] is None
         assert entry["official_band_score"] is None
         assert entry["raw_score_summary"] == "6/13 (46%)"
@@ -249,13 +101,11 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_path) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 12, 13)],
-                band_score=8.5, part_breakdown_json='{"p1":12,"p2":0,"p3":0}', created_at="2026-12-04 23:49:35",
-                error_type="paraphrase_miss"
+                band_score=8.5, error_type="paraphrase_miss"
             )
             _insert_obj(
                 conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 6, 13)],
-                band_score=5.0, part_breakdown_json='{"p1":0,"p2":6,"p3":0}', created_at="2026-12-05 01:34:29",
-                error_type="tfng_logic"
+                band_score=5.0, error_type="tfng_logic"
             )
             conn.commit()
 
@@ -281,15 +131,13 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_path) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 12, 13)],
-                band_score=8.5, created_at="2026-12-04 23:49:35"
+                band_score=8.5
             )
             _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Part 2", part_specs=[(2, 6, 13)],
-                created_at="2026-12-05 01:34:29"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Part 2", part_specs=[(2, 6, 13)]
             )
             p3_id = _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)],
-                created_at="2026-12-05 02:08:34"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)]
             )
             conn.commit()
 
@@ -306,13 +154,13 @@ class TestAutoAssemblyAndDashboardKPI:
         db_path = tmp_path / "assembled_listening.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            for dt, name, p, raw, ts, err in (
-                ("2026-12-01", "C18 T2 Part 1", 1, 9, "2026-12-01 10:00:00", "spelling_form"),
-                ("2026-12-01", "C18 Test 2 Section 2", 2, 8, "2026-12-01 11:00:00", "distractor_trap"),
-                ("2026-12-02", "C18 Test 2 P3", 3, 8, "2026-12-02 09:00:00", "lost_track"),
+            for dt, name, p, raw, err in (
+                ("2026-12-01", "C18 T2 Part 1", 1, 9, "spelling_form"),
+                ("2026-12-01", "C18 Test 2 Section 2", 2, 8, "distractor_trap"),
+                ("2026-12-02", "C18 Test 2 P3", 3, 8, "lost_track"),
             ):
                 _insert_obj(
-                    conn, practiced_date=dt, skill="listening", test_name=name, part_specs=[(p, raw, 10)], created_at=ts,
+                    conn, practiced_date=dt, skill="listening", test_name=name, part_specs=[(p, raw, 10)],
                     error_type=err
                 )
             conn.commit()
@@ -323,7 +171,7 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_path) as conn:
             p4_id = _insert_obj(
                 conn, practiced_date="2026-12-03", skill="listening", test_name="C18 Test 2 Part 4", part_specs=[(4, 7, 10)],
-                created_at="2026-12-03 18:30:00", error_type="missed_blank"
+                error_type="missed_blank"
             )
             conn.commit()
 
@@ -342,20 +190,16 @@ class TestAutoAssemblyAndDashboardKPI:
         init_db(db_path)
         with _open(db_path) as conn:
             _insert_obj(
-                conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 12, 13)],
-                created_at="2026-12-04 20:00:00"
+                conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 12, 13)]
             )
             _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 6, 13)],
-                created_at="2026-12-05 01:00:00"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 6, 13)]
             )
             _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)],
-                created_at="2026-12-05 02:00:00"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)]
             )
             retake_id = _insert_obj(
-                conn, practiced_date="2026-12-06", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 10, 13)],
-                created_at="2026-12-06 10:00:00"
+                conn, practiced_date="2026-12-06", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 10, 13)]
             )
             conn.commit()
 
@@ -370,23 +214,22 @@ class TestAutoAssemblyAndDashboardKPI:
         db_path = tmp_path / "full_vs_assembled.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            for p, raw, tot, ts in ((1, 12, 13, "09:00:00"), (2, 6, 13, "09:30:00"), (3, 11, 14, "10:00:00")):
+            for p, raw, tot in ((1, 12, 13), (2, 6, 13), (3, 11, 14)):
                 _insert_obj(
                     conn, practiced_date="2026-12-05", skill="reading", test_name=f"剑16 Test 1 Passage {p}",
-                    part_specs=[(p, raw, tot)], created_at=f"2026-12-05 {ts}"
+                    part_specs=[(p, raw, tot)]
                 )
             full_same_id = _insert_obj(
                 conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1",
-                part_specs=[(1, 12, 13), (2, 11, 13), (3, 12, 14)], band_score=8.0, created_at="2026-12-05 15:00:00"
+                part_specs=[(1, 12, 13), (2, 11, 13), (3, 12, 14)], band_score=8.0
             )
-            for p, tot, ts in ((1, 13, "10:00:00"), (2, 13, "10:30:00")):
+            for p, tot in ((1, 13), (2, 13)):
                 _insert_obj(
                     conn, practiced_date="2026-12-07", skill="reading", test_name=f"剑16 Test 2 Passage {p}",
-                    part_specs=[(p, 10, tot)], created_at=f"2026-12-07 {ts}"
+                    part_specs=[(p, 10, tot)]
                 )
             t2_p3_id = _insert_obj(
-                conn, practiced_date="2026-12-07", skill="reading", test_name="剑16 Test 2 Passage 3", part_specs=[(3, 10, 14)],
-                created_at="2026-12-07 11:00:00"
+                conn, practiced_date="2026-12-07", skill="reading", test_name="剑16 Test 2 Passage 3", part_specs=[(3, 10, 14)]
             )
             manual_id = conn.execute(
                 "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
@@ -418,17 +261,17 @@ class TestAutoAssemblyAndDashboardKPI:
         snap = _cli("dashboard-snapshot", {}, db_path)
         assert snap["skills"]["reading"] is None and snap["trend_points"] == []
 
-    def test_part_breakdown_fallback_without_question_items_does_not_corrupt_unpracticed_parts(self, tmp_path: Path) -> None:
+    def test_title_part_fallback_without_question_items_does_not_corrupt_unpracticed_parts(self, tmp_path: Path) -> None:
         db_path = tmp_path / "fallback_no_items.db"
         init_db(db_path)
         with _open(db_path) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-01", skill="reading", test_name="剑16 Test 3 Passage 2", part_specs=[(2, 10, 13)],
-                total_questions=13, part_breakdown_json='{"p2": 10}', create_items=False
+                create_items=False
             )
             _insert_obj(
                 conn, practiced_date="2026-12-02", skill="reading", test_name="剑16 Test 3 Passage 1", part_specs=[(1, 11, 13)],
-                band_score=8.0, total_questions=13, part_breakdown_json='{"p1": 11, "p2": 0, "p3": 0}', create_items=False
+                band_score=8.0, create_items=False
             )
             conn.commit()
 
@@ -443,7 +286,7 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_path) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-03", skill="reading", test_name="剑16 Test 3 Passage 3", part_specs=[(3, 12, 14)],
-                total_questions=14, part_breakdown_json="{}", create_items=False
+                create_items=False
             )
             conn.commit()
         snap_complete = _cli("dashboard-snapshot", {}, db_path)
@@ -451,29 +294,28 @@ class TestAutoAssemblyAndDashboardKPI:
         assert len(snap_complete["trend_points"]) == 1
         assert snap_complete["trend_points"][0]["practiced_date"] == "2026-12-03"
 
-    def test_legacy_zero_filled_part_breakdown_without_title_part_never_fabricates_full_band(self, tmp_path: Path) -> None:
-        for fname, specs, band, total, pb in (
-            ("legacy_zerofill_13q.db", [(1, 12, 13)], 8.5, 13, '{"p1": 12, "p2": 0, "p3": 0}'),
-            ("legacy_all_nonzero_15q.db", [(1, 5, 5), (2, 5, 5), (3, 5, 5)], None, 15, '{"p1": 5, "p2": 5, "p3": 5}'),
+    def test_partial_question_items_without_title_part_never_fabricates_full_band(self, tmp_path: Path) -> None:
+        for fname, specs, band in (
+            ("partial_13q.db", [(1, 12, 13)], 8.5),
+            ("partial_15q.db", [(1, 5, 5), (2, 5, 5), (3, 5, 5)], None),
         ):
             p = tmp_path / fname
             init_db(p)
             with _open(p) as conn:
                 _insert_obj(
                     conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1", part_specs=specs,
-                    band_score=band, total_questions=total, part_breakdown_json=pb, create_items=False
+                    band_score=band, create_items=True
                 )
                 conn.commit()
             snap = _cli("dashboard-snapshot", {}, p)
             assert snap["skills"]["reading"] is None and snap["trend_points"] == []
 
-        db_26 = tmp_path / "legacy_zerofill_26q.db"
+        db_26 = tmp_path / "partial_26q.db"
         init_db(db_26)
         with _open(db_26) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1",
-                part_specs=[(1, 12, 13), (2, 10, 13)], band_score=6.0, total_questions=26,
-                part_breakdown_json='{"p1": 12, "p2": 10, "p3": 0}', create_items=False
+                part_specs=[(1, 12, 13), (2, 10, 13)], band_score=6.0, create_items=True
             )
             conn.commit()
         snap_26 = _cli("dashboard-snapshot", {}, db_26)
@@ -482,7 +324,7 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_26) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 8, 14)],
-                total_questions=14, part_breakdown_json='{"p3": 8}', create_items=False
+                create_items=True
             )
             conn.commit()
         snap_done = _cli("dashboard-snapshot", {}, db_26)
@@ -516,8 +358,7 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_fb) as conn:
             _insert_obj(
                 conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2 阅读",
-                part_specs=[(2, 6, 13)], band_score=5.0, total_questions=0, part_breakdown_json='{"p1": 0, "p2": 6, "p3": 0}',
-                create_items=False
+                part_specs=[(2, 6, 13)], band_score=5.0, create_items=False
             )
             conn.commit()
         passages = {p["part"]: (p["correct"], p["total"]) for p in _cli("dashboard-snapshot", {}, db_fb)["diagnostics"]["reading_passages"]}
@@ -563,19 +404,16 @@ class TestAutoAssemblyAndDashboardKPI:
         with _open(db_path) as conn:
             full_id = _insert_obj(
                 conn, practiced_date="2026-12-01", skill="reading", test_name="剑16 Test 1",
-                part_specs=[(1, 8, 13), (2, 8, 13), (3, 8, 14)], band_score=6.0, created_at="2026-12-01 10:00:00"
+                part_specs=[(1, 8, 13), (2, 8, 13), (3, 8, 14)], band_score=6.0
             )
             _insert_obj(
-                conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 11, 13)],
-                created_at="2026-12-04 09:00:00"
+                conn, practiced_date="2026-12-04", skill="reading", test_name="剑16 Test 1 Passage 1", part_specs=[(1, 11, 13)]
             )
             _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 10, 13)],
-                created_at="2026-12-05 09:00:00"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 2", part_specs=[(2, 10, 13)]
             )
             p3_id = _insert_obj(
-                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)],
-                created_at="2026-12-05 10:00:00"
+                conn, practiced_date="2026-12-05", skill="reading", test_name="剑16 Test 1 Passage 3", part_specs=[(3, 11, 14)]
             )
             conn.commit()
 
@@ -618,39 +456,29 @@ def _insert_speaking(
     part_scope: str,
     band: float,
     criteria: tuple[float, float, float, float] = (5.0, 5.0, 5.0, 5.0),
-    created_at: str | None = None,
-    log_test_name: str | None = None,
-    with_log: bool = True,
-) -> tuple[int, int | None]:
+) -> int:
     fc, lr, gra, p = criteria
-    if created_at is not None:
-        sid = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
-            "fc_score, lr_score, gra_score, p_score, created_at) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?, ?);",
-            (practiced_date, topic_title, part_scope, band, fc, lr, gra, p, created_at),
-        ).lastrowid)
-    else:
-        sid = int(conn.execute(
-            "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
-            "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?);",
-            (practiced_date, topic_title, part_scope, band, fc, lr, gra, p),
-        ).lastrowid)
-    log_id: int | None = None
-    if with_log:
-        title = log_test_name if log_test_name is not None else topic_title
-        if created_at is not None:
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id, created_at) "
-                "VALUES (?, 'speaking', ?, ?, ?, ?);",
-                (practiced_date, title, band, sid, created_at),
-            ).lastrowid)
-        else:
-            log_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, speaking_session_id) "
-                "VALUES (?, 'speaking', ?, ?, ?);",
-                (practiced_date, title, band, sid),
-            ).lastrowid)
-    return sid, log_id
+    return int(conn.execute(
+        "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+        "fc_score, lr_score, gra_score, p_score) VALUES (?, ?, ?, 'graded', ?, ?, ?, ?, ?);",
+        (practiced_date, topic_title, part_scope, band, fc, lr, gra, p),
+    ).lastrowid)
+
+
+def _insert_writing(
+    conn: sqlite3.Connection,
+    *,
+    practiced_date: str,
+    task_type: str,
+    test_name: str,
+    band: float,
+) -> int:
+    return int(conn.execute(
+        "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, "
+        "status, band_overall, tr_score, cc_score, lr_score, gra_score) "
+        "VALUES (?, ?, ?, 'Prompt', 'Essay body.', 200, 'graded', ?, ?, ?, ?, ?);",
+        (practiced_date, task_type, test_name, band, band, band, band, band),
+    ).lastrowid)
 
 
 class TestSubjectivePerTestUnitAssembly:
@@ -660,14 +488,13 @@ class TestSubjectivePerTestUnitAssembly:
         db_path = tmp_path / "speaking_test_unit.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            legacy_sid, legacy_lid = _insert_speaking(
+            legacy_sid = _insert_speaking(
                 conn,
                 practiced_date="2026-12-05",
                 topic_title="Legacy Voice Mock",
                 part_scope="full",
                 band=7.0,
                 criteria=(7.0, 7.0, 7.0, 7.0),
-                created_at="2026-12-05 15:00:00",
             )
             _insert_speaking(
                 conn,
@@ -676,7 +503,6 @@ class TestSubjectivePerTestUnitAssembly:
                 part_scope="part1",
                 band=5.0,
                 criteria=(5.0, 5.0, 5.0, 5.5),
-                created_at="2026-12-08 00:38:49",
             )
             _insert_speaking(
                 conn,
@@ -685,24 +511,22 @@ class TestSubjectivePerTestUnitAssembly:
                 part_scope="part2",
                 band=5.0,
                 criteria=(4.5, 5.0, 4.5, 5.0),
-                created_at="2026-12-08 17:52:54",
             )
-            p3_sid, p3_lid = _insert_speaking(
+            p3_sid = _insert_speaking(
                 conn,
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 3",
                 part_scope="part3",
                 band=5.0,
                 criteria=(4.5, 5.0, 4.5, 5.0),
-                created_at="2026-12-08 18:01:23",
             )
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_path)
         assert snap["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
-            (legacy_lid, "2026-12-05", 7.0, "Legacy Voice Mock"),
-            (p3_lid, "2026-12-08", 5.0, "剑16 Test 1"),
+            (legacy_sid, "2026-12-05", 7.0, "Legacy Voice Mock"),
+            (p3_sid, "2026-12-08", 5.0, "剑16 Test 1"),
         ]
         diag = snap["diagnostics"]
         assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in diag["recent_speaking"]] == [
@@ -729,7 +553,6 @@ class TestSubjectivePerTestUnitAssembly:
                 part_scope="part1",
                 band=6.5,
                 criteria=(6.5, 6.0, 6.5, 6.0),
-                created_at="2026-12-08 10:00:00",
             )
             conn.commit()
 
@@ -749,8 +572,6 @@ class TestSubjectivePerTestUnitAssembly:
                 part_scope="part1",
                 band=6.0,
                 criteria=(6.0, 6.0, 6.0, 6.0),
-                created_at="2026-12-09 10:00:00",
-                log_test_name="剑16 Test 3",
             )
             conn.commit()
         snap_linked = _cli("dashboard-snapshot", {}, db_path)
@@ -772,23 +593,21 @@ class TestSubjectivePerTestUnitAssembly:
                 part_scope="part1",
                 band=5.0,
                 criteria=(5.0, 5.0, 5.0, 5.0),
-                created_at="2026-12-07 10:00:00",
             )
-            p23_sid, p23_lid = _insert_speaking(
+            p23_sid = _insert_speaking(
                 conn,
                 practiced_date="2026-12-08",
                 topic_title="剑16 Test 1 Part 2 & 3",
                 part_scope="part2_3",
                 band=6.0,
                 criteria=(6.5, 6.0, 6.0, 6.0),
-                created_at="2026-12-08 11:00:00",
             )
             conn.commit()
 
         snap1 = _cli("dashboard-snapshot", {}, db_path)
         assert snap1["skills"]["speaking"] == pytest.approx(5.5, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap1["trend_points"]] == [
-            (p23_lid, "2026-12-08", 5.5, "剑16 Test 1"),
+            (p23_sid, "2026-12-08", 5.5, "剑16 Test 1"),
         ]
         assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in snap1["diagnostics"]["recent_speaking"]] == [
             (p23_sid, "2026-12-08", 5.5, "剑16 Test 1"),
@@ -797,21 +616,20 @@ class TestSubjectivePerTestUnitAssembly:
         assert snap1["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((5.0 + 6.5 + 6.5) / 3.0, abs=1e-6)
 
         with _open(db_path) as conn:
-            retake_sid, retake_lid = _insert_speaking(
+            retake_sid = _insert_speaking(
                 conn,
                 practiced_date="2026-12-09",
                 topic_title="剑16 Test 1 Part 2",
                 part_scope="part2",
                 band=6.5,
                 criteria=(7.0, 6.5, 6.5, 6.5),
-                created_at="2026-12-09 09:00:00",
             )
             conn.commit()
 
         snap2 = _cli("dashboard-snapshot", {}, db_path)
         assert snap2["skills"]["speaking"] == pytest.approx(6.0, abs=1e-6)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap2["trend_points"]] == [
-            (retake_lid, "2026-12-09", 6.0, "剑16 Test 1"),
+            (retake_sid, "2026-12-09", 6.0, "剑16 Test 1"),
         ]
         assert [(r["id"], r["practiced_date"], r["band_overall"], r["topic_title"]) for r in snap2["diagnostics"]["recent_speaking"]] == [
             (retake_sid, "2026-12-09", 6.0, "剑16 Test 1"),
@@ -825,35 +643,35 @@ class TestSubjectivePerTestUnitAssembly:
         db_path = tmp_path / "speaking_full_vs_partial.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            for part, ts in (("part1", "09:00:00"), ("part2", "09:30:00"), ("part3", "10:00:00")):
+            for part in ("part1", "part2", "part3"):
                 _insert_speaking(
                     conn, practiced_date="2026-12-08", topic_title=f"剑16 Test 1 Part {part[-1]}",
-                    part_scope=part, band=5.0, criteria=(5.0, 5.0, 5.0, 5.0), created_at=f"2026-12-08 {ts}",
+                    part_scope=part, band=5.0, criteria=(5.0, 5.0, 5.0, 5.0),
                 )
-            full_t1_sid, full_t1_lid = _insert_speaking(
+            full_t1_sid = _insert_speaking(
                 conn, practiced_date="2026-12-08", topic_title="剑16 Test 1",
-                part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0), created_at="2026-12-08 15:00:00",
+                part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0),
             )
-            full_t2_sid, full_t2_lid = _insert_speaking(
+            full_t2_sid = _insert_speaking(
                 conn, practiced_date="2026-12-01", topic_title="剑16 Test 2",
-                part_scope="full", band=6.0, criteria=(6.0, 6.0, 6.0, 6.0), created_at="2026-12-01 10:00:00",
+                part_scope="full", band=6.0, criteria=(6.0, 6.0, 6.0, 6.0),
             )
-            for part, ts in (("part1", "10:00:00"), ("part2", "10:30:00")):
+            for part in ("part1", "part2"):
                 _insert_speaking(
                     conn, practiced_date="2026-12-09", topic_title=f"剑16 Test 2 Part {part[-1]}",
-                    part_scope=part, band=7.5, criteria=(7.5, 7.5, 7.5, 7.5), created_at=f"2026-12-09 {ts}",
+                    part_scope=part, band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
                 )
-            t2_p3_sid, t2_p3_lid = _insert_speaking(
+            t2_p3_sid = _insert_speaking(
                 conn, practiced_date="2026-12-09", topic_title="剑16 Test 2 Part 3",
-                part_scope="part3", band=7.5, criteria=(7.5, 7.5, 7.5, 7.5), created_at="2026-12-09 11:00:00",
+                part_scope="part3", band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
             )
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_path)
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
-            (full_t2_lid, "2026-12-01", 6.0, "剑16 Test 2"),
-            (full_t1_lid, "2026-12-08", 7.0, "剑16 Test 1"),
-            (t2_p3_lid, "2026-12-09", 7.5, "剑16 Test 2"),
+            (full_t2_sid, "2026-12-01", 6.0, "剑16 Test 2"),
+            (full_t1_sid, "2026-12-08", 7.0, "剑16 Test 1"),
+            (t2_p3_sid, "2026-12-09", 7.5, "剑16 Test 2"),
         ]
         assert [(r["id"], r["practiced_date"], r["band_overall"]) for r in snap["diagnostics"]["recent_speaking"]] == [
             (full_t2_sid, "2026-12-01", 6.0),
@@ -869,10 +687,7 @@ class TestSubjectivePerTestUnitAssembly:
         db_path = tmp_path / "writing_test_unit.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-05', 'writing', '剑16 Test 1 Task 1', 5.0, '2026-12-05 10:00:00');"
-            )
+            _insert_writing(conn, practiced_date="2026-12-05", task_type="task1", test_name="剑16 Test 1 Task 1", band=5.0)
             conn.commit()
 
         snap_partial = _cli("dashboard-snapshot", {}, db_path)
@@ -880,10 +695,7 @@ class TestSubjectivePerTestUnitAssembly:
         assert snap_partial["trend_points"] == []
 
         with _open(db_path) as conn:
-            t2_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-07', 'writing', '剑16 Test 1 Task 2', 6.5, '2026-12-07 20:00:00');"
-            ).lastrowid)
+            t2_id = _insert_writing(conn, practiced_date="2026-12-07", task_type="task2", test_name="剑16 Test 1 Task 2", band=6.5)
             conn.commit()
 
         snap_complete = _cli("dashboard-snapshot", {}, db_path)
@@ -893,19 +705,8 @@ class TestSubjectivePerTestUnitAssembly:
         ]
 
         with _open(db_path) as conn:
-            retake_t1_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-08', 'writing', '剑16 Test 1 Task 1', 6.5, '2026-12-08 09:00:00');"
-            ).lastrowid)
-            sub_id = int(conn.execute(
-                "INSERT INTO writing_submissions (task_type, test_name, prompt_text, essay_text, word_count, status, band_overall) "
-                "VALUES ('task1', '剑16 Test 2', 'Chart', 'Essay', 160, 'graded', 5.5);"
-            ).lastrowid)
-            conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, writing_submission_id, created_at) "
-                "VALUES ('2026-12-08', 'writing', '剑16 Test 2', 5.5, ?, '2026-12-08 10:00:00');",
-                (sub_id,),
-            )
+            retake_t1_id = _insert_writing(conn, practiced_date="2026-12-08", task_type="task1", test_name="剑16 Test 1 Task 1", band=6.5)
+            _insert_writing(conn, practiced_date="2026-12-08", task_type="task1", test_name="剑16 Test 2", band=5.5)
             conn.commit()
 
         snap_retake = _cli("dashboard-snapshot", {}, db_path)
@@ -914,33 +715,15 @@ class TestSubjectivePerTestUnitAssembly:
             (retake_t1_id, "2026-12-08", 6.5, "剑16 Test 1"),
         ]
 
-        with _open(db_path) as conn:
-            full_w_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-08', 'writing', '剑16 Test 1', 7.0, '2026-12-08 18:00:00');"
-            ).lastrowid)
-            conn.commit()
-        snap_superseded = _cli("dashboard-snapshot", {}, db_path)
-        assert snap_superseded["skills"]["writing"] == pytest.approx(7.0, abs=1e-6)
-        assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap_superseded["trend_points"]] == [
-            (full_w_id, "2026-12-08", 7.0, "剑16 Test 1"),
-        ]
-
     def test_standalone_unnumbered_writing_and_speaking_count_directly(self, tmp_path: Path) -> None:
         db_path = tmp_path / "subjective_standalone.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            w1_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-05', 'writing', '剑16 Task 1', 6.0, '2026-12-05 10:00:00');"
-            ).lastrowid)
-            w2_id = int(conn.execute(
-                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score, created_at) "
-                "VALUES ('2026-12-06', 'writing', '独立大作文', 7.0, '2026-12-06 10:00:00');"
-            ).lastrowid)
-            s1_sid, s1_lid = _insert_speaking(
+            w1_id = _insert_writing(conn, practiced_date="2026-12-05", task_type="task1", test_name="剑16 Task 1", band=6.0)
+            w2_id = _insert_writing(conn, practiced_date="2026-12-06", task_type="task2", test_name="独立大作文", band=7.0)
+            s1_sid = _insert_speaking(
                 conn, practiced_date="2026-12-07", topic_title="Work and Study",
-                part_scope="part1", band=6.5, criteria=(6.5, 6.5, 6.5, 6.5), created_at="2026-12-07 10:00:00",
+                part_scope="part1", band=6.5, criteria=(6.5, 6.5, 6.5, 6.5),
             )
             conn.commit()
 
@@ -950,7 +733,7 @@ class TestSubjectivePerTestUnitAssembly:
         assert [(p["log_id"], p["skill"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
             (w1_id, "writing", 6.0, "剑16 Task 1"),
             (w2_id, "writing", 7.0, "独立大作文"),
-            (s1_lid, "speaking", 6.5, "Work and Study"),
+            (s1_sid, "speaking", 6.5, "Work and Study"),
         ]
         assert [(r["id"], r["band_overall"], r["topic_title"]) for r in snap["diagnostics"]["recent_speaking"]] == [
             (s1_sid, 6.5, "Work and Study"),

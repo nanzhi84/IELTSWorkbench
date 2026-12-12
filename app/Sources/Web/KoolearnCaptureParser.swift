@@ -2639,12 +2639,12 @@ public enum KoolearnCaptureParser {
                         id: Int64(i.qNum), logId: 0, qNum: i.qNum, part: i.part, questionType: i.questionType,
                         questionText: i.questionText, userAnswer: i.userAnswer, correctAnswer: i.correctAnswer,
                         isCorrect: i.isCorrect, isGuessed: i.isGuessed, autoErrorType: i.autoErrorType,
-                        agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: i.groupIndex,
+                        agyErrorType: "", agyDiagnosis: "", groupIndex: i.groupIndex,
                         optionsJson: i.optionsJSON, officialExplanation: i.officialExplanation
                     )
                 }
                 let existingMats = seed.explicitGroups.isEmpty ? [] : [PracticeMaterial(id: 0, logId: 0, part: part, questionGroups: seed.explicitGroups)]
-                let recovered = LegacyReviewRecovery.recoverGroups(for: proxies, existingMaterials: existingMats)
+                let recovered = ObjectiveMaterialNormalizer.recoverGroups(for: proxies, existingMaterials: existingMats)
                 let membersByGroup = Dictionary(grouping: partItems, by: { recovered.groupIndexByQNum[$0.qNum] ?? -1 })
                 partGroups = recovered.groups.map { group in
                     let members = membersByGroup[group.groupIndex] ?? []
@@ -2675,7 +2675,7 @@ public enum KoolearnCaptureParser {
             }
             var finalTitle = seed.title, finalBlocks = seed.contentBlocks
             if skill == .reading {
-                let norm = LegacyReviewRecovery.normalizeReadingMaterial(PracticeMaterial(id: 0, logId: 0, part: part, title: seed.title, contentBlocks: seed.contentBlocks, questionGroups: partGroups, audioUrl: seed.audioUrl))
+                let norm = ObjectiveMaterialNormalizer.normalizeReadingMaterial(PracticeMaterial(id: 0, logId: 0, part: part, title: seed.title, contentBlocks: seed.contentBlocks, questionGroups: partGroups, audioUrl: seed.audioUrl))
                 finalTitle = norm.title; finalBlocks = norm.contentBlocks
             }
             if !finalBlocks.isEmpty || !partGroups.isEmpty || !seed.audioUrl.isEmpty || !finalTitle.isEmpty {

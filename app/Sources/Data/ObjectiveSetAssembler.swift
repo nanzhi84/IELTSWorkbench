@@ -78,11 +78,26 @@ internal struct PartPerformance: Equatable, Hashable, Sendable {
 public struct OfficialBandRecord: Equatable, Hashable, Sendable {
     public let logId: Int64
     public let practicedDate: String
-    public let createdAt: String
     public let skill: Skill
     public let bandScore: Double
     public let testName: String
     public let isAssembled: Bool
+}
+
+internal struct WritingOfficialInput: Sendable {
+    let id: Int64
+    let practicedDate: String
+    let testName: String
+    let taskType: WritingTaskType
+    let bandOverall: Double
+}
+
+internal struct SpeakingOfficialInput: Sendable {
+    let id: Int64
+    let practicedDate: String
+    let topicTitle: String
+    let partScope: String
+    let bandOverall: Double
 }
 
 extension BandCalculator {
@@ -96,11 +111,16 @@ public enum ObjectiveSetAssembler {
     private struct GroupKey: Hashable { let skill: Skill; let parentKey: String }
     private struct ParseCacheKey: Hashable { let raw: String; let skill: Skill }
     private struct PartCandidate { let performance: PartPerformance; let log: PracticeLog; let displayParent: String }
-    private struct SubjectiveCandidate { let log: PracticeLog; let band: Double; let displayTitle: String }
+    private struct SubjectiveCandidate { let id: Int64; let practicedDate: String; let band: Double; let displayTitle: String }
+
+    @inline(__always)
+    private static func isLaterSubjective(_ lhs: SubjectiveCandidate, than rhs: SubjectiveCandidate) -> Bool {
+        lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate : lhs.id > rhs.id
+    }
 
     @inline(__always)
     private static func pickLatest(_ slot: inout SubjectiveCandidate?, _ candidate: SubjectiveCandidate) {
-        if slot.map({ isLaterAttempt(candidate.log, than: $0.log) }) ?? true { slot = candidate }
+        if slot.map({ isLaterSubjective(candidate, than: $0) }) ?? true { slot = candidate }
     }
 
     private struct WritingTaskSlotGroup {
@@ -111,7 +131,7 @@ public enum ObjectiveSetAssembler {
         }
         @inline(__always) func complete() -> (band: Double, latest: SubjectiveCandidate)? {
             guard let t1 = task1, let t2 = task2 else { return nil }
-            let latest = ObjectiveSetAssembler.isLaterAttempt(t2.log, than: t1.log) ? t2 : t1
+            let latest = ObjectiveSetAssembler.isLaterSubjective(t2, than: t1) ? t2 : t1
             return (BandCalculator.roundToHalfBand((t1.band + 2.0 * t2.band) / 3.0), latest)
         }
     }
@@ -126,8 +146,8 @@ public enum ObjectiveSetAssembler {
         @inline(__always) func complete() -> (band: Double, latest: SubjectiveCandidate)? {
             guard let s1 = p1, let s2 = p2, let s3 = p3 else { return nil }
             var latest = s1
-            if ObjectiveSetAssembler.isLaterAttempt(s2.log, than: latest.log) { latest = s2 }
-            if ObjectiveSetAssembler.isLaterAttempt(s3.log, than: latest.log) { latest = s3 }
+            if ObjectiveSetAssembler.isLaterSubjective(s2, than: latest) { latest = s2 }
+            if ObjectiveSetAssembler.isLaterSubjective(s3, than: latest) { latest = s3 }
             return (BandCalculator.roundToHalfBand((s1.band + s2.band + s3.band) / 3.0), latest)
         }
     }
@@ -360,14 +380,13 @@ public enum ObjectiveSetAssembler {
 
     internal static func resolveOfficialRecords(
         logs: [PracticeLog], compactItemParts: CompactItemPartsTable,
-        speakingPartScopes: [Int64: String] = [:], writingTaskTypes: [Int64: WritingTaskType] = [:]
+        writingSubmissions: [WritingOfficialInput] = [], speakingSessions: [SpeakingOfficialInput] = []
     ) throws -> [OfficialBandRecord] {
         var directRecords: [OfficialBandRecord] = []
-        directRecords.reserveCapacity(logs.count)
+        directRecords.reserveCapacity(logs.count + writingSubmissions.count + speakingSessions.count)
         var fullObjectiveLogs: [(skill: Skill, testName: String, practicedDate: String)] = []
         var groupedParts = [GroupKey: PartSlotGroup](minimumCapacity: min(logs.count, 64))
         var groupedWriting: [String: WritingTaskSlotGroup] = [:]
-        var fullWritingMaxDateByKey: [String: String] = [:]
         var groupedSpeaking: [String: SpeakingPartSlotGroup] = [:]
         var fullSpeakingMaxDateByKey: [String: String] = [:]
         var localParseCache = [ParseCacheKey: ParsedObjectiveTestName](minimumCapacity: min(logs.count, 128))
@@ -389,10 +408,9 @@ public enum ObjectiveSetAssembler {
         }
 
         @inline(__always)
-        func appendRecord(_ log: PracticeLog, band: Double, title: String? = nil, isAssembled: Bool = false) {
+        func appendRecord(id: Int64, practicedDate: String, skill: Skill, band: Double, title: String, isAssembled: Bool = false) {
             directRecords.append(OfficialBandRecord(
-                logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
-                skill: log.skill, bandScore: band, testName: title ?? log.testName, isAssembled: isAssembled
+                logId: id, practicedDate: practicedDate, skill: skill, bandScore: band, testName: title, isAssembled: isAssembled
             ))
         }
         @inline(__always)
@@ -400,64 +418,65 @@ public enum ObjectiveSetAssembler {
             if dict[key].map({ date > $0 }) ?? true { dict[key] = date }
         }
 
-        for log in logs {
-            switch log.skill {
-            case .writing:
+        for log in logs where log.skill == .listening || log.skill == .reading {
+            if !log.isSingleSectionDrill {
                 guard let band = log.officialBandScore else { continue }
-                let parsed = ReviewRecordHierarchy.parseTestIdentity(from: log.testName, allowWritingTaskStrip: true)
-                if let canonicalTest = parsed.canonicalTestTitle {
-                    let key = canonicalTest.lowercased()
-                    if let taskType = parsed.inlineTaskType ?? log.writingSubmissionId.flatMap({ writingTaskTypes[$0] }) {
-                        groupedWriting[key, default: WritingTaskSlotGroup()].update(
-                            taskType: taskType, with: SubjectiveCandidate(log: log, band: band, displayTitle: canonicalTest)
-                        )
-                        continue
-                    }
-                    recordMaxDate(&fullWritingMaxDateByKey, key: key, date: log.practicedDate)
-                }
-                appendRecord(log, band: band)
-            case .speaking:
-                guard let band = log.officialBandScore else { continue }
-                let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(
-                    topicTitle: log.testName, partScope: log.speakingSessionId.flatMap { speakingPartScopes[$0] } ?? ""
+                appendRecord(id: log.id, practicedDate: log.practicedDate, skill: log.skill, band: band, title: log.testName)
+                fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate))
+                continue
+            }
+            let parsedName = resolveName(log.testName, skill: log.skill)
+            guard let parentKey = parsedName.parentKey, let parentDisplayName = parsedName.parentDisplayName else { continue }
+            let groupKey = GroupKey(skill: log.skill, parentKey: parentKey)
+            let maxPart = log.skill == .listening ? 4 : 3
+            @inline(__always) func recordPart(_ perf: PartPerformance) {
+                groupedParts[groupKey, default: PartSlotGroup()].update(
+                    part: perf.part, with: PartCandidate(performance: perf, log: log, displayParent: parentDisplayName)
                 )
-                if let canonicalTest = parsed.canonicalTestTitle {
-                    let key = canonicalTest.lowercased()
-                    if parsed.isPartialTest {
-                        groupedSpeaking[key, default: SpeakingPartSlotGroup()].update(
-                            slots: parsed.partSlots, with: SubjectiveCandidate(log: log, band: band, displayTitle: canonicalTest)
-                        )
-                        continue
+            }
+            var matchedCompact = false
+            if let compact = compactItemParts.counts(forLogId: log.id), compact.mask != 0 {
+                for part in 1...maxPart {
+                    if let perf = compact.performance(forPart: part), perf.totalCount > 0 {
+                        matchedCompact = true; recordPart(perf)
                     }
-                    recordMaxDate(&fullSpeakingMaxDateByKey, key: key, date: log.practicedDate)
                 }
-                appendRecord(log, band: band)
-            case .listening, .reading:
-                if !log.isSingleSectionDrill {
-                    guard let band = log.officialBandScore else { continue }
-                    appendRecord(log, band: band)
-                    fullObjectiveLogs.append((log.skill, log.testName, log.practicedDate))
+            }
+            if !matchedCompact, let perf = resolveFallbackPartPerformance(for: log, parsedName: parsedName) {
+                recordPart(perf)
+            }
+        }
+
+        for sub in writingSubmissions {
+            guard let band = DataDomainUtil.clampedBand(sub.bandOverall) else { continue }
+            let parsed = ReviewRecordHierarchy.parseTestIdentity(from: sub.testName, allowWritingTaskStrip: true)
+            if let canonicalTest = parsed.canonicalTestTitle {
+                let key = canonicalTest.lowercased()
+                let taskType = parsed.inlineTaskType ?? sub.taskType
+                groupedWriting[key, default: WritingTaskSlotGroup()].update(
+                    taskType: taskType,
+                    with: SubjectiveCandidate(id: sub.id, practicedDate: sub.practicedDate, band: band, displayTitle: canonicalTest)
+                )
+                continue
+            }
+            appendRecord(id: sub.id, practicedDate: sub.practicedDate, skill: .writing, band: band, title: sub.testName)
+        }
+
+        for sess in speakingSessions {
+            guard let band = DataDomainUtil.clampedBand(sess.bandOverall) else { continue }
+            let parsed = ReviewRecordHierarchy.parseSpeakingIdentity(topicTitle: sess.topicTitle, partScope: sess.partScope)
+            if let canonicalTest = parsed.canonicalTestTitle {
+                let key = canonicalTest.lowercased()
+                if parsed.isPartialTest {
+                    groupedSpeaking[key, default: SpeakingPartSlotGroup()].update(
+                        slots: parsed.partSlots,
+                        with: SubjectiveCandidate(id: sess.id, practicedDate: sess.practicedDate, band: band, displayTitle: canonicalTest)
+                    )
                     continue
                 }
-                let parsedName = resolveName(log.testName, skill: log.skill)
-                guard let parentKey = parsedName.parentKey, let parentDisplayName = parsedName.parentDisplayName else { continue }
-                let groupKey = GroupKey(skill: log.skill, parentKey: parentKey)
-                let maxPart = log.skill == .listening ? 4 : 3
-                @inline(__always) func recordPart(_ perf: PartPerformance) {
-                    groupedParts[groupKey, default: PartSlotGroup()].update(
-                        part: perf.part, with: PartCandidate(performance: perf, log: log, displayParent: parentDisplayName)
-                    )
-                }
-                var matchedCompact = false
-                if let compact = compactItemParts.counts(forLogId: log.id), compact.mask != 0 {
-                    for part in 1...maxPart {
-                        if let perf = compact.performance(forPart: part), perf.totalCount > 0 {
-                            matchedCompact = true; recordPart(perf)
-                        }
-                    }
-                }
-                if !matchedCompact { for perf in resolvePartPerformances(for: log, parsedName: parsedName) { recordPart(perf) } }
+                recordMaxDate(&fullSpeakingMaxDateByKey, key: key, date: sess.practicedDate)
             }
+            appendRecord(id: sess.id, practicedDate: sess.practicedDate, skill: .speaking, band: band, title: sess.topicTitle)
         }
 
         var fullTestMaxDateByGroup: [GroupKey: String] = [:]
@@ -465,10 +484,9 @@ public enum ObjectiveSetAssembler {
         var combined = directRecords
         let extraCapacity = groupedParts.count + groupedWriting.count + groupedSpeaking.count
         if extraCapacity > 0 { combined.reserveCapacity(directRecords.count + extraCapacity) }
-        func appendAssembled(_ log: PracticeLog, skill: Skill, band: Double, title: String) {
+        func appendAssembled(id: Int64, practicedDate: String, skill: Skill, band: Double, title: String) {
             combined.append(OfficialBandRecord(
-                logId: log.id, practicedDate: log.practicedDate, createdAt: log.createdAt,
-                skill: skill, bandScore: band, testName: title, isAssembled: true
+                logId: id, practicedDate: practicedDate, skill: skill, bandScore: band, testName: title, isAssembled: true
             ))
         }
 
@@ -489,16 +507,25 @@ public enum ObjectiveSetAssembler {
             guard let band = try BandCalculator.fullTestBandScore(
                 skill: groupKey.skill, rawScore: completed.raw, totalQuestions: completed.total
             ) else { continue }
-            appendAssembled(completed.latest.log, skill: groupKey.skill, band: band, title: completed.latest.displayParent)
+            appendAssembled(
+                id: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
+                skill: groupKey.skill, band: band, title: completed.latest.displayParent
+            )
         }
-        for (key, slots) in groupedWriting {
-            if let c = slots.complete(), fullWritingMaxDateByKey[key].map({ $0 < c.latest.log.practicedDate }) ?? true {
-                appendAssembled(c.latest.log, skill: .writing, band: c.band, title: c.latest.displayTitle)
+        for (_, slots) in groupedWriting {
+            if let c = slots.complete() {
+                appendAssembled(
+                    id: c.latest.id, practicedDate: c.latest.practicedDate,
+                    skill: .writing, band: c.band, title: c.latest.displayTitle
+                )
             }
         }
         for (key, slots) in groupedSpeaking {
-            if let c = slots.complete(), fullSpeakingMaxDateByKey[key].map({ $0 < c.latest.log.practicedDate }) ?? true {
-                appendAssembled(c.latest.log, skill: .speaking, band: c.band, title: c.latest.displayTitle)
+            if let c = slots.complete(), fullSpeakingMaxDateByKey[key].map({ $0 < c.latest.practicedDate }) ?? true {
+                appendAssembled(
+                    id: c.latest.id, practicedDate: c.latest.practicedDate,
+                    skill: .speaking, band: c.band, title: c.latest.displayTitle
+                )
             }
         }
 
@@ -509,9 +536,13 @@ public enum ObjectiveSetAssembler {
             }
         }
 
+        @inline(__always) func skillRank(_ s: Skill) -> Int {
+            switch s { case .listening: return 0; case .reading: return 1; case .writing: return 2; case .speaking: return 3 }
+        }
         @inline(__always) func isBefore(_ lhs: OfficialBandRecord, _ rhs: OfficialBandRecord) -> Bool {
-            lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate < rhs.practicedDate
-                : (lhs.createdAt != rhs.createdAt ? lhs.createdAt < rhs.createdAt : lhs.logId < rhs.logId)
+            if lhs.practicedDate != rhs.practicedDate { return lhs.practicedDate < rhs.practicedDate }
+            if lhs.skill != rhs.skill { return skillRank(lhs.skill) < skillRank(rhs.skill) }
+            return lhs.logId < rhs.logId
         }
         if combined.count > 1, (1..<combined.count).contains(where: { isBefore(combined[$0], combined[$0 - 1]) }) {
             combined.sort(by: isBefore)
@@ -519,37 +550,16 @@ public enum ObjectiveSetAssembler {
         return combined
     }
 
-    private static func resolvePartPerformances(for log: PracticeLog, parsedName: ParsedObjectiveTestName) -> [PartPerformance] {
+    private static func resolveFallbackPartPerformance(for log: PracticeLog, parsedName: ParsedObjectiveTestName) -> PartPerformance? {
         let validRange = validPartRange(for: log.skill)
-        let breakdown = log.partBreakdown
-        func singlePart(_ part: Int, score: Int) -> [PartPerformance] {
-            let total = log.totalQuestions > 0 ? log.totalQuestions : defaultSectionTotal(skill: log.skill, part: part)
-            return [PartPerformance(part: part, correctCount: min(max(score, 0), total), totalCount: total)]
-        }
-        func multiParts(_ parts: [Int]) -> [PartPerformance] {
-            if parts.count == 1, let only = parts.first { return singlePart(only, score: breakdown["p\(only)"] ?? log.rawScore ?? 0) }
-            return parts.map { part in
-                let total = defaultSectionTotal(skill: log.skill, part: part)
-                return PartPerformance(part: part, correctCount: min(max(breakdown["p\(part)"] ?? 0, 0), total), totalCount: total)
-            }
-        }
-        let present = validRange.filter { breakdown["p\($0)"] != nil }
-        if !present.isEmpty {
-            guard present.count == validRange.count else { return multiParts(present) }
-            if let tp = parsedName.sectionPart, validRange.contains(tp) {
-                return singlePart(tp, score: breakdown["p\(tp)"] ?? log.rawScore ?? 0)
-            }
-            let nonZero = present.filter { (breakdown["p\($0)"] ?? 0) > 0 }
-            return (!nonZero.isEmpty && nonZero.count < validRange.count) ? multiParts(nonZero) : []
-        }
-        if let tp = parsedName.sectionPart, validRange.contains(tp), let raw = log.rawScore { return singlePart(tp, score: raw) }
-        return []
+        guard let tp = parsedName.sectionPart, validRange.contains(tp), let raw = log.rawScore else { return nil }
+        let total = log.totalQuestions > 0 ? log.totalQuestions : defaultSectionTotal(skill: log.skill, part: tp)
+        return PartPerformance(part: tp, correctCount: min(max(raw, 0), total), totalCount: total)
     }
 
     @inline(__always)
     private static func isLaterAttempt(_ lhs: PracticeLog, than rhs: PracticeLog) -> Bool {
-        lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate
-            : (lhs.createdAt != rhs.createdAt ? lhs.createdAt > rhs.createdAt : lhs.id > rhs.id)
+        lhs.practicedDate != rhs.practicedDate ? lhs.practicedDate > rhs.practicedDate : lhs.id > rhs.id
     }
 
     private static func stripTrailingSectionSuffix(

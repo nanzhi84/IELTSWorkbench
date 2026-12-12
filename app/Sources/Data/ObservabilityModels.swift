@@ -312,7 +312,7 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case tabSwitch = "tab_switch", testOpen = "test_open", testLeave = "test_leave", partSwitch = "part_switch"
     case questionClick = "question_click", transcriptBlockClick = "transcript_block_click"
     case clipOpen = "clip_open", clipRecall = "clip_recall", dictLookup = "dict_lookup"
-    case planTaskClick = "plan_task_click", practiceNav = "practice_nav", windowFocus = "window_focus"
+    case practiceNav = "practice_nav", windowFocus = "window_focus"
     case captureSheetOpen = "capture_sheet_open", captureQueued = "capture_queued"
     case clipSave = "clip_save", clipAction = "clip_action", sprintSession = "sprint_session"
     case reviewAction = "review_action", dashboardAction = "dashboard_action", uiError = "ui_error"
@@ -914,7 +914,6 @@ public struct RawCaptureDetail: Codable, Identifiable, Hashable, Sendable {
     public let source_url, page_title, skill_hint, payload_json: String
     public let payload_bytes: Int
     public let status: String
-    public let linked_log_id: Int64?
     public let created_at: String
     public let related_run_ids: [String]
 }

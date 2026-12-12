@@ -32,10 +32,6 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
         case officialExplanation = "official_explanation"
     }
 
-    private enum LegacyCodingKeys: String, CodingKey {
-        case transcriptExcerpt = "transcript_excerpt"
-    }
-
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         qNum = try c.req(.qNum)
@@ -44,9 +40,7 @@ public struct ListeningClassificationInput: Codable, Hashable, Sendable {
         correctAnswer = try c.def(.correctAnswer, "")
         isCorrect = try c.req(.isCorrect)
         isGuessed = try c.def(.isGuessed, false)
-        let rawExplanation = try c.def(.officialExplanation, "")
-        let legacyTranscript = (try? decoder.container(keyedBy: LegacyCodingKeys.self))?.decStr(.transcriptExcerpt) ?? ""
-        officialExplanation = DataDomainUtil.nonEmpty(rawExplanation) ?? legacyTranscript
+        officialExplanation = try c.def(.officialExplanation, "")
     }
 }
 

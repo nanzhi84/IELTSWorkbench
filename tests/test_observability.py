@@ -51,27 +51,12 @@ def _obj_items(
     return items
 
 
-class TestObservabilitySchemaAndMigration:
-    def test_v6_0_existing_database_without_obs_tables_migrates_via_swift_and_python(
+class TestObservabilitySchema:
+    def test_fresh_v12_database_initializes_obs_tables_indexes_and_unique_run_id(
         self, tmp_path: Path
     ) -> None:
-        db_path = tmp_path / "legacy_v6_no_obs.db"
+        db_path = tmp_path / "v12_obs.db"
         init_db(db_path)
-
-        with open_conn(db_path) as conn:
-            conn.executescript(
-                """
-                DROP TABLE obs_sessions;
-                DROP TABLE obs_ui_events;
-                DROP TABLE obs_audio_play_spans;
-                DROP TABLE obs_capture_runs;
-                DROP TABLE obs_perf_samples;
-                INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, total_questions)
-                VALUES ('2026-12-06', 'listening', 'Cambridge 18 Test 2', 32, 7.5, 40);
-                PRAGMA user_version = 600;
-                """
-            )
-            conn.commit()
 
         run_cli_json("practice-logs", raw_input="", db_path=db_path)
         audit = _obs("obs-audit", db_path)
@@ -91,12 +76,7 @@ class TestObservabilitySchemaAndMigration:
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert "idx_obs_ui_events_entity" not in indexes
-            assert "idx_obs_perf_samples_session" not in indexes
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1100,)
-            assert conn.execute("SELECT test_name, raw_score, band_score FROM practice_logs;").fetchone() == (
-                "Cambridge 18 Test 2", 32, 7.5
-            )
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1200,)
             conn.execute(
                 """
                 INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome)
@@ -122,7 +102,7 @@ class TestObservabilityRecorder:
         all_event_types = [
             "tab_switch", "test_open", "test_leave", "part_switch", "question_click",
             "transcript_block_click", "clip_open", "clip_recall", "dict_lookup",
-            "plan_task_click", "practice_nav", "window_focus",
+            "practice_nav", "window_focus",
         ]
         ui_events = [
             {
@@ -147,7 +127,7 @@ class TestObservabilityRecorder:
         assert resp["accepted_audio_spans"] == 2
         assert resp["dropped_audio_spans"] == 3
         assert stats["buffered_count"] == 0
-        assert stats["total_flushed_count"] == 14
+        assert stats["total_flushed_count"] == 13
         assert stats["dropped_short_audio_span_count"] == 3
         assert stats["is_timer_scheduled"] is False
         assert resp["mutation_epoch_before"] == resp["mutation_epoch_after"]
@@ -423,8 +403,8 @@ class TestReadOnlyCLICommands:
         with open_conn(db_path) as conn:
             log_id = int(
                 conn.execute(
-                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, "
-                    "total_questions) VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 1', 30, 7.0, 40);"
+                    "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                    "VALUES ('2026-12-07', 'listening', 'Cambridge 19 Test 1', 30, 7.0);"
                 ).lastrowid
             )
             blocks = [
@@ -1003,7 +983,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 1100 and health["schema_version"] == "11.0"
+        assert health["user_version"] == 1200 and health["schema_version"] == "12.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]
@@ -1450,11 +1430,11 @@ struct V91UIMetaProbe {{
                 conn.execute(
                     """
                     INSERT INTO writing_submissions (
-                        task_type, test_name, prompt_text, essay_text, word_count, duration_sec,
-                        status, band_overall, tr_score, cc_score, lr_score, gra_score, feedback_md
+                        practiced_date, task_type, test_name, prompt_text, essay_text, word_count, duration_sec,
+                        status, band_overall, tr_score, cc_score, lr_score, gra_score
                     ) VALUES (
-                        'task2', 'C18 T4 W2', 'Should public transport be subsidized?', ?, 20, 1800,
-                        'graded', 6.5, 6.5, 6.5, 6.0, 6.5, ''
+                        '2026-12-10', 'task2', 'C18 T4 W2', 'Should public transport be subsidized?', ?, 20, 1800,
+                        'graded', 6.5, 6.5, 6.5, 6.0, 6.5
                     );
                     """,
                     (essay,),
@@ -1515,7 +1495,7 @@ struct V91UIMetaProbe {{
         w_file = tmp_path / "pretty_writing_review.json"
         w_file.write_text(json.dumps(writing_payload, ensure_ascii=False, indent=2), encoding="utf-8")
         w_res = run_cli_json(
-            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id), "--review-json-file", str(w_file)],
+            ["writing-review-update", "--db", str(db_path), "--id", str(sub_id), "--input-file", str(w_file)],
             db_path=db_path,
         )
         assert w_res["updated"] is True and w_res["alignment_errors"] == []
@@ -1525,7 +1505,6 @@ struct V91UIMetaProbe {{
             db_path=db_path,
             payload={
                 "status": "graded", "band_overall": 6.5, "fc_score": 6.5, "lr_score": 6.0, "gra_score": 6.5, "p_score": 6.5,
-                "summary_md": "Redundant markdown summary should be cleared when structured review exists.",
                 "review": {
                     "schema_version": 1,
                     "executive_diagnosis": "流利度良好，需修正中式搭配。",
@@ -1540,7 +1519,6 @@ struct V91UIMetaProbe {{
                 "turns": [{
                     "source_question_key": "q_sp_1",
                     "user_transcript": "I very like reading history books.",
-                    "turn_feedback": "Redundant markdown feedback should be cleared when structured analysis exists.",
                     "model_answer_text": "I am really keen on reading history books in my spare time.",
                     "analysis": {
                         "schema_version": 1,
@@ -1558,12 +1536,12 @@ struct V91UIMetaProbe {{
 
         with open_conn(db_path) as conn:
             raw_writing = conn.execute("SELECT review_json FROM writing_submissions WHERE id = ?;", (sub_id,)).fetchone()[0]
-            sp_summary, raw_speaking = conn.execute(
-                "SELECT summary_md, review_json FROM speaking_sessions WHERE id = ?;", (sid,)
-            ).fetchone()
-            turn_fb, raw_turn_analysis = conn.execute(
-                "SELECT turn_feedback, analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)
-            ).fetchone()
+            raw_speaking = conn.execute(
+                "SELECT review_json FROM speaking_sessions WHERE id = ?;", (sid,)
+            ).fetchone()[0]
+            raw_turn_analysis = conn.execute(
+                "SELECT analysis_json FROM speaking_turns WHERE session_id = ?;", (sid,)
+            ).fetchone()[0]
 
         assert "\n" not in raw_writing and ": " not in raw_writing
         w_obj = json.loads(raw_writing)
@@ -1574,7 +1552,6 @@ struct V91UIMetaProbe {{
         assert all("role_label" not in p and "role_kind" not in p for p in w_obj["model_essay"]["paragraphs"])
         assert [s["paragraph_index"] for s in w_obj["sentences"]] == [1, 2]
 
-        assert sp_summary == "" and turn_fb == ""
         assert "\n" not in raw_speaking and ": " not in raw_speaking
         assert "\n" not in raw_turn_analysis and ": " not in raw_turn_analysis
         s_obj = json.loads(raw_speaking)

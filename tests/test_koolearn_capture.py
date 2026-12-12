@@ -895,7 +895,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
             ),
         ]
         for body, expected in cases:
-            assert _cli("resolve-reading-result-url", body)["url"] == expected
+            assert _cli("resolve-objective-result-url", {"skill": "reading", **body})["url"] == expected
 
     def test_media_downloader_host_allowlist_and_magic_byte_validation(self) -> None:
         for url, expected in [
@@ -933,10 +933,9 @@ class TestV5MaterialsGroupsListeningAndMerge:
             log_id = conn.execute(
                 """INSERT INTO practice_logs (
                     practiced_date, skill, test_name,
-                    raw_score, band_score, total_questions, part_breakdown_json,
-                    notes, capture_fingerprint, source_url
+                    raw_score, band_score, capture_fingerprint, source_url
                 ) VALUES ('2026-12-01', 'reading', '剑16 Test 1 Passage 2',
-                          8, NULL, 13, '{"p2":8}', 'legacy note', 'koolearn:reading:result:90002002', '')"""
+                          8, NULL, 'koolearn:reading:result:90002002', '')"""
             ).lastrowid
             anchor_json = json.dumps({
                 "version": 1, "block_id": "A", "block_label": "Paragraph A",
@@ -1134,8 +1133,8 @@ class TestV5MaterialsGroupsListeningAndMerge:
             for skill, name, fp in logs_to_insert:
                 ids[name] = int(conn.execute(
                     "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, "
-                    "total_questions, capture_fingerprint, source_url) "
-                    "VALUES ('2026-12-01', ?, ?, 8, 10, ?, '')",
+                    "capture_fingerprint, source_url) "
+                    "VALUES ('2026-12-01', ?, ?, 8, ?, '')",
                     (skill, name, fp),
                 ).lastrowid)
 
@@ -1331,8 +1330,8 @@ struct Output: Encodable {
 let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
 let normalizedOut = input.materials.map { m -> NormalizedMatOut in
     let rawMat = PracticeMaterial(id: 1, logId: 1, part: m.part, title: m.title, contentBlocks: m.blocks)
-    let once = LegacyReviewRecovery.normalizeReadingMaterial(rawMat)
-    let twice = LegacyReviewRecovery.normalizeReadingMaterial(once)
+    let once = ObjectiveMaterialNormalizer.normalizeReadingMaterial(rawMat)
+    let twice = ObjectiveMaterialNormalizer.normalizeReadingMaterial(once)
     return NormalizedMatOut(
         part: once.part,
         title: once.title,
@@ -1347,10 +1346,10 @@ let singleMcqItems = (27...30).map { q in
         id: Int64(q), logId: 4, qNum: q, part: 3, questionType: "mcq",
         questionText: "\(q) Distinct question stem number \(q)?", userAnswer: "A", correctAnswer: "B",
         isCorrect: false, isGuessed: false, autoErrorType: "", agyErrorType: "",
-        agyDiagnosis: "", createdAt: "", groupIndex: 0
+        agyDiagnosis: "", groupIndex: 0
     )
 }
-let singleBundle = LegacyReviewRecovery.recoverGroups(
+let singleBundle = ObjectiveMaterialNormalizer.recoverGroups(
     for: singleMcqItems,
     existingMaterials: [
         PracticeMaterial(
@@ -1374,10 +1373,10 @@ let multiMcqItems = [25, 26].map { q in
     QuestionItem(
         id: Int64(q), logId: 3, qNum: q, part: 2, questionType: "mcq", questionText: multiPrompt,
         userAnswer: "A", correctAnswer: "B", isCorrect: false, isGuessed: false,
-        autoErrorType: "", agyErrorType: "", agyDiagnosis: "", createdAt: "", groupIndex: 0
+        autoErrorType: "", agyErrorType: "", agyDiagnosis: "", groupIndex: 0
     )
 }
-let multiBundle = LegacyReviewRecovery.recoverGroups(
+let multiBundle = ObjectiveMaterialNormalizer.recoverGroups(
     for: multiMcqItems,
     existingMaterials: [
         PracticeMaterial(
@@ -1468,7 +1467,7 @@ import IELTSData
 struct Input: Decodable { let stems: [String: String] }
 struct Output: Encodable { let results: [String: [NoteStemLine]] }
 let input = try JSONDecoder().decode(Input.self, from: FileHandle.standardInput.readDataToEndOfFile())
-let results = input.stems.mapValues { LegacyReviewRecovery.formatStructuredNotesStem($0) }
+let results = input.stems.mapValues { ObjectiveMaterialNormalizer.formatStructuredNotesStem($0) }
 FileHandle.standardOutput.write(try JSONEncoder().encode(Output(results: results)))
 """
         stems = {
