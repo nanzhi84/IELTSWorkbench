@@ -1873,5 +1873,252 @@ struct NoteEditorFocusProbe {
         assert stdout.strip().splitlines()[-1] == "OK"
 
 
+class TestClipToggleAndUnclipBehavior:
+    def test_delete_study_clip_matching_exact_source_and_writing_submission_scopes(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "clip_unclip_scopes.db"
+        init_db(db_path)
+
+        c1 = _upsert(
+            db_path, "rose steadily", "Subway ridership rose steadily from 1990 to 2010.",
+            skill="reading", source_test="剑18 Test 1 Passage 1",
+        )
+        c2 = _upsert(
+            db_path, "rose steadily", "Electricity demand rose steadily over the decade.",
+            skill="reading", source_test="剑18 Test 2 Passage 1",
+        )
+        exact_del = _cmd(
+            "clip-delete-matching",
+            {
+                "selected_text": "ROSE STEADILY",
+                "context_sentence": "Subway ridership rose steadily from 1990 to 2010.",
+                "scope": "exact",
+            },
+            db_path,
+        )
+        assert exact_del == {"deleted": True, "deleted_ids": [c1["id"]]}
+        with open_conn(db_path) as conn:
+            remaining = [r[0] for r in conn.execute("SELECT id FROM study_clips ORDER BY id;").fetchall()]
+        assert remaining == [c2["id"]]
+
+        s1 = _upsert(
+            db_path, "working solo", "I find working solo keeps me focused.",
+            skill="speaking", source_test="剑16 Test 1 Part 1",
+        )
+        s2 = _upsert(
+            db_path, "working solo", "Honestly, working solo helps me finish faster.",
+            skill="speaking", source_test="剑16 Test 1 Part 1",
+        )
+        s_other = _upsert(
+            db_path, "working solo", "Sometimes working solo feels quiet.",
+            skill="speaking", source_test="剑17 Test 2 Part 1",
+        )
+        source_del = _cmd(
+            "clip-delete-matching",
+            {
+                "selected_text": "working solo",
+                "context_sentence": "Unrelated context from card button.",
+                "scope": "source",
+                "skill": "speaking",
+                "source_test": "剑16 Test 1 Part 1",
+            },
+            db_path,
+        )
+        assert source_del["deleted"] is True
+        assert sorted(source_del["deleted_ids"]) == sorted([s1["id"], s2["id"]])
+        with open_conn(db_path) as conn:
+            speaking_ids = [
+                r[0] for r in conn.execute("SELECT id FROM study_clips WHERE skill = 'speaking' ORDER BY id;").fetchall()
+            ]
+        assert speaking_ids == [s_other["id"]]
+
+        with open_conn(db_path) as conn:
+            sub16_id = int(conn.execute(
+                "INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, status) "
+                "VALUES ('2026-12-10', 'task1', '剑16', 'Line graphs prompt', 'Essay text.', 2, 'graded');"
+            ).lastrowid)
+            conn.commit()
+        w1 = _upsert(
+            db_path, "the proportion of households owning",
+            "The two line graphs illustrate the proportion of households owning three appliances.",
+            skill="writing", source_test="剑16",
+        )
+        w_other = _upsert(
+            db_path, "the proportion of households owning",
+            "Another chart shows the proportion of households owning electric cars.",
+            skill="writing", source_test="剑17 Task 1",
+        )
+        inspected_before = _cli(
+            ["review-switcher-inspect", "--db", str(db_path), "--segment", "writing", "--selected-id", str(sub16_id)],
+            db_path,
+        )
+        assert "the proportion of households owning" in inspected_before["writing_clipped_texts"]
+
+        w_del = _cmd(
+            "clip-delete-matching",
+            {
+                "selected_text": "the proportion of households owning",
+                "context_sentence": "Different context sentence from model paragraph.",
+                "scope": "writing_submission",
+                "writing_submission_id": sub16_id,
+            },
+            db_path,
+        )
+        assert w_del == {"deleted": True, "deleted_ids": [w1["id"]]}
+        inspected_after = _cli(
+            ["review-switcher-inspect", "--db", str(db_path), "--segment", "writing", "--selected-id", str(sub16_id)],
+            db_path,
+        )
+        assert "the proportion of households owning" not in inspected_after["writing_clipped_texts"]
+        with open_conn(db_path) as conn:
+            writing_ids = [
+                r[0] for r in conn.execute("SELECT id FROM study_clips WHERE skill = 'writing' ORDER BY id;").fetchall()
+            ]
+        assert writing_ids == [w_other["id"]]
+
+        re_inserted = _upsert(
+            db_path, "the proportion of households owning",
+            "The two line graphs illustrate the proportion of households owning three appliances.",
+            skill="writing", source_test="剑16 Task 1",
+        )
+        assert re_inserted["inserted"] is True
+
+    def test_selection_clip_popover_and_review_clip_state_toggle_and_rollback_runtime(self, tmp_path: Path) -> None:
+        popover_src = (VIEWS_DIR / "Shared" / "SelectionClipPopoverView.swift").read_text(encoding="utf-8")
+        overlay_src = (VIEWS_DIR / "Shared" / "SelectionClipHostOverlay.swift").read_text(encoding="utf-8")
+        helpers_src = (VIEWS_DIR / "Review" / "ReviewHelpers.swift").read_text(encoding="utf-8")
+
+        assert 'DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "取消收录", action: onRemove)' in popover_src
+        assert "let onRemove: () -> Void" in popover_src
+        assert "public final class SelectionClipMutationChain" in overlay_src
+        assert "public func remove(" in overlay_src
+        assert 'action: "clip_remove"' in overlay_src
+        assert "isDraftClipped" in overlay_src
+        assert "presentDirectPhrase(" not in helpers_src
+        assert "func toggleDirectPhrase(" in helpers_src
+        assert "func toggleDraft(" in helpers_src
+        assert "optimisticRemovedTexts" in helpers_src
+
+        db_path = tmp_path / "runtime_clip_toggle.db"
+        init_db(db_path)
+        swift_probe = f"""
+import Foundation
+import SwiftUI
+@testable import IELTSData
+@testable import IELTSViews
+
+@main
+struct ClipToggleRuntimeProbe {{
+    @MainActor
+    static func main() async {{
+        func require(_ cond: Bool, _ msg: String) {{
+            if !cond {{
+                fputs("FAIL: \\(msg)\\n", stderr)
+                exit(1)
+            }}
+        }}
+
+        var state = ReviewClipState()
+        let t1 = state.applyOptimistic("rose steadily")
+        require(state.contains("Rose Steadily"), "optimistic add must match case-insensitively")
+        state.replace(with: [])
+        require(state.contains("rose steadily"), "concurrent reload must preserve in-flight optimistic add")
+        let t2 = state.applyOptimisticRemoval("rose steadily")
+        require(!state.contains("rose steadily"), "optimistic removal must clear phrase immediately")
+        state.replace(with: ["rose steadily"])
+        require(!state.contains("rose steadily"), "concurrent reload must hide in-flight optimistic removal")
+        state.confirm("rose steadily", token: t1)
+        require(!state.contains("rose steadily"), "stale save confirm must not clobber newer removal")
+        state.rollback("rose steadily", token: t1)
+        require(!state.contains("rose steadily"), "stale save rollback must not clobber newer removal")
+        state.rollbackRemoval("rose steadily", token: t2)
+        require(state.contains("rose steadily"), "rollbackRemoval must restore phrase")
+        let t3 = state.applyOptimisticRemoval("rose steadily")
+        state.reset(clearTexts: true)
+        state.rollbackRemoval("rose steadily", token: t3)
+        require(!state.contains("rose steadily"), "reset scopeEpoch must ignore rollback from previous record")
+
+        do {{
+            let db = try DatabaseManager(path: {json.dumps(str(db_path))})
+            let coordinator = ReviewMultiPaneClipCoordinator<Int>(paneBoxes: [
+                (0, SelectionClipHostBox()), (1, SelectionClipHostBox()),
+            ])
+            var clipState = ReviewClipState()
+            var savedCallbacks = 0
+            var removedCallbacks = 0
+            let binding = Binding(get: {{ clipState }}, set: {{ clipState = $0 }})
+            let saveCtx = ReviewClipSaveContext.standard(
+                databaseManager: db, clipState: binding,
+                deleteScope: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1"),
+                onClipSaved: {{ savedCallbacks += 1 }},
+                onClipRemoved: {{ removedCallbacks += 1 }}
+            )
+            coordinator.clipController(for: 0).isDraftClipped = {{ saveCtx.isDraftClipped($0) }}
+            coordinator.clipController(for: 1).isDraftClipped = {{ saveCtx.isDraftClipped($0) }}
+
+            let phrase = "the proportion of households owning"
+            let ctxSentence = "The two line graphs illustrate the proportion of households owning three appliances."
+
+            coordinator.toggleDirectPhrase(
+                in: 0, phrase: phrase, contextSentence: ctxSentence, noteHint: "家庭拥有比例",
+                skill: .speaking, sourceTest: "剑16 Test 1 Part 1", save: saveCtx, trigger: "bookmark"
+            )
+            require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark toggle must NOT open popover")
+            require(clipState.contains(phrase), "direct toggle add must immediately update ReviewClipState")
+
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let afterAdd = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
+            require(afterAdd.count == 1 && afterAdd[0].selectedText == phrase, "direct toggle add must persist clip to SQLite")
+            require(savedCallbacks == 1, "onClipSaved must fire once after direct save")
+
+            coordinator.toggleDirectPhrase(
+                in: 0, phrase: phrase, contextSentence: ctxSentence, noteHint: "家庭拥有比例",
+                skill: .speaking, sourceTest: "剑16 Test 1 Part 1", save: saveCtx, trigger: "bookmark"
+            )
+            require(coordinator.clipController(for: 0).activeDraft == nil, "direct bookmark unclip must NOT open popover")
+            require(!clipState.contains(phrase), "direct toggle remove must immediately remove phrase from ReviewClipState")
+
+            try await Task.sleep(nanoseconds: 250_000_000)
+            let afterRemove = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
+            require(afterRemove.isEmpty, "direct toggle remove must delete clip from SQLite")
+            require(removedCallbacks == 1, "onClipRemoved must fire once after direct unclip")
+
+            let draft = SelectionClipDraft(
+                selectedText: phrase, contextSentence: ctxSentence, highlightStart: 31, highlightEnd: 66,
+                note: "", meaning: "家庭拥有比例", skill: .speaking, sourceTest: "剑16 Test 1 Part 1",
+                sourceURL: "", anchorX: 10, anchorY: 10, anchorWidth: 80, anchorHeight: 20,
+                overlapsHighlight: false, pageHighlightCount: 0
+            )
+            coordinator.saveDraft(draft, in: 0, save: saveCtx, trigger: "hover_popover")
+            coordinator.removeDraft(draft, in: 1, save: saveCtx, trigger: "hover_popover")
+            require(!clipState.contains(phrase), "rapid cross-pane save+remove must leave state unclipped")
+
+            try await Task.sleep(nanoseconds: 350_000_000)
+            let afterRapid = try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: "剑16 Test 1 Part 1")).clips
+            require(afterRapid.isEmpty, "serialized mutationChain must ensure DB ends deleted after rapid save+remove")
+            require(removedCallbacks == 2, "onClipRemoved must fire after popover remove")
+
+            print("OK")
+        }} catch {{
+            fputs("FAIL: \\(error)\\n", stderr)
+            exit(1)
+        }}
+    }}
+}}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "clip_toggle_runtime_probe",
+            swift_probe,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "CoreText", "SwiftUI"),
+            parse_as_library=True,
+            symlink_views_bundle=True,
+            compile_timeout=60.0,
+            run_timeout=30.0,
+        )
+        assert stdout.strip().splitlines()[-1] == "OK"
+
+
+
 
 

@@ -317,14 +317,12 @@ private struct WritingSentenceRow: View, Equatable {
                                 )
                                 DSIconButton(
                                     isUpgradeClipped ? .frame5Filled : .frame5,
-                                    label: isUpgradeClipped ? "已收入词句" : "收入词句",
-                                    tooltip: isUpgradeClipped ? "已收入词句" : "收入词句",
+                                    label: isUpgradeClipped ? "取消收录" : "收入词句",
+                                    tooltip: isUpgradeClipped ? "取消收录" : "收入词句",
                                     layout: .flushSlot,
                                     isActive: isUpgradeClipped
                                 ) {
-                                    triggerUpgradeClip(
-                                        anchorRect: ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
-                                    )
+                                    toggleUpgradeClip()
                                 }
                                 .intentReveal(isVisible: isActionRevealed || isUpgradeClipped)
                             }
@@ -342,16 +340,16 @@ private struct WritingSentenceRow: View, Equatable {
         }
     }
 
-    private func triggerUpgradeClip(anchorRect: CGRect) {
+    private func toggleUpgradeClip() {
         let primary = preparedRow.clippableTargets.first
         let rawSel = primary?.phrase ?? sentence.band7Rewrite
         let rawCtx = primary?.context ?? sentence.band7Rewrite
         let rawHint = primary?.meaningHint ?? sentence.rationale
         guard let cleanSel = rawSel.dsNonEmpty, let cleanCtx = rawCtx.dsNonEmpty else { return }
         let range = StudyClip.resolveHighlightRange(selectedText: cleanSel, contextSentence: cleanCtx, start: 0, end: cleanSel.count)
-        clipContext.onClipSelection(.init(
+        clipContext.onToggleDirectClip(.init(
             selectedText: cleanSel, contextSentence: cleanCtx, highlightStart: range.start,
-            highlightEnd: range.end, noteHint: rawHint.dsTrimmed, anchorRect: anchorRect
+            highlightEnd: range.end, noteHint: rawHint.dsTrimmed, anchorRect: .zero
         ))
     }
 }

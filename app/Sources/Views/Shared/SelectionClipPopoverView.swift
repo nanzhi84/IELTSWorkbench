@@ -60,6 +60,7 @@ struct SelectionClipPopoverView: View {
     let onLookUp: () -> Void
     var onToggleHighlight: (() -> Void)?
     let onSave: () -> Void
+    let onRemove: () -> Void
     let onDismiss: () -> Void
 
     @State private var isNoteExpanded = false
@@ -102,15 +103,15 @@ struct SelectionClipPopoverView: View {
                 Spacer(minLength: DS.Space.s2)
                 Group {
                     if isAlreadyClipped && !hasPendingNote {
-                        DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "已收入词句 · 可添加备注后更新", action: onSave)
+                        DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "取消收录", action: onRemove)
                     } else {
                         DSPrimaryButton(
                             isAlreadyClipped ? "更新备注" : "收入词句", compact: true,
                             tooltip: isAlreadyClipped ? "更新备注 ⌘S" : "收入词句 ⌘S", action: onSave
                         )
+                        .keyboardShortcut("s", modifiers: .command)
                     }
                 }
-                .keyboardShortcut("s", modifiers: .command)
             }
 
             if isNoteExpanded {

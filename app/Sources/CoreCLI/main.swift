@@ -1763,6 +1763,37 @@ private func runCLI() throws {
     case "clip-delete":
         try writeObj(["deleted": j(try DatabaseManager().deleteStudyClip(id: try JSONInput.fromStdin().reqInt64("id")))])
 
+    case "clip-delete-matching":
+        let inp = try JSONInput.fromStdin()
+        let db = try DatabaseManager()
+        let scopeRaw = (inp.str("scope") ?? "exact").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let scope: StudyClipMatchScope
+        switch scopeRaw {
+        case "exact":
+            scope = .exactContext
+        case "source":
+            guard let skill = Skill(rawValue: (inp.str("skill") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else {
+                throw CLIError.invalidArgument("Invalid or missing skill for source scope")
+            }
+            scope = .source(skill: skill, sourceTest: inp.str("source_test") ?? "")
+        case "writing_submission":
+            let subId = try inp.reqInt64("writing_submission_id")
+            guard let submission = try db.fetchWritingSubmission(id: subId) else {
+                throw CLIError.invalidArgument("Writing submission \(subId) not found")
+            }
+            scope = .writingSubmission(submission)
+        default:
+            throw CLIError.invalidArgument("Unsupported scope: \(scopeRaw)")
+        }
+        let deletedIds = try db.deleteStudyClip(
+            selectedText: try inp.reqStr("selected_text"),
+            contextSentence: inp.str("context_sentence") ?? "",
+            highlightStart: inp.int("highlight_start") ?? 0,
+            highlightEnd: inp.int("highlight_end") ?? 0,
+            scope: scope
+        )
+        try writeObj(["deleted": j(!deletedIds.isEmpty), "deleted_ids": j(deletedIds)])
+
     case "clip-resolve-display":
         let inp = try JSONInput.fromStdin()
         try writeJSON(StudyClip.resolveDisplaySelection(

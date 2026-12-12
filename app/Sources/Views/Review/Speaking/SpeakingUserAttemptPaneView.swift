@@ -14,7 +14,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     let onSelectTurn: (Int64) -> Void
     let onDismissOverlaysForToggle: () -> Void
     let onPromptSlotHeightChanged: (CGFloat) -> Void
-    let onClipDirectPhrase: (String, String, String, CGRect) -> Void
+    let onToggleDirectClip: (String, String, String) -> Void
     let onScrollDismissOverlay: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -219,7 +219,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
                     ) { _ in
                         SpeakingSentenceAnnotationsContent(
                             unit: unit, clipContext: clipContext,
-                            focusCoordinator: readingFocusCoordinator, onClipDirectPhrase: onClipDirectPhrase
+                            focusCoordinator: readingFocusCoordinator, onToggleDirectClip: onToggleDirectClip
                         )
                     }
                     .equatable()
@@ -339,7 +339,7 @@ private struct SpeakingSentenceAnnotationsContent: View {
     let unit: SpeakingSentenceUnit
     let clipContext: ClippableTextContext
     let focusCoordinator: ScrollReadingFocusCoordinator
-    let onClipDirectPhrase: (String, String, String, CGRect) -> Void
+    let onToggleDirectClip: (String, String, String) -> Void
 
     var body: some View {
         let items = unit.detailedAnnotations.enumerated().map { offset, ann in
@@ -363,7 +363,7 @@ private struct SpeakingSentenceAnnotationsContent: View {
             let context = SpeakingUpgradePhrase.findTranscriptRange(of: phrase, in: source)
                 .map { ReviewTextSpanSearch.enclosingSentence(for: $0, in: source, fallback: source) }
                 ?? (source.isEmpty ? phrase : source)
-            onClipDirectPhrase(phrase, context, hint, ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef))
+            onToggleDirectClip(phrase, context, hint)
         }
     }
 }

@@ -552,3 +552,33 @@ class TestReviewExplanationPolishContracts:
 
         assert 'DSSecondaryButton("已收入", icon: .frame5Filled' in popover_src
         assert 'DSSecondaryButton("已收入", icon: .check' not in popover_src
+
+    def test_writing_and_objective_bookmark_buttons_toggle_directly_without_popover(self) -> None:
+        review_dir = VIEWS_DIR / "Review"
+        draft_src = (review_dir / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        writing_src = (review_dir / "WritingReviewView.swift").read_text(encoding="utf-8")
+        card_src = (review_dir / "Components" / "QuestionReviewCard.swift").read_text(encoding="utf-8")
+        fix_list_src = (review_dir / "Components" / "ReviewSentenceFixList.swift").read_text(encoding="utf-8")
+        column_src = (review_dir / "Components" / "ObjectiveReviewQuestionsColumn.swift").read_text(encoding="utf-8")
+        review_src = (review_dir / "ReviewView.swift").read_text(encoding="utf-8")
+        main_win_src = (APP_SOURCES / "App" / "MainWindowView.swift").read_text(encoding="utf-8")
+        ctrl_src = (APP_SOURCES / "App" / "WorkbenchController.swift").read_text(encoding="utf-8")
+
+        assert "ReviewClickAnchorResolver" not in draft_src
+        assert "triggerUpgradeClip(" not in draft_src
+        assert "toggleUpgradeClip()" in draft_src
+        assert "clipContext.onToggleDirectClip(" in draft_src
+        assert 'label: isUpgradeClipped ? "取消收录" : "收入词句"' in draft_src
+        assert 'tooltip: isUpgradeClipped ? "取消收录" : "收入词句"' in draft_src
+        assert "deleteScope: .writingSubmission(sub)" in writing_src
+        assert "onClipRemoved: onClipRemoved" in writing_src
+
+        assert 'label: isClipped ? "取消收录" : "收入词句"' in card_src
+        assert 'tooltip: isClipped ? "取消收录" : "收入词句"' in card_src
+        assert 'label: isClipped ? "取消收录" : "收入词句"' in fix_list_src
+        assert 'tooltip: isClipped ? "取消收录" : "收入词句"' in fix_list_src
+        assert 'hosts.clips.toggleDraft(draft, in: .question, save: clipSave, trigger: "paraphrase")' in column_src
+        assert 'deleteScope: .source(skill: skill, sourceTest: log?.testName ?? "")' in column_src
+        assert "onClipRemoved: handleClipRemoved" in review_src
+        assert "notifyExternalClipRemoved()" in main_win_src
+        assert "func notifyExternalClipRemoved()" in ctrl_src

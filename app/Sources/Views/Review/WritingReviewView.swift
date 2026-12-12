@@ -27,6 +27,7 @@ struct WritingReviewView: View {
     var observabilityRecorder: ObservabilityRecorder? = nil
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
+    var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     @StateObject private var promptPopoverBox = UnobservedBox(WritingPromptPopoverStore())
@@ -180,23 +181,25 @@ struct WritingReviewView: View {
         }
     }
 
-    private var clipSaveContext: ReviewClipSaveContext {
+    private func clipSaveContext(for sub: WritingSubmission) -> ReviewClipSaveContext {
         .standard(
             databaseManager: databaseManager, clipState: $clipState,
+            deleteScope: .writingSubmission(sub),
             observabilityRecorder: observabilityRecorder,
-            onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
+            onClipSaved: onClipSaved, onClipRemoved: onClipRemoved,
+            onDataChanged: onDataChanged, onShowNotice: onShowNotice
         )
     }
 
     private func paneClipHost<Content: View>(
-        pane: ClipPane, sourceTest: String, sourceURL: String,
+        pane: ClipPane, submission: WritingSubmission, sourceTest: String, sourceURL: String,
         onLookUp: ((SelectionClipDraft) -> Bool)? = nil, onClearSelection: (() -> Void)? = nil,
         @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) -> some View {
         ReviewClipPaneHost(
             coordinator: clipHost, pane: pane,
             clipTargetContext: ReviewClipTargetContext(skill: .writing, sourceTest: sourceTest, sourceURL: sourceURL),
-            clippedTexts: clipState.texts, save: clipSaveContext,
+            clippedTexts: clipState.texts, save: clipSaveContext(for: submission),
             beforePresent: clearFallbackSelectionProgrammatically,
             onLookUp: onLookUp, onClearSelection: onClearSelection,
             onContextClearSelection: { dismissAllClipOverlays(clearFallbackSurface: true) },
@@ -211,8 +214,9 @@ struct WritingReviewView: View {
         sourceTest: String
     ) -> some View {
         let review = resolved.review
+        let saveCtx = clipSaveContext(for: sub)
         return paneClipHost(
-            pane: .left, sourceTest: sourceTest, sourceURL: sub.sourceUrl,
+            pane: .left, submission: sub, sourceTest: sourceTest, sourceURL: sub.sourceUrl,
             onLookUp: { draft in
                 guard review == nil || (review?.sentences.isEmpty ?? true) else { return false }
                 fallbackSurfaceController.lookUpCurrentSelection(fallbackText: draft.selectedText)
@@ -241,7 +245,7 @@ struct WritingReviewView: View {
                 onQuickClipFromFallbackSelection: {
                     clipHost.quickSaveSelection(
                         in: .left, payload: $0, skill: .writing, sourceTest: sourceTest, sourceURL: sub.sourceUrl,
-                        save: clipSaveContext, clearSelection: clearFallbackSelectionProgrammatically
+                        save: saveCtx, clearSelection: clearFallbackSelectionProgrammatically
                     )
                 },
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
@@ -252,7 +256,7 @@ struct WritingReviewView: View {
     }
 
     private func rightPane(for sub: WritingSubmission, review: WritingReviewPayload?, sourceTest: String) -> some View {
-        paneClipHost(pane: .right, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
+        paneClipHost(pane: .right, submission: sub, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
             WritingBenchmarkPaperView(
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, rightTabStore: rightTabStore,
                 clipContext: clipContext, onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
@@ -270,7 +274,7 @@ struct WritingReviewView: View {
             let leadingInset = DS.Space.splitInset + max(
                 0, ((leftPaneW - (DS.Layout.proseMaxWidth + DS.Space.splitInset * 2)) / 2).rounded()
             )
-            paneClipHost(pane: .prompt, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
+            paneClipHost(pane: .prompt, submission: sub, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
                 ZStack(alignment: .topLeading) {
                     Color.clear.contentShape(Rectangle()).onTapGesture { setPromptPresented(false) }
                     WritingPromptPopoverView(

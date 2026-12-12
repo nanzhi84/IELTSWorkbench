@@ -36,6 +36,7 @@ struct SpeakingReviewView: View {
     var observabilityRecorder: ObservabilityRecorder? = nil
     var onDataChanged: (() -> Void)? = nil
     var onClipSaved: (() -> Void)? = nil
+    var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     @StateObject private var promptMirrorBox = UnobservedBox(SpeakingPromptMirrorStore())
@@ -157,6 +158,16 @@ struct SpeakingReviewView: View {
         }
     }
 
+    private func clipSaveContext(sessionTitle: String) -> ReviewClipSaveContext {
+        .standard(
+            databaseManager: databaseManager, clipState: $clipState,
+            deleteScope: .source(skill: .speaking, sourceTest: sessionTitle),
+            observabilityRecorder: observabilityRecorder,
+            onClipSaved: onClipSaved, onClipRemoved: onClipRemoved,
+            onDataChanged: onDataChanged, onShowNotice: onShowNotice
+        )
+    }
+
     private func clipHostPane<Content: View>(
         pane: ClipPane, sessionTitle: String, @ViewBuilder content: @escaping (ClippableTextContext) -> Content
     ) -> some View {
@@ -164,21 +175,18 @@ struct SpeakingReviewView: View {
             coordinator: clipHost, pane: pane,
             clipTargetContext: ReviewClipTargetContext(skill: .speaking, sourceTest: sessionTitle, sourceURL: ""),
             clippedTexts: clipState.texts,
-            save: .standard(
-                databaseManager: databaseManager, clipState: $clipState,
-                observabilityRecorder: observabilityRecorder,
-                onClipSaved: onClipSaved, onDataChanged: onDataChanged, onShowNotice: onShowNotice
-            ),
+            save: clipSaveContext(sessionTitle: sessionTitle),
             content: content
         )
         .background(DS.Color.canvas)
     }
 
-    private func directClipHandler(in pane: ClipPane, title: String) -> (String, String, String, CGRect) -> Void {
-        { phrase, ctx, hint, rect in
-            clipHost.presentDirectPhrase(
+    private func directToggleHandler(in pane: ClipPane, title: String) -> (String, String, String) -> Void {
+        let saveCtx = clipSaveContext(sessionTitle: title)
+        return { phrase, ctx, hint in
+            clipHost.toggleDirectPhrase(
                 in: pane, phrase: phrase, contextSentence: ctx, noteHint: hint,
-                skill: .speaking, sourceTest: title, anchorRect: rect
+                skill: .speaking, sourceTest: title, save: saveCtx, trigger: "bookmark"
             )
         }
     }
@@ -193,7 +201,7 @@ struct SpeakingReviewView: View {
                 clipContext: clipContext, onSelectTurn: selectTurn,
                 onDismissOverlaysForToggle: { clipHost.dismissAll() },
                 onPromptSlotHeightChanged: { if let id = currentTurn?.id { promptMirrorStore.setHeight($0, for: id) } },
-                onClipDirectPhrase: directClipHandler(in: .left, title: sessionTitle),
+                onToggleDirectClip: directToggleHandler(in: .left, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .left).dismiss() }
             )
             .equatable()
@@ -210,8 +218,8 @@ struct SpeakingReviewView: View {
                 rightTabStore: rightTabStore, promptMirrorStore: promptMirrorStore,
                 topScrollToken: turnTopScrollToken, audioController: audioController,
                 clipContext: clipContext,
-                onClipUpgrade: { presentUpgradeClip(upgrade: $0, sessionTitle: sessionTitle, anchorRect: $1) },
-                onClipDirectPhrase: directClipHandler(in: .right, title: sessionTitle),
+                onToggleUpgradeClip: { toggleUpgradeClip(upgrade: $0, sessionTitle: sessionTitle) },
+                onToggleDirectClip: directToggleHandler(in: .right, title: sessionTitle),
                 onScrollDismissOverlay: { clipHost.clipController(for: .right).dismiss() }
             )
             .equatable()
@@ -403,13 +411,14 @@ struct SpeakingReviewView: View {
         }
     }
 
-    private func presentUpgradeClip(upgrade: SpeakingUpgradePhrase, sessionTitle: String, anchorRect: CGRect) {
+    private func toggleUpgradeClip(upgrade: SpeakingUpgradePhrase, sessionTitle: String) {
         let hint = upgrade.noteHint.dsTrimmed
         let orig = upgrade.original.dsTrimmed
-        clipHost.presentDirectPhrase(
+        clipHost.toggleDirectPhrase(
             in: .right, phrase: upgrade.upgraded, contextSentence: upgrade.upgradedContextSentence,
             noteHint: !hint.isEmpty ? hint : (orig.isEmpty ? "" : "原表达：\(orig)"),
-            skill: .speaking, sourceTest: sessionTitle, anchorRect: anchorRect
+            skill: .speaking, sourceTest: sessionTitle,
+            save: clipSaveContext(sessionTitle: sessionTitle), trigger: "upgrade_bookmark"
         )
     }
 }

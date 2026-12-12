@@ -34,8 +34,8 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     let topScrollToken: UUID
     let audioController: SpeakingAudioPlaybackController
     let clipContext: ClippableTextContext
-    let onClipUpgrade: (SpeakingUpgradePhrase, CGRect) -> Void
-    let onClipDirectPhrase: (String, String, String, CGRect) -> Void
+    let onToggleUpgradeClip: (SpeakingUpgradePhrase) -> Void
+    let onToggleDirectClip: (String, String, String) -> Void
     let onScrollDismissOverlay: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -225,13 +225,12 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                         let isModelClipped = clipContext.isPhraseClipped(turn.trimmedModelAnswer)
                         DSIconButton(
                             isModelClipped ? .frame5Filled : .frame5,
-                            label: isModelClipped ? "已收入整段示范" : "收入整段示范",
-                            tooltip: isModelClipped ? "已收入词句" : "收入整段示范",
+                            label: isModelClipped ? "取消收录整段示范" : "收入整段示范",
+                            tooltip: isModelClipped ? "取消收录" : "收入整段示范",
                             layout: .compactSlot,
                             isActive: isModelClipped
                         ) {
-                            let rect = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
-                            onClipDirectPhrase(turn.trimmedModelAnswer, turn.trimmedModelAnswer, "示范作答", rect)
+                            onToggleDirectClip(turn.trimmedModelAnswer, turn.trimmedModelAnswer, "示范作答")
                         }
                         .intentReveal(
                             isVisible: isModelTab && !readingFocusCoordinator.isScrolling && (isPaneHovered || isProximityRevealed || isModelClipped)
@@ -310,16 +309,15 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                 let phrase = phrases[row.id]
                 let hint = phrase.noteHint.dsTrimmed
                 let isClipped = clipContext.isPhraseClipped(phrase.upgraded)
-                let tooltip = isClipped ? "已收入词句" : (hint.isEmpty ? "收入词句" : "收入词句：\(hint)")
+                let tooltip = isClipped ? "取消收录" : (hint.isEmpty ? "收入词句" : "收入词句：\(hint)")
                 DSIconButton(
                     isClipped ? .frame5Filled : .frame5,
-                    label: isClipped ? "已收入词句" : "收入词句",
+                    label: isClipped ? "取消收录" : "收入词句",
                     tooltip: tooltip,
                     layout: .flushSlot,
                     isActive: isClipped
                 ) {
-                    let rect = ReviewClickAnchorResolver.resolveClickAnchorRect(in: clipContext.overlayAnchorRef)
-                    onClipUpgrade(phrase, rect)
+                    onToggleUpgradeClip(phrase)
                 }
                 .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: readingFocusCoordinator)
                 .frame(maxWidth: .infinity, alignment: .trailing)
@@ -334,6 +332,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
             selectionCoordinator: clipContext.selectionCoordinator,
             onClipSelection: { clipContext.onClipSelection(Self.enrichUpgradeClipPayload($0, phrases: phrases)) },
             onQuickClip: { clipContext.onQuickClip(Self.enrichUpgradeClipPayload($0, phrases: phrases)) },
+            onToggleDirectClip: { clipContext.onToggleDirectClip(Self.enrichUpgradeClipPayload($0, phrases: phrases)) },
             onClearSelection: clipContext.onClearSelection, onLookUp: clipContext.onLookUp
         )
     }

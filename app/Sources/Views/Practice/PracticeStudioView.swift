@@ -24,6 +24,7 @@ public struct PracticeStudioView: View {
     @Binding private var pendingAutoCaptureCount: Int
     private let onCaptureSaved: (_ skill: Skill, _ fingerprint: String?) -> Void
     private let onClipSaved: () -> Void
+    private let onClipRemoved: () -> Void
     private let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
 
     @StateObject private var autoCapture = PracticeAutoCaptureCoordinator()
@@ -42,6 +43,7 @@ public struct PracticeStudioView: View {
         isActive: Bool = true, pendingAutoCaptureCount: Binding<Int> = .constant(0),
         onCaptureSaved: @escaping (_ skill: Skill, _ fingerprint: String?) -> Void,
         onClipSaved: @escaping () -> Void = {},
+        onClipRemoved: @escaping () -> Void = {},
         onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
     ) {
         self.controller = controller
@@ -52,6 +54,7 @@ public struct PracticeStudioView: View {
         self._pendingAutoCaptureCount = pendingAutoCaptureCount
         self.onCaptureSaved = onCaptureSaved
         self.onClipSaved = onClipSaved
+        self.onClipRemoved = onClipRemoved
         self.onShowNotice = onShowNotice
     }
 
@@ -100,7 +103,7 @@ public struct PracticeStudioView: View {
                     controller: controller, selectionState: controller.selectionState, databaseManager: databaseManager,
                     observabilityRecorder: resolvedObservabilityRecorder,
                     isCaptureSheetPresented: hasPresentedSheet,
-                    onClipSaved: onClipSaved, onError: emitErrorNotice
+                    onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: emitErrorNotice
                 )
                 .zIndex(1)
             }
@@ -1523,6 +1526,7 @@ private struct PracticeSelectionClipHost: View {
     let observabilityRecorder: ObservabilityRecorder?
     let isCaptureSheetPresented: Bool
     let onClipSaved: () -> Void
+    let onClipRemoved: () -> Void
     let onError: (String) -> Void
 
     @StateObject private var clipHostController = SelectionClipHostController()
@@ -1547,10 +1551,12 @@ private struct PracticeSelectionClipHost: View {
 
     var body: some View {
         let reportClipError: (String) -> Void = { onError("保存词句失败：\($0)") }
+        let reportRemoveError: (String) -> Void = { onError("取消收录失败：\($0)") }
         SelectionClipHostOverlay(
             controller: clipHostController, databaseManager: databaseManager,
             observabilityRecorder: observabilityRecorder,
             isSuppressed: !selectionState.isPureModeEnabled || isCaptureSheetPresented,
+            deleteScope: .exactContext,
             onLookUp: { controller.lookUpInSystemDictionary($0) },
             onToggleHighlight: { draft in
                 previewSelectionClip = nil
@@ -1561,7 +1567,7 @@ private struct PracticeSelectionClipHost: View {
                 previewSelectionClip = nil
                 controller.clearWebSelection()
             },
-            onClipSaved: onClipSaved, onError: reportClipError
+            onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: reportClipError, onRemoveError: reportRemoveError
         )
         .onAppear {
             clipHostController.observabilityRecorder = observabilityRecorder

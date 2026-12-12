@@ -144,83 +144,177 @@ final class ReviewTaskGate: ObservableObject {
     }
 }
 
+struct ReviewClipMutationToken: Equatable, Sendable {
+    let scopeEpoch: UInt64
+    let generation: UInt64
+}
+
 struct ReviewClipState {
     var texts: [String] = []
     var version: UInt64 = 0
     private var optimisticTexts: [String: String] = [:]
+    private var optimisticRemovedTexts: [String: String] = [:]
+    private var mutationGenerations: [String: UInt64] = [:]
+    private var nextGeneration: UInt64 = 0
+    private var scopeEpoch: UInt64 = 0
+
+    func contains(_ candidate: String) -> Bool {
+        guard let trimmed = candidate.dsNonEmpty else { return false }
+        return texts.contains { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
+    }
 
     mutating func reset(clearTexts: Bool = false) {
+        scopeEpoch &+= 1
         optimisticTexts.removeAll()
-        if clearTexts { texts = [] }
+        optimisticRemovedTexts.removeAll()
+        mutationGenerations.removeAll()
+        if clearTexts {
+            if !texts.isEmpty { version &+= 1 }
+            texts = []
+        }
     }
 
     mutating func replace(with loaded: [String], bumpVersion: Bool = false) {
-        var merged = loaded
-        let loadedKeys = Set(loaded.map { $0.dsTrimmed.lowercased() })
-        var remainingOptimistic: [String: String] = [:]
-        for (key, value) in optimisticTexts {
-            if !loadedKeys.contains(key) {
-                remainingOptimistic[key] = value
-                merged.append(value)
-            }
+        var merged = loaded.filter { optimisticRemovedTexts[$0.dsTrimmed.lowercased()] == nil }
+        let mergedKeys = Set(merged.map { $0.dsTrimmed.lowercased() })
+        for (key, value) in optimisticTexts where !mergedKeys.contains(key) {
+            merged.append(value)
         }
-        optimisticTexts = remainingOptimistic
+        let changed = merged != texts
         texts = merged
-        if bumpVersion { version &+= 1 }
+        if bumpVersion || changed { version &+= 1 }
     }
 
-    private func contains(_ candidate: String) -> Bool { texts.contains { $0.caseInsensitiveCompare(candidate) == .orderedSame } }
-
-    mutating func applyOptimistic(_ selectedText: String) {
-        guard let trimmed = selectedText.dsNonEmpty, !contains(trimmed) else { return }
-        texts.append(trimmed)
-        optimisticTexts[trimmed.lowercased()] = trimmed
-        version &+= 1
+    @discardableResult
+    mutating func applyOptimistic(_ selectedText: String) -> ReviewClipMutationToken {
+        nextGeneration &+= 1
+        let token = ReviewClipMutationToken(scopeEpoch: scopeEpoch, generation: nextGeneration)
+        guard let trimmed = selectedText.dsNonEmpty else { return token }
+        let key = trimmed.lowercased()
+        mutationGenerations[key] = token.generation
+        optimisticRemovedTexts.removeValue(forKey: key)
+        if !contains(trimmed) {
+            texts.append(trimmed)
+            optimisticTexts[key] = trimmed
+            version &+= 1
+        }
+        return token
     }
 
-    mutating func rollback(_ selectedText: String) {
-        guard let key = selectedText.dsNonEmpty?.lowercased(), optimisticTexts.removeValue(forKey: key) != nil else { return }
+    mutating func rollback(_ selectedText: String, token: ReviewClipMutationToken? = nil) {
+        guard let key = selectedText.dsNonEmpty?.lowercased() else { return }
+        if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
+        guard optimisticTexts.removeValue(forKey: key) != nil else { return }
         let prev = texts.count
         texts.removeAll { $0.dsTrimmed.lowercased() == key }
         if texts.count != prev { version &+= 1 }
     }
 
-    mutating func confirm(_ selectedText: String?) {
+    mutating func confirm(_ selectedText: String?, token: ReviewClipMutationToken? = nil) {
         guard let trimmed = selectedText?.dsNonEmpty else { return }
-        optimisticTexts.removeValue(forKey: trimmed.lowercased())
+        let key = trimmed.lowercased()
+        if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
+        optimisticTexts.removeValue(forKey: key)
         guard !contains(trimmed) else { return }
         texts.append(trimmed)
         version &+= 1
+    }
+
+    @discardableResult
+    mutating func applyOptimisticRemoval(_ selectedText: String) -> ReviewClipMutationToken {
+        nextGeneration &+= 1
+        let token = ReviewClipMutationToken(scopeEpoch: scopeEpoch, generation: nextGeneration)
+        guard let trimmed = selectedText.dsNonEmpty else { return token }
+        let key = trimmed.lowercased()
+        mutationGenerations[key] = token.generation
+        optimisticTexts.removeValue(forKey: key)
+        if let existing = texts.first(where: { $0.dsTrimmed.lowercased() == key }) {
+            optimisticRemovedTexts[key] = existing
+            texts.removeAll { $0.dsTrimmed.lowercased() == key }
+            version &+= 1
+        }
+        return token
+    }
+
+    mutating func rollbackRemoval(_ selectedText: String, token: ReviewClipMutationToken? = nil) {
+        guard let key = selectedText.dsNonEmpty?.lowercased() else { return }
+        if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
+        guard let restored = optimisticRemovedTexts.removeValue(forKey: key) else { return }
+        guard !contains(restored) else { return }
+        texts.append(restored)
+        version &+= 1
+    }
+
+    mutating func confirmRemoval(_ selectedText: String?, token: ReviewClipMutationToken? = nil) {
+        guard let key = selectedText?.dsNonEmpty?.lowercased() else { return }
+        if let token, (token.scopeEpoch != scopeEpoch || mutationGenerations[key] != token.generation) { return }
+        optimisticRemovedTexts.removeValue(forKey: key)
+        let prevCount = texts.count
+        texts.removeAll { $0.dsTrimmed.lowercased() == key }
+        if texts.count != prevCount { version &+= 1 }
     }
 }
 
 struct ReviewClipSaveContext {
     let databaseManager: DatabaseManager
     var observabilityRecorder: ObservabilityRecorder? = nil
-    let onSaved: (String?) -> Void
+    let deleteScope: StudyClipMatchScope
+    let isClipped: (String) -> Bool
+    let beginOptimisticSave: (String) -> SelectionClipOptimisticHooks
+    let beginOptimisticRemove: (String) -> SelectionClipOptimisticHooks
     let onError: (String) -> Void
-    let onOptimisticSave: (String) -> Void
-    let onSaveRollback: (String) -> Void
+    let onRemoveError: (String) -> Void
+
+    @MainActor
+    func isDraftClipped(_ draft: SelectionClipDraft) -> Bool {
+        let resolved = SelectionClipHostController.resolvedSelectedText(for: draft)
+        return isClipped(draft.selectedText) || (!resolved.isEmpty && resolved != draft.selectedText && isClipped(resolved))
+    }
 
     @MainActor
     static func standard(
         databaseManager: DatabaseManager,
         clipState: Binding<ReviewClipState>,
+        deleteScope: StudyClipMatchScope = .exactContext,
         observabilityRecorder: ObservabilityRecorder? = nil,
         onClipSaved: (() -> Void)? = nil,
+        onClipRemoved: (() -> Void)? = nil,
         onDataChanged: (() -> Void)? = nil,
         onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
     ) -> Self {
         Self(
             databaseManager: databaseManager,
             observabilityRecorder: observabilityRecorder,
-            onSaved: {
-                clipState.wrappedValue.confirm($0)
-                if let onClipSaved { onClipSaved() } else { onDataChanged?() }
+            deleteScope: deleteScope,
+            isClipped: { clipState.wrappedValue.contains($0) },
+            beginOptimisticSave: { selectedText in
+                let token = clipState.wrappedValue.applyOptimistic(selectedText)
+                return SelectionClipOptimisticHooks(
+                    confirm: {
+                        clipState.wrappedValue.confirm(selectedText, token: token)
+                        if let onClipSaved { onClipSaved() } else { onDataChanged?() }
+                    },
+                    rollback: {
+                        clipState.wrappedValue.rollback(selectedText, token: token)
+                    }
+                )
+            },
+            beginOptimisticRemove: { selectedText in
+                let token = clipState.wrappedValue.applyOptimisticRemoval(selectedText)
+                return SelectionClipOptimisticHooks(
+                    confirm: {
+                        clipState.wrappedValue.confirmRemoval(selectedText, token: token)
+                        if let onClipRemoved { onClipRemoved() }
+                        else if let onClipSaved { onClipSaved() }
+                        else { onDataChanged?() }
+                    },
+                    rollback: {
+                        clipState.wrappedValue.rollbackRemoval(selectedText, token: token)
+                    }
+                )
             },
             onError: { onShowNotice?("保存词句失败：\($0)", .error) },
-            onOptimisticSave: { clipState.wrappedValue.applyOptimistic($0) },
-            onSaveRollback: { clipState.wrappedValue.rollback($0) }
+            onRemoveError: { onShowNotice?("取消收录失败：\($0)", .error) }
         )
     }
 }
@@ -237,6 +331,7 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
     }
 
     let selectionCoordinator = ReviewTextSelectionCoordinator()
+    private let mutationChain = SelectionClipMutationChain()
     private let slots: [Pane: Slot]
     private let orderedSlots: [Slot]
 
@@ -244,6 +339,7 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         let built = paneBoxes.map { ($0.0, Slot(clipBox: $0.1)) }
         slots = Dictionary(uniqueKeysWithValues: built)
         orderedSlots = built.map(\.1)
+        orderedSlots.forEach { $0.clipController.mutationChain = mutationChain }
     }
 
     func slot(for pane: Pane) -> Slot { slots[pane] ?? orderedSlots[0] }
@@ -274,41 +370,82 @@ final class ReviewMultiPaneClipCoordinator<Pane: Hashable>: ObservableObject {
         clipController(for: pane).present(draft, saveTrigger: saveTrigger)
     }
 
-    func presentDirectPhrase(
-        in pane: Pane, phrase: String, contextSentence: String, noteHint: String,
-        skill: Skill, sourceTest: String, sourceURL: String = "", anchorRect: CGRect,
-        saveTrigger: String = "direct_phrase"
-    ) {
-        guard let cleanPhrase = phrase.dsNonEmpty else { return }
-        selectionCoordinator.clearSelection()
-        let finalCtx = contextSentence.dsNonEmpty ?? cleanPhrase
-        let r = StudyClip.resolveHighlightRange(selectedText: cleanPhrase, contextSentence: finalCtx, start: 0, end: cleanPhrase.count)
-        present(
-            in: pane,
-            draft: SelectionClipDraft(
-                selectedText: cleanPhrase, contextSentence: finalCtx, highlightStart: r.start, highlightEnd: r.end,
-                note: "", meaning: noteHint.dsTrimmed, skill: skill, sourceTest: sourceTest.dsTrimmed,
-                sourceURL: sourceURL, anchorX: Double(anchorRect.minX), anchorY: Double(anchorRect.minY),
-                anchorWidth: Double(anchorRect.width), anchorHeight: Double(anchorRect.height),
-                overlapsHighlight: false, pageHighlightCount: 0
-            ),
-            saveTrigger: saveTrigger
-        )
-    }
-
     func saveDraft(
         _ draft: SelectionClipDraft, in pane: Pane, save: ReviewClipSaveContext,
         trigger: String? = nil, clearSelection: (() -> Void)? = nil
     ) {
+        guard draft.selectedText.dsNonEmpty != nil else { return }
         dismissOthers(except: pane)
         let host = clipController(for: pane)
         if let recorder = save.observabilityRecorder { host.observabilityRecorder = recorder }
+        let effectiveSelected = SelectionClipHostController.resolvedSelectedText(for: draft)
+        let hooks = save.beginOptimisticSave(effectiveSelected)
         if host.save(
-            draft, databaseManager: save.databaseManager, trigger: trigger, onSaved: { save.onSaved(draft.selectedText) },
-            onError: save.onError, onOptimisticSave: save.onOptimisticSave, onSaveRollback: save.onSaveRollback
+            draft, databaseManager: save.databaseManager, trigger: trigger,
+            onSaved: hooks.confirm, onError: save.onError,
+            onSaveRollback: { _ in hooks.rollback() }
         ) {
             if let clearSelection { clearSelection() } else { selectionCoordinator.clearSelection() }
         }
+    }
+
+    func removeDraft(
+        _ draft: SelectionClipDraft, in pane: Pane, save: ReviewClipSaveContext,
+        trigger: String? = nil, clearSelection: (() -> Void)? = nil
+    ) {
+        guard draft.selectedText.dsNonEmpty != nil else { return }
+        dismissOthers(except: pane)
+        orderedSlots.forEach { $0.clipController.clearSessionSaved(for: draft) }
+        let host = clipController(for: pane)
+        if let recorder = save.observabilityRecorder { host.observabilityRecorder = recorder }
+        let effectiveSelected = SelectionClipHostController.resolvedSelectedText(for: draft)
+        let hooks = save.beginOptimisticRemove(effectiveSelected)
+        if host.remove(
+            draft, databaseManager: save.databaseManager, scope: save.deleteScope, trigger: trigger,
+            onRemoved: hooks.confirm, onError: save.onRemoveError,
+            onRemoveRollback: { _ in hooks.rollback() }
+        ) {
+            if let clearSelection { clearSelection() } else { selectionCoordinator.clearSelection() }
+        }
+    }
+
+    func toggleDraft(
+        _ draft: SelectionClipDraft, in pane: Pane, save: ReviewClipSaveContext,
+        trigger: String? = nil, clearSelection: (() -> Void)? = nil
+    ) {
+        if save.isDraftClipped(draft) {
+            removeDraft(draft, in: pane, save: save, trigger: trigger, clearSelection: clearSelection)
+        } else {
+            saveDraft(draft, in: pane, save: save, trigger: trigger, clearSelection: clearSelection)
+        }
+    }
+
+    func toggleDirectPhrase(
+        in pane: Pane, phrase: String, contextSentence: String, noteHint: String,
+        skill: Skill, sourceTest: String, sourceURL: String = "",
+        save: ReviewClipSaveContext, trigger: String = "bookmark"
+    ) {
+        guard let cleanPhrase = phrase.dsNonEmpty else { return }
+        let finalCtx = contextSentence.dsNonEmpty ?? cleanPhrase
+        let r = StudyClip.resolveHighlightRange(selectedText: cleanPhrase, contextSentence: finalCtx, start: 0, end: cleanPhrase.count)
+        let draft = SelectionClipDraft(
+            selectedText: cleanPhrase, contextSentence: finalCtx, highlightStart: r.start, highlightEnd: r.end,
+            note: "", meaning: noteHint.dsTrimmed, skill: skill, sourceTest: sourceTest.dsTrimmed,
+            sourceURL: sourceURL, anchorX: 0, anchorY: 0, anchorWidth: 0, anchorHeight: 0,
+            overlapsHighlight: false, pageHighlightCount: 0
+        )
+        toggleDraft(draft, in: pane, save: save, trigger: trigger)
+    }
+
+    func toggleDirectSelection(
+        in pane: Pane, payload: ReviewClipSelectionPayload, skill: Skill, sourceTest: String,
+        sourceURL: String = "", save: ReviewClipSaveContext, trigger: String = "bookmark",
+        clearSelection: (() -> Void)? = nil
+    ) {
+        toggleDraft(
+            payload.toSelectionClipDraft(skill: skill, sourceTest: sourceTest.dsTrimmed, sourceURL: sourceURL),
+            in: pane, save: save, trigger: trigger, clearSelection: clearSelection
+        )
     }
 
     func quickSaveSelection(
@@ -337,11 +474,16 @@ struct ReviewClipPaneHost<Pane: Hashable, Content: View>: View {
         ClipHostContainer(
             anchorRef: coordinator.anchorRef(for: pane), host: host, databaseManager: save.databaseManager,
             lookupStore: coordinator.lookupStore(for: pane), observabilityRecorder: save.observabilityRecorder,
-            isSuppressed: isSuppressed,
+            isSuppressed: isSuppressed, deleteScope: save.deleteScope,
+            isDraftClipped: { save.isDraftClipped($0) },
             selectionCoordinator: coordinator.selectionCoordinator, clipTargetContext: clipTargetContext,
             onLookUp: onLookUp, onClearSelection: onClearSelection,
-            onClipSaved: { save.onSaved(host.lastSavedSelectedText) },
-            onError: save.onError, onOptimisticSave: save.onOptimisticSave, onSaveRollback: save.onSaveRollback,
+            onError: save.onError, onRemoveError: save.onRemoveError,
+            onBeginOptimisticSave: save.beginOptimisticSave,
+            onBeginOptimisticRemove: { selectedText in
+                coordinator.dismissOthers(except: pane)
+                return save.beginOptimisticRemove(selectedText)
+            },
             content: content
         )
     }
@@ -369,6 +511,13 @@ extension ReviewClipPaneHost {
             onQuickClip: { [weak coordinator] payload in
                 beforePresent?()
                 coordinator?.quickSaveSelection(
+                    in: pane, payload: payload, skill: clipTargetContext.skill,
+                    sourceTest: clipTargetContext.sourceTest, sourceURL: clipTargetContext.sourceURL, save: save
+                )
+            },
+            onToggleDirectClip: { [weak coordinator] payload in
+                beforePresent?()
+                coordinator?.toggleDirectSelection(
                     in: pane, payload: payload, skill: clipTargetContext.skill,
                     sourceTest: clipTargetContext.sourceTest, sourceURL: clipTargetContext.sourceURL, save: save
                 )

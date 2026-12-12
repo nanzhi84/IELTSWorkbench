@@ -20,6 +20,7 @@ struct ReadingReviewView: View {
     var observabilityRecorder: ObservabilityRecorder? = nil
     let onDataMutated: () -> Void
     var onClipSaved: (() -> Void)? = nil
+    var onClipRemoved: (() -> Void)? = nil
     var onShowNotice: ((String, DSStatusPill.Kind) -> Void)? = nil
 
     private struct PassageScope: Sendable {
@@ -78,7 +79,7 @@ struct ReadingReviewView: View {
             },
             onTapParaphrase: hasPassageMaterial ? { focusParaphrase($1, for: $0) } : nil,
             paraphraseContextCandidatesProvider: paraphraseContextCandidates,
-            onDataMutated: onDataMutated, onClipSaved: onClipSaved, onShowNotice: onShowNotice,
+            onDataMutated: onDataMutated, onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onShowNotice: onShowNotice,
             leftPane: passagePane
         )
         .onDisappear {

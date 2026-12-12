@@ -254,6 +254,7 @@ public struct ReviewView: View {
     private let observabilityRecorder: ObservabilityRecorder?
     private let onDataMutated: () -> Void
     private let onClipSaved: (() -> Void)?
+    private let onClipRemoved: (() -> Void)?
     private let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -290,7 +291,8 @@ public struct ReviewView: View {
         listeningErrorFilter: Binding<String?>, readingErrorFilter: Binding<String?>,
         refreshToken: Int, isActive: Bool = true, navigationRequest: ReviewNavigationRequest? = nil,
         observabilityRecorder: ObservabilityRecorder? = nil, onDataMutated: @escaping () -> Void,
-        onClipSaved: (() -> Void)? = nil, onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
+        onClipSaved: (() -> Void)? = nil, onClipRemoved: (() -> Void)? = nil,
+        onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)? = nil
     ) {
         self.databaseManager = databaseManager
         _selectedSegment = selectedSegment
@@ -302,6 +304,7 @@ public struct ReviewView: View {
         self.observabilityRecorder = observabilityRecorder
         self.onDataMutated = onDataMutated
         self.onClipSaved = onClipSaved
+        self.onClipRemoved = onClipRemoved
         self.onShowNotice = onShowNotice
         _mountedSegments = State(initialValue: [selectedSegment.wrappedValue])
     }
@@ -800,7 +803,7 @@ public struct ReviewView: View {
                     onlyWrong: $listeningOnlyWrong, selectedErrorType: $listeningErrorFilter,
                     refreshToken: childRefreshToken, isActive: segActive,
                     partFocusRequest: partFocusRequests[.listening], observabilityRecorder: observabilityRecorder,
-                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                 )
             }
             mountedSegment(.reading, in: mounted) { segActive in
@@ -809,7 +812,7 @@ public struct ReviewView: View {
                     onlyWrong: $readingOnlyWrong, selectedErrorType: $readingErrorFilter,
                     refreshToken: childRefreshToken, isActive: segActive,
                     partFocusRequest: partFocusRequests[.reading], observabilityRecorder: observabilityRecorder,
-                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                    onDataMutated: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                 )
             }
             mountedSegment(.writing, in: mounted) { segActive in
@@ -817,7 +820,7 @@ public struct ReviewView: View {
                     submission: writingStore.selected, databaseManager: databaseManager,
                     refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
                     observabilityRecorder: observabilityRecorder,
-                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                 )
             }
             mountedSegment(.speaking, in: mounted) { segActive in
@@ -825,7 +828,7 @@ public struct ReviewView: View {
                     session: speakingStore.selected, databaseManager: databaseManager,
                     refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
                     observabilityRecorder: observabilityRecorder,
-                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onShowNotice: onShowNotice
+                    onDataChanged: onDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                 )
             }
         }
@@ -1080,6 +1083,12 @@ public struct ReviewView: View {
             entityId: activeRecordKey?.entityId, extra: ["skill": selectedSegment.rawValue]
         )
         if let onClipSaved { onClipSaved() } else { onDataMutated() }
+    }
+
+    private func handleClipRemoved() {
+        if let onClipRemoved { onClipRemoved() }
+        else if let onClipSaved { onClipSaved() }
+        else { onDataMutated() }
     }
 }
 

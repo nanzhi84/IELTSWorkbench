@@ -51,14 +51,20 @@ public struct ClipHostContainer<Content: View>: View {
     var lookupStore: DictionaryLookupStore
     var observabilityRecorder: ObservabilityRecorder? = nil
     var isSuppressed = false
+    var deleteScope: StudyClipMatchScope = .exactContext
+    var isDraftClipped: ((SelectionClipDraft) -> Bool)? = nil
     var selectionCoordinator: ReviewTextSelectionCoordinator? = nil
     var clipTargetContext: ReviewClipTargetContext? = nil
     var onLookUp: ((SelectionClipDraft) -> Bool)? = nil
     var onClearSelection: (() -> Void)? = nil
     var onClipSaved: () -> Void = {}
+    var onClipRemoved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
+    var onRemoveError: ((String) -> Void)? = nil
     var onOptimisticSave: ((String) -> Void)? = nil
     var onSaveRollback: ((String) -> Void)? = nil
+    var onBeginOptimisticSave: ((String) -> SelectionClipOptimisticHooks)? = nil
+    var onBeginOptimisticRemove: ((String) -> SelectionClipOptimisticHooks)? = nil
     @ViewBuilder var content: () -> Content
 
     public var body: some View {
@@ -66,7 +72,8 @@ public struct ClipHostContainer<Content: View>: View {
             content()
             DictionaryLookupStoreAnchorHost(store: lookupStore)
             SelectionClipHostOverlay(
-                controller: host, databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, isSuppressed: isSuppressed,
+                controller: host, databaseManager: databaseManager, observabilityRecorder: observabilityRecorder,
+                isSuppressed: isSuppressed, deleteScope: deleteScope, isDraftClipped: isDraftClipped,
                 onLookUp: { draft in
                     if let onLookUp, onLookUp(draft) { return }
                     if let selectionCoordinator,
@@ -77,8 +84,9 @@ public struct ClipHostContainer<Content: View>: View {
                     selectionCoordinator?.clearSelection()
                     onClearSelection?()
                 },
-                onClipSaved: onClipSaved, onError: onError,
-                onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback
+                onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onError: onError, onRemoveError: onRemoveError,
+                onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback,
+                onBeginOptimisticSave: onBeginOptimisticSave, onBeginOptimisticRemove: onBeginOptimisticRemove
             )
         }
         .background(

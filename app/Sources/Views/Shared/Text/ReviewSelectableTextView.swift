@@ -434,12 +434,14 @@ public struct ReviewQuestionClipContext {
     public let selectionCoordinator: ReviewTextSelectionCoordinator
     public let onClipSelection: (ReviewClipSelectionPayload) -> Void
     public let onQuickClip: (ReviewClipSelectionPayload) -> Void
+    public let onToggleDirectClip: (ReviewClipSelectionPayload) -> Void
     public let onClearSelection: () -> Void
     public let onLookUp: (String, CGPoint) -> Void
 
     public init(
         clippedTexts: [String], overlayAnchorRef: ReviewOverlayAnchorRef, selectionCoordinator: ReviewTextSelectionCoordinator,
         onClipSelection: @escaping (ReviewClipSelectionPayload) -> Void, onQuickClip: @escaping (ReviewClipSelectionPayload) -> Void,
+        onToggleDirectClip: @escaping (ReviewClipSelectionPayload) -> Void = { _ in },
         onClearSelection: @escaping () -> Void, onLookUp: @escaping (String, CGPoint) -> Void
     ) {
         self.clippedTexts = clippedTexts
@@ -448,6 +450,7 @@ public struct ReviewQuestionClipContext {
         self.selectionCoordinator = selectionCoordinator
         self.onClipSelection = onClipSelection
         self.onQuickClip = onQuickClip
+        self.onToggleDirectClip = onToggleDirectClip
         self.onClearSelection = onClearSelection
         self.onLookUp = onLookUp
     }

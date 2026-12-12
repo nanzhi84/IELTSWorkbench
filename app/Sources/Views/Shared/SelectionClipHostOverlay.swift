@@ -5,6 +5,30 @@ import SwiftUI
 public enum SelectionClipPresentationMode: Equatable, Sendable { case hover, pinned }
 
 @MainActor
+public final class SelectionClipMutationChain {
+    private var lastTask: Task<Void, Never>?
+    public init() {}
+
+    public func enqueue(_ operation: @escaping @MainActor () async -> Void) {
+        let previous = lastTask
+        lastTask = Task { @MainActor in
+            await previous?.value
+            await operation()
+        }
+    }
+}
+
+public struct SelectionClipOptimisticHooks {
+    public let confirm: () -> Void
+    public let rollback: () -> Void
+
+    public init(confirm: @escaping () -> Void = {}, rollback: @escaping () -> Void = {}) {
+        self.confirm = confirm
+        self.rollback = rollback
+    }
+}
+
+@MainActor
 public final class SelectionClipHostBox: ObservableObject {
     public let controller = SelectionClipHostController()
     public init() {}
@@ -24,8 +48,11 @@ public final class SelectionClipHostController: ObservableObject {
     @Published public private(set) var statusMessage: String?
     @Published public private(set) var isStatusError = false
     public private(set) var lastSavedSelectedText: String?
+    public private(set) var lastRemovedSelectedText: String?
     public weak var observabilityRecorder: ObservabilityRecorder?
     public var pendingSaveTrigger: String?
+    public var mutationChain = SelectionClipMutationChain()
+    public var isDraftClipped: ((SelectionClipDraft) -> Bool)?
 
     private var statusDismissTask: Task<Void, Never>?
     private var hoverOpenTask: Task<Void, Never>?
@@ -52,7 +79,29 @@ public final class SelectionClipHostController: ObservableObject {
         pendingSaveTrigger = saveTrigger
         if activeDraft?.selectedText != draft.selectedText || activeDraft?.contextSentence != draft.contextSentence,
            note != draft.note { note = draft.note }
-        setPublished(draft: draft, mode: .pinned, clipped: sessionSavedKeys.contains(Self.clipKey(draft)))
+        setPublished(draft: draft, mode: .pinned, clipped: resolvedIsClipped(draft))
+    }
+
+    public func clearSessionSaved(for draft: SelectionClipDraft) {
+        let key = Self.clipKey(draft)
+        let resolved = Self.resolvedSelectedText(for: draft)
+        let resolvedKey = Self.clipKey(selectedText: resolved, contextSentence: draft.contextSentence)
+        sessionSavedKeys.remove(key)
+        sessionSavedKeys.remove(resolvedKey)
+        if lastSavedSelectedText == draft.selectedText || lastSavedSelectedText == resolved {
+            lastSavedSelectedText = nil
+        }
+    }
+
+    public static func resolvedSelectedText(for draft: SelectionClipDraft) -> String {
+        let rawSelected = draft.selectedText.dsTrimmed
+        let cleanContext = draft.contextSentence.dsTrimmed
+        guard !rawSelected.isEmpty, !cleanContext.isEmpty else { return rawSelected }
+        let resolved = StudyClip.resolveDisplaySelection(
+            selectedText: rawSelected, contextSentence: cleanContext,
+            start: draft.highlightStart, end: draft.highlightEnd
+        )
+        return resolved.selectedText.dsNonEmpty ?? rawSelected
     }
 
     public func dismiss() {
@@ -87,20 +136,23 @@ public final class SelectionClipHostController: ObservableObject {
         let resolvedMeaning = draft.meaning.dsNonEmpty ?? (matchesActive ? (activeDraft?.meaning.dsTrimmed ?? "") : "")
         guard draft.selectedText.dsNonEmpty != nil else { return false }
 
+        let effectiveSelected = Self.resolvedSelectedText(for: draft)
+        let resolvedKey = Self.clipKey(selectedText: effectiveSelected, contextSentence: draft.contextSentence)
         let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
         let recorder = observabilityRecorder
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let hasNote = !resolvedNote.dsTrimmed.isEmpty
-        let wasSaved = sessionSavedKeys.contains(key)
+        let wasSaved = sessionSavedKeys.contains(key) || sessionSavedKeys.contains(resolvedKey)
         let selectedText = draft.selectedText
         if sessionSavedKeys.count >= 256 { sessionSavedKeys.removeAll(keepingCapacity: true) }
         sessionSavedKeys.insert(key)
-        lastSavedSelectedText = selectedText
+        sessionSavedKeys.insert(resolvedKey)
+        lastSavedSelectedText = effectiveSelected
         dismiss()
         showStatus("已收入")
-        onOptimisticSave?(selectedText)
+        onOptimisticSave?(effectiveSelected)
 
-        Task { @MainActor [weak self] in
+        mutationChain.enqueue { [weak self] in
             let saveResult = await Task.detached(priority: .userInitiated) {
                 Result {
                     let res = try databaseManager.upsertStudyClip(
@@ -117,7 +169,7 @@ public final class SelectionClipHostController: ObservableObject {
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             switch saveResult {
             case .success(let saved):
-                self?.lastSavedSelectedText = selectedText
+                self?.lastSavedSelectedText = effectiveSelected
                 recorder?.recordOptimisticUpdate(
                     action: "clip_save", entityType: "study_clip", entityId: "\(saved.id)",
                     outcome: .committed, durationMs: elapsedMs,
@@ -159,14 +211,109 @@ public final class SelectionClipHostController: ObservableObject {
                 )
                 if !wasSaved {
                     self?.sessionSavedKeys.remove(key)
-                    if self?.lastSavedSelectedText == selectedText { self?.lastSavedSelectedText = nil }
+                    self?.sessionSavedKeys.remove(resolvedKey)
+                    if self?.lastSavedSelectedText == effectiveSelected { self?.lastSavedSelectedText = nil }
                 }
-                onSaveRollback?(selectedText)
+                onSaveRollback?(effectiveSelected)
                 if let onError {
                     self?.clearStatus()
                     onError(error.localizedDescription)
                 } else {
                     self?.showErrorInternal("保存词句失败：\(error.localizedDescription)", recordTelemetry: false)
+                }
+            }
+        }
+        return true
+    }
+
+    @discardableResult
+    public func remove(
+        _ draft: SelectionClipDraft, databaseManager: DatabaseManager,
+        scope: StudyClipMatchScope = .exactContext, trigger: String? = nil,
+        onRemoved: (() -> Void)? = nil, onError: ((String) -> Void)? = nil,
+        onOptimisticRemove: ((String) -> Void)? = nil, onRemoveRollback: ((String) -> Void)? = nil
+    ) -> Bool {
+        guard draft.selectedText.dsNonEmpty != nil else { return false }
+        let effectiveSelected = Self.resolvedSelectedText(for: draft)
+        let key = Self.clipKey(draft)
+        let resolvedKey = Self.clipKey(selectedText: effectiveSelected, contextSentence: draft.contextSentence)
+        let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
+        let recorder = observabilityRecorder
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let wasSaved = sessionSavedKeys.contains(key) || sessionSavedKeys.contains(resolvedKey)
+        sessionSavedKeys.remove(key)
+        sessionSavedKeys.remove(resolvedKey)
+        if lastSavedSelectedText == draft.selectedText || lastSavedSelectedText == effectiveSelected {
+            lastSavedSelectedText = nil
+        }
+        lastRemovedSelectedText = effectiveSelected
+        dismiss()
+        showStatus("已取消收录")
+        onOptimisticRemove?(effectiveSelected)
+
+        mutationChain.enqueue { [weak self] in
+            let removeResult = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try databaseManager.deleteStudyClip(
+                        selectedText: draft.selectedText, contextSentence: draft.contextSentence,
+                        highlightStart: draft.highlightStart, highlightEnd: draft.highlightEnd, scope: scope
+                    )
+                }
+            }.value
+
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            switch removeResult {
+            case .success(let deletedIds):
+                self?.lastRemovedSelectedText = effectiveSelected
+                let entityId = deletedIds.first.map(String.init) ?? "none"
+                recorder?.recordOptimisticUpdate(
+                    action: "clip_remove", entityType: "study_clip", entityId: entityId,
+                    outcome: .committed, durationMs: elapsedMs,
+                    extra: [
+                        "skill": draft.skill.rawValue,
+                        "deleted_count": "\(deletedIds.count)",
+                        "trigger": effectiveTrigger,
+                    ]
+                )
+                recorder?.recordUIEvent(
+                    type: .clipAction, entityType: "study_clip", entityId: entityId,
+                    meta: [
+                        "action": "unclip",
+                        "skill": draft.skill.rawValue,
+                        "deleted_count": "\(deletedIds.count)",
+                        "trigger": effectiveTrigger,
+                    ]
+                )
+                onRemoved?()
+            case .failure(let error):
+                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                ObsLog.ui.error(
+                    "[SelectionClipHost] clip remove failed (skill=\(draft.skill.rawValue, privacy: .public), trigger=\(effectiveTrigger, privacy: .public)): \(detail, privacy: .public)"
+                )
+                recorder?.recordOptimisticUpdate(
+                    action: "clip_remove", entityType: "study_clip", entityId: "clip_remove_failed",
+                    outcome: .rolledBack, durationMs: elapsedMs,
+                    errorCategory: .database, errorMessage: detail,
+                    extra: ["skill": draft.skill.rawValue, "trigger": effectiveTrigger]
+                )
+                recorder?.recordUIEvent(
+                    type: .uiError, entityType: "selection_clip", entityId: "clip_remove_failed",
+                    meta: [
+                        "source_module": "selection_clip", "source": "selection_clip",
+                        "code": "clip_remove_failed", "skill": draft.skill.rawValue,
+                        "trigger": effectiveTrigger, "message": detail,
+                    ]
+                )
+                if wasSaved {
+                    self?.sessionSavedKeys.insert(key)
+                    self?.sessionSavedKeys.insert(resolvedKey)
+                }
+                onRemoveRollback?(effectiveSelected)
+                if let onError {
+                    self?.clearStatus()
+                    onError(error.localizedDescription)
+                } else {
+                    self?.showErrorInternal("取消收录失败：\(error.localizedDescription)", recordTelemetry: false)
                 }
             }
         }
@@ -300,8 +447,20 @@ public final class SelectionClipHostController: ObservableObject {
         }
     }
 
+    private func resolvedIsClipped(_ draft: SelectionClipDraft, fallback: Bool = false) -> Bool {
+        if let isDraftClipped { return isDraftClipped(draft) }
+        let resolved = Self.resolvedSelectedText(for: draft)
+        return fallback
+            || sessionSavedKeys.contains(Self.clipKey(draft))
+            || sessionSavedKeys.contains(Self.clipKey(selectedText: resolved, contextSentence: draft.contextSentence))
+    }
+
     private static func clipKey(_ draft: SelectionClipDraft) -> String {
-        "\(draft.selectedText.dsTrimmed.lowercased())\u{0}\(draft.contextSentence.dsTrimmed.lowercased())"
+        clipKey(selectedText: draft.selectedText, contextSentence: draft.contextSentence)
+    }
+
+    private static func clipKey(selectedText: String, contextSentence: String) -> String {
+        "\(selectedText.dsTrimmed.lowercased())\u{0}\(contextSentence.dsTrimmed.lowercased())"
     }
 }
 
@@ -316,7 +475,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
         if presentationMode == .pinned && activeDraft != nil { return }
 
         let draft = payload.toSelectionClipDraft(skill: context.skill, sourceTest: context.sourceTest, sourceURL: context.sourceURL)
-        let clipped = isAlreadyClipped || sessionSavedKeys.contains(Self.clipKey(draft))
+        let clipped = resolvedIsClipped(draft, fallback: isAlreadyClipped)
         if presentationMode == .hover && activeDraft != nil {
             cancelHoverOpen()
             if hoverSourceTextView === sourceTextView && hoverSourceRange == targetRange {
@@ -363,7 +522,7 @@ extension SelectionClipHostController: ReviewClipHoverSink {
         let draft = payload.toSelectionClipDraft(skill: context.skill, sourceTest: context.sourceTest, sourceURL: context.sourceURL)
         if activeDraft?.selectedText != draft.selectedText || activeDraft?.contextSentence != draft.contextSentence,
            note != draft.note { note = draft.note }
-        setPublished(draft: draft, mode: .pinned, clipped: isAlreadyClipped || sessionSavedKeys.contains(Self.clipKey(draft)))
+        setPublished(draft: draft, mode: .pinned, clipped: resolvedIsClipped(draft, fallback: isAlreadyClipped))
     }
 
     public func dismissHoverPreviewIfNeeded(reason: ReviewHoverDismissReason) {
@@ -382,13 +541,19 @@ public struct SelectionClipHostOverlay: View {
     var databaseManager: DatabaseManager
     var observabilityRecorder: ObservabilityRecorder? = nil
     var isSuppressed: Bool = false
+    var deleteScope: StudyClipMatchScope = .exactContext
+    var isDraftClipped: ((SelectionClipDraft) -> Bool)? = nil
     var onLookUp: (SelectionClipDraft) -> Void
     var onToggleHighlight: ((SelectionClipDraft) -> Void)? = nil
     var onClearSelection: () -> Void = {}
     var onClipSaved: () -> Void = {}
+    var onClipRemoved: () -> Void = {}
     var onError: ((String) -> Void)? = nil
+    var onRemoveError: ((String) -> Void)? = nil
     var onOptimisticSave: ((String) -> Void)? = nil
     var onSaveRollback: ((String) -> Void)? = nil
+    var onBeginOptimisticSave: ((String) -> SelectionClipOptimisticHooks)? = nil
+    var onBeginOptimisticRemove: ((String) -> SelectionClipOptimisticHooks)? = nil
 
     @State private var viewportSize: CGSize = .zero
     @State private var popoverMeasuredHeight: CGFloat = SelectionPopoverPlacement.fallbackHeight
@@ -427,9 +592,11 @@ public struct SelectionClipHostOverlay: View {
         .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: controller.statusMessage)
         .onAppear {
             if let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+            controller.isDraftClipped = isDraftClipped
         }
         .onChange(of: isSurfaceActive) { _, active in
             if active, let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+            if active { controller.isDraftClipped = isDraftClipped }
             if !active { controller.dismiss() }
         }
         .onChange(of: isSuppressed) { _, suppressed in
@@ -438,9 +605,10 @@ public struct SelectionClipHostOverlay: View {
     }
 
     private func popoverView(draft: SelectionClipDraft, draftKey: String, placement: SelectionPopoverPlacement) -> some View {
-        SelectionClipPopoverView(
+        let effectiveClipped = isDraftClipped?(draft) ?? controller.isActiveDraftClipped
+        return SelectionClipPopoverView(
             draft: draft, note: $controller.note, popoverWidth: placement.width,
-            isAlreadyClipped: controller.isActiveDraftClipped, isHoverPreview: controller.presentationMode == .hover,
+            isAlreadyClipped: effectiveClipped, isHoverPreview: controller.presentationMode == .hover,
             onPinInteraction: controller.pinActiveDraft,
             onLookUp: {
                 controller.pinActiveDraft()
@@ -453,10 +621,32 @@ public struct SelectionClipHostOverlay: View {
                 }
             },
             onSave: {
+                guard draft.selectedText.dsNonEmpty != nil else { return }
                 if let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+                let effectiveSelected = SelectionClipHostController.resolvedSelectedText(for: draft)
+                let hooks = onBeginOptimisticSave?(effectiveSelected)
                 if controller.save(
-                    draft, note: controller.note, databaseManager: databaseManager, onSaved: onClipSaved,
-                    onError: onError, onOptimisticSave: onOptimisticSave, onSaveRollback: onSaveRollback
+                    draft, note: controller.note, databaseManager: databaseManager,
+                    onSaved: {
+                        if let hooks { hooks.confirm() } else { onClipSaved() }
+                    },
+                    onError: onError,
+                    onOptimisticSave: hooks == nil ? onOptimisticSave : nil,
+                    onSaveRollback: hooks != nil ? { _ in hooks?.rollback() } : onSaveRollback
+                ) { onClearSelection() }
+            },
+            onRemove: {
+                guard draft.selectedText.dsNonEmpty != nil else { return }
+                if let recorder = resolvedRecorder { controller.observabilityRecorder = recorder }
+                let effectiveSelected = SelectionClipHostController.resolvedSelectedText(for: draft)
+                let hooks = onBeginOptimisticRemove?(effectiveSelected)
+                if controller.remove(
+                    draft, databaseManager: databaseManager, scope: deleteScope,
+                    onRemoved: {
+                        if let hooks { hooks.confirm() } else { onClipRemoved() }
+                    },
+                    onError: onRemoveError ?? onError,
+                    onRemoveRollback: hooks != nil ? { _ in hooks?.rollback() } : nil
                 ) { onClearSelection() }
             },
             onDismiss: {

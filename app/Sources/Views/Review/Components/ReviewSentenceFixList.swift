@@ -83,8 +83,8 @@ public struct ReviewSentenceFixList: View {
                 let isClipped = clipContext.isPhraseClipped(clipPhrase)
                 DSIconButton(
                     isClipped ? .frame5Filled : .frame5,
-                    label: isClipped ? "已收入词句" : "收入",
-                    tooltip: isClipped ? "已收入词句" : "收入",
+                    label: isClipped ? "取消收录" : "收入词句",
+                    tooltip: isClipped ? "取消收录" : "收入词句",
                     layout: .flushSlot,
                     isActive: isClipped
                 ) { onClipItem(item) }

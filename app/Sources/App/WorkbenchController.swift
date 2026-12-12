@@ -1268,6 +1268,12 @@ public final class WorkbenchController: ObservableObject {
         if let db = databaseManager { syncChangeTokenSilently(using: db) }
     }
 
+    func notifyExternalClipRemoved() {
+        needsDashboardRefreshOnActivation = true
+        clipsStore.bump(publishImmediately: _selectedTab == .clips)
+        if let db = databaseManager { syncChangeTokenSilently(using: db) }
+    }
+
     func notifyCaptureSaved(skill: Skill, fingerprint: String?) {
         observabilityRecorder?.recordFunnelTransition(
             from: .practice, to: .capture, trigger: "capture_saved",

@@ -5265,6 +5265,94 @@ public final class DatabaseManager: @unchecked Sendable {
         }
     }
 
+    @discardableResult
+    public func deleteStudyClip(
+        selectedText: String,
+        contextSentence: String = "",
+        highlightStart: Int = 0,
+        highlightEnd: Int = 0,
+        scope: StudyClipMatchScope = .exactContext
+    ) throws -> [Int64] {
+        let rawSelected = selectedText.trimmed
+        guard !rawSelected.isEmpty else { return [] }
+        let cleanContext = contextSentence.trimmed
+        var normSelectedCandidates: [String] = [Self.sqliteLowerTrim(rawSelected)]
+        if !cleanContext.isEmpty {
+            let resolved = StudyClip.resolveDisplaySelection(
+                selectedText: rawSelected, contextSentence: cleanContext, start: highlightStart, end: highlightEnd
+            )
+            let resolvedNorm = Self.sqliteLowerTrim(resolved.selectedText)
+            if !resolvedNorm.isEmpty && !normSelectedCandidates.contains(resolvedNorm) {
+                normSelectedCandidates.append(resolvedNorm)
+            }
+        }
+        let normContext = Self.sqliteLowerTrim(cleanContext)
+
+        return try performConditionalWrite(invalidating: .studyClips) { conn in
+            let deletedIds: [Int64] = try inTransaction(on: conn) {
+                var matchedIds = Set<Int64>()
+                if !normContext.isEmpty {
+                    let exactSQL = """
+                    SELECT id FROM study_clips WHERE LOWER(TRIM(selected_text)) = ? AND LOWER(TRIM(context_sentence)) = ?;
+                    """
+                    for candidate in normSelectedCandidates {
+                        try conn.forEachRow(exactSQL, candidate, normContext) { matchedIds.insert($0.i64(0)) }
+                    }
+                }
+                switch scope {
+                case .exactContext:
+                    break
+                case .source(let skill, let sourceTest):
+                    let trimmedSource = sourceTest.trimmed
+                    if !trimmedSource.isEmpty {
+                        let sourceSQL = """
+                        SELECT id FROM study_clips WHERE skill = ? AND TRIM(source_test) = ? AND LOWER(TRIM(selected_text)) = ?;
+                        """
+                        for candidate in normSelectedCandidates {
+                            try conn.forEachRow(sourceSQL, skill.rawValue, trimmedSource, candidate) {
+                                matchedIds.insert($0.i64(0))
+                            }
+                        }
+                    }
+                case .writingSubmission(let submission):
+                    let matcher = ReviewRecordHierarchy.WritingSubmissionClipMatcher(submission: submission)
+                    let writingSQL = """
+                    SELECT id, source_test FROM study_clips WHERE skill = 'writing' AND source_test != '' AND LOWER(TRIM(selected_text)) = ?;
+                    """
+                    for candidate in normSelectedCandidates {
+                        try conn.forEachRow(writingSQL, candidate) { r in
+                            if matcher.matches(clipSourceTest: r.str(1)) { matchedIds.insert(r.i64(0)) }
+                        }
+                    }
+                }
+                guard !matchedIds.isEmpty else { return [] }
+                let orderedIds = matchedIds.sorted()
+                var removed: [Int64] = []
+                removed.reserveCapacity(orderedIds.count)
+                for id in orderedIds {
+                    try conn.exec("DELETE FROM study_clips WHERE id = ?;", id)
+                    if sqlite3_changes(conn.handle) > 0 { removed.append(id) }
+                }
+                return removed
+            }
+            if !deletedIds.isEmpty && studyClipDedupCache != nil {
+                if !studyClipDedupHasDuplicates {
+                    for id in deletedIds {
+                        if let removedKey = studyClipDedupById.removeValue(forKey: id) {
+                            studyClipDedupCache?.removeValue(forKey: removedKey)
+                        } else {
+                            invalidateStudyClipDedupCacheUnlocked()
+                            break
+                        }
+                    }
+                } else {
+                    invalidateStudyClipDedupCacheUnlocked()
+                }
+            }
+            return (deletedIds, !deletedIds.isEmpty)
+        }
+    }
+
     private func execReturningStudyClip<each P: SQLiteBindable>(
         _ sql: String, notFoundId: Int64?, on conn: SQLiteConnection, _ params: repeat each P
     ) throws -> StudyClip {

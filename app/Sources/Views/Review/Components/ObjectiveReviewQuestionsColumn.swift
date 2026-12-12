@@ -650,6 +650,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     let paraphraseContextCandidatesProvider: ((QuestionItem) -> [String])?
     let onDataMutated: () -> Void
     let onClipSaved: (() -> Void)?
+    var onClipRemoved: (() -> Void)? = nil
     let onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     let leftPane: (PracticeLog, ReviewClipSaveContext) -> LeftPane
 
@@ -677,8 +678,10 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
     private var clipSave: ReviewClipSaveContext {
         .standard(
             databaseManager: databaseManager, clipState: $state.clips,
+            deleteScope: .source(skill: skill, sourceTest: log?.testName ?? ""),
             observabilityRecorder: observabilityRecorder,
-            onClipSaved: onClipSaved, onDataChanged: onDataMutated, onShowNotice: onShowNotice
+            onClipSaved: onClipSaved, onClipRemoved: onClipRemoved,
+            onDataChanged: onDataMutated, onShowNotice: onShowNotice
         )
     }
 
@@ -910,7 +913,7 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                     skill: skill, sourceTest: log.testName, sourceURL: log.sourceUrl
                 ) {
                     hosts.dismissSourceOverlays(onlyIfDraftActive: false)
-                    hosts.clips.saveDraft(draft, in: .question, save: clipSave, trigger: "paraphrase")
+                    hosts.clips.toggleDraft(draft, in: .question, save: clipSave, trigger: "paraphrase")
                 }
             },
             onPreviewImage: { state.zoomedImage = ReviewZoomedImageItem(image: $0, title: $1) }

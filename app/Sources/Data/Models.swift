@@ -958,6 +958,12 @@ public enum ClipNavigationFilter: Hashable, Sendable {
     }
 }
 
+public enum StudyClipMatchScope: Sendable {
+    case exactContext
+    case source(skill: Skill, sourceTest: String)
+    case writingSubmission(WritingSubmission)
+}
+
 public struct ClipSourceBucket: Codable, Identifiable, Hashable, Sendable {
     public var id: String { "\(skill.rawValue)::\(isUnclassified ? "__unclassified__" : sourceTest)" }
     public let skill: Skill

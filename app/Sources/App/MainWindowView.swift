@@ -281,6 +281,7 @@ private struct PracticeTabHost: View {
             presentedDraft: practiceStore.binding, isActive: isActive, pendingAutoCaptureCount: badgeStore.binding,
             onCaptureSaved: { controller.notifyCaptureSaved(skill: $0, fingerprint: $1) },
             onClipSaved: { controller.notifyExternalClipSaved() },
+            onClipRemoved: { controller.notifyExternalClipRemoved() },
             onShowNotice: { controller.showNotice($0, kind: $1, sourceModule: "practice") }
         )
     }
@@ -308,6 +309,7 @@ private struct ReviewTabHost: View {
             observabilityRecorder: controller.observabilityRecorder,
             onDataMutated: { controller.notifyDomainMutated(affectsDashboard: true) },
             onClipSaved: { controller.notifyExternalClipSaved() },
+            onClipRemoved: { controller.notifyExternalClipRemoved() },
             onShowNotice: { controller.showNotice($0, kind: $1, sourceModule: "review") }
         )
     }

@@ -569,7 +569,7 @@ class TestSpeakingUpgradeCleanContract:
         for absent in ("phrase.reason", "detailMenuTitle", "升档理由"):
             assert absent not in pane_src
         assert "detail:" not in table_block and "reason" not in table_block
-        for token in ('leftHeader: "原表达"', 'rightHeader: "升档表达"', "onClipUpgrade(phrase, rect)"):
+        for token in ('leftHeader: "原表达"', 'rightHeader: "升档表达"', "onToggleUpgradeClip(phrase)"):
             assert token in table_block
 
     def test_speaking_right_pane_decouples_session_diagnosis_into_dual_title_tabs(self) -> None:
@@ -616,3 +616,23 @@ class TestSpeakingUpgradeCleanContract:
         assert "isPhraseClipped(" in pane_src
         assert "isPlayEnabled: !hasLoadError" in bar_src
         assert "onRetry:" in bar_src
+
+    def test_speaking_bookmark_buttons_toggle_directly_without_redundant_popover(self) -> None:
+        speaking_views = VIEWS_DIR / "Review" / "Speaking"
+        model_src = (speaking_views / "SpeakingModelAndDiagnosisPaneView.swift").read_text(encoding="utf-8")
+        attempt_src = (speaking_views / "SpeakingUserAttemptPaneView.swift").read_text(encoding="utf-8")
+        review_src = (VIEWS_DIR / "Review" / "SpeakingReviewView.swift").read_text(encoding="utf-8")
+
+        for src in (model_src, attempt_src, review_src):
+            assert "presentDirectPhrase" not in src
+            assert "ReviewClickAnchorResolver" not in src
+
+        assert 'label: isModelClipped ? "取消收录整段示范" : "收入整段示范"' in model_src
+        assert 'tooltip: isModelClipped ? "取消收录" : "收入整段示范"' in model_src
+        assert 'label: isClipped ? "取消收录" : "收入词句"' in model_src
+        assert "onToggleDirectClip(turn.trimmedModelAnswer, turn.trimmedModelAnswer" in model_src
+        assert "onToggleUpgradeClip(phrase)" in model_src
+        assert "onToggleDirectClip(phrase, context, hint)" in attempt_src
+        assert "clipHost.toggleDirectPhrase(" in review_src
+        assert "deleteScope: .source(skill: .speaking, sourceTest: sessionTitle)" in review_src
+        assert "onClipRemoved: onClipRemoved" in review_src

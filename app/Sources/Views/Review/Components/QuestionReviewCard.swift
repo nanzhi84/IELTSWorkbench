@@ -136,8 +136,8 @@ private struct QuestionReviewRowBody: View, Equatable {
             let isClipped = ctx.clipContext.isPhraseClipped(row.right)
             DSIconButton(
                 isClipped ? .frame5Filled : .frame5,
-                label: isClipped ? "已收入词句" : "收入词句",
-                tooltip: isClipped ? "已收入词句" : "收入词句",
+                label: isClipped ? "取消收录" : "收入词句",
+                tooltip: isClipped ? "取消收录" : "收入词句",
                 layout: .compactSlot,
                 isActive: isClipped
             ) {
