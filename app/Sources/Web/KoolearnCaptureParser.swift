@@ -185,9 +185,22 @@ public enum KoolearnCaptureParser {
         func query(_ keys: [String]) -> String? { keys.firstMapped { queryParams[$0.lowercased()] } }
     }
 
+    private struct IdentityHints {
+        let skill, canonicalUrl, hostNormalized, entityId, resultId, resultId2, writingNoteId: String
+        let isMock: Bool
+        let taskType, serialNumber: String
+        let partKeys, titleCandidates: [String]
+
+        static let empty = IdentityHints(
+            skill: "", canonicalUrl: "", hostNormalized: "", entityId: "", resultId: "", resultId2: "",
+            writingNoteId: "", isMock: false, taskType: "", serialNumber: "", partKeys: [], titleCandidates: []
+        )
+    }
+
     private struct Envelope {
         let sourceUrl, pageTitle, skillHint, sourceFingerprint: String
-        let routePassageKey, routeEntityId, routeResultId, routeSerialNumber: String
+        let routePassageKey, routeEntityId, routeResultId, routeResultId2, routeSerialNumber: String
+        let identityHints: IdentityHints
         let dom: [String: Any]
         let networkCache, orderedCache: [CacheEntry]
         let diagnostics: ParseDiagnosticCollector
@@ -484,24 +497,32 @@ public enum KoolearnCaptureParser {
         let networkCache = mergeCacheEntries(
             pinned: parseCacheEntries(root["pinned_cache"]), ring: parseCacheEntries(root["network_cache"])
         )
-        let resolvedSkillHint = resolveSkillHint(explicit: root.lower("skill_hint"), sourceUrl: sourceUrl, pageTitle: pageTitle, dom: dom)
+        let identityHints = extractIdentityHints(from: root, envelopeRoot: decodedRoot)
+        let rawSkillHint = root.lower("skill_hint")
+        let effectiveExplicitSkill = (rawSkillHint.isEmpty || rawSkillHint == "unknown") ? identityHints.skill : rawSkillHint
+        let resolvedSkillHint = resolveSkillHint(explicit: effectiveExplicitSkill, sourceUrl: sourceUrl, pageTitle: pageTitle, dom: dom)
         let routeCtx = root.dict("route_context")
         let routeQuery = parseQueryParams(from: sourceUrl)
-        func routeToken(_ ctxKey: String, _ queryKeys: [String] = []) -> String {
+        func routeToken(_ ctxKey: String, _ queryKeys: [String] = [], fallback: String = "") -> String {
             let fb = queryKeys.isEmpty ? nil : queryKeys.firstMapped { routeQuery[$0.lowercased()] }
-            return (routeCtx?.str(ctxKey) ?? fb ?? "").webLowerTrimmed
+            let primary = (routeCtx?.str(ctxKey) ?? fb ?? "").webLowerTrimmed
+            return primary.isEmpty ? fallback : primary
         }
         let routePassageKey = (routeCtx?.str("passage_key") ?? "").lowercased()
-        let routeEntityId = routeToken("entity_id", ["id", "paperId", "questionId", "questionCode"])
-        let routeResultId = routeToken("result_id", resultIdQueryKeys)
+        let routeEntityId = routeToken("entity_id", ["id", "paperId", "questionId", "questionCode"], fallback: identityHints.entityId)
+        let routeResultId = routeToken("result_id", resultIdQueryKeys, fallback: identityHints.resultId)
+        let routeResultId2 = routeToken("result_id_2", ["test2", "resultId2", "testResultId2"], fallback: identityHints.resultId2)
+        let routeSerialNumber = routeToken("serial_number", fallback: identityHints.serialNumber)
         let orderedCache = computeRouteOrderedCache(
             sourceUrl: sourceUrl, routePassageKey: routePassageKey,
-            routeEntityId: routeEntityId, routeResultId: routeResultId, networkCache: networkCache
+            routeEntityId: routeEntityId, routeResultId: routeResultId, routeResultId2: routeResultId2,
+            isMockHint: identityHints.isMock, networkCache: networkCache
         )
         let envelope = Envelope(
             sourceUrl: sourceUrl, pageTitle: pageTitle, skillHint: resolvedSkillHint, sourceFingerprint: sourceFingerprint,
             routePassageKey: routePassageKey, routeEntityId: routeEntityId, routeResultId: routeResultId,
-            routeSerialNumber: routeToken("serial_number"), dom: dom, networkCache: networkCache,
+            routeResultId2: routeResultId2, routeSerialNumber: routeSerialNumber, identityHints: identityHints,
+            dom: dom, networkCache: networkCache,
             orderedCache: orderedCache, diagnostics: collector, rejectReasons: rejects
         )
         func successResult(_ draft: CaptureDraft, parseSource: String) -> CaptureParseResult {
@@ -673,11 +694,33 @@ public enum KoolearnCaptureParser {
         )
     }
 
+    private static func extractIdentityHints(from payloadRoot: [String: Any], envelopeRoot: [String: Any]) -> IdentityHints {
+        guard let raw = payloadRoot.dict("identity_hints") ?? envelopeRoot.dict("identity_hints") else { return .empty }
+        let skill = raw.lower("skill")
+        let taskRaw = raw.lower("task_type")
+        let normalizedTask = (taskRaw == "task1" || taskRaw == "task2") ? taskRaw : ""
+        return IdentityHints(
+            skill: ["listening", "reading", "writing", "speaking"].contains(skill) ? skill : "",
+            canonicalUrl: raw.trimmed("canonical_url"),
+            hostNormalized: raw.lower("host_normalized"),
+            entityId: raw.lower("entity_id"),
+            resultId: raw.lower("result_id"),
+            resultId2: raw.lower("result_id_2"),
+            writingNoteId: raw.lower("writing_note_id"),
+            isMock: WebSharedJSON.boolValue(raw["is_mock"]) ?? false,
+            taskType: normalizedTask,
+            serialNumber: raw.lower("serial_number"),
+            partKeys: raw.strArr("part_keys").map(\.webLowerTrimmed).filter { !$0.isEmpty },
+            titleCandidates: raw.strArr("title_candidates").map(\.webTrimmed).filter { !$0.isEmpty }
+        )
+    }
+
     private static func parseStructuredObjective(envelope: Envelope) -> (draft: CapturedObjectiveTestDraft, parseSource: String)? {
+        let isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl) || envelope.identityHints.isMock
         if let direct = envelope.orderedCache.firstMapped({ parseDirectObjectiveEntry(entry: $0, envelope: envelope) })
             ?? envelope.networkCache.reversed().firstMapped({ entry in
-                (!envelope.routeResultId.isEmpty && !entry.resultId.isEmpty && entry.resultId != envelope.routeResultId)
-                    ? nil : parseDirectObjectiveEntry(entry: entry, envelope: envelope)
+                isEntryCompatibleForObjective(entry, envelope: envelope, isMockMultiPart: isMockMultiPart)
+                    ? parseDirectObjectiveEntry(entry: entry, envelope: envelope) : nil
             }) { return (direct, "api_direct") }
         var splitReject = "unknown", domReject = "unknown"
         if let split = parseKoolearnSplitObjective(envelope: envelope, rejectReason: &splitReject) { return split }
@@ -733,21 +776,27 @@ public enum KoolearnCaptureParser {
                   explicit: payload.firstStr(["skill", "subject"]) ?? bodyDict.str("skill"),
                   url: entry.url, envelope: envelope, rawQuestions: rawQuestions
               ) else { return nil }
+        if (envelope.skillHint == "listening" || envelope.skillHint == "reading"),
+           skill.rawValue != envelope.skillHint { return nil }
         let parsed = parseFlatObjectiveItems(from: rawQuestions, skill: skill, isDOM: false, sourceUrl: envelope.sourceUrl)
         guard !parsed.items.isEmpty else { return nil }
         let nameKeys = ["paperName", "paper_name", "testName", "test_name", "labelName", "questionName", "title"]
         let testName = resolveTestName(
             candidates: nameKeys.map { payload.str($0) }
-                + [findTreeTestName(in: envelope.orderedCache), envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)],
+                + [findTreeTestName(in: envelope.orderedCache), envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)]
+                + envelope.identityHints.titleCandidates.map(Optional.some),
             fallback: objectiveFallbackTitle(for: skill)
         )
         let partSeeds = extractPartMaterialSeeds(
             from: payload, skill: skill, defaultPart: parsed.items.first?.part ?? 1,
             fallbackRoot: nil, baseURL: envelope.sourceUrl, diagnostics: envelope.diagnostics
         )
+        let explicitEntityId = (payload.firstNonEmpty(["questionId", "question_id", "paperId", "paper_id", "labelId", "id"])
+            ?? entry.entityId).webLowerTrimmed
         return buildObjectiveDraft(
             skill: skill, testName: testName,
-            items: parsed.items, partSeeds: partSeeds, childImageUrlsByQNum: parsed.imagesByQNum, envelope: envelope
+            items: parsed.items, partSeeds: partSeeds, childImageUrlsByQNum: parsed.imagesByQNum,
+            explicitEntityId: explicitEntityId, envelope: envelope
         )
     }
 
@@ -778,7 +827,7 @@ public enum KoolearnCaptureParser {
             }
         }
         guard let selectedResult, !resultList.isEmpty else { rejectReason = "no_result_groups"; return nil }
-        let resolvedQuestion = resolveKoolearnQuestionRoot(envelope: envelope)
+        let resolvedQuestion = resolveKoolearnQuestionRoot(envelope: envelope, expectedResultKeys: Set(resultByKey.keys))
         guard let questionRoot = resolvedQuestion.root else { rejectReason = "no_question_root"; return nil }
         let childEntries = extractKoolearnChildrenWithParts(from: questionRoot)
         guard !childEntries.isEmpty else { rejectReason = "empty_question_children"; return nil }
@@ -881,17 +930,24 @@ public enum KoolearnCaptureParser {
 
         let questionName = questionRoot.str("questionName")
         let testName = resolveTestName(
-            candidates: [questionRoot.str("ieltsName"), findMockReportTestName(in: orderedCache), combineNameParts(findTreeTestName(in: orderedCache), questionName), questionName, envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)],
+            candidates: [questionRoot.str("ieltsName"), findMockReportTestName(in: orderedCache), combineNameParts(findTreeTestName(in: orderedCache), questionName), questionName, envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)]
+                + envelope.identityHints.titleCandidates.map(Optional.some),
             fallback: objectiveFallbackTitle(for: skill)
         )
         var partSeeds = extractPartMaterialSeeds(
             from: questionRoot, skill: skill, defaultPart: explicitSectionPart ?? parsedItems.first?.part ?? 1,
             fallbackRoot: envelope.dom.dict("next_data_question"), baseURL: envelope.sourceUrl, diagnostics: envelope.diagnostics
         )
-        mergeAdditionalCachedPartMaterials(into: &partSeeds, envelope: envelope, skill: skill)
+        let parsedPartSet = Set(parsedItems.map(\.part).filter { (1...(skill == .reading ? 3 : 4)).contains($0) })
+        mergeAdditionalCachedPartMaterials(
+            into: &partSeeds, envelope: envelope, skill: skill,
+            expectedTestName: testName, allowedParts: parsedPartSet
+        )
+        let rootEntityId = (questionRoot.firstNonEmpty(["id", "questionId", "paperId", "labelId"]) ?? "").webLowerTrimmed
         guard let draft = buildObjectiveDraft(
             skill: skill, testName: testName, items: parsedItems, partSeeds: partSeeds,
-            childOptionsByQNum: childOptionsByQNum, childImageUrlsByQNum: childImageUrlsByQNum, envelope: envelope
+            childOptionsByQNum: childOptionsByQNum, childImageUrlsByQNum: childImageUrlsByQNum,
+            explicitEntityId: rootEntityId, envelope: envelope
         ) else { rejectReason = "empty_final_items"; return nil }
         return (draft, resolvedQuestion.parseSource)
     }
@@ -947,7 +1003,9 @@ public enum KoolearnCaptureParser {
             return nil
         }
         let testName = resolveTestName(
-            candidates: [envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)], fallback: objectiveFallbackTitle(for: skill)
+            candidates: [envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)]
+                + envelope.identityHints.titleCandidates.map(Optional.some),
+            fallback: objectiveFallbackTitle(for: skill)
         )
         guard let draft = buildObjectiveDraft(
             skill: skill, testName: testName,
@@ -967,7 +1025,7 @@ public enum KoolearnCaptureParser {
     private static func buildObjectiveDraft(
         skill: Skill, testName: String, items: [CapturedQuestionDraft],
         partSeeds: [Int: PartMaterialSeed], childOptionsByQNum: [Int: [QuestionOption]] = [:],
-        childImageUrlsByQNum: [Int: [String]], envelope: Envelope
+        childImageUrlsByQNum: [Int: [String]], explicitEntityId: String = "", envelope: Envelope
     ) -> CapturedObjectiveTestDraft? {
         let obsAudio = dedupMapped(envelope.dom.strArr("observed_audio_urls")) { normalizeAudioURL($0, baseURL: envelope.sourceUrl) }
         let attached = attachMaterialsAndGroups(
@@ -1008,11 +1066,23 @@ public enum KoolearnCaptureParser {
         let fp = resolveCaptureFingerprint(
             envelope: envelope, skillTag: skill.rawValue, fallbackSeed: "\(skill.rawValue)::\(normTitle)::\(digest)"
         )
+        let explicitEntityCand = [
+            envelope.routeEntityId, envelope.identityHints.entityId, explicitEntityId, envelope.routeSerialNumber,
+        ].first(where: { !$0.isEmpty }) ?? ""
+        let sourceEntityId = CanonicalTestIdentity.extractSourceEntityId(
+            skill: skill, explicitEntityId: explicitEntityCand, fingerprint: fp, sourceUrl: envelope.sourceUrl
+        )
+        let coveredPartCount = Set(classified.map(\.part).filter { (1...maxPart).contains($0) }).count
+        let isMock = envelope.identityHints.isMock
+            || isMockMultiPartURL(envelope.sourceUrl)
+            || classified.count >= BandCalculator.fullTestMinimumQuestions
+            || coveredPartCount >= maxPart
         return CapturedObjectiveTestDraft(
             skill: skill, testName: testName, practicedDate: todayISODateFast(),
             rawScore: rawScore, bandScore: bandScore, totalQuestions: classified.count,
             partBreakdown: breakdown, items: classified, captureFingerprint: fp,
-            sourceUrl: envelope.sourceUrl.webTrimmed, materials: attached.materials
+            sourceUrl: envelope.sourceUrl.webTrimmed, materials: attached.materials,
+            sourceEntityId: sourceEntityId, isMock: isMock
         )
     }
 
@@ -1143,7 +1213,9 @@ public enum KoolearnCaptureParser {
             }
             if !orderIds.isEmpty || !orderCodes.isEmpty { break }
         }
-        let isPart23 = (routeTypeParam == "part23") || !orderIds.isEmpty
+        let isPart23ForFingerprint = (routeTypeParam == "part23")
+            || (envelope.dom.dict("next_data_hint")?.dict("query")?.lower("type") == "part23")
+        let isPart23 = isPart23ForFingerprint || !orderIds.isEmpty
 
         var seeds: [SpeakingQuestionSeed] = [], seenSeedKeys = Set<String>()
         func addSeed(key: String, stem: String, audioUrl: String, recTimeSec: Int? = nil, itemIndex: Int, hasChildren: Bool, meta: SpeakingSeedMeta) {
@@ -1271,27 +1343,102 @@ public enum KoolearnCaptureParser {
         if placeholderStemCount > 0 { diag("speaking_missing_question_stem", "warning", "\(placeholderStemCount) speaking turn(s) used placeholder question stem.", ["placeholder_count": "\(placeholderStemCount)", "total_turns": "\(questions.count)"]) }
 
         let distinctParts = Array(Set(questions.map(\.part))).filter { (1...3).contains($0) }.sorted()
+        let coveredPartSet = Set(distinctParts)
         let (partScope, partScopeDisplay) = formatSpeakingPartScope(parts: distinctParts)
         let treeName = findTreeTestName(in: orderedCache)
         let firstIeltsName = seeds.first(where: { !$0.meta.ieltsName.isEmpty })?.meta.ieltsName
         let firstQuestionName = seeds.first(where: { !$0.meta.questionName.isEmpty })?.meta.questionName
-        let rawTopicTitle = resolveTestName(
-            candidates: [combineNameParts(firstIeltsName ?? treeName, firstQuestionName ?? orderLabelName), firstIeltsName, combineNameParts(treeName, orderLabelName), orderLabelName, firstQuestionName, envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle)],
+        let speakingTitleCandidates: [String?] = [
+            combineNameParts(firstIeltsName ?? treeName, firstQuestionName ?? orderLabelName),
+            firstIeltsName, combineNameParts(treeName, orderLabelName), orderLabelName, firstQuestionName,
+            envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle),
+        ] + envelope.identityHints.titleCandidates.map(Optional.some)
+        var rawTopicTitle = resolveTestName(
+            candidates: speakingTitleCandidates,
             fallback: "IELTS Speaking \(partScopeDisplay)"
         )
+        if distinctParts == [1] {
+            let baseResolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: rawTopicTitle, partScope: partScope, coveredParts: coveredPartSet
+            )
+            if baseResolved.canonicalTestTitle != nil, (baseResolved.subtitle ?? "").isEmpty, !baseResolved.canonicalTestKey.isEmpty {
+                for cand in speakingTitleCandidates {
+                    guard let cleaned = cleanTestNameCandidate(cand), !cleaned.isEmpty else { continue }
+                    let candResolved = CanonicalTestIdentity.resolveSpeaking(
+                        topicTitle: cleaned, partScope: partScope, coveredParts: coveredPartSet
+                    )
+                    if candResolved.canonicalTestKey == baseResolved.canonicalTestKey,
+                       let sub = candResolved.subtitle, !sub.isEmpty
+                    {
+                        rawTopicTitle = cleaned
+                        break
+                    }
+                }
+            }
+        }
         let recDate = latestRecordingTimestampMs > 0 ? formatEpochTM(seconds: time_t(latestRecordingTimestampMs / 1000), utc: false) : nil
         let practicedDate = recDate ?? (fingerprintDateHint?.isEmpty == false ? fingerprintDateHint : nil) ?? todayISODateFast()
-        let entityId = !envelope.routeEntityId.isEmpty ? envelope.routeEntityId
-            : (seeds.first(where: { !$0.meta.questionId.isEmpty })?.meta.questionId
-                ?? seeds.first(where: { !$0.meta.parentCode.isEmpty })?.meta.parentCode.lowercased()
-                ?? "h\(CaptureCanonicalIdentity.fnv1a64Hex(CaptureCanonicalIdentity.canonicalSourceURL(envelope.sourceUrl, normalizeHost: WebSharedJSON.canonicalPracticeHost)))")
-        let captureFingerprint = fpTrimmed.lowercased().hasPrefix("koolearn:speaking:") ? fpTrimmed : "koolearn:speaking:\(isPart23 ? "part23" : "q"):\(entityId):\(practicedDate)"
+        let normalizedExplicitSpeakingFp = normalizeSpeakingFingerprint(fpTrimmed)
+        let explicitEntityCand = [
+            envelope.routeEntityId,
+            envelope.identityHints.entityId,
+            seeds.first(where: { !$0.meta.questionId.isEmpty })?.meta.questionId ?? "",
+            seeds.first(where: { !$0.meta.parentCode.isEmpty })?.meta.parentCode.lowercased() ?? "",
+        ].first(where: { !$0.isEmpty }) ?? ""
+        let sourceEntityId = CanonicalTestIdentity.extractSourceEntityId(
+            skill: .speaking, explicitEntityId: explicitEntityCand,
+            fingerprint: normalizedExplicitSpeakingFp ?? fpTrimmed, sourceUrl: envelope.sourceUrl
+        )
+        let entityIdForFp: String = {
+            if !sourceEntityId.isEmpty { return sourceEntityId }
+            if !explicitEntityCand.isEmpty { return explicitEntityCand }
+            let fallbackUrl = !envelope.identityHints.canonicalUrl.isEmpty
+                ? envelope.identityHints.canonicalUrl
+                : canonicalSpeakingFallbackURL(envelope.sourceUrl)
+            return "h\(CaptureCanonicalIdentity.fnv1a64Hex(fallbackUrl))"
+        }()
+        let captureFingerprint = normalizedExplicitSpeakingFp
+            ?? "koolearn:speaking:\(isPart23ForFingerprint ? "part23" : "q"):\(entityIdForFp)"
+        let isSpeakingMock = envelope.identityHints.isMock || distinctParts == [1, 2, 3] || isMockMultiPartURL(envelope.sourceUrl)
         let speakingParseSource = (recordingSource == "dom_fallback" || seedSource == "dom_fallback") ? "dom_fallback" : (seedSource == "ssr_next_data" ? "ssr_next_data" : "api_split")
         return (CapturedSpeakingDraft(
-            topicTitle: ReviewRecordHierarchy.speakingDisplayTitle(topicTitle: rawTopicTitle, partScope: partScope),
+            topicTitle: ReviewRecordHierarchy.speakingDisplayTitle(
+                topicTitle: rawTopicTitle, partScope: partScope, coveredParts: coveredPartSet
+            ),
             partScope: partScope, practicedDate: practicedDate, questions: questions,
-            captureFingerprint: captureFingerprint, sourceUrl: envelope.sourceUrl.webTrimmed
+            captureFingerprint: captureFingerprint, sourceUrl: envelope.sourceUrl.webTrimmed,
+            sourceEntityId: sourceEntityId, isMock: isSpeakingMock
         ), speakingParseSource)
+    }
+
+    private static func normalizeSpeakingFingerprint(_ raw: String) -> String? {
+        let trimmed = raw.webTrimmed
+        guard trimmed.lowercased().hasPrefix("koolearn:speaking:") else { return nil }
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 4 else { return nil }
+        let scope = parts[2].webLowerTrimmed
+        guard scope == "part23" || scope == "q" || scope == "entity" else { return nil }
+        let id = parts[3].webTrimmed
+        guard !id.isEmpty else { return nil }
+        if parts.count == 4 { return "koolearn:speaking:\(scope):\(id)" }
+        if parts.count == 5, firstCapturedGroup(from: speakingFingerprintDateRegex, in: ":\(parts[4])") != nil {
+            return "koolearn:speaking:\(scope):\(id)"
+        }
+        return nil
+    }
+
+    private static func canonicalSpeakingFallbackURL(_ rawUrl: String) -> String {
+        let canon = CaptureCanonicalIdentity.canonicalSourceURL(rawUrl, normalizeHost: WebSharedJSON.canonicalPracticeHost)
+        guard var comps = URLComponents(string: canon.isEmpty ? rawUrl : canon) else {
+            return canon.isEmpty ? rawUrl : canon
+        }
+        comps.fragment = nil
+        if let items = comps.queryItems {
+            let volatile: Set<String> = ["questionno", "test", "test2", "tab", "part", "page"]
+            let kept = items.filter { !volatile.contains($0.name.lowercased()) }
+            comps.queryItems = kept.isEmpty ? nil : kept
+        }
+        return comps.string ?? canon
     }
 
     private static func normalizeSpeakingAudioURL(_ raw: String?, baseURL: String? = nil) -> String? {
@@ -1425,11 +1572,19 @@ public enum KoolearnCaptureParser {
         titleMeta: WritingTitleFields, titleSerialNumber: String?
     )
 
+    private static func isMockWritingContext(envelope: Envelope) -> Bool {
+        if envelope.identityHints.isMock { return true }
+        if CanonicalTestIdentity.isMockWriting(sourceUrl: envelope.sourceUrl, captureFingerprint: envelope.sourceFingerprint) {
+            return true
+        }
+        return envelope.orderedCache.contains { $0.lowerURL.contains("getmockreport") }
+    }
+
     private static func buildWritingDraft(
         promptText: String, promptHTML: String?, essayText: String, explicitImage: String? = nil,
         cacheCtx: WritingCacheContext, explicitNames: [String?], extraQuestionNames: [String?] = [],
         explicitTaskType: String? = nil, taskTypeURLContext: String, rawWordCount: Int, rawDurationSec: Int,
-        envelope: Envelope
+        explicitEntityId: String = "", envelope: Envelope
     ) -> CapturedWritingDraft {
         let domW = envelope.dom.dict("writing")
         let rawImages = [explicitImage].compactMap { $0 } + (promptHTML.map { extractContentImageURLs(from: $0, baseURL: envelope.sourceUrl) } ?? [])
@@ -1440,22 +1595,40 @@ public enum KoolearnCaptureParser {
             explicitNames: explicitNames + [cacheCtx.titleMeta.ielts],
             treeNames: [cacheCtx.promptMeta.tree, cacheCtx.titleMeta.tree, findTreeTestName(in: envelope.orderedCache)],
             questionNames: extraQuestionNames + [cacheCtx.promptMeta.qName, cacheCtx.titleMeta.qName, cacheCtx.titleSerialNumber, routeSerial],
-            domTitle: envelope.dom.str("title"), pageTitle: cleanPageTitle(envelope.pageTitle)
+            domTitle: envelope.dom.str("title"), pageTitle: cleanPageTitle(envelope.pageTitle),
+            hintTitles: envelope.identityHints.titleCandidates
         )
-        let taskType = inferWritingTaskType(explicit: explicitTaskType, testName: rawTestName, promptText: promptText, sourceUrl: taskTypeURLContext, imageUrl: imageUrl)
+        let taskType = inferWritingTaskType(
+            explicit: explicitTaskType, testName: rawTestName, promptText: promptText,
+            sourceUrl: taskTypeURLContext, imageUrl: imageUrl, identityHintTaskType: envelope.identityHints.taskType
+        )
         let cleanedName = cleanWhitespace(rawTestName)
         let nameId = ReviewRecordHierarchy.parseTestIdentity(from: cleanedName, allowWritingTaskStrip: true)
         let testName = cleanedName.isEmpty ? "IELTS Writing Practice"
             : ((nameId.hasTestLevel && nameId.inlineTaskType == nil) ? "\(cleanedName) \(taskType.displayName)" : cleanedName)
+        let isMock = CanonicalTestIdentity.isMockWriting(
+            isMockHint: isMockWritingContext(envelope: envelope),
+            sourceUrl: envelope.sourceUrl,
+            captureFingerprint: envelope.sourceFingerprint
+        )
         let fingerprint = resolveCaptureFingerprint(
             envelope: envelope, skillTag: Skill.writing.rawValue,
-            fallbackSeed: writingFallbackFingerprintSeed(envelope: envelope, promptText: promptText, essayText: essayText, testName: testName)
+            fallbackSeed: writingFallbackFingerprintSeed(envelope: envelope, promptText: promptText, essayText: essayText, testName: testName),
+            writingTaskType: taskType, isMockWriting: isMock
+        )
+        let entityCand = [
+            envelope.identityHints.entityId, envelope.routeEntityId, explicitEntityId,
+            cacheCtx.titleSerialNumber ?? "", envelope.routeSerialNumber,
+        ].first(where: { !$0.isEmpty }) ?? ""
+        let sourceEntityId = CanonicalTestIdentity.extractSourceEntityId(
+            skill: .writing, explicitEntityId: entityCand, fingerprint: fingerprint, sourceUrl: envelope.sourceUrl
         )
         return CapturedWritingDraft(
             taskType: taskType, testName: testName, promptText: promptText, essayText: essayText,
             wordCount: rawWordCount > 0 ? rawWordCount : countWords(essayText), durationSec: max(0, rawDurationSec),
             imageUrl: imageUrl, captureFingerprint: fingerprint, sourceUrl: envelope.sourceUrl.webTrimmed,
-            extraImageUrls: Array(allImages.dropFirst())
+            extraImageUrls: Array(allImages.dropFirst()),
+            sourceEntityId: sourceEntityId, isMock: isMock
         )
     }
 
@@ -1521,6 +1694,8 @@ public enum KoolearnCaptureParser {
         let promptSource = rawPrompt ?? envelope.dom.dict("writing")?.str("prompt_text") ?? cacheCtx.prompt ?? ""
         let promptText = stripWritingHTML(promptSource)
         guard !promptText.isEmpty else { return nil }
+        let explicitEntity = (payload.firstNonEmpty(["questionId", "question_id", "questionCode", "serialNumber", "paperId", "paper_id"])
+            ?? entry.entityId).webLowerTrimmed
         return buildWritingDraft(
             promptText: promptText, promptHTML: promptSource, essayText: essayText,
             explicitImage: payload.firstStr(["imageUrl", "image_url", "chartUrl", "chart_url"]), cacheCtx: cacheCtx,
@@ -1528,7 +1703,7 @@ public enum KoolearnCaptureParser {
             extraQuestionNames: [payload.str("questionName")], explicitTaskType: payload.firstStr(["taskType", "task_type"]),
             taskTypeURLContext: envelope.sourceUrl + " " + entry.url,
             rawWordCount: payload.firstInt(wordCountKeys) ?? 0,
-            rawDurationSec: payload.firstInt(durationSecKeys) ?? 0, envelope: envelope
+            rawDurationSec: payload.firstInt(durationSecKeys) ?? 0, explicitEntityId: explicitEntity, envelope: envelope
         )
     }
 
@@ -1559,6 +1734,9 @@ public enum KoolearnCaptureParser {
                 envelope.diagnostics.add(code: "writing_note_missing_prompt", severity: "warning", message: "Skipped writing note endpoint because prompt text could not be resolved.", details: ["endpoint": epPath])
                 continue
             }
+            let explicitEntity = (record.firstNonEmpty(["questionId", "question_id", "questionCode", "serialNumber"])
+                ?? reqBody?.firstNonEmpty(["questionId", "question_id", "questionCode", "serialNumber"])
+                ?? noteEntry.entityId).webLowerTrimmed
             return buildWritingDraft(
                 promptText: promptText, promptHTML: cacheCtx.prompt ?? domWriting?.str("prompt_text") ?? record.str("stem") ?? "",
                 essayText: essayText, explicitImage: record.firstStr(["imageUrl", "image_url"]), cacheCtx: cacheCtx,
@@ -1567,7 +1745,7 @@ public enum KoolearnCaptureParser {
                 explicitTaskType: record.firstStr(["taskType", "task_type"]), taskTypeURLContext: envelope.sourceUrl + " " + noteEntry.url,
                 rawWordCount: record.firstInt(wordCountKeys) ?? reqBody?.firstInt(wordCountKeys) ?? domWriting?.int("word_count") ?? 0,
                 rawDurationSec: record.firstInt(durationSecKeys) ?? reqBody?.firstInt(durationSecKeys) ?? domWriting?.int("duration_sec") ?? 0,
-                envelope: envelope
+                explicitEntityId: explicitEntity, envelope: envelope
             )
         }
         if noteEndpointCount > 0 {
@@ -1623,10 +1801,13 @@ public enum KoolearnCaptureParser {
         } else if !envelope.routeSerialNumber.isEmpty {
             questionKey = "code:\(envelope.routeSerialNumber)"
         } else {
-            let corePrompt = stripWritingPromptTimingPrefix(promptText).lowercased()
-            questionKey = !corePrompt.isEmpty ? "prompt:\(String(corePrompt.prefix(300)))" : cleanWhitespace(testName).lowercased()
+            let corePrompt = CaptureCanonicalIdentity.normalizeAnswerToken(stripWritingPromptTimingPrefix(promptText))
+            questionKey = !corePrompt.isEmpty
+                ? "prompt:\(String(corePrompt.prefix(300)))"
+                : CaptureCanonicalIdentity.normalizeAnswerToken(testName)
         }
-        return "writing::\(questionKey)::\(String(cleanWhitespace(essayText).prefix(2000)))"
+        let normalizedEssay = CaptureCanonicalIdentity.normalizeAnswerToken(essayText)
+        return "writing::\(questionKey)::\(String(normalizedEssay.prefix(2000)))"
     }
 
     private static func selectBestWritingNoteRecord(from list: [[String: Any]], envelope: Envelope) -> [String: Any] {
@@ -1677,7 +1858,8 @@ public enum KoolearnCaptureParser {
     }
 
     private static func resolveWritingTestName(
-        explicitNames: [String?], treeNames: [String?], questionNames: [String?], domTitle: String?, pageTitle: String?
+        explicitNames: [String?], treeNames: [String?], questionNames: [String?], domTitle: String?, pageTitle: String?,
+        hintTitles: [String] = []
     ) -> String {
         let parseId = { ReviewRecordHierarchy.parseTestIdentity(from: $0, allowWritingTaskStrip: true) }
         var candidates = explicitNames
@@ -1691,7 +1873,7 @@ public enum KoolearnCaptureParser {
             if let cleanDom = cleanTestNameCandidate(domTitle), parseId(cleanDom).bookNumber == nil,
                let combinedDom = combineNameParts(tree, cleanDom) { candidates.append(combinedDom) }
         }
-        candidates += questionNames + [domTitle, pageTitle] + treeNames
+        candidates += questionNames + [domTitle, pageTitle] + hintTitles.map(Optional.some) + treeNames
         var tiers: [String?] = [nil, nil, nil, nil]
         for raw in candidates {
             guard let cleaned = cleanTestNameCandidate(raw), !cleaned.isEmpty else { continue }
@@ -1757,7 +1939,6 @@ public enum KoolearnCaptureParser {
         func absorbAndExtract(_ root: [String: Any]) { absorbTitle(root); tryExtractPrompt(root) }
 
         let nextQ = envelope.dom.dict("next_data_question")
-        if let nextQ { absorbTitle(nextQ) }
         for entry in envelope.orderedCache {
             let lower = entry.lowerURL, isQ = isQuestionDataEndpoint(lower)
             let isNote = isWritingNoteEndpoint(lower) || lower.contains("getteachermodelessay"), isNext = lower.contains("/_next/data/")
@@ -1773,7 +1954,10 @@ public enum KoolearnCaptureParser {
                 absorbTitle(unwrapDataObject(body))
             } else if isNext, let pageProps = body.dict("pageProps") { absorbAndExtract(pageProps) }
         }
-        if let nextQ { tryExtractPrompt(nextQ) }
+        if let nextQ {
+            absorbTitle(nextQ)
+            tryExtractPrompt(nextQ)
+        }
         return (foundPrompt?.stem, foundPrompt?.images ?? [], foundPrompt?.meta ?? (nil, nil, nil), titleMeta, titleSerialNumber)
     }
 
@@ -1841,18 +2025,104 @@ public enum KoolearnCaptureParser {
         return copy
     }
 
-    private static func resolveKoolearnQuestionRoot(envelope: Envelope) -> (root: [String: Any]?, sourceUrl: String, parseSource: String) {
-        let ordered = envelope.orderedCache, isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl)
-        typealias Candidate = (dict: [String: Any], sourceUrl: String, partKey: String, partNum: Int?, entryIndex: Int, orderIndex: Int, childCount: Int)
-        var collected: [Candidate] = [], firstSingleMatch: (root: [String: Any], sourceUrl: String)?
-        var conflictingSerialFiltered = 0, skillMismatchFiltered = 0
+    private static func isCrossNamespaceEntityPair(_ a: String, _ b: String) -> Bool {
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        return (a.allSatisfy(\.isNumber) != b.allSatisfy(\.isNumber))
+            && (a.contains("ielts") || a.contains("_") || b.contains("ielts") || b.contains("_"))
+    }
+
+    private static func isEntryCompatibleForObjective(_ entry: CacheEntry, envelope: Envelope, isMockMultiPart: Bool) -> Bool {
+        if passageKeysConflict(envelope.routePassageKey, entry.requestPassageKey, allowDifferentEntityWhenMock: isMockMultiPart) {
+            return false
+        }
+        if passageKeysConflict(envelope.routePassageKey, entry.passageKey, allowDifferentEntityWhenMock: isMockMultiPart) {
+            return false
+        }
+        let hasRouteResult = !envelope.routeResultId.isEmpty || !envelope.routeResultId2.isEmpty
+        if hasRouteResult && !entry.resultId.isEmpty {
+            let matches = (!envelope.routeResultId.isEmpty && entry.resultId == envelope.routeResultId)
+                || (!envelope.routeResultId2.isEmpty && entry.resultId == envelope.routeResultId2)
+            if !matches { return false }
+        }
+        let entryEntityMatchesResult = (!envelope.routeResultId.isEmpty && entry.entityId == envelope.routeResultId)
+            || (!envelope.routeResultId2.isEmpty && entry.entityId == envelope.routeResultId2)
+        if !isMockMultiPart && !envelope.routeEntityId.isEmpty && !entry.entityId.isEmpty
+            && entry.entityId != envelope.routeEntityId
+            && !entryEntityMatchesResult
+            && !isCrossNamespaceEntityPair(envelope.routeEntityId, entry.entityId)
+        {
+            return false
+        }
+        return true
+    }
+
+    private static func extractObjectiveCanonicalTestKey(from dict: [String: Any], entryUrl: String, skill: Skill?) -> String {
+        let dicts = [dict, dict.dict("questionInfo"), dict.dict("question")].compactMap { $0 }
+        let ielts = firstNonEmptyString(in: dicts, keys: ["ieltsName", "paperName", "paper_name", "labelName"])
+        let qName = firstNonEmptyString(in: dicts, keys: ["questionName", "title"])
+        let serial = firstNonEmptyString(in: dicts, keys: ["serialNumber", "questionCode"]) ?? queryValue(in: entryUrl, keys: ["questionCode"])
+        let candidates: [String?] = [combineNameParts(ielts, qName), ielts, qName, serial]
+        for raw in candidates {
+            guard let cleaned = cleanTestNameCandidate(raw), !cleaned.isEmpty else { continue }
+            let key = CanonicalTestIdentity.parseTestHeader(from: cleaned, skill: skill).canonicalTestKey
+            if !key.isEmpty { return key }
+        }
+        return ""
+    }
+
+    private static func resolveKoolearnQuestionRoot(
+        envelope: Envelope, expectedResultKeys: Set<String> = []
+    ) -> (root: [String: Any]?, sourceUrl: String, parseSource: String) {
+        let ordered = envelope.orderedCache
+        let isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl) || envelope.identityHints.isMock
+        let routeSkill = Skill(rawValue: envelope.skillHint)
+        let expectedTestKeyHint: String = {
+            let titles: [String?] = [
+                findMockReportTestName(in: ordered), findTreeTestName(in: ordered),
+                envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle),
+            ] + envelope.identityHints.titleCandidates.map(Optional.some)
+            for raw in titles {
+                guard let cleaned = cleanTestNameCandidate(raw), !cleaned.isEmpty else { continue }
+                let key = CanonicalTestIdentity.parseTestHeader(from: cleaned, skill: routeSkill).canonicalTestKey
+                if !key.isEmpty { return key }
+            }
+            return ""
+        }()
+        typealias Candidate = (
+            dict: [String: Any], sourceUrl: String, partKey: String, partNum: Int?,
+            entryIndex: Int, orderIndex: Int, childCount: Int,
+            matchedResultKeyCount: Int, matchesRoute: Bool, canonicalTestKey: String
+        )
+        var collected: [Candidate] = []
+        var singleEntryRoots: [Int: (root: [String: Any], sourceUrl: String)] = [:]
+        var firstSingleMatch: (root: [String: Any], sourceUrl: String)?
+        var conflictingSerialFiltered = 0, skillMismatchFiltered = 0, routeConflictFiltered = 0, testMismatchFiltered = 0
         func addDiag(_ code: String, _ msg: String, _ details: [String: String]) {
             envelope.diagnostics.add(code: code, severity: "info", message: msg, details: details)
         }
+        let childMatchKeyFields = ["serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "groupId", "id"]
         func childKey(_ child: [String: Any]) -> String? {
             let qi = child.dict("questionInfo") ?? child
-            return ["serialNumber", "childQuestionCode", "questionCode", "questionId", "childQuestionId", "id"]
-                .firstMapped { (qi.nonEmpty($0) ?? child.nonEmpty($0))?.lowercased() }
+            return childMatchKeyFields.firstMapped { (qi.nonEmpty($0) ?? child.nonEmpty($0))?.lowercased() }
+        }
+        func countMatchedResultKeys(in children: [[String: Any]]) -> Int {
+            guard !expectedResultKeys.isEmpty else { return 0 }
+            var matched = 0
+            for child in children {
+                let qi = child.dict("questionInfo") ?? child
+                let hits = childMatchKeyFields.contains { f in
+                    if let k = (qi.nonEmpty(f) ?? child.nonEmpty(f))?.lowercased(), expectedResultKeys.contains(k) { return true }
+                    return false
+                }
+                if hits { matched += 1 }
+            }
+            return matched
+        }
+        func entryMatchesRoute(_ entry: CacheEntry) -> Bool {
+            (!envelope.routeResultId.isEmpty && (entry.resultId == envelope.routeResultId || entry.entityId == envelope.routeResultId))
+                || (!envelope.routeResultId2.isEmpty && (entry.resultId == envelope.routeResultId2 || entry.entityId == envelope.routeResultId2))
+                || (!envelope.routeEntityId.isEmpty && entry.entityId == envelope.routeEntityId)
+                || (!envelope.routePassageKey.isEmpty && (entry.passageKey == envelope.routePassageKey || entry.requestPassageKey == envelope.routePassageKey))
         }
         func scoredSubCount(_ children: [[String: Any]]) -> Int {
             children.reduce(0) { sum, child in
@@ -1865,21 +2135,35 @@ public enum KoolearnCaptureParser {
                   let entrySkill = inferredEntrySkill(for: dict, entryUrl: url) else { return false }
             return entrySkill.rawValue != envelope.skillHint
         }
-        func appendParts(_ partObjs: [[String: Any]], entryUrl: String, entryIdx: Int, filterSkill: Bool) -> Bool {
+        func appendParts(_ partObjs: [[String: Any]], entry: CacheEntry, entryIdx: Int, filterSkill: Bool) -> Bool {
             var anyValid = false
+            let routeHit = entryMatchesRoute(entry)
             for (partIdx, partObj) in partObjs.enumerated() {
                 let children = extractKoolearnChildren(from: partObj)
                 guard !children.isEmpty else { continue }
-                if filterSkill && skillMismatches(partObj, url: entryUrl) { skillMismatchFiltered += 1; continue }
+                if filterSkill && skillMismatches(partObj, url: entry.url) { skillMismatchFiltered += 1; continue }
+                let candTestKey = extractObjectiveCanonicalTestKey(from: partObj, entryUrl: entry.url, skill: routeSkill)
+                if !expectedTestKeyHint.isEmpty && !candTestKey.isEmpty && candTestKey != expectedTestKeyHint {
+                    testMismatchFiltered += 1
+                    continue
+                }
                 anyValid = true
-                let pNum = inferPartNumberForQuestionRoot(partObj, entryUrl: entryUrl, skillHint: envelope.skillHint) ?? min(max(partIdx + 1, 1), 4)
-                collected.append((partObj, entryUrl, "part:\(pNum)", pNum, entryIdx, entryIdx * 100 + partIdx, children.count))
+                let pNum = inferPartNumberForQuestionRoot(partObj, entryUrl: entry.url, skillHint: envelope.skillHint) ?? min(max(partIdx + 1, 1), 4)
+                let matchedKeys = countMatchedResultKeys(in: children)
+                collected.append((
+                    partObj, entry.url, "part:\(pNum)", pNum, entryIdx, entryIdx * 100 + partIdx,
+                    children.count, matchedKeys, routeHit, candTestKey
+                ))
             }
             return anyValid
         }
 
         for (entryIdx, entry) in ordered.enumerated() {
             guard isQuestionDataEndpoint(entry.lowerURL), let body = entry.bodyDict else { continue }
+            guard isEntryCompatibleForObjective(entry, envelope: envelope, isMockMultiPart: isMockMultiPart) else {
+                routeConflictFiltered += 1
+                continue
+            }
             if !isMockMultiPart && !envelope.routeSerialNumber.isEmpty {
                 let uCheck = unwrapDataObject(body), qCheck = uCheck.dict("questionInfo") ?? uCheck
                 let entryCode = (qCheck.firstStr(["serialNumber", "questionCode"]) ?? entry.query(["questionCode"]) ?? "").webLowerTrimmed
@@ -1888,8 +2172,10 @@ public enum KoolearnCaptureParser {
             if let dataArr = body.dictArray("data"), !dataArr.isEmpty {
                 let wrapped: [String: Any] = ["parts": dataArr]
                 if !extractKoolearnChildrenWithParts(from: wrapped).isEmpty {
-                    if firstSingleMatch == nil { firstSingleMatch = (wrapped, entry.url) }
-                    _ = appendParts(dataArr, entryUrl: entry.url, entryIdx: entryIdx, filterSkill: true)
+                    if appendParts(dataArr, entry: entry, entryIdx: entryIdx, filterSkill: true) {
+                        singleEntryRoots[entryIdx] = (wrapped, entry.url)
+                        if firstSingleMatch == nil { firstSingleMatch = (wrapped, entry.url) }
+                    }
                 }
                 continue
             }
@@ -1898,20 +2184,70 @@ public enum KoolearnCaptureParser {
                 ?? (extractKoolearnChildrenWithParts(from: unwrapped).isEmpty ? nil : unwrapped)
             guard let rootDict = candidateRoot else { continue }
             if skillMismatches(rootDict, url: entry.url) { skillMismatchFiltered += 1; continue }
+            let rootTestKey = extractObjectiveCanonicalTestKey(from: rootDict, entryUrl: entry.url, skill: routeSkill)
+            if !expectedTestKeyHint.isEmpty && !rootTestKey.isEmpty && rootTestKey != expectedTestKeyHint {
+                testMismatchFiltered += 1
+                continue
+            }
+            singleEntryRoots[entryIdx] = (rootDict, entry.url)
             if firstSingleMatch == nil { firstSingleMatch = (rootDict, entry.url) }
             if ["parts", "sectionList", "materials"].contains(where: { key in
-                rootDict.dictArray(key).map { $0.count >= 2 && appendParts($0, entryUrl: entry.url, entryIdx: entryIdx, filterSkill: false) } ?? false
+                rootDict.dictArray(key).map { $0.count >= 2 && appendParts($0, entry: entry, entryIdx: entryIdx, filterSkill: false) } ?? false
             }) { continue }
             let directChildren = extractKoolearnChildren(from: rootDict)
+            let effectiveChildren = directChildren.isEmpty ? extractKoolearnChildrenWithParts(from: rootDict).map(\.child) : directChildren
             let pNum = inferPartNumberForQuestionRoot(rootDict, entryUrl: entry.url, skillHint: envelope.skillHint)
-            let count = directChildren.isEmpty ? extractKoolearnChildrenWithParts(from: rootDict).count : directChildren.count
-            collected.append((rootDict, entry.url, questionRootPartKey(rootDict, entryUrl: entry.url, partNum: pNum), pNum, entryIdx, entryIdx * 100, count))
+            let matchedKeys = countMatchedResultKeys(in: effectiveChildren)
+            collected.append((
+                rootDict, entry.url, questionRootPartKey(rootDict, entryUrl: entry.url, partNum: pNum),
+                pNum, entryIdx, entryIdx * 100, effectiveChildren.count, matchedKeys, entryMatchesRoute(entry), rootTestKey
+            ))
         }
         if conflictingSerialFiltered > 0 { addDiag("filtered_conflicting_serial_question", "Filtered \(conflictingSerialFiltered) question endpoint(s) with conflicting serial number.", ["filtered_count": "\(conflictingSerialFiltered)", "route_serial": envelope.routeSerialNumber]) }
         if skillMismatchFiltered > 0 { addDiag("filtered_skill_mismatch_question", "Filtered \(skillMismatchFiltered) question root/part(s) whose skill conflicted with route skill_hint.", ["filtered_count": "\(skillMismatchFiltered)", "skill_hint": envelope.skillHint]) }
+        if routeConflictFiltered > 0 { addDiag("filtered_route_conflict_question", "Filtered \(routeConflictFiltered) question endpoint(s) whose route/entity/result conflicted with current route.", ["filtered_count": "\(routeConflictFiltered)"]) }
+        if testMismatchFiltered > 0 { addDiag("filtered_test_mismatch_question", "Filtered \(testMismatchFiltered) question root/part(s) whose canonical test conflicted with current route.", ["filtered_count": "\(testMismatchFiltered)", "expected_test_key": expectedTestKeyHint]) }
+
+        func isBetterCandidate(_ lhs: Candidate, than rhs: Candidate) -> Bool {
+            if lhs.matchedResultKeyCount != rhs.matchedResultKeyCount { return lhs.matchedResultKeyCount > rhs.matchedResultKeyCount }
+            if lhs.matchesRoute != rhs.matchesRoute { return lhs.matchesRoute }
+            if lhs.childCount != rhs.childCount { return lhs.childCount > rhs.childCount }
+            return lhs.entryIndex < rhs.entryIndex
+        }
 
         var bestByPartKey: [String: Candidate] = [:]
-        for cand in collected where (bestByPartKey[cand.partKey]?.childCount ?? -1) < cand.childCount { bestByPartKey[cand.partKey] = cand }
+        for cand in collected {
+            if let prev = bestByPartKey[cand.partKey] {
+                if isBetterCandidate(cand, than: prev) { bestByPartKey[cand.partKey] = cand }
+            } else {
+                bestByPartKey[cand.partKey] = cand
+            }
+        }
+
+        if bestByPartKey.count > 1 {
+            let hasMatchedKeys = !expectedResultKeys.isEmpty && bestByPartKey.values.contains(where: { $0.matchedResultKeyCount > 0 })
+            if hasMatchedKeys {
+                if !isMockMultiPart {
+                    bestByPartKey = bestByPartKey.filter { $0.value.matchedResultKeyCount > 0 }
+                } else {
+                    let matchedSorted = bestByPartKey.values.filter { $0.matchedResultKeyCount > 0 }.sorted(by: isBetterCandidate)
+                    let dominantKey = matchedSorted.first(where: { !$0.canonicalTestKey.isEmpty })?.canonicalTestKey ?? ""
+                    bestByPartKey = bestByPartKey.filter { _, cand in
+                        if !dominantKey.isEmpty && !cand.canonicalTestKey.isEmpty && cand.canonicalTestKey != dominantKey {
+                            return false
+                        }
+                        if cand.matchedResultKeyCount == 0 && !cand.matchesRoute && (dominantKey.isEmpty || cand.canonicalTestKey != dominantKey) {
+                            return false
+                        }
+                        return true
+                    }
+                }
+            } else if let anchor = bestByPartKey.values.sorted(by: isBetterCandidate).first, !anchor.canonicalTestKey.isEmpty {
+                bestByPartKey = bestByPartKey.filter { _, cand in
+                    cand.canonicalTestKey.isEmpty || cand.canonicalTestKey == anchor.canonicalTestKey
+                }
+            }
+        }
 
         if bestByPartKey.count > 1 && Set(bestByPartKey.values.map(\.entryIndex)).count > 1 {
             let sortedCandidates = bestByPartKey.values.sorted { lhs, rhs in
@@ -1962,6 +2298,14 @@ public enum KoolearnCaptureParser {
                 }
                 return (mergedRoot, sortedCandidates[0].sourceUrl, "api_split")
             }
+        }
+        if let bestSingle = bestByPartKey.values.sorted(by: isBetterCandidate).first {
+            if let entryRoot = singleEntryRoots[bestSingle.entryIndex],
+               Set(bestByPartKey.values.map(\.entryIndex)).count == 1
+            {
+                return (entryRoot.root, entryRoot.sourceUrl, "api_split")
+            }
+            return (bestSingle.dict, bestSingle.sourceUrl, "api_split")
         }
         if let firstSingleMatch { return (firstSingleMatch.root, firstSingleMatch.sourceUrl, "api_split") }
         for entry in ordered where entry.lowerURL.contains("/_next/data/") {
@@ -2166,8 +2510,29 @@ public enum KoolearnCaptureParser {
         return seeds
     }
 
-    private static func mergeAdditionalCachedPartMaterials(into seeds: inout [Int: PartMaterialSeed], envelope: Envelope, skill: Skill) {
-        func addSeed(_ dict: [String: Any], for part: Int) {
+    private static func mergeAdditionalCachedPartMaterials(
+        into seeds: inout [Int: PartMaterialSeed], envelope: Envelope, skill: Skill,
+        expectedTestName: String = "", allowedParts: Set<Int> = []
+    ) {
+        let isMockMultiPart = isMockMultiPartURL(envelope.sourceUrl) || envelope.identityHints.isMock || allowedParts.count > 1
+        let expectedTestKey = expectedTestName.isEmpty
+            ? ""
+            : CanonicalTestIdentity.parseTestHeader(from: expectedTestName, skill: skill).canonicalTestKey
+        func isPartCompatible(_ dict: [String: Any], entry: CacheEntry, targetPart: Int) -> Bool {
+            if let inferred = inferredEntrySkill(for: dict, entryUrl: entry.url), inferred != skill { return false }
+            if !allowedParts.isEmpty && !allowedParts.contains(targetPart) { return false }
+            if !isMockMultiPart && !envelope.routeSerialNumber.isEmpty {
+                let entryCode = (dict.firstStr(["serialNumber", "questionCode"]) ?? entry.query(["questionCode"]) ?? "").webLowerTrimmed
+                if !entryCode.isEmpty && entryCode != envelope.routeSerialNumber { return false }
+            }
+            if !expectedTestKey.isEmpty {
+                let candKey = extractObjectiveCanonicalTestKey(from: dict, entryUrl: entry.url, skill: skill)
+                if !candKey.isEmpty && candKey != expectedTestKey { return false }
+            }
+            return true
+        }
+        func addSeed(_ dict: [String: Any], entry: CacheEntry, for part: Int) {
+            guard isPartCompatible(dict, entry: entry, targetPart: part) else { return }
             upsertSeed(
                 buildPartMaterialSeed(from: dict, skill: skill, baseURL: envelope.sourceUrl, diagnostics: envelope.diagnostics),
                 for: part, into: &seeds, requireContent: true
@@ -2175,14 +2540,17 @@ public enum KoolearnCaptureParser {
         }
         for entry in envelope.orderedCache.reversed() {
             guard isQuestionDataEndpoint(entry.lowerURL), let body = entry.bodyDict else { continue }
+            guard isEntryCompatibleForObjective(entry, envelope: envelope, isMockMultiPart: isMockMultiPart) else { continue }
             if let dataArr = body.dictArray("data") {
                 for (idx, partObj) in dataArr.enumerated() {
-                    addSeed(partObj, for: resolvePartNumber(from: partObj, fallbackIndex: idx + 1))
+                    addSeed(partObj, entry: entry, for: resolvePartNumber(from: partObj, fallbackIndex: idx + 1))
                 }
             } else {
                 let unwrapped = unwrapDataObject(body)
                 let cand = unwrapped.dict("questionInfo") ?? unwrapped
-                if let inferredPart = inferSingleSectionPart(from: cand, skill: skill) { addSeed(cand, for: inferredPart) }
+                if let inferredPart = inferSingleSectionPart(from: cand, skill: skill) {
+                    addSeed(cand, entry: entry, for: inferredPart)
+                }
             }
         }
     }
@@ -2761,26 +3129,49 @@ public enum KoolearnCaptureParser {
         }
     }
 
-    private static func parseSingleSkillPassageKey(_ key: String) -> (skill: String, kind: String, id: String)? {
+    private static func parsePassageKey(_ key: String) -> (skill: String, kind: String, id: String)? {
         let parts = key.webLowerTrimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count >= 2, ["listen", "read", "write", "speak"].contains(parts[0]) else { return nil }
+        guard parts.count >= 2, ["listen", "read", "write", "speak", "mock", "newmock", "paper"].contains(parts[0]) else { return nil }
         return parts.count == 2 ? (parts[0], "entity", parts[1]) : (parts[0], parts[1], parts[2...].joined(separator: ":"))
     }
 
-    private static func passageKeysConflict(_ routeKey: String, _ entryKey: String) -> Bool {
+    private static func isMockPassageSkill(_ skill: String) -> Bool {
+        skill == "mock" || skill == "newmock" || skill == "paper"
+    }
+
+    private static func passageSkillsCompatible(_ lhs: String, _ rhs: String) -> Bool {
+        lhs == rhs || isMockPassageSkill(lhs) || isMockPassageSkill(rhs)
+    }
+
+    private static func passageKeysConflict(
+        _ routeKey: String, _ entryKey: String, allowDifferentEntityWhenMock: Bool = false
+    ) -> Bool {
         guard !routeKey.isEmpty, !entryKey.isEmpty, routeKey != entryKey,
-              let r = parseSingleSkillPassageKey(routeKey), let e = parseSingleSkillPassageKey(entryKey) else { return false }
-        return r.skill != e.skill || (r.kind == "entity" && e.kind == "entity" && !r.id.isEmpty && !e.id.isEmpty && r.id != e.id)
+              let r = parsePassageKey(routeKey), let e = parsePassageKey(entryKey) else { return false }
+        if !passageSkillsCompatible(r.skill, e.skill) { return true }
+        if r.kind == e.kind && !r.id.isEmpty && !e.id.isEmpty && r.id != e.id {
+            if r.kind == "result" || r.kind == "report" { return true }
+            if r.kind == "entity" {
+                if allowDifferentEntityWhenMock && (isMockPassageSkill(r.skill) != isMockPassageSkill(e.skill)) {
+                    return false
+                }
+                return true
+            }
+        }
+        return false
     }
 
     private static func computeRouteOrderedCache(
-        sourceUrl: String, routePassageKey: String, routeEntityId: String, routeResultId: String, networkCache: [CacheEntry]
+        sourceUrl: String, routePassageKey: String, routeEntityId: String, routeResultId: String,
+        routeResultId2: String = "", isMockHint: Bool = false, networkCache: [CacheEntry]
     ) -> [CacheEntry] {
-        let isMockMultiPart = isMockMultiPartURL(sourceUrl)
+        let isMockMultiPart = isMockMultiPartURL(sourceUrl) || isMockHint
         let isSpeakingPart23 = urlPathComponent(from: sourceUrl).lowercased().contains("/speak")
             && queryValue(in: sourceUrl, keys: ["type"])?.lowercased() == "part23"
         let isMultiEntity = isMockMultiPart || isSpeakingPart23
-        let routeResultId2 = queryValue(in: sourceUrl, keys: ["test2", "resultId2", "testResultId2"])?.webLowerTrimmed ?? ""
+        let effectiveResultId2 = !routeResultId2.isEmpty
+            ? routeResultId2
+            : (queryValue(in: sourceUrl, keys: ["test2", "resultId2", "testResultId2"])?.webLowerTrimmed ?? "")
         var exactMatches: [CacheEntry] = []
         var compatibleMatches: [CacheEntry] = []
 
@@ -2791,26 +3182,30 @@ public enum KoolearnCaptureParser {
                 let isRouteBound = lowerUrl.contains("submitoralanswer")
                     || lowerUrl.contains("recordingwall/") || lowerUrl.contains("orderquestionlist")
                 if isRouteBound && passageKeysConflict(routePassageKey, entry.passageKey) { continue }
-            } else if !isMockMultiPart && passageKeysConflict(routePassageKey, entry.passageKey) { continue }
+            } else {
+                if passageKeysConflict(routePassageKey, entry.requestPassageKey, allowDifferentEntityWhenMock: isMockMultiPart) { continue }
+                if passageKeysConflict(routePassageKey, entry.passageKey, allowDifferentEntityWhenMock: isMockMultiPart) { continue }
+            }
 
             let matchesRouteResult = (!routeResultId.isEmpty && entry.resultId == routeResultId)
-                || (!routeResultId2.isEmpty && entry.resultId == routeResultId2)
-            if !isSpeakingPart23 && (!routeResultId.isEmpty || !routeResultId2.isEmpty)
+                || (!effectiveResultId2.isEmpty && entry.resultId == effectiveResultId2)
+            let entryEntityMatchesResult = (!routeResultId.isEmpty && entry.entityId == routeResultId)
+                || (!effectiveResultId2.isEmpty && entry.entityId == effectiveResultId2)
+            if !isSpeakingPart23 && (!routeResultId.isEmpty || !effectiveResultId2.isEmpty)
                 && !entry.resultId.isEmpty && !matchesRouteResult { continue }
-            if !isMultiEntity && !routeEntityId.isEmpty && !entry.entityId.isEmpty && entry.entityId != routeEntityId {
-                let isCrossNamespace = (routeEntityId.allSatisfy(\.isNumber) != entry.entityId.allSatisfy(\.isNumber))
-                    && (entry.entityId.contains("ielts") || entry.entityId.contains("_")
-                        || routeEntityId.contains("ielts") || routeEntityId.contains("_"))
-                if !isCrossNamespace { continue }
+            if !isMultiEntity && !routeEntityId.isEmpty && !entry.entityId.isEmpty
+                && entry.entityId != routeEntityId && !entryEntityMatchesResult
+            {
+                if !isCrossNamespaceEntityPair(routeEntityId, entry.entityId) { continue }
             }
             if lowerUrl.contains("/_next/data/") && !routePassageKey.isEmpty
                 && !entry.passageKey.isEmpty && entry.passageKey != routePassageKey { continue }
             if !isSpeakingPart23 && !routeResultId.isEmpty, let bodyDict = entry.bodyDict {
                 let ridKeys = ["testResultId", "test_result_id", "resultId", "result_id"]
                 if let bodyRid = firstNonEmptyString(in: [unwrapDataObject(bodyDict), bodyDict], keys: ridKeys)?.lowercased(),
-                   bodyRid != routeResultId && (routeResultId2.isEmpty || bodyRid != routeResultId2) { continue }
+                   bodyRid != routeResultId && (effectiveResultId2.isEmpty || bodyRid != effectiveResultId2) { continue }
             }
-            let isExact = matchesRouteResult
+            let isExact = matchesRouteResult || entryEntityMatchesResult
                 || (!routeEntityId.isEmpty && entry.entityId == routeEntityId)
                 || (!routePassageKey.isEmpty && entry.passageKey == routePassageKey)
             if isExact { exactMatches.append(entry) } else { compatibleMatches.append(entry) }
@@ -2818,21 +3213,48 @@ public enum KoolearnCaptureParser {
         return exactMatches + compatibleMatches
     }
 
-    private static func resolveCaptureFingerprint(envelope: Envelope, skillTag: String, fallbackSeed: String) -> String {
+    private static func qualifyWritingFingerprint(_ base: String, qualifier: String) -> String {
+        guard !qualifier.isEmpty else { return base }
+        let parts = base.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 4, parts[0].lowercased() == "koolearn", parts[1].lowercased() == "writing" else {
+            return base
+        }
+        return "\(parts[0]):\(parts[1]):\(parts[2]):\(parts[3])\(qualifier)"
+    }
+
+    private static func resolveCaptureFingerprint(
+        envelope: Envelope, skillTag: String, fallbackSeed: String,
+        writingTaskType: WritingTaskType? = nil, isMockWriting: Bool = false
+    ) -> String {
         let explicit = envelope.sourceFingerprint.webTrimmed
         let lowerExplicit = explicit.lowercased()
         let isExplicitHash = lowerExplicit.contains(":hash:")
-        if !explicit.isEmpty && !isExplicitHash { return explicit }
+        let effectiveMockWriting = skillTag == "writing"
+            && (isMockWriting || CanonicalTestIdentity.isMockWriting(isMockHint: envelope.identityHints.isMock, sourceUrl: envelope.sourceUrl, captureFingerprint: explicit))
         let writingQual: String = {
-            guard skillTag == "writing", !explicit.isEmpty else { return "" }
-            let parts = explicit.split(separator: ":", omittingEmptySubsequences: false)
-            if parts.count >= 5 {
-                let tail = parts[4...].joined(separator: ":")
-                if tail == "task1" || tail == "task2" || tail.hasPrefix("q:") { return ":\(tail)" }
+            guard skillTag == "writing" else { return "" }
+            if let task = writingTaskType {
+                return effectiveMockWriting ? ":mock:\(task.rawValue)" : ":\(task.rawValue)"
             }
-            return ""
+            if !explicit.isEmpty {
+                let parts = explicit.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                if parts.count >= 5 {
+                    let tail = parts[4...].joined(separator: ":")
+                    if tail == "mock:task1" || tail == "mock:task2" || tail.hasPrefix("mock:q:") || tail == "mock" {
+                        return ":\(tail)"
+                    }
+                    if tail == "task1" || tail == "task2" || tail.hasPrefix("q:") {
+                        return effectiveMockWriting ? ":mock:\(tail)" : ":\(tail)"
+                    }
+                }
+            }
+            return effectiveMockWriting ? ":mock" : ""
         }()
-        if let id = queryValue(in: envelope.sourceUrl, keys: resultIdQueryKeys) {
+        if !explicit.isEmpty && !isExplicitHash {
+            return skillTag == "writing" ? qualifyWritingFingerprint(explicit, qualifier: writingQual) : explicit
+        }
+        if let id = queryValue(in: envelope.sourceUrl, keys: resultIdQueryKeys),
+           !nonEntityRouteSlugs.contains(id.lowercased()) {
             return "koolearn:\(skillTag):result:\(id)\(writingQual)"
         }
         let urlPath = urlPathComponent(from: envelope.sourceUrl)
@@ -2845,12 +3267,11 @@ public enum KoolearnCaptureParser {
            !pathID.isEmpty, !nonEntityRouteSlugs.contains(pathID.lowercased()) {
             return "koolearn:\(skillTag):result:\(pathID)"
         }
-        let isMockWriting = skillTag == "writing" && isMockMultiPartURL(envelope.sourceUrl)
         for entry in envelope.orderedCache {
             if skillTag == "writing" {
                 let u = entry.lowerURL
                 if u.contains("gettestresultinfobyresultid") || u.contains("listtestresult") { continue }
-                let allowed = isMockWriting || isWritingNoteEndpoint(u) || u.contains("writemodelessay")
+                let allowed = effectiveMockWriting || isWritingNoteEndpoint(u) || u.contains("writemodelessay")
                     || u.contains("getmockreport") || u.contains("/write/") || u.contains("/writing/")
                 if !allowed { continue }
             }
@@ -2860,14 +3281,17 @@ public enum KoolearnCaptureParser {
                     return "koolearn:\(skillTag):result:\(id)\(writingQual)"
                 }
                 if let noteID = firstNonEmptyString(in: dicts, keys: ["writingNoteId", "writing_note_id"]) {
-                    return "koolearn:\(skillTag):note:\(noteID)"
+                    return "koolearn:\(skillTag):note:\(noteID)\(writingQual)"
                 }
             }
             if let apiID = entry.query(bodyResultIdKeys) {
                 return "koolearn:\(skillTag):result:\(apiID)\(writingQual)"
             }
         }
-        return explicit.isEmpty ? "koolearn:\(skillTag):hash:\(CaptureCanonicalIdentity.fnv1a64Hex(fallbackSeed))" : explicit
+        if explicit.isEmpty {
+            return "koolearn:\(skillTag):hash:\(CaptureCanonicalIdentity.fnv1a64Hex(fallbackSeed))\(writingQual)"
+        }
+        return skillTag == "writing" ? qualifyWritingFingerprint(explicit, qualifier: writingQual) : explicit
     }
 
     private static func urlPathComponent(from rawURL: String) -> String {
@@ -2974,7 +3398,8 @@ public enum KoolearnCaptureParser {
     }
 
     private static func inferWritingTaskType(
-        explicit: String?, testName: String, promptText: String, sourceUrl: String, imageUrl: String
+        explicit: String?, testName: String, promptText: String, sourceUrl: String, imageUrl: String,
+        identityHintTaskType: String = ""
     ) -> WritingTaskType {
         if let exp = explicit?.webLowerTrimmed {
             if ["task1", "task 1", "1"].contains(exp) { return .task1 }
@@ -2983,6 +3408,9 @@ public enum KoolearnCaptureParser {
         let combined = "\(testName) \(sourceUrl)".lowercased()
         if combined.contains("task 1") || combined.contains("task1") || combined.contains("小作文") { return .task1 }
         if combined.contains("task 2") || combined.contains("task2") || combined.contains("大作文") { return .task2 }
+        let hint = identityHintTaskType.webLowerTrimmed
+        if hint == "task1" { return .task1 }
+        if hint == "task2" { return .task2 }
         let lp = promptText.lowercased()
         return (lp.contains("20 minutes") || lp.contains("at least 150 words") || !imageUrl.isEmpty) ? .task1 : .task2
     }

@@ -252,10 +252,14 @@ public final class KoolearnWebController: ObservableObject {
     public var onAutoCaptureDetectedWithContext: ((CaptureDraft, String, CaptureRunContext) -> Void)?
     public var onAutoCaptureFailed: ((AutoCaptureFailureEvent) -> Void)?
     public var onExplicitReload: (() -> Void)?
+    public var onExplicitReloadRoute: ((_ url: URL?, _ routeKey: String) -> Void)?
     public var onQuickSaveSelection: ((SelectionClipDraft) -> Void)?
     public var onHighlightStatusChanged: ((String) -> Void)?
     public var onHighlightActionFailed: ((String) -> Void)?
     public var onPresentLocalDictionaryLookup: ((_ term: String, _ anchorRect: NSRect, _ positioningView: NSView) -> Void)?
+
+    public var currentCanonicalRouteKey: String { Self.canonicalRouteKey(for: webView?.url ?? currentURL) }
+    public static func canonicalRouteKey(for url: URL?) -> String { canonicalPrefetchRouteKey(for: url) }
 
     @Published public var pageZoom: Double {
         didSet {
@@ -282,9 +286,42 @@ public final class KoolearnWebController: ObservableObject {
     )
 
     private struct RecentAutoCaptureReceipt {
-        let canonicalKey, fingerprint, contentDigest: String
-        let richnessScore, partCount, questionCount: Int
+        let canonicalKey, canonicalCompositeKey, authoritativeKey, fingerprint, routeKey, sourceEntityId, contentDigest: String
+        let seenDigests: Set<String>
+        let richnessScore, richnessTier, partCount, questionCount: Int
+        let partSet, questionNumbers: Set<Int>
         let isWriting, isSpeaking: Bool
+        let recordedSpeakingCount: Int
+        let speakingQuestionKeys: Set<String>
+
+        func merged(with newer: RecentAutoCaptureReceipt) -> RecentAutoCaptureReceipt {
+            let unionParts = partSet.union(newer.partSet)
+            let unionQs = questionNumbers.union(newer.questionNumbers)
+            let unionSpeakingKeys = speakingQuestionKeys.union(newer.speakingQuestionKeys)
+            var unionDigests = seenDigests
+            if !newer.contentDigest.isEmpty { unionDigests.insert(newer.contentDigest) }
+            if unionDigests.count > 16 { unionDigests = [newer.contentDigest].filter { !$0.isEmpty }.reduce(into: Set<String>()) { $0.insert($1) } }
+            return RecentAutoCaptureReceipt(
+                canonicalKey: newer.canonicalKey,
+                canonicalCompositeKey: newer.canonicalCompositeKey.isEmpty ? canonicalCompositeKey : newer.canonicalCompositeKey,
+                authoritativeKey: newer.authoritativeKey.isEmpty ? authoritativeKey : newer.authoritativeKey,
+                fingerprint: newer.fingerprint,
+                routeKey: newer.routeKey.isEmpty ? routeKey : newer.routeKey,
+                sourceEntityId: newer.sourceEntityId.isEmpty ? sourceEntityId : newer.sourceEntityId,
+                contentDigest: newer.contentDigest,
+                seenDigests: unionDigests,
+                richnessScore: max(richnessScore, newer.richnessScore),
+                richnessTier: max(richnessTier, newer.richnessTier),
+                partCount: max(partCount, max(newer.partCount, unionParts.count)),
+                questionCount: max(questionCount, max(newer.questionCount, unionQs.count)),
+                partSet: unionParts,
+                questionNumbers: unionQs,
+                isWriting: newer.isWriting,
+                isSpeaking: newer.isSpeaking,
+                recordedSpeakingCount: max(recordedSpeakingCount, newer.recordedSpeakingCount),
+                speakingQuestionKeys: unionSpeakingKeys
+            )
+        }
     }
 
     private let userDefaults: UserDefaults
@@ -381,13 +418,97 @@ public final class KoolearnWebController: ObservableObject {
         }
     }
 
+    private static func stripSpeakingLegacyDateSuffix(_ fingerprint: String) -> String {
+        let trimmed = fingerprint.webTrimmed
+        guard trimmed.lowercased().hasPrefix("koolearn:speaking:") else { return trimmed }
+        let parts = trimmed.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 5, parts[4].count == 10 else { return trimmed }
+        let b = Array(parts[4].utf8)
+        let isDate = b[4] == 0x2D && b[7] == 0x2D
+            && [0, 1, 2, 3, 5, 6, 8, 9].allSatisfy { (0x30...0x39).contains(b[$0]) }
+        return isDate ? parts[0...3].joined(separator: ":") : trimmed
+    }
+
+    private static func preParseTaskKey(forExplicitFingerprint explicitFingerprint: String, generation: UInt64) -> String {
+        let trimmed = explicitFingerprint.webTrimmed
+        guard !trimmed.isEmpty else { return "__anonymous:\(generation)" }
+        let cleaned = stripSpeakingLegacyDateSuffix(trimmed)
+        let normFp = CaptureCanonicalIdentity.normalizeFingerprint(cleaned)
+        if let alias = CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: normFp) {
+            if alias.hasPrefix("writing:") {
+                let parts = normFp.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+                if parts.count > 4 {
+                    let tail = parts[4...]
+                    let hasMock = tail.contains("mock")
+                    var qQual = ""
+                    if let qIdx = tail.firstIndex(of: "q"), qIdx + 1 < parts.endIndex {
+                        qQual = "q:\(parts[qIdx + 1])"
+                    }
+                    if hasMock && !qQual.isEmpty { return "\(alias)|mock:\(qQual)" }
+                    if hasMock { return "\(alias)|mock" }
+                    if !qQual.isEmpty { return "\(alias)|\(qQual)" }
+                }
+            }
+            return alias
+        }
+        return normFp
+    }
+
+    private static func canonicalDedupKey(for identity: CaptureCanonicalIdentity, draft: CaptureDraft) -> String {
+        if let authKey = identity.authoritativeRecordKey, !authKey.isEmpty {
+            if case .writing = draft {
+                return identity.canonicalUnitKey.isEmpty ? authKey : "\(authKey)|\(identity.canonicalUnitKey)"
+            }
+            return authKey
+        }
+        if !identity.canonicalCompositeKey.isEmpty { return identity.canonicalCompositeKey }
+        if !identity.canonicalFingerprint.isEmpty { return identity.canonicalFingerprint }
+        return ""
+    }
+
     private func invalidateRecentAutoCapture(forFingerprint fingerprint: String) {
-        let normFp = CaptureCanonicalIdentity.normalizeFingerprint(fingerprint)
-        let alias = CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: fingerprint)
+        let cleaned = Self.stripSpeakingLegacyDateSuffix(fingerprint)
+        let normFp = CaptureCanonicalIdentity.normalizeFingerprint(cleaned)
+        let alias = CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: normFp)
+        let preKey = Self.preParseTaskKey(forExplicitFingerprint: fingerprint, generation: 0)
         let toRemove = Set(recentAutoCaptureByCanonicalKey.compactMap { key, val -> String? in
-            if key == alias || key == normFp || val.fingerprint == fingerprint
-                || CaptureCanonicalIdentity.normalizeFingerprint(val.fingerprint) == normFp
-                || (alias != nil && CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: val.fingerprint) == alias) { return key }
+            let valCleaned = Self.stripSpeakingLegacyDateSuffix(val.fingerprint)
+            let valNorm = CaptureCanonicalIdentity.normalizeFingerprint(valCleaned)
+            if key == alias || key == normFp || key == preKey || val.fingerprint == fingerprint || valNorm == normFp
+                || (!val.canonicalCompositeKey.isEmpty && (val.canonicalCompositeKey == fingerprint || val.canonicalCompositeKey == preKey))
+                || (alias != nil && (val.authoritativeKey == alias || key.hasPrefix("\(alias!)|") || CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: valNorm) == alias))
+            { return key }
+            return nil
+        })
+        guard !toRemove.isEmpty else { return }
+        toRemove.forEach { recentAutoCaptureByCanonicalKey.removeValue(forKey: $0) }
+        recentAutoCaptureOrder.removeAll { toRemove.contains($0) }
+    }
+
+    public func invalidateRecentAutoCapture(forCanonicalKey canonicalKey: String) {
+        let trimmed = canonicalKey.webTrimmed
+        guard !trimmed.isEmpty else { return }
+        let toRemove = Set(recentAutoCaptureByCanonicalKey.compactMap { key, val -> String? in
+            (key == trimmed || val.canonicalCompositeKey == trimmed || val.authoritativeKey == trimmed) ? key : nil
+        })
+        guard !toRemove.isEmpty else { return }
+        toRemove.forEach { recentAutoCaptureByCanonicalKey.removeValue(forKey: $0) }
+        recentAutoCaptureOrder.removeAll { toRemove.contains($0) }
+    }
+
+    private func invalidateRecentAutoCapture(forRouteURL url: URL?) {
+        guard let url else {
+            clearRecentAutoCaptureCache()
+            return
+        }
+        let routeKey = Self.canonicalPrefetchRouteKey(for: url)
+        let urlAuthId = CaptureCanonicalIdentity.authoritativeIdFromURL(url.absoluteString)
+        let toRemove = Set(recentAutoCaptureByCanonicalKey.compactMap { key, val -> String? in
+            if val.routeKey.isEmpty || (!routeKey.isEmpty && val.routeKey == routeKey) { return key }
+            if let urlAuthId, !urlAuthId.isEmpty {
+                let needle = ":rec:\(urlAuthId)"
+                if val.authoritativeKey.contains(needle) || key.contains(needle) { return key }
+            }
             return nil
         })
         guard !toRemove.isEmpty else { return }
@@ -457,12 +578,15 @@ public final class KoolearnWebController: ObservableObject {
     public func goForward() { navigateHistory(action: "go_forward", forward: true) }
 
     public func reload() {
+        let reloadURL = webView?.url ?? currentURL
+        let reloadRouteKey = Self.canonicalPrefetchRouteKey(for: reloadURL)
         webProcessTerminatedNeedsManualReload = false
         didLastNavigationFail = false
-        clearRecentAutoCaptureCache()
+        invalidateRecentAutoCapture(forRouteURL: reloadURL)
         resetNavigationState(reason: "reload")
-        recordPracticeNavEvent(action: "reload", url: webView?.url ?? currentURL, tab: activeTab)
+        recordPracticeNavEvent(action: "reload", url: reloadURL, tab: activeTab)
         onExplicitReload?()
+        onExplicitReloadRoute?(reloadURL, reloadRouteKey)
         if let webView, webView.url != nil { webView.reload() } else {
             load(url: pendingURL ?? activeTab.url)
         }
@@ -542,6 +666,46 @@ public final class KoolearnWebController: ObservableObject {
     })();
     """
 
+    private static let prunePurifierOnlyCachesScript = """
+    (() => {
+      const out = { skipped_bridge_cache_prune: true };
+      try {
+        const b = window.__ieltsWorkbenchBridge;
+        if (typeof b?.getCacheStats === "function") {
+          const stats = b.getCacheStats();
+          out.cache_before = stats;
+          out.cache_after = stats;
+        }
+      } catch (_) {}
+      try {
+        window.__ieltsWorkbenchPrunePurifierCaches?.();
+        const p = typeof window.__ieltsWorkbenchGetPurifierStats === "function" ? window.__ieltsWorkbenchGetPurifierStats() : window.__ieltsWbPurifierStats;
+        if (p && typeof p === "object") out.purifier = {
+          totalRuns: Number(p.totalRuns || 0), fullScans: Number(p.fullScans || 0), incrementalScans: Number(p.incrementalScans || 0),
+          observerCallbacks: Number(p.observerCallbacks || 0), totalRunMs: Math.round(Number(p.totalRunMs || 0) * 100) / 100,
+          pausedSwipersCount: Number(p.pausedSwipersCount || 0), errors: Number(p.errors || 0), lastError: String(p.lastError || "").slice(0, 120)
+        };
+      } catch (_) {}
+      try { if (typeof window.__ieltsWorkbenchDomObserver?.getStats === "function") out.dom_observer = window.__ieltsWorkbenchDomObserver.getStats(); } catch (_) {}
+      return JSON.stringify(out);
+    })();
+    """
+
+    private static func isMockOrMultiPartPracticeURL(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        let path = url.path.lowercased()
+        if path.contains("/mock") || path.contains("/newmock") || path.contains("/paper") || path.contains("/analysis/") {
+            return true
+        }
+        if path.contains("/speak"), let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+           let typeVal = comps.queryItems?.first(where: { $0.name.caseInsensitiveCompare("type") == .orderedSame })?.value,
+           typeVal.webLowerTrimmed == "part23"
+        {
+            return true
+        }
+        return false
+    }
+
     public func handleMemoryPressure() {
         cancelSurfaceLeaveMemoryTrim()
         lastAutoCapturePayloadForFailure = nil
@@ -567,15 +731,21 @@ public final class KoolearnWebController: ObservableObject {
             let now = ProcessInfo.processInfo.systemUptime
             guard (now - self.lastSurfaceLeaveMemoryTrimUptime) >= 15.0 else { return }
             self.lastSurfaceLeaveMemoryTrimUptime = now
-            KoolearnMediaDownloader.clearResolvedURLCache()
             let activeURL = webView.url ?? self.currentURL
+            let preserveMockBridgeCaches = Self.isMockOrMultiPartPracticeURL(activeURL)
+                || !self.activeAutoCaptureParseTasks.isEmpty
+            if !preserveMockBridgeCaches { KoolearnMediaDownloader.clearResolvedURLCache() }
+            let script = preserveMockBridgeCaches ? Self.prunePurifierOnlyCachesScript : Self.pruneTransientJSCachesScript
             do {
-                let rawStats = try await webView.evaluateJavaScript(Self.pruneTransientJSCachesScript)
-                self.recordWebRuntimeTelemetry(trigger: "surface_leave", rawResult: rawStats, error: nil, url: activeURL)
+                let rawStats = try await webView.evaluateJavaScript(script)
+                self.recordWebRuntimeTelemetry(
+                    trigger: preserveMockBridgeCaches ? "surface_leave_mock_preserved" : "surface_leave",
+                    rawResult: rawStats, error: nil, url: activeURL
+                )
             } catch {
                 self.recordWebRuntimeTelemetry(trigger: "surface_leave", rawResult: nil, error: error, url: activeURL)
             }
-            guard !Task.isCancelled, !self.isPracticeSurfaceVisible else { return }
+            guard !Task.isCancelled, !self.isPracticeSurfaceVisible, !preserveMockBridgeCaches else { return }
             await WKWebsiteDataStore.default().removeData(ofTypes: [WKWebsiteDataTypeMemoryCache], modifiedSince: .distantPast)
         }
     }
@@ -781,6 +951,7 @@ public final class KoolearnWebController: ObservableObject {
         onAutoCaptureDetectedWithContext = nil
         onAutoCaptureFailed = nil
         onExplicitReload = nil
+        onExplicitReloadRoute = nil
         onPresentLocalDictionaryLookup = nil
         teardownBox.clearAndCancelTasks()
     }
@@ -1226,7 +1397,8 @@ public final class KoolearnWebController: ObservableObject {
     public static func isAutoCaptureResultURL(_ url: URL?) -> Bool {
         guard let url, isAllowedPracticeURL(url) else { return false }
         let s = url.path.lowercased().split(separator: "/")
-        guard !s.isEmpty, !(s.count >= 2 && s[0] == "ielts" && s[1] == "practice"), !s.contains("end"),
+        guard !s.isEmpty, !(s.count >= 2 && s[0] == "ielts" && ["practice", "my", "user", "account", "history", "record", "records"].contains(s[1])),
+              !s.contains("end"), !s.contains("list"), !s.contains("history"), !s.contains("records"),
               !(s.count >= 3 && s[0] == "ielts" && ["mock", "newmock", "paper"].contains(s[1]) && s[2] == "result")
         else { return false }
         return s.contains("result") || s.contains("analysis") || s.contains("report")
@@ -1814,11 +1986,7 @@ public final class KoolearnWebController: ObservableObject {
         lastAutoCapturePayloadForFailure = (currentRouteKey, explicitFingerprint, payloadData)
         autoCaptureParseGeneration &+= 1
         let generation = autoCaptureParseGeneration
-        let taskKey: String = {
-            guard !explicitFingerprint.isEmpty else { return "__anonymous:\(generation)" }
-            return CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: explicitFingerprint)
-                ?? CaptureCanonicalIdentity.normalizeFingerprint(explicitFingerprint)
-        }()
+        let taskKey = Self.preParseTaskKey(forExplicitFingerprint: explicitFingerprint, generation: generation)
         cancelAutoCaptureParseTask(forKey: taskKey, notifyIncomplete: false, reason: "superseded_by_newer_payload")
         activeAutoCaptureParseMeta[taskKey] = (
             generation, runId, fallbackSourceUrl, explicitFingerprint, payloadData.count, "auto_capture",
@@ -1903,11 +2071,22 @@ public final class KoolearnWebController: ObservableObject {
             _ = traceSpan?.end(status: .error, attributes: ["error_code": parseResult.errorCode ?? "invalid_json"])
             return notifyIncompleteIfNeeded(resolvedOuterFp)
         }
-        let info: (title: String, skillHint: String, kindLabel: String, partCount: Int, questionCount: Int)
+        let info: (
+            title: String, skillHint: String, kindLabel: String, partCount: Int, questionCount: Int,
+            partSet: Set<Int>, questionNumbers: Set<Int>, recordedSpeakingCount: Int, speakingQuestionKeys: Set<String>
+        )
         switch parseResult.draft {
-        case .objectiveTest(let o): info = (o.testName, o.skill.rawValue, "objective", Set(o.items.map(\.part)).count, o.items.count)
-        case .writing(let w): info = (w.testName, "writing", "writing", 1, 1)
-        case .speaking(let s): info = (s.topicTitle, "speaking", "speaking", Set(s.questions.map(\.part)).count, s.questions.count)
+        case .objectiveTest(let o):
+            let pSet = Set(o.items.map(\.part).filter { $0 > 0 })
+            let qSet = Set(o.items.map(\.qNum).filter { $0 > 0 })
+            info = (o.testName, o.skill.rawValue, "objective", pSet.count, o.items.count, pSet, qSet, 0, [])
+        case .writing(let w):
+            info = (w.testName, "writing", "writing", 1, 1, [], [], 0, [])
+        case .speaking(let s):
+            let pSet = Set(s.questions.map(\.part).filter { (1...3).contains($0) })
+            let recKeys = Set(s.questions.filter(\.hasUserAudio).map(\.normalizedMergeKey))
+            let allKeys = recKeys.isEmpty ? Set(s.questions.map(\.normalizedMergeKey)) : recKeys
+            info = (s.topicTitle, "speaking", "speaking", pSet.count, s.questions.count, pSet, [], s.recordedQuestionCount, allKeys)
         case .snapshot(let snapshot):
             let audit = CaptureQualityAuditor.auditSnapshot(snapshot, richnessBefore: nil)
             let anomalies = KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: parseResult.diagnostics)
@@ -1952,37 +2131,99 @@ public final class KoolearnWebController: ObservableObject {
         let dedupStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let identity = parseResult.canonicalIdentity
             ?? CaptureCanonicalIdentity.compute(for: parseResult.draft, normalizeHost: WebSharedJSON.canonicalPracticeHost)
-        let canonicalDedupKey = identity.authoritativeRecordKey
-            ?? (!identity.contentDigest.isEmpty ? "digest:\(identity.canonicalTestKey):\(identity.contentDigest)" : identity.canonicalFingerprint)
+        let canonicalDedupKey = Self.canonicalDedupKey(for: identity, draft: parseResult.draft)
         let audit = CaptureQualityAuditor.audit(draft: parseResult.draft, richnessBefore: nil)
+        let initialDigests: Set<String> = identity.contentDigest.isEmpty ? [] : [identity.contentDigest]
         let receipt = RecentAutoCaptureReceipt(
-            canonicalKey: canonicalDedupKey, fingerprint: resolvedFp, contentDigest: identity.contentDigest,
-            richnessScore: audit.richnessScore, partCount: info.partCount, questionCount: info.questionCount,
-            isWriting: info.kindLabel == "writing", isSpeaking: info.kindLabel == "speaking"
+            canonicalKey: canonicalDedupKey,
+            canonicalCompositeKey: identity.canonicalCompositeKey,
+            authoritativeKey: identity.authoritativeRecordKey ?? "",
+            fingerprint: resolvedFp,
+            routeKey: routeKey,
+            sourceEntityId: identity.sourceEntityId,
+            contentDigest: identity.contentDigest,
+            seenDigests: initialDigests,
+            richnessScore: audit.richnessScore,
+            richnessTier: audit.richnessTier,
+            partCount: info.partCount,
+            questionCount: info.questionCount,
+            partSet: info.partSet,
+            questionNumbers: info.questionNumbers,
+            isWriting: info.kindLabel == "writing",
+            isSpeaking: info.kindLabel == "speaking",
+            recordedSpeakingCount: info.recordedSpeakingCount,
+            speakingQuestionKeys: info.speakingQuestionKeys
         )
         let previousReceipt = canonicalDedupKey.isEmpty ? nil : recentAutoCaptureByCanonicalKey[canonicalDedupKey]
         let isSuppressedDuplicate: Bool
         let dedupOutcome: ObsDedupOutcome
         let dedupMatchKind: String
+        let receiptToStore: RecentAutoCaptureReceipt
         if let prev = previousReceipt {
-            let isRicherOrChanged = receipt.richnessScore > prev.richnessScore
-                || ((receipt.isWriting || receipt.isSpeaking) && receipt.contentDigest != prev.contentDigest)
-                || (!receipt.isWriting && (receipt.partCount > prev.partCount || receipt.questionCount > prev.questionCount))
+            let hasNewDigest = !receipt.contentDigest.isEmpty && !prev.seenDigests.contains(receipt.contentDigest)
+            let isRicherOrChanged: Bool
+            let isLowerQuality: Bool
+            if receipt.isSpeaking {
+                let hasNewSpeakingTurn = !receipt.speakingQuestionKeys.isEmpty
+                    && !receipt.speakingQuestionKeys.isSubset(of: prev.speakingQuestionKeys)
+                let hasNewParts = !receipt.partSet.isEmpty && !receipt.partSet.isSubset(of: prev.partSet)
+                isLowerQuality = !hasNewSpeakingTurn && !hasNewParts && (
+                    receipt.richnessScore < prev.richnessScore
+                        || receipt.richnessTier < prev.richnessTier
+                        || receipt.recordedSpeakingCount < prev.recordedSpeakingCount
+                        || receipt.questionCount < prev.questionCount
+                        || receipt.partCount < prev.partCount
+                )
+                isRicherOrChanged = !isLowerQuality && (
+                    receipt.richnessScore > prev.richnessScore
+                        || receipt.richnessTier > prev.richnessTier
+                        || receipt.recordedSpeakingCount > prev.recordedSpeakingCount
+                        || receipt.questionCount > prev.questionCount
+                        || hasNewSpeakingTurn || hasNewParts || hasNewDigest
+                )
+            } else if receipt.isWriting {
+                isLowerQuality = receipt.richnessTier < prev.richnessTier
+                    || (!hasNewDigest && receipt.richnessScore < prev.richnessScore)
+                isRicherOrChanged = !isLowerQuality && (
+                    receipt.richnessScore > prev.richnessScore
+                        || receipt.richnessTier > prev.richnessTier
+                        || hasNewDigest
+                )
+            } else {
+                let hasNewParts = !receipt.partSet.isEmpty && !receipt.partSet.isSubset(of: prev.partSet)
+                let hasNewQuestions = !receipt.questionNumbers.isEmpty && !receipt.questionNumbers.isSubset(of: prev.questionNumbers)
+                let isStrictSubset = !hasNewParts && !hasNewQuestions
+                    && !receipt.questionNumbers.isEmpty && receipt.questionNumbers.count < prev.questionNumbers.count
+                isLowerQuality = !hasNewParts && !hasNewQuestions && (
+                    receipt.richnessScore < prev.richnessScore
+                        || receipt.richnessTier < prev.richnessTier
+                        || isStrictSubset
+                        || receipt.partCount < prev.partCount
+                        || receipt.questionCount < prev.questionCount
+                )
+                isRicherOrChanged = hasNewParts || hasNewQuestions
+                    || receipt.richnessScore > prev.richnessScore
+                    || receipt.richnessTier > prev.richnessTier
+                    || receipt.partCount > prev.partCount
+                    || receipt.questionCount > prev.questionCount
+                    || (!isLowerQuality && hasNewDigest)
+            }
             if !isRicherOrChanged {
-                let isLowerQuality = receipt.richnessScore < prev.richnessScore
-                    || (!receipt.isWriting && (receipt.partCount < prev.partCount || receipt.questionCount < prev.questionCount))
                 isSuppressedDuplicate = true
                 dedupOutcome = isLowerQuality ? .rejectedLowerQuality : .skippedDuplicate
                 dedupMatchKind = isLowerQuality ? "webview_lower_quality" : "webview_canonical_dedup"
+                receiptToStore = prev
             } else {
                 isSuppressedDuplicate = false
                 dedupOutcome = .upgradedInPlace
                 dedupMatchKind = "webview_canonical_upgrade"
+                receiptToStore = prev.merged(with: receipt)
             }
         } else {
             isSuppressedDuplicate = false
             dedupOutcome = .newRecord
             dedupMatchKind = "webview_canonical_new"
+            receiptToStore = receipt
         }
         let dedupCheckMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- dedupStartNs) / 1_000_000.0
         let dedupTrace = dedupSpan?.context ?? traceSpan?.context
@@ -2016,7 +2257,7 @@ public final class KoolearnWebController: ObservableObject {
             }
             return
         }
-        if !canonicalDedupKey.isEmpty { recordRecentAutoCaptureReceipt(receipt) }
+        if !canonicalDedupKey.isEmpty { recordRecentAutoCaptureReceipt(receiptToStore) }
         _ = traceSpan?.end(status: .ok, attributes: ["page_kind": runContext.pageKind, "dedup_outcome": dedupOutcome.rawValue])
         scheduleProactiveMediaClone(for: parseResult.draft, dwellNanoseconds: 0)
         handlerWithContext(parseResult.draft, resolvedFp, runContext)
@@ -2472,7 +2713,7 @@ public final class KoolearnWebController: ObservableObject {
                 if !(sameOrigin && loginAuthConfirmedValue == true) { clearLoginAuthConfirmation() }
                 if let wv { syncHighlightsIfNeeded(in: wv, for: value) }
             }
-            if let wv, let value, Self.isAutoCaptureResultURL(value) || Self.isAutoCaptureResultURL(previousURL) {
+            if let wv, !wv.isLoading, let value, Self.isAutoCaptureResultURL(value) || Self.isAutoCaptureResultURL(previousURL) {
                 syncBridgeRouteFromHost(in: wv, url: value)
             }
         }

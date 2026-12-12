@@ -10,7 +10,10 @@ public enum KoolearnMediaDownloader {
     private static let maxConcurrency: Int = 2
     private static let transientRetryDelaysNs: [UInt64] = [350_000_000, 900_000_000]
     private static let transientRetryDelayNs: UInt64 = 450_000_000
-    private static let allowedHostSuffixes = ["koocdn.com", "koolearn.com", "myqcloud.com"]
+    private static let allowedHostSuffixes = [
+        "koocdn.com", "koolearn.com", "xdf.cn",
+        "myqcloud.com", "qcloud.com", "qcloudcdn.com", "aliyuncs.com",
+    ]
     private static let logger = ObsLog.logger(category: "KoolearnMediaDownloader")
     private static let singleFlight = SingleFlightMediaCoordinator()
     private static let observabilityBox = WeakObservabilityBox()
@@ -132,6 +135,14 @@ public enum KoolearnMediaDownloader {
         normalizedHTTPSURL(from: raw, sourceUrl: sourceUrl).flatMap { isAllowedMediaURL($0) ? $0 : nil }
     }
 
+    public static func canonicalMediaLookupKey(for url: URL) -> String {
+        AttachmentStore.canonicalRemoteURLKey(url.absoluteString) ?? url.absoluteString
+    }
+
+    public static func canonicalMediaLookupKey(from raw: String, sourceUrl: String = "") -> String? {
+        normalizedDownloadURL(from: raw, sourceUrl: sourceUrl).map(canonicalMediaLookupKey(for:))
+    }
+
     public static func detectValidatedExtension(
         data: Data, kind: AttachmentKind, contentType: String? = nil, url: URL? = nil
     ) -> String? {
@@ -180,7 +191,7 @@ public enum KoolearnMediaDownloader {
         var seen = Set<String>()
         let uniqueJobs: [(url: URL, kind: AttachmentKind)] = urls.compactMap { entry in
             guard let url = normalizedDownloadURL(from: entry.url, sourceUrl: sourceUrl),
-                  seen.insert("\(entry.kind.rawValue):\(url.absoluteString)").inserted else { return nil }
+                  seen.insert("\(entry.kind.rawValue):\(canonicalMediaLookupKey(for: url))").inserted else { return nil }
             if attachmentStore.cachedRelativePath(forRemoteURL: url.absoluteString) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
                 return nil
@@ -338,12 +349,12 @@ public enum KoolearnMediaDownloader {
             guard !jobs.isEmpty else { return }
             var seenKeys = Set<String>()
             let uniqueJobs: [(key: String, url: URL, kind: AttachmentKind)] = jobs.compactMap { job in
-                let key = "\(job.kind.rawValue):\(job.url.absoluteString)"
+                let key = "\(job.kind.rawValue):\(canonicalMediaLookupKey(for: job.url))"
                 return seenKeys.insert(key).inserted ? (key, job.url, job.kind) : nil
             }
             let results = await downloadUnique(uniqueJobs, sourceUrl: sourceUrl, attachmentStore: attachmentStore)
             for job in jobs {
-                switch results["\(job.kind.rawValue):\(job.url.absoluteString)"] ?? .failure(DownloadFailure(error: .cancelled, retries: 0)) {
+                switch results["\(job.kind.rawValue):\(canonicalMediaLookupKey(for: job.url))"] ?? .failure(DownloadFailure(error: .cancelled, retries: 0)) {
                 case .success(let resolved):
                     await onSuccess(job.tag, resolved.path)
                     if resolved.fromCache { tally.hits += 1 } else { tally.downloaded += 1 }
@@ -868,7 +879,8 @@ public enum KoolearnMediaDownloader {
         guard isAllowedMediaURL(url) else {
             throw DownloadFailure(error: .hostNotAllowed(url.host ?? url.absoluteString), retries: 0)
         }
-        let flightKey = "\(context.store.attachmentsDirectoryURL.path)|\(url.absoluteString)"
+        let canonicalKey = canonicalMediaLookupKey(for: url)
+        let flightKey = "\(context.store.attachmentsDirectoryURL.path)|\(canonicalKey)"
         if let memoized = resolvedURLCache.get(key: flightKey) {
             if context.store.existingFileURL(forRelativePath: memoized) != nil {
                 ObsQueryRuntimeTracker.shared.recordMediaCache(hit: true)
