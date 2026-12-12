@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import os
 import sqlite3
 import sys
@@ -12,6 +13,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
 SCHEMA_VERSION = "13.0"
 USER_VERSION = 1300
+MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
     "settings": """(
@@ -266,7 +268,6 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_speaking_status_active_date", "speaking_sessions(attempt_status, practiced_date DESC, id DESC)", False),
     ("idx_speaking_active_canonical", "speaking_sessions(canonical_test_key, canonical_unit_key) WHERE canonical_test_key != '' AND attempt_status = 'active'", True),
     ("idx_sturns_session", "speaking_turns(session_id, part, turn_order)", False),
-    ("idx_sturns_session_qkey", "speaking_turns(session_id, source_question_key) WHERE source_question_key != ''", False),
     ("idx_sturns_session_qkey_uniq", "speaking_turns(session_id, LOWER(source_question_key)) WHERE source_question_key != ''", True),
     ("idx_question_items_log_qnum", "question_items(log_id, q_num)", True),
     ("idx_qitems_log_part_qnum", "question_items(log_id, part, q_num, is_correct)", False),
@@ -275,6 +276,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", False),
     ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", False),
+    ("idx_obs_sessions_started", "obs_sessions(started_at DESC)", False),
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", False),
     ("idx_obs_ui_events_session_ts", "obs_ui_events(session_id, ts)", False),
     ("idx_obs_ui_events_type_ts", "obs_ui_events(event_type, ts)", False),
@@ -324,14 +326,142 @@ def resolve_db_path() -> Path:
     return Path(override).expanduser() if override else DEFAULT_DB_PATH
 
 
+V13_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("canonical_test_key", "TEXT NOT NULL DEFAULT ''"),
+    ("canonical_unit_key", "TEXT NOT NULL DEFAULT ''"),
+    ("source_entity_id", "TEXT NOT NULL DEFAULT ''"),
+    ("attempt_status", "TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))"),
+)
+
+
+def _create_pre_migration_backup(conn: sqlite3.Connection, target: Path, target_version: int) -> Path:
+    backup_dir = target.parent / "backups"
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    backup_path = backup_dir / f"pre-v{target_version}-{ts}.db"
+    tmp_path = backup_dir / f".{backup_path.name}.{os.getpid()}.tmp"
+    dst = sqlite3.connect(str(tmp_path), timeout=5.0, isolation_level=None)
+    try:
+        conn.backup(dst)
+        dst.execute("PRAGMA journal_mode = DELETE;")
+    finally:
+        dst.close()
+    for suffix in ("-wal", "-shm"):
+        sidecar = Path(str(tmp_path) + suffix)
+        if sidecar.exists():
+            sidecar.unlink()
+    os.replace(tmp_path, backup_path)
+    return backup_path
+
+
+def _merge_duplicate_speaking_turns(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT id, session_id, LOWER(source_question_key), examiner_question,
+               question_audio_url, question_audio_local_path, question_audio_duration_sec,
+               user_audio_url, user_audio_local_path, user_audio_duration_sec,
+               user_transcript, analysis_json, model_answer_text,
+               model_answer_audio_local_path, model_answer_audio_duration_sec
+        FROM speaking_turns
+        WHERE source_question_key != '';
+        """
+    ).fetchall()
+    groups: dict[tuple[int, str], list[tuple]] = {}
+    for row in rows:
+        groups.setdefault((int(row[1]), str(row[2])), []).append(row)
+
+    for (session_id, qkey), group in groups.items():
+        if len(group) <= 1:
+            continue
+
+        def _rank(r: tuple) -> tuple[int, int, int, int]:
+            analysis = (r[11] or "").strip()
+            has_analysis = 1 if (analysis and analysis != "{}") else 0
+            has_transcript = 1 if (r[10] or "").strip() else 0
+            has_local_audio = 1 if (r[8] or "").strip() else 0
+            return (has_analysis, has_transcript, has_local_audio, int(r[0]))
+
+        ordered = sorted(group, key=_rank, reverse=True)
+        keeper = list(ordered[0])
+        keeper_id = int(keeper[0])
+        for dup in ordered[1:]:
+            dup_id = int(dup[0])
+            keeper_tr = (keeper[10] or "").strip()
+            dup_tr = (dup[10] or "").strip()
+            if keeper_tr and dup_tr and keeper_tr != dup_tr:
+                print(
+                    f"[init_db] WARNING: differing non-empty user_transcript during speaking_turns merge "
+                    f"(session_id={session_id}, key={qkey!r}, keeper_id={keeper_id}, dup_id={dup_id})",
+                    file=sys.stderr,
+                )
+            for idx in (3, 4, 5, 7, 8, 10, 12, 13):
+                if not (keeper[idx] or "").strip() and (dup[idx] or "").strip():
+                    keeper[idx] = dup[idx]
+            keeper_analysis = (keeper[11] or "").strip()
+            dup_analysis = (dup[11] or "").strip()
+            if (not keeper_analysis or keeper_analysis == "{}") and dup_analysis and dup_analysis != "{}":
+                keeper[11] = dup[11]
+            for idx in (6, 9, 14):
+                if keeper[idx] is None and dup[idx] is not None:
+                    keeper[idx] = dup[idx]
+            conn.execute("UPDATE review_drills SET speaking_turn_id = ? WHERE speaking_turn_id = ?;", (keeper_id, dup_id))
+            conn.execute("DELETE FROM speaking_turns WHERE id = ?;", (dup_id,))
+
+        conn.execute(
+            """
+            UPDATE speaking_turns
+            SET examiner_question = ?, question_audio_url = ?, question_audio_local_path = ?,
+                question_audio_duration_sec = ?, user_audio_url = ?, user_audio_local_path = ?,
+                user_audio_duration_sec = ?, user_transcript = ?, analysis_json = ?,
+                model_answer_text = ?, model_answer_audio_local_path = ?, model_answer_audio_duration_sec = ?
+            WHERE id = ?;
+            """,
+            (
+                keeper[3], keeper[4], keeper[5], keeper[6], keeper[7], keeper[8],
+                keeper[9], keeper[10], keeper[11], keeper[12], keeper[13], keeper[14],
+                keeper_id,
+            ),
+        )
+
+
+def _apply_v12_to_v13_column_upgrades(conn: sqlite3.Connection) -> bool:
+    added_any = False
+    for table in ("practice_logs", "writing_submissions", "speaking_sessions"):
+        existing_cols = {row[1].lower() for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+        if not existing_cols:
+            continue
+        for col_name, col_def in V13_MIGRATION_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
+                added_any = True
+    return added_any
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
 
     conn = sqlite3.connect(str(target), timeout=5.0, isolation_level=None)
     try:
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        uv = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+        if uv > USER_VERSION:
+            raise RuntimeError(
+                f"Unsupported future schema version user_version={uv} (supported: {USER_VERSION}) at {target}"
+            )
+        if 0 < uv < MINIMUM_SUPPORTED_USER_VERSION:
+            raise RuntimeError(
+                f"Unsupported legacy schema version user_version={uv} (minimum supported: {MINIMUM_SUPPORTED_USER_VERSION}) at {target}"
+            )
+
+        page_count = int(conn.execute("PRAGMA page_count;").fetchone()[0])
+        if uv == 0 and page_count == 0:
+            try:
+                conn.execute("PRAGMA auto_vacuum = INCREMENTAL;")
+            except sqlite3.OperationalError:
+                pass
+
         for pragma in (
-            "PRAGMA busy_timeout = 5000;",
             "PRAGMA journal_mode = WAL;",
             "PRAGMA synchronous = NORMAL;",
             "PRAGMA foreign_keys = ON;",
@@ -341,9 +471,26 @@ def init_db(db_path: Path | None = None) -> Path:
         ):
             conn.execute(pragma)
 
+        if 0 < uv < USER_VERSION:
+            _create_pre_migration_backup(conn, target, USER_VERSION)
+
         with _immediate_tx(conn):
+            tx_uv = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+            if tx_uv > USER_VERSION:
+                raise RuntimeError(
+                    f"Unsupported future schema version user_version={tx_uv} (supported: {USER_VERSION}) at {target}"
+                )
+            if 0 < tx_uv < MINIMUM_SUPPORTED_USER_VERSION:
+                raise RuntimeError(
+                    f"Unsupported legacy schema version user_version={tx_uv} (minimum supported: {MINIMUM_SUPPORTED_USER_VERSION}) at {target}"
+                )
             for table, schema_body in TABLE_SCHEMAS.items():
                 conn.execute(f"CREATE TABLE IF NOT EXISTS {table} {schema_body};")
+            added_cols = _apply_v12_to_v13_column_upgrades(conn)
+            if (0 < tx_uv < USER_VERSION) or added_cols:
+                _merge_duplicate_speaking_turns(conn)
+                conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
+            conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")
             conn.executemany("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", DEFAULT_SETTINGS)

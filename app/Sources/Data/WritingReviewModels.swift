@@ -285,6 +285,13 @@ public enum WritingInlineDiffEngine {
         pairAttributedCache.removeAll()
     }
 
+    public static func purgeMemoryCaches() {
+        fixSegmentsCache.removeAll(keepingCapacity: false)
+        fixAttributedCache.removeAll(keepingCapacity: false)
+        pairSegmentsCache.removeAll(keepingCapacity: false)
+        pairAttributedCache.removeAll(keepingCapacity: false)
+    }
+
     public static func diffSegments(original: String, fixes: [WritingInlineFix]) -> [WritingInlineDiffSegment] {
         guard !original.isEmpty else { return [] }
         guard !fixes.isEmpty else { return [.init(kind: .unchanged, text: original)] }

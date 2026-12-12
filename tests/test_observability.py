@@ -67,6 +67,7 @@ class TestObservabilitySchema:
                 "obs_sessions", "obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples"
             }.issubset(db_tables(conn))
             expected_obs_indexes = {
+                "idx_obs_sessions_started",
                 "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
                 "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
                 "idx_obs_audio_spans_session",
@@ -755,6 +756,12 @@ class TestTrueReadOnlyCLIContract:
                 "INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit) "
                 "VALUES ('sess-ro-1', '2026-12-10T01:03:00.000Z', 'launch', 'tti_ms', 142.0, 'ms');"
             )
+            clip_id = int(
+                conn.execute(
+                    "INSERT INTO study_clips (selected_text, context_sentence, highlight_start, highlight_end, skill, source_test) "
+                    "VALUES ('resilient', 'A resilient system handles faults cleanly.', 2, 11, 'reading', 'C18 Test 1');"
+                ).lastrowid
+            )
             conn.commit()
             conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
             conn.commit()
@@ -769,23 +776,36 @@ class TestTrueReadOnlyCLIContract:
         os.chmod(db_path, 0o444)
         os.chmod(ro_dir, 0o555)
         try:
-            commands: list[list[str]] = [
-                ["obs-audit", "--db", str(db_path)],
-                ["obs-summary", "--db", str(db_path)],
-                ["obs-perf", "--db", str(db_path)],
-                ["obs-slo", "--db", str(db_path)],
-                ["obs-trace", "--db", str(db_path), "--trace-id", "tr_ro_probe"],
-                ["db-health", "--db", str(db_path)],
-                ["db-stats", "--db", str(db_path)],
-                ["obs-events", "--db", str(db_path)],
-                ["obs-runs", "--db", str(db_path)],
-                ["obs-sessions", "--db", str(db_path)],
-                ["obs-raw-capture", "--db", str(db_path), "--id", str(raw_id)],
-                ["review-drills-inspect", "--db", str(db_path)],
+            commands: list[tuple[list[str], str]] = [
+                (["obs-audit", "--db", str(db_path)], ""),
+                (["obs-summary", "--db", str(db_path)], ""),
+                (["obs-perf", "--db", str(db_path)], ""),
+                (["obs-slo", "--db", str(db_path)], ""),
+                (["obs-trace", "--db", str(db_path), "--trace-id", "tr_ro_probe"], ""),
+                (["db-health", "--db", str(db_path)], ""),
+                (["db-stats", "--db", str(db_path)], ""),
+                (["obs-events", "--db", str(db_path)], ""),
+                (["obs-runs", "--db", str(db_path)], ""),
+                (["obs-sessions", "--db", str(db_path)], ""),
+                (["obs-raw-capture", "--db", str(db_path), "--id", str(raw_id)], ""),
+                (["review-drills-inspect", "--db", str(db_path)], ""),
+                (["agy-lint", "--db", str(db_path)], ""),
+                (["clip-list", "--db", str(db_path)], ""),
+                (["clip-sprint-queue", "--db", str(db_path)], ""),
+                (["clip-resolve-mode", "--db", str(db_path)], json.dumps({"id": clip_id})),
+                (["dashboard-diagnostics", "--db", str(db_path)], ""),
+                (["dashboard-snapshot", "--db", str(db_path)], ""),
+                (["practice-logs", "--db", str(db_path)], ""),
+                (["capture-fingerprint-exists", "--db", str(db_path)], json.dumps({"fingerprint": "koolearn:missing:1"})),
+                (["capture-richness", "--db", str(db_path)], json.dumps({"fingerprint": "koolearn:missing:1"})),
+                (["backfill-candidates", "--db", str(db_path)], ""),
+                (["writing-review-inspect", "--db", str(db_path)], ""),
+                (["speaking-review-inspect", "--db", str(db_path)], ""),
+                (["review-switcher-inspect", "--db", str(db_path), "--segment", "reading"], ""),
             ]
             results: dict[str, Any] = {}
-            for cmd in commands:
-                out = run_cli_json(cmd, raw_input="", db_path=db_path)
+            for cmd, raw_stdin in commands:
+                out = run_cli_json(cmd, raw_input=raw_stdin, db_path=db_path)
                 results[cmd[0]] = out
 
             assert results["obs-audit"]["total_runs_scanned"] == 1
@@ -802,6 +822,16 @@ class TestTrueReadOnlyCLIContract:
             assert results["obs-raw-capture"]["id"] == raw_id
             assert results["obs-raw-capture"]["related_run_ids"] == ["run-ro-1"]
             assert results["review-drills-inspect"]["total_count"] == 0
+            assert results["agy-lint"]["ok"] is True
+            assert results["clip-list"]["total_count"] == 1
+            assert results["clip-resolve-mode"]["mode"] in ("context_cloze", "recall_card", "sentence_context", "flashcard", "cloze", "recall")
+            assert results["practice-logs"]["logs"] == []
+            assert results["capture-fingerprint-exists"]["exists"] is False
+            assert results["capture-richness"]["richness"] is None
+            assert results["backfill-candidates"]["count"] == 0
+            assert results["writing-review-inspect"]["count"] == 0
+            assert results["speaking-review-inspect"]["count"] == 0
+            assert results["review-switcher-inspect"]["segment"] == "reading"
 
             assert sorted(os.listdir(ro_dir)) == entries_before, "Read-only CLI created sidecar/new files!"
             assert hashlib.sha256(db_path.read_bytes()).hexdigest() == sha_before, "Read-only CLI modified DB bytes!"
@@ -810,21 +840,34 @@ class TestTrueReadOnlyCLIContract:
             os.chmod(db_path, stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH)
 
         missing_db = tmp_path / "never_create_me.db"
-        for cmd in (
-            ["obs-audit", "--db", str(missing_db)],
-            ["obs-summary", "--db", str(missing_db)],
-            ["obs-perf", "--db", str(missing_db)],
-            ["obs-slo", "--db", str(missing_db)],
-            ["obs-trace", "--db", str(missing_db), "--trace-id", "tr_missing"],
-            ["db-health", "--db", str(missing_db)],
-            ["db-stats", "--db", str(missing_db)],
-            ["obs-events", "--db", str(missing_db)],
-            ["obs-runs", "--db", str(missing_db)],
-            ["obs-sessions", "--db", str(missing_db)],
-            ["obs-raw-capture", "--db", str(missing_db), "--id", "1"],
-            ["review-drills-inspect", "--db", str(missing_db)],
+        for cmd, raw_stdin in (
+            (["obs-audit", "--db", str(missing_db)], ""),
+            (["obs-summary", "--db", str(missing_db)], ""),
+            (["obs-perf", "--db", str(missing_db)], ""),
+            (["obs-slo", "--db", str(missing_db)], ""),
+            (["obs-trace", "--db", str(missing_db), "--trace-id", "tr_missing"], ""),
+            (["db-health", "--db", str(missing_db)], ""),
+            (["db-stats", "--db", str(missing_db)], ""),
+            (["obs-events", "--db", str(missing_db)], ""),
+            (["obs-runs", "--db", str(missing_db)], ""),
+            (["obs-sessions", "--db", str(missing_db)], ""),
+            (["obs-raw-capture", "--db", str(missing_db), "--id", "1"], ""),
+            (["review-drills-inspect", "--db", str(missing_db)], ""),
+            (["agy-lint", "--db", str(missing_db)], ""),
+            (["clip-list", "--db", str(missing_db)], ""),
+            (["clip-sprint-queue", "--db", str(missing_db)], ""),
+            (["clip-resolve-mode", "--db", str(missing_db)], json.dumps({"id": 1})),
+            (["dashboard-diagnostics", "--db", str(missing_db)], ""),
+            (["dashboard-snapshot", "--db", str(missing_db)], ""),
+            (["practice-logs", "--db", str(missing_db)], ""),
+            (["capture-fingerprint-exists", "--db", str(missing_db)], json.dumps({"fingerprint": "fp"})),
+            (["capture-richness", "--db", str(missing_db)], json.dumps({"fingerprint": "fp"})),
+            (["backfill-candidates", "--db", str(missing_db)], ""),
+            (["writing-review-inspect", "--db", str(missing_db)], ""),
+            (["speaking-review-inspect", "--db", str(missing_db)], ""),
+            (["review-switcher-inspect", "--db", str(missing_db), "--segment", "reading"], ""),
         ):
-            res = run_cli_raw(cmd, raw_input="", db_path=missing_db)
+            res = run_cli_raw(cmd, raw_input=raw_stdin, db_path=missing_db)
             assert res.returncode != 0, f"{cmd[0]} unexpectedly succeeded on missing DB"
             assert not missing_db.exists(), f"{cmd[0]} created an empty DB file at {missing_db}!"
             assert not Path(str(missing_db) + "-wal").exists()
@@ -903,13 +946,16 @@ class TestObsAuditPushdownAndSubcommands:
         assert help_a["command_count"] == help_b["command_count"] and help_a["command_count"] >= 20
         cmd_by_name = {c["name"]: c for c in help_a["commands"]}
         for ro_name in (
-            "db-health", "db-stats", "obs-audit", "obs-summary", "obs-perf", "obs-slo", "obs-trace",
-            "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture", "obs-crash-reports", "obs-audit-draft",
-            "review-drills-inspect",
+            "db-health", "db-verify-backup", "agy-lint", "db-stats", "obs-audit", "obs-summary", "obs-perf",
+            "obs-slo", "obs-trace", "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture",
+            "obs-crash-reports", "obs-audit-draft", "review-drills-inspect",
+            "clip-list", "clip-sprint-queue", "clip-resolve-mode", "dashboard-diagnostics", "dashboard-snapshot",
+            "practice-logs", "capture-fingerprint-exists", "capture-richness", "backfill-candidates",
+            "writing-review-inspect", "speaking-review-inspect", "review-switcher-inspect",
         ):
             assert ro_name in cmd_by_name and cmd_by_name[ro_name]["read_only"] is True
-        assert "review-drills-sync" in cmd_by_name and cmd_by_name["review-drills-sync"]["read_only"] is False
-        assert "review-drills-grade" in cmd_by_name and cmd_by_name["review-drills-grade"]["read_only"] is False
+        for rw_name in ("review-drills-sync", "review-drills-grade", "clip-delete-matching", "db-backup"):
+            assert rw_name in cmd_by_name and cmd_by_name[rw_name]["read_only"] is False
         single_help = run_cli_json(["--help", "--command", "db-health"])
         assert single_help["command_count"] == 1 and single_help["commands"][0]["name"] == "db-health"
 
@@ -1031,7 +1077,9 @@ class TestObsAuditPushdownAndSubcommands:
         assert prune_res["perf_samples_deleted"] == 1
         assert prune_res["audio_spans_deleted"] == 1
         assert prune_res["capture_runs_deleted"] == 1
-        assert prune_res["total_deleted"] == 4
+        assert prune_res["sessions_deleted"] == 1
+        assert prune_res["total_deleted"] == 5
+        assert prune_res["incremental_vacuum_ran"] is True
         assert prune_res["checkpoint_requested"] is True
         assert prune_res["wal_checkpoint"] is not None
         assert "checkpointed_frames" in prune_res["wal_checkpoint"]

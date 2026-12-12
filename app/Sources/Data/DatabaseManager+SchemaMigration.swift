@@ -1,0 +1,460 @@
+import Darwin
+import Foundation
+import SQLite3
+
+extension DatabaseManager {
+    internal func openAndInitialize() throws {
+        try writeQueue.sync {
+            if !isInMemoryDatabase {
+                let parentDir = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
+                var st = Darwin.stat()
+                if stat(parentDir.path, &st) != 0 {
+                    try FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                }
+            }
+            let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX
+            let conn = SQLiteConnection(handle: try openSQLiteHandle(flags: flags), isReadOnly: false, databasePath: databasePath, owner: self)
+            self.writeConn = conn
+            do {
+                try executeRaw(Self.writeSessionPragmasSQL, on: conn)
+                let probe = isInMemoryDatabase ? nil : (try? queryColdOpenProbeUnlocked(on: conn))
+                if let probe {
+                    if probe.userVersion > Self.currentUserVersion {
+                        throw DatabaseError.unsupportedFutureSchema(found: probe.userVersion, supported: Self.currentUserVersion)
+                    }
+                    if probe.userVersion > 0 && probe.userVersion < Self.minimumSupportedUserVersion {
+                        throw DatabaseError.unsupportedLegacySchema(found: probe.userVersion, minimum: Self.minimumSupportedUserVersion)
+                    }
+                    if probe.isWAL, probe.userVersion == Self.currentUserVersion, probe.schemaReady {
+                        self.lastWriteConnDataVersion = probe.dataVersion
+                        self.hasWriteConnDataVersion = true
+                        return
+                    }
+                }
+                if !isInMemoryDatabase && (probe == nil || probe?.userVersion == 0) {
+                    let pageCount = (try? conn.queryInt64("PRAGMA page_count;", cacheable: false)) ?? 0
+                    if pageCount == 0 {
+                        try? executeRaw(Self.autoVacuumIncrementalPragmaSQL, on: conn)
+                    }
+                }
+                if probe?.isWAL != true { try executeRaw(Self.journalModeWALPragmaSQL, on: conn) }
+                try ensureSchemaUnlocked(on: conn, knownUserVersion: probe?.userVersion, knownSchemaReady: probe?.schemaReady)
+                if let writerDV = try? conn.queryDataVersion() {
+                    self.lastWriteConnDataVersion = writerDV
+                    self.hasWriteConnDataVersion = true
+                }
+            } catch {
+                conn.close()
+                self.writeConn = nil
+                throw error
+            }
+        }
+    }
+
+    internal typealias ColdOpenProbe = (isWAL: Bool, schemaReady: Bool, userVersion: Int64, dataVersion: Int64)
+
+    internal static func extractIndexNames(from sql: String) -> [String] {
+        sql.split(separator: "\n").compactMap { line in
+            guard let range = line.range(of: "IF NOT EXISTS ") else { return nil }
+            let name = line[range.upperBound...].prefix { !$0.isWhitespace }
+            return name.isEmpty ? nil : String(name)
+        }
+    }
+
+    internal static let expectedSchemaIndexNames: [String] = extractIndexNames(from: schemaIndexesSQL)
+
+    internal static func sqlQuotedList(_ items: [String]) -> String { items.map { "'\($0)'" }.joined(separator: ", ") }
+
+    internal static let fastSchemaReadySQL = """
+    SELECT CASE WHEN
+        SUM(CASE WHEN type = 'table' AND name IN (
+            'settings', 'practice_logs', 'question_items', 'practice_materials', 'raw_captures',
+            'writing_submissions', 'speaking_sessions', 'speaking_turns', 'study_clips',
+            'review_drills', 'obs_sessions', 'obs_ui_events', 'obs_audio_play_spans',
+            'obs_capture_runs', 'obs_perf_samples'
+        ) THEN 1 ELSE 0 END) = 15
+        AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(expectedSchemaIndexNames))) THEN 1 ELSE 0 END) = \(expectedSchemaIndexNames.count)
+    THEN 1 ELSE 0 END FROM sqlite_master;
+    """
+
+    internal static let coldOpenProbeSQL = """
+    SELECT (SELECT journal_mode FROM pragma_journal_mode), (SELECT user_version FROM pragma_user_version),
+           (SELECT data_version FROM pragma_data_version),
+           (\(fastSchemaReadySQL.trimmingCharacters(in: CharacterSet(charactersIn: "; \n\r\t"))));
+    """
+
+    internal func queryColdOpenProbeUnlocked(on conn: SQLiteConnection) throws -> ColdOpenProbe? {
+        try conn.queryOne(Self.coldOpenProbeSQL, cacheable: false) { r in
+            (r.str(0).lowercased() == "wal", r.i64(3) == 1, r.i64(1), r.i64(2))
+        }
+    }
+
+    internal func ensureSchemaUnlocked(
+        on conn: SQLiteConnection, knownUserVersion: Int64? = nil, knownSchemaReady: Bool? = nil
+    ) throws {
+        let uv = knownUserVersion ?? (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+        if uv > Self.currentUserVersion {
+            throw DatabaseError.unsupportedFutureSchema(found: uv, supported: Self.currentUserVersion)
+        }
+        if uv > 0 && uv < Self.minimumSupportedUserVersion {
+            throw DatabaseError.unsupportedLegacySchema(found: uv, minimum: Self.minimumSupportedUserVersion)
+        }
+        if uv == Self.currentUserVersion {
+            let ready = knownSchemaReady ?? (((try? conn.queryInt64(Self.fastSchemaReadySQL, cacheable: false)) ?? 0) == 1)
+            if ready { return }
+        }
+
+        if !isInMemoryDatabase && uv > 0 && uv < Self.currentUserVersion {
+            let snap = try createBackupSnapshotUnlocked(
+                from: conn,
+                toDirectory: nil,
+                prefix: "pre-v\(Self.currentUserVersion)",
+                keepCount: 7
+            )
+            ObsLog.database.info(
+                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(snap.backup_path, privacy: .public)"
+            )
+        }
+
+        try inTransaction(on: conn) {
+            let txUV = (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+            if txUV > Self.currentUserVersion {
+                throw DatabaseError.unsupportedFutureSchema(found: txUV, supported: Self.currentUserVersion)
+            }
+            if txUV > 0 && txUV < Self.minimumSupportedUserVersion {
+                throw DatabaseError.unsupportedLegacySchema(found: txUV, minimum: Self.minimumSupportedUserVersion)
+            }
+            try executeRaw(Self.schemaSQL, on: conn)
+            try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
+            try executeRaw(Self.schemaIndexesSQL, on: conn)
+            try seedDefaultSettingsUnlocked(on: conn)
+            try executeRaw("PRAGMA user_version = \(Self.currentUserVersion);", on: conn)
+        }
+        try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
+        conn.clearStatementCache()
+        invalidateStudyClipDedupCacheUnlocked()
+    }
+
+    private func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
+        var cols = Set<String>()
+        try conn.forEachRow("PRAGMA table_info(\(table));", cacheable: false) { r in
+            cols.insert(r.str(1).lowercased())
+        }
+        return cols
+    }
+
+    internal static func decodePartsMask(_ mask: Int) -> [Int] {
+        var parts: [Int] = []
+        if (mask & 1) != 0 { parts.append(1) }
+        if (mask & 2) != 0 { parts.append(2) }
+        if (mask & 4) != 0 { parts.append(3) }
+        if (mask & 8) != 0 { parts.append(4) }
+        return parts
+    }
+
+    private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        var addedAnyColumn = false
+        let v13Columns: [(name: String, def: String)] = [
+            ("canonical_test_key", "TEXT NOT NULL DEFAULT ''"),
+            ("canonical_unit_key", "TEXT NOT NULL DEFAULT ''"),
+            ("source_entity_id", "TEXT NOT NULL DEFAULT ''"),
+            ("attempt_status", "TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))"),
+        ]
+        for table in ["practice_logs", "writing_submissions", "speaking_sessions"] {
+            let existing = try tableColumnNamesUnlocked(table: table, on: conn)
+            for col in v13Columns where !existing.contains(col.name) {
+                try executeRaw("ALTER TABLE \(table) ADD COLUMN \(col.name) \(col.def);", on: conn)
+                addedAnyColumn = true
+            }
+        }
+        let hasUniqueIndexes = ((try? conn.queryInt64(
+            """
+            SELECT CASE WHEN COUNT(*) = 4 THEN 1 ELSE 0 END FROM sqlite_master
+            WHERE type = 'index' AND name IN (
+                'idx_logs_active_canonical', 'idx_writing_active_canonical',
+                'idx_speaking_active_canonical', 'idx_sturns_session_qkey_uniq'
+            );
+            """, cacheable: false
+        )) ?? 0) == 1
+        guard uv < 1300 || addedAnyColumn || !hasUniqueIndexes else { return }
+
+        // Normalize any legacy untrimmed source_test values so idx_clips_skill_source hits cleanly without TRIM()
+        try executeRaw("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);", on: conn)
+
+        // 1. Deduplicate case-variant speaking_turns inside the same session before creating idx_sturns_session_qkey_uniq.
+        //    Preserve EVERY non-empty field (transcript, audio paths, durations, analysis, model answer) from merged duplicates
+        //    and log a warning if differing non-empty transcripts exist (respecting authentic raw attempt preservation).
+        struct TurnMigRow {
+            let id: Int64, sessionId: Int64, keyLower: String, hasAnalysis: Bool, hasTranscript: Bool
+            let hasLocalUserAudio: Bool, examinerQuestion: String
+            let qUrl: String, qLocal: String, qDuration: Double?
+            let uUrl: String, uLocal: String, uDuration: Double?
+            let transcript: String, analysis: String, modelText: String, modelLocal: String, modelDuration: Double?
+        }
+        var dupTurnGroups: [String: [TurnMigRow]] = [:]
+        try conn.forEachRow(
+            """
+            SELECT id, session_id, LOWER(source_question_key), analysis_json, user_transcript,
+                   examiner_question, question_audio_url, question_audio_local_path, question_audio_duration_sec,
+                   user_audio_url, user_audio_local_path, user_audio_duration_sec,
+                   model_answer_text, model_answer_audio_local_path, model_answer_audio_duration_sec
+            FROM speaking_turns WHERE source_question_key != '';
+            """, cacheable: false
+        ) { r in
+            let sid = r.i64(1), keyLower = r.str(2)
+            let analysis = r.str(3), tr = r.str(4), uLocal = r.str(10)
+            dupTurnGroups["\(sid)|\(keyLower)", default: []].append(TurnMigRow(
+                id: r.i64(0), sessionId: sid, keyLower: keyLower,
+                hasAnalysis: !analysis.trimmed.isEmpty && analysis.trimmed != "{}",
+                hasTranscript: !tr.trimmed.isEmpty,
+                hasLocalUserAudio: !uLocal.trimmed.isEmpty,
+                examinerQuestion: r.str(5),
+                qUrl: r.str(6), qLocal: r.str(7), qDuration: r.optDbl(8),
+                uUrl: r.str(9), uLocal: uLocal, uDuration: r.optDbl(11),
+                transcript: tr, analysis: analysis, modelText: r.str(12), modelLocal: r.str(13), modelDuration: r.optDbl(14)
+            ))
+        }
+        for group in dupTurnGroups.values where group.count > 1 {
+            let sorted = group.sorted { a, b in
+                if a.hasAnalysis != b.hasAnalysis { return a.hasAnalysis }
+                if a.hasTranscript != b.hasTranscript { return a.hasTranscript }
+                if a.hasLocalUserAudio != b.hasLocalUserAudio { return a.hasLocalUserAudio }
+                return a.id > b.id
+            }
+            let keeper = sorted[0]
+            var (examinerQ, qUrl, qLocal, qDur, uUrl, uLocal, uDur, tr, analysis, mText, mLocal, mDur) = (
+                keeper.examinerQuestion, keeper.qUrl, keeper.qLocal, keeper.qDuration,
+                keeper.uUrl, keeper.uLocal, keeper.uDuration,
+                keeper.transcript, keeper.analysis, keeper.modelText, keeper.modelLocal, keeper.modelDuration
+            )
+            for dup in sorted.dropFirst() {
+                if !tr.trimmed.isEmpty && !dup.transcript.trimmed.isEmpty && tr.trimmed != dup.transcript.trimmed {
+                    ObsLog.database.warning(
+                        "v13 speaking_turns merge: differing non-empty user_transcript for session_id=\(keeper.sessionId) key='\(keeper.keyLower, privacy: .public)' keeper_id=\(keeper.id) (len=\(tr.count)) vs dup_id=\(dup.id) (len=\(dup.transcript.count)); keeping keeper transcript (pre-migration backup saved)."
+                    )
+                }
+                if !uLocal.trimmed.isEmpty && !dup.uLocal.trimmed.isEmpty && uLocal.trimmed != dup.uLocal.trimmed {
+                    ObsLog.database.warning(
+                        "v13 speaking_turns merge: differing non-empty user_audio_local_path for session_id=\(keeper.sessionId) key='\(keeper.keyLower, privacy: .public)' keeper_id=\(keeper.id) vs dup_id=\(dup.id); keeping keeper audio."
+                    )
+                }
+                if examinerQ.trimmed.isEmpty && !dup.examinerQuestion.trimmed.isEmpty { examinerQ = dup.examinerQuestion }
+                if qUrl.trimmed.isEmpty && !dup.qUrl.trimmed.isEmpty { qUrl = dup.qUrl }
+                if qLocal.trimmed.isEmpty && !dup.qLocal.trimmed.isEmpty { qLocal = dup.qLocal }
+                if qDur == nil, let d = dup.qDuration { qDur = d }
+                if uUrl.trimmed.isEmpty && !dup.uUrl.trimmed.isEmpty { uUrl = dup.uUrl }
+                if uLocal.trimmed.isEmpty && !dup.uLocal.trimmed.isEmpty { uLocal = dup.uLocal }
+                if uDur == nil, let d = dup.uDuration { uDur = d }
+                if tr.trimmed.isEmpty && !dup.transcript.trimmed.isEmpty { tr = dup.transcript }
+                if (analysis.trimmed.isEmpty || analysis.trimmed == "{}") && dup.hasAnalysis { analysis = dup.analysis }
+                if mText.trimmed.isEmpty && !dup.modelText.trimmed.isEmpty { mText = dup.modelText }
+                if mLocal.trimmed.isEmpty && !dup.modelLocal.trimmed.isEmpty { mLocal = dup.modelLocal }
+                if mDur == nil, let d = dup.modelDuration { mDur = d }
+                try conn.exec("UPDATE review_drills SET speaking_turn_id = ? WHERE speaking_turn_id = ?;", keeper.id, dup.id)
+                try conn.exec("DELETE FROM speaking_turns WHERE id = ?;", dup.id)
+            }
+            try conn.exec(
+                """
+                UPDATE speaking_turns SET examiner_question = ?,
+                    question_audio_url = ?, question_audio_local_path = ?, question_audio_duration_sec = ?,
+                    user_audio_url = ?, user_audio_local_path = ?, user_audio_duration_sec = ?,
+                    user_transcript = ?, analysis_json = ?,
+                    model_answer_text = ?, model_answer_audio_local_path = ?, model_answer_audio_duration_sec = ?
+                WHERE id = ?;
+                """,
+                examinerQ, qUrl, qLocal, qDur, uUrl, uLocal, uDur, tr, analysis, mText, mLocal, mDur, keeper.id
+            )
+        }
+
+        // 2. Backfill practice_logs canonical identity & auto-archive any duplicate active rows (never deleting!)
+        struct LogMigRow {
+            let id: Int64, skill: Skill, practicedDate: String, testName: String, bandScore: Double?
+            let totalQ: Int, coveredMask: Int, matCount: Int, hasReview: Bool
+            let fp: String, url: String, status: String
+            var testKey: String, unitKey: String, entityId: String
+        }
+        var logRows: [LogMigRow] = []
+        try conn.forEachRow(
+            """
+            SELECT pl.id, pl.skill, pl.practiced_date, pl.test_name, pl.band_score,
+                   (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
+                   COALESCE((SELECT MAX(CASE WHEN qi.part = 1 THEN 1 ELSE 0 END)
+                                  + MAX(CASE WHEN qi.part = 2 THEN 2 ELSE 0 END)
+                                  + MAX(CASE WHEN qi.part = 3 THEN 4 ELSE 0 END)
+                                  + MAX(CASE WHEN qi.part = 4 THEN 8 ELSE 0 END)
+                             FROM question_items qi WHERE qi.log_id = pl.id), 0),
+                   (SELECT COUNT(*) FROM practice_materials pm WHERE pm.log_id = pl.id),
+                   CASE WHEN EXISTS(SELECT 1 FROM question_items qi WHERE qi.log_id = pl.id
+                                    AND (TRIM(qi.agy_error_type) != '' OR TRIM(qi.agy_diagnosis) != ''
+                                         OR TRIM(qi.evidence_anchor_json) NOT IN ('', '{}')))
+                             OR EXISTS(SELECT 1 FROM review_drills rd WHERE rd.log_id = pl.id)
+                        THEN 1 ELSE 0 END,
+                   pl.capture_fingerprint, pl.source_url, pl.attempt_status,
+                   pl.canonical_test_key, pl.canonical_unit_key, pl.source_entity_id
+            FROM practice_logs pl;
+            """, cacheable: false
+        ) { r in
+            guard let sk = r.skill(1) else { return }
+            let covered = Set(Self.decodePartsMask(r.i(6)))
+            let resolved = CanonicalTestIdentity.resolveObjective(
+                testName: r.str(3), skill: sk, totalQuestions: r.i(5), coveredParts: covered,
+                bandScore: r.optDbl(4), sourceEntityId: r.str(14), sourceUrl: r.str(10), captureFingerprint: r.str(9)
+            )
+            logRows.append(LogMigRow(
+                id: r.i64(0), skill: sk, practicedDate: r.str(2), testName: r.str(3), bandScore: r.optDbl(4),
+                totalQ: r.i(5), coveredMask: r.i(6), matCount: r.i(7), hasReview: r.bool(8),
+                fp: r.str(9), url: r.str(10), status: r.str(11),
+                testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
+            ))
+        }
+        var activeLogsByCanon: [String: [LogMigRow]] = [:]
+        for row in logRows {
+            try conn.exec(
+                "UPDATE practice_logs SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
+                row.testKey, row.unitKey, row.entityId, row.id
+            )
+            if row.status == "active" && !row.testKey.isEmpty {
+                activeLogsByCanon["\(row.skill.rawValue)|\(row.testKey)|\(row.unitKey)", default: []].append(row)
+            }
+        }
+        for group in activeLogsByCanon.values where group.count > 1 {
+            let sorted = group.sorted { a, b in
+                if a.hasReview != b.hasReview { return a.hasReview }
+                if a.totalQ != b.totalQ { return a.totalQ > b.totalQ }
+                if a.matCount != b.matCount { return a.matCount > b.matCount }
+                if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
+                return a.id > b.id
+            }
+            for dup in sorted.dropFirst() {
+                try conn.exec("UPDATE practice_logs SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+            }
+        }
+
+        // 3. Backfill writing_submissions canonical identity & auto-archive duplicates
+        struct WritingMigRow {
+            let id: Int64, taskType: WritingTaskType, practicedDate: String, wordCount: Int, essayLen: Int
+            let hasReview: Bool, status: String
+            let testKey: String, unitKey: String, entityId: String
+        }
+        var writingRows: [WritingMigRow] = []
+        try conn.forEachRow(
+            """
+            SELECT ws.id, ws.task_type, ws.practiced_date, ws.test_name, ws.word_count, LENGTH(ws.essay_text),
+                   CASE WHEN ws.status = 'graded' OR ws.band_overall IS NOT NULL
+                             OR TRIM(ws.review_json) NOT IN ('', '{}')
+                             OR EXISTS(SELECT 1 FROM review_drills rd WHERE rd.writing_submission_id = ws.id)
+                        THEN 1 ELSE 0 END,
+                   ws.capture_fingerprint, ws.source_url, ws.attempt_status, ws.source_entity_id
+            FROM writing_submissions ws;
+            """, cacheable: false
+        ) { r in
+            guard let tt = WritingTaskType(rawValue: r.str(1)) else { return }
+            let resolved = CanonicalTestIdentity.resolveWriting(
+                testName: r.str(3), taskType: tt, sourceEntityId: r.str(10),
+                sourceUrl: r.str(8), captureFingerprint: r.str(7)
+            )
+            writingRows.append(WritingMigRow(
+                id: r.i64(0), taskType: tt, practicedDate: r.str(2), wordCount: r.i(4), essayLen: r.i(5),
+                hasReview: r.bool(6), status: r.str(9),
+                testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
+            ))
+        }
+        var activeWritingByCanon: [String: [WritingMigRow]] = [:]
+        for row in writingRows {
+            try conn.exec(
+                "UPDATE writing_submissions SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
+                row.testKey, row.unitKey, row.entityId, row.id
+            )
+            if row.status == "active" && !row.testKey.isEmpty {
+                activeWritingByCanon["\(row.taskType.rawValue)|\(row.testKey)|\(row.unitKey)", default: []].append(row)
+            }
+        }
+        for group in activeWritingByCanon.values where group.count > 1 {
+            let sorted = group.sorted { a, b in
+                if a.hasReview != b.hasReview { return a.hasReview }
+                if a.essayLen != b.essayLen { return a.essayLen > b.essayLen }
+                if a.wordCount != b.wordCount { return a.wordCount > b.wordCount }
+                if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
+                return a.id > b.id
+            }
+            for dup in sorted.dropFirst() {
+                try conn.exec("UPDATE writing_submissions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+            }
+        }
+
+        // 4. Backfill speaking_sessions canonical identity & auto-archive duplicates
+        struct SpeakingMigRow {
+            let id: Int64, practicedDate: String, turnCount: Int, hasReview: Bool, status: String
+            let testKey: String, unitKey: String, entityId: String
+        }
+        var speakingRows: [SpeakingMigRow] = []
+        try conn.forEachRow(
+            """
+            SELECT ss.id, ss.practiced_date, ss.topic_title, ss.part_scope,
+                   (SELECT COUNT(*) FROM speaking_turns st WHERE st.session_id = ss.id),
+                   COALESCE((SELECT MAX(CASE WHEN st.part = 1 THEN 1 ELSE 0 END)
+                                  + MAX(CASE WHEN st.part = 2 THEN 2 ELSE 0 END)
+                                  + MAX(CASE WHEN st.part = 3 THEN 4 ELSE 0 END)
+                             FROM speaking_turns st WHERE st.session_id = ss.id), 0),
+                   CASE WHEN ss.status = 'graded' OR ss.band_overall IS NOT NULL
+                             OR TRIM(ss.review_json) NOT IN ('', '{}')
+                             OR EXISTS(SELECT 1 FROM speaking_turns st WHERE st.session_id = ss.id
+                                       AND TRIM(st.analysis_json) NOT IN ('', '{}'))
+                             OR EXISTS(SELECT 1 FROM review_drills rd WHERE rd.speaking_session_id = ss.id)
+                        THEN 1 ELSE 0 END,
+                   ss.capture_fingerprint, ss.source_url, ss.attempt_status, ss.source_entity_id
+            FROM speaking_sessions ss;
+            """, cacheable: false
+        ) { r in
+            let covered = Set(Self.decodePartsMask(r.i(5)))
+            let resolved = CanonicalTestIdentity.resolveSpeaking(
+                topicTitle: r.str(2), partScope: r.str(3), coveredParts: covered,
+                sourceEntityId: r.str(10), sourceUrl: r.str(8), captureFingerprint: r.str(7)
+            )
+            speakingRows.append(SpeakingMigRow(
+                id: r.i64(0), practicedDate: r.str(1), turnCount: r.i(4), hasReview: r.bool(6), status: r.str(9),
+                testKey: resolved.canonicalTestKey, unitKey: resolved.canonicalUnitKey, entityId: resolved.sourceEntityId
+            ))
+        }
+        var activeSpeakingByCanon: [String: [SpeakingMigRow]] = [:]
+        for row in speakingRows {
+            try conn.exec(
+                "UPDATE speaking_sessions SET canonical_test_key = ?, canonical_unit_key = ?, source_entity_id = ? WHERE id = ?;",
+                row.testKey, row.unitKey, row.entityId, row.id
+            )
+            if row.status == "active" && !row.testKey.isEmpty {
+                activeSpeakingByCanon["\(row.testKey)|\(row.unitKey)", default: []].append(row)
+            }
+        }
+        for group in activeSpeakingByCanon.values where group.count > 1 {
+            let sorted = group.sorted { a, b in
+                if a.hasReview != b.hasReview { return a.hasReview }
+                if a.turnCount != b.turnCount { return a.turnCount > b.turnCount }
+                if a.practicedDate != b.practicedDate { return a.practicedDate > b.practicedDate }
+                return a.id > b.id
+            }
+            for dup in sorted.dropFirst() {
+                try conn.exec("UPDATE speaking_sessions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+            }
+        }
+    }
+
+    private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {
+        let ver = Self.currentSchemaVersionString
+        let defaults = [
+            ("schema_version", ver), ("return_date", "2027-03-01"), ("stage1_overall", "6.5"),
+            ("stage1_min", "6.0"), ("stage2_overall", "7.0"), ("stage2_min", "6.5"), ("active_stage", "1"),
+        ]
+        try conn.execBatch("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);", items: defaults, cacheable: false) {
+            bindParams($0, $1.0, $1.1)
+        }
+        try executeRaw(
+            """
+            INSERT INTO settings (key, value) VALUES ('schema_version', '\(ver)')
+            ON CONFLICT(key) DO UPDATE SET value = '\(ver)';
+            """,
+            on: conn
+        )
+    }
+}

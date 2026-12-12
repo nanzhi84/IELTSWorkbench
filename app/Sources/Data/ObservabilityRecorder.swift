@@ -67,6 +67,7 @@ public actor ObservabilityRecorder {
         self.flushBatchSize = max(1, flushBatchSize)
         self.flushIntervalSeconds = max(0.05, flushIntervalSeconds)
         self.maxBufferedItems = max(self.flushBatchSize, maxBufferedItems)
+        database.attachObservabilityRecorder(self)
     }
 
     deinit { delayedFlushTask?.cancel() }
@@ -90,11 +91,11 @@ public actor ObservabilityRecorder {
                 ts: eventTS.isEmpty ? nil : eventTS
             )
         }
-        recordUIEvent(ObsUIEventDraft(
+        recordUIEventInternal(ObsUIEventDraft(
             sessionId: sessionId, ts: eventTS, rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
             metaJSON: resolvedMetaJSON
-        ))
+        ), recordError: false)
     }
 
     private nonisolated func enqueueStamped<T: ObsTimestampedDraft>(
@@ -107,12 +108,33 @@ public actor ObservabilityRecorder {
     }
 
     public nonisolated func recordUIEvent(_ draft: ObsUIEventDraft) {
+        recordUIEventInternal(draft, recordError: true)
+    }
+
+    private nonisolated func recordUIEventInternal(_ draft: ObsUIEventDraft, recordError: Bool) {
         let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON(draft.metaJSON, eventType: draft.eventType)
-        if draft.eventType == ObsUIEventType.uiError.rawValue {
+        if recordError && draft.eventType == ObsUIEventType.uiError.rawValue {
+            var source = draft.entityType ?? "ui"
+            var code = draft.entityId
+            var msg = draft.entityId ?? "UI error"
+            if let raw = normalizedMeta {
+                if raw.first == "{",
+                   let data = raw.data(using: .utf8),
+                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                {
+                    if let s = obj["source"] as? String, !s.isEmpty { source = s }
+                    if let c = (obj["code"] as? String) ?? (obj["error_code"] as? String), !c.isEmpty { code = c }
+                    if let m = (obj["message"] as? String) ?? (obj["error"] as? String) ?? (obj["detail"] as? String), !m.isEmpty {
+                        msg = m
+                    }
+                } else {
+                    msg = raw
+                }
+            }
             recordRecentError(
-                source: draft.entityType ?? "ui",
-                code: draft.entityId,
-                message: normalizedMeta ?? "UI error",
+                source: source,
+                code: code,
+                message: msg,
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
@@ -210,15 +232,21 @@ public actor ObservabilityRecorder {
         )
     }
 
+    private static let humanScaleSessionSpanNames: Set<String> = [
+        "review_verification_session",
+    ]
+
     public nonisolated func recordSpan(
         _ span: ObsCompletedSpan, metricName: String? = nil, persistPerfSample: Bool = true, minPersistMs: Double = 0
     ) {
-        let isSlowOrFailed = span.duration_ms >= Self.slowOperationThresholdMs || span.status != ObsSpanStatus.ok.rawValue
+        let isHumanScaleSession = Self.humanScaleSessionSpanNames.contains(span.name)
+        let isSlowOrFailed = (!isHumanScaleSession && span.duration_ms >= Self.slowOperationThresholdMs)
+            || span.status != ObsSpanStatus.ok.rawValue
         stagingLock.withLock {
             Self.appendRing(&staging.recentSpans, span, cap: Self.maxRecentSpans)
             if isSlowOrFailed { Self.appendRing(&staging.recentSlowOperations, span, cap: Self.maxRecentSlowOperations) }
         }
-        guard persistPerfSample, span.duration_ms.isFinite, span.duration_ms >= max(0, minPersistMs) else { return }
+        guard persistPerfSample, !isHumanScaleSession, span.duration_ms.isFinite, span.duration_ms >= max(0, minPersistMs) else { return }
         let kind = ObsSpanKind(rawValue: span.kind) ?? .custom
         var meta = span.attributes ?? [:]
         meta["trace_id"] = span.trace_id; meta["span_id"] = span.span_id
@@ -394,6 +422,31 @@ public actor ObservabilityRecorder {
         }
     }
 
+    public nonisolated func recordSlowQuerySample(
+        operation: String, durationMs: Double, trace: ObsTraceContext? = nil
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let rounded = Self.roundMs(durationMs)
+        let meta = ObsCompactJSON.mergingMeta(["op": ObsSanitizer.sanitizeText(operation, maxLength: 160)], trace: trace)
+        recordPerfSample(kind: .cpu, metricName: ObsPerfMetricName.slowQueryMs, value: rounded, unit: "ms", meta: meta)
+    }
+
+    public nonisolated func recordBusyRetrySample(rc: Int32, attempt: Int, operation: String) {
+        let meta: [String: String] = [
+            "rc": "\(rc)",
+            "attempt": "\(attempt)",
+            "op": ObsSanitizer.sanitizeText(operation, maxLength: 160),
+        ]
+        recordPerfSample(kind: .database, metricName: ObsPerfMetricName.dbBusyRetries, value: 1, unit: "count", meta: meta)
+    }
+
+    public nonisolated func recordSQLiteCacheHitRatesSnapshot() {
+        let snap = ObsQueryRuntimeTracker.shared.snapshot()
+        for cache in snap.caches where cache.cache_name == "prepared_statement" || cache.cache_name == "read_cache" {
+            recordCacheHitRate(cacheName: cache.cache_name, hits: cache.hits, misses: cache.misses, evictions: cache.evictions)
+        }
+    }
+
     public nonisolated func recordCacheHitRate(cacheName: String, hits: Int64, misses: Int64, evictions: Int64 = 0) {
         let clampedHits = max(0, hits), clampedMisses = max(0, misses), total = clampedHits + clampedMisses
         guard total > 0 else { return }
@@ -457,7 +510,10 @@ public actor ObservabilityRecorder {
     }
 
     @discardableResult
-    public nonisolated func flushSynchronouslyForTermination() -> Int {
+    public nonisolated func flushSynchronouslyForTermination(includeSQLiteCacheHitRates: Bool = true) -> Int {
+        if includeSQLiteCacheHitRates {
+            recordSQLiteCacheHitRatesSnapshot()
+        }
         let batch = drainStagingBatch()
         guard !batch.isEmpty else { return 0 }
         do { return try database.insertObservabilityBatch(batch) }

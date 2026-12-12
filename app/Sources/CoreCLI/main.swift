@@ -161,8 +161,8 @@ private struct CLIFlags {
 
     func str(_ key: String) -> String? { values[key] }
     func flag(_ key: String) -> Bool { bools.contains(key) }
-    func openDB(readOnly: Bool = false) throws -> DatabaseManager {
-        try DatabaseManager(path: expandOptionalPath(str("db")), readOnly: readOnly)
+    func openDB(readOnly: Bool = false, fallbackPath: String? = nil) throws -> DatabaseManager {
+        try DatabaseManager(path: expandOptionalPath(str("db") ?? fallbackPath), readOnly: readOnly)
     }
     func enumFlag<E: RawRepresentable & CaseIterable>(_ key: String, as _: E.Type) throws -> String? where E.RawValue == String {
         guard let raw = values[key] else { return nil }
@@ -1283,6 +1283,12 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Output structured JSON catalog of all ielts-cli subcommands, modes, and flags."),
     .init("db-health", category: "observability", mode: "read_only", flags: ["--db <path>"],
           description: "Run read-only SQLite health report: quick_check, foreign_key_check, file/WAL/SHM sizes, dbstat table usage, obs_* share, raw_captures status distribution, and runtime_metrics."),
+    .init("db-backup", category: "observability", mode: "read_write", flags: ["--db <path>", "--out-dir <dir>", "--keep <N>", "--prefix <name>"],
+          description: "Open source SQLite database read-only and create a single-file WAL-safe backup snapshot with attachments manifest and rolling retention."),
+    .init("db-verify-backup", category: "observability", mode: "read_only", flags: ["--backup <path>"],
+          description: "Verify a SQLite backup snapshot via PRAGMA quick_check, foreign_key_check, required schema tables, and sidecar attachments manifest validation."),
+    .init("agy-lint", category: "observability", mode: "read_only", flags: ["--db <path>"],
+          description: "Read-only validator checking JSON integrity, required fields, enums, alignment, and anchor bounds across all study and review tables."),
     .init("db-stats", category: "observability", mode: "read_only", flags: ["--db <path>", "--skill <skill>", "--only-wrong", "--error-code <code>", "--preferred-log-id <id>"], stdin: "optional",
           description: "Read-only backfill count, clip consolidation count, and first matching log id."),
     .init("obs-audit", category: "observability", mode: "read_only", flags: ["--db <path>", "--limit <n>", "--since <iso>", "--until <iso>", "--session-id <id>"],
@@ -1309,8 +1315,8 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Audit a capture draft JSON payload; binds real DB-sibling AttachmentStore when --db is provided."),
     .init("obs-record-batch", category: "observability", mode: "read_write", flags: ["--db <path>"], stdin: "required",
           description: "Write a batch of UI events, audio spans, capture runs, and perf samples via ObservabilityRecorder."),
-    .init("obs-prune", category: "observability", mode: "read_write", flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--checkpoint"],
-          description: "Apply retention pruning to obs_* tables and optionally execute PRAGMA wal_checkpoint(PASSIVE)."),
+    .init("obs-prune", category: "observability", mode: "read_write", flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--session-days <n>", "--checkpoint"],
+          description: "Apply retention pruning to obs_* tables (including orphan obs_sessions and bounded incremental_vacuum) and optionally execute PRAGMA wal_checkpoint(PASSIVE)."),
     .init("obs-prune-raw-captures", category: "observability", mode: "read_write", flags: ["--db <path>", "--older-than-days <n>", "--keep-latest-clean <n>"],
           description: "Prune payload_json of old clean raw_captures while preserving failed/anomalous/latest clean records."),
     .init("bench", category: "observability", mode: "read_write", flags: ["--db <path>", "--iterations <n>"],
@@ -1325,43 +1331,44 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("resolve-objective-result-url", category: "capture", mode: "stateless", stdin: "required", description: "Resolve Koolearn listening/reading result page URL from metadata."),
     .init("media-url-allowed", category: "capture", mode: "stateless", stdin: "required", description: "Check whether a media URL passes the Koolearn allowlist."),
     .init("validate-media-bytes", category: "capture", mode: "stateless", stdin: "required", description: "Validate media byte headers and infer attachment extension."),
-    .init("clip-list", category: "clips", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--mastered <filter>", "--priority <filter>", "--sort <order>"], stdin: "optional",
-          description: "Query study_clips with filters, grouping, and sorting."),
-    .init("clip-upsert", category: "clips", mode: "read_write", stdin: "required", description: "Insert or update a study_clips entry."),
-    .init("clip-toggle-mastered", category: "clips", mode: "read_write", stdin: "required", description: "Toggle mastered state for a study clip."),
-    .init("clip-update-note", category: "clips", mode: "read_write", stdin: "required", description: "Update note text for a study clip."),
-    .init("clip-update-meaning", category: "clips", mode: "read_write", stdin: "required", description: "Update meaning text for a study clip."),
+    .init("clip-list", category: "clips", mode: "read_only", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--mastered <filter>", "--priority <filter>", "--sort <order>"], stdin: "optional",
+          description: "Read-only query of study_clips with filters, grouping, and sorting."),
+    .init("clip-upsert", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Insert or update a study_clips entry."),
+    .init("clip-toggle-mastered", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Toggle mastered state for a study clip."),
+    .init("clip-update-note", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Update note text for a study clip."),
+    .init("clip-update-meaning", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Update meaning text for a study clip."),
     .init("clip-update-priority", category: "clips", mode: "read_write", flags: ["--db <path>", "--id <id>", "--priority <0|1|2|3|unrated|low|medium|high>"], stdin: "optional",
           description: "Update priority for a study clip."),
     .init("clip-update", category: "clips", mode: "read_write", flags: ["--db <path>", "--id <id>", "--note <text>", "--meaning <text>", "--priority <value>"], stdin: "optional",
           description: "Update note, meaning, and/or priority for a study clip."),
-    .init("clip-record-recall", category: "clips", mode: "read_write", stdin: "required", description: "Record a study clip recall sprint attempt."),
-    .init("clip-sprint-queue", category: "clips", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--max-count <n>", "--now <ts>", "--include-early-cooldown"], stdin: "optional",
-          description: "Build consolidation sprint queue for study clips."),
+    .init("clip-record-recall", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Record a study clip recall sprint attempt."),
+    .init("clip-sprint-queue", category: "clips", mode: "read_only", flags: ["--db <path>", "--skill <skill>", "--source-test <name>", "--unclassified", "--max-count <n>", "--now <ts>", "--include-early-cooldown"], stdin: "optional",
+          description: "Read-only build of consolidation sprint queue for study clips."),
     .init("clip-mask-spoiler", category: "clips", mode: "stateless", stdin: "required", description: "Mask target phrase spoilers in context text."),
     .init("clip-eval-answer", category: "clips", mode: "stateless", stdin: "required", description: "Evaluate typed answer against expected clip text."),
-    .init("clip-resolve-mode", category: "clips", mode: "read_write", stdin: "required", description: "Resolve consolidation mode and cloze metadata for a study clip."),
-    .init("clip-delete", category: "clips", mode: "read_write", stdin: "required", description: "Delete a study clip by id."),
+    .init("clip-resolve-mode", category: "clips", mode: "read_only", flags: ["--db <path>"], stdin: "required", description: "Read-only resolution of consolidation mode and cloze metadata for a study clip."),
+    .init("clip-delete", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Delete a study clip by id."),
+    .init("clip-delete-matching", category: "clips", mode: "read_write", flags: ["--db <path>"], stdin: "required", description: "Delete study clips matching exact context, source, or writing submission scope."),
     .init("clip-resolve-display", category: "clips", mode: "stateless", stdin: "required", description: "Resolve UTF-16/Unicode highlight bounds for a study clip."),
     .init("phonetic-parse", category: "lexicon", mode: "stateless", stdin: "required", description: "Extract standard IPA pronunciation from dictionary definition text."),
     .init("dictionary-parse", category: "lexicon", mode: "stateless", stdin: "required", description: "Parse local dictionary definition and query candidates."),
-    .init("dashboard-diagnostics", category: "practice", mode: "read_write", stdin: "optional", description: "Fetch dashboard diagnostic metrics across all four skills."),
-    .init("dashboard-snapshot", category: "practice", mode: "read_write", flags: ["--db <path>", "--now <ts>"], stdin: "optional",
-          description: "Fetch full dashboard snapshot including overall scores, trends, diagnostics, and closed-loop summary."),
-    .init("practice-logs", category: "practice", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--include-archived"], stdin: "optional",
-          description: "Fetch active practice_logs list optionally filtered by skill (pass --include-archived to include archived retakes)."),
-    .init("capture-fingerprint-exists", category: "capture", mode: "read_write", stdin: "required", description: "Check whether a capture fingerprint already exists in the database."),
-    .init("capture-richness", category: "capture", mode: "read_write", stdin: "required", description: "Fetch persisted capture richness metadata for a fingerprint."),
-    .init("save-capture", category: "capture", mode: "read_write", flags: ["--allow-clear-guessed"], stdin: "required", description: "Parse and persist a Koolearn capture payload to the database."),
-    .init("backfill-candidates", category: "capture", mode: "read_write", stdin: "optional", description: "List practice logs needing material backfill with resolved URLs."),
-    .init("attachment-prune", category: "attachments", mode: "read_write", stdin: "optional", description: "Prune unreferenced orphan attachment files."),
+    .init("dashboard-diagnostics", category: "practice", mode: "read_only", flags: ["--db <path>"], stdin: "optional", description: "Read-only fetch of dashboard diagnostic metrics across all four skills."),
+    .init("dashboard-snapshot", category: "practice", mode: "read_only", flags: ["--db <path>", "--now <ts>"], stdin: "optional",
+          description: "Read-only fetch of full dashboard snapshot including overall scores, trends, diagnostics, and closed-loop summary."),
+    .init("practice-logs", category: "practice", mode: "read_only", flags: ["--db <path>", "--skill <skill>", "--include-archived"], stdin: "optional",
+          description: "Read-only fetch of active practice_logs list optionally filtered by skill (pass --include-archived to include archived retakes)."),
+    .init("capture-fingerprint-exists", category: "capture", mode: "read_only", flags: ["--db <path>"], stdin: "required", description: "Read-only check whether a capture fingerprint already exists in the database."),
+    .init("capture-richness", category: "capture", mode: "read_only", flags: ["--db <path>"], stdin: "required", description: "Read-only fetch of persisted capture richness metadata for a fingerprint."),
+    .init("save-capture", category: "capture", mode: "read_write", flags: ["--db <path>", "--allow-clear-guessed"], stdin: "required", description: "Parse and persist a Koolearn capture payload to the database."),
+    .init("backfill-candidates", category: "capture", mode: "read_only", flags: ["--db <path>", "--skill <skill>"], stdin: "optional", description: "Read-only list of practice logs needing material backfill with resolved URLs."),
+    .init("attachment-prune", category: "attachments", mode: "read_write", flags: ["--db <path>"], stdin: "optional", description: "Prune unreferenced orphan attachment files."),
     .init("attachment-index", category: "attachments", mode: "read_write", stdin: "required", description: "Manage attachment media URL index (save, save-file, record, lookup, protected)."),
-    .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--include-archived"],
-          description: "Inspect active writing submission(s) and structured review alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
+    .init("writing-review-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--id <id>", "--include-archived"],
+          description: "Read-only inspection of active writing submission(s) and structured review alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("writing-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured review JSON for a writing submission; optionally accepts top-level review_drills to sync atomically in the same transaction (strict drill validation enabled by default)."),
-    .init("speaking-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--pending", "--include-archived"],
-          description: "Inspect active speaking session(s), turns, audio cache presence, and alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
+    .init("speaking-review-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--id <id>", "--pending", "--include-archived"],
+          description: "Read-only inspection of active speaking session(s), turns, audio cache presence, and alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("speaking-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
     .init("review-drills-sync", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
@@ -1371,7 +1378,7 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("review-drills-grade", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>"], stdin: "optional",
           description: "Atomically grade submitted spoken_retell review_drills with user_transcript, agy_feedback, and passed verdict, emitting drill_grade telemetry."),
     .init("speaking-import", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>"], stdin: "optional", description: "Import a captured speaking draft and ingest associated audio files."),
-    .init("review-switcher-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--segment <listening|reading|writing|speaking>", "--selected-id <id>"], description: "Inspect hierarchical review switcher menu nodes for a skill segment."),
+    .init("review-switcher-inspect", category: "review", mode: "read_only", flags: ["--db <path>", "--segment <listening|reading|writing|speaking>", "--selected-id <id>"], description: "Read-only inspection of hierarchical review switcher menu nodes for a skill segment."),
 ]
 
 private func handleHelp(args: [String], subcommand: String) throws {
@@ -1410,6 +1417,40 @@ private func liveSampleJSON(_ s: RuntimePerfSnapshot) -> JSONVal {
     if let v = s.active_cpu_pct { obj["active_cpu_pct"] = j(v) }
     if let v = s.idle_wakeups_per_s { obj["idle_wakeups_per_s"] = j(v) }
     return .object(obj)
+}
+
+private func handleDbBackup(args: [String]) throws {
+    let f = try CLIFlags.parse(args: args, subcommand: "db-backup", valueFlags: ["db", "out-dir", "keep", "prefix"])
+    let keepCount = try f.int("keep", min: 0) ?? 7
+    let prefix = f.str("prefix").map(trim).flatMap { $0.isEmpty ? nil : $0 } ?? "ielts-backup"
+    let db = try f.openDB(readOnly: true)
+    let snapshot = try db.createBackupSnapshot(
+        toDirectory: expandOptionalPath(f.str("out-dir")),
+        prefix: prefix,
+        keepCount: keepCount
+    )
+    try writeJSON(snapshot)
+}
+
+private func handleDbVerifyBackup(args: [String]) throws {
+    let f = try CLIFlags.parse(args: args, subcommand: "db-verify-backup", valueFlags: ["backup"], allowPositional: true)
+    if f.positionals.count > 1 {
+        throw CLIError.invalidArgument("Unknown argument for db-verify-backup: '\(f.positionals[1])'")
+    }
+    guard let backupPath = expandOptionalPath(f.str("backup") ?? f.positionals.first) else {
+        throw CLIError.invalidArgument("db-verify-backup requires --backup <path>")
+    }
+    let result = try DatabaseManager.verifyBackupSnapshot(at: backupPath)
+    try writeJSON(result)
+    if !result.ok { exit(1) }
+}
+
+private func handleAgyLint(args: [String]) throws {
+    let f = try CLIFlags.parse(args: args, subcommand: "agy-lint", valueFlags: ["db"])
+    let db = try f.openDB(readOnly: true)
+    let report = try db.runAgyLint()
+    try writeJSON(report)
+    if !report.ok { exit(1) }
 }
 
 private func handleDbHealth(args: [String]) throws {
@@ -1625,20 +1666,21 @@ private func runCLI() throws {
     }
     func parseClipQuery(
         _ values: [String], bools: [String] = [], optionalStdin: Bool = false
-    ) throws -> (f: CLIFlags?, inp: JSONInput?, nav: ClipNavigationFilter) {
-        let f = args.count > 2
+    ) throws -> (f: CLIFlags, hasFlags: Bool, inp: JSONInput?, nav: ClipNavigationFilter) {
+        let hasFlags = args.count > 2
+        let f = hasFlags
             ? try parseFlags(Set(["db", "skill", "source-test"] + values), bools: Set(["unclassified"] + bools))
-            : nil
-        let inp = f == nil ? (optionalStdin ? try JSONInput.fromOptionalStdin() : try JSONInput.fromStdin()) : nil
-        let skill = try parseOptionalSkill(f?.str("skill") ?? inp?.str("skill"))
-        let src = f?.str("source-test") ?? inp?.str("source_test")
-        let unclass = f?.flag("unclassified") ?? (inp?.bool("unclassified") == true)
+            : CLIFlags()
+        let inp = !hasFlags ? (optionalStdin ? (isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil) : try JSONInput.fromStdin()) : nil
+        let skill = try parseOptionalSkill(f.str("skill") ?? inp?.str("skill"))
+        let src = f.str("source-test") ?? inp?.str("source_test")
+        let unclass = f.flag("unclassified") || (inp?.bool("unclassified") == true)
         let nav: ClipNavigationFilter = skill.map { s in
             if unclass { return .unclassified(skill: s) }
             if let t = src.map(trim), !t.isEmpty { return .source(skill: s, sourceTest: t) }
             return .skill(s)
         } ?? .all
-        return (f, inp, nav)
+        return (f, hasFlags, inp, nav)
     }
 
     switch subcommand {
@@ -1667,8 +1709,9 @@ private func runCLI() throws {
         try writeJSON(try KoolearnCaptureParser.parse(payloadData: try readStdinData()))
 
     case "clip-upsert":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        try writeJSON(try DatabaseManager().upsertStudyClip(
+        try writeJSON(try f.openDB(fallbackPath: inp.str("db")).upsertStudyClip(
             selectedText: try inp.reqStr("selected_text"), contextSentence: try inp.reqStr("context_sentence"),
             highlightStart: inp.int("highlight_start") ?? 0, highlightEnd: inp.int("highlight_end") ?? 0,
             note: inp.str("note") ?? "", meaning: inp.str("meaning") ?? "", priority: try inp.priority("priority"),
@@ -1678,30 +1721,33 @@ private func runCLI() throws {
 
     case "clip-list":
         let q = try parseClipQuery(["mastered", "priority", "sort"])
-        let prio: ClipPriorityFilter = (try q.f.map {
-            try $0.str("priority").map { try parseEnum($0, ClipPriorityFilter.parse, label: "priority") }
-        } ?? (try q.inp?.priorityFilter("priority"))) ?? .all
-        let mastered: ClipMasteredFilter = try (q.f?.str("mastered") ?? q.inp?.str("mastered")).map {
+        let prio: ClipPriorityFilter = (q.hasFlags
+            ? (try q.f.str("priority").map { try parseEnum($0, ClipPriorityFilter.parse, label: "priority") })
+            : (try q.inp?.priorityFilter("priority"))) ?? .all
+        let mastered: ClipMasteredFilter = try (q.f.str("mastered") ?? q.inp?.str("mastered")).map {
             try parseEnum(trim($0).lowercased(), ClipMasteredFilter.init(rawValue:), label: "mastered filter")
         } ?? .all
-        let sort: ClipSortOrder = try (q.f?.str("sort") ?? q.inp?.str("sort")).map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
+        let sort: ClipSortOrder = try (q.f.str("sort") ?? q.inp?.str("sort")).map(trim).flatMap { $0.isEmpty ? nil : $0 }.map {
             try parseEnum($0, ClipSortOrder.parse, label: "sort order")
         } ?? .recentFirst
-        let db = try DatabaseManager(path: q.f?.str("db"))
+        let db = try q.f.openDB(readOnly: true, fallbackPath: q.inp?.str("db"))
         let result = try db.fetchStudyClips(mastered: mastered, filter: q.nav, priorityFilter: prio, sortOrder: sort)
         try writeClipListResultJSON(result)
 
     case "clip-toggle-mastered":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        try writeClip(try DatabaseManager().toggleStudyClipMastered(id: try inp.reqInt64("id"), isMastered: try inp.reqBool("is_mastered")))
+        try writeClip(try f.openDB(fallbackPath: inp.str("db")).toggleStudyClipMastered(id: try inp.reqInt64("id"), isMastered: try inp.reqBool("is_mastered")))
 
     case "clip-update-note":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        try writeClip(try DatabaseManager().updateStudyClipNote(id: try inp.reqInt64("id"), note: try inp.reqStr("note")))
+        try writeClip(try f.openDB(fallbackPath: inp.str("db")).updateStudyClipNote(id: try inp.reqInt64("id"), note: try inp.reqStr("note")))
 
     case "clip-update-meaning":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        try writeClip(try DatabaseManager().updateStudyClipMeaning(id: try inp.reqInt64("id"), meaning: try inp.reqStr("meaning")))
+        try writeClip(try f.openDB(fallbackPath: inp.str("db")).updateStudyClipMeaning(id: try inp.reqInt64("id"), meaning: try inp.reqStr("meaning")))
 
     case "clip-update-priority":
         let ctx = try parseClipEditArgs(args: args, subcommand: "clip-update-priority")
@@ -1711,7 +1757,7 @@ private func runCLI() throws {
                 : "clip-update-priority requires --priority <0|1|2|3|unrated|low|medium|high>"
             throw CLIError.invalidArgument(msg)
         }
-        try writeClip(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClipPriority(id: ctx.id, priority: prio))
+        try writeClip(try ctx.flags.openDB(fallbackPath: ctx.stdin?.str("db")).updateStudyClipPriority(id: ctx.id, priority: prio))
 
     case "clip-update":
         let ctx = try parseClipEditArgs(args: args, subcommand: "clip-update", extraFlags: ["note", "meaning"])
@@ -1723,13 +1769,14 @@ private func runCLI() throws {
                 : "clip-update requires at least one of --note, --meaning, or --priority"
             throw CLIError.invalidArgument(msg)
         }
-        try writeClip(try DatabaseManager(path: ctx.flags.str("db")).updateStudyClip(
+        try writeClip(try ctx.flags.openDB(fallbackPath: ctx.stdin?.str("db")).updateStudyClip(
             id: ctx.id, note: note, meaning: meaning, priority: ctx.priority
         ))
 
     case "clip-record-recall":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        let outcome = try DatabaseManager().recordStudyClipRecall(
+        let outcome = try f.openDB(fallbackPath: inp.str("db")).recordStudyClipRecall(
             id: try inp.reqInt64("id"), passed: try inp.reqBool("passed"),
             hadMissedEarlierInSprint: inp.bool("had_missed_earlier") ?? false,
             isEarlyCooldownPractice: inp.bool("is_early_cooldown") ?? false,
@@ -1739,12 +1786,12 @@ private func runCLI() throws {
 
     case "clip-sprint-queue":
         let q = try parseClipQuery(["max-count", "now"], bools: ["include-early-cooldown"], optionalStdin: true)
-        let clips = try DatabaseManager(path: q.f?.str("db")).fetchClipsForConsolidation(filter: q.nav)
-        let maxCount = (try q.f?.int("max-count") ?? q.inp?.int("max_count")) ?? StudyClipConsolidationEngine.defaultSprintMaxCount
+        let clips = try q.f.openDB(readOnly: true, fallbackPath: q.inp?.str("db")).fetchClipsForConsolidation(filter: q.nav)
+        let maxCount = (try q.f.int("max-count") ?? q.inp?.int("max_count")) ?? StudyClipConsolidationEngine.defaultSprintMaxCount
         try writeJSON(StudyClipConsolidationEngine.buildSprintQueue(
             clips: clips, maxCount: maxCount,
-            now: try parseOptionalNow(q.f?.str("now") ?? q.inp?.str("now")),
-            includeEarlyCooldown: q.f?.flag("include-early-cooldown") ?? (q.inp?.bool("include_early_cooldown") == true)
+            now: try parseOptionalNow(q.f.str("now") ?? q.inp?.str("now")),
+            includeEarlyCooldown: q.f.flag("include-early-cooldown") || (q.inp?.bool("include_early_cooldown") == true)
         ))
 
     case "clip-mask-spoiler":
@@ -1756,9 +1803,12 @@ private func runCLI() throws {
         try writeJSON(StudyClipConsolidationEngine.evaluateTypedAnswer(input: try inp.reqStr("input"), expected: try inp.reqStr("expected")))
 
     case "clip-resolve-mode":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
         let id = try inp.reqInt64("id")
-        guard let clip = try DatabaseManager().fetchStudyClip(id: id) else { throw CLIError.invalidArgument("Study clip \(id) not found") }
+        guard let clip = try f.openDB(readOnly: true, fallbackPath: inp.str("db")).fetchStudyClip(id: id) else {
+            throw CLIError.invalidArgument("Study clip \(id) not found")
+        }
         let mode = StudyClipConsolidationEngine.resolveMode(for: clip)
         let meta = StudyClipConsolidationEngine.prepareMetadata(for: clip)
         try writeObj([
@@ -1769,11 +1819,14 @@ private func runCLI() throws {
         ])
 
     case "clip-delete":
-        try writeObj(["deleted": j(try DatabaseManager().deleteStudyClip(id: try JSONInput.fromStdin().reqInt64("id")))])
+        let f = try parseFlags(["db"])
+        let inp = try JSONInput.fromStdin()
+        try writeObj(["deleted": j(try f.openDB(fallbackPath: inp.str("db")).deleteStudyClip(id: try inp.reqInt64("id")))])
 
     case "clip-delete-matching":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
-        let db = try DatabaseManager()
+        let db = try f.openDB(fallbackPath: inp.str("db"))
         let scopeRaw = (inp.str("scope") ?? "exact").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let scope: StudyClipMatchScope
         switch scopeRaw {
@@ -1830,11 +1883,14 @@ private func runCLI() throws {
         ])
 
     case "dashboard-diagnostics":
-        _ = try readOptionalStdinData()
-        try writeJSON(diagnosticsJSON(try DatabaseManager().fetchDashboardDiagnostics()))
+        let f = try parseFlags(["db"])
+        let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
+        let db = try f.openDB(readOnly: true, fallbackPath: inp?.str("db"))
+        try writeJSON(diagnosticsJSON(try db.fetchDashboardDiagnostics()))
 
     case "dashboard-snapshot":
-        let f = try parseFlags(["db", "now"]), inp = try JSONInput.fromOptionalStdin()
+        let f = try parseFlags(["db", "now"])
+        let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
         let rawNow = f.str("now") ?? inp?.str("now")
         let nowDate: Date
         if let rawNow, !trim(rawNow).isEmpty {
@@ -1845,7 +1901,7 @@ private func runCLI() throws {
         } else {
             nowDate = Date()
         }
-        let snap = try DatabaseManager(path: expandOptionalPath(f.str("db") ?? inp?.str("db")))
+        let snap = try f.openDB(readOnly: true, fallbackPath: inp?.str("db"))
             .fetchDashboardSnapshot(now: nowDate)
         try writeObj([
             "overall": jo(snap.overallResult.overall), "skills": j(snap.overallResult.skills),
@@ -1863,10 +1919,10 @@ private func runCLI() throws {
 
     case "practice-logs":
         let f = try parseFlags(["db", "skill"], bools: ["include-archived"])
-        let inp = try JSONInput.fromOptionalStdin()
+        let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
         let skillFilter = try parseOptionalSkill(f.str("skill") ?? inp?.str("skill"))
         let includeArchived = f.flag("include-archived") || (inp?.bool("include_archived") == true)
-        let db = try DatabaseManager(path: expandOptionalPath(f.str("db") ?? inp?.str("db")))
+        let db = try f.openDB(readOnly: true, fallbackPath: inp?.str("db"))
         try writeObj(["logs": j(try db.fetchPracticeLogs(skill: skillFilter, includeArchived: includeArchived).map {
             ["id": j($0.id), "practiced_date": j($0.practicedDate), "skill": j($0.skill.rawValue), "test_name": j($0.testName),
              "raw_score": jo($0.rawScore), "total_questions": j($0.totalQuestions), "band_score": jo($0.bandScore),
@@ -1877,12 +1933,17 @@ private func runCLI() throws {
         })])
 
     case "capture-fingerprint-exists":
-        try writeObj(["exists": j(try DatabaseManager().captureFingerprintExists(try JSONInput.fromStdin().reqStr("fingerprint")))])
+        let f = try parseFlags(["db"])
+        let inp = try JSONInput.fromStdin()
+        let db = try f.openDB(readOnly: true, fallbackPath: inp.str("db"))
+        try writeObj(["exists": j(try db.captureFingerprintExists(try inp.reqStr("fingerprint")))])
 
     case "capture-richness":
+        let f = try parseFlags(["db"])
         let inp = try JSONInput.fromStdin()
         let includeCanonical = inp.bool("include_canonical") == true
-        let r = try DatabaseManager().fetchPersistedCaptureRichness(forFingerprint: try inp.reqStr("fingerprint"))
+        let db = try f.openDB(readOnly: true, fallbackPath: inp.str("db"))
+        let r = try db.fetchPersistedCaptureRichness(forFingerprint: try inp.reqStr("fingerprint"))
         try writeObj(["richness": r.map { item -> JSONVal in
             var obj: [String: JSONVal] = [
                 "tier": j(item.tier), "detail_score": j(item.detailScore),
@@ -1899,8 +1960,9 @@ private func runCLI() throws {
         } ?? .null])
 
     case "save-capture":
+        let f = try parseFlags(["db"], bools: ["allow-clear-guessed"])
         let draft = try KoolearnCaptureParser.parse(payloadData: try readStdinData())
-        let savedId = try DatabaseManager().saveCaptureDraft(draft, allowClearGuessed: args.contains("--allow-clear-guessed"))
+        let savedId = try f.openDB().saveCaptureDraft(draft, allowClearGuessed: f.flag("allow-clear-guessed"))
         let mode: String = switch draft {
         case .objectiveTest: "objective"
         case .writing: "writing"
@@ -1923,8 +1985,10 @@ private func runCLI() throws {
         ))])
 
     case "backfill-candidates":
-        let skillFilter = try parseOptionalSkill(try JSONInput.fromOptionalStdin()?.str("skill"))
-        let db = try DatabaseManager()
+        let f = try parseFlags(["db", "skill"])
+        let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
+        let skillFilter = try parseOptionalSkill(f.str("skill") ?? inp?.str("skill"))
+        let db = try f.openDB(readOnly: true, fallbackPath: inp?.str("db"))
         var clipCache: [Skill: (siblings: [(sourceTest: String, sourceUrl: String)], related: [String: String])] = [:]
         let candidates: [JSONVal] = try db.fetchLogsNeedingMaterialBackfill(skill: skillFilter).map { log in
             let entry = clipCache[log.skill] ?? {
@@ -1962,8 +2026,10 @@ private func runCLI() throws {
         try writeObj(["valid": j(ext != nil), "extension": jo(ext)])
 
     case "attachment-prune":
-        let minAge = try JSONInput.fromOptionalStdin()?.dbl("minimum_age_seconds") ?? 60.0
-        try writeObj(["deleted": j(try DatabaseManager().pruneOrphanAttachments(minimumAgeSeconds: minAge))])
+        let f = try parseFlags(["db"])
+        let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
+        let minAge = inp?.dbl("minimum_age_seconds") ?? 60.0
+        try writeObj(["deleted": j(try f.openDB(fallbackPath: inp?.str("db")).pruneOrphanAttachments(minimumAgeSeconds: minAge))])
 
     case "attachment-index":
         let inp = try JSONInput.fromStdin(), action = try inp.reqStr("action"), store = AttachmentStore()
@@ -2010,7 +2076,7 @@ private func runCLI() throws {
     case "db-stats":
         let f = try parseFlags(["db", "skill", "error-code", "preferred-log-id"], bools: ["only-wrong"])
         let inp = isatty(STDIN_FILENO) == 0 ? try JSONInput.fromOptionalStdin() : nil
-        let db = try DatabaseManager(path: expandOptionalPath(f.str("db") ?? inp?.str("db")), readOnly: true)
+        let db = try f.openDB(readOnly: true, fallbackPath: inp?.str("db"))
         let skill = try parseOptionalSkill(f.str("skill") ?? inp?.str("skill"))
         let onlyWrong = f.flag("only-wrong") || (inp?.bool("only_wrong") ?? false)
         let errorCode = f.str("error-code") ?? inp?.str("error_code")
@@ -2029,6 +2095,15 @@ private func runCLI() throws {
     case "db-health":
         try handleDbHealth(args: args)
 
+    case "db-backup":
+        try handleDbBackup(args: args)
+
+    case "db-verify-backup":
+        try handleDbVerifyBackup(args: args)
+
+    case "agy-lint":
+        try handleAgyLint(args: args)
+
     case "answers-match":
         let inp = try JSONInput.fromStdin()
         let ua = try inp.reqStr("user_answer"), ca = try inp.reqStr("correct_answer")
@@ -2038,7 +2113,7 @@ private func runCLI() throws {
         ])
 
     case "writing-review-inspect":
-        let f = try parseFlags(["db", "id"], bools: ["include-archived"]), db = try DatabaseManager(path: f.str("db"))
+        let f = try parseFlags(["db", "id"], bools: ["include-archived"]), db = try f.openDB(readOnly: true)
         if let id = try f.int64("id") {
             guard let sub = try db.fetchWritingSubmission(id: id) else { throw CLIError.invalidArgument("Writing submission \(id) not found") }
             try writeJSON(writingInspectInfo(sub).json)
@@ -2060,14 +2135,16 @@ private func runCLI() throws {
         try handleReviewDrillsGrade(args: args)
 
     case "speaking-review-inspect":
-        let f = try parseFlags(["db", "id"], bools: ["pending", "include-archived"]), db = try DatabaseManager(path: f.str("db"))
+        let f = try parseFlags(["db", "id"], bools: ["pending", "include-archived"]), db = try f.openDB(readOnly: true)
         if let id = try f.int64("id") {
             guard let b = try db.fetchSpeakingSessionBundle(id: id) else { throw CLIError.invalidArgument("Speaking session \(id) not found") }
             try writeJSON(speakingInspectInfo(session: b.session, turns: b.turns, store: db.attachmentStore).json)
         } else {
             let pendingOnly = f.flag("pending")
-            let items: [JSONVal] = try db.fetchSpeakingSessions(includeArchived: f.flag("include-archived")).compactMap { s in
-                let turns = try db.fetchSpeakingTurns(sessionId: s.id)
+            let sessions = try db.fetchSpeakingSessions(includeArchived: f.flag("include-archived"))
+            let turnsBySession = try db.fetchSpeakingTurns(sessionIds: sessions.map(\.id))
+            let items: [JSONVal] = sessions.compactMap { s in
+                let turns = turnsBySession[s.id] ?? []
                 if pendingOnly && !(s.status == .recorded || turns.contains(where: \.needsAgyReview)) { return nil }
                 return speakingInspectInfo(session: s, turns: turns, store: db.attachmentStore).json
             }
@@ -2082,7 +2159,7 @@ private func runCLI() throws {
         var draft = try cliJSONDecoder.decode(CapturedSpeakingDraft.self, from: data)
         let rawQuestions = try JSONInput.parse(data).dicts("questions")
         for rq in rawQuestions { try AudioIngestor.validate(rq, prefixes: ["question_audio", "user_audio"]) }
-        let db = try DatabaseManager(path: f.str("db"))
+        let db = try f.openDB()
         var audio = AudioIngestor(store: db.attachmentStore)
         for i in draft.questions.indices where i < rawQuestions.count {
             var q = draft.questions[i]
@@ -2102,7 +2179,7 @@ private func runCLI() throws {
         let f = try parseFlags(["db", "segment", "selected-id"])
         let seg = trim(f.str("segment") ?? "reading").lowercased()
         let selId = try f.int64("selected-id")
-        let db = try DatabaseManager(path: f.str("db"))
+        let db = try f.openDB(readOnly: true)
         var obj: [String: JSONVal] = ["segment": j(seg)]
         func pick<T>(_ list: [T], idOf: (T) -> Int64, title: (T) -> String) -> T? {
             let chosen = selId.flatMap { id in list.first { idOf($0) == id } } ?? list.first
@@ -2201,19 +2278,22 @@ private func runCLI() throws {
         try writeObj(["count": j(sessions.count), "limit": j(limit), "sessions": j(sessions)])
 
     case "obs-prune":
-        let f = try parseFlags(["db", "ui-days", "perf-days", "audio-days", "capture-days"], bools: ["checkpoint"])
-        let uiDays = try f.int("ui-days", min: 0) ?? 90, perfDays = try f.int("perf-days", min: 0) ?? 90
+        let f = try parseFlags(["db", "ui-days", "perf-days", "audio-days", "capture-days", "session-days"], bools: ["checkpoint"])
+        let uiDays = try f.int("ui-days", min: 0) ?? 30, perfDays = try f.int("perf-days", min: 0) ?? 30
         let audioDays = try f.int("audio-days", min: 0) ?? 180, captureDays = try f.int("capture-days", min: 0) ?? 180
+        let sessionDays = try f.int("session-days", min: 0) ?? 180
         let doCheckpoint = f.flag("checkpoint"), db = try f.openDB()
         let pruned = try db.pruneObservabilityTables(
-            uiRetentionDays: uiDays, perfRetentionDays: perfDays, audioRetentionDays: audioDays, captureRetentionDays: captureDays
+            uiRetentionDays: uiDays, perfRetentionDays: perfDays, audioRetentionDays: audioDays,
+            captureRetentionDays: captureDays, sessionRetentionDays: sessionDays
         )
         let checkpoint = doCheckpoint ? try db.checkpointWALPassive() : nil
         try writeObj([
             "ui_events_deleted": j(pruned.ui_events_deleted), "perf_samples_deleted": j(pruned.perf_samples_deleted),
             "audio_spans_deleted": j(pruned.audio_spans_deleted), "capture_runs_deleted": j(pruned.capture_runs_deleted),
-            "total_deleted": j(pruned.total_deleted),
-            "retention_days": ["ui": j(uiDays), "perf": j(perfDays), "audio": j(audioDays), "capture": j(captureDays)],
+            "sessions_deleted": j(pruned.sessions_deleted), "total_deleted": j(pruned.total_deleted),
+            "incremental_vacuum_ran": j(pruned.incremental_vacuum_ran),
+            "retention_days": ["ui": j(uiDays), "perf": j(perfDays), "audio": j(audioDays), "capture": j(captureDays), "sessions": j(sessionDays)],
             "checkpoint_requested": j(doCheckpoint), "wal_checkpoint": jo(checkpoint),
         ])
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -926,7 +927,8 @@ struct GuardsProbe {{
             )
             conn.commit()
 
-        # Trigger Swift v12->v13 migration via CLI
+        # Trigger Swift v12->v13 migration via read-write CLI, then inspect via read-only practice-logs
+        run_cli_json(["obs-prune"], db_path=v12_db)
         logs_res = run_cli_json(["practice-logs", "--include-archived"], db_path=v12_db)
         assert {r["id"]: r["attempt_status"] for r in logs_res["logs"]} == {1: "active", 2: "archived"}
 
@@ -962,7 +964,8 @@ struct GuardsProbe {{
         # Read-only db-health before read-write migration must still see v1200 without mutating
         pre_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
         assert pre_health["user_version"] == 1200
-        # Trigger read-write migration via practice-logs, then verify db-health & obs-audit
+        # Trigger read-write migration via obs-prune, then verify practice-logs, db-health & obs-audit
+        run_cli_json(["obs-prune"], db_path=tmp_wal_copy)
         wal_logs = run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_wal_copy)
         assert len(wal_logs["logs"]) == 1
         post_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
@@ -971,13 +974,14 @@ struct GuardsProbe {{
         post_audit = run_cli_json(["obs-audit"], db_path=tmp_wal_copy)
         assert post_audit["duplicate_active_canonical_count"] == 0
 
-        # If local data/ielts.db exists, snapshot via WAL-safe read-only SQLite backup and trigger read-write migration on the copy!
-        if PROD_DB.exists():
+        # Opt-in live DB copy check (gated so pytest stays deterministic regardless of local personal DB state)
+        if os.environ.get("IELTS_TEST_LIVE_DB_COPY") == "1" and PROD_DB.exists():
             prod_sha_before = _sha256(PROD_DB)
             tmp_live = tmp_path / "live_copy.db"
             with sqlite3.connect(f"file:{PROD_DB}?mode=ro", uri=True) as src_conn, sqlite3.connect(str(tmp_live)) as dst_conn:
                 src_conn.backup(dst_conn)
             # Trigger read-write v12 -> v13 migration on tmp_live before read-only db-health / obs-audit
+            run_cli_json(["obs-prune"], db_path=tmp_live)
             run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_live)
             live_health = run_cli_json(["db-health"], db_path=tmp_live)
             assert live_health["user_version"] == 1300 and live_health["schema_version"] == "13.0"

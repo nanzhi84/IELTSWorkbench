@@ -243,6 +243,10 @@ public enum LocalDictionaryFormatter {
     }
     private static let parseCache = DataDomainUtil.BoundedCache<ParseCacheKey, LocalDictionaryEntry?>(capacity: 128)
 
+    public static func purgeMemoryCaches() {
+        parseCache.removeAll(keepingCapacity: false)
+    }
+
     public static func parse(
         definition: String, queriedTerm: String, preferredAccent: ClipSpeechAccent = .british
     ) -> LocalDictionaryEntry? {

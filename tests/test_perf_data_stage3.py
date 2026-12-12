@@ -942,23 +942,23 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         assert "fromByteOffset: (n - 8) >> 1" in util_src
         assert "fromByteOffset: n >> 1" not in util_src
 
-        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
-        esw_start = db_src.index("private func executeSerializedWrite<T>(")
-        esw_end = db_src.index("private func ensureVersionProbeLocked()", esw_start)
-        esw_body = db_src[esw_start:esw_end]
+        pool_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager+ConnectionPool.swift").read_text(encoding="utf-8")
+        esw_start = pool_src.index("private func executeSerializedWrite<T>(")
+        esw_end = pool_src.index("internal func ensureVersionProbeLocked()", esw_start)
+        esw_body = pool_src[esw_start:esw_end]
         p_stamp = esw_body.index("let stampBefore = probeExternalFileStampLocked()")
         p_probe = esw_body.index("try probeConn.queryDataVersion()")
         p_writer = esw_body.index("let writerDV = try? conn.queryDataVersion()")
         assert p_stamp < p_probe < p_writer
 
-        ref_start = db_src.index("private func refreshExternalDataVersionLocked() -> Bool")
-        ref_end = db_src.index("private enum CacheCheck<T>", ref_start)
-        ref_body = db_src[ref_start:ref_end]
+        ref_start = pool_src.index("internal func refreshExternalDataVersionIfNeeded(")
+        ref_end = pool_src.index("public func databaseChangeToken() -> String", ref_start)
+        ref_body = pool_src[ref_start:ref_end]
         assert ref_body.index("let stampBefore = probeExternalFileStampLocked()") < ref_body.index("currentDV = try probeConn.queryDataVersion()")
 
-        tok_start = db_src.index("public func databaseChangeToken() -> String")
-        tok_end = db_src.index("public static func hasExternalChange(", tok_start)
-        tok_body = db_src[tok_start:tok_end]
+        tok_start = pool_src.index("public func databaseChangeToken() -> String")
+        tok_end = pool_src.index("public static func hasExternalChange(", tok_start)
+        tok_body = pool_src[tok_start:tok_end]
         assert tok_body.index("let stampBefore = probeExternalFileStampLocked()") < tok_body.index("guard let dv = try probeConn.queryDataVersion()")
 
         probe_code = """
@@ -1023,7 +1023,10 @@ print(String(data: try JSONSerialization.data(withJSONObject: out), encoding: .u
         self, tmp_path: Path
     ) -> None:
         repo_root = Path(__file__).resolve().parents[1]
-        db_src = (repo_root / "app" / "Sources" / "Data" / "DatabaseManager.swift").read_text(encoding="utf-8")
+        db_src = "\n".join(
+            p.read_text(encoding="utf-8")
+            for p in sorted((repo_root / "app" / "Sources" / "Data").glob("DatabaseManager*.swift"))
+        )
         auditor_src = (repo_root / "app" / "Sources" / "Data" / "CaptureQualityAuditor.swift").read_text(encoding="utf-8")
         assert "CaptureDedupIdentity" not in db_src
         assert "CaptureCanonicalIdentity." in db_src

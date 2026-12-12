@@ -442,7 +442,7 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
 
     public var defaultPerfSampleKind: ObsPerfSampleKind {
         switch self {
-        case .uiAction, .navigation, .viewRender, .audio, .drill, .optimisticUpdate:
+        case .uiAction, .navigation, .viewRender, .audio, .optimisticUpdate:
             return .fluidity
         case .dbQuery, .dbTransaction:
             return .database
@@ -450,7 +450,7 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
             return .capture
         case .cache:
             return .cache
-        case .custom:
+        case .drill, .custom:
             return .trace
         }
     }
@@ -901,7 +901,24 @@ public struct RawCapturePruneResult: Codable, Equatable, Hashable, Sendable {
 }
 
 public struct ObsPruneResult: Codable, Equatable, Hashable, Sendable {
-    public let ui_events_deleted, perf_samples_deleted, audio_spans_deleted, capture_runs_deleted, total_deleted: Int
+    public let ui_events_deleted, perf_samples_deleted, audio_spans_deleted, capture_runs_deleted: Int
+    public let sessions_deleted: Int
+    public let total_deleted: Int
+    public let incremental_vacuum_ran: Bool
+
+    public init(
+        ui_events_deleted: Int, perf_samples_deleted: Int, audio_spans_deleted: Int,
+        capture_runs_deleted: Int, sessions_deleted: Int = 0, total_deleted: Int,
+        incremental_vacuum_ran: Bool = false
+    ) {
+        self.ui_events_deleted = ui_events_deleted
+        self.perf_samples_deleted = perf_samples_deleted
+        self.audio_spans_deleted = audio_spans_deleted
+        self.capture_runs_deleted = capture_runs_deleted
+        self.sessions_deleted = sessions_deleted
+        self.total_deleted = total_deleted
+        self.incremental_vacuum_ran = incremental_vacuum_ran
+    }
 }
 
 public struct WALCheckpointResult: Codable, Equatable, Hashable, Sendable {

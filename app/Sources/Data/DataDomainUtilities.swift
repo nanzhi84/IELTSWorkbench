@@ -1,6 +1,6 @@
 import Foundation
 
-internal enum DataDomainUtil {
+public enum DataDomainUtil {
     @inline(__always)
     static func isPureASCII(_ text: String) -> Bool {
         for b in text.utf8 where b >= 0x80 { return false }
@@ -314,15 +314,19 @@ internal enum DataDomainUtil {
             }
         }
 
-        func removeAll() {
+        func removeAll(keepingCapacity: Bool = true) {
             lock.withLock {
-                storage.removeAll(keepingCapacity: true)
-                order.removeAll(keepingCapacity: true)
+                storage.removeAll(keepingCapacity: keepingCapacity)
+                order.removeAll(keepingCapacity: keepingCapacity)
             }
         }
     }
 
     static let regexCache = BoundedCache<String, NSRegularExpression>(capacity: 256)
+
+    public static func purgeMemoryCaches() {
+        regexCache.removeAll(keepingCapacity: false)
+    }
 
     static func cachedRegex(_ pattern: String, options: NSRegularExpression.Options = []) -> NSRegularExpression? {
         let key = options.isEmpty ? pattern : "\(options.rawValue)\0\(pattern)"

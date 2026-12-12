@@ -220,6 +220,10 @@ public enum ObjectiveSetAssembler {
         parseCacheLock.withLock { parseCache.removeAll(keepingCapacity: true) }
     }
 
+    public static func purgeMemoryCaches() {
+        parseCacheLock.withLock { parseCache.removeAll(keepingCapacity: false) }
+    }
+
     private static func defaultSectionTotal(skill: Skill, part: Int) -> Int {
         skill == .reading ? (part == 3 ? 14 : 13) : (skill == .listening ? 10 : 0)
     }

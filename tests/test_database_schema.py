@@ -91,10 +91,11 @@ EXPECTED_INDEXES: set[str] = {
     "idx_writing_status_active_date", "idx_writing_active_canonical",
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
     "idx_speaking_status_active_date", "idx_speaking_active_canonical",
-    "idx_sturns_session", "idx_sturns_session_qkey", "idx_sturns_session_qkey_uniq",
+    "idx_sturns_session", "idx_sturns_session_qkey_uniq",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_raw_captures_status_created",
+    "idx_obs_sessions_started",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
     "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
@@ -174,8 +175,8 @@ class TestDatabaseInitialization:
         fresh_py = tmp_path / "v12_fresh_py.db"
         fresh_sw = tmp_path / "v12_fresh_sw.db"
         init_db(fresh_py)
-        res = run_cli_raw("practice-logs", raw_input="", db_path=fresh_sw)
-        assert res.returncode == 0, f"Swift fresh v12 init failed: {res.stdout}\n{res.stderr}"
+        res = run_cli_raw("obs-prune", raw_input="", db_path=fresh_sw)
+        assert res.returncode == 0, f"Swift fresh v13 init failed: {res.stdout}\n{res.stderr}"
 
         def schema_snapshot(path: Path) -> tuple[dict[str, set[str]], set[str], int, str]:
             with _open(path) as conn:

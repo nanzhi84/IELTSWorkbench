@@ -57,7 +57,7 @@ class TestConcurrentInitAndAtomicMigrations:
         db_path = tmp_path / "concurrent_v12.db"
 
         def worker(idx: int) -> tuple[int, str]:
-            res = init_db(db_path, check=False) if idx % 2 == 0 else run_cli_raw("practice-logs", raw_input="", db_path=db_path)
+            res = init_db(db_path, check=False) if idx % 2 == 0 else run_cli_raw("obs-prune", raw_input="", db_path=db_path)
             return (res.returncode, res.stderr)
 
         with ThreadPoolExecutor(max_workers=6) as pool:
@@ -406,7 +406,9 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         assert index_path.exists()
         index_data = json.loads(index_path.read_text(encoding="utf-8"))
         for url, rel in saved_map.items():
-            assert index_data.get(url) == rel, f"Lost index entry for {url}: {index_data}"
+            entry = index_data.get(url)
+            indexed_rel = entry.get("path") if isinstance(entry, dict) else entry
+            assert indexed_rel == rel, f"Lost index entry for {url}: {index_data}"
             assert (tmp_path / rel).exists(), f"Indexed attachment missing on disk: {rel}"
 
         protected = set(_cli("attachment-index", {"action": "protected"}, db_path)["protected_paths"])
@@ -458,7 +460,9 @@ class TestAttachmentStoreSymlinkConcurrencyAndProactiveIndex:
         assert (tmp_path / recovered_rel).is_file()
         assert backups[0].exists() and backups[0].read_bytes() == corrupt_bytes
         recovered_index = json.loads(index_path.read_text(encoding="utf-8"))
-        assert recovered_index == {recovered_url: recovered_rel}
+        assert set(recovered_index.keys()) == {recovered_url}
+        rec_entry = recovered_index[recovered_url]
+        assert (rec_entry.get("path") if isinstance(rec_entry, dict) else rec_entry) == recovered_rel
 
         zero_file = create_attachment(db_path, "audio/zero_byte_cached.mp3", b"")
         assert zero_file.stat().st_size == 0
