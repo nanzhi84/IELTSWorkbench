@@ -738,8 +738,14 @@ struct SkillJumpProbe {{
             assert tok in dv, f"DashboardView missing Stage 1 polish token: {tok}"
         for tok in ("虚线为底线", "暂无分数走势", "fullLabel", "emptyDetail"):
             assert tok in dc, f"DashboardCharts missing Stage 1 polish token: {tok}"
-        for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure(", "tab.shortcutHint"):
+        for tok in ("WorkbenchRefreshHairlineOverlay", "DatabaseInitErrorView", "DSInlineDisclosure("):
             assert tok in main_win, f"MainWindowView missing Stage 1 polish token: {tok}"
+        for forbidden in ("shortcutHint", "SidebarPracticeTrailingView"):
+            assert forbidden not in main_win, f"MainWindowView must not show inline sidebar shortcut hints ({forbidden})"
+            assert forbidden not in ctrl, f"WorkbenchController must not expose unused sidebar shortcutHint ({forbidden})"
+        app_raw = (APP_SOURCES / "App" / "IELTSWorkbenchApp.swift").read_text(encoding="utf-8")
+        assert '.keyboardShortcut(",", modifiers: .command)' in app_raw
+        assert 'KeyEquivalent(Character("\\(idx + 1)"))' in app_raw
         for tok in ("refreshingStore", "isLoadingInitial", "openPracticePendingCaptures()", "copyDatabasePathToPasteboard()"):
             assert tok in ctrl, f"WorkbenchController missing Stage 1 polish token: {tok}"
         for tok in ("PracticeLoginNoticeBar", "PracticeOfflineFallbackHost", "handlePureModeToggle", "DSIndeterminateHairline("):

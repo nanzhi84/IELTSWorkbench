@@ -79,8 +79,16 @@ public struct ReviewSentenceFixList: View {
         HStack(alignment: .top, spacing: DS.Space.s2) {
             content().frame(maxWidth: .infinity, alignment: .leading)
             if showsClip, let onClipItem {
-                DSIconButton(.frame5, label: "收入", tooltip: "收入", layout: .flushSlot) { onClipItem(item) }
-                    .intentReveal(isVisible: isRowHovered, suppressedBy: focusCoordinator)
+                let clipPhrase = item.replacement.dsTrimmed.isEmpty ? item.original.dsTrimmed : item.replacement.dsTrimmed
+                let isClipped = clipContext.isPhraseClipped(clipPhrase)
+                DSIconButton(
+                    isClipped ? .frame5Filled : .frame5,
+                    label: isClipped ? "已收入词句" : "收入",
+                    tooltip: isClipped ? "已收入词句" : "收入",
+                    layout: .flushSlot,
+                    isActive: isClipped
+                ) { onClipItem(item) }
+                    .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: focusCoordinator)
             }
         }
     }

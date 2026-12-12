@@ -80,8 +80,15 @@ struct ClipsMultilineNoteEditor: View {
         }
         .padding(.horizontal, DS.Space.s3)
         .padding(.vertical, DS.Space.s2)
-        .background(shape.fill(fillColor))
-        .overlay(shape.strokeBorder(borderColor, lineWidth: 1))
+        .background {
+            shape
+                .fill(fillColor)
+                .contentShape(shape)
+                .onTapGesture {
+                    if isInteractionEnabled && !isFocused { isFocused = true }
+                }
+        }
+        .overlay(shape.strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false))
         .dsTrackHover($isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isFocused)
@@ -198,7 +205,7 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.lineFragmentPadding = 0
-        textView.minSize = .zero
+        textView.minSize = NSSize(width: 0, height: minHeight)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
@@ -233,6 +240,7 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         coordinator.parent = self
         guard !coordinator.isDismantled, let textView = coordinator.textView else { return }
         if nsView.scrollerStyle != .overlay { nsView.scrollerStyle = .overlay }
+        if textView.minSize.height != minHeight { textView.minSize = NSSize(width: 0, height: minHeight) }
 
         if !textView.hasMarkedText() && textView.string != text {
             coordinator.isApplyingProgrammaticText = true
@@ -264,6 +272,7 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         coordinator.isDismantled = true
         coordinator.focusRequestGeneration &+= 1
         if let tv = coordinator.textView {
+            tv.removeOutsideClickMonitor()
             (tv.delegate, tv.onFocusChanged, tv.onCommitShortcut, tv.onCancelShortcut) = (nil, nil, nil, nil)
             if tv.window?.firstResponder === tv { tv.window?.makeFirstResponder(nil) }
         }
@@ -282,24 +291,74 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
     }
 }
 
-private final class NoteEditorNSTextView: NSTextView {
+final class NoteEditorNSTextView: NSTextView {
+    static let containerHorizontalPadding: CGFloat = DS.Space.s3
+    static let containerVerticalPadding: CGFloat = DS.Space.s2
+
     var allowsFocus = true
     var onFocusChanged: ((Bool) -> Void)?
     var onCommitShortcut: (() -> Void)?
     var onCancelShortcut: (() -> Void)?
+    private var outsideClickMonitor: Any?
+
+    var isOutsideClickMonitorInstalled: Bool { outsideClickMonitor != nil }
+
+    deinit { WindowKeyDownMonitor.removeMonitorSafely(outsideClickMonitor) }
 
     override var acceptsFirstResponder: Bool { allowsFocus && super.acceptsFirstResponder }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { removeOutsideClickMonitor() }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func becomeFirstResponder() -> Bool {
         guard allowsFocus, super.becomeFirstResponder() else { return false }
+        installOutsideClickMonitorIfNeeded()
         onFocusChanged?(true)
         return true
     }
 
     override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
+        removeOutsideClickMonitor()
         onFocusChanged?(false)
         return true
+    }
+
+    func installOutsideClickMonitorIfNeeded() {
+        guard outsideClickMonitor == nil else { return }
+        outsideClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+            guard Thread.isMainThread else { return event }
+            MainActor.assumeIsolated { _ = self?.handleOutsideClickEvent(event) }
+            return event
+        }
+    }
+
+    func removeOutsideClickMonitor() {
+        guard let monitor = outsideClickMonitor else { return }
+        outsideClickMonitor = nil
+        NSEvent.removeMonitor(monitor)
+    }
+
+    func containsWindowPoint(_ windowPoint: NSPoint) -> Bool {
+        let containerView: NSView = enclosingScrollView ?? self
+        guard !containerView.bounds.isEmpty else { return false }
+        let localPoint = containerView.convert(windowPoint, from: nil)
+        let expandedBounds = containerView.bounds.insetBy(
+            dx: -Self.containerHorizontalPadding,
+            dy: -Self.containerVerticalPadding
+        )
+        return expandedBounds.contains(localPoint)
+    }
+
+    @discardableResult
+    func handleOutsideClickEvent(_ event: NSEvent) -> NSEvent? {
+        guard let window, window.firstResponder === self, event.window === window else { return event }
+        if !containsWindowPoint(event.locationInWindow) {
+            window.makeFirstResponder(nil)
+        }
+        return event
     }
 
     private func isCommitKey(_ event: NSEvent) -> Bool {

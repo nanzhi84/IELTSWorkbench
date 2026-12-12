@@ -382,12 +382,11 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     private var personalNoteSection: some View {
-        let cancelKey = ClipsShortcutText.key(for: .cancelOrBack)
-        return VStack(alignment: .leading, spacing: DS.Space.s2) {
+        VStack(alignment: .leading, spacing: DS.Space.s2) {
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 Text("个人备注").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 Spacer(minLength: DS.Space.s2)
-                noteStatusTrailingView(cancelKey: cancelKey)
+                noteStatusTrailingView
             }
             .frame(minHeight: DS.Font.lh20)
 
@@ -416,8 +415,7 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     @ViewBuilder
-    private func noteStatusTrailingView(cancelKey: String) -> some View {
-        let hint = "⌘↩ 完成 · \(cancelKey) 取消"
+    private var noteStatusTrailingView: some View {
         switch noteSaveStatus {
         case .saving:
             Text("保存中…").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
@@ -427,9 +425,9 @@ struct ClipDetailPaneView: View, Equatable {
                 Text("已保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
             }
         case .unsaved:
-            Text(isNoteFocused ? hint : "待保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+            Text("待保存").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
         case .idle:
-            if isNoteFocused { Text(hint).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary) }
+            EmptyView()
         }
     }
 

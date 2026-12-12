@@ -518,3 +518,37 @@ class TestReviewExplanationPolishContracts:
         assert "WorkbenchPreferencesStore.shared.displayText(for: .replayAudio)" in header_src
         assert "submission.wordCount" in bench_src
         assert "未作答" in answer_diff_src and "已标记为蒙对" in answer_diff_src
+
+    def test_clipped_bookmarks_use_solid_frame5_filled_instead_of_check(self) -> None:
+        ds_dir = VIEWS_DIR / "DesignSystem"
+        review_dir = VIEWS_DIR / "Review"
+        reicon_paths = (ds_dir / "ReiconPaths.generated.swift").read_text(encoding="utf-8")
+        reicon_view = (ds_dir / "Reicon.swift").read_text(encoding="utf-8")
+        card_src = (review_dir / "Components" / "QuestionReviewCard.swift").read_text(encoding="utf-8")
+        fix_list_src = (review_dir / "Components" / "ReviewSentenceFixList.swift").read_text(encoding="utf-8")
+        speaking_pane_src = (review_dir / "Speaking" / "SpeakingModelAndDiagnosisPaneView.swift").read_text(encoding="utf-8")
+        writing_draft_src = (review_dir / "Writing" / "WritingDraftPaperView.swift").read_text(encoding="utf-8")
+        popover_src = (VIEWS_DIR / "Shared" / "SelectionClipPopoverView.swift").read_text(encoding="utf-8")
+
+        assert 'case frame5Filled = "M16.8199 2H7.17995' in reicon_paths
+        assert "public var isFilled: Bool { self == .frame5Filled }" in reicon_view
+        assert "if name.isFilled" in reicon_view
+        assert "shape.fill(" in reicon_view and "shape.stroke(" in reicon_view
+
+        assert "isClipped ? .frame5Filled : .frame5" in card_src
+        assert "isClipped ? .check : .frame5" not in card_src
+
+        assert "isModelClipped ? .frame5Filled : .frame5" in speaking_pane_src
+        assert "isClipped ? .frame5Filled : .frame5" in speaking_pane_src
+        assert "isModelClipped ? .check : .frame5" not in speaking_pane_src
+        assert "isClipped ? .check : .frame5" not in speaking_pane_src
+
+        assert "isUpgradeClipped ? .frame5Filled : .frame5" in writing_draft_src
+        assert "isUpgradeClipped ? .check : .frame5" not in writing_draft_src
+
+        assert "clipContext.isPhraseClipped(" in fix_list_src
+        assert "isClipped ? .frame5Filled : .frame5" in fix_list_src
+        assert "isClipped ? .check : .frame5" not in fix_list_src
+
+        assert 'DSSecondaryButton("已收入", icon: .frame5Filled' in popover_src
+        assert 'DSSecondaryButton("已收入", icon: .check' not in popover_src

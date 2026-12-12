@@ -48,15 +48,6 @@ public enum SidebarTab: String, CaseIterable, Identifiable, Hashable, Sendable {
         case .settings: .setting2
         }
     }
-    var shortcutHint: String {
-        switch self {
-        case .dashboard: "⌘1"
-        case .practice: "⌘2"
-        case .review: "⌘3"
-        case .clips: "⌘4"
-        case .settings: "⌘,"
-        }
-    }
     var funnelStage: ObsFunnelStage {
         switch self {
         case .dashboard: .dashboard

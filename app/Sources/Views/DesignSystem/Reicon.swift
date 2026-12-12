@@ -42,9 +42,29 @@ public struct Reicon: View, Equatable {
     public var body: some View {
         let style = StrokeStyle(lineWidth: strokeWidth, lineCap: .round, lineJoin: .round)
         let shape = ReiconShape(name: name, glyphSize: glyphSize)
-        Group { if let color { shape.stroke(color, style: style) } else { shape.stroke(style: style) } }
-            .frame(width: frameSize, height: frameSize).contentShape(Rectangle()).accessibilityHidden(true)
+        Group {
+            if name.isFilled {
+                ZStack {
+                    if let color {
+                        shape.fill(color)
+                        shape.stroke(color, style: style)
+                    } else {
+                        shape.fill()
+                        shape.stroke(style: style)
+                    }
+                }
+            } else if let color {
+                shape.stroke(color, style: style)
+            } else {
+                shape.stroke(style: style)
+            }
+        }
+        .frame(width: frameSize, height: frameSize).contentShape(Rectangle()).accessibilityHidden(true)
     }
+}
+
+extension ReiconName {
+    public var isFilled: Bool { self == .frame5Filled }
 }
 
 private struct ReiconShape: Shape, Equatable {

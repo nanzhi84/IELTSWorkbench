@@ -224,7 +224,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                     if !turn.trimmedModelAnswer.isEmpty {
                         let isModelClipped = clipContext.isPhraseClipped(turn.trimmedModelAnswer)
                         DSIconButton(
-                            isModelClipped ? .check : .frame5,
+                            isModelClipped ? .frame5Filled : .frame5,
                             label: isModelClipped ? "已收入整段示范" : "收入整段示范",
                             tooltip: isModelClipped ? "已收入词句" : "收入整段示范",
                             layout: .compactSlot,
@@ -312,7 +312,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                 let isClipped = clipContext.isPhraseClipped(phrase.upgraded)
                 let tooltip = isClipped ? "已收入词句" : (hint.isEmpty ? "收入词句" : "收入词句：\(hint)")
                 DSIconButton(
-                    isClipped ? .check : .frame5,
+                    isClipped ? .frame5Filled : .frame5,
                     label: isClipped ? "已收入词句" : "收入词句",
                     tooltip: tooltip,
                     layout: .flushSlot,

@@ -316,7 +316,7 @@ private struct WritingSentenceRow: View, Equatable {
                                     menuTitle: "升档句", sentenceMenuTitle: "升档句", clip: clipContext
                                 )
                                 DSIconButton(
-                                    isUpgradeClipped ? .check : .frame5,
+                                    isUpgradeClipped ? .frame5Filled : .frame5,
                                     label: isUpgradeClipped ? "已收入词句" : "收入词句",
                                     tooltip: isUpgradeClipped ? "已收入词句" : "收入词句",
                                     layout: .flushSlot,

@@ -244,6 +244,7 @@ private struct PracticeSidebarIndicatorDot: View {
                 Circle().fill(DS.Color.accent).frame(width: DS.Space.s2, height: DS.Space.s2)
             }
             .fixedSize()
+            .help("有 \(badgeStore.value) 份练习待确认存入")
             .accessibilityLabel("有 \(badgeStore.value) 条待确认抓取")
         }
     }
@@ -348,17 +349,7 @@ private struct SidebarRowButton: View {
                     .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary)
                 Spacer(minLength: 0)
                 if let captureBadgeStore {
-                    SidebarPracticeTrailingView(
-                        badgeStore: captureBadgeStore,
-                        shortcutHint: tab.shortcutHint,
-                        showsShortcut: isHovered && !isSelected
-                    )
-                } else {
-                    Text(tab.shortcutHint)
-                        .font(DS.Font.bodyTabular)
-                        .foregroundStyle(DS.Color.inkSecondary)
-                        .fixedSize()
-                        .intentReveal(isVisible: isHovered && !isSelected)
+                    PracticeSidebarIndicatorDot(badgeStore: captureBadgeStore)
                 }
             }
             .padding(.horizontal, DS.Space.s3)
@@ -377,28 +368,9 @@ private struct SidebarRowButton: View {
             .contentShape(shape)
         }
         .onHover { if isHovered != $0 { isHovered = $0 } }
-        .help("\(tab.title) \(tab.shortcutHint)")
+        .help(tab.title)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-private struct SidebarPracticeTrailingView: View {
-    @ObservedObject var badgeStore: WorkbenchValueStore<Int>
-    let shortcutHint: String
-    let showsShortcut: Bool
-
-    var body: some View {
-        if badgeStore.value > 0 {
-            PracticeSidebarIndicatorDot(badgeStore: badgeStore)
-                .help("有 \(badgeStore.value) 份练习待确认存入")
-        } else {
-            Text(shortcutHint)
-                .font(DS.Font.bodyTabular)
-                .foregroundStyle(DS.Color.inkSecondary)
-                .fixedSize()
-                .intentReveal(isVisible: showsShortcut)
-        }
     }
 }
 

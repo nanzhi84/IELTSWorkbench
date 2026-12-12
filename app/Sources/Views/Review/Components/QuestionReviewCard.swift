@@ -135,7 +135,7 @@ private struct QuestionReviewRowBody: View, Equatable {
         ) { row, isRowHovered in
             let isClipped = ctx.clipContext.isPhraseClipped(row.right)
             DSIconButton(
-                isClipped ? .check : .frame5,
+                isClipped ? .frame5Filled : .frame5,
                 label: isClipped ? "已收入词句" : "收入词句",
                 tooltip: isClipped ? "已收入词句" : "收入词句",
                 layout: .compactSlot,

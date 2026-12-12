@@ -102,7 +102,7 @@ struct SelectionClipPopoverView: View {
                 Spacer(minLength: DS.Space.s2)
                 Group {
                     if isAlreadyClipped && !hasPendingNote {
-                        DSSecondaryButton("已收入", icon: .check, compact: true, tooltip: "已收入词句 · 可添加备注后更新", action: onSave)
+                        DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "已收入词句 · 可添加备注后更新", action: onSave)
                     } else {
                         DSPrimaryButton(
                             isAlreadyClipped ? "更新备注" : "收入词句", compact: true,

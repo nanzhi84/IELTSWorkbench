@@ -1595,11 +1595,20 @@ class TestClipsStage1UIPolishContracts:
             "private var masteryToggleButton: some View",
             "private func meaningSection(",
             "private var lifecycleFooter: some View",
+            "private var noteStatusTrailingView: some View",
             "noteSaveSuccessToken",
             "noteFlusher.clearFailedDraft(for: loadedClipId)",
             "geo.size.width < 520 ? DS.Space.splitInset : DS.Space.pageInset",
         ):
             assert tok in detail_src
+
+        for forbidden_note_hint in ("⌘↩ 完成", "⌘↩ 保存"):
+            assert forbidden_note_hint not in detail_src
+            assert forbidden_note_hint not in sprint_src
+        note_status_body = extract_method_body(detail_src, r"private var noteStatusTrailingView:\s*some View\s*\{")
+        assert "isNoteFocused" not in note_status_body
+        for status_tok in ('"保存中…"', '"已保存"', '"待保存"', "EmptyView()"):
+            assert status_tok in note_status_body
 
         assert "ViewThatFits(in: .horizontal)" in headword_src
         assert "isAudioUnavailable ? .volumeSlash : .volumeHigh" in headword_src
@@ -1722,6 +1731,140 @@ class TestClipsStage2ObservabilityWiringContracts:
 
         assert "onNoteErrorRecovery?(.retry, errorMessage)" in detail_src
         assert "onNoteErrorRecovery?(.dismiss, errorMessage)" in detail_src
+
+
+class TestClipsNoteEditorFocusRuntime:
+    def test_note_editor_outside_click_monitor_blurs_and_cleans_up_runtime(self, tmp_path: Path) -> None:
+        swift_probe = r"""
+import AppKit
+import Foundation
+@testable import IELTSViews
+
+@main
+struct NoteEditorFocusProbe {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+
+        func require(_ cond: Bool, _ msg: String) {
+            if !cond {
+                fputs("FAIL: \(msg)\n", stderr)
+                exit(1)
+            }
+        }
+
+        require(ReiconName.frame5Filled.isFilled, "frame5Filled.isFilled must be true")
+        require(!ReiconName.frame5.isFilled, "frame5.isFilled must be false")
+
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 480),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let otherWindow = NSWindow(
+            contentRect: NSRect(x: 700, y: 0, width: 240, height: 180),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        let rootView = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
+        window.contentView = rootView
+
+        let scrollView = NSScrollView(frame: NSRect(x: 100, y: 100, width: 300, height: 80))
+        let textView = NoteEditorNSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 80))
+        scrollView.documentView = textView
+        rootView.addSubview(scrollView)
+        rootView.layoutSubtreeIfNeeded()
+
+        var focusEvents: [Bool] = []
+        textView.onFocusChanged = { focusEvents.append($0) }
+
+        func makeMouseEvent(_ type: NSEvent.EventType, location: NSPoint, windowNumber: Int) -> NSEvent {
+            guard let ev = NSEvent.mouseEvent(
+                with: type,
+                location: location,
+                modifierFlags: [],
+                timestamp: 0,
+                windowNumber: windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            ) else {
+                fputs("FAIL: failed to construct NSEvent\n", stderr)
+                exit(2)
+            }
+            return ev
+        }
+
+        require(!textView.isOutsideClickMonitorInstalled, "monitor must not be installed before focus")
+
+        require(window.makeFirstResponder(textView), "textView must accept first responder")
+        require(window.firstResponder === textView, "textView must be first responder")
+        require(textView.isOutsideClickMonitorInstalled, "monitor must install on becomeFirstResponder")
+        require(focusEvents == [true], "focusEvents should record initial focus")
+
+        let insideEvent = makeMouseEvent(.leftMouseDown, location: NSPoint(x: 200, y: 140), windowNumber: window.windowNumber)
+        let insideReturned = textView.handleOutsideClickEvent(insideEvent)
+        require(insideReturned === insideEvent, "inside click event must be returned untouched")
+        require(window.firstResponder === textView, "inside click must preserve focus")
+        require(textView.isOutsideClickMonitorInstalled, "monitor must stay installed on inside click")
+
+        let paddedMarginPoint = NSPoint(
+            x: 100 - NoteEditorNSTextView.containerHorizontalPadding + 2,
+            y: 100 - NoteEditorNSTextView.containerVerticalPadding + 2
+        )
+        require(textView.containsWindowPoint(paddedMarginPoint), "padded margin point must count as inside container")
+        let marginEvent = makeMouseEvent(.leftMouseDown, location: paddedMarginPoint, windowNumber: window.windowNumber)
+        let marginReturned = textView.handleOutsideClickEvent(marginEvent)
+        require(marginReturned === marginEvent, "margin click event must be returned untouched")
+        require(window.firstResponder === textView, "padded margin click must preserve focus")
+
+        let otherWindowEvent = makeMouseEvent(.leftMouseDown, location: NSPoint(x: 10, y: 10), windowNumber: otherWindow.windowNumber)
+        let otherReturned = textView.handleOutsideClickEvent(otherWindowEvent)
+        require(otherReturned === otherWindowEvent, "other window click event must be returned untouched")
+        require(window.firstResponder === textView, "other window click must never steal focus")
+        require(textView.isOutsideClickMonitorInstalled, "monitor must remain installed after other window click")
+
+        let outsideLeftEvent = makeMouseEvent(.leftMouseDown, location: NSPoint(x: 20, y: 20), windowNumber: window.windowNumber)
+        let outsideLeftReturned = textView.handleOutsideClickEvent(outsideLeftEvent)
+        require(outsideLeftReturned === outsideLeftEvent, "outside left click must pass event through untouched")
+        require(window.firstResponder !== textView, "outside left click must resign first responder")
+        require(!textView.isOutsideClickMonitorInstalled, "monitor must be removed on resignFirstResponder")
+        require(focusEvents == [true, false], "focusEvents should record blur after outside click")
+
+        require(window.makeFirstResponder(textView), "textView must re-focus cleanly")
+        require(textView.isOutsideClickMonitorInstalled, "monitor must re-install on re-focus")
+        let outsideRightEvent = makeMouseEvent(.rightMouseDown, location: NSPoint(x: 520, y: 400), windowNumber: window.windowNumber)
+        let outsideRightReturned = textView.handleOutsideClickEvent(outsideRightEvent)
+        require(outsideRightReturned === outsideRightEvent, "outside right click must pass event through untouched")
+        require(window.firstResponder !== textView, "outside right click must resign first responder")
+        require(!textView.isOutsideClickMonitorInstalled, "monitor must be removed after outside right click")
+
+        require(window.makeFirstResponder(textView), "textView must focus before detach test")
+        require(textView.isOutsideClickMonitorInstalled, "monitor must be installed before detach")
+        scrollView.removeFromSuperview()
+        require(!textView.isOutsideClickMonitorInstalled, "monitor must clean up when detached from window")
+
+        print("OK")
+    }
+}
+"""
+        stdout = compile_and_run_swift(
+            tmp_path,
+            "note_editor_focus_probe",
+            swift_probe,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"),
+            frameworks=("WebKit", "AppKit", "AVFoundation", "CoreText", "SwiftUI"),
+            parse_as_library=True,
+            symlink_views_bundle=True,
+            compile_timeout=60.0,
+            run_timeout=30.0,
+        )
+        assert stdout.strip().splitlines()[-1] == "OK"
+
 
 
 

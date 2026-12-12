@@ -716,11 +716,7 @@ struct ClipConsolidationSprintView: View {
         let cancelKey = ClipsShortcutText.key(for: .cancelOrBack)
         if card.isEditingQuickNote {
             VStack(alignment: .leading, spacing: DS.Space.s2) {
-                HStack(alignment: .center, spacing: DS.Space.s2) {
-                    Text("个人备注").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-                    Spacer(minLength: DS.Space.s2)
-                    Text("⌘↩ 保存 · \(cancelKey) 取消").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-                }
+                Text("个人备注").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 ClipsMultilineNoteEditor(
                     text: $card.quickNoteDraft, placeholder: "记下易混词、同义替换或错因提醒…",
                     lineSpacing: DS.Font.lineSpacingBodyMultiline, minHeight: 48, maxHeight: 120,
