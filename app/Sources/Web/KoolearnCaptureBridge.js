@@ -4033,12 +4033,26 @@
     };
   }
 
+  function serialNumbersConflict(metaSerial, ctxSerial, ctx) {
+    const a = lower(metaSerial || "").trim();
+    const b = lower(ctxSerial || "").trim();
+    if (!a || !b || a === b) return false;
+    // On result/analysis/detail/report routes without a single-passage entityId in the URL,
+    // multi-part Listening/Reading pages load sibling parts of the same test (e.g. *_p1, *_p2, *_p3, *_p4).
+    if (!ctx?.entityId && ctx?.resultId && (ctx.skillSeg === "listen" || ctx.skillSeg === "read")) {
+      const stripPart = (s) => s.replace(/(?:[-_]+(?:part|passage|section|sec|[ps])0*[1-4])$/i, "");
+      const baseA = stripPart(a), baseB = stripPart(b);
+      if (baseA && baseB && baseA !== a && baseB !== b && baseA === baseB) return false;
+    }
+    return true;
+  }
+
   function metaConflictsWithCurrentRoute(meta, ctx) {
     if (!meta || !ctx || !skillsCompatible(meta.skillSeg, ctx.skillSeg)) return true;
     return (!ctx.isMultiEntity && meta.entityId && ctx.entityId && meta.entityId !== ctx.entityId) ||
       hasConflictingResultId(meta.resultId, ctx) ||
       (!ctx.isSpeakPart23 && meta.labelId && ctx.labelId && meta.labelId !== ctx.labelId) ||
-      Boolean(!ctx.isMultiEntity && meta.serialNumber && ctx.serialNumber && lower(meta.serialNumber) !== lower(ctx.serialNumber));
+      Boolean(!ctx.isMultiEntity && serialNumbersConflict(meta.serialNumber, ctx.serialNumber, ctx));
   }
 
   function updateStickyMetaFromNetworkEntry(rawUrl, body, seq, requestPassageKey, precomputedMeta) {

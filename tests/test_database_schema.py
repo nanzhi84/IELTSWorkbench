@@ -27,6 +27,7 @@ EXPECTED_TABLES: dict[str, set[str]] = {
     "practice_logs": {
         "id", "practiced_date", "skill", "test_name", "raw_score", "band_score",
         "capture_fingerprint", "source_url",
+        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
     },
     "question_items": {
         "id", "log_id", "q_num", "part", "question_type", "question_text", "user_answer", "correct_answer",
@@ -38,11 +39,13 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "id", "practiced_date", "task_type", "test_name", "prompt_text", "image_paths_json", "essay_text",
         "word_count", "duration_sec", "status", "band_overall", "tr_score", "cc_score", "lr_score", "gra_score",
         "review_json", "capture_fingerprint", "source_url",
+        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
     },
     "speaking_sessions": {
         "id", "practiced_date", "topic_title", "part_scope", "status", "band_overall",
         "fc_score", "lr_score", "gra_score", "p_score", "review_json",
         "capture_fingerprint", "source_url",
+        "canonical_test_key", "canonical_unit_key", "source_entity_id", "attempt_status",
     },
     "speaking_turns": {
         "id", "session_id", "part", "turn_order", "source_question_key", "examiner_question",
@@ -83,9 +86,12 @@ EXPECTED_TABLES: dict[str, set[str]] = {
 
 EXPECTED_INDEXES: set[str] = {
     "idx_logs_skill_date", "idx_logs_date_id", "idx_logs_capture_fingerprint",
+    "idx_logs_status_skill_date", "idx_logs_active_canonical",
     "idx_writing_capture_fingerprint", "idx_writing_date_id", "idx_writing_status_task",
+    "idx_writing_status_active_date", "idx_writing_active_canonical",
     "idx_speaking_date_id", "idx_speaking_capture_fingerprint", "idx_speaking_status_date_id",
-    "idx_sturns_session", "idx_sturns_session_qkey",
+    "idx_speaking_status_active_date", "idx_speaking_active_canonical",
+    "idx_sturns_session", "idx_sturns_session_qkey", "idx_sturns_session_qkey_uniq",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
     "idx_raw_captures_status_created",
@@ -140,7 +146,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 15
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 37
+            assert len(EXPECTED_INDEXES) == 44
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -151,8 +157,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("12.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1200,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("13.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -184,7 +190,7 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1200 and snap_py[3] == "12.0"
+        assert snap_py[2] == 1300 and snap_py[3] == "13.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -222,7 +228,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "12.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "13.0"
 
 
 class TestDatabaseIntegrityConstraints:
@@ -696,38 +702,50 @@ let objAuthFull = CapturedObjectiveTestDraft(
 let richContent = try db.fetchPersistedCaptureRichness(
     forFingerprint: objAuthFull.captureFingerprint, fallbackDraft: .objectiveTest(objAuthFull)
 )
-precondition(richContent?.dedupMatchKind == .objectiveContentFallback, "Expected objectiveContentFallback, got \\(String(describing: richContent?.dedupMatchKind))")
+precondition(richContent?.dedupMatchKind == .canonicalKey || richContent?.dedupMatchKind == .objectiveContentFallback, "Expected canonicalKey or objectiveContentFallback, got \\(String(describing: richContent?.dedupMatchKind))")
 let objId2Upgraded = try db.saveCaptureDraft(.objectiveTest(objAuthFull))
-precondition(objId2Upgraded == objId2, "Partial-to-full content fallback failed to merge: \\(objId2Upgraded) vs \\(objId2)")
+precondition(objId2Upgraded == objId2, "Partial-to-full upgrade failed to merge: \\(objId2Upgraded) vs \\(objId2)")
 let upgradedLog = try db.fetchPracticeLogs(skill: .reading).first {{ $0.id == objId2 }}
 precondition(upgradedLog?.captureFingerprint == "koolearn:reading:result:99002", "Expected fingerprint promotion to authoritative ID, got \\(String(describing: upgradedLog?.captureFingerprint))")
 
-let objRetake = CapturedObjectiveTestDraft(
+// Same answers under distinct resultId merges in-place (0 duplicate active rows); materially different retake archives old row and keeps 1 active row per slot!
+let objSameAnsDiffId = CapturedObjectiveTestDraft(
     skill: .reading, testName: "剑18 Test 3 Passage 1", practicedDate: "2026-12-11",
     rawScore: 8, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 8],
     items: makeItems(12, prefix: "r2"), captureFingerprint: "koolearn:reading:result:99003",
     sourceUrl: "https://example.test/ielts/report/99003"
 )
-let objId3 = try db.saveCaptureDraft(.objectiveTest(objRetake))
-precondition(objId3 != objId2 && objId3 != objId1, "Genuine retake with distinct authoritative ID must create a new row")
-let readingCount = try db.fetchPracticeLogs(skill: .reading).count
-precondition(readingCount == 3, "Expected 3 reading rows after alias+upgrade+retake")
+let objIdSameMerged = try db.saveCaptureDraft(.objectiveTest(objSameAnsDiffId))
+precondition(objIdSameMerged == objId2, "Same answers under distinct resultId must enrich in-place, got \\(objIdSameMerged) vs \\(objId2)")
+
+let objGenuineRetake = CapturedObjectiveTestDraft(
+    skill: .reading, testName: "剑18 Test 3 Passage 1", practicedDate: "2026-12-12",
+    rawScore: 10, bandScore: nil, totalQuestions: 12, partBreakdown: ["p1": 10],
+    items: makeItems(12, prefix: "r2_retake_diff"), captureFingerprint: "koolearn:reading:result:99004",
+    sourceUrl: "https://example.test/ielts/report/99004"
+)
+let objId3 = try db.saveCaptureDraft(.objectiveTest(objGenuineRetake))
+precondition(objId3 != objId2 && objId3 != objId1, "Genuine retake with materially different answers must archive prior row and insert new active row")
+let activeReadingLogs = try db.fetchPracticeLogs(skill: .reading)
+let allReadingLogs = try db.fetchPracticeLogs(skill: .reading, includeArchived: true)
+precondition(activeReadingLogs.count == 2, "Expected strictly 2 active reading logs (T2P1 + T3P1), got \\(activeReadingLogs.count)")
+precondition(allReadingLogs.count == 3 && allReadingLogs.first(where: {{ $0.id == objId2 }})?.attemptStatus == .archived, "Prior T3P1 attempt must be preserved as archived")
 
 let blank1 = CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑18 Test 4 Part 1", practicedDate: "2026-12-11",
+    skill: .listening, testName: "Custom Blank Shell A", practicedDate: "2026-12-11",
     rawScore: 0, bandScore: nil, totalQuestions: 5, partBreakdown: [:],
     items: (1...5).map {{ q in CapturedQuestionDraft(qNum: q, part: 1, questionType: "gap", questionText: "Blank \\(q)", userAnswer: "", correctAnswer: "", isCorrect: false) }},
     captureFingerprint: "koolearn:listening:hash:blank_a", sourceUrl: "https://example.test/ielts/listen/?id=1"
 )
 let blank2 = CapturedObjectiveTestDraft(
-    skill: .listening, testName: "剑18 Test 4 Part 1", practicedDate: "2026-12-11",
+    skill: .listening, testName: "Custom Blank Shell B", practicedDate: "2026-12-11",
     rawScore: 0, bandScore: nil, totalQuestions: 5, partBreakdown: [:],
     items: (1...5).map {{ q in CapturedQuestionDraft(qNum: q, part: 1, questionType: "gap", questionText: "Blank \\(q)", userAnswer: "", correctAnswer: "", isCorrect: false) }},
     captureFingerprint: "koolearn:listening:hash:blank_b", sourceUrl: "https://example.test/ielts/listen/?id=2"
 )
 let bId1 = try db.saveCaptureDraft(.objectiveTest(blank1))
 let bId2 = try db.saveCaptureDraft(.objectiveTest(blank2))
-precondition(bId1 != bId2, "Empty unkeyed shells with distinct fingerprints must not content-merge")
+precondition(bId1 != bId2, "Empty unkeyed shells with distinct fingerprints and entity IDs must not content-merge")
 
 let wTask1 = CapturedWritingDraft(
     taskType: .task1, testName: "剑18 Test 2 Writing", promptText: "Describe the chart showing solar output.",
@@ -756,14 +774,16 @@ precondition(wId1Alias == wId1, "Writing alias failed to merge into Task 1 row")
 
 let wTask2Retake = CapturedWritingDraft(
     taskType: .task2, testName: "剑18 Test 2 Writing", promptText: "Discuss urban green spaces.",
-    essayText: "Expanding urban parks strengthens community wellbeing and moderates city heat islands across dense neighborhoods.",
-    wordCount: 14, durationSec: 2100, captureFingerprint: "koolearn:writing:note:77002:task2",
+    essayText: "A completely rewritten Task 2 retake essay examining municipal green infrastructure investment, biodiversity corridors, and public health benefits across metropolitan areas.",
+    wordCount: 22, durationSec: 2100, captureFingerprint: "koolearn:writing:note:77002:task2",
     sourceUrl: "https://example.test/ielts/write/report/77002"
 )
 let wId3 = try db.saveCaptureDraft(.writing(wTask2Retake))
-precondition(wId3 != wId2, "Genuine writing retake with distinct authoritative ID must not collide")
-let writingCount = try db.fetchWritingSubmissions().count
-precondition(writingCount == 3, "Expected 3 writing submissions")
+precondition(wId3 != wId2, "Genuine writing retake with distinct authoritative ID and essay must archive prior row and insert new active row")
+let activeWritingCount = try db.fetchWritingSubmissions().count
+let allWriting = try db.fetchWritingSubmissions(includeArchived: true)
+precondition(activeWritingCount == 2, "Expected strictly 2 active writing submissions (Task 1 + Task 2), got \\(activeWritingCount)")
+precondition(allWriting.count == 3 && allWriting.first(where: {{ $0.id == wId2 }})?.attemptStatus == .archived, "Prior Task 2 must be preserved as archived")
 
 let sBase = CapturedSpeakingDraft(
     topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
@@ -797,7 +817,7 @@ let sAudioFallback = CapturedSpeakingDraft(
 let sId1Audio = try db.saveCaptureDraft(.speaking(sAudioFallback))
 precondition(sId1Audio == sId1, "Speaking signed-token audio fallback failed to merge")
 
-let sRetake = CapturedSpeakingDraft(
+let sSameAudioDiffRec = CapturedSpeakingDraft(
     topicTitle: "剑18 Test 2 Part 1", partScope: "part1", practicedDate: "2026-12-11",
     questions: [CapturedSpeakingQuestionDraft(
         part: 1, turnOrder: 1, sourceQuestionKey: "c18_t2_p1_1", examinerQuestion: "Do you enjoy museums?",
@@ -805,10 +825,10 @@ let sRetake = CapturedSpeakingDraft(
     )],
     captureFingerprint: "koolearn:speaking:record:88002", sourceUrl: "https://example.test/ielts/speak/record/88002"
 )
-let sId2 = try db.saveCaptureDraft(.speaking(sRetake))
-precondition(sId2 != sId1, "Genuine speaking retake with distinct authoritative ID must create a new row")
+let sIdMerged = try db.saveCaptureDraft(.speaking(sSameAudioDiffRec))
+precondition(sIdMerged == sId1, "Identical speaking recording must merge in-place into active session")
 let speakingCount = try db.fetchSpeakingSessions().count
-precondition(speakingCount == 2, "Expected 2 speaking sessions")
+precondition(speakingCount == 1, "Expected strictly 1 active speaking session for the same Part 1 slot, got \\(speakingCount)")
 print("OK")
 """
         out = compile_and_run_swift(tmp_path, "four_layer_idempotency_probe", swift_code, modules=("IELTSData",))

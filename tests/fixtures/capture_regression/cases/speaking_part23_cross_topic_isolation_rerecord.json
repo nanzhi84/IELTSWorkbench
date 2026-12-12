@@ -335,10 +335,10 @@
       "failure_count": 0,
       "min_completeness_tier": 3,
       "expected_fingerprints": [
-        "koolearn:speaking:part23:1353:{local_ymd}",
-        "koolearn:speaking:part23:1353:{local_ymd}",
-        "koolearn:speaking:part23:1353:{local_ymd}",
-        "koolearn:speaking:part23:1354:{local_ymd}"
+        "koolearn:speaking:part23:1353",
+        "koolearn:speaking:part23:1353",
+        "koolearn:speaking:part23:1353",
+        "koolearn:speaking:part23:1354"
       ],
       "require_zero_uncaught_errors": true,
       "checkpoints": {

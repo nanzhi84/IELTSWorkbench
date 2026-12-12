@@ -363,8 +363,8 @@ class TestEventDrivenAutoCapture:
                 {"type": "manualCapture", "name": "task2_cap"},
             ],
         )
-        assert mock_out["captures"]["task1_cap"]["source_fingerprint"] == "koolearn:writing:result:55001:task1"
-        assert mock_out["captures"]["task2_cap"]["source_fingerprint"] == "koolearn:writing:result:55001:task2"
+        assert mock_out["captures"]["task1_cap"]["source_fingerprint"] == "koolearn:writing:result:55001:mock:task1"
+        assert mock_out["captures"]["task2_cap"]["source_fingerprint"] == "koolearn:writing:result:55001:mock:task2"
 
         qid_out = _run_timeline(
             page_url="https://liuxue.koolearn.com/ielts/newmock/write/answer/?test=55002",
@@ -380,7 +380,7 @@ class TestEventDrivenAutoCapture:
         )
         assert len(qid_out["autoCaptureMessages"]) == 2
         assert [_extract_auto_capture_parts(m)[0] for m in qid_out["autoCaptureMessages"]] == [
-            "koolearn:writing:result:55002:q:9001", "koolearn:writing:result:55002:q:9002"
+            "koolearn:writing:result:55002:mock:q:9001", "koolearn:writing:result:55002:mock:q:9002"
         ]
 
         single_out = _run_timeline(
@@ -388,7 +388,7 @@ class TestEventDrivenAutoCapture:
             html=task1_html,
             actions=[{"type": "manualCapture", "name": "single_cap"}],
         )
-        assert single_out["captures"]["single_cap"]["source_fingerprint"] == "koolearn:writing:result:55601"
+        assert single_out["captures"]["single_cap"]["source_fingerprint"] == "koolearn:writing:result:55601:task1"
 
     def test_writing_revision_re_dispatches_on_save_user_note_status_one_with_reused_note_id(self) -> None:
         v1 = "Urban public transport helps reduce daily traffic."
@@ -424,8 +424,8 @@ class TestEventDrivenAutoCapture:
         )] == [1, 1, 1, 2]
         fp1, p1 = _extract_auto_capture_parts(outcome["autoCaptureMessages"][0])
         fp2, p2 = _extract_auto_capture_parts(outcome["autoCaptureMessages"][1])
-        assert fp1 == "koolearn:writing:note:55601"
-        assert fp2 == "koolearn:writing:note:55601"
+        assert fp1 == "koolearn:writing:note:55601:task2"
+        assert fp2 == "koolearn:writing:note:55601:task2"
         assert p1["dom"]["writing"]["essay_text"] == v1
         assert p2["dom"]["writing"]["essay_text"] == v2
 
@@ -500,7 +500,7 @@ class TestEventDrivenAutoCapture:
             "after_draft_only_tab_my",
             "after_leave_flush",
             "after_result_page",
-        )] == [0, 0, 1, 1]
+        )] == [0, 0, 0, 1]
         assert len(outcome["autoCaptureMessages"]) == 1
         answer_fp, answer_payload = _extract_auto_capture_parts(outcome["autoCaptureMessages"][0])
         rm = outcome["captures"]["result_manual"]

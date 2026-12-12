@@ -198,8 +198,8 @@ class TestObjectiveSwitcherHierarchy:
         assert [n["is_selected"] for n in test_nodes] == [False, False, True]
         assert [(c["title"], c["record_id"]) for c in test_nodes[0]["children"]] == [("Part 3", c17_t1_p3)]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[1]["children"]] == [
-            ("全套", "7.5", c16_t1_full), ("Part 1", "9/10", c16_t1_p1),
-            ("Part 2 12-05", "9/10", c16_t1_p2_new), ("Part 2 12-03", "7/10", c16_t1_p2_old),
+            ("模考", "7.5", c16_t1_full), ("Part 1", "9/10", c16_t1_p1),
+            ("Part 2", "9/10", c16_t1_p2_new),
         ]
         assert [(c["title"], c["is_selected"], c["record_id"]) for c in test_nodes[2]["children"]] == [("Part 1", True, c16_t2_p1)]
 
@@ -255,11 +255,11 @@ class TestWritingSwitcherReconciliationAndClips:
         assert set(inspected1["writing_clipped_texts"]) == {"electrical appliances", "households"}
 
         groups = inspected1["nodes"]
-        assert [g["id"] for g in groups] == ["tests"]
+        assert [g["id"] for g in groups] == ["tests", "fallback"]
         test_nodes = groups[0]["items"]
-        assert [n["title"] for n in test_nodes] == ["剑16 Test 1", "剑16 Test 2", "剑16"]
+        assert [n["title"] for n in test_nodes] == ["剑16 Test 1", "剑16 Test 2"]
         assert all(n["kind"] == "submenu" and n["preserves_single_child"] is True for n in test_nodes)
-        assert [n["is_selected"] for n in test_nodes] == [True, False, False]
+        assert [n["is_selected"] for n in test_nodes] == [True, False]
         assert [(
             c["title"],
             c["trailing_text"],
@@ -272,6 +272,7 @@ class TestWritingSwitcherReconciliationAndClips:
             c["is_selected"],
             c["record_id"],
         ) for c in test_nodes[1]["children"]] == [("Task 1", "待批改", False, sub2)]
+        assert [(f["title"], f["record_id"]) for f in groups[1]["items"]] == [("剑16 Task 1", sub_bare)]
 
         inspected2 = _inspect(db_path, "writing", sub2)
         assert inspected2["trigger_title"] == "剑16 Test 2 Task 1"
@@ -356,8 +357,7 @@ struct WritingReconcileGuardProbe {
         test_node = res["nodes"][0]["items"][0]
         assert test_node["title"] == "剑16 Test 1"
         assert [(c["title"], c["trailing_text"], c["is_selected"], c["record_id"]) for c in test_node["children"]] == [
-            ("Task 1 12-05 #2", "6.5", False, t1_new),
-            ("Task 1 12-05 #1", "5.0", False, t1_old),
+            ("Task 1", "6.5", False, t1_new),
             ("Task 2", "待批改", True, t2),
         ]
 
@@ -613,8 +613,8 @@ class TestSpeakingSwitcherHierarchy:
             conn.commit()
 
         res = _inspect(db_path, "speaking", s1)
-        assert res["trigger_title"] == "剑16 Test 1 Part 1"
-        assert res["speaking_clip_source_test"] == "剑16 Test 1 Part 1"
+        assert res["trigger_title"] == "剑16 Test 1 Part 1 · 一起工作/学习的人"
+        assert res["speaking_clip_source_test"] == "剑16 Test 1 Part 1 · 一起工作/学习的人"
         assert [g["id"] for g in res["nodes"]] == ["tests"] and len(res["nodes"][0]["items"]) == 1
         test_node = res["nodes"][0]["items"][0]
         assert test_node["kind"] == "submenu"
@@ -627,7 +627,7 @@ class TestSpeakingSwitcherHierarchy:
             c["trailing_text"],
             c["is_selected"],
             c["record_id"],
-        ) for c in test_node["children"]] == [("Part 1", "待批改", True, s1)]
+        ) for c in test_node["children"]] == [("Part 1 · 一起工作/学习的人", "待批改", True, s1)]
 
     def test_speaking_multi_test_multi_part_sorting_repeats_book_only_and_fallback(
         self, tmp_path: Path
@@ -661,15 +661,15 @@ class TestSpeakingSwitcherHierarchy:
             conn.commit()
 
         res = _inspect(db_path, "speaking", ids["c16_t2_p1"])
-        assert res["trigger_title"] == "剑16 Test 2 Part 1"
-        assert res["speaking_clip_source_test"] == "剑16 Test 2 Part 1"
+        assert res["trigger_title"] == "剑16 Test 2 Part 1 · 音乐与休闲"
+        assert res["speaking_clip_source_test"] == "剑16 Test 2 Part 1 · 音乐与休闲"
         groups = res["nodes"]
         assert [g["id"] for g in groups] == ["tests", "fallback"]
 
         test_nodes = groups[0]["items"]
-        assert [n["title"] for n in test_nodes] == ["剑17 Test 1", "剑16 Test 1", "剑16 Test 2", "剑16", "模考 1"]
+        assert [n["title"] for n in test_nodes] == ["剑17 Test 1", "剑16 Test 1", "剑16 Test 2"]
         assert all(n["kind"] == "submenu" and n["preserves_single_child"] is True for n in test_nodes)
-        assert [n["is_selected"] for n in test_nodes] == [False, False, True, False, False]
+        assert [n["is_selected"] for n in test_nodes] == [False, False, True]
 
         assert [(
             c["title"],
@@ -677,10 +677,10 @@ class TestSpeakingSwitcherHierarchy:
             c["record_id"],
         ) for c in test_nodes[0]["children"]] == [("Part 2", "7.5", ids["c17_t1_p2"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[1]["children"]] == [
-            ("全套", "7.0", ids["c16_t1_full"]),
-            ("Part 1 12-05 #2", "待批改", ids["c16_t1_p1_same_late"]),
-            ("Part 1 12-05 #1", "6.5", ids["c16_t1_p1_same_early"]),
-            ("Part 1 12-03", "6.0", ids["c16_t1_p1_old"]),
+            ("模考", "7.0", ids["c16_t1_full"]),
+            ("Part 1 · Work or study", "6.5", ids["c16_t1_p1_same_early"]),
+            ("Part 1 · 一起工作/学习的人", "6.0", ids["c16_t1_p1_old"]),
+            ("Part 1 · 家乡与住所", "待批改", ids["c16_t1_p1_same_late"]),
             ("Part 1 & 2", "6.5", ids["c16_t1_p12"]),
             ("Part 2", "6.0", ids["c16_t1_p2"]),
             ("Part 2 & 3", "6.5", ids["c16_t1_p23"]),
@@ -691,23 +691,19 @@ class TestSpeakingSwitcherHierarchy:
             c["trailing_text"],
             c["is_selected"],
             c["record_id"],
-        ) for c in test_nodes[2]["children"]] == [("Part 1", "待批改", True, ids["c16_t2_p1"])]
-        assert [(
-            c["title"],
-            c["trailing_text"],
-            c["record_id"],
-        ) for c in test_nodes[3]["children"]] == [("Part 1", "6.0", ids["c16_series_p1"])]
-        assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[4]["children"]] == [("Part 2", "6.5", ids["mock1_p2"])]
+        ) for c in test_nodes[2]["children"]] == [("Part 1 · 音乐与休闲", "待批改", True, ids["c16_t2_p1"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in groups[1]["items"]] == [
             ("当季口语 Part 2&3 Describe a person who helped you", "待批改", ids["seasonal_id"]),
+            ("模考 1 Part 2 环保话题", "6.5", ids["mock1_p2"]),
+            ("剑16 Part 1 日常习惯", "6.0", ids["c16_series_p1"]),
             ("A Memorable Trip", "6.5", ids["custom_new"]),
             ("A Useful Product", "6.0", ids["custom_old"]),
         ]
 
         for key, expected_title in [
-            ("c16_t1_full", "剑16 Test 1 全套"), ("c16_t1_p1_same_early", "剑16 Test 1 Part 1"),
+            ("c16_t1_full", "剑16 Test 1 模考"), ("c16_t1_p1_same_early", "剑16 Test 1 Part 1 · Work or study"),
             ("c16_t1_p2", "剑16 Test 1 Part 2"), ("c16_t1_p23", "剑16 Test 1 Part 2 & 3"),
-            ("c16_series_p1", "剑16 Part 1"), ("mock1_p2", "模考 1 Part 2"), ("custom_new", "A Memorable Trip"),
+            ("c16_series_p1", "剑16 Part 1 日常习惯"), ("mock1_p2", "模考 1 Part 2 环保话题"), ("custom_new", "A Memorable Trip"),
         ]:
             inspected = _inspect(db_path, "speaking", ids[key])
             assert inspected["trigger_title"] == expected_title
@@ -715,7 +711,7 @@ class TestSpeakingSwitcherHierarchy:
 
     def test_speaking_capture_parser_produces_clean_cambridge_topic_titles_without_chinese_suffix(self) -> None:
         for fname, expected in [
-            ("koolearn_speaking_cam16_part1_answer.json", "剑16 Test 1 Part 1"),
+            ("koolearn_speaking_cam16_part1_answer.json", "剑16 Test 1 Part 1 · Work or study"),
             ("koolearn_speaking_cam16_part2.json", "剑16 Test 1 Part 2"),
             ("koolearn_speaking_seasonal_part23.json", "当季口语 Part 2&3 Describe a person who helped you"),
         ]:

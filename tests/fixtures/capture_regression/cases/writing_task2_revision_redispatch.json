@@ -33,7 +33,7 @@
       },
       {
         "type": "notifyAutoCaptureResult",
-        "fingerprint": "koolearn:writing:note:66101",
+        "fingerprint": "koolearn:writing:note:66101:task2",
         "status": "accepted"
       },
       {
@@ -83,7 +83,7 @@
       "min_completeness_tier": 3,
       "require_all_captures_same_fingerprint": true,
       "expected_fingerprints": [
-        "koolearn:writing:note:66101"
+        "koolearn:writing:note:66101:task2"
       ],
       "require_zero_uncaught_errors": true,
       "checkpoints": {

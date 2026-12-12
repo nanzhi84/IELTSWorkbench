@@ -155,6 +155,7 @@ public struct PracticeStudioView: View {
             controller.onAutoCaptureDetectedWithContext = nil
             controller.onAutoCaptureFailed = nil
             controller.onExplicitReload = nil
+            controller.onExplicitReloadRoute = nil
             controller.onPresentLocalDictionaryLookup = nil
             LocalDictionaryPopoverPresenter.shared.dismiss()
             dismissInlineNotice()
@@ -270,9 +271,10 @@ public struct PracticeStudioView: View {
             }
         }
         let webCtrl = controller
-        controller.onExplicitReload = {
+        controller.onExplicitReload = nil
+        controller.onExplicitReloadRoute = { routeURL, routeKey in
             captureRecoveryEvent = nil
-            coordinator.handleExplicitReload(routeURL: webCtrl.currentURL)
+            coordinator.handleExplicitReload(routeURL: routeURL ?? webCtrl.currentURL, routeKey: routeKey)
         }
     }
 
@@ -548,6 +550,15 @@ public struct PracticeStudioView: View {
         switch draft {
         case .objectiveTest(let o):
             if isRichnessStrictlyRicher(incoming, than: saved) { return true }
+            if persisted.dedupMatchKind == .canonicalKey {
+                let inAuth = CaptureCanonicalIdentity.authoritativeRecordKey(
+                    fingerprint: o.captureFingerprint, sourceUrl: o.sourceUrl, skill: o.skill
+                )
+                let exAuth = CaptureCanonicalIdentity.authoritativeRecordKey(
+                    fingerprint: persisted.matchedFingerprint ?? "", sourceUrl: "", skill: o.skill
+                )
+                if let inAuth, let exAuth, inAuth != exAuth { return true }
+            }
             let validRange = (o.skill == .reading) ? 1...3 : 1...4
             let inParts = Set(o.items.map(\.part).filter { validRange.contains($0) })
                 .union(o.materials.map(\.part).filter { validRange.contains($0) })
@@ -610,11 +621,17 @@ public struct PracticeStudioView: View {
             let incomingEssay = DatabaseManager.canonicalWritingComparisonText(w.essayText)
             let existingEssay = DatabaseManager.canonicalWritingComparisonText(persisted.essayNormalizedText ?? "")
             if !incomingEssay.isEmpty && incomingEssay != existingEssay {
-                let isMeaningfulRevision = persisted.isGradedOrReviewed
-                    || existingEssay.isEmpty
+                let isTruncatedSnippet = !existingEssay.isEmpty
+                    && existingEssay.contains(incomingEssay) && incomingEssay.count < existingEssay.count
+                let incomingWords = w.wordCount > 0
+                    ? w.wordCount
+                    : w.essayText.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                let isMeaningfulRevision = !isTruncatedSnippet && (
+                    existingEssay.isEmpty
                     || incomingEssay.count >= existingEssay.count
-                    || w.wordCount >= 20
-                    || existingEssay.count < 80
+                    || (incomingWords >= 25 && incomingEssay.count >= 120
+                        && (existingEssay.count < 200 || incomingEssay.count * 2 >= existingEssay.count))
+                )
                 if isMeaningfulRevision { return true }
             }
             if persisted.hasUncachedMedia {
@@ -828,9 +845,12 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         speakingQueueByKey.removeAll()
     }
 
-    public func handleExplicitReload(routeURL: URL?) {
+    public func handleExplicitReload(routeURL: URL?, routeKey explicitRouteKey: String? = nil) {
         let rawURL = (routeURL ?? webController?.currentURL)?.absoluteString ?? ""
-        let routeKey = PracticeAutoCaptureSession.normalizedRouteKey(from: rawURL)
+        let normalizedFromURL = PracticeAutoCaptureSession.normalizedRouteKey(from: rawURL)
+        let routeKey = !normalizedFromURL.isEmpty
+            ? normalizedFromURL
+            : PracticeAutoCaptureSession.normalizedRouteKey(from: explicitRouteKey ?? "")
         guard !routeKey.isEmpty else {
             PracticeAutoCaptureSession.shared.clearAllDismissed()
             return

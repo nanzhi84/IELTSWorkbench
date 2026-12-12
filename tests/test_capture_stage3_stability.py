@@ -741,10 +741,10 @@ struct Stage3IdempotencyProbe {
         let t0 = DispatchTime.now().uptimeNanoseconds
         ObjectiveSetAssembler.clearParseCache()
         let cases: [(String, Skill, String, Int?)] = [
-            ("剑桥18 Test 1", .listening, "剑桥18 test 1", nil),
-            ("剑桥雅思19 Test 2 Section 3", .listening, "剑桥雅思19 test 2", 3),
-            ("剑17 Test 4 P2", .reading, "剑17 test 4", 2),
-            ("C16 Test 3 S4", .listening, "c16 test 3", 4),
+            ("剑桥18 Test 1", .listening, "cambridge:18:test:1", nil),
+            ("剑桥雅思19 Test 2 Section 3", .listening, "cambridge:19:test:2", 3),
+            ("剑17 Test 4 P2", .reading, "cambridge:17:test:4", 2),
+            ("C16 Test 3 S4", .listening, "cambridge:16:test:3", 4),
         ]
         for (raw, skill, expKey, expPart) in cases {
             let parsed = ObjectiveSetAssembler.parseTestName(raw, skill: skill)

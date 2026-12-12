@@ -133,7 +133,7 @@
           "failureCount": 0
         },
         "after_leave_flush": {
-          "captureCount": 1,
+          "captureCount": 0,
           "failureCount": 0
         },
         "after_result_dedup": {

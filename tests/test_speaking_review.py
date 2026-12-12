@@ -47,10 +47,10 @@ class TestSpeakingCaptureAndSaveCLI:
     ) -> None:
         db_path = tmp_path / "speaking_fixtures.db"
         fixture_expectations = [
-            ("koolearn_speaking_cam16_part1_answer.json", "koolearn:speaking:q:4179:2026-12-07", "part1", 4),
-            ("koolearn_speaking_cam16_part1_my_records.json", "koolearn:speaking:q:4179:2026-12-07", "part1", 4),
-            ("koolearn_speaking_cam16_part2.json", "koolearn:speaking:q:4180:2026-12-07", "part2", 1),
-            ("koolearn_speaking_seasonal_part23.json", "koolearn:speaking:part23:1353:2026-12-07", "part2_3", 3),
+            ("koolearn_speaking_cam16_part1_answer.json", "koolearn:speaking:q:4179", "part1", 4),
+            ("koolearn_speaking_cam16_part1_my_records.json", "koolearn:speaking:q:4179", "part1", 4),
+            ("koolearn_speaking_cam16_part2.json", "koolearn:speaking:q:4180", "part2", 1),
+            ("koolearn_speaking_seasonal_part23.json", "koolearn:speaking:part23:1353", "part2_3", 3),
         ]
 
         saved_ids: dict[str, int] = {}
@@ -72,7 +72,7 @@ class TestSpeakingCaptureAndSaveCLI:
         assert saved_ids["koolearn_speaking_cam16_part1_answer.json"] == saved_ids["koolearn_speaking_cam16_part1_my_records.json"]
         assert len(set(saved_ids.values())) == 3
 
-        fp = "koolearn:speaking:q:4179:2026-12-07"
+        fp = "koolearn:speaking:q:4179"
         assert _cli(["capture-fingerprint-exists"], db_path, {"fingerprint": fp}) == {"exists": True}
         richness = _cli(["capture-richness"], db_path, {"fingerprint": fp})["richness"]
         assert richness is not None
@@ -94,7 +94,7 @@ class TestIncrementalSpeakingMergeAndReviewCLI:
         self, tmp_path: Path
     ) -> None:
         db_path = tmp_path / "incremental_speaking.db"
-        fp = "koolearn:speaking:q:4179:2026-12-07"
+        fp = "koolearn:speaking:q:4179"
 
         q1_prompt_wav = _write_test_wav(tmp_path / "q1_prompt.wav", 0.4, byte_seed=1)
         q1_user_v1_wav = _write_test_wav(tmp_path / "q1_user_v1.wav", 1.2, byte_seed=2)

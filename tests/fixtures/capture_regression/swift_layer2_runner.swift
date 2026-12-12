@@ -94,8 +94,39 @@ struct DBPracticeLogRow: Encodable {
     let totalQuestions: Int
     let captureFingerprint: String
     let sourceUrl: String
+    let canonicalTestKey: String
+    let canonicalUnitKey: String
+    let attemptStatus: String
     let questionItemCount: Int
     let materialCount: Int
+}
+
+struct DBWritingSubmissionRow: Encodable {
+    let id: Int64
+    let taskType: String
+    let testName: String
+    let status: String
+    let wordCount: Int
+    let captureFingerprint: String
+    let sourceUrl: String
+    let canonicalTestKey: String
+    let canonicalUnitKey: String
+    let attemptStatus: String
+}
+
+struct DBSpeakingSessionRow: Encodable {
+    let id: Int64
+    let topicTitle: String
+    let partScope: String
+    let status: String
+    let practicedDate: String
+    let captureFingerprint: String
+    let sourceUrl: String
+    let canonicalTestKey: String
+    let canonicalUnitKey: String
+    let sourceEntityId: String
+    let attemptStatus: String
+    let turnCount: Int
 }
 
 struct DBInspectionSummary: Encodable {
@@ -116,6 +147,8 @@ struct DBInspectionSummary: Encodable {
     let richnessAfterTier: Int?
     let richnessAfterScore: Int?
     let practiceLogs: [DBPracticeLogRow]
+    let writingSubmissions: [DBWritingSubmissionRow]
+    let speakingSessions: [DBSpeakingSessionRow]
 }
 
 struct Layer2TaskResult: Encodable {
@@ -173,7 +206,7 @@ func inspectDatabase(
             writingSubmissionCount: 0, speakingSessionCount: 0, speakingTurnCount: 0, rawCaptureCount: 0,
             richnessBeforeTier: richnessBefore?.tier, richnessBeforeScore: richnessBefore?.detailScore,
             richnessAfterTier: richnessAfter?.tier, richnessAfterScore: richnessAfter?.detailScore,
-            practiceLogs: []
+            practiceLogs: [], writingSubmissions: [], speakingSessions: []
         )
     }
     defer { sqlite3_close(conn) }
@@ -195,8 +228,11 @@ func inspectDatabase(
     }
 
     let logsSQL = """
-    SELECT pl.id, pl.skill, pl.test_name, pl.raw_score, pl.total_questions,
+    SELECT pl.id, pl.skill, pl.test_name, pl.raw_score,
+           (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
            COALESCE(pl.capture_fingerprint, ''), COALESCE(pl.source_url, ''),
+           COALESCE(pl.canonical_test_key, ''), COALESCE(pl.canonical_unit_key, ''),
+           COALESCE(pl.attempt_status, 'active'),
            (SELECT COUNT(*) FROM question_items qi WHERE qi.log_id = pl.id),
            (SELECT COUNT(*) FROM practice_materials pm WHERE pm.log_id = pl.id)
     FROM practice_logs pl ORDER BY pl.id ASC;
@@ -212,8 +248,66 @@ func inspectDatabase(
                 totalQuestions: Int(sqlite3_column_int64(stmt, 4)),
                 captureFingerprint: columnString(stmt, 5),
                 sourceUrl: columnString(stmt, 6),
-                questionItemCount: Int(sqlite3_column_int64(stmt, 7)),
-                materialCount: Int(sqlite3_column_int64(stmt, 8))
+                canonicalTestKey: columnString(stmt, 7),
+                canonicalUnitKey: columnString(stmt, 8),
+                attemptStatus: columnString(stmt, 9),
+                questionItemCount: Int(sqlite3_column_int64(stmt, 10)),
+                materialCount: Int(sqlite3_column_int64(stmt, 11))
+            ))
+        }
+        return rows
+    }
+
+    let writingSQL = """
+    SELECT ws.id, ws.task_type, ws.test_name, ws.status, ws.word_count,
+           COALESCE(ws.capture_fingerprint, ''), COALESCE(ws.source_url, ''),
+           COALESCE(ws.canonical_test_key, ''), COALESCE(ws.canonical_unit_key, ''),
+           COALESCE(ws.attempt_status, 'active')
+    FROM writing_submissions ws ORDER BY ws.id ASC;
+    """
+    let writingRows: [DBWritingSubmissionRow] = withStmt(conn, writingSQL, fallback: []) { stmt in
+        var rows: [DBWritingSubmissionRow] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            rows.append(DBWritingSubmissionRow(
+                id: sqlite3_column_int64(stmt, 0),
+                taskType: columnString(stmt, 1),
+                testName: columnString(stmt, 2),
+                status: columnString(stmt, 3),
+                wordCount: Int(sqlite3_column_int64(stmt, 4)),
+                captureFingerprint: columnString(stmt, 5),
+                sourceUrl: columnString(stmt, 6),
+                canonicalTestKey: columnString(stmt, 7),
+                canonicalUnitKey: columnString(stmt, 8),
+                attemptStatus: columnString(stmt, 9)
+            ))
+        }
+        return rows
+    }
+
+    let speakingSQL = """
+    SELECT ss.id, ss.topic_title, ss.part_scope, ss.status, ss.practiced_date,
+           COALESCE(ss.capture_fingerprint, ''), COALESCE(ss.source_url, ''),
+           COALESCE(ss.canonical_test_key, ''), COALESCE(ss.canonical_unit_key, ''),
+           COALESCE(ss.source_entity_id, ''), COALESCE(ss.attempt_status, 'active'),
+           (SELECT COUNT(*) FROM speaking_turns st WHERE st.session_id = ss.id)
+    FROM speaking_sessions ss ORDER BY ss.id ASC;
+    """
+    let speakingRows: [DBSpeakingSessionRow] = withStmt(conn, speakingSQL, fallback: []) { stmt in
+        var rows: [DBSpeakingSessionRow] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            rows.append(DBSpeakingSessionRow(
+                id: sqlite3_column_int64(stmt, 0),
+                topicTitle: columnString(stmt, 1),
+                partScope: columnString(stmt, 2),
+                status: columnString(stmt, 3),
+                practicedDate: columnString(stmt, 4),
+                captureFingerprint: columnString(stmt, 5),
+                sourceUrl: columnString(stmt, 6),
+                canonicalTestKey: columnString(stmt, 7),
+                canonicalUnitKey: columnString(stmt, 8),
+                sourceEntityId: columnString(stmt, 9),
+                attemptStatus: columnString(stmt, 10),
+                turnCount: Int(sqlite3_column_int64(stmt, 11))
             ))
         }
         return rows
@@ -231,7 +325,7 @@ func inspectDatabase(
         rawCaptureCount: countTable("raw_captures"),
         richnessBeforeTier: richnessBefore?.tier, richnessBeforeScore: richnessBefore?.detailScore,
         richnessAfterTier: richnessAfter?.tier, richnessAfterScore: richnessAfter?.detailScore,
-        practiceLogs: logRows
+        practiceLogs: logRows, writingSubmissions: writingRows, speakingSessions: speakingRows
     )
 }
 
@@ -332,7 +426,7 @@ struct CaptureBenchmarkLayer2Runner {
                 )
             }
 
-            let richnessBefore = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
+            let richnessBefore = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp, fallbackDraft: parseResult.draft))
             let audit = CaptureQualityAuditor.audit(
                 draft: parseResult.draft,
                 richnessBefore: richnessBefore?.detailScore,
@@ -355,7 +449,7 @@ struct CaptureBenchmarkLayer2Runner {
                 dbMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
             }
 
-            let richnessAfter = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp))
+            let richnessAfter = resolvedFp.isEmpty ? nil : (try? db.fetchPersistedCaptureRichness(forFingerprint: resolvedFp, fallbackDraft: parseResult.draft))
             let dbSummary = inspectDatabase(
                 at: dbPath, persisted: shouldPersist && dbError == nil && savedId != nil,
                 savedId: savedId, dbError: dbError, richnessBefore: richnessBefore, richnessAfter: richnessAfter

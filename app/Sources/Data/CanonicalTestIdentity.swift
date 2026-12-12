@@ -97,6 +97,9 @@ public enum CanonicalTestIdentity {
     private static let readingSinglePassageRegex = DataDomainUtil.rx(
         #"(?i)(?:[\(（]\s*(?:(?:Passage|Part|Section|Sec\.?|[PS])\s*0*([1-3])|第\s*([1-3一二三])\s*(?:篇|部分|节))\s*[\)）]|(?<![A-Za-z0-9])(?:Passage|Part|Section|Sec\.?)\s*0*([1-3])(?![A-Za-z0-9\-–—~至&/])|(?<=[\s\-_/·|:：—–\d])([PS])\s*0*([1-3])(?![A-Za-z0-9\-–—~至&/])|第\s*([1-3一二三])\s*(?:篇|部分|节))"#
     )
+    private static let anyObjectiveSinglePartRegex = DataDomainUtil.rx(
+        #"(?i)(?:[\(（]\s*(?:(?:Passage|Part|Section|Sec\.?|[PS])\s*0*([1-4])|第\s*([1-4一二三四])\s*(?:篇|部分|节))\s*[\)）]|(?<![A-Za-z0-9])(?:Passage|Part|Section|Sec\.?)\s*0*([1-4])(?![A-Za-z0-9\-–—~至&/])|(?<=[\s\-_/·|:：—–\d])([PS])\s*0*([1-4])(?![A-Za-z0-9\-–—~至&/])|第\s*([1-4一二三四])\s*(?:篇|部分|节))"#
+    )
     private static let writingTaskTokenRegex = DataDomainUtil.rx(
         #"(?i)(?:(?<![A-Za-z0-9])Task\s*([12])(?![A-Za-z0-9])|(?<![A-Za-z0-9])T([12])(?![A-Za-z0-9])|(小作文)|(大作文))"#
     )
@@ -240,9 +243,15 @@ public enum CanonicalTestIdentity {
         )
 
         let structParts = coveredParts.filter { validRange.contains($0) }
+        let parsedValidParts = parsed.parsedParts.filter { validRange.contains($0) }
         var effectiveParts = structParts
         if effectiveParts.isEmpty {
-            effectiveParts = parsed.parsedParts.filter { validRange.contains($0) }
+            effectiveParts = parsedValidParts
+        } else if effectiveParts == [1], parsedValidParts.count == 1, parsedValidParts != [1],
+                  totalQuestions < BandCalculator.fullTestMinimumQuestions
+        {
+            // Legacy/relative single-part rows often store SQLite default part=1 even when testName explicitly names Passage 2/3 or Part 2/3/4.
+            effectiveParts = parsedValidParts
         }
 
         let explicitFullMock = totalQuestions >= BandCalculator.fullTestMinimumQuestions
@@ -406,8 +415,12 @@ public enum CanonicalTestIdentity {
 
         let resolvedParts: Set<Int>
         if !structParts.isEmpty {
-            // Structural turns are ground truth; union with explicit scope only if scope expands full mock on empty-part fallback
-            resolvedParts = structParts
+            // Structural turns are ground truth; preserve Koolearn's native part2_3 combined scope when turns are within Part 2/3.
+            if scopeParts == [2, 3], structParts.isSubset(of: [2, 3]) {
+                resolvedParts = [2, 3]
+            } else {
+                resolvedParts = structParts
+            }
         } else if let sp = scopeParts, !sp.isEmpty {
             resolvedParts = sp
         } else if let tp = titleParts, !tp.isEmpty {
@@ -676,6 +689,7 @@ public enum CanonicalTestIdentity {
         var spanEndAfterIdentity: String.Index? = nil
 
         // 1. Extract Cambridge book number (long synonyms first, then guarded short C\d)
+        var bookStartIndex: String.Index? = nil
         var bookEndIndex: String.Index? = nil
         if let m = DataDomainUtil.firstMatch(cambridgeBookLongRegex, in: working),
            let numStr = DataDomainUtil.capture(m, 1, in: working), let b = Int(numStr), (1...99).contains(b),
@@ -684,6 +698,7 @@ public enum CanonicalTestIdentity {
             out.bookNumber = b
             out.bookLabel = "剑\(b)"
             out.series = .cambridge
+            bookStartIndex = r.lowerBound
             bookEndIndex = r.upperBound
             spanEndAfterIdentity = r.upperBound
         } else if let m = DataDomainUtil.firstMatch(cambridgeShortCBookRegex, in: working),
@@ -700,6 +715,7 @@ public enum CanonicalTestIdentity {
                 out.bookNumber = b
                 out.bookLabel = "剑\(b)"
                 out.series = .cambridge
+                bookStartIndex = r.lowerBound
                 bookEndIndex = r.upperBound
                 spanEndAfterIdentity = r.upperBound
             }
@@ -786,26 +802,24 @@ public enum CanonicalTestIdentity {
             out.hasMockMarker = true
         }
 
-        // 3. Extract inline writing task (ONLY from text AFTER the test span, or whole text if no Cambridge book!)
+        // 3. Extract inline writing task (after test/book span first, then leading prefix before Cambridge book e.g. `Task 2 剑16`)
         if out.inlineTaskType == nil {
+            func extractTask(in slice: String) -> WritingTaskType? {
+                guard !slice.isEmpty, let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: slice) else { return nil }
+                if let n = DataDomainUtil.capture(m, 1, in: slice) ?? DataDomainUtil.capture(m, 2, in: slice) {
+                    return (n == "1") ? .task1 : .task2
+                }
+                if m.range(at: 3).location != NSNotFound { return .task1 }
+                if m.range(at: 4).location != NSNotFound { return .task2 }
+                return nil
+            }
             let taskSearchStart = testMatchedRange?.upperBound ?? bookEndIndex ?? working.startIndex
-            let taskSearchSlice = String(working[taskSearchStart...])
-            if let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: taskSearchSlice) {
-                if let n = DataDomainUtil.capture(m, 1, in: taskSearchSlice) ?? DataDomainUtil.capture(m, 2, in: taskSearchSlice) {
-                    out.inlineTaskType = (n == "1") ? .task1 : .task2
-                } else if m.range(at: 3).location != NSNotFound {
-                    out.inlineTaskType = .task1
-                } else if m.range(at: 4).location != NSNotFound {
-                    out.inlineTaskType = .task2
-                }
-            } else if out.bookNumber == nil, let m = DataDomainUtil.firstMatch(writingTaskTokenRegex, in: working) {
-                if let n = DataDomainUtil.capture(m, 1, in: working) ?? DataDomainUtil.capture(m, 2, in: working) {
-                    out.inlineTaskType = (n == "1") ? .task1 : .task2
-                } else if m.range(at: 3).location != NSNotFound {
-                    out.inlineTaskType = .task1
-                } else if m.range(at: 4).location != NSNotFound {
-                    out.inlineTaskType = .task2
-                }
+            out.inlineTaskType = extractTask(in: String(working[taskSearchStart...]))
+            if out.inlineTaskType == nil, let bStart = bookStartIndex, bStart > working.startIndex {
+                out.inlineTaskType = extractTask(in: String(working[..<bStart]))
+            }
+            if out.inlineTaskType == nil, out.bookNumber == nil {
+                out.inlineTaskType = extractTask(in: working)
             }
         }
 
@@ -827,7 +841,11 @@ public enum CanonicalTestIdentity {
                 let off = tail.distance(from: tail.startIndex, to: r.upperBound)
                 spanEndAfterUnit = working.index(partSearchStart, offsetBy: off)
             } else if out.sectionPart == nil {
-                let singleRx = (skill == .reading) ? readingSinglePassageRegex : listeningSinglePartRegex
+                let singleRx: NSRegularExpression? = switch skill {
+                case .reading?: readingSinglePassageRegex
+                case .listening?: listeningSinglePartRegex
+                default: anyObjectiveSinglePartRegex
+                }
                 if let sm = DataDomainUtil.firstMatch(singleRx, in: tail),
                    let p = extractPartInt(from: sm, in: tail, validRange: 1...validMax),
                    let r = Range(sm.range(at: 0), in: tail)
@@ -839,7 +857,11 @@ public enum CanonicalTestIdentity {
                 }
             } else if let p = out.sectionPart {
                 // Compact code expanded e.g. `剑16 Test 1 Part 1 ...` — advance span past unit label
-                let unitRx = (skill == .reading) ? readingSinglePassageRegex : listeningSinglePartRegex
+                let unitRx: NSRegularExpression? = switch skill {
+                case .reading?: readingSinglePassageRegex
+                case .listening?: listeningSinglePartRegex
+                default: anyObjectiveSinglePartRegex
+                }
                 if let sm = DataDomainUtil.firstMatch(unitRx, in: tail), let r = Range(sm.range(at: 0), in: tail) {
                     let off = tail.distance(from: tail.startIndex, to: r.upperBound)
                     spanEndAfterUnit = working.index(partSearchStart, offsetBy: off)

@@ -3081,6 +3081,7 @@ public final class DatabaseManager: @unchecked Sendable {
 
         var populatedSlots: [SpeakingDiagnosticSessionRow] { [p1, p2, p3].compactMap { $0 } }
         var latestSlot: SpeakingDiagnosticSessionRow? { populatedSlots.reduce(nil) { b, r in b.map { Self.isLater(r, than: $0) ? r : $0 } ?? r } }
+        var earliestDate: String? { populatedSlots.map(\.practicedDate).min() }
 
         func completedPoint() -> SpeakingScorePoint? {
             guard let s1 = p1, let s2 = p2, let s3 = p3, let latest = latestSlot else { return nil }
@@ -3183,7 +3184,19 @@ public final class DatabaseManager: @unchecked Sendable {
             }
         }
 
-        let directSessions = Array(directSessionsByKey.values) + unkeyedDirectSessions
+        // Deduplicate canonical tests: if a complete 3-part assembled set is strictly newer across ALL slots than an older full mock,
+        // the assembled set supersedes the older full mock (preventing double-counting & Frankenstein cross-date assembly).
+        var supersededDirectKeys = Set<String>()
+        for (key, bucket) in partialBuckets {
+            guard bucket.completedPoint() != nil, let earliest = bucket.earliestDate,
+                  let fullDate = fullTestMaxDateByKey[key], earliest > fullDate
+            else { continue }
+            supersededDirectKeys.insert(key)
+        }
+
+        let directSessions = directSessionsByKey.compactMap { key, row in
+            supersededDirectKeys.contains(key) ? nil : row
+        } + unkeyedDirectSessions
         var testUnitCount = 0, sums = [0.0, 0.0, 0.0, 0.0], counts = [0, 0, 0, 0]
         var completedTests: [SpeakingScorePoint] = []
         completedTests.reserveCapacity(directSessions.count + partialBuckets.count)
@@ -3195,7 +3208,13 @@ public final class DatabaseManager: @unchecked Sendable {
         }
         for (key, bucket) in partialBuckets {
             guard let latest = bucket.latestSlot else { continue }
-            if let fullDate = fullTestMaxDateByKey[key], fullDate >= latest.practicedDate { continue }
+            if let fullDate = fullTestMaxDateByKey[key] {
+                if bucket.completedPoint() != nil {
+                    guard let earliest = bucket.earliestDate, earliest > fullDate else { continue }
+                } else if fullDate >= latest.practicedDate {
+                    continue
+                }
+            }
             testUnitCount += 1
             var testSums = [0.0, 0.0, 0.0, 0.0], testCounts = [0, 0, 0, 0]
             for slot in bucket.populatedSlots {
@@ -6672,9 +6691,6 @@ public final class DatabaseManager: @unchecked Sendable {
                 skill: .speaking, explicitEntityId: draft.sourceEntityId,
                 fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl
             ))
-        let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
-            fingerprint: draft.captureFingerprint, sourceUrl: draft.sourceUrl, skill: .speaking
-        )
         struct SessionAccum {
             let sessionId: Int64, isGraded: Bool, fingerprint: String
             var matchedIndices: Set<Int> = [], matchedCachedIndices: Set<Int> = [], totalRecordedTurns = 0
@@ -6689,7 +6705,6 @@ public final class DatabaseManager: @unchecked Sendable {
         """
         try conn.forEachRow(sql) { r in
             let sid = r.i64(0), sessFp = r.str(2).trimmed, sessUrl = r.str(3).trimmed
-            guard !Self.hasConflictingAuthoritativeKey(incomingKey: inAuthKey, rowFingerprint: sessFp, rowUrl: sessUrl, skill: .speaking) else { return }
             let turnPart = r.i(4), turnKeyLower = r.str(5).trimmed.lowercased()
             let turnAudioUrl = r.str(6).trimmed, turnAudioLocal = r.str(7).trimmed
             let rowStoredEnt = DataDomainUtil.nonEmpty(r.str(8))?.lowercased()
@@ -7162,13 +7177,19 @@ public final class DatabaseManager: @unchecked Sendable {
                             }
                             let inWords = draft.wordCount > 0
                                 ? draft.wordCount : inET.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
-                            // D3: Removed destructive `|| inET.count >= 20` — never overwrite fuller essay with shorter/degraded snippet!
+                            // D3: Never overwrite a fuller essay with a degraded/truncated snippet (e.g. 20-char capture or substring),
+                            // while still allowing genuine substantial ungraded revisions (e.g. tightening 280 words -> 240 words).
+                            let isTruncatedSnippet = !exCanon.isEmpty && exCanon.contains(inCanon) && inCanon.count < exCanon.count
+                            let isSubstantialUngradedRevision = !isTruncatedSnippet
+                                && inWords >= 25 && inCanon.count >= 120
+                                && (exCanon.count < 200 || inCanon.count * 2 >= exCanon.count)
                             if !inCanon.isEmpty && inCanon == exCanon {
                                 if Self.writingParagraphCount(inET) > Self.writingParagraphCount(exET) {
                                     (essay, wordCount) = (draft.essayText, inWords)
                                 } else if ex.wordCount <= 0 { wordCount = inWords }
                             } else if !inET.isEmpty && (exET.isEmpty || inET.count > exET.count
-                                || (inET.count == exET.count && Self.writingParagraphCount(inET) > Self.writingParagraphCount(exET)))
+                                || (inET.count == exET.count && Self.writingParagraphCount(inET) > Self.writingParagraphCount(exET))
+                                || isSubstantialUngradedRevision)
                             {
                                 (essay, wordCount) = (draft.essayText, inWords)
                             }

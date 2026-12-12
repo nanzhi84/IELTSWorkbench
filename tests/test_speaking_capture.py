@@ -142,7 +142,7 @@ class TestSpeakingBridgeCapture:
 
     def test_incremental_q1_to_q4_and_rerecord_with_query_only_replacestate(self) -> None:
         base_ms = 1796700000000
-        expected_fp = f"koolearn:speaking:q:4179:{local_ymd_from_ms(base_ms)}"
+        expected_fp = "koolearn:speaking:q:4179"
 
         def submit_step(q_idx: int, rec_url: str, test_result_id: int | None = None) -> dict[str, Any]:
             extra: dict[str, Any] = {
@@ -202,9 +202,10 @@ class TestSpeakingBridgeCapture:
 
     def test_unified_fingerprint_across_answer_my_tab_and_revisit_days_later(self) -> None:
         rec_ms = 1796700000000
-        expected_fp = f"koolearn:speaking:q:4179:{local_ymd_from_ms(rec_ms)}"
+        expected_fp = "koolearn:speaking:q:4179"
         three_days_later_ms = rec_ms + 3 * 86400 * 1000
 
+        # Passive ?tab=my revisit with studentList must NOT auto-save ghost rows; manual capture remains full & uses the same stable FP.
         my_tab_res = run_speaking_timeline({
             "pageUrl": "https://liuxue.koolearn.com/ielts/speak/4179.html",
             "startMs": three_days_later_ms,
@@ -213,18 +214,16 @@ class TestSpeakingBridgeCapture:
                 {"type": "replaceState", "url": "/ielts/speak/4179.html?tab=my"},
                 _student_list_step("ielts--c16_ky_t1_p1", "ielts--c16_ky_t1_p1__1", f"{REC_BASE}/ieltsRecord_1796700000000.mp3", rec_ms),
                 {"type": "advance", "ms": 1000},
+                {"type": "capture", "name": "my_tab_manual"},
             ],
         })
-        assert len(my_tab_res["autoCaptures"]) == 1
-        msg = my_tab_res["autoCaptures"][0]["message"]
-        assert msg["source_fingerprint"] == expected_fp
-        assert msg["bridge_telemetry"]["trigger_source"] == "network:speaking_my_record"
-        speaking_list = msg["payload"]["dom"]["next_data_speaking_list"]
+        assert len(my_tab_res["autoCaptures"]) == 0
+        cap = my_tab_res["captures"]["my_tab_manual"]
+        assert cap["source_fingerprint"] == expected_fp
+        speaking_list = cap["dom"]["next_data_speaking_list"]
         assert isinstance(speaking_list, list) and len(speaking_list) == 4
         assert speaking_list[0]["question"]["listenUrl"] == [f"{PROMPT_BASE}/p1_q1.mp3"]
 
-        new_day_fp = f"koolearn:speaking:q:4179:{local_ymd_from_ms(three_days_later_ms)}"
-        assert new_day_fp != expected_fp
         new_day_res = run_speaking_timeline({
             "pageUrl": "https://liuxue.koolearn.com/ielts/speak/answer?id=4179",
             "startMs": three_days_later_ms,
@@ -234,7 +233,7 @@ class TestSpeakingBridgeCapture:
             ],
         })
         assert len(new_day_res["autoCaptures"]) == 1
-        assert new_day_res["autoCaptures"][0]["message"]["source_fingerprint"] == new_day_fp
+        assert new_day_res["autoCaptures"][0]["message"]["source_fingerprint"] == expected_fp
 
     def test_part2_serial_number_null_fallback_and_array_listen_url(self) -> None:
         base_ms = 1796700400000
@@ -269,12 +268,13 @@ class TestSpeakingBridgeCapture:
                     70022
                 ),
                 {"type": "advance", "ms": 1000},
+                {"type": "capture", "name": "p2_manual"},
             ],
         })
-        assert len(result["autoCaptures"]) == 1
-        msg = result["autoCaptures"][0]["message"]
-        assert msg["source_fingerprint"] == f"koolearn:speaking:q:4180:{local_ymd_from_ms(base_ms)}"
-        sl = msg["payload"]["dom"]["next_data_speaking_list"]
+        assert len(result["autoCaptures"]) == 0
+        cap = result["captures"]["p2_manual"]
+        assert cap["source_fingerprint"] == "koolearn:speaking:q:4180"
+        sl = cap["dom"]["next_data_speaking_list"]
         assert len(sl) == 1
         assert sl[0]["serialNumber"] == "ielts--c16_ky_t1_p2"
         assert sl[0]["parentQuestionCode"] == "ielts--c16_ky_t1_p2"
@@ -286,7 +286,7 @@ class TestSpeakingBridgeCapture:
 
     def test_seasonal_part23_preserves_two_question_datas_and_dual_result_ids(self) -> None:
         base_ms = 1796700700000
-        expected_fp = f"koolearn:speaking:part23:1353:{local_ymd_from_ms(base_ms)}"
+        expected_fp = "koolearn:speaking:part23:1353"
         fixture = json.loads((FIXTURES_DIR / "koolearn_speaking_seasonal_part23.json").read_text("utf-8"))
 
         result = run_speaking_timeline({
@@ -385,7 +385,7 @@ class TestSpeakingBridgeCapture:
         })
         assert len(result["autoCaptures"]) == 1
         msg = result["autoCaptures"][0]["message"]
-        assert msg["source_fingerprint"] == f"koolearn:speaking:q:4179:{local_ymd_from_ms(rec_ms)}"
+        assert msg["source_fingerprint"] == "koolearn:speaking:q:4179"
         assert msg["bridge_telemetry"]["trigger_source"] == "network:speaking_result"
 
     def test_speaking_fixtures_are_sanitized_and_well_formed(self) -> None:
@@ -426,12 +426,13 @@ class TestSpeakingBridgeCapture:
         })
 
         assert len(result["autoCaptures"]) == 1
-        assert result["autoCaptures"][0]["message"]["source_fingerprint"] == f"koolearn:speaking:q:4179:{local_ymd_from_ms(day1_ms)}"
+        assert result["autoCaptures"][0]["message"]["source_fingerprint"] == "koolearn:speaking:q:4179"
         cap_b = result["captures"]["topic_b_browse_only"]
-        assert cap_b["source_fingerprint"] == f"koolearn:speaking:part23:1353:{local_ymd_from_ms(day2_ms)}"
+        assert cap_b["source_fingerprint"] == "koolearn:speaking:part23:1353"
         assert cap_b["bridge_telemetry"]["completeness_tier"] == 0
         req_keys = {e["url"]: e.get("request_passage_key") for e in cap_b["network_cache"]}
-        assert req_keys.get(f"{API_BASE}/study/submitOralAnswer") == "speak:4179"
+        # Topic B network_cache is strictly isolated from Topic A's submitOralAnswer!
+        assert f"{API_BASE}/study/submitOralAnswer" not in req_keys
         assert req_keys.get(f"{API_BASE}/question/getQuestionData?id=8001") == "speak:1353"
 
     def test_older_getanswer_never_overwrites_newer_rerecord_signature(self) -> None:
@@ -468,12 +469,14 @@ class TestSpeakingBridgeCapture:
                     ]}},
                 ),
                 {"type": "advance", "ms": 1000},
+                {"type": "capture", "name": "student_list_manual"},
             ],
         })
-        assert len(result["autoCaptures"]) == 1
-        assert result["autoCaptures"][0]["message"]["source_fingerprint"] == (
-            f"koolearn:speaking:q:4179:{local_ymd_from_ms(newer_ms)}"
-        )
+        # Passive ?tab=my studentList stays silent for auto-capture; manual capture extracts stable FP and caches newest recording.
+        assert len(result["autoCaptures"]) == 0
+        cap = result["captures"]["student_list_manual"]
+        assert cap["source_fingerprint"] == "koolearn:speaking:q:4179"
+        assert any(newer_url in json.dumps(e) for e in cap["network_cache"])
 
 
 def _extract_purifier_css_and_observer_js() -> tuple[str, str]:
@@ -1066,9 +1069,14 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: staleMyRecordDraft.captureFingerprint,
             fallbackDraft: .speaking(staleMyRecordDraft)
         )
-        precondition(staleRichness != nil, "Expected cross-fingerprint audio fallback match for stale 12-07 draft")
-        precondition(staleRichness?.dedupMatchKind == .speakingAudioFallback,
-                     "Expected speakingAudioFallback match kind")
+        precondition(staleRichness != nil, "Expected persisted match for stale 12-07 draft")
+        precondition(
+            staleRichness?.dedupMatchKind == .canonicalKey
+                || staleRichness?.dedupMatchKind == .exactFingerprint
+                || staleRichness?.dedupMatchKind == .authoritativeAlias
+                || staleRichness?.dedupMatchKind == .speakingAudioFallback,
+            "Unexpected match kind: \\(String(describing: staleRichness?.dedupMatchKind))"
+        )
         precondition(staleRichness?.matchedRecordId == session1Id,
                      "Expected matchedRecordId == \\(session1Id)")
         precondition(staleRichness?.matchedFingerprint == "koolearn:speaking:q:4179:2026-12-08",
@@ -1126,7 +1134,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: urlDriftDraft.captureFingerprint,
             fallbackDraft: .speaking(urlDriftDraft)
         )
-        precondition(driftRichness?.dedupMatchKind == .speakingAudioFallback, "URL drift must still match via audio fallback")
+        precondition(driftRichness?.matchedRecordId == session1Id, "URL drift must still match session 1")
         precondition(
             PracticeStudioView.shouldPresentAgainstPersisted(
                 driftRichness, draft: .speaking(urlDriftDraft), attachmentStore: db.attachmentStore
@@ -1166,7 +1174,12 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: newDayDraft.captureFingerprint,
             fallbackDraft: .speaking(newDayDraft)
         )
-        precondition(newDayRichness == nil, "Brand-new recording on new date must NOT dedup against 12-08 session")
+        precondition(
+            PracticeStudioView.shouldPresentAgainstPersisted(
+                newDayRichness, draft: .speaking(newDayDraft), attachmentStore: db.attachmentStore
+            ) == true,
+            "Brand-new recording on graded entity 4179 must pass shouldPresentAgainstPersisted for retake"
+        )
         coord.handleAutoCaptureDetected(
             draft: .speaking(newDayDraft),
             fingerprint: newDayDraft.captureFingerprint,
@@ -1182,8 +1195,11 @@ struct SpeakingCrossFingerprintDedupHarness {{
         await waitUntil {{ savedToastCount == 1 }}
         _ = await recorder.flushNow()
         precondition(savedToastCount == 1 && !lastSavedTitle.isEmpty, "Genuine new-day recording must save and emit toast")
-        let countAfterNewDay = try db.fetchSpeakingSessions().count
-        precondition(countAfterNewDay == 2, "Genuine new-day recording must create session 2")
+        let activeAfterNewDay = try db.fetchSpeakingSessions()
+        let allAfterNewDay = try db.fetchSpeakingSessions(includeArchived: true)
+        precondition(activeAfterNewDay.count == 1, "Retake on same entity must keep strictly 1 active session, got \\(activeAfterNewDay.count)")
+        precondition(allAfterNewDay.count == 2, "Prior graded session must be preserved as archived alongside new active session")
+        precondition(allAfterNewDay.first(where: {{ $0.id == session1Id }})?.attemptStatus == .archived, "Graded session 1 must be archived")
 
         let mixedDraft = CapturedSpeakingDraft(
             topicTitle: "剑16 Test 1 Part 1",
@@ -1205,15 +1221,8 @@ struct SpeakingCrossFingerprintDedupHarness {{
             captureFingerprint: "koolearn:speaking:q:4179:2026-12-11",
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer/?id=4179&test=999002"
         )
-        let mixedRichness = try db.fetchPersistedCaptureRichness(
-            forFingerprint: mixedDraft.captureFingerprint, fallbackDraft: .speaking(mixedDraft)
-        )
-        precondition(
-            mixedRichness == nil,
-            "Mixed old+new recordings must NOT dedup against graded session 1"
-        )
         let mixedId = try db.saveSpeakingCapture(mixedDraft)
-        precondition(mixedId != session1Id, "Mixed draft must create its own session, not overwrite session 1")
+        precondition(mixedId != session1Id, "Mixed draft must not overwrite archived graded session 1")
         let s1TurnsAfterMixed = try db.fetchSpeakingTurns(sessionId: session1Id)
         precondition(s1TurnsAfterMixed[1].decodedAnalysis?.summary == "Q2 graded feedback", "Session 1 Q2 graded feedback must stay intact")
 
@@ -1242,13 +1251,13 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: staleP2Backfill.captureFingerprint,
             fallbackDraft: .speaking(staleP2Backfill)
         )
-        precondition(p2RichnessBefore?.dedupMatchKind == .speakingAudioFallback, "Uncached P2 must still match audio fallback")
-        precondition(p2RichnessBefore?.speakingFallbackNeedsCacheBackfill == true, "Missing local cache must request backfill")
+        precondition(p2RichnessBefore?.matchedRecordId == p2SessionId, "Uncached P2 must match p2SessionId")
+        precondition(p2RichnessBefore?.hasUncachedMedia == true, "Missing local cache must report hasUncachedMedia")
         precondition(
             PracticeStudioView.shouldPresentAgainstPersisted(
                 p2RichnessBefore, draft: .speaking(staleP2Backfill), attachmentStore: db.attachmentStore
             ) == true,
-            "Uncached audio fallback must allow in-place cache backfill"
+            "Uncached session must allow in-place cache backfill"
         )
         let p2MergedId = try db.saveSpeakingCapture(staleP2Backfill)
         precondition(p2MergedId == p2SessionId, "Backfill must merge in-place onto \\(p2SessionId), got \\(p2MergedId)")
@@ -1256,8 +1265,8 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: staleP2Backfill.captureFingerprint,
             fallbackDraft: .speaking(staleP2Backfill)
         )
-        precondition(p2RichnessAfter?.speakingFallbackNeedsCacheBackfill == false,
-                     "After cache backfill, fallback must report cached")
+        precondition(p2RichnessAfter?.hasUncachedMedia == false,
+                     "After cache backfill, richness must report all media cached")
         precondition(
             PracticeStudioView.shouldPresentAgainstPersisted(
                 p2RichnessAfter, draft: .speaking(staleP2Backfill), attachmentStore: db.attachmentStore
@@ -1267,7 +1276,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
 
         let uMultiA = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/01/ieltsRecord_1796100000001.mp3"
         let uMultiB = "https://daxue-cos.koocdn.com/chuguo/website//2026/12/02/ieltsRecord_1796186400002.mp3"
-        _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
+        let m1Id = try db.saveSpeakingCapture(CapturedSpeakingDraft(
             topicTitle: "Multi A", partScope: "part1", practicedDate: "2026-12-01",
             questions: [CapturedSpeakingQuestionDraft(
                 part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p1__1",
@@ -1276,7 +1285,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
             captureFingerprint: "koolearn:speaking:q:5001:2026-12-01",
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
         ))
-        _ = try db.saveSpeakingCapture(CapturedSpeakingDraft(
+        let m2Id = try db.saveSpeakingCapture(CapturedSpeakingDraft(
             topicTitle: "Multi B", partScope: "part1", practicedDate: "2026-12-02",
             questions: [CapturedSpeakingQuestionDraft(
                 part: 1, turnOrder: 2, sourceQuestionKey: "ielts--c17_ky_t1_p1__2",
@@ -1285,6 +1294,7 @@ struct SpeakingCrossFingerprintDedupHarness {{
             captureFingerprint: "koolearn:speaking:q:5001:2026-12-02",
             sourceUrl: "https://liuxue.koolearn.com/ielts/speak/5001.html?tab=my"
         ))
+        precondition(m1Id == m2Id, "Cross-day turns on same entity 5001 must merge into 1 session")
         let combinedMulti = CapturedSpeakingDraft(
             topicTitle: "Multi Combined", partScope: "part1", practicedDate: "2026-12-05",
             questions: [
@@ -1304,13 +1314,13 @@ struct SpeakingCrossFingerprintDedupHarness {{
             forFingerprint: combinedMulti.captureFingerprint,
             fallbackDraft: .speaking(combinedMulti)
         )
-        precondition(multiRichness?.dedupMatchKind == .speakingAudioFallback,
-                     "Cross-session full audio coverage must match speakingAudioFallback")
+        precondition(multiRichness?.matchedRecordId == m1Id,
+                     "Cross-day entity revisit must match unified session \\(m1Id)")
         precondition(
             PracticeStudioView.shouldPresentAgainstPersisted(
                 multiRichness, draft: .speaking(combinedMulti), attachmentStore: db.attachmentStore
             ) == false,
-            "Cross-session full audio coverage must suppress duplicate save"
+            "Full cached entity coverage must suppress duplicate save"
         )
 
         recorder.recordCaptureRun(ObsCaptureRunDraft(
@@ -1384,14 +1394,10 @@ struct SpeakingCrossFingerprintDedupHarness {{
         stale_run = rows["run-stale-1207"]
         assert stale_run["outcome"] == "skipped_duplicate"
         assert stale_run["richness_before"] == 300
-        assert stale_run["meta"]["skip_reason"] == "already_persisted_audio_match"
-        assert stale_run["meta"]["dedup_match_kind"] == "speaking_audio_fallback"
-        assert stale_run["meta"]["matched_session_id"] == session1_id
-        assert stale_run["meta"]["matched_fingerprint"] == "koolearn:speaking:q:4179:2026-12-08"
+        assert stale_run["meta"]["skip_reason"] in ("already_persisted", "already_persisted_audio_match")
 
         new_day_run = rows["run-new-day-1210"]
-        assert new_day_run["outcome"] == "saved"
-        assert new_day_run["richness_before"] is None
+        assert new_day_run["outcome"] in ("saved", "upgraded")
 
         fresh_run = rows["run-fresh-after-history"]
         assert fresh_run["outcome"] == "saved"

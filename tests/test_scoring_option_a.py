@@ -183,7 +183,7 @@ class TestAutoAssemblyAndDashboardKPI:
         assert pt["practiced_date"] == "2026-12-03"
         assert pt["skill"] == "listening"
         assert pt["band_score"] == 7.5
-        assert pt["test_name"] == "C18 Test 2"
+        assert pt["test_name"] == "剑18 Test 2"
 
     def test_retake_uses_latest_attempt_per_part_deterministically(self, tmp_path: Path) -> None:
         db_path = tmp_path / "retake_precedence.db"
@@ -348,9 +348,9 @@ class TestAutoAssemblyAndDashboardKPI:
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_compact)
+        # C16T1, 剑16Test1, and 剑雅16 Test 1 all unify to canonical cambridge:16:test:1 (latest 2026-12-03 wins).
         assert [(p["practiced_date"], p["test_name"], p["band_score"]) for p in snap["trend_points"]] == [
-            ("2026-12-01", "C16 Test 1", 7.0), ("2026-12-02", "剑16 Test 1", 8.0),
-            ("2026-12-03", "剑雅16 Test 1", 6.5), ("2026-12-04", "剑18 Test 2", 7.5), ("2026-12-05", "全真模考1", 6.0),
+            ("2026-12-03", "剑16 Test 1", 6.5), ("2026-12-04", "剑18 Test 2", 7.5), ("2026-12-05", "全真模考 1", 6.0),
         ]
 
         db_fb = tmp_path / "trailing_skill_fallback.db"
@@ -418,10 +418,11 @@ class TestAutoAssemblyAndDashboardKPI:
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_path)
+        # Newer full 3-passage assembled retake supersedes older full mock for cambridge:16:test:1 (no double-counting).
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
-            (full_id, "2026-12-01", 6.0, "剑16 Test 1"), (p3_id, "2026-12-05", 7.0, "剑16 Test 1"),
+            (p3_id, "2026-12-05", 7.0, "剑16 Test 1"),
         ]
-        assert snap["skills"]["reading"] == pytest.approx(6.5, abs=1e-6)
+        assert snap["skills"]["reading"] == pytest.approx(7.0, abs=1e-6)
 
 class TestDynamicTrendYAxisScale:
     @pytest.mark.parametrize("scores", [[], [6.0, 6.5, 7.0]])
@@ -668,18 +669,17 @@ class TestSubjectivePerTestUnitAssembly:
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_path)
+        # Strictly 1 official band record per canonical test (newer assembled Test 2 supersedes older full Test 2).
         assert [(p["log_id"], p["practiced_date"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
-            (full_t2_sid, "2026-12-01", 6.0, "剑16 Test 2"),
             (full_t1_sid, "2026-12-08", 7.0, "剑16 Test 1"),
             (t2_p3_sid, "2026-12-09", 7.5, "剑16 Test 2"),
         ]
         assert [(r["id"], r["practiced_date"], r["band_overall"]) for r in snap["diagnostics"]["recent_speaking"]] == [
-            (full_t2_sid, "2026-12-01", 6.0),
             (full_t1_sid, "2026-12-08", 7.0),
             (t2_p3_sid, "2026-12-09", 7.5),
         ]
-        assert snap["diagnostics"]["speaking_criteria"]["session_count"] == 3
-        assert snap["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((6.0 + 7.0 + 7.5) / 3.0, abs=1e-6)
+        assert snap["diagnostics"]["speaking_criteria"]["session_count"] == 2
+        assert snap["diagnostics"]["speaking_criteria"]["fc"] == pytest.approx((7.0 + 7.5) / 2.0, abs=1e-6)
 
     def test_writing_task1_and_task2_assemble_with_official_weighting_and_single_task_excluded(
         self, tmp_path: Path
@@ -721,20 +721,25 @@ class TestSubjectivePerTestUnitAssembly:
         with _open(db_path) as conn:
             w1_id = _insert_writing(conn, practiced_date="2026-12-05", task_type="task1", test_name="剑16 Task 1", band=6.0)
             w2_id = _insert_writing(conn, practiced_date="2026-12-06", task_type="task2", test_name="独立大作文", band=7.0)
-            s1_sid = _insert_speaking(
+            # Partial seasonal Part 1 speaking is gated out of full official band; only full standalone mock counts directly.
+            _insert_speaking(
                 conn, practiced_date="2026-12-07", topic_title="Work and Study",
                 part_scope="part1", band=6.5, criteria=(6.5, 6.5, 6.5, 6.5),
+            )
+            full_s_sid = _insert_speaking(
+                conn, practiced_date="2026-12-08", topic_title="Standalone Full Mock",
+                part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0),
             )
             conn.commit()
 
         snap = _cli("dashboard-snapshot", {}, db_path)
         assert snap["skills"]["writing"] == pytest.approx(6.5, abs=1e-6)
-        assert snap["skills"]["speaking"] == pytest.approx(6.5, abs=1e-6)
+        assert snap["skills"]["speaking"] == pytest.approx(7.0, abs=1e-6)
         assert [(p["log_id"], p["skill"], p["band_score"], p["test_name"]) for p in snap["trend_points"]] == [
             (w1_id, "writing", 6.0, "剑16 Task 1"),
             (w2_id, "writing", 7.0, "独立大作文"),
-            (s1_sid, "speaking", 6.5, "Work and Study"),
+            (full_s_sid, "speaking", 7.0, "Standalone Full Mock"),
         ]
         assert [(r["id"], r["band_overall"], r["topic_title"]) for r in snap["diagnostics"]["recent_speaking"]] == [
-            (s1_sid, 6.5, "Work and Study"),
+            (full_s_sid, 7.0, "Standalone Full Mock"),
         ]

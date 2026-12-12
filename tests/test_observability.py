@@ -76,7 +76,7 @@ class TestObservabilitySchema:
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1200,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
             conn.execute(
                 """
                 INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome)
@@ -983,7 +983,7 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 1200 and health["schema_version"] == "12.0"
+        assert health["user_version"] == 1300 and health["schema_version"] == "13.0"
         assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]

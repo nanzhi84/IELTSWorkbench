@@ -303,7 +303,7 @@
       "min_completeness_tier": 3,
       "require_all_captures_same_fingerprint": true,
       "expected_fingerprints": [
-        "koolearn:speaking:q:4179:{local_ymd}"
+        "koolearn:speaking:q:4179"
       ],
       "require_zero_uncaught_errors": true,
       "checkpoints": {

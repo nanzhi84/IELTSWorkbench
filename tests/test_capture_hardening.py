@@ -318,7 +318,7 @@ class TestPersistedCaptureRichness:
             }],
         }
         assert _cli("save-capture", payload, db_path)["mode"] == "writing"
-        richness = _richness(db_path, "koolearn:writing:result:88001")
+        richness = _richness(db_path, "koolearn:writing:result:88001:task1")
         assert richness is not None
         assert richness["tier"] == 3
         assert richness["has_uncached_media"] is True
