@@ -14,8 +14,10 @@ from conftest import (
     APP_DIR,
     REPO_ROOT,
     SWIFT_TEST_CACHE_DIR,
+    _SWIFT_CACHE_MAX_ENTRIES,
     compute_swift_cache_key,
     load_script_module,
+    normalize_swift_source_for_cache,
 )
 
 INIT_DB_MOD = load_script_module("init_db_hygiene", REPO_ROOT / "scripts" / "init_db.py")
@@ -269,3 +271,52 @@ class TestPytestSwiftCompilerCache:
         mod_file.write_bytes(b"swiftmodule-v2-changed")
         k_mod = compute_swift_cache_key(src, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
         assert k_mod != k1
+
+    def test_swift_cache_normalizes_ephemeral_pytest_basetemp_across_runs(self, tmp_path: Path) -> None:
+        assert _SWIFT_CACHE_MAX_ENTRIES >= 128
+
+        bdir = tmp_path / "debug_build"
+        (bdir / "IELTSData.swiftmodule").mkdir(parents=True)
+        (bdir / "IELTSData.swiftmodule" / "arm64.swiftmodule").write_bytes(b"mod")
+        (bdir / "libIELTSData.a").write_bytes(b"lib")
+
+        p1 = "/private/var/folders/d_/8w6ff22d7gn6r0vr84g21d5r0000gn/T/pytest-of-tester/pytest-852/test_demo0/sample.db"
+        p2 = "/private/var/folders/d_/8w6ff22d7gn6r0vr84g21d5r0000gn/T/pytest-of-tester/pytest-853/test_demo0/sample.db"
+        src1 = (
+            "import Foundation\nimport IELTSData\n"
+            f'let p = "{p1}"\n'
+            f'let raw = #"{p1}"#\n'
+        )
+        src2 = (
+            "import Foundation\nimport IELTSData\n"
+            f'let p = "{p2}"\n'
+            f'let raw = #"{p1}"#\n'
+        )
+        norm1, env1 = normalize_swift_source_for_cache(src1)
+        norm2, env2 = normalize_swift_source_for_cache(src2)
+        assert norm1 == norm2
+        assert env1["IELTS_PYTEST_BASETEMP"].endswith("/pytest-852")
+        assert env2["IELTS_PYTEST_BASETEMP"].endswith("/pytest-853")
+        # Raw strings must NOT be rewritten (Swift raw strings ignore \(...) interpolation)
+        assert f'let raw = #"{p1}"#' in norm1
+        assert 'IELTS_PYTEST_BASETEMP' in norm1
+
+        k1 = compute_swift_cache_key(norm1, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
+        k2 = compute_swift_cache_key(norm2, modules=("IELTSData",), build_dir=bdir, swift_version="Swift 6.0")
+        assert k1 == k2
+
+        # Sources without `import Foundation` must not be rewritten
+        no_found = f'let p = "{p1}"\n'
+        nf_norm, nf_env = normalize_swift_source_for_cache(no_found)
+        assert nf_norm == no_found and nf_env == {}
+
+        # Custom --basetemp paths (without pytest-of-.../pytest-N) also normalize via tmp_path
+        custom1 = Path("/tmp/custom_basetemp_alpha/test_case0")
+        custom2 = Path("/tmp/custom_basetemp_beta/test_case0")
+        c_src1 = f'import Foundation\nlet p = "{custom1 / "x.db"}"\n'
+        c_src2 = f'import Foundation\nlet p = "{custom2 / "x.db"}"\n'
+        cn1, ce1 = normalize_swift_source_for_cache(c_src1, tmp_path=custom1)
+        cn2, ce2 = normalize_swift_source_for_cache(c_src2, tmp_path=custom2)
+        assert cn1 == cn2
+        assert ce1["IELTS_PYTEST_TMPDIR"] == str(custom1)
+        assert ce2["IELTS_PYTEST_TMPDIR"] == str(custom2)

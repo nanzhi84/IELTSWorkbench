@@ -331,6 +331,7 @@ struct PipelineE2EHarness {{
         )
         let controller = KoolearnWebController()
         controller.configureDatabaseManager(db)
+        controller.configureAttachmentStore(db.attachmentStore)
         controller.observabilityRecorder = recorder
 
         var detectedContext: CaptureRunContext? = nil
@@ -660,6 +661,7 @@ struct PipelineE2EHarness {{
 
         let silent = KoolearnWebController()
         silent.configureDatabaseManager(db)
+        silent.configureAttachmentStore(db.attachmentStore)
         silent.observabilityRecorder = nil
         silent.receiveAutoCaptureMessage("{{broken while nil recorder")
         silent.selectTab(.mock)

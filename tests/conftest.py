@@ -142,10 +142,224 @@ def run_cli_json(
     assert res.returncode == 0, f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return json.loads(res.stdout)
 
-_SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v1"
-_SWIFT_CACHE_MAX_ENTRIES = 64
+_SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v2"
+_SWIFT_CACHE_MAX_ENTRIES = 128
+_SWIFT_LINKER_FLAGS = ("-Xlinker", "-dead_strip", "-Xlinker", "-S")
 _FILE_SHA_CACHE: dict[tuple[str, int, int], str] = {}
 _FILE_SHA_LOCK = threading.Lock()
+_FOUNDATION_IMPORT_RE = re.compile(r"^\s*import\s+Foundation\b", re.MULTILINE)
+_PYTEST_BASETEMP_RE = re.compile(
+    r'(?:/private)?/(?:var/folders/[^\s"\\\'`]+|tmp)/pytest-of-[^\s"\\\'`/]+/pytest-\d+'
+)
+
+
+def _rewrite_swift_regular_string_literals(source: str, replacer: Any) -> str:
+    """Apply `replacer` only to text inside regular Swift string literals ("..." and \"\"\"...\"\"\"),
+    skipping comments and raw strings (#"..."#, #\"\"\"...\"\"\"#)."""
+    out: list[str] = []
+    n = len(source)
+
+    def _skip_block_comment(pos: int) -> int:
+        start = pos
+        depth = 1
+        pos += 2
+        while pos < n and depth > 0:
+            if source.startswith("/*", pos):
+                depth += 1
+                pos += 2
+            elif source.startswith("*/", pos):
+                depth -= 1
+                pos += 2
+            else:
+                pos += 1
+        out.append(source[start:pos])
+        return pos
+
+    def _skip_raw_string(pos: int, hashes: int) -> int:
+        start = pos
+        is_multi = source.startswith('"""', pos + hashes)
+        delim = ('"""' if is_multi else '"') + ("#" * hashes)
+        esc_prefix = "\\" + ("#" * hashes)
+        j = pos + hashes + (3 if is_multi else 1)
+        while j < n:
+            if source.startswith(esc_prefix, j):
+                j += len(esc_prefix) + 1
+                continue
+            if source.startswith(delim, j):
+                j += len(delim)
+                out.append(source[start:j])
+                return j
+            j += 1
+        out.append(source[start:n])
+        return n
+
+    def _scan_interpolation(pos: int) -> int:
+        depth = 1
+        seg_start = pos
+        while pos < n and depth > 0:
+            if source.startswith("//", pos):
+                out.append(source[seg_start:pos])
+                nl = source.find("\n", pos)
+                end = n if nl == -1 else nl + 1
+                out.append(source[pos:end])
+                pos = end
+                seg_start = pos
+            elif source.startswith("/*", pos):
+                out.append(source[seg_start:pos])
+                pos = _skip_block_comment(pos)
+                seg_start = pos
+            elif source[pos] == "#":
+                hash_end = pos
+                while hash_end < n and source[hash_end] == "#":
+                    hash_end += 1
+                if hash_end < n and source[hash_end] == '"':
+                    out.append(source[seg_start:pos])
+                    pos = _skip_raw_string(pos, hash_end - pos)
+                    seg_start = pos
+                else:
+                    pos = hash_end
+            elif source[pos] == '"':
+                out.append(source[seg_start:pos])
+                pos = _rewrite_regular_string(pos)
+                seg_start = pos
+            elif source[pos] == "(":
+                depth += 1
+                pos += 1
+            elif source[pos] == ")":
+                depth -= 1
+                pos += 1
+            else:
+                pos += 1
+        out.append(source[seg_start:pos])
+        return pos
+
+    def _rewrite_regular_string(pos: int) -> int:
+        is_multi = source.startswith('"""', pos)
+        delim = '"""' if is_multi else '"'
+        dlen = len(delim)
+        out.append(delim)
+        j = pos + dlen
+        seg_start = j
+        while j < n:
+            if source[j] == "\\":
+                if j + 1 < n and source[j + 1] == "(":
+                    if j > seg_start:
+                        out.append(replacer(source[seg_start:j]))
+                    out.append("\\(")
+                    j = _scan_interpolation(j + 2)
+                    seg_start = j
+                    continue
+                j = min(n, j + 2)
+                continue
+            if source.startswith(delim, j):
+                if j > seg_start:
+                    out.append(replacer(source[seg_start:j]))
+                out.append(delim)
+                return j + dlen
+            j += 1
+        if n > seg_start:
+            out.append(replacer(source[seg_start:n]))
+        return n
+
+    i = 0
+    seg_start = 0
+    while i < n:
+        if source.startswith("//", i):
+            out.append(source[seg_start:i])
+            nl = source.find("\n", i)
+            end = n if nl == -1 else nl + 1
+            out.append(source[i:end])
+            i = end
+            seg_start = i
+        elif source.startswith("/*", i):
+            out.append(source[seg_start:i])
+            i = _skip_block_comment(i)
+            seg_start = i
+        elif source[i] == "#":
+            hash_end = i
+            while hash_end < n and source[hash_end] == "#":
+                hash_end += 1
+            if hash_end < n and source[hash_end] == '"':
+                out.append(source[seg_start:i])
+                i = _skip_raw_string(i, hash_end - i)
+                seg_start = i
+            else:
+                i = hash_end
+        elif source[i] == '"':
+            out.append(source[seg_start:i])
+            i = _rewrite_regular_string(i)
+            seg_start = i
+        else:
+            i += 1
+    if seg_start < n:
+        out.append(source[seg_start:n])
+    return "".join(out)
+
+
+def _swift_env_expr(env_key: str) -> str:
+    return f'\\(ProcessInfo.processInfo.environment["{env_key}"] ?? "")'
+
+
+def normalize_swift_source_for_cache(
+    source: str,
+    tmp_path: Path | None = None,
+) -> tuple[str, dict[str, str]]:
+    """Replace per-run pytest temporary path prefixes inside regular Swift string literals with
+    runtime ProcessInfo environment lookups so cached swiftc binaries hit across pytest runs."""
+    if not _FOUNDATION_IMPORT_RE.search(source):
+        return source, {}
+
+    injected_env: dict[str, str] = {}
+    basetemp_to_key: dict[str, str] = {}
+
+    def _replace_basetemp(segment: str) -> str:
+        def _sub(match: re.Match[str]) -> str:
+            prefix = match.group(0)
+            key = basetemp_to_key.get(prefix)
+            if key is None:
+                key = "IELTS_PYTEST_BASETEMP" if not basetemp_to_key else f"IELTS_PYTEST_BASETEMP_{len(basetemp_to_key) + 1}"
+                basetemp_to_key[prefix] = key
+                injected_env[key] = prefix
+            return _swift_env_expr(key)
+
+        return _PYTEST_BASETEMP_RE.sub(_sub, segment)
+
+    normalized = _rewrite_swift_regular_string_literals(source, _replace_basetemp)
+
+    # Also handle custom --basetemp paths that do not contain a pytest-of-<user>/pytest-<N> segment.
+    if tmp_path is not None:
+        raw_variants: list[str] = []
+        for candidate in (str(tmp_path.resolve()), str(tmp_path)):
+            trimmed = candidate.rstrip("/")
+            if trimmed and len(trimmed) > 4 and trimmed not in raw_variants:
+                raw_variants.append(trimmed)
+            if trimmed.startswith("/private/"):
+                unpriv = trimmed[len("/private"):]
+                if len(unpriv) > 4 and unpriv not in raw_variants:
+                    raw_variants.append(unpriv)
+        raw_variants.sort(key=len, reverse=True)
+        matched_variants = [v for v in raw_variants if v in normalized]
+        if matched_variants:
+            tmp_to_key: dict[str, str] = {}
+            variant_pattern = re.compile(
+                r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(v) for v in matched_variants) + r")(?![A-Za-z0-9_-])"
+            )
+
+            def _replace_tmpdir(segment: str) -> str:
+                def _sub(match: re.Match[str]) -> str:
+                    prefix = match.group(1)
+                    key = tmp_to_key.get(prefix)
+                    if key is None:
+                        key = "IELTS_PYTEST_TMPDIR" if not tmp_to_key else f"IELTS_PYTEST_TMPDIR_{len(tmp_to_key) + 1}"
+                        tmp_to_key[prefix] = key
+                        injected_env[key] = prefix
+                    return _swift_env_expr(key)
+
+                return variant_pattern.sub(_sub, segment)
+
+            normalized = _rewrite_swift_regular_string_literals(normalized, _replace_tmpdir)
+
+    return normalized, injected_env
 
 def _prune_swift_cache(cache_dir: Path, max_entries: int = _SWIFT_CACHE_MAX_ENTRIES) -> None:
     if max_entries <= 0 or not cache_dir.is_dir():
@@ -266,13 +480,14 @@ def compile_and_run_swift(
 
     use_cache = os.environ.get("IELTS_PYTEST_SWIFT_CACHE", "1").strip().lower() not in ("0", "false", "no", "off")
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name) or "swift_probe"
+    compiled_source, cache_env = normalize_swift_source_for_cache(source, tmp_path=tmp_path) if use_cache else (source, {})
     exe_to_run: Path
 
     if use_cache:
         cache_dir = get_swift_test_cache_dir()
         cache_dir.mkdir(parents=True, exist_ok=True)
         cache_key = compute_swift_cache_key(
-            source,
+            compiled_source,
             modules=modules,
             frameworks=frameworks,
             parse_as_library=parse_as_library,
@@ -281,7 +496,7 @@ def compile_and_run_swift(
         cached_exe = cache_dir / f"{safe_name}_{cache_key}"
         if not (cached_exe.is_file() and os.access(cached_exe, os.X_OK)):
             swift_src = tmp_path / f"{name}.swift"
-            swift_src.write_text(source, encoding="utf-8")
+            swift_src.write_text(compiled_source, encoding="utf-8")
             tmp_exe = cache_dir / f".{safe_name}_{cache_key}.{os.getpid()}.{threading.get_ident()}.tmp"
             cmd = ["swiftc"]
             if parse_as_library:
@@ -292,6 +507,7 @@ def compile_and_run_swift(
             cmd.append("-lsqlite3")
             for fw in frameworks:
                 cmd.extend(["-framework", fw])
+            cmd.extend(_SWIFT_LINKER_FLAGS)
             cmd.extend([str(swift_src), "-o", str(tmp_exe)])
 
             comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=compile_timeout)
@@ -323,7 +539,7 @@ def compile_and_run_swift(
     else:
         swift_src = tmp_path / f"{name}.swift"
         exe_to_run = tmp_path / name
-        swift_src.write_text(source, encoding="utf-8")
+        swift_src.write_text(compiled_source, encoding="utf-8")
 
         if symlink_views_bundle:
             views_bundle = build_dir / "IELTSWorkbench_IELTSViews.bundle"
@@ -341,14 +557,26 @@ def compile_and_run_swift(
         cmd.append("-lsqlite3")
         for fw in frameworks:
             cmd.extend(["-framework", fw])
+        cmd.extend(_SWIFT_LINKER_FLAGS)
         cmd.extend([str(swift_src), "-o", str(exe_to_run)])
 
         comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=compile_timeout)
         assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
 
     run_env = os.environ.copy()
+    if cache_env:
+        run_env.update(cache_env)
     if env:
         run_env.update(env)
+    # Prevent Swift harnesses from ever accidentally falling back to live data/ielts.db or data/attachments/.
+    isolated_data_dir = tmp_path / "_pytest_isolated_data"
+    if not (env and "IELTS_DB_PATH" in env) and not run_env.get("IELTS_DB_PATH"):
+        run_env["IELTS_DB_PATH"] = str(isolated_data_dir / "ielts.db")
+    if not (env and "IELTS_ATTACHMENTS_DIR" in env) and not run_env.get("IELTS_ATTACHMENTS_DIR"):
+        if env and env.get("IELTS_DB_PATH"):
+            run_env["IELTS_ATTACHMENTS_DIR"] = str(Path(env["IELTS_DB_PATH"]).expanduser().parent / "attachments")
+        else:
+            run_env["IELTS_ATTACHMENTS_DIR"] = str(isolated_data_dir / "attachments")
     run = subprocess.run(
         [str(exe_to_run), *(run_args or [])],
         input=stdin_input,

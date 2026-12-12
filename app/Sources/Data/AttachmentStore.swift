@@ -133,11 +133,35 @@ public struct AttachmentStore: Sendable {
     private let mediaIndexURL: URL
     private let mediaIndexLockURL: URL
 
-    public init(databasePath: String = DatabaseManager.resolveDatabasePath()) {
-        self.databasePath = databasePath
-        let base = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
-        self.baseDirectoryURL = base
-        let attachDir = base.appendingPathComponent("attachments", isDirectory: true)
+    public static func defaultDirectoryURL(
+        databasePath: String? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        if let databasePath {
+            let base = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
+            return base.appendingPathComponent("attachments", isDirectory: true)
+        }
+        if let override = DataDomainUtil.nonEmpty(environment["IELTS_ATTACHMENTS_DIR"]) {
+            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        }
+        let resolvedDB = DatabaseManager.resolveDatabasePath(environment: environment)
+        let base = URL(fileURLWithPath: resolvedDB).standardizedFileURL.deletingLastPathComponent()
+        return base.appendingPathComponent("attachments", isDirectory: true)
+    }
+
+    public init(
+        databasePath: String? = nil,
+        attachmentsDirectoryURL: URL? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) {
+        let resolvedDBPath = databasePath ?? DatabaseManager.resolveDatabasePath(environment: environment)
+        self.databasePath = resolvedDBPath
+        let attachDir: URL = if let attachmentsDirectoryURL {
+            attachmentsDirectoryURL.standardizedFileURL
+        } else {
+            Self.defaultDirectoryURL(databasePath: databasePath, environment: environment)
+        }
+        self.baseDirectoryURL = attachDir.deletingLastPathComponent()
         self.attachmentsDirectoryURL = attachDir
         self.tempDirectoryURL = attachDir.appendingPathComponent(".tmp", isDirectory: true)
         self.mediaIndexURL = attachDir.appendingPathComponent("media_url_index.json", isDirectory: false)
@@ -862,9 +886,21 @@ public struct AttachmentStore: Sendable {
         if DataDomainUtil.isRemoteURL(trimmed) || trimmed.lowercased().hasPrefix("file://") { return nil }
         let normalized = trimmed.utf8.contains(0x5C) ? trimmed.replacingOccurrences(of: "\\", with: "/") : trimmed
         if normalized.contains("..") && normalized.split(separator: "/").contains("..") { return nil }
-        let candidate = normalized.hasPrefix("/")
-            ? URL(fileURLWithPath: (normalized as NSString).expandingTildeInPath).standardizedFileURL
-            : baseDirectoryURL.appendingPathComponent(Self.stripDataPrefix(normalized)).standardizedFileURL
+        let candidate: URL
+        if normalized.hasPrefix("/") {
+            candidate = URL(fileURLWithPath: (normalized as NSString).expandingTildeInPath).standardizedFileURL
+        } else {
+            let stripped = Self.stripDataPrefix(normalized)
+            if stripped == "attachments" {
+                candidate = attachmentsDirectoryURL.standardizedFileURL
+            } else if stripped.hasPrefix("attachments/") {
+                candidate = attachmentsDirectoryURL
+                    .appendingPathComponent(String(stripped.dropFirst("attachments/".count)))
+                    .standardizedFileURL
+            } else {
+                candidate = baseDirectoryURL.appendingPathComponent(stripped).standardizedFileURL
+            }
+        }
         let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
         let candidatePath = Self.canonicalResolvedPath(candidate)
         if candidatePath == rootPrefix { return (candidatePath, nil) }
@@ -1132,7 +1168,17 @@ public struct AttachmentStore: Sendable {
         if let hit = lookupRel(relativePath) { return hit }
         guard let trimmed = DataDomainUtil.nonEmpty(relativePath) else { return nil }
         if trimmed != relativePath, let hit = lookupRel(trimmed) { return hit }
-        let expanded = trimmed.hasPrefix("/") ? trimmed : "\(baseDirectoryURL.path)/\(Self.stripDataPrefix(trimmed))"
+        let expanded: String
+        if trimmed.hasPrefix("/") {
+            expanded = trimmed
+        } else {
+            let stripped = Self.stripDataPrefix(trimmed)
+            if stripped.hasPrefix("attachments/") {
+                expanded = "\(attachmentsDirectoryURL.path)/\(stripped.dropFirst("attachments/".count))"
+            } else {
+                expanded = "\(baseDirectoryURL.path)/\(stripped)"
+            }
+        }
         return Self.cachedImage(atPath: expanded, maxPixelSize: maxPixelSize)
     }
 

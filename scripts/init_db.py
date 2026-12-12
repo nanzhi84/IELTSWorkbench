@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -511,8 +512,29 @@ def init_db(db_path: Path | None = None) -> Path:
     return target
 
 
-def main() -> int:
-    print(f"Initialized IELTS Workbench SQLite database at {init_db()}")
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Initialize or migrate the IELTS Workbench SQLite database.",
+    )
+    parser.add_argument(
+        "--db",
+        type=str,
+        default=None,
+        help="Path to SQLite database file (defaults to IELTS_DB_PATH env var, or data/ielts.db).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    target: Path | None = None
+    if args.db is not None:
+        raw_db = args.db.strip()
+        if not raw_db:
+            parser.error("--db path must not be empty")
+        target = Path(raw_db).expanduser()
+    print(f"Initialized IELTS Workbench SQLite database at {init_db(target)}")
     return 0
 
 

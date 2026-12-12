@@ -699,6 +699,7 @@ struct Stage3IdempotencyProbe {
         let ud = UserDefaults(suiteName: suite)!
         defer { ud.removePersistentDomain(forName: suite) }
         let controller = KoolearnWebController(userDefaults: ud)
+        controller.configureAttachmentStore(AttachmentStore(databasePath: ProcessInfo.processInfo.environment["IELTS_DB_PATH"] ?? FileManager.default.temporaryDirectory.appendingPathComponent("stage3_gate_\\(UUID().uuidString)/ielts.db").path))
         var captured: [(fp: String, qCount: Int)] = []
         controller.onAutoCaptureDetectedWithContext = { draft, fp, _ in
             if case .objectiveTest(let o) = draft { captured.append((fp, o.items.count)) }

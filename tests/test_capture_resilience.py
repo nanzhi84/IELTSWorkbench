@@ -1350,6 +1350,7 @@ struct SsrAndHostSyncProbe {{
         }}
 
         let ctrl = KoolearnWebController()
+        ctrl.configureAttachmentStore(AttachmentStore(databasePath: {json.dumps(str(tmp_path / "ssr_probe.db"))}))
         var received: AutoCaptureFailureEvent?
         ctrl.onAutoCaptureFailed = {{ received = $0 }}
         ctrl.receiveAutoCaptureMessage([

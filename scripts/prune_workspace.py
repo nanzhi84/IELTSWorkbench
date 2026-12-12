@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +41,7 @@ def _assert_safe_prune_target(target: Path, repo_root: Path) -> None:
         (resolved_root / "artifacts").resolve(),
         (resolved_root / "work").resolve(),
         (resolved_root / "tests" / "__pycache__").resolve(),
+        (resolved_root / "app" / ".build" / "pytest-swift-cache").resolve(),
     )
     if not any(candidate != root and candidate.is_relative_to(root) for root in allowed_roots):
         raise ValueError(f"Refusing to prune path outside allowed roots: {candidate}")
@@ -123,6 +125,31 @@ def find_orphan_test_pyc(repo_root: Path) -> list[Path]:
     return orphans
 
 
+def find_stale_swift_test_cache(
+    repo_root: Path,
+    *,
+    max_entries: int = 128,
+    max_age_days: float = 7.0,
+) -> list[Path]:
+    cache_dir = repo_root / "app" / ".build" / "pytest-swift-cache"
+    if not cache_dir.is_dir():
+        return []
+    entries = [p for p in cache_dir.iterdir() if p.is_file() and p.name != ".gitkeep"]
+    entries.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+    cutoff = time.time() - max(0.0, float(max_age_days)) * 86400.0
+    keep_n = max(0, int(max_entries))
+    stale: list[Path] = []
+    for idx, entry in enumerate(entries):
+        try:
+            is_old = entry.stat().st_mtime < cutoff
+        except OSError:
+            continue
+        if idx >= keep_n or is_old:
+            _assert_safe_prune_target(entry, repo_root)
+            stale.append(entry)
+    return stale
+
+
 def prune_workspace(
     *,
     repo_root: Path = REPO_ROOT,
@@ -133,8 +160,9 @@ def prune_workspace(
     stale_artifacts = find_stale_artifacts(resolved_root, keep_latest=keep_artifacts)
     empty_work_dirs = find_empty_work_dirs(resolved_root)
     orphan_pyc = find_orphan_test_pyc(resolved_root)
+    stale_swift_cache = find_stale_swift_test_cache(resolved_root)
 
-    reclaimable_bytes = sum(_entry_size_bytes(p) for p in (*stale_artifacts, *orphan_pyc))
+    reclaimable_bytes = sum(_entry_size_bytes(p) for p in (*stale_artifacts, *orphan_pyc, *stale_swift_cache))
     deleted: list[str] = []
     errors: list[str] = []
 
@@ -159,7 +187,7 @@ def prune_workspace(
             except OSError as exc:
                 errors.append(f"{target}: {exc}")
 
-        for target in orphan_pyc:
+        for target in (*orphan_pyc, *stale_swift_cache):
             _assert_safe_prune_target(target, resolved_root)
             try:
                 target.unlink(missing_ok=True)
@@ -175,7 +203,8 @@ def prune_workspace(
         "stale_artifacts": [str(p.relative_to(resolved_root)) for p in stale_artifacts],
         "empty_work_dirs": [str(p.relative_to(resolved_root)) for p in empty_work_dirs],
         "orphan_test_pyc": [str(p.relative_to(resolved_root)) for p in orphan_pyc],
-        "candidate_count": len(stale_artifacts) + len(empty_work_dirs) + len(orphan_pyc),
+        "stale_swift_cache": [str(p.relative_to(resolved_root)) for p in stale_swift_cache],
+        "candidate_count": len(stale_artifacts) + len(empty_work_dirs) + len(orphan_pyc) + len(stale_swift_cache),
         "reclaimable_bytes": reclaimable_bytes,
         "deleted": deleted,
         "errors": errors,
@@ -220,6 +249,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    - {item}")
         print(f"  orphan test .pyc : {len(report['orphan_test_pyc'])}")
         for item in report["orphan_test_pyc"]:
+            print(f"    - {item}")
+        print(f"  stale swift cache: {len(report['stale_swift_cache'])}")
+        for item in report["stale_swift_cache"]:
             print(f"    - {item}")
         print(f"{verb} {report['candidate_count']} item(s) (~{mb:.2f} MB).")
         if not args.apply and report["candidate_count"] > 0:

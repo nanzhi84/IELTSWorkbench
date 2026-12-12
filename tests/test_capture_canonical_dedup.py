@@ -1265,6 +1265,8 @@ struct ColdRestartAndReloadProbe {{
         defer {{ ud.removePersistentDomain(forName: suiteName) }}
 
         let webController = KoolearnWebController(userDefaults: ud)
+        webController.configureDatabaseManager(db)
+        webController.configureAttachmentStore(db.attachmentStore)
         let coord = PracticeAutoCaptureCoordinator()
         var presentedCount = 0
         var speakingSavedCount = 0

@@ -132,6 +132,7 @@ struct Runner {{
             let c = KoolearnWebController()
             c.observabilityRecorder = recorder
             c.configureDatabaseManager(db)
+            c.configureAttachmentStore(db.attachmentStore)
             return c
         }}
 

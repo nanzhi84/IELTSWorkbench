@@ -670,6 +670,8 @@ struct SkillJumpProbe {{
         let recorder = ObservabilityRecorder(database: db, sessionId: "sess-skill-jump", flushBatchSize: 20, flushIntervalSeconds: 60)
         let suite = UserDefaults(suiteName: "test.skill.jump.\\(UUID().uuidString)")!
         let web = KoolearnWebController(userDefaults: suite)
+        web.configureDatabaseManager(db)
+        web.configureAttachmentStore(db.attachmentStore)
         web.observabilityRecorder = recorder
 
         // Cold-start (webView == nil): starting from another tab, jumping to any skill must set activeTab = .cambridge and pendingNavigationURL

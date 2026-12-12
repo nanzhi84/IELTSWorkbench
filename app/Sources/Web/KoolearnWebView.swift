@@ -871,10 +871,19 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     public func configureAttachmentStore(_ store: AttachmentStore) { attachmentStore = store }
-    public func configureDatabaseManager(_ databaseManager: DatabaseManager) { self.databaseManager = databaseManager }
+    public func configureDatabaseManager(_ databaseManager: DatabaseManager) {
+        self.databaseManager = databaseManager
+        if attachmentStore == nil {
+            attachmentStore = databaseManager.attachmentStore
+        }
+    }
 
     private func resolvedAttachmentStore() -> AttachmentStore {
         if let attachmentStore { return attachmentStore }
+        if let databaseManager {
+            attachmentStore = databaseManager.attachmentStore
+            return databaseManager.attachmentStore
+        }
         let fallback = AttachmentStore()
         attachmentStore = fallback
         return fallback

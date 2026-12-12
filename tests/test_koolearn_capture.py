@@ -928,7 +928,7 @@ class TestV5MaterialsGroupsListeningAndMerge:
     ) -> None:
         db_path = tmp_path / "merge_backfill.db"
         env = {"IELTS_DB_PATH": str(db_path)}
-        _cli("practice-logs", {}, env=env)
+        init_db(db_path)
 
         with open_conn(db_path) as conn:
             log_id = conn.execute(

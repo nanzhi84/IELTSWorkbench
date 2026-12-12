@@ -503,6 +503,45 @@ extension DatabaseManager {
                 }
             }
 
+            // Pre-check schema version before running v13+ column queries
+            let userVersion = (try? conn.queryInt64("PRAGMA user_version;", cacheable: false)) ?? 0
+            if userVersion < Self.currentUserVersion {
+                addError(
+                    "schema",
+                    0,
+                    "user_version",
+                    "schema_version_outdated",
+                    "Database schema is outdated (user_version=\(userVersion) < \(Self.currentUserVersion)); run migration first (e.g. `python3 scripts/init_db.py --db <path>` or open in IELTSWorkbench)."
+                )
+                return AgyLintReport(
+                    database_path: databasePath,
+                    ok: false,
+                    error_count: 1,
+                    warning_count: 0,
+                    checked_tables: checkedTables,
+                    rows_scanned: rowsScanned,
+                    issues: issues
+                )
+            }
+            if userVersion > Self.currentUserVersion {
+                addError(
+                    "schema",
+                    0,
+                    "user_version",
+                    "schema_version_unsupported",
+                    "Database schema is newer than supported (user_version=\(userVersion) > \(Self.currentUserVersion)); update IELTSWorkbench before running agy-lint."
+                )
+                return AgyLintReport(
+                    database_path: databasePath,
+                    ok: false,
+                    error_count: 1,
+                    warning_count: 0,
+                    checked_tables: checkedTables,
+                    rows_scanned: rowsScanned,
+                    issues: issues
+                )
+            }
+
             // 0. Foreign key integrity check
             try conn.forEachRow("PRAGMA foreign_key_check;", cacheable: false) { r in
                 addError(r.str(0), r.i64(1), r.str(2), "foreign_key_violation", "Foreign key violation referencing \(r.str(2)).")

@@ -587,6 +587,71 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
             "speaking_sessions", "speaking_turns", "review_drills", "study_clips",
         }.issubset(tables_with_errors)
 
+    def test_agy_lint_reports_clean_outdated_schema_on_synthetic_v12_db(self, tmp_path: Path) -> None:
+        v12_db = tmp_path / "synthetic_v12.db"
+        _create_synthetic_v12_db(v12_db, with_speaking_dups=False)
+
+        res = run_cli_raw(["agy-lint", "--db", str(v12_db)], db_path=v12_db)
+        assert res.returncode == 1, f"Expected exit 1 for outdated schema, got rc={res.returncode}, stderr={res.stderr}"
+        assert res.stderr.strip() == "", f"Expected clean JSON report without SQLite crash on stderr, got: {res.stderr!r}"
+
+        report = json.loads(res.stdout)
+        assert report["ok"] is False
+        assert report["error_count"] == 1
+        assert report["warning_count"] == 0
+        assert len(report["issues"]) == 1
+        issue = report["issues"][0]
+        assert issue["severity"] == "error"
+        assert issue["table"] == "schema"
+        assert issue["field"] == "user_version"
+        assert issue["code"] == "schema_version_outdated"
+        assert "1200" in issue["message"] and "1300" in issue["message"]
+
+        # Read-only agy-lint must leave v12 DB untouched
+        with sqlite3.connect(str(v12_db)) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1200,)
+
+    def test_attachment_store_default_directory_respects_env_overrides_and_explicit_db(self, tmp_path: Path) -> None:
+        isolated_att = tmp_path / "custom_media_root"
+        isolated_db = tmp_path / "custom_db_dir" / "ielts.db"
+        explicit_db = tmp_path / "explicit_db_dir" / "ielts.db"
+        probe = f"""
+import Foundation
+import IELTSData
+
+let attDir = AttachmentStore.defaultDirectoryURL(
+    environment: [
+        "IELTS_ATTACHMENTS_DIR": {json.dumps(str(isolated_att))},
+        "IELTS_DB_PATH": {json.dumps(str(isolated_db))},
+    ]
+)
+precondition(attDir.path == URL(fileURLWithPath: {json.dumps(str(isolated_att))}).standardizedFileURL.path,
+             "IELTS_ATTACHMENTS_DIR must take precedence for default AttachmentStore: \\(attDir.path)")
+
+let fromDBEnv = AttachmentStore.defaultDirectoryURL(
+    environment: ["IELTS_DB_PATH": {json.dumps(str(isolated_db))}]
+)
+precondition(fromDBEnv.path == URL(fileURLWithPath: {json.dumps(str(isolated_db.parent / "attachments"))}).standardizedFileURL.path,
+             "IELTS_DB_PATH must redirect default AttachmentStore away from live data/attachments: \\(fromDBEnv.path)")
+
+let explicitStore = AttachmentStore(
+    databasePath: {json.dumps(str(explicit_db))},
+    environment: ["IELTS_ATTACHMENTS_DIR": {json.dumps(str(isolated_att))}]
+)
+precondition(explicitStore.attachmentsDirectoryURL.path == URL(fileURLWithPath: {json.dumps(str(explicit_db.parent / "attachments"))}).standardizedFileURL.path,
+             "Explicit databasePath must still derive sibling attachments dir: \\(explicitStore.attachmentsDirectoryURL.path)")
+
+// Custom non-'attachments' dir basename still resolves attachments/... relative paths cleanly
+let customStore = AttachmentStore(environment: ["IELTS_ATTACHMENTS_DIR": {json.dumps(str(isolated_att))}])
+let savedRel = try! customStore.saveAttachment(data: Data("hello".utf8), kind: .audio, preferredExtension: "mp3")
+precondition(savedRel.hasPrefix("attachments/audio/"))
+let resolved = customStore.existingFileURL(forRelativePath: savedRel)
+precondition(resolved != nil && resolved!.path.hasPrefix(customStore.attachmentsDirectoryURL.resolvingSymlinksInPath().path))
+print("OK")
+"""
+        out = compile_and_run_swift(tmp_path, "attachment_store_env_probe", probe, modules=("IELTSData",))
+        assert out.strip() == "OK"
+
     def test_batched_speaking_turns_and_cli_sessions_excluded_from_obs_summary(self, tmp_path: Path) -> None:
         db_path = tmp_path / "batch_and_cli_sessions.db"
         init_db(db_path)

@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 import threading
 from pathlib import Path
 
@@ -230,6 +233,51 @@ class TestDatabaseInitialization:
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
             assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "13.0"
+
+    def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
+        sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
+        cli_target_db = tmp_path / "cli_flag_target" / "explicit.db"
+        base_env = os.environ.copy()
+        base_env["IELTS_DB_PATH"] = str(sentinel_env_db)
+
+        # 1) --help prints usage and exits 0 WITHOUT touching any DB
+        help_res = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT), "--help"],
+            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+        )
+        assert help_res.returncode == 0, help_res.stderr
+        assert "--db" in help_res.stdout
+        assert not sentinel_env_db.exists() and not sentinel_env_db.parent.exists()
+
+        # 2) Unknown CLI flags exit with code 2 WITHOUT touching any DB
+        bad_res = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT), "--bogus-unknown-flag"],
+            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+        )
+        assert bad_res.returncode == 2
+        assert "unrecognized arguments" in bad_res.stderr
+        assert not sentinel_env_db.exists() and not sentinel_env_db.parent.exists()
+
+        # 3) Empty --db exits with code 2 WITHOUT touching any DB
+        empty_res = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT), "--db", "   "],
+            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+        )
+        assert empty_res.returncode == 2
+        assert not sentinel_env_db.exists()
+
+        # 4) --db <path> initializes/migrates explicit path and overrides IELTS_DB_PATH
+        ok_res = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT), "--db", str(cli_target_db)],
+            env=base_env, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15.0,
+        )
+        assert ok_res.returncode == 0, ok_res.stderr
+        assert str(cli_target_db) in ok_res.stdout
+        assert cli_target_db.is_file()
+        assert not sentinel_env_db.exists()
+        with _open(cli_target_db) as conn:
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("13.0",)
 
 
 class TestDatabaseIntegrityConstraints:
