@@ -40,6 +40,48 @@ class TestPerfBenchmarkHarness:
         if prod_sha_before is not None:
             assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before
 
+    def test_scaled_fixture_builder_optional_obs_seeding_and_parser_flags(self, tmp_path: Path) -> None:
+        obs_db = tmp_path / "scaled_obs.db"
+        counts = bench.build_scaled_benchmark_db(obs_db, scale=1, seed_obs=True)
+        assert counts["obs_sessions"] >= 4
+        assert counts["obs_ui_events"] == 120
+        assert counts["obs_audio_play_spans"] == 40
+        assert counts["obs_capture_runs"] == 30
+        assert counts["obs_perf_samples"] == 160
+        with open_conn(obs_db) as conn:
+            assert str(conn.execute("PRAGMA integrity_check;").fetchone()[0]).lower() == "ok"
+            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+
+        parser = bench.build_arg_parser()
+        parsed = parser.parse_args(["--mode", "quick", "--seed-obs", "--allow-stale"])
+        assert parsed.mode == "quick"
+        assert parsed.seed_obs is True
+        assert parsed.allow_stale is True
+        assert "IELTS_DASHBOARD_SKILL" in bench._STALE_APP_ENV_KEYS
+
+        stub = {
+            "dimensions": {
+                "launch": {},
+                "ui_responsiveness": {
+                    "cli_benchmarks": {},
+                    "feature_workloads_ms": {
+                        "obs_slo": {"median": 12.5},
+                        "obs_summary": {"median": 18.0},
+                        "obs_prune": {"median": 22.4},
+                    },
+                },
+                "memory": {},
+                "cpu_concurrency": {},
+                "energy_thermal": {},
+                "disk_io_footprint": {},
+                "stability": {},
+            }
+        }
+        flat = bench.extract_flat_metrics(stub)
+        assert flat["ui.obs_slo_ms"]["value"] == pytest.approx(12.5)
+        assert flat["ui.obs_summary_ms"]["value"] == pytest.approx(18.0)
+        assert flat["ui.obs_prune_ms"]["value"] == pytest.approx(22.4)
+
     def test_parsers_dyld_and_sample_output(self) -> None:
         dyld_stderr = """
         Total pre-main time: 184.20 milliseconds (100.0%)

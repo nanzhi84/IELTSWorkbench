@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+import hashlib
 import importlib.util
 import json
 import os
@@ -8,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,7 @@ APP_DIR = REPO_ROOT / "app"
 APP_SOURCES = APP_DIR / "Sources"
 VIEWS_DIR = APP_SOURCES / "Views"
 BUILD_DIR = APP_DIR / ".build" / "debug"
+SWIFT_TEST_CACHE_DIR = APP_DIR / ".build" / "pytest-swift-cache"
 CLI_BIN = Path(os.environ.get("IELTS_CLI_BIN") or (BUILD_DIR / "ielts-cli"))
 INIT_DB_SCRIPT = REPO_ROOT / "scripts" / "init_db.py"
 BRIDGE_JS = APP_SOURCES / "Web" / "KoolearnCaptureBridge.js"
@@ -138,6 +142,107 @@ def run_cli_json(
     assert res.returncode == 0, f"ielts-cli {args} failed (rc={res.returncode}):\nstdout={res.stdout}\nstderr={res.stderr}"
     return json.loads(res.stdout)
 
+_SWIFT_CACHE_SCHEMA = "pytest-swift-cache-v1"
+_SWIFT_CACHE_MAX_ENTRIES = 64
+_FILE_SHA_CACHE: dict[tuple[str, int, int], str] = {}
+_FILE_SHA_LOCK = threading.Lock()
+
+def _prune_swift_cache(cache_dir: Path, max_entries: int = _SWIFT_CACHE_MAX_ENTRIES) -> None:
+    if max_entries <= 0 or not cache_dir.is_dir():
+        return
+    try:
+        entries = [p for p in cache_dir.iterdir() if p.is_file() and not p.name.startswith(".")]
+        if len(entries) <= max_entries:
+            return
+        entries.sort(key=lambda p: p.stat().st_mtime_ns, reverse=True)
+        for stale in entries[max_entries:]:
+            stale.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+@functools.lru_cache(maxsize=1)
+def _swiftc_version() -> str:
+    try:
+        res = subprocess.run(["swiftc", "--version"], capture_output=True, text=True, timeout=10.0)
+        if res.returncode == 0 and res.stdout.strip():
+            return " ".join(res.stdout.strip().splitlines())
+    except Exception:
+        pass
+    return "unknown"
+
+def _cached_file_sha256(path: Path) -> str:
+    st = path.stat()
+    memo_key = (str(path), st.st_size, st.st_mtime_ns)
+    with _FILE_SHA_LOCK:
+        hit = _FILE_SHA_CACHE.get(memo_key)
+    if hit is not None:
+        return hit
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    digest = h.hexdigest()
+    with _FILE_SHA_LOCK:
+        _FILE_SHA_CACHE[memo_key] = digest
+    return digest
+
+def _iter_build_fingerprint_files(build_dir: Path, modules: tuple[str, ...]) -> list[tuple[str, Path]]:
+    found: dict[str, Path] = {}
+
+    def _add_path(p: Path) -> None:
+        if p.is_file():
+            found[str(p.relative_to(build_dir))] = p
+        elif p.is_dir():
+            for child in sorted(p.rglob("*")):
+                if child.is_file():
+                    found[str(child.relative_to(build_dir))] = child
+
+    for mod in modules:
+        for rel in (f"{mod}.swiftmodule", f"lib{mod}.a", f"lib{mod}.dylib"):
+            _add_path(build_dir / rel)
+    # Include all compiled SwiftPM module/library artifacts in build_dir so transitive
+    # module rebuilds also invalidate cached test executables deterministically.
+    for pattern in ("*.swiftmodule", "lib*.a", "lib*.dylib"):
+        for p in build_dir.glob(pattern):
+            _add_path(p)
+    return [(k, found[k]) for k in sorted(found)]
+
+def get_swift_test_cache_dir() -> Path:
+    override = os.environ.get("IELTS_PYTEST_SWIFT_CACHE_DIR", "").strip()
+    return Path(override).expanduser().resolve() if override else SWIFT_TEST_CACHE_DIR
+
+def compute_swift_cache_key(
+    source: str,
+    *,
+    modules: tuple[str, ...] = ("IELTSData",),
+    frameworks: tuple[str, ...] = (),
+    parse_as_library: bool = False,
+    build_dir: Path = BUILD_DIR,
+    swift_version: str | None = None,
+) -> str:
+    resolved_build = build_dir.resolve()
+    h = hashlib.sha256()
+    h.update(_SWIFT_CACHE_SCHEMA.encode("utf-8"))
+    h.update(b"\0")
+    h.update((swift_version if swift_version is not None else _swiftc_version()).encode("utf-8"))
+    h.update(b"\0")
+    h.update(str(resolved_build).encode("utf-8"))
+    h.update(b"\0")
+    h.update(json.dumps({
+        "modules": list(modules),
+        "frameworks": list(frameworks),
+        "parse_as_library": bool(parse_as_library),
+    }, sort_keys=True).encode("utf-8"))
+    h.update(b"\0")
+    for rel_name, artifact in _iter_build_fingerprint_files(resolved_build, modules):
+        h.update(rel_name.encode("utf-8"))
+        h.update(b"=")
+        h.update(_cached_file_sha256(artifact).encode("ascii"))
+        h.update(b"\0")
+    h.update(b"--SOURCE--\0")
+    h.update(source.encode("utf-8"))
+    return h.hexdigest()[:24]
+
 def compile_and_run_swift(
     tmp_path: Path,
     name: str,
@@ -158,36 +263,94 @@ def compile_and_run_swift(
         assert (build_dir / f"{mod}.swiftmodule").exists(), (
             f"{mod}.swiftmodule missing in {build_dir} (run `swift build --package-path app` first)"
         )
-    swift_src = tmp_path / f"{name}.swift"
-    exe = tmp_path / name
-    swift_src.write_text(source, encoding="utf-8")
 
-    if symlink_views_bundle:
-        views_bundle = build_dir / "IELTSWorkbench_IELTSViews.bundle"
-        if views_bundle.exists():
-            link_target = tmp_path / views_bundle.name
-            if not link_target.exists():
-                link_target.symlink_to(views_bundle)
+    use_cache = os.environ.get("IELTS_PYTEST_SWIFT_CACHE", "1").strip().lower() not in ("0", "false", "no", "off")
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", name) or "swift_probe"
+    exe_to_run: Path
 
-    cmd = ["swiftc"]
-    if parse_as_library:
-        cmd.append("-parse-as-library")
-    cmd.extend(["-I", str(build_dir), "-L", str(build_dir)])
-    for mod in modules:
-        cmd.append(f"-l{mod}")
-    cmd.append("-lsqlite3")
-    for fw in frameworks:
-        cmd.extend(["-framework", fw])
-    cmd.extend([str(swift_src), "-o", str(exe)])
+    if use_cache:
+        cache_dir = get_swift_test_cache_dir()
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_key = compute_swift_cache_key(
+            source,
+            modules=modules,
+            frameworks=frameworks,
+            parse_as_library=parse_as_library,
+            build_dir=build_dir,
+        )
+        cached_exe = cache_dir / f"{safe_name}_{cache_key}"
+        if not (cached_exe.is_file() and os.access(cached_exe, os.X_OK)):
+            swift_src = tmp_path / f"{name}.swift"
+            swift_src.write_text(source, encoding="utf-8")
+            tmp_exe = cache_dir / f".{safe_name}_{cache_key}.{os.getpid()}.{threading.get_ident()}.tmp"
+            cmd = ["swiftc"]
+            if parse_as_library:
+                cmd.append("-parse-as-library")
+            cmd.extend(["-I", str(build_dir), "-L", str(build_dir)])
+            for mod in modules:
+                cmd.append(f"-l{mod}")
+            cmd.append("-lsqlite3")
+            for fw in frameworks:
+                cmd.extend(["-framework", fw])
+            cmd.extend([str(swift_src), "-o", str(tmp_exe)])
 
-    comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=compile_timeout)
-    assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
+            comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=compile_timeout)
+            if comp.returncode != 0:
+                tmp_exe.unlink(missing_ok=True)
+                assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
+            os.replace(tmp_exe, cached_exe)
+            _prune_swift_cache(cache_dir)
+        else:
+            try:
+                os.utime(cached_exe, None)
+            except OSError:
+                pass
+
+        if symlink_views_bundle:
+            views_bundle = build_dir / "IELTSWorkbench_IELTSViews.bundle"
+            if views_bundle.exists():
+                link_target = tmp_path / views_bundle.name
+                if not link_target.exists():
+                    link_target.symlink_to(views_bundle)
+            exe_to_run = tmp_path / name
+            exe_to_run.unlink(missing_ok=True)
+            try:
+                os.link(cached_exe, exe_to_run)
+            except OSError:
+                shutil.copy2(cached_exe, exe_to_run)
+        else:
+            exe_to_run = cached_exe
+    else:
+        swift_src = tmp_path / f"{name}.swift"
+        exe_to_run = tmp_path / name
+        swift_src.write_text(source, encoding="utf-8")
+
+        if symlink_views_bundle:
+            views_bundle = build_dir / "IELTSWorkbench_IELTSViews.bundle"
+            if views_bundle.exists():
+                link_target = tmp_path / views_bundle.name
+                if not link_target.exists():
+                    link_target.symlink_to(views_bundle)
+
+        cmd = ["swiftc"]
+        if parse_as_library:
+            cmd.append("-parse-as-library")
+        cmd.extend(["-I", str(build_dir), "-L", str(build_dir)])
+        for mod in modules:
+            cmd.append(f"-l{mod}")
+        cmd.append("-lsqlite3")
+        for fw in frameworks:
+            cmd.extend(["-framework", fw])
+        cmd.extend([str(swift_src), "-o", str(exe_to_run)])
+
+        comp = subprocess.run(cmd, cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=compile_timeout)
+        assert comp.returncode == 0, f"swiftc failed for {name}:\nstdout={comp.stdout}\nstderr={comp.stderr}"
 
     run_env = os.environ.copy()
     if env:
         run_env.update(env)
     run = subprocess.run(
-        [str(exe), *(run_args or [])],
+        [str(exe_to_run), *(run_args or [])],
         input=stdin_input,
         cwd=str(REPO_ROOT),
         env=run_env,

@@ -19,13 +19,28 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-APP_DIR = REPO_ROOT / "app"
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import (
+    APP_DIR,
+    REPO_ROOT,
+    STALE_APP_ENV_KEYS,
+    WINDOW_PROBE_SWIFT,
+    StaleBinaryError,
+    check_binary_freshness,
+    collect_git_metadata,
+    compile_window_probe,
+    resolve_workbench_binaries,
+    strip_stale_app_env,
+)
+
 APP_SOURCES = APP_DIR / "Sources"
 VIEWS_DIR = APP_SOURCES / "Views"
 INIT_DB_SCRIPT = REPO_ROOT / "scripts" / "init_db.py"
@@ -40,11 +55,8 @@ REGRESSION_EXIT_CODE = 2
 RUSAGE_INFO_V4 = 4
 PROC_PIDTASKINFO = 4
 
-_STALE_APP_ENV_KEYS: tuple[str, ...] = (
-    "IELTS_CAPTURE_DIR", "IELTS_CAPTURE_SCENES", "IELTS_INITIAL_TAB", "IELTS_INITIAL_REVIEW",
-    "IELTS_INITIAL_CLIPS_SPRINT", "IELTS_INITIAL_MENU_DEBUG", "IELTS_PREVIEW_CLIP_POPOVER",
-    "IELTS_PREVIEW_CAPTURE_FIXTURE", "IELTS_MENU_DEBUG",
-)
+_STALE_APP_ENV_KEYS: tuple[str, ...] = STALE_APP_ENV_KEYS
+_NATIVE_WINDOW_PROBE_SWIFT = WINDOW_PROBE_SWIFT
 
 def _mb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / (1024**2), ndigits)
@@ -244,73 +256,6 @@ class DarwinTelemetry:
             )
         return {pid: (comm, s) for pid, comm in members if (s := self.sample_pid(pid)) is not None}
 
-_NATIVE_WINDOW_PROBE_SWIFT = r"""
-import AppKit
-import CoreGraphics
-import Foundation
-
-let args = CommandLine.arguments
-guard args.count >= 3 else {
-    fputs("Usage: window_probe <wait|hide|unhide|thermal> <pid_or_0> [timeout_ms]\n", stderr)
-    exit(2)
-}
-let mode = args[1]
-if mode == "thermal" {
-    let labels: [ProcessInfo.ThermalState: String] = [.nominal: "nominal", .fair: "fair", .serious: "serious", .critical: "critical"]
-    print(labels[ProcessInfo.processInfo.thermalState] ?? "unknown")
-    exit(0)
-}
-guard let targetPID = Int32(args[2]) else { fputs("Invalid pid\n", stderr); exit(2) }
-
-func findMainWindow(pid: Int32) -> [String: Any]? {
-    let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    for info in rawList {
-        guard let ownerPID = info[kCGWindowOwnerPID as String] as? Int32, ownerPID == pid,
-              (info[kCGWindowAlpha as String] as? Double ?? 1.0) > 0.01,
-              let bounds = info[kCGWindowBounds as String] as? [String: Any],
-              let w = bounds["Width"] as? Double, let h = bounds["Height"] as? Double, w >= 600, h >= 400
-        else { continue }
-        return ["wid": info[kCGWindowNumber as String] as? Int ?? 0, "w": Int(w.rounded()), "h": Int(h.rounded())]
-    }
-    return nil
-}
-
-if mode == "wait" {
-    let timeoutMs = args.count >= 4 ? (Int(args[3]) ?? 15000) : 15000
-    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(max(100, timeoutMs)) * 1_000_000
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if kill(targetPID, 0) != 0 { print("{\"found\":false,\"exited\":true}"); exit(1) }
-        if let win = findMainWindow(pid: targetPID) {
-            let payload: [String: Any] = ["found": true, "uptime_ms": Double(DispatchTime.now().uptimeNanoseconds) / 1e6, "window": win]
-            if let data = try? JSONSerialization.data(withJSONObject: payload), let s = String(data: data, encoding: .utf8) { print(s) }
-            exit(0)
-        }
-        usleep(10_000)
-    }
-    print("{\"found\":false,\"timeout\":true}"); exit(1)
-}
-
-if mode == "hide" || mode == "unhide" {
-    guard let app = NSRunningApplication(processIdentifier: targetPID) else {
-        print("{\"ok\":false,\"error\":\"no_running_app\"}"); exit(1)
-    }
-    let startNs = DispatchTime.now().uptimeNanoseconds
-    let ok = (mode == "hide") ? app.hide() : (app.unhide() || app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps]))
-    let deadline = startNs + 5_000_000_000
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        let visible = findMainWindow(pid: targetPID) != nil
-        if (mode == "hide" && !visible) || (mode == "unhide" && visible) {
-            let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1e6
-            print(String(format: "{\"ok\":%@,\"elapsed_ms\":%.3f}", ok ? "true" : "false", elapsedMs))
-            exit(0)
-        }
-        usleep(5_000)
-    }
-    let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - startNs) / 1e6
-    print(String(format: "{\"ok\":false,\"elapsed_ms\":%.3f,\"timeout\":true}", elapsedMs)); exit(1)
-}
-"""
-
 _PREMAIN_PROBE_C = r"""
 #include <stdio.h>
 #include <unistd.h>
@@ -345,8 +290,7 @@ def compile_premain_probe_dylib(work_dir: Path) -> Path | None:
     return _compile_probe(src, _PREMAIN_PROBE_C, ["/usr/bin/clang", "-shared", "-fPIC", "-O2", str(src), "-o", str(out)], out, timeout=20.0)
 
 def compile_native_window_probe(work_dir: Path) -> Path | None:
-    src, out = work_dir / "window_probe.swift", work_dir / "window_probe"
-    return _compile_probe(src, _NATIVE_WINDOW_PROBE_SWIFT, ["/usr/bin/swiftc", "-O", str(src), "-o", str(out)], out, timeout=30.0)
+    return compile_window_probe(work_dir, filename="window_probe", timeout=30.0)
 
 def sha256_file(path: Path) -> str | None:
     if not path.is_file():
@@ -357,7 +301,108 @@ def sha256_file(path: Path) -> str | None:
             h.update(chunk)
     return h.hexdigest()
 
-def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int]:
+def _seed_realistic_obs_rows(conn: sqlite3.Connection, *, scale: int) -> None:
+    now_utc = datetime.now(timezone.utc)
+
+    def _iso(dt: datetime) -> str:
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    session_count = max(4, 4 * scale)
+    session_rows: list[tuple[Any, ...]] = []
+    session_ids: list[str] = []
+    for s_idx in range(session_count):
+        sid = f"bench-session-{s_idx + 1:03d}"
+        session_ids.append(sid)
+        # Keep the last session older than 120d so obs-prune exercises real deletions
+        age_days = 125 + s_idx if s_idx == session_count - 1 else s_idx * 3
+        started = now_utc - timedelta(days=age_days, hours=2)
+        ended = started + timedelta(minutes=35)
+        session_rows.append((sid, _iso(started), _iso(ended), "1.0.0", "100", "bench0000000", "macOS 15.0", "13.0"))
+    conn.executemany(
+        "INSERT INTO obs_sessions (session_id, started_at, ended_at, app_version, build_version, git_sha, os_version, schema_version) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+        session_rows,
+    )
+
+    ui_event_types = ("tab_switch", "review_select", "clip_create", "clip_recall", "drill_session", "drill_attempt", "ui_error")
+    ui_rows: list[tuple[Any, ...]] = []
+    for idx in range(120 * scale):
+        is_old = (idx % 5 == 0)
+        sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
+        ts = _iso(now_utc - timedelta(days=(125 if is_old else idx % 20), minutes=idx % 120))
+        ev = ui_event_types[idx % len(ui_event_types)]
+        meta = json.dumps({"source": "bench", "outcome": "passed" if idx % 3 != 0 else "retry"}, separators=(",", ":"))
+        ui_rows.append((sid, ts, ev, "practice_log", str((idx % 20) + 1), 15 + (idx % 180), meta))
+    conn.executemany(
+        "INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?);",
+        ui_rows,
+    )
+
+    audio_rows: list[tuple[Any, ...]] = []
+    for idx in range(40 * scale):
+        is_old = (idx % 5 == 0)
+        sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
+        ts = _iso(now_utc - timedelta(days=(200 if is_old else idx % 15), minutes=idx))
+        start_s = float((idx % 12) * 15)
+        audio_rows.append((sid, ts, (idx % 10) + 1, (idx % 4) + 1, start_s, start_s + 12.5, 1.0, "seek_anchor" if idx % 2 == 0 else "manual"))
+    conn.executemany(
+        "INSERT INTO obs_audio_play_spans (session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?);",
+        audio_rows,
+    )
+
+    outcomes = ("saved", "updated", "skipped_duplicate", "saved", "parse_error")
+    capture_rows: list[tuple[Any, ...]] = []
+    for idx in range(30 * scale):
+        is_old = (idx % 6 == 0)
+        sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
+        ts = _iso(now_utc - timedelta(days=(200 if is_old else idx % 15), minutes=idx * 2))
+        outcome = outcomes[idx % len(outcomes)]
+        capture_rows.append((
+            f"bench-run-{idx + 1:04d}", sid, ts, f"https://ielts.koolearn.com/practice/result/{idx + 1}",
+            "listening_result" if idx % 2 == 0 else "reading_result", f"bench-fp-{idx + 1}", outcome,
+            12.5 + (idx % 25), 40.0 + (idx % 60), 3.2 + (idx % 10), 4096 + idx * 128,
+            "parse_empty" if outcome == "parse_error" else None,
+            "synthetic bench parse error" if outcome == "parse_error" else None,
+            None, '{"question_count":40}', '[]', 2, 4, '{}',
+            (idx % 20) + 1, "practice_logs", f"grp-{idx // 2}", "bridge_json",
+        ))
+    conn.executemany(
+        "INSERT INTO obs_capture_runs ("
+        "run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome, "
+        "parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id, "
+        "quality_json, anomalies_json, richness_before, richness_after, meta_json, "
+        "saved_log_id, target_table, attempt_group_id, parse_source"
+        ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+        capture_rows,
+    )
+
+    perf_specs = (
+        ("launch", "tti_ms", 240.0, "ms"),
+        ("launch", "first_frame_ms", 145.0, "ms"),
+        ("fluidity", "hang_ms", 18.0, "ms"),
+        ("fluidity", "view_render_ms", 9.5, "ms"),
+        ("memory", "phys_footprint_bytes", 110.0 * 1024 * 1024, "bytes"),
+        ("cpu", "active_cpu_pct", 1.8, "pct"),
+        ("energy", "idle_wakeups_per_s", 1.2, "per_s"),
+        ("disk", "db_wal_bytes", 128.0 * 1024, "bytes"),
+    )
+    perf_rows: list[tuple[Any, ...]] = []
+    for idx in range(160 * scale):
+        is_old = (idx % 5 == 0)
+        sid = session_ids[-1] if is_old else session_ids[idx % (session_count - 1)]
+        ts = _iso(now_utc - timedelta(days=(125 if is_old else idx % 20), seconds=idx * 17))
+        kind, metric, base_val, unit = perf_specs[idx % len(perf_specs)]
+        val = round(base_val * (0.85 + (idx % 7) * 0.05), 3)
+        perf_rows.append((sid, ts, kind, metric, val, unit, '{"source":"bench"}'))
+    conn.executemany(
+        "INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?);",
+        perf_rows,
+    )
+
+def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1, seed_obs: bool = False) -> dict[str, int]:
     scale = max(1, int(scale))
     for p in (db_path, Path(f"{db_path}-wal"), Path(f"{db_path}-shm")):
         p.unlink(missing_ok=True)
@@ -531,60 +576,39 @@ def build_scaled_benchmark_db(db_path: Path, *, scale: int = 1) -> dict[str, int
             clip_rows,
         )
 
+        if seed_obs:
+            _seed_realistic_obs_rows(conn, scale=scale)
+
         conn.commit()
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         conn.execute("PRAGMA synchronous = NORMAL;")
-        tables = (
+        tables: tuple[str, ...] = (
             "practice_logs", "question_items", "practice_materials", "writing_submissions",
             "speaking_sessions", "speaking_turns", "study_clips",
         )
+        if seed_obs:
+            tables = (
+                *tables,
+                "obs_sessions", "obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples",
+            )
         return {t: int(conn.execute(f"SELECT COUNT(*) FROM {t};").fetchone()[0]) for t in tables}
 
 def resolve_binaries(
-    *, config: str = "auto", explicit_app: Path | None = None, explicit_cli: Path | None = None,
+    *,
+    config: str = "auto",
+    explicit_app: Path | None = None,
+    explicit_cli: Path | None = None,
+    check_app_freshness: bool = False,
+    allow_stale: bool = False,
 ) -> dict[str, Any]:
-
-    def _check_exec(p: Path) -> Path | None:
-        if p.suffix == ".app":
-            p = p / "Contents" / "MacOS" / "IELTSWorkbench"
-        return p.resolve() if (p.is_file() and os.access(p, os.X_OK)) else None
-
-    def _pick(explicit: Path | None, candidates: list[tuple[str, Path]], label: str) -> tuple[Path | None, str]:
-        if explicit is not None:
-            found = _check_exec(explicit.expanduser())
-            if found is None:
-                raise FileNotFoundError(f"{label} binary not found or not executable: {explicit}")
-            return found, "explicit"
-        for kind, cand in candidates:
-            if (found := _check_exec(cand)) is not None:
-                return found, kind
-        return None, "missing"
-
-    app_cands: list[tuple[str, Path]] = []
-    cli_cands: list[tuple[str, Path]] = []
-    if config in ("auto", "release"):
-        app_cands += [
-            ("release_bundle", REPO_ROOT / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench"),
-            ("release", APP_DIR / ".build" / "release" / "IELTSWorkbench"),
-        ]
-        cli_cands.append(("release", APP_DIR / ".build" / "release" / "ielts-cli"))
-    if config in ("auto", "debug"):
-        app_cands.append(("debug", APP_DIR / ".build" / "debug" / "IELTSWorkbench"))
-        cli_cands.append(("debug", APP_DIR / ".build" / "debug" / "ielts-cli"))
-
-    app_bin, app_kind = _pick(explicit_app, app_cands, "App")
-    cli_bin, cli_kind = _pick(explicit_cli, cli_cands, "CLI")
-    app_bundle_dir = (
-        app_bin.parents[2]
-        if app_bin and app_bin.parts[-3:-1] == ("Contents", "MacOS") and app_bin.parents[2].suffix == ".app"
-        else None
+    return resolve_workbench_binaries(
+        config=config,
+        explicit_app=explicit_app,
+        explicit_cli=explicit_cli,
+        repo_root=REPO_ROOT,
+        check_app_freshness=check_app_freshness,
+        allow_stale=allow_stale,
     )
-    detected = next((cfg for cfg in ("release", "debug") if any(cfg in k for k in (cli_kind, app_kind))), "unknown")
-    return {
-        "requested_config": config, "detected_config": detected,
-        "app_binary": app_bin, "app_kind": app_kind, "app_bundle_dir": app_bundle_dir,
-        "cli_binary": cli_bin, "cli_kind": cli_kind,
-    }
 
 def build_products(config: str) -> dict[str, Any]:
     effective = "release" if config in ("auto", "release") else "debug"
@@ -725,25 +749,6 @@ def detect_thermal_state(window_probe_bin: Path | None) -> dict[str, Any]:
         "process_info_thermal_state": state,
         "cpu_speed_limit_pct": int(m.group(1)) if m else 100,
         "pmset_raw": pm_text[:300],
-    }
-
-def collect_git_metadata() -> dict[str, Any]:
-    def _git_out(args: list[str]) -> str:
-        try:
-            r = _run(["git", *args], cwd=REPO_ROOT, timeout=5)
-            return r.stdout.strip() if r.returncode == 0 else ""
-        except Exception:
-            return ""
-
-    commit = _git_out(["rev-parse", "HEAD"])
-    commit_short = _git_out(["rev-parse", "--short=12", "HEAD"])
-    branch = _git_out(["rev-parse", "--abbrev-ref", "HEAD"])
-    dirty = bool(_git_out(["status", "--porcelain"]))
-    return {
-        "git_branch": branch or "unknown",
-        "git_commit": commit or "unknown",
-        "git_commit_short": commit_short or (commit[:12] if commit else "unknown"),
-        "git_dirty": dirty,
     }
 
 def collect_host_metadata(bin_info: dict[str, Any], thermal: dict[str, Any]) -> dict[str, Any]:
@@ -891,7 +896,14 @@ def _run_cli(
     return proc, (time.perf_counter() - t0) * 1000.0
 
 def benchmark_cli_and_data(
-    *, cli_bin: Path, db_path: Path, iterations: int, cli_launch_trials: int, premain_dylib: Path | None = None,
+    *,
+    cli_bin: Path,
+    db_path: Path,
+    iterations: int,
+    cli_launch_trials: int,
+    premain_dylib: Path | None = None,
+    include_obs_workloads: bool = False,
+    work_dir: Path | None = None,
 ) -> dict[str, Any]:
 
     def _measure_cli(args: list[str], trials: int, *, stdin_text: str | None = None, strict: bool = False) -> list[float]:
@@ -941,24 +953,43 @@ def benchmark_cli_and_data(
         else []
     )
 
+    feature_workloads: dict[str, Any] = {
+        "clip_list_priority_filter": summarize_samples(
+            _measure_cli(["clip-list", "--db", str(db_path), "--mastered", "unmastered", "--priority", "high", "--sort", "priority_first"], feature_trials)
+        ),
+        "review_switcher_writing": summarize_samples(
+            _measure_cli(["review-switcher-inspect", "--db", str(db_path), "--segment", "writing"], feature_trials)
+        ),
+        "dictionary_parse_phrasal": summarize_samples(_measure_cli(["dictionary-parse"], feature_trials, stdin_text=dict_req)),
+        "capture_parse_listening": summarize_samples(capture_parse_ms),
+        "capture_richness_lookup": summarize_samples(
+            _measure_cli(["capture-richness"], feature_trials, stdin_text=json.dumps({"fingerprint": "bench-listening-1"}))
+        ),
+    }
+
+    if include_obs_workloads:
+        feature_workloads["obs_slo"] = summarize_samples(_measure_cli(["obs-slo", "--db", str(db_path)], feature_trials))
+        feature_workloads["obs_summary"] = summarize_samples(_measure_cli(["obs-summary", "--db", str(db_path)], feature_trials))
+        prune_samples: list[float] = []
+        prune_root = work_dir if work_dir is not None else db_path.parent
+        for idx in range(feature_trials):
+            prune_copy = prune_root / f"obs_prune_trial_{idx}.db"
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{prune_copy}{suffix}").unlink(missing_ok=True)
+            shutil.copy2(db_path, prune_copy)
+            proc, ms = _run_cli(cli_bin, ["obs-prune", "--db", str(prune_copy)], db_path=prune_copy)
+            if proc.returncode == 0:
+                prune_samples.append(ms)
+            for suffix in ("", "-wal", "-shm"):
+                Path(f"{prune_copy}{suffix}").unlink(missing_ok=True)
+        feature_workloads["obs_prune"] = summarize_samples(prune_samples)
+
     return {
         "cli_cold_invoke": summarize_samples(cli_launch_times_ms),
         "cli_dyld_stats": cli_dyld_stats,
         "bench_wall_ms": round(bench_wall_ms, 2),
         "bench": bench_payload,
-        "feature_workloads_ms": {
-            "clip_list_priority_filter": summarize_samples(
-                _measure_cli(["clip-list", "--db", str(db_path), "--mastered", "unmastered", "--priority", "high", "--sort", "priority_first"], feature_trials)
-            ),
-            "review_switcher_writing": summarize_samples(
-                _measure_cli(["review-switcher-inspect", "--db", str(db_path), "--segment", "writing"], feature_trials)
-            ),
-            "dictionary_parse_phrasal": summarize_samples(_measure_cli(["dictionary-parse"], feature_trials, stdin_text=dict_req)),
-            "capture_parse_listening": summarize_samples(capture_parse_ms),
-            "capture_richness_lookup": summarize_samples(
-                _measure_cli(["capture-richness"], feature_trials, stdin_text=json.dumps({"fingerprint": "bench-listening-1"}))
-            ),
-        },
+        "feature_workloads_ms": feature_workloads,
     }
 
 def benchmark_sqlite_disk_and_wal(work_dir: Path, source_scaled_db: Path) -> dict[str, Any]:
@@ -1113,16 +1144,21 @@ def benchmark_gui_launch_idle_and_sweep(
     *, app_bin: Path, db_path: Path, work_dir: Path, telemetry: DarwinTelemetry,
     window_probe_bin: Path | None, premain_dylib: Path | None, mode: str, skip_practice: bool, skip_leaks: bool,
 ) -> dict[str, Any]:
-    launch_trials = 3 if mode == "full" else 2
-    idle_window_s = 5.0 if mode == "full" else 2.5
+    is_full = mode == "full"
+    launch_trials = 3 if is_full else 1
+    idle_window_s = 5.0 if is_full else 1.5
+    tti_trials = 2 if is_full else 1
+    warm_resume_trials = 2 if is_full else 1
+    sweep_cycles = 2 if is_full else 1
+    effective_skip_leaks = skip_leaks or (not is_full)
     sweep_scenes = (
-        ["dashboard", "review-listening", "review-reading", "review-writing", "review-speaking", "clips", "clips-sprint"]
-        if mode == "full"
-        else ["dashboard", "review-listening", "review-writing", "clips"]
+        ["dashboard", "review-listening", "review-reading", "review-writing", "review-speaking", "clips", "clips-sprint", "settings"]
+        if is_full
+        else ["dashboard", "review-listening", "clips", "settings"]
     )
 
     def _base_app_env(extra: dict[str, str] | None = None) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if k not in _STALE_APP_ENV_KEYS}
+        env = strip_stale_app_env()
         return {**env, "IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": "light", "IELTS_CAPTURE_SIZE": "1280x820", **(extra or {})}
 
     def _spawn_app(env: dict[str, str], *, capture_output: bool = False) -> subprocess.Popen[Any]:
@@ -1158,7 +1194,7 @@ def benchmark_gui_launch_idle_and_sweep(
                     capture_sample=(mode == "full"),
                 )
                 if window_probe_bin is not None and proc.poll() is None:
-                    for _ in range(2):
+                    for _ in range(warm_resume_trials):
                         if _run([str(window_probe_bin), "hide", str(proc.pid)], timeout=8).returncode != 0:
                             break
                         time.sleep(0.35)
@@ -1175,7 +1211,7 @@ def benchmark_gui_launch_idle_and_sweep(
                             if s_before and s_after:
                                 warm_resume_cpu_ms.append(max(0.0, (s_after.total_cpu_ns - s_before.total_cpu_ns) / 1e6))
 
-                if not skip_leaks and Path("/usr/bin/leaks").is_file() and proc.poll() is None:
+                if not effective_skip_leaks and Path("/usr/bin/leaks").is_file() and proc.poll() is None:
                     try:
                         lk = _run(["/usr/bin/leaks", "--quiet", str(proc.pid)], timeout=20)
                         combined = f"{lk.stdout or ''}\n{lk.stderr or ''}"
@@ -1209,7 +1245,7 @@ def benchmark_gui_launch_idle_and_sweep(
             pass
 
     tti_gross_ms: list[float] = []
-    for t_idx in range(2):
+    for t_idx in range(tti_trials):
         tti_dir = work_dir / f"tti_run_{t_idx}"
         tti_dir.mkdir(parents=True, exist_ok=True)
         t0 = time.perf_counter()
@@ -1218,7 +1254,7 @@ def benchmark_gui_launch_idle_and_sweep(
             tti_gross_ms.append((time.perf_counter() - t0) * 1000.0)
     tti_net_ms = [max(1.0, v - 830.0) for v in tti_gross_ms]
 
-    sweep_cycles, sweep_dir = 2, work_dir / "view_sweep"
+    sweep_dir = work_dir / "view_sweep"
     sweep_dir.mkdir(parents=True, exist_ok=True)
     t_sweep_start = time.perf_counter()
     sweep_proc = _spawn_app(_base_app_env({"IELTS_CAPTURE_DIR": str(sweep_dir), "IELTS_CAPTURE_SCENES": ",".join(sweep_scenes * sweep_cycles)}))
@@ -1258,7 +1294,7 @@ def benchmark_gui_launch_idle_and_sweep(
         try:
             if window_probe_bin is not None:
                 _wait_window(p_proc.pid, 12000)
-            time.sleep(2.8 if mode == "full" else 2.0)
+            time.sleep(2.8 if is_full else 1.5)
             if p_proc.poll() is None:
                 pg = telemetry.sample_process_group(p_proc.pid, preexisting_webkit_pids=pre_wk_practice)
                 main_s = pg[p_proc.pid][1] if p_proc.pid in pg else telemetry.sample_pid(p_proc.pid)
@@ -1364,6 +1400,9 @@ def extract_flat_metrics(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
                 ("dictionary_parse_phrasal", "Local Dictionary Phrasal Parse"),
                 ("capture_parse_listening", "Koolearn Listening Parse"),
                 ("capture_richness_lookup", "Persisted Capture Richness"),
+                ("obs_slo", "Observability SLO Evaluation"),
+                ("obs_summary", "Observability Summary Query"),
+                ("obs_prune", "Observability Prune Maintenance"),
             )
         ),
         ("ui.view_sweep_wall_ms", sweep.get("wall_ms"), "ms", "Multi-View Render Sweep"),
@@ -1845,7 +1884,13 @@ def print_terminal_summary(
 def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     prod_sha_before = sha256_file(PROD_DB_PATH)
     build_info = build_products(args.config) if args.build else None
-    bin_info = resolve_binaries(config=args.config, explicit_app=args.binary, explicit_cli=args.cli_binary)
+    bin_info = resolve_binaries(
+        config=args.config,
+        explicit_app=args.binary,
+        explicit_cli=args.cli_binary,
+        check_app_freshness=(args.mode != "cli-only" and not args.build),
+        allow_stale=bool(args.allow_stale),
+    )
     if bin_info["cli_binary"] is None:
         raise FileNotFoundError("ielts-cli binary not found. Pass --build or run `swift build --package-path app` first.")
     if args.mode != "cli-only" and bin_info["app_binary"] is None:
@@ -1855,7 +1900,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
     telemetry = DarwinTelemetry()
     try:
         scaled_db = temp_root / "benchmark_scaled.db"
-        fixture_counts = build_scaled_benchmark_db(scaled_db, scale=args.scale)
+        fixture_counts = build_scaled_benchmark_db(scaled_db, scale=args.scale, seed_obs=bool(args.seed_obs))
         window_probe_bin = compile_native_window_probe(temp_root) if args.mode != "cli-only" else None
         premain_dylib = compile_premain_probe_dylib(temp_root)
         thermal = detect_thermal_state(window_probe_bin)
@@ -1869,6 +1914,7 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
         cli_data = benchmark_cli_and_data(
             cli_bin=bin_info["cli_binary"], db_path=scaled_db, iterations=iterations,
             cli_launch_trials=5 if args.mode == "full" else 3, premain_dylib=premain_dylib,
+            include_obs_workloads=bool(args.seed_obs), work_dir=temp_root,
         )
         sqlite_wal = benchmark_sqlite_disk_and_wal(temp_root, scaled_db)
         gui_data = (
@@ -1931,6 +1977,8 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
             "metadata": meta,
             "config": {
                 "mode": args.mode, "scale": args.scale, "iterations": iterations,
+                "gui_smoke_profile": args.mode == "quick",
+                "seed_obs": bool(args.seed_obs),
                 "fixture_counts": fixture_counts, "darwin_telemetry_available": telemetry.available,
             },
             "dimensions": {
@@ -2000,10 +2048,12 @@ def run_benchmark(args: argparse.Namespace) -> dict[str, Any]:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Reproducible 7-dimension macOS performance benchmark harness for IELTS Workbench.")
-    parser.add_argument("--mode", choices=("full", "quick", "cli-only"), default="full", help="Benchmark depth: full, quick, or cli-only.")
+    parser.add_argument("--mode", choices=("full", "quick", "cli-only"), default="full", help="Benchmark depth: full, quick (GUI smoke profile), or cli-only.")
     parser.add_argument("--config", choices=("auto", "release", "debug"), default="auto", help="Binary configuration (default: auto, preferring Release).")
     parser.add_argument("--build", action="store_true", help="Build binaries cleanly for --config before running benchmarks.")
     parser.add_argument("--scale", type=int, default=1, help="Synthetic DB scale factor (1 = 60 logs / 2k items / 500 clips).")
+    parser.add_argument("--seed-obs", action="store_true", help="Seed realistic obs_* tables and benchmark obs-slo / obs-summary / obs-prune.")
+    parser.add_argument("--allow-stale", action="store_true", help="Allow running GUI benchmarks against a dist .app bundle whose IELTSGitSHA differs from git HEAD.")
     parser.add_argument("--iterations", type=int, default=None, help="Inner iteration count passed to `ielts-cli bench` (default: 50 full, 25 quick).")
     parser.add_argument("--label", default="", help="Optional label stored in report metadata.")
     parser.add_argument("--binary", type=Path, default=None, help="Explicit path to IELTSWorkbench executable or .app bundle.")
@@ -2081,7 +2131,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         return 0 if gate["passed"] else REGRESSION_EXIT_CODE
 
-    report = run_benchmark(args)
+    try:
+        report = run_benchmark(args)
+    except StaleBinaryError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
     comparison: list[dict[str, Any]] | None = None
     gate: dict[str, Any] | None = None
     if args.compare is not None:

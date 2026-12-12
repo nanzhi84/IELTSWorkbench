@@ -12,7 +12,7 @@ while [[ $# -gt 0 ]]; do
         --release) CONFIG="release"; shift ;;
         -c|--configuration) CONFIG="${2:-release}"; shift 2 ;;
         -h|--help)
-            echo "Usage: $(basename "$0") [--release | --debug | -c <release|debug>] (optional env: BUNDLE_ID=...)"
+            echo "Usage: $(basename "$0") [--release | --debug | -c <release|debug>] (optional env: BUNDLE_ID=..., CODESIGN_IDENTITY=...)"
             exit 0 ;;
         *) echo "Unknown argument: $1" >&2; exit 1 ;;
     esac
@@ -20,6 +20,8 @@ done
 
 APP_NAME="IELTSWorkbench"
 BUNDLE_ID="${BUNDLE_ID:-io.github.nanzhi84.IELTSWorkbench}"
+DEFAULT_CODESIGN_IDENTITY="IELTSWorkbench Local Dev"
+ENTITLEMENTS_FILE="$SCRIPT_DIR/IELTSWorkbench.entitlements"
 DISPLAY_NAME="IELTS Workbench"
 APP_BUNDLE="$REPO_ROOT/dist/${APP_NAME}.app"
 DSYM_BUNDLE="$REPO_ROOT/dist/${APP_NAME}.app.dSYM"
@@ -48,7 +50,7 @@ resolve_git_metadata() {
 resolve_git_metadata
 
 echo "==> Building ${APP_NAME} (${CONFIG}, build=${BUILD_NUMBER}, git=${GIT_SHA})..."
-SWIFT_BUILD_FLAGS=()
+SWIFT_BUILD_FLAGS=(-Xswiftc -warnings-as-errors)
 if [[ "$CONFIG" == "release" ]]; then
     SWIFT_BUILD_FLAGS+=(-Xswiftc -Osize -Xswiftc -cross-module-optimization -Xswiftc -g -Xlinker -dead_strip)
 fi
@@ -227,6 +229,9 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
     <string>用于在雅思口语复盘验收与练习中纯本地录制你的口语回答音频（绝不上传云端）。</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <!-- Retained intentionally: Koolearn/CDN audio & chart endpoints inside WKWebView may use HTTP
+         or cross-CDN redirects; this key scopes ATS relaxation strictly to WKWebView web content while
+         keeping native URLSession traffic under default macOS ATS enforcement. -->
     <key>NSAppTransportSecurity</key>
     <dict>
         <key>NSAllowsArbitraryLoadsInWebContent</key>
@@ -236,12 +241,40 @@ cat > "$CONTENTS_DIR/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> Ad-hoc code signing ${APP_BUNDLE}..."
-codesign --force --deep --sign - "$APP_BUNDLE"
+resolve_codesign_identity() {
+    if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+        printf '%s\n' "$CODESIGN_IDENTITY"
+        return 0
+    fi
+    if security find-identity -v -p codesigning 2>/dev/null | grep -Fq "\"${DEFAULT_CODESIGN_IDENTITY}\""; then
+        printf '%s\n' "$DEFAULT_CODESIGN_IDENTITY"
+        return 0
+    fi
+    printf '%s\n' "-"
+}
+
+RESOLVED_CODESIGN_IDENTITY="$(resolve_codesign_identity)"
+CODESIGN_ARGS=(--force --deep)
+if [[ -f "$ENTITLEMENTS_FILE" ]]; then
+    CODESIGN_ARGS+=(--entitlements "$ENTITLEMENTS_FILE")
+fi
+
+if [[ "$RESOLVED_CODESIGN_IDENTITY" == "-" ]]; then
+    echo "==> Ad-hoc code signing ${APP_BUNDLE}..."
+    echo "    Note: Ad-hoc signing ('-') resets macOS TCC microphone grants on rebuild."
+    echo "    Run 'bash app/scripts/setup_local_codesign.sh' once to create '${DEFAULT_CODESIGN_IDENTITY}' for persistent permissions."
+else
+    # Standard identity signing (without --options runtime) embeds a stable Designated Requirement
+    # anchored to the local certificate leaf hash so TCC microphone permissions persist across rebuilds,
+    # while keeping WKWebView JIT and local perf probes (DYLD_INSERT_LIBRARIES / sample / leaks) intact.
+    echo "==> Code signing ${APP_BUNDLE} with identity '${RESOLVED_CODESIGN_IDENTITY}'..."
+fi
+codesign "${CODESIGN_ARGS[@]}" --sign "$RESOLVED_CODESIGN_IDENTITY" "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Done: ${APP_BUNDLE}"
 echo "    Bundle ID: ${BUNDLE_ID}"
+echo "    Codesign Identity: ${RESOLVED_CODESIGN_IDENTITY}"
 echo "    Build: ${BUILD_NUMBER} (${CONFIG}, git=${GIT_SHA})"
 if [[ "$CONFIG" == "release" ]]; then
     echo "    dSYM archive: ${DSYM_BUNDLE}"

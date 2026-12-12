@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import plistlib
 import sqlite3
 import struct
+import zlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -123,6 +127,7 @@ class TestCaptureEnvProtocolAndHelpers:
 
     def test_live_env_protocol_covers_all_scenes(self, tmp_path: Path) -> None:
         expected_r2 = {
+            "settings",
             "review-listening-cards", "review-reading-cards", "clips-sprint-revealed",
             "clips-hover", "menu-clips-scope", "menu-practice-more",
         }
@@ -134,6 +139,8 @@ class TestCaptureEnvProtocolAndHelpers:
             assert env["IELTS_DB_PATH"] == str(tmp_path / "ielts.db")
             assert env["IELTS_APPEARANCE"] == "light" and env["IELTS_CAPTURE_SIZE"] == "1280x820"
             assert "IELTS_CAPTURE_DIR" not in env and "IELTS_INITIAL_TAB" in env
+            if scene == "settings":
+                assert env["IELTS_INITIAL_TAB"] == "settings"
             if scene in harness.MENU_DEBUG_SCENES:
                 assert env["IELTS_MENU_DEBUG"] == "1" and env["IELTS_INITIAL_MENU_DEBUG"] == "1"
             if scene in {"clips-sprint", "clips-sprint-revealed"}:
@@ -142,3 +149,51 @@ class TestCaptureEnvProtocolAndHelpers:
                 assert env["IELTS_PREVIEW_CLIP_POPOVER"] == "1"
             if scene == "capture-sheet":
                 assert "IELTS_PREVIEW_CAPTURE_FIXTURE" in env
+
+    def test_blank_frame_variance_detection_flags_solid_png_and_accepts_textured_png(self, tmp_path: Path) -> None:
+        def _make_png(width: int, height: int, rgb_fn: Any) -> bytes:
+            def _chunk(ctype: bytes, data: bytes) -> bytes:
+                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+            raw_rows = bytearray()
+            for y in range(height):
+                raw_rows.append(0)  # Filter None
+                for x in range(width):
+                    r, g, b = rgb_fn(x, y)
+                    raw_rows.extend((r, g, b))
+            idat = zlib.compress(bytes(raw_rows))
+            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+        solid_png = tmp_path / "solid_white.png"
+        solid_png.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
+        is_blank, stddev = harness.check_png_blank_frame(solid_png)
+        assert is_blank is True
+        assert stddev == 0.0
+
+        ui_png = tmp_path / "textured_ui.png"
+        ui_png.write_bytes(_make_png(32, 32, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42)))
+        is_blank_ui, stddev_ui = harness.check_png_blank_frame(ui_png)
+        assert is_blank_ui is False
+        assert stddev_ui > 50.0
+
+    def test_app_bundle_freshness_gate_blocks_stale_and_allows_opt_in(self, tmp_path: Path) -> None:
+        bundle = tmp_path / "IELTSWorkbench.app"
+        exe = bundle / "Contents" / "MacOS" / "IELTSWorkbench"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(exe, 0o755)
+        plist_path = bundle / "Contents" / "Info.plist"
+        plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": "000000000000"}))
+
+        with pytest.raises(harness.StaleBinaryError):
+            harness.resolve_app_binary(bundle)
+
+        resolved_allowed = harness.resolve_app_binary(bundle, allow_stale=True)
+        assert resolved_allowed == exe.resolve()
+
+        head_short = harness.collect_git_metadata()["git_commit_short"]
+        plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": f"{head_short}-dirty"}))
+        resolved_fresh = harness.resolve_app_binary(bundle)
+        assert resolved_fresh == exe.resolve()

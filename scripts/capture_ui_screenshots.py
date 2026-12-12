@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import sqlite3
@@ -11,13 +12,29 @@ import subprocess
 import sys
 import tempfile
 import time
+import zlib
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from _common import (
+    REPO_ROOT,
+    STALE_APP_ENV_KEYS,
+    WINDOW_PROBE_SWIFT,
+    StaleBinaryError,
+    check_binary_freshness,
+    collect_git_metadata,
+    resolve_app_binary as _common_resolve_app_binary,
+    strip_stale_app_env,
+    write_window_probe_script,
+)
+
 DEFAULT_SOURCE_DB = REPO_ROOT / "data" / "ielts.db"
 DEFAULT_SOURCE_ATTACHMENTS = REPO_ROOT / "data" / "attachments"
 DEFAULT_SPEAKING_FIXTURE = REPO_ROOT / "tests" / "fixtures" / "speaking_session_sample.json"
@@ -29,6 +46,7 @@ DEFAULT_APPEARANCES: tuple[str, ...] = ("light", "dark")
 
 BATCH_SCENES: tuple[str, ...] = (
     "dashboard",
+    "settings",
     "review-listening", "review-listening-cards",
     "review-reading", "review-reading-cards",
     "review-writing", "review-speaking",
@@ -44,15 +62,15 @@ MULTI_WINDOW_SCENES: frozenset[str] = frozenset({"capture-sheet", *MENU_DEBUG_SC
 ERR_PERMISSION_DENIED = "permission_denied"
 ERR_WINDOW_NOT_FOUND = "window_not_found"
 ERR_SCREENCAPTURE_FAILED = "screencapture_failed"
+ERR_BLANK_FRAME = "blank_frame"
+DEFAULT_MIN_PIXEL_STDDEV = 1.5
 
-_STALE_ENV_KEYS: tuple[str, ...] = (
-    "IELTS_CAPTURE_DIR", "IELTS_CAPTURE_SCENES", "IELTS_INITIAL_TAB", "IELTS_INITIAL_REVIEW",
-    "IELTS_INITIAL_CLIPS_SPRINT", "IELTS_INITIAL_MENU_DEBUG", "IELTS_DASHBOARD_SKILL",
-    "IELTS_PREVIEW_CLIP_POPOVER", "IELTS_PREVIEW_CAPTURE_FIXTURE", "IELTS_MENU_DEBUG",
-)
+_STALE_ENV_KEYS: tuple[str, ...] = STALE_APP_ENV_KEYS
+_WINDOW_PROBE_SWIFT = WINDOW_PROBE_SWIFT
 
 _LIVE_SCENE_ENV: dict[str, dict[str, str]] = {
     "dashboard": {"IELTS_INITIAL_TAB": "dashboard"},
+    "settings": {"IELTS_INITIAL_TAB": "settings"},
     "practice": {"IELTS_INITIAL_TAB": "practice", "IELTS_PURE_MODE": "1", "IELTS_PRACTICE_TAB": "cambridge"},
     "capture-sheet": {"IELTS_INITIAL_TAB": "practice", "IELTS_PURE_MODE": "1"},
     "clip-popover": {"IELTS_INITIAL_TAB": "practice", "IELTS_PURE_MODE": "1", "IELTS_PREVIEW_CLIP_POPOVER": "1"},
@@ -79,78 +97,6 @@ _PART2_CUE_BULLETS: tuple[str, ...] = (
     "- and explain how it has made your life or studies easier",
 )
 
-_WINDOW_PROBE_SWIFT = r"""
-import AppKit
-import CoreGraphics
-import Foundation
-
-func printJSON(_ payload: [String: Any], fallback: String) {
-    if let data = try? JSONSerialization.data(withJSONObject: payload), let text = String(data: data, encoding: .utf8) {
-        print(text)
-    } else {
-        print(fallback)
-    }
-}
-
-guard CommandLine.arguments.count >= 2 else {
-    fputs("Usage: window_probe (--preflight | <pid> [--activate])\n", stderr)
-    exit(2)
-}
-
-if CommandLine.arguments[1] == "--preflight" {
-    let hasAccess = CGPreflightScreenCaptureAccess()
-    let mainDisplay = CGMainDisplayID()
-    let bounds = CGDisplayBounds(mainDisplay)
-    let hasDisplay = mainDisplay != 0 && bounds.width > 0 && bounds.height > 0
-    let sessionDict = CGSessionCopyCurrentDictionary() as? [String: Any]
-    let guiSession = sessionDict != nil
-    let onConsole = (sessionDict?[kCGSessionOnConsoleKey as String] as? Bool) ?? false
-    let screenLocked = (sessionDict?["CGSSessionScreenIsLocked"] as? Bool) ?? false
-    let onscreenCount = (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []).count
-    printJSON([
-        "screen_capture_access": hasAccess,
-        "has_display": hasDisplay,
-        "display_width": Int(bounds.width.rounded()),
-        "display_height": Int(bounds.height.rounded()),
-        "gui_session": guiSession,
-        "on_console": onConsole,
-        "screen_locked": screenLocked,
-        "onscreen_window_count": onscreenCount,
-    ], fallback: "{\"screen_capture_access\":false,\"has_display\":false,\"gui_session\":false}")
-    exit(0)
-}
-
-guard let targetPID = Int32(CommandLine.arguments[1]) else {
-    fputs("Usage: window_probe (--preflight | <pid> [--activate])\n", stderr)
-    exit(2)
-}
-if CommandLine.arguments.contains("--activate"), let app = NSRunningApplication(processIdentifier: targetPID) {
-    app.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-}
-
-let hasAccess = CGPreflightScreenCaptureAccess()
-let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-var windows: [[String: Any]] = []
-for info in (CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[String: Any]] ?? []) {
-    guard let ownerPID = info[kCGWindowOwnerPID as String] as? Int32, ownerPID == targetPID,
-          (info[kCGWindowAlpha as String] as? Double ?? 1.0) > 0.01,
-          let bounds = info[kCGWindowBounds as String] as? [String: Any],
-          let x = bounds["X"] as? Double, let y = bounds["Y"] as? Double,
-          let w = bounds["Width"] as? Double, let h = bounds["Height"] as? Double,
-          w >= 80, h >= 60
-    else { continue }
-    windows.append([
-        "wid": info[kCGWindowNumber as String] as? Int ?? 0,
-        "layer": info[kCGWindowLayer as String] as? Int ?? 0,
-        "x": Int(x.rounded()), "y": Int(y.rounded()),
-        "w": Int(w.rounded()), "h": Int(h.rounded()),
-        "title": info[kCGWindowName as String] as? String ?? "",
-    ])
-}
-
-printJSON(["screen_capture_access": hasAccess, "windows": windows], fallback: "{\"screen_capture_access\":false,\"windows\":[]}")
-"""
-
 @dataclass
 class CaptureRecord:
     scene: str
@@ -165,25 +111,7 @@ class CaptureRecord:
     elapsed_ms: int = 0
     error: str = ""
     error_category: str = ""
-
-def collect_git_metadata() -> dict[str, Any]:
-    def _git_out(args: list[str]) -> str:
-        try:
-            res = subprocess.run(["git", *args], cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=5)
-            return res.stdout.strip() if res.returncode == 0 else ""
-        except Exception:
-            return ""
-
-    commit = _git_out(["rev-parse", "HEAD"])
-    commit_short = _git_out(["rev-parse", "--short=12", "HEAD"])
-    branch = _git_out(["rev-parse", "--abbrev-ref", "HEAD"])
-    dirty = bool(_git_out(["status", "--porcelain"]))
-    return {
-        "git_commit": commit or "unknown",
-        "git_commit_short": commit_short or (commit[:12] if commit else "unknown"),
-        "git_branch": branch or "unknown",
-        "git_dirty": dirty,
-    }
+    pixel_stddev: float | None = None
 
 def default_ui_capture_dir(now: datetime | None = None) -> Path:
     ts = (now or datetime.now()).strftime("%Y%m%d-%H%M%S")
@@ -205,24 +133,149 @@ def parse_png_dimensions(path: Path) -> tuple[int, int]:
     width, height = struct.unpack(">II", header[16:24])
     return int(width), int(height)
 
-def resolve_app_binary(explicit: Path | None = None) -> Path:
-    if explicit is not None:
-        resolved = explicit.expanduser().resolve()
-        if resolved.suffix == ".app":
-            resolved = resolved / "Contents" / "MacOS" / "IELTSWorkbench"
-        if not resolved.is_file() or not os.access(resolved, os.X_OK):
-            raise FileNotFoundError(f"App binary not found or not executable: {resolved}")
-        return resolved
+def _paeth_predictor(a: int, b: int, c: int) -> int:
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    return b if pb <= pc else c
 
-    candidates = [
-        REPO_ROOT / "dist" / "IELTSWorkbench.app" / "Contents" / "MacOS" / "IELTSWorkbench",
-        REPO_ROOT / "app" / ".build" / "release" / "IELTSWorkbench",
-        REPO_ROOT / "app" / ".build" / "debug" / "IELTSWorkbench",
-    ]
-    for cand in candidates:
-        if cand.is_file() and os.access(cand, os.X_OK):
-            return cand
-    raise FileNotFoundError("No built IELTSWorkbench binary found. Checked:\n  " + "\n  ".join(map(str, candidates)))
+def _channel_max_stddev(channels: list[list[int]]) -> float:
+    max_std = 0.0
+    for vals in channels:
+        n = len(vals)
+        if n <= 1:
+            continue
+        mean = sum(vals) / n
+        var = sum((v - mean) ** 2 for v in vals) / n
+        max_std = max(max_std, math.sqrt(var))
+    return max_std
+
+def _decode_bmp_stddev(bmp_bytes: bytes) -> float | None:
+    if len(bmp_bytes) < 54 or bmp_bytes[:2] != b"BM":
+        return None
+    pixel_offset = struct.unpack_from("<I", bmp_bytes, 10)[0]
+    width = struct.unpack_from("<i", bmp_bytes, 18)[0]
+    height = abs(struct.unpack_from("<i", bmp_bytes, 22)[0])
+    bpp = struct.unpack_from("<H", bmp_bytes, 28)[0]
+    compression = struct.unpack_from("<I", bmp_bytes, 30)[0]
+    if width <= 0 or height <= 0 or bpp not in (24, 32) or compression not in (0, 3):
+        return None
+    bytes_per_px = bpp // 8
+    stride = ((width * bytes_per_px + 3) // 4) * 4
+    if pixel_offset + stride * height > len(bmp_bytes):
+        return None
+    r_vals: list[int] = []
+    g_vals: list[int] = []
+    b_vals: list[int] = []
+    for y in range(height):
+        row_start = pixel_offset + y * stride
+        for x in range(width):
+            idx = row_start + x * bytes_per_px
+            b_vals.append(bmp_bytes[idx])
+            g_vals.append(bmp_bytes[idx + 1])
+            r_vals.append(bmp_bytes[idx + 2])
+    return _channel_max_stddev([r_vals, g_vals, b_vals])
+
+def _decode_png_stddev_pure_python(raw: bytes) -> float:
+    if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("Invalid PNG header")
+    pos = 8
+    width = height = bit_depth = color_type = interlace = 0
+    idat_parts: list[bytes] = []
+    while pos + 8 <= len(raw):
+        chunk_len, chunk_type = struct.unpack_from(">I4s", raw, pos)
+        pos += 8
+        chunk_data = raw[pos : pos + chunk_len]
+        pos += chunk_len + 4  # skip CRC
+        if chunk_type == b"IHDR" and len(chunk_data) >= 13:
+            width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", chunk_data[:13])
+        elif chunk_type == b"IDAT":
+            idat_parts.append(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+    if width <= 0 or height <= 0 or not idat_parts:
+        raise ValueError("PNG missing IHDR or IDAT")
+    if bit_depth != 8 or interlace != 0 or color_type not in (0, 2, 4, 6):
+        raise ValueError(f"Unsupported PNG format for pure-Python decoder (depth={bit_depth}, color={color_type}, interlace={interlace})")
+
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}[color_type]
+    row_bytes = width * bpp
+    decompressed = zlib.decompress(b"".join(idat_parts))
+    expected_len = height * (1 + row_bytes)
+    if len(decompressed) < expected_len:
+        raise ValueError(f"Truncated PNG IDAT data ({len(decompressed)} < {expected_len})")
+
+    channels: list[list[int]] = [[] for _ in range(1 if color_type in (0, 4) else 3)]
+    prev_row = bytearray(row_bytes)
+    row_step = max(1, height // 64)
+    col_step = max(1, width // 64)
+    offset = 0
+    for y in range(height):
+        flt = decompressed[offset]
+        offset += 1
+        cur = bytearray(decompressed[offset : offset + row_bytes])
+        offset += row_bytes
+        if flt == 1:
+            for i in range(bpp, row_bytes):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif flt == 2:
+            for i in range(row_bytes):
+                cur[i] = (cur[i] + prev_row[i]) & 0xFF
+        elif flt == 3:
+            for i in range(row_bytes):
+                left = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((left + prev_row[i]) >> 1)) & 0xFF
+        elif flt == 4:
+            for i in range(row_bytes):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev_row[i]
+                c = prev_row[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + _paeth_predictor(a, b, c)) & 0xFF
+        elif flt != 0:
+            raise ValueError(f"Unknown PNG filter byte: {flt}")
+
+        if y % row_step == 0:
+            n_ch = len(channels)
+            for x in range(0, width, col_step):
+                px = x * bpp
+                for ch in range(n_ch):
+                    channels[ch].append(cur[px + ch])
+        prev_row = cur
+    return _channel_max_stddev(channels)
+
+def compute_png_pixel_stddev(path: Path) -> float:
+    width, height = parse_png_dimensions(path)
+    if width * height > 65536 and sys.platform == "darwin" and Path("/usr/bin/sips").is_file():
+        with tempfile.TemporaryDirectory(prefix="ielts_png_var_") as td:
+            bmp_out = Path(td) / "thumb.bmp"
+            res = subprocess.run(
+                ["/usr/bin/sips", "-z", "64", "64", "-s", "format", "bmp", str(path), "--out", str(bmp_out)],
+                capture_output=True, text=True, timeout=10,
+            )
+            if res.returncode == 0 and bmp_out.is_file():
+                std = _decode_bmp_stddev(bmp_out.read_bytes())
+                if std is not None:
+                    return round(std, 3)
+    return round(_decode_png_stddev_pure_python(path.read_bytes()), 3)
+
+def check_png_blank_frame(path: Path, *, min_stddev: float = DEFAULT_MIN_PIXEL_STDDEV) -> tuple[bool, float]:
+    stddev = compute_png_pixel_stddev(path)
+    return (stddev < min_stddev), stddev
+
+def resolve_app_binary(
+    explicit: Path | None = None,
+    *,
+    allow_stale: bool = False,
+    check_freshness: bool = True,
+) -> Path:
+    return _common_resolve_app_binary(
+        explicit,
+        config="auto",
+        repo_root=REPO_ROOT,
+        check_freshness=check_freshness,
+        allow_stale=allow_stale,
+    )
 
 def _clone_directory_isolated(src: Path, dst: Path) -> None:
     if not src.is_dir():
@@ -343,9 +396,7 @@ def prepare_isolated_visual_db(
     }
 
 def _base_capture_env(db_path: Path, appearance: str, size: str) -> dict[str, str]:
-    env = os.environ.copy()
-    for key in _STALE_ENV_KEYS:
-        env.pop(key, None)
+    env = strip_stale_app_env()
     env.update({"IELTS_DB_PATH": str(db_path), "IELTS_APPEARANCE": appearance, "IELTS_CAPTURE_SIZE": size})
     return env
 
@@ -579,7 +630,18 @@ def run_batch_capture(
         if png_path.is_file() and png_path.stat().st_size > 1024:
             try:
                 pw, ph = parse_png_dimensions(png_path)
-                records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size))
+                is_blank, stddev = check_png_blank_frame(png_path)
+                if is_blank:
+                    records.append(
+                        _rec(
+                            scene, ERR_BLANK_FRAME, elapsed_ms,
+                            pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size,
+                            pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
+                            error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
+                        )
+                    )
+                else:
+                    records.append(_rec(scene, "ok", elapsed_ms, pixel_width=pw, pixel_height=ph, file_bytes=png_path.stat().st_size, pixel_stddev=stddev))
             except ValueError as exc:
                 records.append(_rec(scene, "error", elapsed_ms, error=str(exc), error_category="invalid_png"))
         else:
@@ -678,13 +740,21 @@ def run_live_scene_capture(
 
         try:
             pw, ph = parse_png_dimensions(out_png)
+            is_blank, stddev = check_png_blank_frame(out_png)
         except ValueError as exc:
             return _rec(
                 ERR_SCREENCAPTURE_FAILED,
                 error_category=ERR_SCREENCAPTURE_FAILED,
                 error=f"[{ERR_SCREENCAPTURE_FAILED}] screencapture wrote invalid PNG: {exc}",
             )
-        return _rec("ok", pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size)
+        if is_blank:
+            return _rec(
+                ERR_BLANK_FRAME,
+                pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size,
+                pixel_stddev=stddev, error_category=ERR_BLANK_FRAME,
+                error=f"[{ERR_BLANK_FRAME}] Captured PNG appears blank/solid (pixel_stddev={stddev:.3f} < {DEFAULT_MIN_PIXEL_STDDEV}).",
+            )
+        return _rec("ok", pixel_width=pw, pixel_height=ph, file_bytes=out_png.stat().st_size, pixel_stddev=stddev)
     finally:
         if proc.poll() is None:
             proc.terminate()
@@ -744,6 +814,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--keep-temp-db", action="store_true", help="Preserve isolated temp DB directory on exit")
     parser.add_argument("--prepare-db-only", action="store_true", help="Only prepare & verify isolated temp DB + Speaking seed, print JSON, and exit")
     parser.add_argument("--dry-run", action="store_true", help="Print planned isolated DB + invocations without launching the app")
+    parser.add_argument("--allow-stale", action="store_true", help="Allow running against a dist .app bundle whose IELTSGitSHA differs from git HEAD")
     parser.add_argument("--allow-partial", action="store_true", help="Exit 0 even if some scenes fail or are missing")
     args = parser.parse_args(argv)
 
@@ -779,14 +850,20 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(db_summary, ensure_ascii=False, indent=2))
             return 0
 
-        binary_path = resolve_app_binary(args.binary)
+        try:
+            binary_path = resolve_app_binary(args.binary, allow_stale=args.allow_stale)
+        except StaleBinaryError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        freshness = check_binary_freshness(binary_path, repo_root=REPO_ROOT, allow_stale=True)
         capture_fixture = args.capture_fixture.expanduser().resolve()
 
         if args.dry_run:
             plan = {
                 "git_commit": git_meta["git_commit"],
                 "git_dirty": git_meta["git_dirty"],
-                "binary": str(binary_path), "out_dir": str(out_dir), "mode": args.mode,
+                "binary": str(binary_path), "binary_freshness": freshness,
+                "out_dir": str(out_dir), "mode": args.mode,
                 "sizes": sizes, "appearances": appearances,
                 "batch_scenes": batch_scenes, "live_scenes": live_scenes, "isolated_db": db_summary,
             }
@@ -794,8 +871,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         out_dir.mkdir(parents=True, exist_ok=True)
-        probe_script = temp_root / "window_probe.swift"
-        probe_script.write_text(_WINDOW_PROBE_SWIFT, encoding="utf-8")
+        probe_script = write_window_probe_script(temp_root)
 
         live_preflight: dict[str, Any] | None = None
         if live_scenes:
@@ -878,7 +954,8 @@ def main(argv: list[str] | None = None) -> int:
             "git_commit_short": git_meta["git_commit_short"],
             "git_branch": git_meta["git_branch"],
             "git_dirty": git_meta["git_dirty"],
-            "binary": str(binary_path), "mode": args.mode, "sizes": sizes,
+            "binary": str(binary_path), "binary_freshness": freshness,
+            "mode": args.mode, "sizes": sizes,
             "appearances": appearances, "scenes": scenes, "isolated_db": db_summary,
             "live_preflight": live_preflight,
             "summary": {

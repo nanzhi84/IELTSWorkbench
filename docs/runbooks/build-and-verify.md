@@ -43,7 +43,7 @@ IELTS_DB_PATH=/tmp/ielts-verify.db python3 scripts/init_db.py
 
 **核对点**：
 - 重复执行 `scripts/init_db.py` 保持无害幂等，不清空或覆盖已有行。
-- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 Schema v12.0，`PRAGMA user_version = 1200`，共 15 张表 = 10 张业务表 + 5 张 `obs_*` 表、37 条显式索引；`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 精简至 15 列）。
+- 数据库启用 `WAL` 模式，表结构与索引以 [scripts/init_db.py](../../scripts/init_db.py)、[Models.swift](../../app/Sources/Data/Models.swift)、[CanonicalTestIdentity.swift](../../app/Sources/Data/CanonicalTestIdentity.swift) 与 [ReviewDrillModels.swift](../../app/Sources/Data/ReviewDrillModels.swift) 为单一事实源（当前 **Schema v13.0**，`PRAGMA user_version = 1300`，共 **15 张表** = 10 张业务表 + 5 张 `obs_*` 表、**44 条显式索引**；三张作答主表包含 `canonical_test_key` / `canonical_unit_key` / `source_entity_id` / `attempt_status` 规范身份与归档留档列，`practice_logs` 严格承载听/读客观题，`writing_submissions` 使用 `practiced_date` 与 `image_paths_json`，`review_drills` 保持 15 列；详见 [schema-v13-canonical-identity-supplement.md](../reference/schema-v13-canonical-identity-supplement.md)）。
 
 ---
 
@@ -67,9 +67,11 @@ printf '{"skill":"listening","raw_score":30}' | app/.build/debug/ielts-cli band
 
 ---
 
-## 4. 步骤 3：运行全量领域黑盒测试
+## 4. 步骤 3：运行全量领域黑盒测试与 SwiftPM 单元测试
 
-执行全量 `pytest` 回归测试（零 Mock，直接驱动真实 Python 建表脚本、Swift `ielts-cli` 二进制与 Node.js 采集桥）：
+按修订后的 [ADR-0003](../adr/0003-black-box-core-cli-verification.md) 双轨验证架构执行回归测试：
+
+1. **跨语言黑盒测试（`pytest`）**：零 Mock，直接驱动真实 Python 建表脚本、Swift `ielts-cli` 二进制与 Node.js 采集桥（`tests/conftest.py` 内置基于内容哈希的 Swift 探针二进制缓存于 `app/.build/pytest-swift-cache/`，大幅缩短重复运行耗时）：
 
 ```bash
 uv run --with pytest python -m pytest tests/ -v
@@ -77,37 +79,54 @@ uv run --with pytest python -m pytest tests/ -v
 # harness run verify-tests --timeout 2m -- uv run --with pytest python -m pytest tests/ -v
 ```
 
-测试套件按领域组织在 `tests/` 目录，核心入口包括：
-- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v12.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、37 条显式索引，含 15 列 `review_drills` 与 5 条局部索引，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
+2. **Swift 原生单元测试（`swift test`）**：在 `app/Package.swift` 拆分 `IELTSAppCore` 库目标并接入原生 `.testTarget`（`app/Tests/`）后，同步运行 SwiftPM 单元测试验证 `WorkbenchController`、`LocalAudioPlaybackEngine` 及应用层状态机：
+
+```bash
+swift test --package-path app
+# 使用 harness 包裹：
+# harness watch --timeout 3m -- swift test --package-path app
+```
+
+`tests/` 目录按领域组织，核心入口包括：
+- [test_database_schema.py](../../tests/test_database_schema.py)：Schema v13.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、44 条显式索引，含三张作答主表规范身份与 `attempt_status` 列及部分唯一索引、15 列 `review_drills` 与 5 条局部索引，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
 - [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位与总览近 3 次均值计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。
-- 其余专项套件覆盖事件驱动自动抓取与加固、作文与口语结构化复盘、四科复盘验收与本地录音/AGY 批改闭环（含 `test_review_verification.py`）、同源 `study_clips` 巩固状态机、本地可观测性、性能基准及设计系统静态 Lint。
+- [test_docs_and_build_hygiene.py](../../tests/test_docs_and_build_hygiene.py)：文档与 Schema v13.0 版本/索引数漂移断言、`build_app.sh` 严格编译与本地代码签名接线校验、共享脚本环境变量与工作区清理安全性断言。
+- 其余专项套件覆盖规范身份去重与归档（`test_capture_canonical_dedup.py`）、事件驱动自动抓取与加固、作文与口语结构化复盘、四科复盘验收与本地录音/AGY 批改闭环（含 `test_review_verification.py`）、同源 `study_clips` 巩固状态机、本地可观测性、性能基准及设计系统静态 Lint。
 
 ---
 
 ## 5. 步骤 4：打包独立 macOS 应用 (`dist/IELTSWorkbench.app`)
 
-执行一键 Release 编译与 `.app` Bundle 打包脚本 [build_app.sh](../../app/scripts/build_app.sh)（默认 `--release`，也支持 `--debug`；Bundle Identifier 默认为 `io.github.nanzhi84.IELTSWorkbench`，可通过 `BUNDLE_ID` 环境变量覆盖）：
+执行一键 Release 编译与 `.app` Bundle 打包脚本 [build_app.sh](../../app/scripts/build_app.sh)（默认 `--release`，也支持 `--debug`；Bundle Identifier 默认为 `io.github.nanzhi84.IELTSWorkbench`，可通过 `BUNDLE_ID` 与 `CODESIGN_IDENTITY` 环境变量覆盖）：
 
 ```bash
+# （推荐，仅首次在交互式终端执行一次）创建并信任本地自签名代码签名证书 "IELTSWorkbench Local Dev"，
+# 使重打包 dist/IELTSWorkbench.app 后保留 macOS TCC 麦克风权限：
+bash app/scripts/setup_local_codesign.sh
+
+# 打包 Release 应用（自动检测 "IELTSWorkbench Local Dev" 证书，未信任时自动回退至 ad-hoc '-'）
 bash app/scripts/build_app.sh
-# 自定义 Bundle ID 示例：
-# BUNDLE_ID=com.example.IELTSWorkbench bash app/scripts/build_app.sh
+# 自定义 Bundle ID 或签名身份示例：
+# BUNDLE_ID=com.example.IELTSWorkbench CODESIGN_IDENTITY="-" bash app/scripts/build_app.sh
 # 使用 harness 包裹：
 # harness run build-app --timeout 5m -- bash app/scripts/build_app.sh
 ```
 
 **核对点**：
 - 应用产物生成于 `dist/IELTSWorkbench.app`（`dist/` 已被 `.gitignore` 忽略）。
-- `Info.plist` 自动写入版本与构建溯源字段：`CFBundleIdentifier`（默认 `io.github.nanzhi84.IELTSWorkbench`）、`CFBundleVersion`（来自 `git rev-list --count HEAD`）、`IELTSGitSHA`（12 位短 SHA，脏工作区附 `-dirty`）、`IELTSBuildConfiguration`（`release` 或 `debug`），最低系统版本 `14.0`。
+- **零警告严格编译**：`build_app.sh` 在 Release 与 Debug 模式下均启用 `-Xswiftc -warnings-as-errors`，与 `swift build` 检查保持一致。
+- **本地自签名证书与 TCC 麦克风权限持久化**：
+  - [setup_local_codesign.sh](../../app/scripts/setup_local_codesign.sh) 幂等生成 10 年期本地自签名 Code Signing 证书 `IELTSWorkbench Local Dev` 并导入 `~/Library/Keychains/login.keychain-db`（附带 `-T /usr/bin/codesign`）。当本机登录钥匙串中存在已信任的 `IELTSWorkbench Local Dev` 身份（或显式传入 `CODESIGN_IDENTITY`）时，`build_app.sh` 结合 [IELTSWorkbench.entitlements](../../app/scripts/IELTSWorkbench.entitlements)（声明 `com.apple.security.device.audio-input = true`、保持非沙盒且不开启会阻断本地 `DYLD_INSERT_LIBRARIES`/`sample`/`leaks` 与 `WKWebView` JIT 的 `--options runtime`）执行签名，生成绑定证书叶指纹的稳定 Designated Requirement，从而避免每次重打包丢失 macOS TCC 麦克风授权；若本机尚未信任该证书，`build_app.sh` 会自动回退为 ad-hoc 签名（`-`）并打印一行初始化提示。
+- `Info.plist` 自动写入版本与构建溯源字段：`CFBundleIdentifier`（默认 `io.github.nanzhi84.IELTSWorkbench`）、`CFBundleVersion`（来自 `git rev-list --count HEAD`）、`IELTSGitSHA`（12 位短 SHA，脏工作区附 `-dirty`）、`IELTSBuildConfiguration`（`release` 或 `debug`），最低系统版本 `14.0`。`NSAllowsArbitraryLoadsInWebContent` 明确保留且仅作用于 `WKWebView` 网页内容（以兼容新东方及合作 CDN 的 HTTP 媒体与跳转），原生 `URLSession` 继续受 macOS 默认 ATS 约束。
 - **macOS TCC 权限声明校验（口语本地录音必需）**：`Info.plist` 仅需包含 `NSMicrophoneUsageDescription`（口语复述验收采用纯本地 `.m4a` 录音，不再申请系统语音识别权限），否则首次触发麦克风采集请求会直接触发 macOS TCC `SIGABRT`。打包后建议顺手核对：
   ```bash
   plutil -lint dist/IELTSWorkbench.app/Contents/Info.plist
   plutil -extract NSMicrophoneUsageDescription raw dist/IELTSWorkbench.app/Contents/Info.plist
   ```
-- **Release 符号表归档（`--release`，默认）**：编译开启 `-Xswiftc -g`（同时保留 `-Osize`、`-cross-module-optimization`、`-dead_strip`），在执行 `strip -x` 前调用 `dsymutil` 将 DWARF 调试符号归档至 `dist/IELTSWorkbench.app.dSYM`，并自动校验非空 DWARF、`dwarfdump --uuid` 与主二进制 UUID 一致以及非零 compile units。
-- 脚本同步完成资源与签名校验：复制 `IELTSWorkbench_IELTSWeb.bundle` 与 `IELTSWorkbench_IELTSViews.bundle` 至 `Contents/Resources/` 并确认包含 `KoolearnCaptureBridge.js` 与 `Geist` 字体、生成 `AppIcon.icns`、执行 ad-hoc 签名并通过 `codesign --verify --deep --strict`。
+- **Release 符号表归档（`--release`，默认）**：编译开启 `-Xswiftc -g`（同时保留 `-warnings-as-errors`、`-Osize`、`-cross-module-optimization`、`-dead_strip`），在执行 `strip -x` 前调用 `dsymutil` 将 DWARF 调试符号归档至 `dist/IELTSWorkbench.app.dSYM`，并自动校验非空 DWARF、`dwarfdump --uuid` 与主二进制 UUID 一致以及非零 compile units。
+- 脚本同步完成资源与签名校验：复制 `IELTSWorkbench_IELTSWeb.bundle` 与 `IELTSWorkbench_IELTSViews.bundle` 至 `Contents/Resources/` 并确认包含 `KoolearnCaptureBridge.js` 与 `Geist` 字体、生成 `AppIcon.icns`、附带 `IELTSWorkbench.entitlements` 执行代码签名并通过 `codesign --verify --deep --strict`。
 - 从非仓库目录启动位于 `dist/` 中的应用，验证 Bundle 相对路径仍能定位 `<repo-root>/data/ielts.db`：
 
 ```bash
@@ -189,13 +208,23 @@ app/.build/debug/ielts-cli obs-crash-reports [--limit 10] [--dir ~/Library/Logs/
 app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db \
   [--skill listening|reading|writing|speaking] \
   [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending] [--submitted]
+
+# 11. 只读校验备份文件完整性（PRAGMA quick_check、外键约束与 Schema 版本校验）
+app/.build/debug/ielts-cli db-verify-backup --backup data/backups/<snapshot>.db
+
+# 12. 只读校验 AGY 写库产物完整性（核查 review_json / analysis_json / evidence_anchor_json / review_drills / study_clips 紧凑 JSON 与对齐规则，存在错误返回非零退出码）
+app/.build/debug/ielts-cli agy-lint --db data/ielts.db
 ```
 
-### 6.2 写维护、复盘验收同步与离线草稿审计子命令
+### 6.2 写维护、本地备份、复盘验收同步与离线草稿审计子命令
 
-写维护与同步命令以读写模式打开目标数据库；执行正式库清理或大批量写回前建议先手工备份至 `data/backups/`：
+写维护与同步命令以读写模式打开目标数据库；执行正式库清理或大批量写回前建议先使用 `db-backup` 生成 WAL 安全快照至 `data/backups/`：
 
 ```bash
+# WAL 安全热备份（VACUUM INTO 单文件快照 + attachments 清单 + 滚动保留最近 N 份，默认保留 7 份）
+app/.build/debug/ielts-cli db-backup --db data/ielts.db [--out-dir data/backups] [--keep 7]
+app/.build/debug/ielts-cli db-verify-backup --backup data/backups/<snapshot>.db
+
 # 单事务校验并原子同步某条记录（log_id / writing_submission_id / speaking_session_id 或 target_type+record_id）的 review_drills
 # 默认按 (sort_order, speaking_turn_id, canonical_payload_signature) 保留已有通关与提交进度；仅 --reset-progress 时清零；--strict 校验失败整体回滚并输出 alignment_errors
 app/.build/debug/ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills.json [--strict] [--reset-progress]
@@ -226,10 +255,10 @@ cat /tmp/draft.json | app/.build/debug/ielts-cli obs-audit-draft [--db data/ielt
 [benchmark_perf.py](../../scripts/benchmark_perf.py) 在隔离临时合成库上运行 7 维度性能压测（启动、UI 响应、内存、CPU/并发、能耗/热状态、磁盘/WAL、稳定性），自动校验 `data/ielts.db` SHA-256 零变动，并在 JSON 顶层与 Markdown 报告顶部写入 `git_commit`、`git_branch`、`git_dirty`：
 
 ```bash
-# 1. 标准运行（默认落盘至 artifacts/<timestamp>-perf-bench/report.{json,md}）
+# 1. 标准运行（--mode quick 为快速 GUI 冒烟配置，默认落盘至 artifacts/<timestamp>-perf-bench/report.{json,md}）
 python3 scripts/benchmark_perf.py --mode quick --config release
-# 仅 CLI / 数据库层快速基准（无 GUI 依赖）：
-python3 scripts/benchmark_perf.py --mode cli-only --config release
+# 仅 CLI / 数据库层快速基准（无 GUI 依赖；可选 --seed-obs 注入真实分布 obs_* 行并压测 obs-slo/obs-summary/obs-prune）：
+python3 scripts/benchmark_perf.py --mode cli-only --config release --seed-obs
 
 # 2. 对照基线启用回归门禁（存在未忽略的 REGRESSED 项时退出码为 2）
 python3 scripts/benchmark_perf.py \
@@ -254,19 +283,21 @@ python3 scripts/benchmark_perf.py \
 
 说明：
 - `--output` / `--json-out` 与 `--markdown` / `--md-out` 互为别名；未传参时自动创建 `artifacts/<timestamp>-perf-bench/`。
+- `--seed-obs` 会在临时合成库中注入覆盖 5 张 `obs_*` 表的真实分布样本（含近期与超期记录），并自动对 `obs-slo`、`obs-summary` 与 `obs-prune` 做延迟基准采样。
+- 当 GUI 模式选中 `dist/IELTSWorkbench.app` 时，共享脚本层 [scripts/_common.py](../../scripts/_common.py) 会自动校验 `Info.plist` 中的 `IELTSGitSHA` 是否匹配当前 `git HEAD`；若已过期将快速报错提示重新打包，确需对旧包跑数时可显式传入 `--allow-stale`。
 - `--regression-ignore` 可重复传入，支持逗号分隔与 glob 通配符。
 - `--compare-live-obs` 仅在只读 URI 下统计真实库 `obs_perf_samples` 的 p50/p95 并输出对照表；若前后校验发现目标 DB 或 `-wal` SHA-256 变化，脚本直接返回退出码 `1`。
 
 ### 7.2 UI 视觉验收截图 (`scripts/capture_ui_screenshots.py`)
 
-[capture_ui_screenshots.py](../../scripts/capture_ui_screenshots.py) 自动将源库只读克隆至隔离临时目录（不触碰正式库），在亮/暗外观与多窗口尺寸下生成 PNG 与 `manifest.json`（内置 `git_commit`、`git_dirty` 与 `live_preflight` 诊断信息），默认输出至 `artifacts/<timestamp>-ui-capture/`。
+[capture_ui_screenshots.py](../../scripts/capture_ui_screenshots.py) 自动将源库只读克隆至隔离临时目录（不触碰正式库），在亮/暗外观与多窗口尺寸下生成 PNG 与 `manifest.json`（内置 `git_commit`、`git_dirty`、`binary_freshness` 与 `live_preflight` 诊断信息），默认输出至 `artifacts/<timestamp>-ui-capture/`。每张截图自动执行像素方差空白帧检测（纯白/纯黑/单色空白帧标记为 `blank_frame` 而非误报 `ok`），并在运行前校验 `dist/IELTSWorkbench.app` 的 `IELTSGitSHA` 新鲜度（可用 `--allow-stale` 显式放行）。
 
 两种运行模式职责明确区分：
-- **`batch` 模式（14 个原生离屏场景）**：`dashboard`、`review-listening`、`review-listening-cards`、`review-reading`、`review-reading-cards`、`review-writing`、`review-speaking`、`clips`、`clips-hover`、`clips-sprint`、`clips-sprint-revealed`、`menu-debug`、`menu-clips-scope`、`menu-practice-more`。无需屏幕录制权限，适合本地快速回归与无头终端；传入 `--mode batch --scenes all` 自动解析为上述 14 个场景；若在 `--mode batch` 下显式指定 live-only 场景，脚本前置报错并退出（退出码 `2`），避免 `0/N` 假成功。
-- **`live` / `auto` 模式（含 3 个 Web/浮层实窗场景）**：`practice`、`capture-sheet`、`clip-popover` 依赖真实 `WKWebView` 与系统 `screencapture`。执行 `live` 场景前，脚本自动运行内嵌 `window_probe.swift --preflight` 预检屏幕录制权限（`CGPreflightScreenCaptureAccess`）、GUI 会话、显示器与 `screencapture` 可用性；失败时在终端与 `manifest.json`（`live_preflight` / `error_category`）中按 `permission_denied`、`window_not_found`、`screencapture_failed` 明确分类。
+- **`batch` 模式（15 个原生离屏场景）**：`dashboard`、`settings`、`review-listening`、`review-listening-cards`、`review-reading`、`review-reading-cards`、`review-writing`、`review-speaking`、`clips`、`clips-hover`、`clips-sprint`、`clips-sprint-revealed`、`menu-debug`、`menu-clips-scope`、`menu-practice-more`。无需屏幕录制权限，适合本地快速回归与无头终端；传入 `--mode batch --scenes all` 自动解析为上述 15 个场景；若在 `--mode batch` 下显式指定 live-only 场景，脚本前置报错并退出（退出码 `2`），避免 `0/N` 假成功。
+- **`live` / `auto` 模式（含 3 个 Web/浮层实窗场景）**：`practice`、`capture-sheet`、`clip-popover` 依赖真实 `WKWebView` 与系统 `screencapture`。执行 `live` 场景前，脚本自动运行共享 `window_probe.swift --preflight` 预检屏幕录制权限（`CGPreflightScreenCaptureAccess`）、GUI 会话、显示器与 `screencapture` 可用性；失败时在终端与 `manifest.json`（`live_preflight` / `error_category`）中按 `permission_denied`、`window_not_found`、`screencapture_failed` 明确分类。
 
 ```bash
-# 1. 仅抓取全部 14 个原生离屏场景（无需录屏权限，默认归档于 artifacts/<timestamp>-ui-capture/）
+# 1. 仅抓取全部 15 个原生离屏场景（无需录屏权限，默认归档于 artifacts/<timestamp>-ui-capture/）
 python3 scripts/capture_ui_screenshots.py --mode batch --scenes all
 
 # 2. 抓取全量场景（原生走 batch，Web/浮层走 live 并自动执行 preflight 预检）
@@ -275,6 +306,18 @@ python3 scripts/capture_ui_screenshots.py --mode auto --scenes all --out-dir art
 # 3. 仅抓取特定场景或演练计划（--dry-run 不启动 App）
 python3 scripts/capture_ui_screenshots.py --mode live --scenes practice,capture-sheet
 python3 scripts/capture_ui_screenshots.py --mode auto --scenes all --dry-run
+```
+
+### 7.3 安全清理历史运行产物 (`scripts/prune_workspace.py`)
+
+[prune_workspace.py](../../scripts/prune_workspace.py) 默认以 `--dry-run` 只读预览模式运行，用于按保留份数清理过期的 `artifacts/` 历史运行目录（默认保留最新 5 份）、移除空 `work/` 子目录及失效的孤儿 `tests/__pycache__/*.pyc`，**严格内置护栏绝不触碰 `data/` 目录**：
+
+```bash
+# 仅预览可回收条目（默认 --dry-run）
+python3 scripts/prune_workspace.py --keep-artifacts 5
+
+# 确认无误后执行清理
+python3 scripts/prune_workspace.py --apply --keep-artifacts 5
 ```
 
 ---
