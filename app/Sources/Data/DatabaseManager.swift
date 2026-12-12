@@ -7119,15 +7119,19 @@ public final class DatabaseManager: @unchecked Sendable {
 
         return try performWriteTx(invalidating: [.writing, .dashboard], invalidateAttachments: true) { conn in
             // Step 1: Exact/normalized FP scoped by task_type across active + archived (D3 + NEW-4)
+            // Mutable Writing FPs (`:note:` reused by Koolearn saveUserNote, or `:hash:`) must still evaluate
+            // genuine retakes on graded rows, whereas immutable `:result:`/`:report:` (or legacy opaque FPs) stay bound to their attempt.
+            let fpLower = fp.lowercased()
+            let isMutableWritingFp = fpLower.hasPrefix("koolearn:writing:note:") || fpLower.hasPrefix("koolearn:writing:hash:")
             var matched: (id: Int64, attemptStatus: AttemptStatus, isSameAttemptKey: Bool)?
             if let exact = try findByExactOrNormalizedFingerprintUnlocked(
                 table: "writing_submissions", fingerprint: fp,
                 scopeColumn: "task_type", scopeValue: draft.taskType.rawValue,
                 preferredUnitKey: resolved.canonicalUnitKey, on: conn
             ) {
-                matched = (exact.id, exact.attemptStatus, true)
+                matched = (exact.id, exact.attemptStatus, !isMutableWritingFp)
             } else if let alias = try findAuthoritativeWritingAliasUnlocked(for: draft, on: conn) {
-                matched = (alias.id, alias.attemptStatus, true)
+                matched = (alias.id, alias.attemptStatus, !isMutableWritingFp)
             } else if let canonId = try findActiveCanonicalWritingSubmissionIdUnlocked(
                 taskType: draft.taskType, resolved: resolved, on: conn
             ) {
@@ -7148,6 +7152,13 @@ public final class DatabaseManager: @unchecked Sendable {
                     let inET = draft.essayText.trimmed, exET = ex.essayText.trimmed
                     let inCanon = Self.canonicalWritingComparisonText(inET)
                     let exCanon = Self.canonicalWritingComparisonText(exET)
+                    let inWords = draft.wordCount > 0
+                        ? draft.wordCount : inET.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
+                    let isTruncatedSnippet = !exCanon.isEmpty && exCanon.contains(inCanon) && inCanon.count < exCanon.count
+                    let isSubstantiveEssay = !inCanon.isEmpty && !isTruncatedSnippet && (
+                        (inCanon.count >= 80 && inCanon.count >= exCanon.count)
+                        || (inWords >= 25 && inCanon.count >= 120 && (exCanon.count < 200 || inCanon.count * 2 >= exCanon.count))
+                    )
                     let sameOrSubsetEssay = inCanon.isEmpty || exCanon.isEmpty || inCanon == exCanon
                         || (min(inCanon.count, exCanon.count) >= 40 && (inCanon.contains(exCanon) || exCanon.contains(inCanon)))
                     let inAuthKey = CaptureCanonicalIdentity.authoritativeRecordKey(
@@ -7158,8 +7169,9 @@ public final class DatabaseManager: @unchecked Sendable {
                         skill: .writing, taskType: draft.taskType
                     )
 
-                    // Genuine retake: materially different essay on graded row or distinct authoritative attempt!
-                    if !matched.isSameAttemptKey && !sameOrSubsetEssay && !inCanon.isEmpty && (hasAgyReview || hasDistinctAuthKey) {
+                    // Genuine retake: materially different SUBSTANTIVE essay on graded row or distinct authoritative attempt!
+                    // Degraded/truncated snippets (e.g. 20-char/3-word DOM noise) must NEVER archive a persisted essay.
+                    if !matched.isSameAttemptKey && !sameOrSubsetEssay && isSubstantiveEssay && (hasAgyReview || hasDistinctAuthKey) {
                         try conn.exec("UPDATE writing_submissions SET attempt_status = 'archived' WHERE id = ?;", ex.id)
                     } else {
                         var (testName, prompt, essay, wordCount, durationSec) = (
@@ -7175,11 +7187,8 @@ public final class DatabaseManager: @unchecked Sendable {
                             } else if !inPT.isEmpty && inPT.count >= exPT.count {
                                 prompt = draft.promptText
                             }
-                            let inWords = draft.wordCount > 0
-                                ? draft.wordCount : inET.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).count
                             // D3: Never overwrite a fuller essay with a degraded/truncated snippet (e.g. 20-char capture or substring),
                             // while still allowing genuine substantial ungraded revisions (e.g. tightening 280 words -> 240 words).
-                            let isTruncatedSnippet = !exCanon.isEmpty && exCanon.contains(inCanon) && inCanon.count < exCanon.count
                             let isSubstantialUngradedRevision = !isTruncatedSnippet
                                 && inWords >= 25 && inCanon.count >= 120
                                 && (exCanon.count < 200 || inCanon.count * 2 >= exCanon.count)
@@ -7455,11 +7464,14 @@ public final class DatabaseManager: @unchecked Sendable {
 
         return try performWriteTx(invalidating: [.speaking, .dashboard], invalidateAttachments: true) { conn in
             // Step 1 & 2: Exact FP & Authoritative Alias across active + archived (NEW-4)
+            // Entity-scoped Speaking FPs (`q:<id>` / `part23:<id>`) are NOT immutable attempt IDs, so exact matches on
+            // them must still evaluate `isSpeakingGenuineRetake` when a graded session is retaken with new audio.
+            let isAuthoritativeSpeakingAttempt = CaptureCanonicalIdentity.isAuthoritativeFingerprint(fp, skill: .speaking)
             var matched: (id: Int64, attemptStatus: AttemptStatus, isSameAttemptKey: Bool, isCrossSessionAudioDup: Bool)?
             if let exact = try findByExactOrNormalizedFingerprintUnlocked(
                 table: "speaking_sessions", fingerprint: fp, on: conn
             ) {
-                matched = (exact.id, exact.attemptStatus, true, false)
+                matched = (exact.id, exact.attemptStatus, isAuthoritativeSpeakingAttempt, false)
             } else if let alias = try findAuthoritativeSpeakingAliasUnlocked(for: draft, on: conn) {
                 matched = (alias.id, alias.attemptStatus, true, false)
             } else if let canon = try findActiveCanonicalSpeakingSessionUnlocked(resolved: resolved, on: conn) {

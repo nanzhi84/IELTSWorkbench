@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -943,16 +942,235 @@ struct GuardsProbe {{
             assert conn.execute("SELECT id, attempt_status FROM writing_submissions ORDER BY id;").fetchall() == [(1, "active"), (2, "archived")]
             assert conn.execute("SELECT id, attempt_status FROM speaking_sessions ORDER BY id;").fetchall() == [(1, "active"), (2, "archived")]
 
-        # If local data/ielts.db exists, test migrating a TEMPORARY COPY while asserting prod DB SHA-256 is untouched!
+        # Verify WAL-safe read-only SQLite backup + read-write migration trigger before read-only db-health!
+        # (Explicitly tested on a live-WAL v12 copy even when gitignored data/ielts.db is absent in worktrees.)
+        wal_v12_src = tmp_path / "wal_v12_source.db"
+        init_db(wal_v12_src)
+        with open_conn(wal_v12_src) as wconn:
+            wconn.execute("PRAGMA journal_mode = WAL;")
+            wconn.execute("PRAGMA wal_autocheckpoint = 0;")
+            wconn.execute("UPDATE settings SET value = '12.0' WHERE key = 'schema_version';")
+            wconn.execute("PRAGMA user_version = 1200;")
+            wconn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, capture_fingerprint) "
+                "VALUES ('2026-12-08', 'listening', '剑16 Test 1 Part 1', 9, 'koolearn:listening:result:501');"
+            )
+            wconn.commit()
+        tmp_wal_copy = tmp_path / "wal_v12_backup.db"
+        with sqlite3.connect(f"file:{wal_v12_src}?mode=ro", uri=True) as src_c, sqlite3.connect(str(tmp_wal_copy)) as dst_c:
+            src_c.backup(dst_c)
+        # Read-only db-health before read-write migration must still see v1200 without mutating
+        pre_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
+        assert pre_health["user_version"] == 1200
+        # Trigger read-write migration via practice-logs, then verify db-health & obs-audit
+        wal_logs = run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_wal_copy)
+        assert len(wal_logs["logs"]) == 1
+        post_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
+        assert post_health["user_version"] == 1300 and post_health["schema_version"] == "13.0"
+        assert post_health["quick_check_ok"] is True and post_health["foreign_key_violations"] == 0
+        post_audit = run_cli_json(["obs-audit"], db_path=tmp_wal_copy)
+        assert post_audit["duplicate_active_canonical_count"] == 0
+
+        # If local data/ielts.db exists, snapshot via WAL-safe read-only SQLite backup and trigger read-write migration on the copy!
         if PROD_DB.exists():
             prod_sha_before = _sha256(PROD_DB)
             tmp_live = tmp_path / "live_copy.db"
-            shutil.copy2(PROD_DB, tmp_live)
+            with sqlite3.connect(f"file:{PROD_DB}?mode=ro", uri=True) as src_conn, sqlite3.connect(str(tmp_live)) as dst_conn:
+                src_conn.backup(dst_conn)
+            # Trigger read-write v12 -> v13 migration on tmp_live before read-only db-health / obs-audit
+            run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_live)
             live_health = run_cli_json(["db-health"], db_path=tmp_live)
-            assert live_health["user_version"] == 1300 and live_health["quick_check_ok"] is True
+            assert live_health["user_version"] == 1300 and live_health["schema_version"] == "13.0"
+            assert live_health["quick_check_ok"] is True and live_health["foreign_key_violations"] == 0
             live_audit = run_cli_json(["obs-audit"], db_path=tmp_live)
             assert live_audit["duplicate_active_canonical_count"] == 0
             assert _sha256(PROD_DB) == prod_sha_before, "data/ielts.db must NEVER be mutated!"
+
+    def test_graded_writing_and_speaking_retakes_archive_cleanly_while_degraded_snippets_never_archive(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "graded_retake_safety.db"
+        init_db(db_path)
+
+        swift_code = f"""
+import Foundation
+import IELTSData
+import IELTSWeb
+import IELTSViews
+import SQLite3
+
+@main
+struct GradedRetakeSafetyProbe {{
+    static func execSQL(_ dbPath: String, _ sql: String) {{
+        var conn: OpaquePointer?
+        precondition(sqlite3_open(dbPath, &conn) == SQLITE_OK)
+        defer {{ sqlite3_close(conn) }}
+        precondition(sqlite3_exec(conn, sql, nil, nil, nil) == SQLITE_OK, "SQL failed: \\(sql)")
+    }}
+
+    @MainActor
+    static func main() async throws {{
+        let dbPath = {json.dumps(str(db_path))}
+        let db = try DatabaseManager(path: dbPath)
+        let noteFp = "koolearn:writing:note:55601:task2"
+        let essayOriginal = String(repeating: "Original well-structured paragraph discussing public transit investment and urban density. ", count: 22)
+        let essayRetake = String(repeating: "Completely rewritten retake essay analyzing municipal rail networks, cycling corridors, and air quality. ", count: 20)
+
+        // 1. Save Writing Task 2 under Koolearn's reused mutable :note: FP, then grade it
+        let wOrig = CapturedWritingDraft(
+            taskType: .task2, testName: "剑16 Test 2 Task 2",
+            promptText: "Discuss public transit investment.", essayText: essayOriginal,
+            wordCount: 242, durationSec: 2100, captureFingerprint: noteFp,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/write/answer/?id=4193"
+        )
+        let wOrigId = try db.saveCaptureDraft(.writing(wOrig))
+        execSQL(dbPath, "UPDATE writing_submissions SET status='graded', band_overall=7.0, tr_score=7.0, cc_score=7.0, lr_score=7.0, gra_score=7.0, review_json='{{\\"verdict\\":\\"keep_orig\\"}}' WHERE id=\\(wOrigId);")
+
+        // (2a) Degraded 20-char / 3-word non-substring DOM noise arriving via drifted hash OR distinct note ID MUST NEVER archive graded essay!
+        for (badFp, badUrl) in [
+            ("koolearn:writing:hash:deadbeef00001111:task2", "https://liuxue.koolearn.com/ielts/write/result/?id=4193"),
+            ("koolearn:writing:note:99999:task2", "https://liuxue.koolearn.com/ielts/write/result/?id=4193&writingNoteId=99999"),
+        ] {{
+            let degraded = CapturedWritingDraft(
+                taskType: .task2, testName: "剑16 Test 2 Task 2",
+                promptText: "Discuss public transit investment.", essayText: "Broken DOM noise!",
+                wordCount: 3, durationSec: 60, captureFingerprint: badFp, sourceUrl: badUrl
+            )
+            let savedBadId = try db.saveCaptureDraft(.writing(degraded))
+            precondition(savedBadId == wOrigId, "Degraded snippet must NOT archive graded essay (got \\(savedBadId) vs \\(wOrigId))")
+            let stillActive = try db.fetchWritingSubmissions()
+            precondition(stillActive.count == 1 && stillActive[0].id == wOrigId && stillActive[0].status == .graded && stillActive[0].bandOverall == 7.0)
+        }}
+
+        // (2b) Reused Koolearn :note: ID retake on graded Writing with a substantive new essay archives graded row & activates new row!
+        let wRetake = CapturedWritingDraft(
+            taskType: .task2, testName: "剑16 Test 2 Task 2",
+            promptText: "Discuss public transit investment.", essayText: essayRetake,
+            wordCount: 240, durationSec: 2200, captureFingerprint: noteFp,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/write/answer/?id=4193"
+        )
+        let richBeforeWRetake = try db.fetchPersistedCaptureRichness(forFingerprint: noteFp, fallbackDraft: .writing(wRetake))
+        precondition(PracticeStudioView.shouldPresentAgainstPersisted(richBeforeWRetake, draft: .writing(wRetake), attachmentStore: db.attachmentStore))
+        let wRetakeId = try db.saveCaptureDraft(.writing(wRetake))
+        precondition(wRetakeId != wOrigId, "Substantive retake under reused :note: FP on graded row must archive old row and insert new active row")
+        let activeWriting = try db.fetchWritingSubmissions()
+        let allWriting = try db.fetchWritingSubmissions(includeArchived: true)
+        precondition(activeWriting.count == 1 && activeWriting[0].id == wRetakeId && activeWriting[0].essayText == essayRetake)
+        let archivedOrig = allWriting.first(where: {{ $0.id == wOrigId }})!
+        precondition(archivedOrig.attemptStatus == .archived && archivedOrig.status == .graded && archivedOrig.bandOverall == 7.0 && archivedOrig.essayText == essayOriginal)
+
+        // Subsequent revisit with the new active retake's essay suppresses cleanly (active-first ordering!)
+        let richAfterWRetake = try db.fetchPersistedCaptureRichness(forFingerprint: noteFp, fallbackDraft: .writing(wRetake))
+        precondition(richAfterWRetake?.matchedRecordId == wRetakeId && richAfterWRetake?.isArchivedMatch == false)
+        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(richAfterWRetake, draft: .writing(wRetake), attachmentStore: db.attachmentStore))
+
+        // (3) Graded Speaking practice retake on deterministic entity FP `koolearn:speaking:q:4179`
+        let spFp = "koolearn:speaking:q:4179"
+        let oldAudioRel = "attachments/audio/sp_orig_q1.mp3"
+        let newAudioRel = "attachments/audio/sp_retake_q1.mp3"
+        let baseDir = URL(fileURLWithPath: dbPath).deletingLastPathComponent()
+        for rel in [oldAudioRel, newAudioRel] {{
+            let full = baseDir.appendingPathComponent(rel)
+            try FileManager.default.createDirectory(at: full.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("ID3\\u{{03}}\\u{{00}}".utf8).write(to: full)
+        }}
+
+        let spOrig = CapturedSpeakingDraft(
+            topicTitle: "剑16 Test 1 Part 1 · Work or study", partScope: "part1", practicedDate: "2026-12-08",
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3", questionAudioLocalPath: oldAudioRel,
+                    userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796700000001.mp3",
+                    userAudioLocalPath: oldAudioRel, userAudioDurationSec: 28.0
+                ),
+            ],
+            captureFingerprint: spFp, sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer?id=4179"
+        )
+        let spOrigId = try db.saveCaptureDraft(.speaking(spOrig))
+        execSQL(dbPath, "UPDATE speaking_sessions SET status='graded', band_overall=6.5, fc_score=6.5, lr_score=6.5, gra_score=6.5, p_score=6.5, review_json='{{\\"verdict\\":\\"keep_sp\\"}}' WHERE id=\\(spOrigId);")
+        execSQL(dbPath, "UPDATE speaking_turns SET user_transcript='Original graded transcript', analysis_json='{{\\"summary\\":\\"Q1 graded\\"}}' WHERE session_id=\\(spOrigId);")
+
+        // Same-audio revisit on graded `koolearn:speaking:q:4179` must NOT archive or wipe graded turns
+        let spSameId = try db.saveCaptureDraft(.speaking(spOrig))
+        precondition(spSameId == spOrigId, "Same-audio revisit on graded speaking session must keep spOrigId")
+        let turnsAfterSame = try db.fetchSpeakingTurns(sessionId: spOrigId)
+        precondition(turnsAfterSame.count == 1 && turnsAfterSame[0].userTranscript == "Original graded transcript")
+
+        // Brand-new recording on same entity FP `koolearn:speaking:q:4179` MUST archive graded session and save new active retake!
+        let spRetake = CapturedSpeakingDraft(
+            topicTitle: "剑16 Test 1 Part 1 · Work or study", partScope: "part1", practicedDate: "2026-12-12",
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "ielts--c16_ky_t1_p1__1",
+                    examinerQuestion: "Who do you spend most of your time studying with?",
+                    questionAudioUrl: "https://daxue-oss.koocdn.com/q1.mp3", questionAudioLocalPath: newAudioRel,
+                    userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website/2026/12/12/ieltsRecord_1797100000999.mp3",
+                    userAudioLocalPath: newAudioRel, userAudioDurationSec: 31.0
+                ),
+            ],
+            captureFingerprint: spFp, sourceUrl: "https://liuxue.koolearn.com/ielts/speak/answer?id=4179"
+        )
+        let richBeforeSpRetake = try db.fetchPersistedCaptureRichness(forFingerprint: spFp, fallbackDraft: .speaking(spRetake))
+        precondition(PracticeStudioView.shouldPresentAgainstPersisted(richBeforeSpRetake, draft: .speaking(spRetake), attachmentStore: db.attachmentStore))
+        let spRetakeId = try db.saveCaptureDraft(.speaking(spRetake))
+        precondition(spRetakeId != spOrigId, "Genuine retake with new audio on graded koolearn:speaking:q:4179 must archive old session and create new active session!")
+
+        let activeSp = try db.fetchSpeakingSessions()
+        let allSp = try db.fetchSpeakingSessions(includeArchived: true)
+        precondition(activeSp.count == 1 && activeSp[0].id == spRetakeId, "Strictly 1 active speaking session expected")
+        let archivedSp = allSp.first(where: {{ $0.id == spOrigId }})!
+        precondition(archivedSp.attemptStatus == .archived && archivedSp.status == .graded && archivedSp.bandOverall == 6.5)
+        let archivedTurns = try db.fetchSpeakingTurns(sessionId: spOrigId)
+        precondition(archivedTurns.count == 1 && archivedTurns[0].userTranscript == "Original graded transcript", "Archived graded speaking turns must remain 100% intact")
+        let activeTurns = try db.fetchSpeakingTurns(sessionId: spRetakeId)
+        precondition(activeTurns.count == 1 && activeTurns[0].userAudioUrl.contains("1797100000999"), "Active retake must persist the new recording!")
+
+        // Revisit after retake save must suppress cleanly (no infinite toast loop!)
+        let richAfterSpRetake = try db.fetchPersistedCaptureRichness(forFingerprint: spFp, fallbackDraft: .speaking(spRetake))
+        precondition(richAfterSpRetake?.matchedRecordId == spRetakeId && richAfterSpRetake?.isArchivedMatch == false)
+        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(richAfterSpRetake, draft: .speaking(spRetake), attachmentStore: db.attachmentStore))
+
+        // NEW-4: Archived immutable Speaking :result: attempt still suppresses with .archivedAttempt
+        let spImmOld = CapturedSpeakingDraft(
+            topicTitle: "剑17 Test 1 Part 2", partScope: "part2", practicedDate: "2026-12-08",
+            questions: [CapturedSpeakingQuestionDraft(
+                part: 2, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p2",
+                examinerQuestion: "Describe a park.",
+                userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website/2026/12/08/ieltsRecord_1796700000501.mp3",
+                userAudioLocalPath: oldAudioRel
+            )],
+            captureFingerprint: "koolearn:speaking:result:88501", sourceUrl: "https://liuxue.koolearn.com/ielts/speak/result?test=88501"
+        )
+        let spImmOldId = try db.saveCaptureDraft(.speaking(spImmOld))
+        execSQL(dbPath, "UPDATE speaking_sessions SET status='graded', band_overall=7.0 WHERE id=\\(spImmOldId);")
+        let spImmNew = CapturedSpeakingDraft(
+            topicTitle: "剑17 Test 1 Part 2", partScope: "part2", practicedDate: "2026-12-10",
+            questions: [CapturedSpeakingQuestionDraft(
+                part: 2, turnOrder: 1, sourceQuestionKey: "ielts--c17_ky_t1_p2",
+                examinerQuestion: "Describe a park.",
+                userAudioUrl: "https://daxue-cos.koocdn.com/chuguo/website/2026/12/10/ieltsRecord_1796900000502.mp3",
+                userAudioLocalPath: newAudioRel
+            )],
+            captureFingerprint: "koolearn:speaking:result:88502", sourceUrl: "https://liuxue.koolearn.com/ielts/speak/result?test=88502"
+        )
+        let spImmNewId = try db.saveCaptureDraft(.speaking(spImmNew))
+        precondition(spImmNewId != spImmOldId)
+        let archivedImmRich = try db.fetchPersistedCaptureRichness(forFingerprint: spImmOld.captureFingerprint, fallbackDraft: .speaking(spImmOld))
+        precondition(archivedImmRich?.dedupMatchKind == .archivedAttempt && archivedImmRich?.isArchivedMatch == true)
+        precondition(!PracticeStudioView.shouldPresentAgainstPersisted(archivedImmRich, draft: .speaking(spImmOld), attachmentStore: db.attachmentStore))
+        let revisitImmId = try db.saveCaptureDraft(.speaking(spImmOld))
+        precondition(revisitImmId == spImmOldId, "Archived immutable speaking result must never resurrect")
+        print("OK")
+    }}
+}}
+"""
+        out = compile_and_run_swift(
+            tmp_path, "graded_retake_safety_probe", swift_code,
+            modules=("IELTSViews", "IELTSWeb", "IELTSData"), frameworks=UI_FRAMEWORKS, parse_as_library=True,
+        )
+        assert out.strip() == "OK"
 
 
 class TestColdRestartE2EDedupAndRouteScopedReload:
