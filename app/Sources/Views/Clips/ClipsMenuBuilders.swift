@@ -25,10 +25,6 @@ struct ClipsScopeMenuPlan: Equatable, Sendable {
 
 enum ClipsScopeMenuBuilder {
     static let bookHierarchyThreshold = 12
-    private static let cambridgeBookRegex = try? NSRegularExpression(
-        pattern: #"^(?:剑(?:桥)?(?:雅(?:思)?)?\s*(\d+)|[Cc](\d+))(?:\s+(.*))?$"#
-    )
-    private static let namedSeriesRegex = try? NSRegularExpression(pattern: #"^(雅思真经|真经|雅思模考|模考)(?:\s+(.*))?$"#)
 
     private struct PlanCacheKey: Hashable {
         let totalCount: Int
@@ -109,7 +105,7 @@ enum ClipsScopeMenuBuilder {
         for bucket in buckets {
             let (key, title): (String, String) = bucket.isUnclassified
                 ? (StudyClipSourceOrganizer.unclassifiedDisplayName, bucket.displayName)
-                : (extractBookTitle(from: bucket.displayName) ?? ("其他来源", bucket.displayName))
+                : (extractBookTitle(from: bucket.displayName, skill: skill) ?? ("其他来源", bucket.displayName))
             if entriesByKey[key] == nil { orderedKeys.append(key) }
             entriesByKey[key, default: []].append((bucket, title))
         }
@@ -127,21 +123,31 @@ enum ClipsScopeMenuBuilder {
         }
     }
 
-    private static func extractBookTitle(from displayName: String) -> (String, String)? {
+    private static func extractBookTitle(from displayName: String, skill: Skill) -> (String, String)? {
         let trimmed = displayName.dsTrimmed
         guard !trimmed.isEmpty else { return nil }
-        let fullRange = NSRange(trimmed.startIndex..., in: trimmed)
-        func leafTitle(_ match: NSTextCheckingResult, group: Int) -> String {
-            let r = match.range(at: group)
-            guard r.location != NSNotFound, let sr = Range(r, in: trimmed) else { return trimmed }
-            return String(trimmed[sr]).dsNonEmpty ?? trimmed
-        }
-        if let m = cambridgeBookRegex?.firstMatch(in: trimmed, range: fullRange) {
-            let nr = m.range(at: 1).location != NSNotFound ? m.range(at: 1) : m.range(at: 2)
-            if let sr = Range(nr, in: trimmed) { return ("剑\(trimmed[sr])", leafTitle(m, group: 3)) }
-        }
-        if let m = namedSeriesRegex?.firstMatch(in: trimmed, range: fullRange), let sr = Range(m.range(at: 1), in: trimmed) {
-            return (trimmed[sr].contains("真经") ? "雅思真经" : "雅思模考", leafTitle(m, group: 2))
+        let formatted = StudyClipSourceOrganizer.formatDisplayName(for: trimmed)
+        let parsed = CanonicalTestIdentity.parseTestHeader(
+            from: formatted, skill: skill, allowWritingTaskStrip: skill == .writing
+        )
+        guard let rawBook = parsed.canonicalBookOrSeriesTitle?.dsNonEmpty else { return nil }
+        let groupTitle = (rawBook == "真经") ? "雅思真经" : rawBook
+        let leafTitle = stripLeadingGroupTitle(rawBook: rawBook, displayGroupTitle: groupTitle, from: formatted)
+            ?? stripLeadingGroupTitle(rawBook: rawBook, displayGroupTitle: groupTitle, from: trimmed)
+            ?? formatted
+        return (groupTitle, leafTitle)
+    }
+
+    private static func stripLeadingGroupTitle(rawBook: String, displayGroupTitle: String, from candidate: String) -> String? {
+        let clean = candidate.dsTrimmed
+        guard !clean.isEmpty else { return nil }
+        var prefixes: [String] = [displayGroupTitle]
+        if rawBook != displayGroupTitle { prefixes.append(rawBook) }
+        if rawBook == "真经" { prefixes.append(contentsOf: ["雅思真经", "真经"]) }
+        let separators = CharacterSet(charactersIn: " \t-_/·|:：—–")
+        for prefix in prefixes where clean.range(of: prefix, options: [.anchored, .caseInsensitive]) != nil {
+            let remainder = String(clean.dropFirst(prefix.count)).trimmingCharacters(in: separators)
+            if !remainder.isEmpty { return remainder }
         }
         return nil
     }

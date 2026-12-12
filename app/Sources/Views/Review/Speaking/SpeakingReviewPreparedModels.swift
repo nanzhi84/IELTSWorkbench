@@ -3,21 +3,16 @@ import IELTSData
 import NaturalLanguage
 
 enum SpeakingDisplayFormatting {
-    private static let partLabels: [String: String] = [
-        "part1": "Part 1", "p1": "Part 1", "part2": "Part 2", "p2": "Part 2", "part3": "Part 3", "p3": "Part 3",
-        "part1_2": "Part 1 & 2", "part1-2": "Part 1 & 2", "part12": "Part 1 & 2", "p1_2": "Part 1 & 2", "p12": "Part 1 & 2",
-        "part2_3": "Part 2 & 3", "part2-3": "Part 2 & 3", "part23": "Part 2 & 3", "p2_3": "Part 2 & 3", "p23": "Part 2 & 3",
-        "part1_3": "Part 1 & 3", "part13": "Part 1 & 3", "p1_3": "Part 1 & 3", "p13": "Part 1 & 3",
-        "full": "Part 1–3", "all": "Part 1–3", "part1_2_3": "Part 1–3", "part1-3": "Part 1–3",
-    ]
     private static let criterionTitles: [String: String] = [
         "FC": "流利度与连贯性", "LR": "词汇资源", "GRA": "语法多样性与准确性",
         "P": "发音", "PRON": "发音", "PRONUNCIATION": "发音",
     ]
 
-    static func partScopeLabel(_ raw: String) -> String {
-        guard let trimmed = raw.dsNonEmpty else { return "" }
-        return partLabels[trimmed.lowercased()] ?? trimmed
+    static func partScopeLabel(_ raw: String, coveredParts: Set<Int> = []) -> String {
+        if let label = CanonicalTestIdentity.speakingPartLabel(for: raw, coveredParts: coveredParts) {
+            return label
+        }
+        return raw.dsTrimmed
     }
 
     static func criterionDisplayTitle(for criterion: ReviewCriterionFeedback) -> String {
@@ -110,11 +105,47 @@ struct PreparedSpeakingTurn: Identifiable, Equatable, Sendable {
 
     func audioAsset(for kind: SpeakingAudioTrackKind) -> SpeakingAudioAsset? { audioAssets[kind] }
 
+    private struct TurnDedupKey: Hashable {
+        let part: Int
+        let mergeKey: String
+    }
+
+    private static func turnRichnessRank(_ turn: SpeakingTurn) -> (Int, Int, Int, Int64) {
+        let analysisTrim = turn.analysisJSON.dsTrimmed
+        let hasAnalysis = (!analysisTrim.isEmpty && analysisTrim != "{}") ? 1 : 0
+        let hasTranscript = turn.userTranscript.dsTrimmed.isEmpty ? 0 : 1
+        let hasLocalAudio = turn.userAudioLocalPath.dsTrimmed.isEmpty ? 0 : 1
+        let hasAnyAudio = turn.hasUserAudio ? 1 : 0
+        let primary = hasAnalysis * 1000 + hasTranscript * 200 + hasLocalAudio * 50 + hasAnyAudio * 20
+        let textLen = turn.examinerQuestion.dsTrimmed.count + turn.modelAnswerText.dsTrimmed.count
+        return (primary, textLen, turn.userTranscript.count + analysisTrim.count, turn.id)
+    }
+
+    private static func deduplicateTurns(_ rawTurns: [SpeakingTurn]) -> [SpeakingTurn] {
+        guard rawTurns.count > 1 else { return rawTurns }
+        var winnerByKey: [TurnDedupKey: SpeakingTurn] = [:]
+        var keyOrder: [TurnDedupKey] = []
+        winnerByKey.reserveCapacity(rawTurns.count)
+        keyOrder.reserveCapacity(rawTurns.count)
+        for turn in rawTurns {
+            let key = TurnDedupKey(part: turn.part, mergeKey: turn.normalizedMergeKey)
+            if let existing = winnerByKey[key] {
+                if turnRichnessRank(turn) > turnRichnessRank(existing) {
+                    winnerByKey[key] = turn
+                }
+            } else {
+                winnerByKey[key] = turn
+                keyOrder.append(key)
+            }
+        }
+        return keyOrder.compactMap { winnerByKey[$0] }
+    }
+
     static func buildSessionTurns(
         from rawTurns: [SpeakingTurn], attachmentStore: AttachmentStore
     ) async -> PreparedSpeakingSessionTurns {
         guard !rawTurns.isEmpty else { return .empty }
-        let sortedTurns = rawTurns.sorted { ($0.part, $0.turnOrder, $0.id) < ($1.part, $1.turnOrder, $1.id) }
+        let sortedTurns = deduplicateTurns(rawTurns).sorted { ($0.part, $0.turnOrder, $0.id) < ($1.part, $1.turnOrder, $1.id) }
         let orderedTurns = await withTaskGroup(of: (Int, PreparedSpeakingTurn).self) { group in
             for (idx, turn) in sortedTurns.enumerated() {
                 group.addTask { (idx, await PreparedSpeakingTurn.build(from: turn, attachmentStore: attachmentStore)) }

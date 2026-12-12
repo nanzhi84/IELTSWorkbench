@@ -40,6 +40,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.session.id == rhs.session.id && lhs.session.topicTitle == rhs.session.topicTitle
+            && lhs.session.partScope == rhs.session.partScope
             && lhs.session.status == rhs.session.status && lhs.dataEpoch == rhs.dataEpoch
             && lhs.isLoadingInitial == rhs.isLoadingInitial && lhs.activeTurn?.id == rhs.activeTurn?.id
             && lhs.recordedTurnCount == rhs.recordedTurnCount && lhs.totalTurnCount == rhs.totalTurnCount

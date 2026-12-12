@@ -128,10 +128,39 @@ struct ListeningReviewView: View {
         state.selectedQuestionId.flatMap { renderModel.questionsById[$0] } ?? filteredQuestions.first
     }
 
+    private var missingTranscriptPart: Int? {
+        guard !renderModel.usesCombinedSingleFile else { return nil }
+        let hasPartedMaterials = renderModel.materials.contains { $0.part > 0 }
+        if let qPart = selectedQuestion?.part, qPart > 0, hasPartedMaterials {
+            if !renderModel.materials.contains(where: { $0.part == qPart && $0.hasContentBlocks }) {
+                return qPart
+            }
+        }
+        if renderModel.materials.count > 1, audio.activePart > 0,
+           (renderModel.scopes[audio.activePart]?.entries.isEmpty ?? true)
+        {
+            return audio.activePart
+        }
+        return nil
+    }
+
     private var activeScope: TranscriptScope {
-        if renderModel.usesCombinedSingleFile || renderModel.materials.count <= 1 { return renderModel.scopes[0] ?? .empty }
-        return renderModel.scopes[audio.activePart]
-            ?? renderModel.materials.first.flatMap { renderModel.scopes[$0.part] } ?? .empty
+        if renderModel.usesCombinedSingleFile { return renderModel.scopes[0] ?? .empty }
+        let hasPartedMaterials = renderModel.materials.contains { $0.part > 0 }
+        if let qPart = selectedQuestion?.part, qPart > 0, hasPartedMaterials,
+           !renderModel.materials.contains(where: { $0.part == qPart })
+        {
+            return .empty
+        }
+        if renderModel.materials.count <= 1 {
+            if let only = renderModel.materials.first, let qPart = selectedQuestion?.part,
+               qPart > 0, only.part > 0, only.part != qPart
+            {
+                return .empty
+            }
+            return renderModel.scopes[0] ?? .empty
+        }
+        return renderModel.scopes[audio.activePart] ?? .empty
     }
 
     private var transcriptOnlyPartBinding: Binding<AudioPartSegment> {
@@ -294,7 +323,15 @@ struct ListeningReviewView: View {
             }
 
             if entries.isEmpty {
-                DSEmptyState("暂无原文").frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
+                let missingPart = missingTranscriptPart
+                DSEmptyState(
+                    missingPart.map { "Part \($0) 暂缺原文脚本" } ?? "暂无原文",
+                    detail: missingPart != nil ? "本次记录未包含该部分的听力脚本，可重新抓取结果页补全素材。" : nil,
+                    icon: .infoCircle3,
+                    layout: .compact
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(DS.Color.canvas)
             } else {
                 let recordClick: (String, Int, String, [String: String]) -> Void = { entityId, part, action, extra in
                     var meta = ["skill": "listening", "log_id": "\(log.id)", "part": "\(part)", "action": action]
@@ -350,7 +387,15 @@ struct ListeningReviewView: View {
     ) -> ResolvedTranscriptEntry? {
         guard !entries.isEmpty else { return nil }
         let partEntries = entries.filter { $0.part == item.part }
-        let pool = partEntries.isEmpty ? entries : partEntries
+        let hasPartedEntries = entries.contains { $0.part > 0 }
+        let pool: [ResolvedTranscriptEntry]
+        if !partEntries.isEmpty {
+            pool = partEntries
+        } else if item.part > 0 && hasPartedEntries {
+            return nil
+        } else {
+            pool = entries
+        }
         if let hit = matchByTextOrId(
             for: item, anchor: anchor, in: pool,
             idMatch: { $0.block.id.caseInsensitiveCompare($1) == .orderedSame || $0.surfaceId.caseInsensitiveCompare($1) == .orderedSame },
@@ -368,7 +413,8 @@ struct ListeningReviewView: View {
         for item: QuestionItem, anchor: EvidenceAnchor?, materials: [PracticeMaterial]
     ) -> Double? {
         if let explicit = anchor?.audioStartSec, explicit.isFinite, explicit >= 0 { return explicit }
-        guard let blocks = (materials.first { $0.part == item.part } ?? materials.first)?.contentBlocks, !blocks.isEmpty else { return nil }
+        let matchedMaterial = materials.first { $0.part == item.part } ?? (item.part <= 0 ? materials.first : nil)
+        guard let blocks = matchedMaterial?.contentBlocks, !blocks.isEmpty else { return nil }
         return matchByTextOrId(
             for: item, anchor: anchor, in: blocks,
             idMatch: { $0.id.caseInsensitiveCompare($1) == .orderedSame }, textOf: \.text,

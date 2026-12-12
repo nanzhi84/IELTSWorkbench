@@ -15,8 +15,9 @@
    - 关联多表写回（如 `practice_logs` + `practice_materials` + `question_items`、`speaking_sessions` + `speaking_turns`）必须在单个 SQLite 事务内提交。
    - 严禁篡改历史原始作答（`user_answer`、`correct_answer`、`is_correct`、`is_guessed`）或伪造练习记录；深度归因只写入 `agy_error_type`、`agy_diagnosis` 与 `evidence_anchor_json`，保留 `auto_error_type` 原始初筛值。
    - 读写同源词句表 `study_clips` 时，严禁篡改原始语境原句（`context_sentence`）、划选片段（`selected_text`）及高亮偏移（`highlight_start`、`highlight_end`）；`note` 为用户独享的「我的备注」（AGY 仅可只读参考，**严禁**覆写或清空），`meaning` 为 AGY `SOP 6` 专属的「语境释义与考点」，`priority` 为词句备考权重（`0` 未标 / `1` 低频背景 / `2` 中频常考 / `3` 高频必背）。`SOP 6` 补释与标权**仅更新 `meaning`、`priority` 与 `updated_at`**（严禁改动 `note`、`selected_text`、`context_sentence`、`highlight_start`、`highlight_end`、`is_mastered`、`recall_streak` 与 `last_recalled_at`，既有非空 `meaning` 保持原样不改写）；达标标记掌握时同步写入 `is_mastered = 1`、`mastered_at`、`recall_streak = 3`、`last_recalled_at` 与 `updated_at`。
-   - 写入四科复盘验收表 `review_drills`（现行 Schema v12.0，`PRAGMA user_version = 1200`）时严格执行**读写分离与原子闭环**：AGY 仅通过 `ielts-cli review-drills-sync --strict` 或 `writing-review-update` / `speaking-review-update` 顶层 `review_drills` 写入题目定义字段；口语复述验收（`spoken_retell`）由用户在 App 内纯本地录制并提交 `.m4a` 音频后，经用户手动触发 AGY 实听录音并调用 `ielts-cli review-drills-grade` 原子回写 `user_transcript`、`agy_feedback` 与 `passed`。严禁手动伪造或清空听/读/写填空通关状态（`review_status = 'passed'`），严禁未听真实本地音频就编造口语复述转写或批改结果，亦严禁修改任何原始作答或既有批改 JSON。
-   - **Schema v12.0 紧凑 JSON 与单一真相契约**：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`）；`practice_logs` 仅存放听/读客观题（零写/口镜像行），写作与口语直接以 `writing_submissions`（`practiced_date`、`image_paths_json`、`review_json`）和 `speaking_sessions` / `speaking_turns`（`review_json` / `analysis_json`）为单一数据源，所有历史 Markdown 回退列（`feedback_md`/`summary_md`/`turn_feedback`）与冗余审计/派生列已永久移除。
+   - 写入四科复盘验收表 `review_drills`（现行 Schema v13.0，`PRAGMA user_version = 1300`）时严格执行**读写分离与原子闭环**：AGY 仅通过 `ielts-cli review-drills-sync --strict` 或 `writing-review-update` / `speaking-review-update` 顶层 `review_drills` 写入题目定义字段；口语复述验收（`spoken_retell`）由用户在 App 内纯本地录制并提交 `.m4a` 音频后，经用户手动触发 AGY 实听录音并调用 `ielts-cli review-drills-grade` 原子回写 `user_transcript`、`agy_feedback` 与 `passed`。严禁手动伪造或清空听/读/写填空通关状态（`review_status = 'passed'`），严禁未听真实本地音频就编造口语复述转写或批改结果，亦严禁修改任何原始作答或既有批改 JSON。
+   - **Schema v13.0 规范身份与归档留档契约（`attempt_status`）**：`practice_logs`、`writing_submissions` 与 `speaking_sessions` 均带有规范键与状态列（`canonical_test_key`、`canonical_unit_key`、`source_entity_id`、`attempt_status IN ('active','archived')`），并通过部分唯一索引保证每个规范槽位（听力 `模考` / `Part 1..4`、阅读 `模考` / `Passage 1..3`、写作 `模考 · Task 1|2` / `Task 1|2`、口语 `模考` / `Part 1` 独立话题 / `Part 2` / `Part 2 & 3` / `Part 3`）至多存在 1 条 `attempt_status = 'active'` 记录。同次作答重复抓取原位无损补全（已含 `evidence_anchor_json` 或 `review_drills` 时冻结 `content_blocks_json`），真实重做则在同一事务内将旧记录归档为 `attempt_status = 'archived'`（完整留档历史作答与评分，不删除、不篡改）并插入新的 `active` 记录。**所有 AGY 默认列表、统计与待批查询都必须过滤 `attempt_status = 'active'`**（仅当用户明确指定历史 `id` 时才回查归档记录），严禁私自改写 `canonical_test_key`、`canonical_unit_key`、`source_entity_id` 或 `attempt_status`。
+   - **紧凑 JSON 与单一真相契约**：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`）；`practice_logs` 仅存放听/读客观题（零写/口镜像行），写作与口语直接以 `writing_submissions`（`practiced_date`、`image_paths_json`、`review_json`）和 `speaking_sessions` / `speaking_turns`（`review_json` / `analysis_json`）为单一数据源，所有历史 Markdown 回退列（`feedback_md`/`summary_md`/`turn_feedback`）与冗余审计/派生列已永久移除。
    - 所有科目与错因代码必须严格匹配 [AGENTS.md](../../AGENTS.md) 定义的小写枚举，不得自造新标签。
 4. **切回 App 同步**：AGY 事务提交完成后，用户切回 `IELTSWorkbench.app` 前台窗口，App 自动响应 `didBecomeActive` 重读 SQLite 刷新页面（也可点击总览右上角刷新图标手动刷新）。
 5. **教学式解析硬原则（What + Why + 可迁移规则）**：
@@ -62,7 +63,7 @@
 1. **前置检查待解析快照**：
    - 查询 `raw_captures WHERE status = 'pending' ORDER BY created_at DESC`（正常交卷与提交作文后由事件驱动自动抓取直接结构化入库，工具栏不设常驻抓取主按钮；仅当结果页自动抓取重试耗尽时点击错误恢复条「保存诊断快照」，或经工具栏右上角 `••• -> 重新抓取当前页` 兜底采集时才会写入待解析快照）。
    - 若存在待解析的听/读快照：读取 `payload_json`，拆解套题名、`skill`（`listening` 或 `reading`）、40 题逐题明细与官方 Academic 40 题换算 `band_score`。在单事务中插入 `practice_logs` 与 `question_items`（官方解析统一写入 `official_explanation`），并更新该 `raw_captures` 为 `status = 'parsed'`。若快照缺失关键作答或答案字段导致无法还原，标记 `status = 'failed'` 并告知用户在结果页按 `⌘R`（或点击 `↻`）刷新以重新触发自动抓取，或通过 `••• -> 重新抓取当前页` 兜底重抓。
-   - 若无待解析快照（已由自动抓取精确适配器直接入库）：定位最近一条 `practice_logs`（`skill IN ('listening','reading') ORDER BY id DESC LIMIT 1`），并一并读取其关联的 `practice_materials`（`SELECT part, title, content_blocks_json, question_groups_json, audio_local_path FROM practice_materials WHERE log_id = ? ORDER BY part ASC`；v9.1 已移除 `subtitle` 与 `audio_duration_sec`）与 `question_items`。
+   - 若无待解析快照（已由自动抓取精确适配器直接入库）：定位最近一条有效 `practice_logs`（`attempt_status = 'active' AND skill IN ('listening','reading') ORDER BY id DESC LIMIT 1`），并一并读取其关联的 `practice_materials`（`SELECT part, title, content_blocks_json, question_groups_json, audio_local_path FROM practice_materials WHERE log_id = ? ORDER BY part ASC`；v9.1 已移除 `subtitle` 与 `audio_duration_sec`）与 `question_items`。
 2. **逐题语义级归因与原文证据锚定**：
    - 拉取该次练习全部 `is_correct = 0`、`is_guessed = 1` 或 `auto_error_type = 'needs_review'` 的 `question_items`（包含 `q_num`、`part`、`group_index`、`question_type`、`question_text`、`options_json`、`user_answer`、`correct_answer`、`official_explanation`；v9.1 已统一归口 `official_explanation` 并移除 `transcript_excerpt`），结合对应 `part` 的 `practice_materials.content_blocks_json` 与 `question_groups_json` 对照原文。
    - 逐题在单个 SQLite 事务内更新 `agy_error_type`（严格使用标准枚举）、唯一的教学式中文解析 `agy_diagnosis`（首句精炼总结错因且控制在 40 字内以 `。` 结尾，配合 App 自动加粗首句导语；正文一次性用直白语言讲清**为什么错选/漏抓（含干扰项与定位陷阱）**、**为什么正解成立**及**下次破题判据**；涉及语序倒装、修饰后置、词性限制、从句结构等语法机制时必须白话拆解其识别线索，严禁只扔语法名词）以及纯结构化的原文/音频定位字段 `evidence_anchor_json`（落库时序列化为无缩进紧凑 JSON）：
@@ -152,7 +153,7 @@
 **触发口令**：「批改刚抓的那篇作文」
 
 1. **读取待批作文**：
-   - 查询 `writing_submissions WHERE status = 'submitted' ORDER BY practiced_date DESC, id DESC LIMIT 1`（若用户指定篇目或执行存量回填，则按 `id` 读取）。
+   - 查询 `writing_submissions WHERE attempt_status = 'active' AND status = 'submitted' ORDER BY practiced_date DESC, id DESC LIMIT 1`（若用户指定篇目或执行存量回填，则按 `id` 读取）。
    - 核对 `task_type`（`task1` / `task2`）、`test_name`、`practiced_date`、`prompt_text`、`image_paths_json`（Task 1 若关联本地截图，先读取图片核对数据趋势）、`essay_text`、`word_count`、`duration_sec`。
 2. **按雅思官方四项独立评分并生成结构化精修（`review_json` v1）**：
    - 分别以 0.5 步长评定 `tr_score`（Task 1 对应 `TA`，Task 2 对应 `TR`）、`cc_score`（CC）、`lr_score`（LR）、`gra_score`（GRA）。
@@ -260,7 +261,7 @@
        --input-file /tmp/writing_review_with_drills.json
      ```
    - 仅单独补充或修订已有作文的验收题时，可调用 `ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills_writing_<id>.json --strict`（输入 JSON 顶层带 `"writing_submission_id": <id>` 与 `"review_drills": [...]`）。
-   - 严禁篡改原始考试与作答字段：`task_type`、`test_name`、`practiced_date`、`prompt_text`、`image_paths_json`、`essay_text`、`word_count`、`duration_sec`、`capture_fingerprint`、`source_url`。
+   - 严禁篡改原始考试、作答与规范身份字段：`task_type`、`test_name`、`practiced_date`、`prompt_text`、`image_paths_json`、`essay_text`、`word_count`、`duration_sec`、`capture_fingerprint`、`source_url`、`canonical_test_key`、`canonical_unit_key`、`source_entity_id`、`attempt_status`。
 5. **验收核对**：
    - 运行只读 CLI 同时校验批改对齐与验收题对齐：
      ```bash
@@ -397,7 +398,7 @@
 
 1. **开场读库定位弱项**：
    - 从 `settings` 读取两阶段目标分（`stage1_*` / `stage2_*` / `active_stage`）与目标截止日期（`return_date`），并结合近期 `practice_logs` 核对口语分差与备考节奏（Schema v10.0 已移除 `plans` 表，不再依赖 `speaking_focus_json`）。
-   - 直接查询最近 3 场已批改的 `speaking_sessions WHERE status = 'graded' ORDER BY practiced_date DESC, id DESC LIMIT 3`（读取 `fc_score`、`lr_score`、`gra_score`、`p_score`、`review_json`）及关联 `speaking_turns`（读取 `part`、`examiner_question`、`user_transcript`、`analysis_json`），梳理历史四项小分短板、高频语法与发音误用、词汇单一表达与薄弱话题，据此确定本轮模考话题卡与追问重点。
+   - 直接查询最近 3 场有效且已批改的 `speaking_sessions WHERE attempt_status = 'active' AND status = 'graded' ORDER BY practiced_date DESC, id DESC LIMIT 3`（读取 `fc_score`、`lr_score`、`gra_score`、`p_score`、`review_json`）及关联 `speaking_turns`（读取 `part`、`examiner_question`、`user_transcript`、`analysis_json`），梳理历史四项小分短板、高频语法与发音误用、词汇单一表达与薄弱话题，据此确定本轮模考话题卡与追问重点。
 2. **全真三部分语音模考**：
    - AGY 扮演雅思口语考官，按顺序完成 Part 1（日常问答）、Part 2（给定话题卡 + 1 分钟准备 + 2 分钟独白）、Part 3（围绕弱项延伸抽象追问）。
    - 模考过程中完整记录每一轮考官原问题与用户语音回答的真实转译，不做润色篡改。
@@ -546,21 +547,23 @@ FROM raw_captures
 WHERE status = 'pending'
 ORDER BY created_at DESC;
 
--- 2. 统计听力错因分布（优先 agy_error_type，空值回退 auto_error_type）
+-- 2. 统计听力错因分布（仅统计 active 记录；优先 agy_error_type，空值回退 auto_error_type）
 SELECT COALESCE(NULLIF(qi.agy_error_type, ''), qi.auto_error_type) AS error_type,
        COUNT(*) AS cnt
 FROM question_items qi
 JOIN practice_logs pl ON pl.id = qi.log_id
-WHERE pl.skill = 'listening'
+WHERE pl.attempt_status = 'active'
+  AND pl.skill = 'listening'
   AND (qi.is_correct = 0 OR qi.is_guessed = 1)
 GROUP BY error_type
 ORDER BY cnt DESC;
 
--- 3. 查看各科最近最多 3 次练习记录
+-- 3. 查看各科最近最多 3 次有效练习记录（仅 active）
 WITH ranked AS (
   SELECT skill, practiced_date, test_name, band_score,
          ROW_NUMBER() OVER (PARTITION BY skill ORDER BY practiced_date DESC, id DESC) AS rn
   FROM practice_logs
+  WHERE attempt_status = 'active'
 )
 SELECT skill, practiced_date, test_name, band_score
 FROM ranked
@@ -581,7 +584,7 @@ ORDER BY CASE priority WHEN 3 THEN 3 WHEN 2 THEN 2 WHEN 0 THEN 1 ELSE 0 END DESC
          created_at DESC
 LIMIT 8;
 
--- 6. 查看最近一条听/读套题的原文素材与错题锚点覆盖情况
+-- 6. 查看最近一条有效听/读套题的原文素材与错题锚点覆盖情况
 SELECT pm.log_id, pm.part, pm.title,
        LENGTH(pm.content_blocks_json) AS blocks_bytes,
        LENGTH(pm.question_groups_json) AS groups_bytes,
@@ -592,29 +595,34 @@ SELECT pm.log_id, pm.part, pm.title,
 FROM practice_materials pm
 WHERE pm.log_id = (
   SELECT id FROM practice_logs
-  WHERE skill IN ('listening', 'reading')
+  WHERE attempt_status = 'active'
+    AND skill IN ('listening', 'reading')
   ORDER BY id DESC
   LIMIT 1
 )
 ORDER BY pm.part ASC;
 
--- 7. 按科目汇总四科复盘验收题（review_drills）的通关、待批与待测进度
-SELECT skill,
+-- 7. 按科目汇总有效记录的四科复盘验收题（review_drills）通关、待批与待测进度
+SELECT rd.skill,
        COUNT(*) AS total_drills,
-       SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END) AS passed_drills,
-       SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END) AS submitted_drills,
-       SUM(CASE WHEN review_status = 'retry' THEN 1 ELSE 0 END) AS retry_drills,
-       SUM(CASE WHEN review_status != 'passed' THEN 1 ELSE 0 END) AS pending_drills
-FROM review_drills
-GROUP BY skill
-ORDER BY CASE skill WHEN 'listening' THEN 1 WHEN 'reading' THEN 2 WHEN 'writing' THEN 3 ELSE 4 END;
+       SUM(CASE WHEN rd.review_status = 'passed' THEN 1 ELSE 0 END) AS passed_drills,
+       SUM(CASE WHEN rd.review_status = 'submitted' THEN 1 ELSE 0 END) AS submitted_drills,
+       SUM(CASE WHEN rd.review_status = 'retry' THEN 1 ELSE 0 END) AS retry_drills,
+       SUM(CASE WHEN rd.review_status != 'passed' THEN 1 ELSE 0 END) AS pending_drills
+FROM review_drills rd
+LEFT JOIN practice_logs pl ON pl.id = rd.log_id
+LEFT JOIN writing_submissions ws ON ws.id = rd.writing_submission_id
+LEFT JOIN speaking_sessions ss ON ss.id = rd.speaking_session_id
+WHERE COALESCE(pl.attempt_status, ws.attempt_status, ss.attempt_status, 'active') = 'active'
+GROUP BY rd.skill
+ORDER BY CASE rd.skill WHEN 'listening' THEN 1 WHEN 'reading' THEN 2 WHEN 'writing' THEN 3 ELSE 4 END;
 ```
 
 ---
 
 ## 5. 本地可观测性只读 CLI 巡检与崩溃排障
 
-在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v12.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md)。
+在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v13.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md)。
 
 - **真只读保证**：下列所有数据库巡检命令均经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层使用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过文件创建与 DDL 迁移），可在 `chmod 444` 只读文件、正式运行库或 `data/backups/` 历史备份上无损运行。
 - **时间参数口径**：`obs_*` 表时间字段与 `--since` / `--until` 参数统一为 **UTC ISO-8601**（如 `2026-12-01T00:00:00.000Z`）；跨表关联本地时间的业务表（含 `review_drills`）或 `raw_captures.created_at` 时须显式使用 `datetime(ts, 'localtime')` 或 `datetime(created_at, 'utc')`。
@@ -626,7 +634,7 @@ app/.build/debug/ielts-cli help
 # 1. 数据库完整性与空间健康体检（quick_check、foreign_key_check、DB/WAL/SHM 体积、各表行数与 dbstat 占用、obs_* 占比、busy/慢查询统计）
 app/.build/debug/ielts-cli db-health --db data/ielts.db
 
-# 2. 抓取质量与失败审计（排查 parse_error、media_failed、incomplete、异常与富度退化，返回 raw_capture_id、saved_log_id、target_table、attempt_group_id、parse_source）
+# 2. 抓取质量与失败审计（排查 parse_error、media_failed、incomplete、异常、富度退化与 duplicate_active_canonical_count，返回 raw_capture_id、saved_log_id、target_table、attempt_group_id、parse_source）
 app/.build/debug/ielts-cli obs-audit --db data/ielts.db [--limit 100] [--since <utc_iso>] [--until <utc_iso>] [--session-id <uuid>]
 
 # 3. 学习行为、听力重听热区、抓取管道与复盘验收汇总（存在验收/本地录音/口语批改事件时自动附带 review_drills_summary）

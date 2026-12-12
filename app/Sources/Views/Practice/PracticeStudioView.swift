@@ -203,10 +203,10 @@ public struct PracticeStudioView: View {
             },
             onMediaWarning: { onShowNotice?($0, .info) },
             onSaveFailed: { autoCapture.markActiveSheetSaveFailed(sheetId: item.id) },
-            onSaved: {
-                let meta = PracticeDraftHelpers.draftMetadata(of: item.draft)
+            onSaved: { savedDraft in
+                let meta = PracticeDraftHelpers.draftMetadata(of: savedDraft)
                 autoCapture.handleSheetSaved(
-                    sheetId: item.id, draft: item.draft, fingerprint: meta.fp, expectDismissCallback: dismissIfCurrent()
+                    sheetId: item.id, draft: savedDraft, fingerprint: meta.fp, expectDismissCallback: dismissIfCurrent()
                 )
                 onCaptureSaved(meta.skill, meta.fp)
             },
@@ -269,9 +269,10 @@ public struct PracticeStudioView: View {
                 recorder.recordCaptureRun(Self.makeAutoCaptureFailureRunDraft(event))
             }
         }
+        let webCtrl = controller
         controller.onExplicitReload = {
             captureRecoveryEvent = nil
-            PracticeAutoCaptureSession.shared.clearAllDismissed()
+            coordinator.handleExplicitReload(routeURL: webCtrl.currentURL)
         }
     }
 
@@ -340,8 +341,15 @@ public struct PracticeStudioView: View {
             message: event.detail.dsNonEmpty ?? event.reason, recovery: .retry
         )
         captureRecoveryEvent = nil
-        if let fp = event.fingerprint.dsNonEmpty { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
-        else { PracticeAutoCaptureSession.shared.clearAllDismissed() }
+        let retryRouteKey = PracticeAutoCaptureSession.normalizedRouteKey(from: event.url)
+        if let fp = event.fingerprint.dsNonEmpty {
+            PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp)
+        }
+        if !retryRouteKey.isEmpty {
+            PracticeAutoCaptureSession.shared.clearDismissed(forRouteKey: retryRouteKey)
+        } else if event.fingerprint.dsNonEmpty == nil {
+            PracticeAutoCaptureSession.shared.clearAllDismissed()
+        }
         controller.retryAutoCapture()
     }
 
@@ -442,7 +450,7 @@ public struct PracticeStudioView: View {
             rawCaptureId: rawCaptureId, qualityJSON: audit.qualityJSON,
             anomaliesJSON: KoolearnCaptureParser.mergeAnomaliesJSON(audit: audit, parseDiagnostics: runContext.parseDiagnostics),
             richnessAfter: audit.richnessScore, metaExtra: metaExtra,
-            savedLogID: rawCaptureId, targetTable: "raw_captures",
+            savedLogID: nil, targetTable: "raw_captures",
             attemptGroupIDOverride: runContext.attemptGroupID ?? failureEvent?.attemptGroupID
         )
     }
@@ -498,22 +506,198 @@ public struct PracticeStudioView: View {
         return (comps.string ?? url.absoluteString).dsTrimmed
     }
 
+    nonisolated public static func isRichnessStrictlyRicher(
+        _ incoming: CaptureRichnessScore, than baseline: CaptureRichnessScore
+    ) -> Bool {
+        let sameShapeRicher = incoming.partCount == baseline.partCount && incoming.tier == baseline.tier
+            && incoming.itemCount == baseline.itemCount && incoming.detailScore > baseline.detailScore
+        return incoming > baseline || sameShapeRicher
+    }
+
+    nonisolated private static func hasDownloadableRemoteURL(_ rawURL: String, sourceUrl: String) -> Bool {
+        guard let trimmed = rawURL.dsNonEmpty,
+              let resolved = KoolearnMediaDownloader.normalizedDownloadURL(from: trimmed, sourceUrl: sourceUrl)
+        else { return false }
+        return KoolearnMediaDownloader.isAllowedMediaURL(resolved)
+    }
+
+    nonisolated private static func isLocallyCachedOrDownloadable(
+        localPath: String, remoteURL: String, sourceUrl: String, attachmentStore: AttachmentStore?
+    ) -> Bool {
+        if let local = localPath.dsNonEmpty {
+            let lower = local.lowercased()
+            let isRemote = lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
+            if !isRemote {
+                if let store = attachmentStore, store.existingFileURL(forRelativePath: local) != nil { return true }
+                if FileManager.default.fileExists(atPath: local) { return true }
+            }
+        }
+        return hasDownloadableRemoteURL(remoteURL, sourceUrl: sourceUrl)
+    }
+
     nonisolated public static func shouldPresentAgainstPersisted(
         _ persisted: PersistedCaptureRichness?, draft: CaptureDraft,
         incomingRichness: CaptureRichnessScore? = nil, attachmentStore: AttachmentStore? = nil
     ) -> Bool {
         guard let persisted else { return true }
-        if case .speaking = draft, persisted.dedupMatchKind == .speakingAudioFallback {
-            return persisted.shouldUpgrade(for: draft, attachmentStore: attachmentStore)
-        }
-        if persisted.hasIncompletePartMaterials || persisted.hasUncachedMedia || persisted.isIncomplete
-            || persisted.shouldUpgrade(for: draft, attachmentStore: attachmentStore) { return true }
+        if persisted.isArchivedMatch || persisted.attemptStatus == .archived { return false }
+
         let incoming = incomingRichness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: attachmentStore)
         let saved = persisted.richnessScore
-        let sameShapeRicher = incoming.partCount == saved.partCount && incoming.tier == saved.tier
-            && incoming.itemCount == saved.itemCount && incoming.detailScore > saved.detailScore
-        return incoming > saved || sameShapeRicher
-            || PracticeDraftHelpers.hasDifferentWritingEssay(draft, than: persisted.essayNormalizedText ?? "")
+
+        switch draft {
+        case .objectiveTest(let o):
+            if isRichnessStrictlyRicher(incoming, than: saved) { return true }
+            let validRange = (o.skill == .reading) ? 1...3 : 1...4
+            let inParts = Set(o.items.map(\.part).filter { validRange.contains($0) })
+                .union(o.materials.map(\.part).filter { validRange.contains($0) })
+            if !inParts.isEmpty && !persisted.coveredParts.isEmpty && !inParts.isSubset(of: persisted.coveredParts) {
+                return true
+            }
+            if persisted.hasIncompletePartMaterials {
+                let expectedParts = Set(o.items.map(\.part).filter { validRange.contains($0) })
+                    .union(persisted.coveredParts.filter { validRange.contains($0) })
+                if expectedParts.count > 1 {
+                    let completeIncomingParts = Set(o.materials.compactMap { m -> Int? in
+                        guard validRange.contains(m.part), !m.contentBlocks.isEmpty else { return nil }
+                        if o.skill == .listening {
+                            guard isLocallyCachedOrDownloadable(
+                                localPath: m.audioLocalPath, remoteURL: m.audioUrl,
+                                sourceUrl: o.sourceUrl, attachmentStore: attachmentStore
+                            ) else { return nil }
+                        }
+                        return m.part
+                    })
+                    if expectedParts.isSubset(of: completeIncomingParts) { return true }
+                }
+            }
+            if persisted.hasUncachedMedia {
+                var resolvableAudioParts = Set<Int>()
+                var resolvableExtraMedia = 0
+                for m in o.materials {
+                    if isLocallyCachedOrDownloadable(
+                        localPath: m.audioLocalPath, remoteURL: m.audioUrl,
+                        sourceUrl: o.sourceUrl, attachmentStore: attachmentStore
+                    ) {
+                        if o.skill == .listening && validRange.contains(m.part) {
+                            resolvableAudioParts.insert(m.part)
+                        } else {
+                            resolvableExtraMedia += 1
+                        }
+                    }
+                    for g in m.questionGroups {
+                        let urls = g.imageUrls ?? []
+                        let locals = g.imageLocalPaths ?? []
+                        let pairCount = max(urls.count, locals.count)
+                        for idx in 0..<pairCount {
+                            let remote = idx < urls.count ? urls[idx] : ""
+                            let local = idx < locals.count ? locals[idx] : ""
+                            if isLocallyCachedOrDownloadable(
+                                localPath: local, remoteURL: remote,
+                                sourceUrl: o.sourceUrl, attachmentStore: attachmentStore
+                            ) {
+                                resolvableExtraMedia += 1
+                            }
+                        }
+                    }
+                }
+                if resolvableAudioParts.count + resolvableExtraMedia > saved.cachedMediaCount { return true }
+            }
+            return false
+
+        case .writing(let w):
+            if isRichnessStrictlyRicher(incoming, than: saved) { return true }
+            let incomingEssay = DatabaseManager.canonicalWritingComparisonText(w.essayText)
+            let existingEssay = DatabaseManager.canonicalWritingComparisonText(persisted.essayNormalizedText ?? "")
+            if !incomingEssay.isEmpty && incomingEssay != existingEssay {
+                let isMeaningfulRevision = persisted.isGradedOrReviewed
+                    || existingEssay.isEmpty
+                    || incomingEssay.count >= existingEssay.count
+                    || w.wordCount >= 20
+                    || existingEssay.count < 80
+                if isMeaningfulRevision { return true }
+            }
+            if persisted.hasUncachedMedia {
+                var resolvableImages = 0
+                var seenKeys = Set<String>()
+                func countImage(local: String, remote: String) {
+                    guard isLocallyCachedOrDownloadable(
+                        localPath: local, remoteURL: remote,
+                        sourceUrl: w.sourceUrl, attachmentStore: attachmentStore
+                    ) else { return }
+                    let key = !remote.dsTrimmed.isEmpty
+                        ? (AttachmentStore.canonicalRemoteURLKey(remote) ?? remote.dsTrimmed.lowercased())
+                        : local.dsTrimmed.lowercased()
+                    if !key.isEmpty && seenKeys.insert(key).inserted { resolvableImages += 1 }
+                }
+                countImage(local: w.imagePath, remote: w.imageUrl)
+                let extraCount = max(w.extraImagePaths.count, w.extraImageUrls.count)
+                for idx in 0..<extraCount {
+                    countImage(
+                        local: idx < w.extraImagePaths.count ? w.extraImagePaths[idx] : "",
+                        remote: idx < w.extraImageUrls.count ? w.extraImageUrls[idx] : ""
+                    )
+                }
+                if resolvableImages > saved.cachedMediaCount { return true }
+            }
+            return false
+
+        case .speaking(let s):
+            if persisted.dedupMatchKind == .speakingAudioFallback {
+                guard persisted.shouldUpgrade(for: draft, attachmentStore: attachmentStore) else { return false }
+                return s.questions.contains { q in
+                    isLocallyCachedOrDownloadable(
+                        localPath: q.userAudioLocalPath, remoteURL: q.userAudioUrl,
+                        sourceUrl: s.sourceUrl, attachmentStore: attachmentStore
+                    )
+                }
+            }
+            if isRichnessStrictlyRicher(incoming, than: saved) { return true }
+            if let persistedMap = persisted.speakingTurnStamps {
+                for q in s.questions {
+                    guard let stamp = persistedMap[q.normalizedMergeKey] else { return true }
+                    let userChanged = stamp.hasUserAudioChanged(comparedTo: q.audioStamp)
+                    let userMissingLocal = stamp.userAudioLocalPath.dsTrimmed.isEmpty && q.hasUserAudio
+                    if (userChanged || userMissingLocal) && isLocallyCachedOrDownloadable(
+                        localPath: q.userAudioLocalPath, remoteURL: q.userAudioUrl,
+                        sourceUrl: s.sourceUrl, attachmentStore: attachmentStore
+                    ) {
+                        return true
+                    }
+                    let qMissingLocal = stamp.questionAudioLocalPath.dsTrimmed.isEmpty && q.hasQuestionAudio
+                    let qUrlDiff = !q.questionAudioUrl.dsTrimmed.isEmpty
+                        && CaptureCanonicalIdentity.canonicalMediaIdentity(q.questionAudioUrl)
+                            != CaptureCanonicalIdentity.canonicalMediaIdentity(stamp.questionAudioUrl)
+                    if (qMissingLocal || (stamp.questionAudioLocalPath.dsTrimmed.isEmpty && qUrlDiff))
+                        && isLocallyCachedOrDownloadable(
+                            localPath: q.questionAudioLocalPath, remoteURL: q.questionAudioUrl,
+                            sourceUrl: s.sourceUrl, attachmentStore: attachmentStore
+                        )
+                    {
+                        return true
+                    }
+                }
+                return false
+            }
+            if persisted.hasUncachedMedia {
+                var resolvableAudio = 0
+                for q in s.questions {
+                    if isLocallyCachedOrDownloadable(
+                        localPath: q.userAudioLocalPath, remoteURL: q.userAudioUrl,
+                        sourceUrl: s.sourceUrl, attachmentStore: attachmentStore
+                    ) { resolvableAudio += 1 }
+                    if isLocallyCachedOrDownloadable(
+                        localPath: q.questionAudioLocalPath, remoteURL: q.questionAudioUrl,
+                        sourceUrl: s.sourceUrl, attachmentStore: attachmentStore
+                    ) { resolvableAudio += 1 }
+                }
+                return resolvableAudio > saved.cachedMediaCount
+            }
+            return false
+
+        case .snapshot:
+            return false
+        }
     }
 }
 
@@ -521,9 +705,17 @@ public struct PracticeStudioView: View {
 public final class PracticeAutoCaptureCoordinator: ObservableObject {
     nonisolated private static let logger = ObsLog.logger(category: "PracticeAutoCaptureCoordinator")
 
-    private typealias AutoCaptureItem = (
-        draft: CaptureDraft, fingerprint: String, richness: CaptureRichnessScore, runContext: CaptureRunContext?, lookupMs: Double?
-    )
+    private struct AutoCaptureItem {
+        let draft: CaptureDraft
+        let fingerprint: String
+        let outerFingerprint: String?
+        let canonicalKey: String
+        let routeKey: String
+        let richness: CaptureRichnessScore
+        let runContext: CaptureRunContext?
+        var lookupMs: Double?
+    }
+
     private typealias RichnessLookupOutcome = (
         persisted: PersistedCaptureRichness?, error: String?, shouldPresent: Bool, lookupMs: Double
     )
@@ -533,8 +725,12 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let draft: CaptureDraft
         let runContext: CaptureRunContext?
         let richness: CaptureRichnessScore
+        let canonicalKey: String
+        let routeKey: String
+        let resolvedFingerprint: String
+        let outerFingerprint: String?
         let autoFingerprint: String?
-        let autoEssayText: String?
+        let essayText: String?
         let mode: String
         let richnessLookupMs: Double?
         var hasTerminalFailure: Bool
@@ -557,12 +753,12 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private var onPendingCountChanged: ((Int) -> Void)?
 
     private var queue: [AutoCaptureItem] = []
-    private var lastSavedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]
+    private var lastSavedRichnessByKey: [String: CaptureRichnessScore] = [:]
     private var activeSheet: ActiveSheetMeta?
     private var nextLookupGeneration: UInt64 = 0
-    private var inFlightLookupsByFingerprint: [String: (generation: UInt64, item: AutoCaptureItem, task: Task<Void, Never>)] = [:]
-    private var speakingQueueByFingerprint: [String: [AutoCaptureItem]] = [:]
-    private var speakingTasksByFingerprint: [String: Task<Void, Never>] = [:]
+    private var inFlightLookupsByKey: [String: (generation: UInt64, item: AutoCaptureItem, task: Task<Void, Never>)] = [:]
+    private var speakingQueueByKey: [String: [AutoCaptureItem]] = [:]
+    private var speakingTasksByKey: [String: Task<Void, Never>] = [:]
     private var checkingQueuedCandidate: AutoCaptureItem?
     private var queueCheckTask: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
@@ -578,8 +774,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         drainTask?.cancel()
         queueCheckTask?.cancel()
         dismissalWatchdogTask?.cancel()
-        inFlightLookupsByFingerprint.values.forEach { $0.task.cancel() }
-        speakingTasksByFingerprint.values.forEach { $0.cancel() }
+        inFlightLookupsByKey.values.forEach { $0.task.cancel() }
+        speakingTasksByKey.values.forEach { $0.cancel() }
     }
 
     public func configure(
@@ -622,14 +818,62 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             checkingQueuedCandidate = nil
             requeueAtFront(candidate)
         }
-        inFlightLookupsByFingerprint.values.forEach { $0.task.cancel() }
-        speakingTasksByFingerprint.values.forEach { $0.cancel() }
-        let cancelled = inFlightLookupsByFingerprint.map { ($0.key, $0.value.item.runContext) }
-            + speakingQueueByFingerprint.flatMap { fp, items in items.map { (fp, $0.runContext) } }
+        inFlightLookupsByKey.values.forEach { $0.task.cancel() }
+        speakingTasksByKey.values.forEach { $0.cancel() }
+        let cancelled = inFlightLookupsByKey.values.map { ($0.item.fingerprint, $0.item.runContext) }
+            + speakingQueueByKey.values.flatMap { items in items.map { ($0.fingerprint, $0.runContext) } }
         cancelled.forEach { recordCancelledRun(fingerprint: $0.0, runContext: $0.1, reason: "coordinator_cancelled") }
-        inFlightLookupsByFingerprint.removeAll()
-        speakingTasksByFingerprint.removeAll()
-        speakingQueueByFingerprint.removeAll()
+        inFlightLookupsByKey.removeAll()
+        speakingTasksByKey.removeAll()
+        speakingQueueByKey.removeAll()
+    }
+
+    public func handleExplicitReload(routeURL: URL?) {
+        let rawURL = (routeURL ?? webController?.currentURL)?.absoluteString ?? ""
+        let routeKey = PracticeAutoCaptureSession.normalizedRouteKey(from: rawURL)
+        guard !routeKey.isEmpty else {
+            PracticeAutoCaptureSession.shared.clearAllDismissed()
+            return
+        }
+        PracticeAutoCaptureSession.shared.clearDismissed(forRouteKey: routeKey)
+
+        let staleLookupKeys = inFlightLookupsByKey.compactMap { key, entry in
+            PracticeAutoCaptureSession.routeKeysMatch(entry.item.routeKey, routeKey) ? key : nil
+        }
+        for key in staleLookupKeys {
+            if let entry = inFlightLookupsByKey.removeValue(forKey: key) {
+                entry.task.cancel()
+                recordCancelledRun(fingerprint: entry.item.fingerprint, runContext: entry.item.runContext, reason: "route_explicit_reload")
+                ackItem(entry.item, status: "incomplete")
+            }
+        }
+
+        if let candidate = checkingQueuedCandidate,
+           PracticeAutoCaptureSession.routeKeysMatch(candidate.routeKey, routeKey)
+        {
+            queueCheckTask?.cancel()
+            queueCheckTask = nil
+            checkingQueuedCandidate = nil
+            recordCancelledRun(fingerprint: candidate.fingerprint, runContext: candidate.runContext, reason: "route_explicit_reload")
+            ackItem(candidate, status: "incomplete")
+        }
+
+        if !queue.isEmpty {
+            var remaining: [AutoCaptureItem] = []
+            remaining.reserveCapacity(queue.count)
+            for item in queue {
+                if PracticeAutoCaptureSession.routeKeysMatch(item.routeKey, routeKey) {
+                    recordCancelledRun(fingerprint: item.fingerprint, runContext: item.runContext, reason: "route_explicit_reload")
+                    ackItem(item, status: "incomplete")
+                } else {
+                    remaining.append(item)
+                }
+            }
+            if remaining.count != queue.count {
+                queue = remaining
+                onPendingCountChanged?(queue.count)
+            }
+        }
     }
 
     public func beginManualSheetPresentation(sheetId: UUID, draft: CaptureDraft, runContext: CaptureRunContext?) {
@@ -648,14 +892,66 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     public func handleSheetSaved(sheetId: UUID, draft: CaptureDraft, fingerprint: String, expectDismissCallback: Bool = true) {
         let isMatching = (activeSheet == nil || activeSheet?.id == sheetId)
-        if isMatching, let fp = activeSheet?.autoFingerprint { PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp) }
-        if let normalized = fingerprint.dsNonEmpty {
-            PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: normalized)
-            recordSavedDraft(draft, fingerprint: normalized)
+        let matchingMeta = isMatching ? activeSheet : nil
+        let effectiveFp = fingerprint.dsNonEmpty
+            ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, fallback: matchingMeta?.resolvedFingerprint, runContext: matchingMeta?.runContext)
+        let savedKey = Self.resolvedCanonicalKey(for: draft, fingerprint: effectiveFp)
+
+        if let meta = matchingMeta {
+            if let fp = meta.autoFingerprint {
+                PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: fp, draft: meta.draft)
+            }
+            if !meta.canonicalKey.isEmpty {
+                PracticeAutoCaptureSession.shared.clearDismissed(canonicalKey: meta.canonicalKey)
+            }
         }
+        if !effectiveFp.isEmpty {
+            PracticeAutoCaptureSession.shared.clearDismissed(fingerprint: effectiveFp, draft: draft)
+        }
+        if !savedKey.isEmpty {
+            PracticeAutoCaptureSession.shared.clearDismissed(canonicalKey: savedKey)
+        }
+        recordSavedDraft(draft, fingerprint: effectiveFp)
+
+        if let meta = matchingMeta {
+            ack(fingerprint: meta.resolvedFingerprint, outerFingerprint: meta.outerFingerprint, status: "accepted")
+            if !effectiveFp.isEmpty && effectiveFp != meta.resolvedFingerprint && effectiveFp != meta.outerFingerprint {
+                ack(fingerprint: effectiveFp, status: "accepted")
+            }
+        } else if !effectiveFp.isEmpty {
+            ack(fingerprint: effectiveFp, status: "accepted")
+        }
+
+        let evaluatedSaved = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        pruneQueueAfterSave(canonicalKey: savedKey, fallbackKey: matchingMeta?.canonicalKey ?? "", savedDraft: draft, savedRichness: evaluatedSaved)
+
         guard isMatching else { return }
         activeSheet = nil
         finishSheetTransition(sheetId: sheetId, expectDismissCallback: expectDismissCallback)
+    }
+
+    private func pruneQueueAfterSave(
+        canonicalKey: String, fallbackKey: String, savedDraft: CaptureDraft, savedRichness: CaptureRichnessScore
+    ) {
+        guard !queue.isEmpty else { return }
+        let keys = Set([canonicalKey, fallbackKey].filter { !$0.isEmpty })
+        guard !keys.isEmpty else { return }
+        var remaining: [AutoCaptureItem] = []
+        remaining.reserveCapacity(queue.count)
+        for item in queue {
+            if keys.contains(item.canonicalKey),
+               !PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: savedRichness),
+               !Self.isDifferentWritingEssay(incoming: item.draft, existing: savedDraft)
+            {
+                skipAndAck(item, richnessBefore: savedRichness.detailScore, skipReason: "already_persisted")
+            } else {
+                remaining.append(item)
+            }
+        }
+        if remaining.count != queue.count {
+            queue = remaining
+            onPendingCountChanged?(queue.count)
+        }
     }
 
     public func handleSheetCancelled(sheetId: UUID, trigger: String = "cancel_button", expectDismissCallback: Bool = true) {
@@ -686,9 +982,23 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     public func recordSavedDraft(_ draft: CaptureDraft, fingerprint: String) {
-        guard let fp = fingerprint.dsNonEmpty else { return }
-        let evaluated = CaptureRichnessScore.evaluate(draft)
-        if lastSavedRichnessByFingerprint[fp].map({ evaluated > $0 }) ?? true { lastSavedRichnessByFingerprint[fp] = evaluated }
+        let key = Self.resolvedCanonicalKey(for: draft, fingerprint: fingerprint)
+        guard !key.isEmpty else { return }
+        let evaluated = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        if lastSavedRichnessByKey[key].map({ PracticeStudioView.isRichnessStrictlyRicher(evaluated, than: $0) }) ?? true {
+            lastSavedRichnessByKey[key] = evaluated
+        }
+    }
+
+    private static func resolvedCanonicalKey(for draft: CaptureDraft, fingerprint: String) -> String {
+        let key = PracticeDraftHelpers.canonicalTrackingKey(for: draft, fingerprint: fingerprint)
+        if !key.isEmpty { return key }
+        return fingerprint.dsTrimmed
+    }
+
+    private static func resolvedRouteKey(for draft: CaptureDraft, runContext: CaptureRunContext?) -> String {
+        let url = runContext?.sourceUrl.dsNonEmpty ?? PracticeDraftHelpers.draftMetadata(of: draft).url
+        return PracticeAutoCaptureSession.normalizedRouteKey(from: url)
     }
 
     public func handleAutoCaptureDetected(draft: CaptureDraft, fingerprint: String, runContext: CaptureRunContext? = nil) {
@@ -699,22 +1009,38 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             )
             return
         }
-        let item: AutoCaptureItem = (draft, fp, CaptureRichnessScore.evaluate(draft), runContext, nil)
+        let outerFp = PracticeDraftHelpers.resolvedOuterFingerprint(runContext: runContext)
+        let key = Self.resolvedCanonicalKey(for: draft, fingerprint: fp)
+        let routeKey = Self.resolvedRouteKey(for: draft, runContext: runContext)
+        let score = CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        let item = AutoCaptureItem(
+            draft: draft, fingerprint: fp, outerFingerprint: outerFp,
+            canonicalKey: key, routeKey: routeKey, richness: score,
+            runContext: runContext, lookupMs: nil
+        )
         if case .speaking = draft { return enqueueOrStartSilentSpeakingSave(item) }
         if isSuppressed(item) {
-            cancelInFlightLookup(for: fp, reason: "suppressed_by_session_dismiss")
+            cancelInFlightLookup(forKey: key, reason: "suppressed_by_session_dismiss")
             return skipAndAck(item, richnessBefore: nil, skipReason: "session_dismissed")
         }
         if isDuplicateOfActiveSheet(item) {
             return skipAndAck(item, richnessBefore: activeSheet?.richness.detailScore, skipReason: "active_sheet_duplicate")
         }
-        if let existing = inFlightLookupsByFingerprint[fp] {
-            if item.richness < existing.item.richness && !Self.isDifferentWritingEssay(incoming: draft, existing: existing.item.draft) {
+        if let checking = checkingQueuedCandidate, checking.canonicalKey == key {
+            if PracticeStudioView.isRichnessStrictlyRicher(checking.richness, than: item.richness)
+                || (checking.richness == item.richness && !Self.isDifferentWritingEssay(incoming: draft, existing: checking.draft))
+            {
+                return skipAndAck(item, richnessBefore: checking.richness.detailScore, skipReason: "lower_richness_in_flight")
+            }
+        }
+        if let existing = inFlightLookupsByKey[key] {
+            if PracticeStudioView.isRichnessStrictlyRicher(existing.item.richness, than: item.richness)
+                && !Self.isDifferentWritingEssay(incoming: draft, existing: existing.item.draft)
+            {
                 return skipAndAck(item, richnessBefore: existing.item.richness.detailScore, skipReason: "lower_richness_in_flight")
             }
-            cancelInFlightLookup(for: fp, reason: "superseded_by_richer_lookup")
+            cancelInFlightLookup(forKey: key, reason: "superseded_by_richer_lookup")
         }
-        if isStrictlyRicherThanSessionSave(item) { return deliverOrEnqueue(item) }
         guard let db = databaseManager else {
             return reportUnconfigured(item, detail: "DatabaseManager was nil when auto-capture draft arrived.")
         }
@@ -722,15 +1048,15 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         nextLookupGeneration &+= 1
         let gen = nextLookupGeneration
         let task = runPersistedLookup(db: db, item: item, logPrefix: "Auto-capture") { coord, lookup in
-            guard let cur = coord.inFlightLookupsByFingerprint[fp], cur.generation == gen else { return }
-            coord.inFlightLookupsByFingerprint.removeValue(forKey: fp)
+            guard let cur = coord.inFlightLookupsByKey[key], cur.generation == gen else { return }
+            coord.inFlightLookupsByKey.removeValue(forKey: key)
             if !coord.skipIfIneligibleAfterLookup(item, lookup: lookup) {
                 var enriched = item
                 enriched.lookupMs = lookup.lookupMs
                 coord.deliverOrEnqueue(enriched)
             }
         }
-        inFlightLookupsByFingerprint[fp] = (gen, item, task)
+        inFlightLookupsByKey[key] = (gen, item, task)
     }
 
     public func drainNextQueuedIfReady(delayNanoseconds: UInt64) {
@@ -743,10 +1069,10 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
-    private func cancelInFlightLookup(for fp: String, reason: String) {
-        guard let existing = inFlightLookupsByFingerprint.removeValue(forKey: fp) else { return }
+    private func cancelInFlightLookup(forKey key: String, reason: String) {
+        guard let existing = inFlightLookupsByKey.removeValue(forKey: key) else { return }
         existing.task.cancel()
-        recordCancelledRun(fingerprint: fp, runContext: existing.item.runContext, reason: reason)
+        recordCancelledRun(fingerprint: existing.item.fingerprint, runContext: existing.item.runContext, reason: reason)
     }
 
     private func runPersistedLookup(
@@ -762,8 +1088,18 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         }
     }
 
-    private func ack(_ fingerprint: String, status: String = "accepted") {
-        webController?.notifyAutoCaptureResult(fingerprint: fingerprint, status: status)
+    private func ack(fingerprint: String, outerFingerprint: String? = nil, status: String = "accepted") {
+        let primary = fingerprint.dsTrimmed
+        if !primary.isEmpty {
+            webController?.notifyAutoCaptureResult(fingerprint: primary, status: status)
+        }
+        if let outer = outerFingerprint?.dsNonEmpty, outer != primary {
+            webController?.notifyAutoCaptureResult(fingerprint: outer, status: status)
+        }
+    }
+
+    private func ackItem(_ item: AutoCaptureItem, status: String = "accepted") {
+        ack(fingerprint: item.fingerprint, outerFingerprint: item.outerFingerprint, status: status)
     }
 
     private func reportUnconfigured(_ item: AutoCaptureItem, detail: String) {
@@ -771,7 +1107,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             draft: item.draft, fingerprint: item.fingerprint, runContext: item.runContext,
             outcome: .incomplete, errorCode: "coordinator_unconfigured", errorDetail: detail
         )
-        ack(item.fingerprint, status: "incomplete")
+        ackItem(item, status: "incomplete")
     }
 
     nonisolated private static func lookupPersistedRichness(
@@ -802,6 +1138,13 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     private func skipIfIneligibleAfterLookup(_ item: AutoCaptureItem, lookup: RichnessLookupOutcome) -> Bool {
+        if let persisted = lookup.persisted, persisted.isArchivedMatch || persisted.attemptStatus == .archived {
+            skipAndAck(
+                item, richnessBefore: persisted.detailScore, skipReason: "already_persisted_archived",
+                dbLookupError: lookup.error, richnessLookupMs: lookup.lookupMs
+            )
+            return true
+        }
         let reason: String? = isSuppressed(item) ? "session_dismissed"
             : isDuplicateOfActiveSheet(item) ? "active_sheet_duplicate"
             : (!lookup.shouldPresent && !isStrictlyRicherThanSessionSave(item)) ? "already_persisted" : nil
@@ -821,7 +1164,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             item, richnessBefore: richnessBefore, skipReason: skipReason,
             dbLookupError: dbLookupError, richnessLookupMs: richnessLookupMs
         )
-        ack(item.fingerprint)
+        ackItem(item, status: "accepted")
     }
 
     private func deliverOrEnqueue(_ item: AutoCaptureItem) {
@@ -833,19 +1176,21 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             presentNow(item)
         } else {
             enqueue(item)
-            ack(item.fingerprint)
         }
     }
 
     private func enqueue(_ item: AutoCaptureItem) {
-        if let idx = queue.firstIndex(where: { $0.fingerprint == item.fingerprint }) {
+        if let idx = queue.firstIndex(where: { $0.canonicalKey == item.canonicalKey }) {
             let existing = queue[idx]
-            if item.richness >= existing.richness || Self.isDifferentWritingEssay(incoming: item.draft, existing: existing.draft) {
-                recordCancelledRun(fingerprint: item.fingerprint, runContext: existing.runContext, reason: "superseded_in_queue")
+            let isEqualOrRicher = PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: existing.richness)
+                || item.richness == existing.richness
+                || Self.isDifferentWritingEssay(incoming: item.draft, existing: existing.draft)
+            if isEqualOrRicher {
+                recordCancelledRun(fingerprint: existing.fingerprint, runContext: existing.runContext, reason: "superseded_in_queue")
                 queue[idx] = item
                 recordCaptureQueuedEvent(item, replacedExisting: true)
             } else {
-                recordSkippedDuplicateRun(item, richnessBefore: existing.richness.detailScore, skipReason: "lower_richness_in_queue")
+                skipAndAck(item, richnessBefore: existing.richness.detailScore, skipReason: "lower_richness_in_queue")
             }
         } else {
             queue.append(item)
@@ -863,7 +1208,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
             presentNextFromQueue()
             return
         }
-        guard !isStrictlyRicherThanSessionSave(candidate), let db = databaseManager else {
+        guard let db = databaseManager else {
             presentNow(candidate)
             return
         }
@@ -888,25 +1233,31 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func activateSheet(
         id: UUID, draft: CaptureDraft, autoFingerprint: String?,
+        outerFingerprint: String? = nil,
         richness: CaptureRichnessScore? = nil, runContext: CaptureRunContext?, mode: String,
         richnessLookupMs: Double? = nil
     ) {
         clearDismissalWatchdog()
-        let score = richness ?? CaptureRichnessScore.evaluate(draft)
-        let essayText: String? = (autoFingerprint != nil) ? {
+        let score = richness ?? CaptureRichnessScore.evaluate(draft, attachmentStore: databaseManager?.attachmentStore)
+        let essayText: String? = {
             if case .writing(let w) = draft { return w.essayText.dsNonEmpty }
             return nil
-        }() : nil
+        }()
+        let resolvedFp = autoFingerprint?.dsNonEmpty ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext)
+        let resolvedOuter = outerFingerprint?.dsNonEmpty ?? PracticeDraftHelpers.resolvedOuterFingerprint(runContext: runContext)
+        let canonicalKey = Self.resolvedCanonicalKey(for: draft, fingerprint: resolvedFp)
+        let routeKey = Self.resolvedRouteKey(for: draft, runContext: runContext)
         activeSheet = ActiveSheetMeta(
             id: id, draft: draft, runContext: runContext, richness: score,
-            autoFingerprint: autoFingerprint, autoEssayText: essayText,
+            canonicalKey: canonicalKey, routeKey: routeKey,
+            resolvedFingerprint: resolvedFp, outerFingerprint: resolvedOuter,
+            autoFingerprint: autoFingerprint, essayText: essayText,
             mode: mode, richnessLookupMs: richnessLookupMs,
             hasTerminalFailure: PracticeDraftHelpers.isTerminalParseFailure(runContext)
         )
         isPresentingSheet = true
-        let fp = autoFingerprint?.dsNonEmpty ?? PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext)
         resolvedRecorder?.recordUIEvent(
-            type: .captureSheetOpen, entityType: "capture", entityId: fp.dsNonEmpty,
+            type: .captureSheetOpen, entityType: "capture", entityId: resolvedFp.dsNonEmpty,
             meta: baseCaptureUIMeta(draft: draft, runContext: runContext, extra: ["mode": mode])
         )
     }
@@ -916,11 +1267,11 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         webController?.clearWebSelection()
         activateSheet(
             id: sheetId, draft: item.draft, autoFingerprint: item.fingerprint,
+            outerFingerprint: item.outerFingerprint,
             richness: item.richness, runContext: item.runContext, mode: "auto",
             richnessLookupMs: item.lookupMs
         )
         onPresentDraft?(sheetId, item.draft, item.runContext)
-        ack(item.fingerprint)
     }
 
     private func clearDismissalWatchdog() {
@@ -951,14 +1302,19 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private func finalizeActiveSheetDismissal(trigger: String) {
         guard let meta = activeSheet else { return }
         activeSheet = nil
-        if let pendingFp = meta.autoFingerprint, !pendingFp.isEmpty, !meta.hasTerminalFailure {
-            PracticeAutoCaptureSession.shared.recordDismissed(
-                fingerprint: pendingFp, richness: meta.richness, essayText: meta.autoEssayText
-            )
+        let isTerminal = meta.hasTerminalFailure || PracticeDraftHelpers.isTerminalParseFailure(meta.runContext)
+        if let pendingFp = meta.autoFingerprint, !pendingFp.isEmpty {
+            if !isTerminal {
+                PracticeAutoCaptureSession.shared.recordDismissed(
+                    fingerprint: pendingFp, richness: meta.richness, essayText: meta.essayText,
+                    draft: meta.draft, routeURL: meta.routeKey
+                )
+                ack(fingerprint: meta.resolvedFingerprint, outerFingerprint: meta.outerFingerprint, status: "accepted")
+            } else {
+                ack(fingerprint: meta.resolvedFingerprint, outerFingerprint: meta.outerFingerprint, status: "incomplete")
+            }
         }
-        guard !meta.hasTerminalFailure && !PracticeDraftHelpers.isTerminalParseFailure(meta.runContext),
-              let recorder = resolvedRecorder
-        else { return }
+        guard !isTerminal, let recorder = resolvedRecorder else { return }
         let resolvedFp = PracticeDraftHelpers.resolvedFingerprint(
             draft: meta.draft, fallback: meta.autoFingerprint, runContext: meta.runContext
         )
@@ -1066,9 +1422,13 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     private func isDuplicateOfActiveSheet(_ item: AutoCaptureItem) -> Bool {
-        guard isPresentingSheet, let sheet = activeSheet, sheet.autoFingerprint == item.fingerprint else { return false }
-        let differentEssay = sheet.autoEssayText.map { PracticeDraftHelpers.hasDifferentWritingEssay(item.draft, than: $0) } ?? false
-        return !differentEssay && item.richness <= sheet.richness
+        guard isPresentingSheet, let sheet = activeSheet else { return false }
+        let sameIdentity = (!sheet.canonicalKey.isEmpty && sheet.canonicalKey == item.canonicalKey)
+            || (!sheet.resolvedFingerprint.isEmpty && sheet.resolvedFingerprint == item.fingerprint)
+            || (sheet.autoFingerprint == item.fingerprint)
+        guard sameIdentity else { return false }
+        let differentEssay = sheet.essayText.map { PracticeDraftHelpers.hasDifferentWritingEssay(item.draft, than: $0) } ?? false
+        return !differentEssay && !PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: sheet.richness)
     }
 
     private static func isDifferentWritingEssay(incoming: CaptureDraft, existing: CaptureDraft) -> Bool {
@@ -1077,52 +1437,86 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     }
 
     private func isStrictlyRicherThanSessionSave(_ item: AutoCaptureItem) -> Bool {
-        lastSavedRichnessByFingerprint[item.fingerprint].map { item.richness > $0 } ?? false
+        lastSavedRichnessByKey[item.canonicalKey].map {
+            PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: $0)
+        } ?? false
+    }
+
+    private static func isEquivalentSpeakingDraft(_ lhs: CaptureDraft, _ rhs: CaptureDraft) -> Bool {
+        if lhs == rhs { return true }
+        guard case .speaking(let a) = lhs, case .speaking(let b) = rhs else { return false }
+        return a.questions.count == b.questions.count
+            && CaptureCanonicalIdentity.speakingContentDigest(questions: a.questions)
+                == CaptureCanonicalIdentity.speakingContentDigest(questions: b.questions)
     }
 
     private func enqueueOrStartSilentSpeakingSave(_ item: AutoCaptureItem) {
         guard databaseManager != nil else {
             return reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture arrived.")
         }
-        ack(item.fingerprint)
-        let fifo = speakingQueueByFingerprint[item.fingerprint] ?? []
+        let key = item.canonicalKey
+        var fifo = speakingQueueByKey[key] ?? []
         if !fifo.isEmpty {
-            if fifo.count > 1, let last = fifo.last, last.draft == item.draft {
-                return recordSkippedDuplicateRun(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
+            if let last = fifo.last {
+                if Self.isEquivalentSpeakingDraft(last.draft, item.draft)
+                    && !PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: last.richness)
+                {
+                    return skipAndAck(item, richnessBefore: last.richness.detailScore, skipReason: "duplicate_in_speaking_queue")
+                }
+                if fifo.count > 1 {
+                    if PracticeStudioView.isRichnessStrictlyRicher(item.richness, than: last.richness) || item.richness == last.richness {
+                        recordCancelledRun(fingerprint: last.fingerprint, runContext: last.runContext, reason: "superseded_in_speaking_queue")
+                        fifo[fifo.count - 1] = item
+                        speakingQueueByKey[key] = fifo
+                        return
+                    }
+                    return skipAndAck(item, richnessBefore: last.richness.detailScore, skipReason: "lower_richness_in_speaking_queue")
+                }
             }
-            speakingQueueByFingerprint[item.fingerprint] = fifo + [item]
+            speakingQueueByKey[key] = fifo + [item]
             return
         }
-        speakingQueueByFingerprint[item.fingerprint] = [item]
+        speakingQueueByKey[key] = [item]
         startSilentSpeakingSave(item)
     }
 
-    private func advanceSpeakingSaveQueue(for fingerprint: String) {
-        speakingTasksByFingerprint.removeValue(forKey: fingerprint)
-        var fifo = speakingQueueByFingerprint[fingerprint] ?? []
+    private func advanceSpeakingSaveQueue(forKey key: String) {
+        speakingTasksByKey.removeValue(forKey: key)
+        var fifo = speakingQueueByKey[key] ?? []
         if !fifo.isEmpty { fifo.removeFirst() }
         guard let next = fifo.first else {
-            speakingQueueByFingerprint.removeValue(forKey: fingerprint)
+            speakingQueueByKey.removeValue(forKey: key)
             return
         }
-        speakingQueueByFingerprint[fingerprint] = fifo
+        speakingQueueByKey[key] = fifo
         startSilentSpeakingSave(next)
     }
 
     private func startSilentSpeakingSave(_ item: AutoCaptureItem) {
+        let key = item.canonicalKey
         guard case .speaking(let initialSpeaking) = item.draft, let db = databaseManager else {
             if databaseManager == nil { reportUnconfigured(item, detail: "DatabaseManager was nil when speaking auto-capture started.") }
-            advanceSpeakingSaveQueue(for: item.fingerprint)
+            advanceSpeakingSaveQueue(forKey: key)
             return
         }
         let fp = item.fingerprint
         let webCtrl = webController
         let recorder = resolvedRecorder
-        speakingTasksByFingerprint[fp] = Task { @MainActor [weak self] in
+        speakingTasksByKey[key] = Task { @MainActor [weak self] in
             let lookup = await Task.detached(priority: .userInitiated) {
                 Self.lookupPersistedRichness(db: db, item: item, logPrefix: "Speaking auto-capture")
             }.value
             guard !Task.isCancelled, let self else { return }
+            if let persisted = lookup.persisted, persisted.isArchivedMatch || persisted.attemptStatus == .archived {
+                self.recordSkippedDuplicateRun(
+                    item, richnessBefore: persisted.detailScore,
+                    skipReason: "already_persisted_archived",
+                    dbLookupError: lookup.error, richnessLookupMs: lookup.lookupMs
+                )
+                self.ackItem(item, status: "accepted")
+                self.advanceSpeakingSaveQueue(forKey: key)
+                return
+            }
             if !lookup.shouldPresent {
                 let isAudioMatch = lookup.persisted?.dedupMatchKind == .speakingAudioFallback
                 var dedupMeta: [String: String] = [:]
@@ -1137,7 +1531,8 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                     dbLookupError: lookup.error, richnessLookupMs: lookup.lookupMs,
                     extraMeta: dedupMeta
                 )
-                self.advanceSpeakingSaveQueue(for: fp)
+                self.ackItem(item, status: "accepted")
+                self.advanceSpeakingSaveQueue(forKey: key)
                 return
             }
             if let recorder { KoolearnMediaDownloader.configureObservabilityRecorder(recorder) }
@@ -1147,7 +1542,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
             let saveResult = await CaptureSheetView.persistAndAuditDraft(
                 prepared, databaseManager: db, allowClearGuessed: false, manualErrorOverrides: [:],
-                wasUpdatingExisting: lookup.persisted != nil,
+                wasUpdatingExisting: lookup.persisted != nil && lookup.persisted?.isArchivedMatch != true,
                 mediaMs: media?.durationMs ?? 0, mediaCachedCount: media?.cachedCount ?? 0,
                 mediaFailedCount: media?.failedCount ?? 0, mediaRejectedHostCount: media?.rejectedHostCount ?? 0,
                 mediaWarningMessage: media?.diagnosticMessage, mediaOutcome: media,
@@ -1168,12 +1563,14 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
                 }.value
                 guard !Task.isCancelled else { return }
                 self.recordSavedDraft(prepared, fingerprint: fp)
+                self.ackItem(item, status: "accepted")
                 self.onSpeakingAutoSaved?(counts.title, counts.recorded, counts.total, fp, media?.diagnosticMessage)
             case .failure(let error):
                 Self.logger.error("Silent speaking auto-save failed: \(error.localizedDescription, privacy: .public)")
+                self.ackItem(item, status: "incomplete")
                 self.onSpeakingAutoSaveFailed?("自动保存口语录音失败：\(error.localizedDescription)")
             }
-            self.advanceSpeakingSaveQueue(for: fp)
+            self.advanceSpeakingSaveQueue(forKey: key)
         }
     }
 }
@@ -1602,34 +1999,143 @@ private struct PracticeSelectionClipHost: View {
 @MainActor
 public final class PracticeAutoCaptureSession {
     public static let shared = PracticeAutoCaptureSession()
-    public var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]
-    private var dismissedEssayTextByFingerprint: [String: String] = [:]
 
-    public func recordDismissed(fingerprint: String, richness: CaptureRichnessScore, essayText: String? = nil) {
-        guard let fp = fingerprint.dsNonEmpty else { return }
-        if dismissedRichnessByFingerprint[fp].map({ richness > $0 }) ?? true { dismissedRichnessByFingerprint[fp] = richness }
-        if let text = essayText?.dsNonEmpty { dismissedEssayTextByFingerprint[fp] = text }
+    private struct DismissedEntry {
+        var richness: CaptureRichnessScore
+        var essayText: String?
+        var routeKey: String
+        var rawFingerprints: Set<String>
+    }
+
+    public var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]
+    private var dismissedByKey: [String: DismissedEntry] = [:]
+    private var keyByFingerprint: [String: String] = [:]
+
+    nonisolated public static func normalizedRouteKey(from rawURL: String) -> String {
+        CaptureCanonicalIdentity.canonicalSourceURL(rawURL)
+    }
+
+    nonisolated public static func routeKeysMatch(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.dsTrimmed
+        let b = rhs.dsTrimmed
+        guard !a.isEmpty, !b.isEmpty else { return false }
+        if a == b { return true }
+        guard let ca = URLComponents(string: a), let cb = URLComponents(string: b) else { return false }
+        let pathA = ca.path.lowercased()
+        let pathB = cb.path.lowercased()
+        guard pathA == pathB, !pathA.isEmpty else { return false }
+        let qa = Dictionary((ca.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") }, uniquingKeysWith: { f, _ in f })
+        let qb = Dictionary((cb.queryItems ?? []).map { ($0.name.lowercased(), $0.value ?? "") }, uniquingKeysWith: { f, _ in f })
+        let idKeys = ["id", "questionid", "paperid", "testresultid", "resultid", "reportid"]
+        for k in idKeys {
+            if let va = qa[k], !va.isEmpty, let vb = qb[k], !vb.isEmpty {
+                return va.lowercased() == vb.lowercased()
+            }
+        }
+        return qa.isEmpty || qb.isEmpty
+    }
+
+    private func resolvedKey(fingerprint: String, draft: CaptureDraft?) -> String {
+        if let draft {
+            let k = PracticeDraftHelpers.canonicalTrackingKey(for: draft, fingerprint: fingerprint)
+            if !k.isEmpty { return k }
+        }
+        let fp = fingerprint.dsTrimmed
+        guard !fp.isEmpty else { return "" }
+        if let mapped = keyByFingerprint[fp] { return mapped }
+        return CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: fp)
+            ?? CaptureCanonicalIdentity.normalizeFingerprint(fp)
+    }
+
+    public func recordDismissed(
+        fingerprint: String, richness: CaptureRichnessScore, essayText: String? = nil,
+        draft: CaptureDraft? = nil, routeURL: String? = nil
+    ) {
+        let fp = fingerprint.dsTrimmed
+        let key = resolvedKey(fingerprint: fp, draft: draft)
+        guard !key.isEmpty || !fp.isEmpty else { return }
+        let effectiveKey = key.isEmpty ? fp : key
+        let resolvedRoute = Self.normalizedRouteKey(
+            from: routeURL?.dsNonEmpty ?? draft.map { PracticeDraftHelpers.draftMetadata(of: $0).url } ?? ""
+        )
+        var entry = dismissedByKey[effectiveKey] ?? DismissedEntry(
+            richness: richness, essayText: nil, routeKey: resolvedRoute, rawFingerprints: []
+        )
+        if PracticeStudioView.isRichnessStrictlyRicher(richness, than: entry.richness) {
+            entry.richness = richness
+        }
+        if let text = essayText?.dsNonEmpty { entry.essayText = text }
+        if !resolvedRoute.isEmpty { entry.routeKey = resolvedRoute }
+        if !fp.isEmpty {
+            entry.rawFingerprints.insert(fp)
+            keyByFingerprint[fp] = effectiveKey
+            if dismissedRichnessByFingerprint[fp].map({ PracticeStudioView.isRichnessStrictlyRicher(richness, than: $0) }) ?? true {
+                dismissedRichnessByFingerprint[fp] = richness
+            }
+        }
+        dismissedByKey[effectiveKey] = entry
     }
 
     public func shouldSuppress(fingerprint: String, incomingRichness: CaptureRichnessScore, draft: CaptureDraft? = nil) -> Bool {
         if case .speaking = draft { return false }
         let fp = fingerprint.dsTrimmed
-        guard let dismissed = dismissedRichnessByFingerprint[fp] else { return false }
-        let diffEssay = dismissedEssayTextByFingerprint[fp].flatMap { essay in
-            draft.map { PracticeDraftHelpers.hasDifferentWritingEssay($0, than: essay) }
-        } ?? false
-        return !diffEssay && incomingRichness <= dismissed
+        let primaryKey = resolvedKey(fingerprint: fp, draft: draft)
+        let entry: DismissedEntry? = (!primaryKey.isEmpty ? dismissedByKey[primaryKey] : nil)
+            ?? (!fp.isEmpty ? keyByFingerprint[fp].flatMap { dismissedByKey[$0] } : nil)
+            ?? (!fp.isEmpty ? dismissedByKey[fp] : nil)
+        if let entry {
+            let diffEssay = entry.essayText.flatMap { essay in
+                draft.map { PracticeDraftHelpers.hasDifferentWritingEssay($0, than: essay) }
+            } ?? false
+            return !diffEssay && !PracticeStudioView.isRichnessStrictlyRicher(incomingRichness, than: entry.richness)
+        }
+        guard !fp.isEmpty, let legacyDismissed = dismissedRichnessByFingerprint[fp] else { return false }
+        return !PracticeStudioView.isRichnessStrictlyRicher(incomingRichness, than: legacyDismissed)
     }
 
-    public func clearDismissed(fingerprint: String) {
-        guard let fp = fingerprint.dsNonEmpty else { return }
-        dismissedRichnessByFingerprint.removeValue(forKey: fp)
-        dismissedEssayTextByFingerprint.removeValue(forKey: fp)
+    public func clearDismissed(fingerprint: String, draft: CaptureDraft? = nil) {
+        let fp = fingerprint.dsTrimmed
+        let key = resolvedKey(fingerprint: fp, draft: draft)
+        if !key.isEmpty { clearDismissed(canonicalKey: key) }
+        if !fp.isEmpty {
+            if let mapped = keyByFingerprint.removeValue(forKey: fp) { clearDismissed(canonicalKey: mapped) }
+            dismissedRichnessByFingerprint.removeValue(forKey: fp)
+            dismissedByKey.removeValue(forKey: fp)
+        }
+    }
+
+    public func clearDismissed(canonicalKey: String) {
+        let key = canonicalKey.dsTrimmed
+        guard !key.isEmpty else { return }
+        if let removed = dismissedByKey.removeValue(forKey: key) {
+            for rawFp in removed.rawFingerprints {
+                dismissedRichnessByFingerprint.removeValue(forKey: rawFp)
+                if keyByFingerprint[rawFp] == key { keyByFingerprint.removeValue(forKey: rawFp) }
+            }
+        }
+    }
+
+    public func clearDismissed(forRouteKey routeKey: String) {
+        let target = Self.normalizedRouteKey(from: routeKey)
+        guard !target.isEmpty else { return }
+        clearDismissed { _, entryRoute in
+            !entryRoute.isEmpty && Self.routeKeysMatch(entryRoute, target)
+        }
+    }
+
+    public func clearDismissed(matching predicate: (_ key: String, _ routeKey: String) -> Bool) {
+        let keysToRemove = dismissedByKey.compactMap { key, entry in
+            predicate(key, entry.routeKey) ? key : nil
+        }
+        for key in keysToRemove {
+            clearDismissed(canonicalKey: key)
+        }
     }
 
     public func clearAllDismissed() {
         dismissedRichnessByFingerprint.removeAll()
-        dismissedEssayTextByFingerprint.removeAll()
+        dismissedByKey.removeAll()
+        keyByFingerprint.removeAll()
     }
 }
 

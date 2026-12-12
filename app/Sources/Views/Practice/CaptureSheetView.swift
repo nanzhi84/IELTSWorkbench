@@ -20,6 +20,85 @@ enum PracticeDraftHelpers {
         draftMetadata(of: draft).fp.dsNonEmpty ?? fallback?.dsNonEmpty ?? (runContext?.captureFingerprint ?? "")
     }
 
+    nonisolated static func canonicalTrackingKey(for draft: CaptureDraft, fingerprint: String = "") -> String {
+        let identity = CaptureCanonicalIdentity.compute(for: draft)
+        if !identity.canonicalCompositeKey.isEmpty {
+            return identity.canonicalCompositeKey
+        }
+        if let authKey = identity.authoritativeRecordKey, !authKey.isEmpty {
+            return authKey
+        }
+        if !identity.canonicalFingerprint.isEmpty {
+            return identity.canonicalFingerprint
+        }
+        let fp = fingerprint.dsTrimmed
+        if !fp.isEmpty {
+            return CaptureCanonicalIdentity.canonicalRecordAliasKey(fromFingerprint: fp)
+                ?? CaptureCanonicalIdentity.normalizeFingerprint(fp)
+        }
+        let url = identity.canonicalSourceURL
+        return url.isEmpty ? "" : "url:\(url)"
+    }
+
+    nonisolated static func resolvedOuterFingerprint(runContext: CaptureRunContext?) -> String? {
+        if let explicit = runContext?.parseMeta["outer_fingerprint"]?.dsNonEmpty { return explicit }
+        if let explicit = runContext?.parseMeta["resolved_outer_fingerprint"]?.dsNonEmpty { return explicit }
+        guard let data = runContext?.rawPayloadData, !data.isEmpty else { return nil }
+        return extractJSONStringField("source_fingerprint", from: data)
+    }
+
+    nonisolated private static func extractJSONStringField(_ field: String, from data: Data) -> String? {
+        let needle = Array("\"\(field)\"".utf8)
+        guard !needle.isEmpty, data.count > needle.count + 4 else { return nil }
+        return data.withUnsafeBytes { rawBuf -> String? in
+            let bytes = rawBuf.bindMemory(to: UInt8.self)
+            let count = bytes.count
+            let limit = min(count, 4096)
+            func scan(rangeEnd: Int) -> String? {
+                var i = 0
+                let maxStart = rangeEnd - needle.count
+                guard maxStart >= 0 else { return nil }
+                while i <= maxStart {
+                    if bytes[i] == needle[0] {
+                        var matched = true
+                        for j in 1..<needle.count where bytes[i + j] != needle[j] {
+                            matched = false
+                            break
+                        }
+                        if matched {
+                            var k = i + needle.count
+                            while k < count && (bytes[k] == 0x20 || bytes[k] == 0x09 || bytes[k] == 0x0A || bytes[k] == 0x0D) { k += 1 }
+                            guard k < count, bytes[k] == 0x3A else { i += 1; continue } // ':'
+                            k += 1
+                            while k < count && (bytes[k] == 0x20 || bytes[k] == 0x09 || bytes[k] == 0x0A || bytes[k] == 0x0D) { k += 1 }
+                            guard k < count, bytes[k] == 0x22 else { i += 1; continue } // '"'
+                            k += 1
+                            let valStart = k
+                            var escaped = false
+                            while k < count {
+                                let b = bytes[k]
+                                if escaped { escaped = false; k += 1; continue }
+                                if b == 0x5C { escaped = true; k += 1; continue }
+                                if b == 0x22 { break }
+                                k += 1
+                            }
+                            guard k < count, k > valStart else { return nil }
+                            let slice = Data(bytes[valStart..<k])
+                            if let str = String(data: slice, encoding: .utf8)?.dsNonEmpty {
+                                return str.replacingOccurrences(of: "\\/", with: "/")
+                            }
+                            return nil
+                        }
+                    }
+                    i += 1
+                }
+                return nil
+            }
+            if let fast = scan(rangeEnd: limit) { return fast }
+            return limit < count ? scan(rangeEnd: count) : nil
+        }
+    }
+
     nonisolated static func settingTitle(_ title: String, on draft: CaptureDraft) -> CaptureDraft {
         switch draft {
         case .objectiveTest(var o):
@@ -120,7 +199,7 @@ public struct CaptureSheetView: View {
     private let prepareMediaOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)?
     private let onMediaWarning: ((String) -> Void)?
     private let onSaveFailed: (() -> Void)?
-    private let onSaved: () -> Void
+    private let onSaved: (CaptureDraft) -> Void
     private let onCancel: () -> Void
 
     @State private var draft: CaptureDraft
@@ -149,10 +228,10 @@ public struct CaptureSheetView: View {
         observabilityRecorder: ObservabilityRecorder? = nil, runContext: CaptureRunContext? = nil,
         prepareDraftForSaveWithOutcome: (@Sendable (CaptureDraft) async -> KoolearnMediaDownloader.MediaCacheOutcome)? = nil,
         onMediaWarning: ((String) -> Void)? = nil, onSaveFailed: (() -> Void)? = nil,
-        onSaved: @escaping () -> Void, onCancel: @escaping () -> Void
+        onSaved: @escaping (CaptureDraft) -> Void, onCancel: @escaping () -> Void
     ) {
         self._draft = State(initialValue: draft)
-        let needsHydration = if case .objectiveTest = draft { !PracticeDraftHelpers.draftMetadata(of: draft).fp.isEmpty } else { false }
+        let needsHydration = if case .objectiveTest = draft { true } else { false }
         let initialWritingImages = if case .writing(let w) = draft { !Self.writingImageRefs(for: w).isEmpty } else { false }
         self._isHydratingInitialState = State(initialValue: needsHydration)
         self._hasHydratedInitialState = State(initialValue: !needsHydration)
@@ -198,12 +277,19 @@ public struct CaptureSheetView: View {
         }
     }
 
-    nonisolated private static func checkFingerprintExists(_ fp: String, db: DatabaseManager, kind: String) -> Bool {
-        guard !fp.isEmpty else { return false }
-        do { return try db.captureFingerprintExists(fp) }
-        catch {
-            logger.notice("\(kind, privacy: .public) fingerprint lookup failed: \(error.localizedDescription, privacy: .public)")
-            return false
+    nonisolated private static func lookupActivePersistedMatch(
+        for draft: CaptureDraft, fingerprint: String, db: DatabaseManager, kind: String
+    ) -> PersistedCaptureRichness? {
+        do {
+            guard let persisted = try db.fetchPersistedCaptureRichness(
+                forFingerprint: fingerprint, fallbackDraft: draft
+            ), !persisted.isArchivedMatch else {
+                return nil
+            }
+            return persisted
+        } catch {
+            logger.notice("\(kind, privacy: .public) canonical lookup failed: \(error.localizedDescription, privacy: .public)")
+            return nil
         }
     }
 
@@ -222,13 +308,22 @@ public struct CaptureSheetView: View {
                     extra: ["skill": objective.skill.rawValue]
                 )
             }
-            guard !fp.isEmpty else {
-                isHydratingInitialState = false
-                hasHydratedInitialState = true
-                return
-            }
             let lookup = await Task.detached(priority: .userInitiated) {
-                Result { try db.fetchExistingGuessedMap(forFingerprint: fp) }
+                Result<[Int: Bool]?, Error> {
+                    if let persisted = try db.fetchPersistedCaptureRichness(
+                        forFingerprint: fp, fallbackDraft: initialDraft
+                    ) {
+                        guard !persisted.isArchivedMatch else { return nil }
+                        if let logId = persisted.matchedRecordId {
+                            let items = try db.fetchQuestionItems(logId: logId)
+                            var map = [Int: Bool](minimumCapacity: items.count)
+                            for item in items { map[item.qNum] = item.isGuessed }
+                            return map
+                        }
+                    }
+                    guard !fp.isEmpty else { return nil }
+                    return try db.fetchExistingGuessedMap(forFingerprint: fp)
+                }
             }.value
             guard !Task.isCancelled else { return }
             switch lookup {
@@ -263,7 +358,7 @@ public struct CaptureSheetView: View {
             let shouldDecodeBitmaps = hasWritingImageRefs
             let prepared = await Task.detached(priority: .userInitiated) {
                 (
-                    Self.checkFingerprintExists(fp, db: db, kind: "Writing"),
+                    Self.lookupActivePersistedMatch(for: initialDraft, fingerprint: fp, db: db, kind: "Writing") != nil,
                     shouldDecodeBitmaps ? Self.loadWritingChartBitmaps(for: writing, attachmentStore: store) : []
                 )
             }.value
@@ -293,7 +388,7 @@ public struct CaptureSheetView: View {
                     })
                 }
                 return (
-                    Self.checkFingerprintExists(fp, db: db, kind: "Speaking"),
+                    Self.lookupActivePersistedMatch(for: initialDraft, fingerprint: fp, db: db, kind: "Speaking") != nil,
                     cachedKeys { ($0.userAudioLocalPath, $0.userAudioUrl) },
                     cachedKeys { ($0.questionAudioLocalPath, $0.questionAudioUrl) }
                 )
@@ -412,7 +507,7 @@ public struct CaptureSheetView: View {
         let displayedItems: [(offset: Int, element: CapturedQuestionDraft)] = (showOnlyAttentionItems && canFilterAttention)
             ? objective.items.enumerated().filter { !$0.element.isCorrect || $0.element.isGuessed }
             : Array(objective.items.enumerated())
-        let modeText = objective.isSingleSection ? "单节练习" : "套题"
+        let modeText = objective.isSingleSection ? "单节练习" : CanonicalTestIdentity.mockDisplayLabel
         let breakdownSummary: String = objective.items.isEmpty
             ? "\(objective.skill.displayName) · \(modeText)"
             : (["\(objective.skill.displayName) · \(modeText)", "答对 \(correctCount)", "错题 \(wrongCount)"]
@@ -516,7 +611,12 @@ public struct CaptureSheetView: View {
 
     private func writingContent(_ writing: CapturedWritingDraft) -> some View {
         let minutesText = writing.durationSec > 0 ? "\(max(1, Int((Double(writing.durationSec) / 60.0).rounded()))) min" : nil
-        let taskLabel = writing.taskType == .task1 ? "Task 1" : "Task 2"
+        let isMockWriting = CanonicalTestIdentity.isMockWriting(
+            isMockHint: writing.isMock, sourceUrl: writing.sourceUrl, captureFingerprint: writing.captureFingerprint
+        )
+        let taskLabel = isMockWriting
+            ? "\(CanonicalTestIdentity.mockDisplayLabel) · \(writing.taskType.displayName)"
+            : writing.taskType.displayName
         let recommendedWords = writing.taskType == .task1 ? 150 : 250
         let wordThresholdText = writing.wordCount >= recommendedWords
             ? "已达 \(recommendedWords) 词建议线"
@@ -594,7 +694,10 @@ public struct CaptureSheetView: View {
             VStack(alignment: .leading, spacing: DS.Space.s2) {
                 sheetHeader(
                     title: speaking.topicTitle, placeholder: "口语练习", focalMetric: "\(recorded)/\(total) 题",
-                    secondaryMetric: SpeakingDisplayFormatting.partScopeLabel(speaking.partScope), secondaryFont: DS.Font.body
+                    secondaryMetric: SpeakingDisplayFormatting.partScopeLabel(
+                        speaking.partScope, coveredParts: Set(speaking.questions.map(\.part).filter { (1...3).contains($0) })
+                    ),
+                    secondaryFont: DS.Font.body
                 )
                 if isUpdatingExisting {
                     updateStatusBadge
@@ -800,8 +903,9 @@ public struct CaptureSheetView: View {
             }
             isCommittingToDatabase = true
             savingStatusLabel = defaultLabel
+            let finalDraft = media?.draft ?? draftSnapshot
             let result = await Self.persistAndAuditDraft(
-                media?.draft ?? draftSnapshot, databaseManager: db,
+                finalDraft, databaseManager: db,
                 allowClearGuessed: allowClearGuessed, manualErrorOverrides: manualErrorOverrides,
                 wasUpdatingExisting: wasUpdating, mediaMs: media?.durationMs ?? 0,
                 mediaCachedCount: media?.cachedCount ?? 0, mediaFailedCount: media?.failedCount ?? 0,
@@ -820,7 +924,7 @@ public struct CaptureSheetView: View {
                     outcome: .committed, durationMs: elapsedMs, trace: traceSpan?.context
                 )
                 if let warning = media?.diagnosticMessage?.dsNonEmpty { onMediaWarning?(warning) }
-                onSaved()
+                onSaved(finalDraft)
             case .failure(let error):
                 spanEnded = true
                 _ = traceSpan?.end(status: .error, attributes: ["error": error.localizedDescription])
@@ -860,11 +964,14 @@ public struct CaptureSheetView: View {
             var persistedBefore: PersistedCaptureRichness?
             var richnessLookupError: String?
             var measuredRichnessLookupMs: Double?
-            if !fp.isEmpty {
+            let isSnapshotDraft: Bool = if case .snapshot = finalDraft { true } else { false }
+            if !isSnapshotDraft {
                 let lookupStart = RuntimePerfSampler.monotonicUptimeNanoseconds()
                 do {
                     persistedBefore = try db.fetchPersistedCaptureRichness(forFingerprint: fp, fallbackDraft: finalDraft)
-                    richnessBefore = persistedBefore?.detailScore
+                    if persistedBefore?.isArchivedMatch != true {
+                        richnessBefore = persistedBefore?.detailScore
+                    }
                 } catch {
                     richnessLookupError = error.localizedDescription
                     logger.notice("Failed to fetch richness_before: \(error.localizedDescription, privacy: .public)")
@@ -998,13 +1105,14 @@ public struct CaptureSheetView: View {
                                 runContext?.parseErrorDetail
                             )
                         } else {
-                            ((persistedBefore != nil || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
+                            (((persistedBefore != nil && persistedBefore?.isArchivedMatch != true) || wasUpdatingExisting) ? .upgraded : .saved, nil, nil)
                         }
-                    let rawId: Int64? = if case .snapshot = finalDraft { savedLogId }
+                    let rawId: Int64? = if isSnapshotDraft { savedLogId }
                         else if outcome.isFailure || anomaliesJSON != "[]" || audit.hasRegression { saveRaw("anomalous save") }
                         else { nil }
+                    let effectiveSavedLogID: Int64? = isSnapshotDraft ? nil : savedLogId
                     (resolvedOutcome, resolvedErrorCode, resolvedErrorDetail, resolvedRawId, resolvedSavedLogID, resolvedTargetTable) = (
-                        outcome, code, detail, rawId, savedLogId, PracticeDraftHelpers.targetTable(for: finalDraft)
+                        outcome, code, detail, rawId, effectiveSavedLogID, PracticeDraftHelpers.targetTable(for: finalDraft)
                     )
                 }
 

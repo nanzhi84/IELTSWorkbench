@@ -11,6 +11,8 @@ struct SpeakingReviewView: View {
     private struct SessionReloadSignature: Equatable {
         let id: Int64
         let status: SpeakingStatus
+        let topicTitle: String
+        let partScope: String
         let reviewJSON: String
         let bandOverall: Double?
     }
@@ -59,7 +61,8 @@ struct SpeakingReviewView: View {
     private var sessionReloadSignature: SessionReloadSignature? {
         session.map {
             SessionReloadSignature(
-                id: $0.id, status: $0.status, reviewJSON: $0.reviewJSON, bandOverall: $0.bandOverall
+                id: $0.id, status: $0.status, topicTitle: $0.topicTitle, partScope: $0.partScope,
+                reviewJSON: $0.reviewJSON, bandOverall: $0.bandOverall
             )
         }
     }
@@ -310,6 +313,7 @@ struct SpeakingReviewView: View {
         }
         let sessionId = activeSession.id
         let reviewJSON = activeSession.reviewJSON
+        let rawTopicTitle = activeSession.topicTitle.dsTrimmed
         let sourceTest = ReviewRecordHierarchy.speakingClipSourceTest(for: activeSession)
         let db = databaseManager
         let attachmentStore = db.attachmentStore
@@ -320,7 +324,7 @@ struct SpeakingReviewView: View {
             let rawTurns = try db.fetchSpeakingTurns(sessionId: sessionId)
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
             let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
-            let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest)
+            let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, fallbackTitle: rawTopicTitle)
             ReviewPerfLog.recordRenderIfSlow(
                 recorder: recorder, component: "speaking_build_session_turns", startNs: t0,
                 meta: ["session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
@@ -398,12 +402,19 @@ struct SpeakingReviewView: View {
     }
 
     private nonisolated static func fetchSpeakingClippedTexts(
-        db: DatabaseManager, sourceTest: String
+        db: DatabaseManager, sourceTest: String, fallbackTitle: String = ""
     ) -> [String] {
         do {
-            return ObjectiveReviewNavigation.collectUniqueTexts([
+            var lists: [[String]] = [
                 try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: sourceTest)).clips.map(\.selectedText),
-            ])
+            ]
+            let extraTitle = fallbackTitle.dsTrimmed
+            if !extraTitle.isEmpty && extraTitle != sourceTest {
+                lists.append(
+                    try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: extraTitle)).clips.map(\.selectedText)
+                )
+            }
+            return ObjectiveReviewNavigation.collectUniqueTexts(lists)
         } catch {
             let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
             ObsLog.ui.warning("Speaking review failed to fetch study clips (\(sourceTest, privacy: .public)): \(detail, privacy: .public)")

@@ -562,8 +562,8 @@ public struct ReviewView: View {
 
     private var currentRecordButtonTitle: String {
         switch selectedSegment {
-        case .listening: listeningStore.selected?.testName ?? "暂无记录"
-        case .reading: readingStore.selected?.testName ?? "暂无记录"
+        case .listening: listeningStore.selected.map(ReviewRecordHierarchy.objectiveDisplayTitle(for:)) ?? "暂无记录"
+        case .reading: readingStore.selected.map(ReviewRecordHierarchy.objectiveDisplayTitle(for:)) ?? "暂无记录"
         case .writing: writingStore.selected.map(ReviewRecordHierarchy.writingDisplayTitle(for:)) ?? "暂无记录"
         case .speaking: speakingStore.selected.map(ReviewRecordHierarchy.speakingDisplayTitle(for:)) ?? "暂无记录"
         }

@@ -56,7 +56,9 @@ struct ReadingReviewView: View {
         state.selectedQuestionId.flatMap { renderModel.questionsById[$0] } ?? filteredQuestions.first
     }
     private var activePassage: PassageScope? {
-        selectedQuestion.flatMap { renderModel.passage(for: $0.part) } ?? renderModel.passages.first
+        guard let selected = selectedQuestion else { return renderModel.passages.first }
+        if selected.part > 0 { return renderModel.passage(for: selected.part) }
+        return renderModel.passages.first
     }
 
     var body: some View {
@@ -99,35 +101,47 @@ struct ReadingReviewView: View {
         return true
     }
 
+    @ViewBuilder
     private func passagePane(for log: PracticeLog, clipSave: ReviewClipSaveContext) -> some View {
-        let passage = activePassage
-        let highlightState = (passage != nil ? selectedQuestion : nil).map {
-            ObjectiveReviewNavigation.buildSourceHighlightState(
-                activeBlockId: renderModel.resolvedBlockByQId[$0.id]?.id, anchor: renderModel.anchorsByQId[$0.id],
-                focusedQuoteOverride: state.focusedQuoteOverride, clippedTexts: state.clips.texts
-            )
-        } ?? SourceTextHighlightState(clippedTexts: state.clips.texts)
+        if let passage = activePassage {
+            let highlightState = selectedQuestion.map {
+                ObjectiveReviewNavigation.buildSourceHighlightState(
+                    activeBlockId: renderModel.resolvedBlockByQId[$0.id]?.id, anchor: renderModel.anchorsByQId[$0.id],
+                    focusedQuoteOverride: state.focusedQuoteOverride, clippedTexts: state.clips.texts
+                )
+            } ?? SourceTextHighlightState(clippedTexts: state.clips.texts)
 
-        return ObjectiveReviewSourceClipHost(
-            skill: .reading, log: log, title: passage?.material.title.dsNonEmpty ?? log.testName.dsNonEmpty,
-            topContentInset: DS.Space.splitInset, blocks: passage?.surfaceBlocks ?? [],
-            highlightState: highlightState, scrollRequest: state.scrollRequest, hosts: hosts, clipSave: clipSave,
-            onTapBlock: { tappedBlockId in
-                let part = passage?.material.part ?? selectedQuestion?.part ?? 1
-                observabilityRecorder?.recordUIEvent(
-                    type: .transcriptBlockClick, entityType: "transcript_block", entityId: tappedBlockId,
-                    meta: [
-                        "skill": "reading", "log_id": "\(log.id)", "part": "\(part)",
-                        "block_id": tappedBlockId, "action": "passage_block",
-                    ]
-                )
-                state.handleTapBlock(
-                    matchingQuestion: filteredQuestions.first { renderModel.resolvedBlockByQId[$0.id]?.id == tappedBlockId },
-                    hosts: hosts
-                )
-            }
-        )
-        .background(DS.Color.canvas)
+            ObjectiveReviewSourceClipHost(
+                skill: .reading, log: log, title: passage.material.title.dsNonEmpty ?? log.testName.dsNonEmpty,
+                topContentInset: DS.Space.splitInset, blocks: passage.surfaceBlocks,
+                highlightState: highlightState, scrollRequest: state.scrollRequest, hosts: hosts, clipSave: clipSave,
+                onTapBlock: { tappedBlockId in
+                    let part = passage.material.part
+                    observabilityRecorder?.recordUIEvent(
+                        type: .transcriptBlockClick, entityType: "transcript_block", entityId: tappedBlockId,
+                        meta: [
+                            "skill": "reading", "log_id": "\(log.id)", "part": "\(part)",
+                            "block_id": tappedBlockId, "action": "passage_block",
+                        ]
+                    )
+                    state.handleTapBlock(
+                        matchingQuestion: filteredQuestions.first { renderModel.resolvedBlockByQId[$0.id]?.id == tappedBlockId },
+                        hosts: hosts
+                    )
+                }
+            )
+            .background(DS.Color.canvas)
+        } else {
+            let partLabel = selectedQuestion.flatMap { $0.part > 0 ? "Passage \($0.part)" : nil } ?? "当前篇章"
+            DSEmptyState(
+                "\(partLabel) 暂缺原文素材",
+                detail: "本次记录未包含该篇章的原文内容，可重新抓取结果页补全素材。",
+                icon: .infoCircle3,
+                layout: .compact
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(DS.Color.canvas)
+        }
     }
 
     private nonisolated static func resolveBlock(
@@ -202,7 +216,7 @@ struct ReadingReviewView: View {
         state.selectBase(item, hosts: hosts, dismissSourceOnlyIfDraftActive: false, quoteOverride: trimmed)
         recordQuestionClick(item, trigger: "paraphrase")
         recordPartSwitchIfNeeded(to: item.part, trigger: "paraphrase")
-        guard let material = (renderModel.passage(for: item.part) ?? activePassage)?.material else { return }
+        guard let material = (item.part > 0 ? renderModel.passage(for: item.part) : activePassage)?.material else { return }
         let targetBlock = trimmed.flatMap { q in material.contentBlocks.first { $0.text.localizedCaseInsensitiveContains(q) } }
             ?? renderModel.resolvedBlockByQId[item.id]
         if let targetBlock { state.scrollRequest = SourceTextScrollRequest(blockId: targetBlock.id, quote: trimmed) }
@@ -285,7 +299,8 @@ struct ReadingReviewView: View {
         let questionIndex = ObjectiveReviewQuestionIndex(questions: questions, recoveryBundle: recoveryBundle)
         let resolvedBlockByQId: [Int64: ContentBlock] = passages.isEmpty ? [:] : Dictionary(
             uniqueKeysWithValues: questions.compactMap { item in
-                guard let mat = (passages.first { $0.material.part == item.part } ?? passages.first)?.material,
+                let matchedPassage = passages.first { $0.material.part == item.part } ?? (item.part <= 0 ? passages.first : nil)
+                guard let mat = matchedPassage?.material,
                       let block = resolveBlock(
                           for: item, anchor: questionIndex.anchorsByQId[item.id],
                           cleanStem: recoveryBundle.cleanStemByQNum[item.qNum] ?? "", in: mat

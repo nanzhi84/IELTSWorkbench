@@ -321,6 +321,9 @@ private func writingInspectInfo(_ sub: WritingSubmission) -> (json: JSONVal, has
         "status": j(sub.status.rawValue), "word_count": j(sub.wordCount), "duration_sec": j(sub.durationSec),
         "band_overall": jo(sub.bandOverall), "tr_score": jo(sub.trScore), "cc_score": jo(sub.ccScore),
         "lr_score": jo(sub.lrScore), "gra_score": jo(sub.graScore), "image_paths": j(sub.imagePaths),
+        "is_mock": j(sub.isMock), "canonical_test_key": j(sub.canonicalTestKey),
+        "canonical_unit_key": j(sub.canonicalUnitKey), "source_entity_id": j(sub.sourceEntityId),
+        "attempt_status": j(sub.attemptStatus.rawValue),
     ]
     return ([
         "submission": subJSON, "has_review_json": j(decoded != nil), "review_source": j(source),
@@ -366,6 +369,8 @@ private func speakingInspectInfo(
         "band_overall": jo(session.bandOverall), "fc_score": jo(session.fcScore), "lr_score": jo(session.lrScore),
         "gra_score": jo(session.graScore), "p_score": jo(session.pScore),
         "capture_fingerprint": j(session.captureFingerprint), "source_url": j(session.sourceUrl),
+        "canonical_test_key": j(session.canonicalTestKey), "canonical_unit_key": j(session.canonicalUnitKey),
+        "source_entity_id": j(session.sourceEntityId), "attempt_status": j(session.attemptStatus.rawValue),
     ]
     return ([
         "session": sessionJSON, "has_review_json": j(decoded != nil), "review_source": j(source),
@@ -1343,17 +1348,20 @@ private let cliCommandCatalog: [CLICommandSpec] = [
     .init("dashboard-diagnostics", category: "practice", mode: "read_write", stdin: "optional", description: "Fetch dashboard diagnostic metrics across all four skills."),
     .init("dashboard-snapshot", category: "practice", mode: "read_write", flags: ["--db <path>", "--now <ts>"], stdin: "optional",
           description: "Fetch full dashboard snapshot including overall scores, trends, diagnostics, and closed-loop summary."),
-    .init("practice-logs", category: "practice", mode: "read_write", stdin: "optional", description: "Fetch practice_logs list optionally filtered by skill."),
+    .init("practice-logs", category: "practice", mode: "read_write", flags: ["--db <path>", "--skill <skill>", "--include-archived"], stdin: "optional",
+          description: "Fetch active practice_logs list optionally filtered by skill (pass --include-archived to include archived retakes)."),
     .init("capture-fingerprint-exists", category: "capture", mode: "read_write", stdin: "required", description: "Check whether a capture fingerprint already exists in the database."),
     .init("capture-richness", category: "capture", mode: "read_write", stdin: "required", description: "Fetch persisted capture richness metadata for a fingerprint."),
     .init("save-capture", category: "capture", mode: "read_write", flags: ["--allow-clear-guessed"], stdin: "required", description: "Parse and persist a Koolearn capture payload to the database."),
     .init("backfill-candidates", category: "capture", mode: "read_write", stdin: "optional", description: "List practice logs needing material backfill with resolved URLs."),
     .init("attachment-prune", category: "attachments", mode: "read_write", stdin: "optional", description: "Prune unreferenced orphan attachment files."),
     .init("attachment-index", category: "attachments", mode: "read_write", stdin: "required", description: "Manage attachment media URL index (save, save-file, record, lookup, protected)."),
-    .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>"], description: "Inspect writing submission(s) and structured review alignment."),
+    .init("writing-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--include-archived"],
+          description: "Inspect active writing submission(s) and structured review alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("writing-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured review JSON for a writing submission; optionally accepts top-level review_drills to sync atomically in the same transaction (strict drill validation enabled by default)."),
-    .init("speaking-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--pending"], description: "Inspect speaking session(s), turns, audio cache presence, and alignment."),
+    .init("speaking-review-inspect", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--pending", "--include-archived"],
+          description: "Inspect active speaking session(s), turns, audio cache presence, and alignment (explicit --id also inspects archived rows; pass --include-archived for full list)."),
     .init("speaking-review-update", category: "review", mode: "read_write", flags: ["--db <path>", "--id <id>", "--input-file <path>", "--strict", "--reset-drill-progress"], stdin: "optional",
           description: "Update structured speaking session review, ingest optional audio files, and optionally sync top-level review_drills atomically in the same transaction (strict drill validation enabled by default)."),
     .init("review-drills-sync", category: "review", mode: "read_write", flags: ["--db <path>", "--input-file <path>", "--strict", "--reset-progress"], stdin: "optional",
@@ -1854,22 +1862,40 @@ private func runCLI() throws {
         try writeJSON(BandCalculator.trendYAxisScale(for: try JSONInput.fromStdin().reqDoubles("scores")))
 
     case "practice-logs":
-        let skillFilter = try parseOptionalSkill(try JSONInput.fromOptionalStdin()?.str("skill"))
-        try writeObj(["logs": j(try DatabaseManager().fetchPracticeLogs(skill: skillFilter).map {
+        let f = try parseFlags(["db", "skill"], bools: ["include-archived"])
+        let inp = try JSONInput.fromOptionalStdin()
+        let skillFilter = try parseOptionalSkill(f.str("skill") ?? inp?.str("skill"))
+        let includeArchived = f.flag("include-archived") || (inp?.bool("include_archived") == true)
+        let db = try DatabaseManager(path: expandOptionalPath(f.str("db") ?? inp?.str("db")))
+        try writeObj(["logs": j(try db.fetchPracticeLogs(skill: skillFilter, includeArchived: includeArchived).map {
             ["id": j($0.id), "practiced_date": j($0.practicedDate), "skill": j($0.skill.rawValue), "test_name": j($0.testName),
              "raw_score": jo($0.rawScore), "total_questions": j($0.totalQuestions), "band_score": jo($0.bandScore),
              "official_band_score": jo($0.officialBandScore), "is_single_section": j($0.isSingleSectionDrill),
-             "raw_score_summary": jo($0.rawScoreSummary)] as JSONVal
+             "raw_score_summary": jo($0.rawScoreSummary),
+             "canonical_test_key": j($0.canonicalTestKey), "canonical_unit_key": j($0.canonicalUnitKey),
+             "source_entity_id": j($0.sourceEntityId), "attempt_status": j($0.attemptStatus.rawValue)] as JSONVal
         })])
 
     case "capture-fingerprint-exists":
         try writeObj(["exists": j(try DatabaseManager().captureFingerprintExists(try JSONInput.fromStdin().reqStr("fingerprint")))])
 
     case "capture-richness":
-        let r = try DatabaseManager().fetchPersistedCaptureRichness(forFingerprint: try JSONInput.fromStdin().reqStr("fingerprint"))
-        try writeObj(["richness": r.map {
-            ["tier": j($0.tier), "detail_score": j($0.detailScore),
-             "essay_normalized_text": jo($0.essayNormalizedText), "has_uncached_media": j($0.hasUncachedMedia)]
+        let inp = try JSONInput.fromStdin()
+        let includeCanonical = inp.bool("include_canonical") == true
+        let r = try DatabaseManager().fetchPersistedCaptureRichness(forFingerprint: try inp.reqStr("fingerprint"))
+        try writeObj(["richness": r.map { item -> JSONVal in
+            var obj: [String: JSONVal] = [
+                "tier": j(item.tier), "detail_score": j(item.detailScore),
+                "essay_normalized_text": jo(item.essayNormalizedText), "has_uncached_media": j(item.hasUncachedMedia),
+            ]
+            if includeCanonical {
+                obj["attempt_status"] = j(item.attemptStatus.rawValue)
+                obj["is_archived_match"] = j(item.isArchivedMatch)
+                obj["canonical_test_key"] = j(item.canonicalTestKey)
+                obj["canonical_unit_key"] = j(item.canonicalUnitKey)
+                obj["dedup_match_kind"] = j(item.dedupMatchKind.rawValue)
+            }
+            return .object(obj)
         } ?? .null])
 
     case "save-capture":
@@ -2012,12 +2038,12 @@ private func runCLI() throws {
         ])
 
     case "writing-review-inspect":
-        let f = try parseFlags(["db", "id"]), db = try DatabaseManager(path: f.str("db"))
+        let f = try parseFlags(["db", "id"], bools: ["include-archived"]), db = try DatabaseManager(path: f.str("db"))
         if let id = try f.int64("id") {
             guard let sub = try db.fetchWritingSubmission(id: id) else { throw CLIError.invalidArgument("Writing submission \(id) not found") }
             try writeJSON(writingInspectInfo(sub).json)
         } else {
-            let items = try db.fetchWritingSubmissions().map { writingInspectInfo($0).json }
+            let items = try db.fetchWritingSubmissions(includeArchived: f.flag("include-archived")).map { writingInspectInfo($0).json }
             try writeObj(["count": j(items.count), "items": j(items)])
         }
 
@@ -2034,13 +2060,13 @@ private func runCLI() throws {
         try handleReviewDrillsGrade(args: args)
 
     case "speaking-review-inspect":
-        let f = try parseFlags(["db", "id"], bools: ["pending"]), db = try DatabaseManager(path: f.str("db"))
+        let f = try parseFlags(["db", "id"], bools: ["pending", "include-archived"]), db = try DatabaseManager(path: f.str("db"))
         if let id = try f.int64("id") {
             guard let b = try db.fetchSpeakingSessionBundle(id: id) else { throw CLIError.invalidArgument("Speaking session \(id) not found") }
             try writeJSON(speakingInspectInfo(session: b.session, turns: b.turns, store: db.attachmentStore).json)
         } else {
             let pendingOnly = f.flag("pending")
-            let items: [JSONVal] = try db.fetchSpeakingSessions().compactMap { s in
+            let items: [JSONVal] = try db.fetchSpeakingSessions(includeArchived: f.flag("include-archived")).compactMap { s in
                 let turns = try db.fetchSpeakingTurns(sessionId: s.id)
                 if pendingOnly && !(s.status == .recorded || turns.contains(where: \.needsAgyReview)) { return nil }
                 return speakingInspectInfo(session: s, turns: turns, store: db.attachmentStore).json
@@ -2088,7 +2114,7 @@ private func runCLI() throws {
         case "listening", "reading":
             let skill: Skill = (seg == "listening") ? .listening : .reading
             let logs = try db.fetchPracticeLogs(skill: skill)
-            let chosen = pick(logs, idOf: \.id, title: \.testName)
+            let chosen = pick(logs, idOf: \.id, title: ReviewRecordHierarchy.objectiveDisplayTitle(for:))
             obj["nodes"] = j(ReviewRecordHierarchy.buildObjectiveMenu(logs: logs, skill: skill, selectedId: chosen?.id))
         case "writing":
             let subs = try db.fetchWritingSubmissions()

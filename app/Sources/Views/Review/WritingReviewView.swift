@@ -148,7 +148,7 @@ struct WritingReviewView: View {
             rightTabStore.reset()
             requestAuxiliaryReload(resetSelection: true)
         }
-        .onChange(of: submission?.testName) { _, _ in requestAuxiliaryReload(resetSelection: false) }
+        .onChange(of: submission.map { "\($0.testName)|\($0.isMock)" }) { _, _ in requestAuxiliaryReload(resetSelection: false) }
         .onChange(of: submission?.imagePaths) { _, _ in
             if !isActive { promptPopoverStore.resetCharts(isResolving: !(submission?.imagePaths.isEmpty ?? true)) }
             requestAuxiliaryReload(resetSelection: false)
