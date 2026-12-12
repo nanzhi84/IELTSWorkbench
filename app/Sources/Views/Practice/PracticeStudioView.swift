@@ -514,14 +514,12 @@ public struct PracticeStudioView: View {
     }
 }
 
-public typealias DraftRichness = CaptureRichnessScore
-
 @MainActor
 public final class PracticeAutoCaptureCoordinator: ObservableObject {
     nonisolated private static let logger = ObsLog.logger(category: "PracticeAutoCaptureCoordinator")
 
     private typealias AutoCaptureItem = (
-        draft: CaptureDraft, fingerprint: String, richness: DraftRichness, runContext: CaptureRunContext?, lookupMs: Double?
+        draft: CaptureDraft, fingerprint: String, richness: CaptureRichnessScore, runContext: CaptureRunContext?, lookupMs: Double?
     )
     private typealias RichnessLookupOutcome = (
         persisted: PersistedCaptureRichness?, error: String?, shouldPresent: Bool, lookupMs: Double
@@ -531,7 +529,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
         let id: UUID
         let draft: CaptureDraft
         let runContext: CaptureRunContext?
-        let richness: DraftRichness
+        let richness: CaptureRichnessScore
         let autoFingerprint: String?
         let autoEssayText: String?
         let mode: String
@@ -556,7 +554,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
     private var onPendingCountChanged: ((Int) -> Void)?
 
     private var queue: [AutoCaptureItem] = []
-    private var lastSavedRichnessByFingerprint: [String: DraftRichness] = [:]
+    private var lastSavedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]
     private var activeSheet: ActiveSheetMeta?
     private var nextLookupGeneration: UInt64 = 0
     private var inFlightLookupsByFingerprint: [String: (generation: UInt64, item: AutoCaptureItem, task: Task<Void, Never>)] = [:]
@@ -887,7 +885,7 @@ public final class PracticeAutoCaptureCoordinator: ObservableObject {
 
     private func activateSheet(
         id: UUID, draft: CaptureDraft, autoFingerprint: String?,
-        richness: DraftRichness? = nil, runContext: CaptureRunContext?, mode: String,
+        richness: CaptureRichnessScore? = nil, runContext: CaptureRunContext?, mode: String,
         richnessLookupMs: Double? = nil
     ) {
         clearDismissalWatchdog()
@@ -1598,16 +1596,16 @@ private struct PracticeSelectionClipHost: View {
 @MainActor
 public final class PracticeAutoCaptureSession {
     public static let shared = PracticeAutoCaptureSession()
-    public var dismissedRichnessByFingerprint: [String: DraftRichness] = [:]
+    public var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]
     private var dismissedEssayTextByFingerprint: [String: String] = [:]
 
-    public func recordDismissed(fingerprint: String, richness: DraftRichness, essayText: String? = nil) {
+    public func recordDismissed(fingerprint: String, richness: CaptureRichnessScore, essayText: String? = nil) {
         guard let fp = fingerprint.dsNonEmpty else { return }
         if dismissedRichnessByFingerprint[fp].map({ richness > $0 }) ?? true { dismissedRichnessByFingerprint[fp] = richness }
         if let text = essayText?.dsNonEmpty { dismissedEssayTextByFingerprint[fp] = text }
     }
 
-    public func shouldSuppress(fingerprint: String, incomingRichness: DraftRichness, draft: CaptureDraft? = nil) -> Bool {
+    public func shouldSuppress(fingerprint: String, incomingRichness: CaptureRichnessScore, draft: CaptureDraft? = nil) -> Bool {
         if case .speaking = draft { return false }
         let fp = fingerprint.dsTrimmed
         guard let dismissed = dismissedRichnessByFingerprint[fp] else { return false }

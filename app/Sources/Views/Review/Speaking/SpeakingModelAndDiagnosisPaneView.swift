@@ -29,7 +29,6 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     let recordedTurnCount: Int
     let totalTurnCount: Int
     let structuredReview: SpeakingSessionReviewPayload?
-    let summaryEntries: [ReviewFlatMarkdownEntry]
     @ObservedObject var rightTabStore: SubjectiveReviewRightTabStore
     let promptMirrorStore: SpeakingPromptMirrorStore
     let topScrollToken: UUID
@@ -41,11 +40,10 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.session.id == rhs.session.id && lhs.session.topicTitle == rhs.session.topicTitle
-            && lhs.session.status == rhs.session.status
-            && lhs.session.summaryMd == rhs.session.summaryMd && lhs.dataEpoch == rhs.dataEpoch
+            && lhs.session.status == rhs.session.status && lhs.dataEpoch == rhs.dataEpoch
             && lhs.isLoadingInitial == rhs.isLoadingInitial && lhs.activeTurn?.id == rhs.activeTurn?.id
             && lhs.recordedTurnCount == rhs.recordedTurnCount && lhs.totalTurnCount == rhs.totalTurnCount
-            && lhs.structuredReview == rhs.structuredReview && lhs.summaryEntries == rhs.summaryEntries
+            && lhs.structuredReview == rhs.structuredReview
             && lhs.rightTabStore === rhs.rightTabStore && lhs.promptMirrorStore === rhs.promptMirrorStore
             && lhs.topScrollToken == rhs.topScrollToken && lhs.audioController === rhs.audioController
             && lhs.clipContext.isStructurallyEqual(to: rhs.clipContext)
@@ -62,7 +60,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
     private static let maxMirrorPromptHeight: CGFloat = 72
 
     private var hasSessionDiagnosis: Bool {
-        (structuredReview.map { !$0.isEmpty } ?? false) || (session.status != .recorded && !summaryEntries.isEmpty)
+        structuredReview.map { !$0.isEmpty } ?? false
     }
 
     private var hasNextRules: Bool { !(structuredReview?.nextRules.isEmpty ?? true) }
@@ -210,7 +208,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
     private func headerRow(for turn: PreparedSpeakingTurn, currentTab: SubjectiveReviewRightTab) -> some View {
         let isModelTab = currentTab == .modelAnswer
-        let estBand = session.status != .recorded ? turn.effectiveAnalysis?.estimatedBand.flatMap { $0.isFinite ? $0 : nil } : nil
+        let estBand = session.status != .recorded ? turn.analysis?.estimatedBand.flatMap { $0.isFinite ? $0 : nil } : nil
 
         return IntentRevealContainer(
             isSelectedOrActive: false, isSuppressed: readingFocusCoordinator.isScrolling, proximityOutset: 48
@@ -281,23 +279,20 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
 
     private var sessionDiagnosisBody: some View {
         VStack(alignment: .leading, spacing: DS.Space.s4) {
-        if let review = structuredReview, !review.isEmpty {
-            if let diag = review.executiveDiagnosis.dsNonEmpty { ClippableText(diag, clip: clipContext) }
-            if !review.criteria.isEmpty {
-                ReviewCriteriaDiagnosisList(
-                    items: review.criteria.map {
-                        .init(
-                            id: $0.id, title: SpeakingDisplayFormatting.criterionDisplayTitle(for: $0),
-                            score: $0.score, summary: $0.summary
-                        )
-                    },
-                    clip: clipContext
-                )
+            if let review = structuredReview, !review.isEmpty {
+                if let diag = review.executiveDiagnosis.dsNonEmpty { ClippableText(diag, clip: clipContext) }
+                if !review.criteria.isEmpty {
+                    ReviewCriteriaDiagnosisList(
+                        items: review.criteria.map {
+                            .init(
+                                id: $0.id, title: SpeakingDisplayFormatting.criterionDisplayTitle(for: $0),
+                                score: $0.score, summary: $0.summary
+                            )
+                        },
+                        clip: clipContext
+                    )
+                }
             }
-        } else if !summaryEntries.isEmpty {
-            ReviewFlatMarkdownView(markdown: session.summaryMd, style: .flatBody, preparsedEntries: summaryEntries, clip: clipContext)
-                .equatable()
-        }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

@@ -1166,7 +1166,7 @@ private struct ObjectiveQuestionCaptureRow: View, Equatable {
             .frame(width: DS.Space.iconFlushSlotWidth, height: DS.Font.lh20, alignment: .center)
             .fixedSize()
             AnswerDiffView(
-                userAnswer: item.userAnswer, correctAnswer: LegacyReviewRecovery.normalizeAnswerDisplay(item.correctAnswer), state: state
+                userAnswer: item.userAnswer, correctAnswer: ObjectiveMaterialNormalizer.normalizeAnswerDisplay(item.correctAnswer), state: state
             )
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }

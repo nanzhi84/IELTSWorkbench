@@ -640,7 +640,7 @@ public struct ReviewView: View {
                             ("CC", sub.ccScore), ("LR", sub.lrScore), ("GRA", sub.graScore),
                         ],
                         ungradedTitle: "待批改",
-                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON, fallbackMd: sub.feedbackMd),
+                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: sub.reviewJSON),
                         rightTabStore: writingRightTabBox.value
                     )
                     verificationToolbarControl
@@ -653,7 +653,7 @@ public struct ReviewView: View {
                         isGraded: session.status == .graded, overall: session.bandOverall,
                         criteria: [("FC", session.fcScore), ("LR", session.lrScore), ("GRA", session.graScore), ("P", session.pScore)],
                         ungradedTitle: "待复盘",
-                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON, fallbackMd: session.summaryMd),
+                        canToggleDiagnosis: Self.hasSubjectiveDiagnosis(reviewJSON: session.reviewJSON),
                         rightTabStore: speakingRightTabBox.value
                     )
                     verificationToolbarControl
@@ -725,9 +725,9 @@ public struct ReviewView: View {
         }
     }
 
-    private static func hasSubjectiveDiagnosis(reviewJSON: String, fallbackMd: String) -> Bool {
+    private static func hasSubjectiveDiagnosis(reviewJSON: String) -> Bool {
         let trimmed = reviewJSON.dsTrimmed
-        return (!trimmed.isEmpty && trimmed != "{}") || !fallbackMd.dsTrimmed.isEmpty
+        return !trimmed.isEmpty && trimmed != "{}"
     }
 
     private var objectiveFilterSpec: (skill: Skill, onlyWrong: Binding<Bool>, errorFilter: Binding<String?>)? {

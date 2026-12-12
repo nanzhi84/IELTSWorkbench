@@ -529,7 +529,7 @@ struct ListeningReviewView: View {
         logId: Int64, questions: [QuestionItem], materials: [PracticeMaterial],
         preRecoveredBundle: RecoveredQuestionGroupBundle? = nil, clippedTexts: [String], attachmentStore: AttachmentStore
     ) -> ListeningAttemptRenderModel {
-        let recoveryBundle = preRecoveredBundle ?? LegacyReviewRecovery.recoverGroups(for: questions, existingMaterials: materials)
+        let recoveryBundle = preRecoveredBundle ?? ObjectiveMaterialNormalizer.recoverGroups(for: questions, existingMaterials: materials)
         let questionIndex = ObjectiveReviewQuestionIndex(questions: questions, recoveryBundle: recoveryBundle)
         let anchorsByQId = questionIndex.anchorsByQId
         let audioSegments = materials.map { m in

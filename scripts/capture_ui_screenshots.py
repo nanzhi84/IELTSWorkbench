@@ -254,17 +254,20 @@ def seed_speaking_session(
 
         scores = {k: float(sample[f"{k}_score"]) for k in ("fc", "lr", "gra", "p")}
         band = float(sample["band_overall"])
+        review_payload = sample.get("review") or {}
+        review_json = json.dumps(review_payload, ensure_ascii=False, separators=(",", ":")) if review_payload else ""
         session_id = int(
             conn.execute(
                 """
                 INSERT INTO speaking_sessions (
-                    practiced_date, topic_title, band_overall,
-                    fc_score, lr_score, gra_score, p_score, summary_md
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    practiced_date, topic_title, part_scope, status, band_overall,
+                    fc_score, lr_score, gra_score, p_score, review_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """,
                 (
-                    sample["practiced_date"], sample["topic_title"], band,
-                    scores["fc"], scores["lr"], scores["gra"], scores["p"], sample.get("summary_md", ""),
+                    sample["practiced_date"], sample["topic_title"], sample.get("part_scope", "full"),
+                    sample.get("status", "graded"), band,
+                    scores["fc"], scores["lr"], scores["gra"], scores["p"], review_json,
                 ),
             ).lastrowid
         )
@@ -273,33 +276,24 @@ def seed_speaking_session(
         conn.executemany(
             """
             INSERT INTO speaking_turns (
-                session_id, part, turn_order, examiner_question, user_transcript, turn_feedback
-            ) VALUES (?, ?, ?, ?, ?, ?);
+                session_id, part, turn_order, examiner_question, user_transcript,
+                analysis_json, model_answer_text
+            ) VALUES (?, ?, ?, ?, ?, ?, ?);
             """,
             [
                 (
                     session_id, int(t["part"]), int(t["turn_order"]),
                     _enrich_part2_cue_card(str(t["examiner_question"])) if int(t["part"]) == 2 else str(t["examiner_question"]),
-                    str(t["user_transcript"]), str(t.get("turn_feedback", "")),
+                    str(t["user_transcript"]),
+                    json.dumps(t["analysis"], ensure_ascii=False, separators=(",", ":")) if t.get("analysis") else "",
+                    str(t.get("model_answer_text", "")),
                 )
                 for t in turns
             ],
         )
 
-        log_id = int(
-            conn.execute(
-                """
-                INSERT INTO practice_logs (
-                    practiced_date, skill, test_name, band_score, speaking_session_id
-                ) VALUES (?, 'speaking', ?, ?, ?);
-                """,
-                (
-                    sample["practiced_date"], sample["topic_title"], band, session_id,
-                ),
-            ).lastrowid
-        )
         conn.commit()
-        return {"seeded": True, "speaking_session_id": session_id, "practice_log_id": log_id, "turns_inserted": len(turns)}
+        return {"seeded": True, "speaking_session_id": session_id, "turns_inserted": len(turns)}
 
 def prepare_isolated_visual_db(
     work_dir: Path,

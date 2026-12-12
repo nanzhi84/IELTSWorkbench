@@ -194,7 +194,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
         {
             NSApp.appearance = NSAppearance(named: pref.nsAppearanceName)
         }
-        let captureDir = (env["IELTS_CAPTURE_DIR"] ?? env["IELTS_CAPTURE_OUTPUT_DIR"] ?? "")
+        let captureDir = (env["IELTS_CAPTURE_DIR"] ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let isCaptureBatch = !captureDir.isEmpty
         if !isCaptureBatch && !isMetricKitRegistered {

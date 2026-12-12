@@ -438,7 +438,7 @@ public final class WorkbenchController: ObservableObject {
             guard p.count == 2, let w = Double(p[0]), let h = Double(p[1]), w >= 640, h >= 480 else { return nil }
             return CGSize(width: w, height: h)
         }
-        let rawCaptureDir = env.text("IELTS_CAPTURE_DIR", lowercased: false) ?? env.text("IELTS_CAPTURE_OUTPUT_DIR", lowercased: false)
+        let rawCaptureDir = env.text("IELTS_CAPTURE_DIR", lowercased: false)
         self.captureOutputDir = rawCaptureDir.map { ($0 as NSString).expandingTildeInPath }
         if self.captureOutputDir != nil { resolvedWeb.observabilityRecorder = nil }
 

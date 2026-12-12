@@ -94,7 +94,7 @@ class TestObservabilityArchitectureInvariants:
         assert "!isCaptureBatchMode" in prune_body
         assert ".utility" in prune_body
         assert "pruneOldCleanRawCaptures" in prune_body
-        assert "IELTS_CAPTURE_DIR" in ctrl_raw and "IELTS_CAPTURE_OUTPUT_DIR" in ctrl_raw
+        assert "IELTS_CAPTURE_DIR" in ctrl_raw and "IELTS_CAPTURE_OUTPUT_DIR" not in ctrl_raw
 
         app_raw, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
         launch_body = extract_method_body(app_code, r"\bfunc\s+applicationDidFinishLaunching\b[^{]*\{")
@@ -409,7 +409,7 @@ class TestGUIRuntimeObservabilitySmoke:
         env = os.environ.copy()
         env["IELTS_OBS_SMOKE"] = "1"
         env["IELTS_DB_PATH"] = str(db_path)
-        for batch_var in ("IELTS_CAPTURE_DIR", "IELTS_CAPTURE_OUTPUT_DIR", "IELTS_CAPTURE_SCENES"):
+        for batch_var in ("IELTS_CAPTURE_DIR", "IELTS_CAPTURE_SCENES"):
             env.pop(batch_var, None)
 
         proc = subprocess.Popen(
@@ -440,7 +440,7 @@ class TestGUIRuntimeObservabilitySmoke:
         sess = sessions[0]
         assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
-        assert sess["schema_version"] == "11.0", f"Expected schema_version == '11.0', got {sess['schema_version']!r}"
+        assert sess["schema_version"] == "12.0", f"Expected schema_version == '12.0', got {sess['schema_version']!r}"
 
         launch_by_metric = {
             r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"
@@ -547,7 +547,9 @@ struct HangObserverProbe {{
         let recorder = ObservabilityRecorder(
             database: db, sessionId: "sess-hang-probe", flushBatchSize: 50, flushIntervalSeconds: 60.0
         )
-        let observer = MainThreadHangObserver(thresholdMs: 35.0, recorder: recorder) {{
+        let observer = MainThreadHangObserver(
+            hitchThresholdMs: 20.0, hangThresholdMs: 35.0, hitchCooldownSeconds: 1.0, recorder: recorder
+        ) {{
             ["tab": "review", "segment": "listening"]
         }}
         observer.start()

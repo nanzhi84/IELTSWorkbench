@@ -228,12 +228,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         } else if !turn.trimmedTranscript.isEmpty {
-            let contentKey = AnyHashable(SpeakingTranscriptContentKey(
-                turnId: turn.id, transcript: turn.trimmedTranscript, spans: turn.transcriptHighlightSpans
-            ))
-            ClippableText(
-                contentKey: contentKey, lazyAttributed: { Self.makeLegacyTranscriptAttributedString(for: turn) }, clip: clipContext
-            )
+            ClippableText(turn.trimmedTranscript, style: .reading, clip: clipContext)
         } else if turn.audioAsset(for: .userAnswer) != nil || turn.turn.hasUserAudio {
             Text("原始录音已就绪，等待在 Antigravity 中转录与批改")
                 .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
@@ -256,17 +251,6 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private static func makeLegacyTranscriptAttributedString(for turn: PreparedSpeakingTurn) -> NSAttributedString {
-        let result = NSMutableAttributedString(string: turn.trimmedTranscript, attributes: [
-            .font: DS.Font.nsReading, .foregroundColor: DS.Color.nsInk,
-            .paragraphStyle: ReviewParagraphStyleCache.style(lineSpacing: DS.Font.lineSpacingReading),
-        ])
-        for span in turn.transcriptHighlightSpans where GlyphHighlightGeometry.isValidRange(span, inLength: result.length) {
-            result.addAttribute(.reviewNeutralHighlight, value: true, range: span)
-        }
-        return result
     }
 }
 

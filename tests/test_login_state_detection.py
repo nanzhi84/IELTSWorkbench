@@ -599,7 +599,7 @@ class TestSwiftLoginStateContracts:
             "controller.retryAutoCapture()",
             "controller.$currentURL",
             "controller.onExplicitReload =",
-            "var dismissedRichnessByFingerprint: [String: DraftRichness] = [:]",
+            "var dismissedRichnessByFingerprint: [String: CaptureRichnessScore] = [:]",
             "clearAllDismissed()",
             "db.fetchPersistedCaptureRichness(forFingerprint:",
             "persisted.hasUncachedMedia",

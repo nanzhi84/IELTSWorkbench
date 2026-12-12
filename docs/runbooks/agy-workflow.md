@@ -15,8 +15,8 @@
    - 关联多表写回（如 `practice_logs` + `practice_materials` + `question_items`、`speaking_sessions` + `speaking_turns`）必须在单个 SQLite 事务内提交。
    - 严禁篡改历史原始作答（`user_answer`、`correct_answer`、`is_correct`、`is_guessed`）或伪造练习记录；深度归因只写入 `agy_error_type`、`agy_diagnosis` 与 `evidence_anchor_json`，保留 `auto_error_type` 原始初筛值。
    - 读写同源词句表 `study_clips` 时，严禁篡改原始语境原句（`context_sentence`）、划选片段（`selected_text`）及高亮偏移（`highlight_start`、`highlight_end`）；`note` 为用户独享的「我的备注」（AGY 仅可只读参考，**严禁**覆写或清空），`meaning` 为 AGY `SOP 6` 专属的「语境释义与考点」，`priority` 为词句备考权重（`0` 未标 / `1` 低频背景 / `2` 中频常考 / `3` 高频必背）。`SOP 6` 补释与标权**仅更新 `meaning`、`priority` 与 `updated_at`**（严禁改动 `note`、`selected_text`、`context_sentence`、`highlight_start`、`highlight_end`、`is_mastered`、`recall_streak` 与 `last_recalled_at`，既有非空 `meaning` 保持原样不改写）；达标标记掌握时同步写入 `is_mastered = 1`、`mastered_at`、`recall_streak = 3`、`last_recalled_at` 与 `updated_at`。
-   - 写入四科复盘验收表 `review_drills`（现行 Schema v11.0，`PRAGMA user_version = 1100`）时严格执行**读写分离与原子闭环**：AGY 仅通过 `ielts-cli review-drills-sync --strict` 或 `writing-review-update` / `speaking-review-update` 顶层 `review_drills` 写入题目定义字段；口语复述验收（`spoken_retell`）由用户在 App 内纯本地录制并提交 `.m4a` 音频后，经用户手动触发 AGY 实听录音并调用 `ielts-cli review-drills-grade` 原子回写 `user_transcript`、`agy_feedback` 与 `passed`。严禁手动伪造或清空听/读/写填空通关状态（`is_passed`、`passed_at`、`attempt_count`、`last_attempt_at`），严禁未听真实本地音频就编造口语复述转写或批改结果，亦严禁修改任何原始作答或既有批改 JSON。
-   - **Schema v11.0 紧凑 JSON 与零冗余双存契约**（延续自 v9.1 精简规范与 v10.0 移除计划表）：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`），且省略已下线死键；存在结构化 `review_json` / `analysis_json` 时，不再同步生成大段冗余 Markdown（`writing_submissions.feedback_md`、`speaking_sessions.summary_md`、`speaking_turns.turn_feedback` 留空 `""`，仅作历史旧数据回退列）；严禁引用或写入 v10.0 已下线的 `plans` / `plan_tasks` 表以及 v9.1 已移除的 12 个零 UI 死列（`practice_logs.{criteria_json, source_site, duration_min}`、`speaking_sessions.{source_site, duration_min}`、`speaking_turns.recorded_at`、`practice_materials.{subtitle, audio_duration_sec}`、`question_items.transcript_excerpt`、`obs_capture_runs.js_retries`、`obs_sessions.process_name`、`review_drills.focus_label`）。
+   - 写入四科复盘验收表 `review_drills`（现行 Schema v12.0，`PRAGMA user_version = 1200`）时严格执行**读写分离与原子闭环**：AGY 仅通过 `ielts-cli review-drills-sync --strict` 或 `writing-review-update` / `speaking-review-update` 顶层 `review_drills` 写入题目定义字段；口语复述验收（`spoken_retell`）由用户在 App 内纯本地录制并提交 `.m4a` 音频后，经用户手动触发 AGY 实听录音并调用 `ielts-cli review-drills-grade` 原子回写 `user_transcript`、`agy_feedback` 与 `passed`。严禁手动伪造或清空听/读/写填空通关状态（`review_status = 'passed'`），严禁未听真实本地音频就编造口语复述转写或批改结果，亦严禁修改任何原始作答或既有批改 JSON。
+   - **Schema v12.0 紧凑 JSON 与单一真相契约**：写入 `evidence_anchor_json`、`review_json`、`analysis_json`、`content_blocks_json`、`question_groups_json`、`payload_json` 时必须序列化为无 pretty-print 缩进空白的紧凑 JSON（如 Python `json.dumps(..., ensure_ascii=False, separators=(",", ":"))`）；`practice_logs` 仅存放听/读客观题（零写/口镜像行），写作与口语直接以 `writing_submissions`（`practiced_date`、`image_paths_json`、`review_json`）和 `speaking_sessions` / `speaking_turns`（`review_json` / `analysis_json`）为单一数据源，所有历史 Markdown 回退列（`feedback_md`/`summary_md`/`turn_feedback`）与冗余审计/派生列已永久移除。
    - 所有科目与错因代码必须严格匹配 [AGENTS.md](../../AGENTS.md) 定义的小写枚举，不得自造新标签。
 4. **切回 App 同步**：AGY 事务提交完成后，用户切回 `IELTSWorkbench.app` 前台窗口，App 自动响应 `didBecomeActive` 重读 SQLite 刷新页面（也可点击总览右上角刷新图标手动刷新）。
 5. **教学式解析硬原则（What + Why + 可迁移规则）**：
@@ -32,10 +32,10 @@
 - **目标分数线（可配置）**：从 `settings` 表读取用户两阶段目标分（`stage1_overall` / `stage1_min` 与 `stage2_overall` / `stage2_min`，默认分别为 `6.5 / 单项 >= 6.0` 与 `7.0 / 单项 >= 6.5`）；总分按雅思官方规则 `0.25 -> .5`、`0.75 -> +1.0` 进位。
 - **同源词句表（`study_clips`）**：单词、短语、分句、整句统一存放在同一结构中，不设类型拆分字段（设计权衡见 [ADR-0004](../adr/0004-unified-study-clips-and-event-driven-capture.md)）。核心列为 `selected_text`、`context_sentence`、`highlight_start`、`highlight_end`、`note`（我的备注，100% 用户独享，AGY 只读）、`meaning`（语境释义与考点，AGY `SOP 6` 专属）、`priority`（词句权重：`0` 未标 / `1` 低频背景 / `2` 中频常考 / `3` 高频必背，默认 `0`；巩固队列按高权重优先顺序 `3 > 2 > 0 > 1` 排序，确保高频核心词句优先浮现且新收未标词句不被埋在低频专词之后）、`skill`（4 科小写枚举）、`source_test`、`source_url`、`is_mastered`（`0` 未掌握 / `1` 已掌握）、`mastered_at`、`recall_streak`（巩固阶梯 `0..3`，`0→1→2→3` 达标自动掌握）、`last_recalled_at`（最近一次巩固或远期抽查时间戳）、`created_at`、`updated_at`；规范化 `(context_sentence, selected_text)` 唯一去重，100% 本地私有、不上传新东方云端且无导出功能。
 - **原文与素材表（`practice_materials`，v9.1 精简）**：按 `(log_id, part)` 唯一存储每套阅读文章分块或听力脚本分句（`content_blocks_json`）、共享题组指令与选项池（`question_groups_json`，默认省略无用的 `allow_reuse: false`）以及本地离线音频相对路径（`audio_local_path`），供复盘对照与 SOP 1 原文证据锚定使用（v9.1 已移除 `subtitle`、`audio_duration_sec` 及与 `UNIQUE(log_id, part)` 重复的 `idx_materials_log`，音频时长由播放器通过 `AVAsset` 实测）。
-- **复盘验收表（`review_drills`，共 22 列，v9.0 引入 / 现行 Schema v11.0）**：统一存储听/读/写/口四科结构化验收题与闭环状态（`drill_kind`：`cloze` 对应听/读/写，`spoken_retell` 对应口语；听/读/写 `stimulus.kind` 分别为 `audio_clip`、`passage_block`、`transfer_prompt`；口语 `spoken_retell` 仅在 `payload_json` 中保存纯中文语义要点 `semantic_points_zh`，考官原题与示范回答由 App/CLI 直接从 `speaking_turns` 读取；v11.0 新增 `review_status`、`user_audio_local_path`、`user_audio_duration_sec`、`user_transcript`、`agy_feedback` 5 列，其中 `user_audio_local_path` 自动受 `AttachmentStore` 孤儿清理白名单保护）。通过 3 路互斥外键（`log_id`+`question_item_id` / `writing_submission_id` / `speaking_session_id`+`speaking_turn_id`，均带 `ON DELETE CASCADE`）与目标记录绑定；任意记录满足 `total_count > 0 AND passed_count == total_count` 即由库实时聚合判定为「已复盘通过」，口语记录满足 `total_count > 0 AND !is_record_passed AND passed_count + submitted_count >= total_count` 即进入「待 AGY 批改」（`is_awaiting_agy_review`）。听/读/写由 Mac App 100% 本地确定性自动判分，口语由 Mac App 纯本地录制 `.m4a` 音频（零云端上传、零后台 AI）提交后由用户手动触发 AGY 实听评判；重测失败绝不清空既有 `is_passed = 1` / `passed_at`。
-  - **统一写入 CLI**：`app/.build/debug/ielts-cli review-drills-sync --db data/ielts.db --input-file <json> --strict [--reset-progress]`（单事务校验并原子同步；默认按 `(sort_order, speaking_turn_id, canonical_payload_signature)` 保留既有通关、已提交录音、转写/评语与尝试进度，仅显式传 `--reset-progress` 清零；`writing-review-update` 与 `speaking-review-update` 亦支持顶层 `review_drills: [...]` 单事务一体回填）。
-  - **口语复述评判写回 CLI**：`app/.build/debug/ielts-cli review-drills-grade --db data/ielts.db --input-file <json>`（支持 `--input-file` 或 stdin 传入 `{"grades":[{"drill_id":...,"passed":true|false,"user_transcript":"...","agy_feedback":"..."}]}`；单事务原子校验并回写 `review_status`、`is_passed`、`passed_at`、`user_transcript`、`agy_feedback`，同时自动写入 `drill_grade` 观测事件）。
-  - **统一只读巡检 CLI**：`app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db [--skill listening|reading|writing|speaking] [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending] [--submitted]`（真只读 `readOnly: true`，返回 `total_count`、`passed_count`、`submitted_count`、`total_submitted_drill_count`、`is_record_passed`、`is_awaiting_agy_review`、`alignment_errors` 及 `missing_drills_records`；对口语题自动附带 `speaking_turn_context`，含 `speaking_turn_part`、`examiner_question`、`model_answer_text`、`original_user_transcript`、`user_audio_abs_path` 与 `user_audio_exists`）。
+- **复盘验收表（`review_drills`，共 15 列，Schema v12.0）**：统一存储听/读/写/口四科结构化验收题与闭环状态（听/读/写对应 `cloze`，口语对应 `spoken_retell`；听/读/写 `stimulus.kind` 分别为 `audio_clip`、`passage_block`、`transfer_prompt`；口语 `spoken_retell` 仅在 `payload_json` 中保存纯中文语义要点 `semantic_points_zh`，考官原题与示范回答由 App/CLI 直接从 `speaking_turns` 读取；`user_audio_local_path` 自动受 `AttachmentStore` 孤儿清理白名单保护）。通过 3 路互斥外键（`log_id`+`question_item_id` / `writing_submission_id` / `speaking_session_id`+`speaking_turn_id`，均带 `ON DELETE CASCADE`）与目标记录绑定；任意记录满足 `total_count > 0 AND passed_count == total_count` 即由库实时聚合判定为「已复盘通过」，口语记录满足 `total_count > 0 AND !is_record_passed AND passed_count + submitted_count >= total_count` 即进入「待 AGY 批改」（`is_awaiting_agy_review`）。听/读/写由 Mac App 100% 本地确定性自动判分，口语由 Mac App 纯本地录制 `.m4a` 音频（零云端上传、零后台 AI）提交后由用户手动触发 AGY 实听评判；重测失败绝不清空既有 `review_status = 'passed'`。
+  - **统一写入 CLI**：`app/.build/debug/ielts-cli review-drills-sync --db data/ielts.db --input-file <json> --strict [--reset-progress]`（单事务校验并原子同步，顶层使用规范键 `"review_drills": [...]`；默认按 `(sort_order, speaking_turn_id, canonical_payload_signature)` 保留既有通关、已提交录音与转写/评语，仅显式传 `--reset-progress` 清零；`writing-review-update` 与 `speaking-review-update` 亦支持顶层 `review_drills: [...]` 单事务一体回填）。
+  - **口语复述评判写回 CLI**：`app/.build/debug/ielts-cli review-drills-grade --db data/ielts.db --input-file <json>`（支持 `--input-file` 或 stdin 传入 `{"grades":[{"drill_id":...,"passed":true|false,"user_transcript":"...","agy_feedback":"..."}]}`；单事务原子校验并回写 `review_status`、`user_transcript`、`agy_feedback`，同时自动写入 `drill_grade` 观测事件）。
+  - **统一只读巡检 CLI**：`app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db [--skill listening|reading|writing|speaking] [--log-id <id> | --writing-id <id> | --speaking-id <id>] [--pending] [--submitted]`（真只读 `readOnly: true`，返回 `total_count`、`passed_count`、`submitted_count`、`is_record_passed`、`is_awaiting_agy_review`、`alignment_errors` 及 `missing_drills_records`；对口语题自动附带 `speaking_turn_context`，含 `speaking_turn_part`、`examiner_question`、`model_answer_text`、`original_user_transcript`、`user_audio_abs_path` 与 `user_audio_exists`）。
 
 ---
 
@@ -44,12 +44,12 @@
 | 用户在 AGY 中手动输入的指令 | 对应规程 | 主要读写表 |
 |---|---|---|
 | 「分析我刚抓的那套听力/阅读」 | [SOP 1](#sop-1分析刚抓的听力与阅读套题) | `raw_captures`, `practice_logs`, `practice_materials`, `question_items`, `review_drills` |
-| 「批改刚抓的那篇作文」 | [SOP 2](#sop-2批改刚抓的机考作文) | `writing_submissions`, `practice_logs`, `review_drills` |
-| 「复盘刚录的口语」或语音模式：「按数据库里的弱项模拟一场雅思口语」 | [SOP 3](#sop-3口语录音深度复盘与语音模考) | `settings`（只读）, `speaking_sessions`, `speaking_turns`, `practice_logs`, `review_drills`, `data/attachments/audio/` |
+| 「批改刚抓的那篇作文」 | [SOP 2](#sop-2批改刚抓的机考作文) | `writing_submissions`, `review_drills` |
+| 「复盘刚录的口语」或语音模式：「按数据库里的弱项模拟一场雅思口语」 | [SOP 3](#sop-3口语录音深度复盘与语音模考) | `settings`（只读）, `speaking_sessions`, `speaking_turns`, `review_drills`, `data/attachments/audio/` |
 | 「验收我刚录的口语」或「评判口语复述」 | [SOP 3 验收闭环](#sop-3-验收闭环评判口语复述录音) | `review_drills`, `speaking_turns`（只读）, `obs_ui_events`（`drill_grade`）, `data/attachments/audio/`（只读） |
 | 「按我刚抓的新东方样本校准 JS 适配器」 | [SOP 5](#sop-5按真实新东方快照校准-js-适配器) | `raw_captures`（只读）+ `app/Sources/Web/` 与 `tests/` |
 | 「帮我补全刚收的词句释义和考点」 | [SOP 6](#sop-6补全词句语境释义与考点) | `study_clips` |
-| 「用我最近没掌握的词句练一场口语 / 写段改写」 | [SOP 7](#sop-7用未掌握词句开展口语模考或作文升档改写) | `study_clips`, `speaking_sessions`, `speaking_turns`, `writing_submissions`, `practice_logs` |
+| 「用我最近没掌握的词句练一场口语 / 写段改写」 | [SOP 7](#sop-7用未掌握词句开展口语模考或作文升档改写) | `study_clips`, `speaking_sessions`, `speaking_turns`, `writing_submissions` |
 
 ---
 
@@ -61,7 +61,7 @@
 
 1. **前置检查待解析快照**：
    - 查询 `raw_captures WHERE status = 'pending' ORDER BY created_at DESC`（正常交卷与提交作文后由事件驱动自动抓取直接结构化入库，工具栏不设常驻抓取主按钮；仅当结果页自动抓取重试耗尽时点击错误恢复条「保存诊断快照」，或经工具栏右上角 `••• -> 重新抓取当前页` 兜底采集时才会写入待解析快照）。
-   - 若存在待解析的听/读快照：读取 `payload_json`，拆解套题名、`skill`（`listening` 或 `reading`）、40 题逐题明细、各 Part 对题数（听力 `{"p1":..,"p2":..,"p3":..,"p4":..}`，阅读 `{"p1":..,"p2":..,"p3":..}`）与官方 Academic 40 题换算 `band_score`。在单事务中插入 `practice_logs`（Schema v9.1 已移除 `criteria_json`、`source_site`、`duration_min`）与 `question_items`（官方解析统一写入 `official_explanation`，已移除 `transcript_excerpt`），并更新该 `raw_captures` 为 `status = 'parsed', linked_log_id = <log_id>`。若快照缺失关键作答或答案字段导致无法还原，标记 `status = 'failed'` 并告知用户在结果页按 `⌘R`（或点击 `↻`）刷新以重新触发自动抓取，或通过 `••• -> 重新抓取当前页` 兜底重抓。
+   - 若存在待解析的听/读快照：读取 `payload_json`，拆解套题名、`skill`（`listening` 或 `reading`）、40 题逐题明细与官方 Academic 40 题换算 `band_score`。在单事务中插入 `practice_logs` 与 `question_items`（官方解析统一写入 `official_explanation`），并更新该 `raw_captures` 为 `status = 'parsed'`。若快照缺失关键作答或答案字段导致无法还原，标记 `status = 'failed'` 并告知用户在结果页按 `⌘R`（或点击 `↻`）刷新以重新触发自动抓取，或通过 `••• -> 重新抓取当前页` 兜底重抓。
    - 若无待解析快照（已由自动抓取精确适配器直接入库）：定位最近一条 `practice_logs`（`skill IN ('listening','reading') ORDER BY id DESC LIMIT 1`），并一并读取其关联的 `practice_materials`（`SELECT part, title, content_blocks_json, question_groups_json, audio_local_path FROM practice_materials WHERE log_id = ? ORDER BY part ASC`；v9.1 已移除 `subtitle` 与 `audio_duration_sec`）与 `question_items`。
 2. **逐题语义级归因与原文证据锚定**：
    - 拉取该次练习全部 `is_correct = 0`、`is_guessed = 1` 或 `auto_error_type = 'needs_review'` 的 `question_items`（包含 `q_num`、`part`、`group_index`、`question_type`、`question_text`、`options_json`、`user_answer`、`correct_answer`、`official_explanation`；v9.1 已统一归口 `official_explanation` 并移除 `transcript_excerpt`），结合对应 `part` 的 `practice_materials.content_blocks_json` 与 `question_groups_json` 对照原文。
@@ -87,8 +87,8 @@
      - `secondary_quotes` 为补充佐证的逐字英文子串数组（通常为 `[]`）；`paraphrase_pairs` 建议提炼 0–3 组核心题干 ↔ 原文同义替换，其中 `source` 尽量保留原文原词以便原文区叠加虚线下划线标注。
      - 听力题若 `practice_materials.content_blocks_json` 含时间戳（`start_sec`），仅写入浮点秒数 `audio_start_sec` 供 App 复盘页一键前推 3 秒回放本地原音，**不再写入 `audio_end_sec`**（听力盲听切片区间由 `review_drills.payload.stimulus.audio_end_sec` 独立承载）；阅读题可置 `null` 或省略 `audio_start_sec`。
    - 严禁修改 `user_answer`、`correct_answer`、`is_correct`、`is_guessed` 与 `auto_error_type`。
-3. **顺手生成并原子同步复盘验收题（`review_drills`，Schema v11.0）**：
-   - **范围与数量**：为该次练习中全部 `is_correct = 0 OR is_guessed = 1` 的错题与蒙对题，**每题生成 1 条** `drill_kind = "cloze"` 验收题（绑定对应 `question_item_id` 与递增 `sort_order`；不得设置 `speaking_turn_id`）。
+3. **顺手生成并原子同步复盘验收题（`review_drills`，Schema v12.0）**：
+   - **范围与数量**：为该次练习中全部 `is_correct = 0 OR is_guessed = 1` 的错题与蒙对题，**每题生成 1 条**填空验收题（绑定对应 `question_item_id` 与递增 `sort_order`；不得设置 `speaking_turn_id`）。
    - **`ClozeDrillPayload` 通用强校验（`validateAlignment`）**：
      - `schema_version` 固定为 `1`；`blanks` 数量严格在 `1...4`（建议 1–2 空），`blanks[i].index == i + 1`；
      - `template` 中 `{{1}}`…`{{N}}` 必须各出现**恰好一次**，严禁残留未声明或未闭合花括号；
@@ -106,7 +106,7 @@
      ```json
      {
        "log_id": 12,
-       "drills": [
+       "review_drills": [
          {
            "question_item_id": 405,
            "sort_order": 0,
@@ -129,13 +129,13 @@
        ]
      }
      ```
-     （听力将 `stimulus.kind` 改为 `"audio_clip"`，填 `part`、`audio_start_sec`、`audio_end_sec` 并省略 `block_ids`；顶层亦支持 `review_drills` 键名或 `target_type: "practice_log", record_id: <id>`。）执行单事务严格同步：
+     （听力将 `stimulus.kind` 改为 `"audio_clip"`，填 `part`、`audio_start_sec`、`audio_end_sec` 并省略 `block_ids`；顶层使用规范键 `"review_drills"`，目标字段支持 `log_id` / `writing_submission_id` / `speaking_session_id` 或 `target_type` + `record_id`。）执行单事务严格同步：
      ```bash
      app/.build/debug/ielts-cli review-drills-sync \
        --db data/ielts.db \
        --input-file /tmp/review_drills_log_<id>.json --strict
      ```
-     默认重跑时若某条验收题的 `(sort_order, speaking_turn_id, canonical_payload_signature)` 语义未变，自动保留其 `id`、`review_status`、`user_audio_local_path`、`user_audio_duration_sec`、`user_transcript`、`agy_feedback`、`is_passed`、`passed_at`、`attempt_count` 与 `last_attempt_at`；仅显式附加 `--reset-progress` 时才清零。`--strict` 校验失败时整体回滚并返回非零退出码及 `alignment_errors` JSON。
+     默认重跑时若某条验收题的 `(sort_order, speaking_turn_id, canonical_payload_signature)` 语义未变，自动保留其 `id`、`review_status`、`user_audio_local_path`、`user_audio_duration_sec`、`user_transcript` 与 `agy_feedback`；仅显式附加 `--reset-progress` 时才清零。`--strict` 校验失败时整体回滚并返回非零退出码及 `alignment_errors` JSON。
 4. **验收核对**：
    - SQL 确认该 `log_id` 下所有错题与蒙对题均已写入非空 `agy_error_type`、`agy_diagnosis`，且存在 `practice_materials` 的题目均已写入合法 JSON 的 `evidence_anchor_json`（非 `NOT GIVEN` 题的 `evidence_quote` 为对应块原文精确子串）。
    - 运行只读 CLI 校验验收题覆盖率与对齐错误：
@@ -143,7 +143,7 @@
      app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db --log-id <log_id>
      ```
      确认 `total_count` 与本套错题/蒙对题数量一致且 `alignment_errors` 为 `[]`。
-   - 切回 App `复盘 · 听力` 或 `复盘 · 阅读`，确认点击右侧错题时左侧原文/脚本自动滚动定位并高亮 `evidence_quote`、同义替换词对与错因诊断清晰展示（听力可点击前推 3 秒回放本地音频），且顶栏右侧出现「开始验收」主按钮；若处理过诊断快照，通过 SQLite 只读查询确认对应 `raw_captures` 记录已更新为 `status = 'parsed'` 且 `linked_log_id` 非空（`复盘` 页仅保留 `听力 / 阅读 / 写作 / 口语` 4 分段，不设独立快照页）。
+   - 切回 App `复盘 · 听力` 或 `复盘 · 阅读`，确认点击右侧错题时左侧原文/脚本自动滚动定位并高亮 `evidence_quote`、同义替换词对与错因诊断清晰展示（听力可点击前推 3 秒回放本地音频），且顶栏右侧出现「开始验收」主按钮；若处理过诊断快照，通过 SQLite 只读查询确认对应 `raw_captures` 记录已更新为 `status = 'parsed'`（`复盘` 页仅保留 `听力 / 阅读 / 写作 / 口语` 4 分段，不设独立快照页）。
 
 ---
 
@@ -152,12 +152,12 @@
 **触发口令**：「批改刚抓的那篇作文」
 
 1. **读取待批作文**：
-   - 查询 `writing_submissions WHERE status = 'submitted' ORDER BY created_at DESC LIMIT 1`（若用户指定篇目或执行存量回填，则按 `id` 读取）。
-   - 核对 `task_type`（`task1` / `task2`）、`test_name`、`prompt_text`、`image_path`（Task 1 若关联本地截图，先读取图片核对数据趋势）、`essay_text`、`word_count`、`duration_sec`。
+   - 查询 `writing_submissions WHERE status = 'submitted' ORDER BY practiced_date DESC, id DESC LIMIT 1`（若用户指定篇目或执行存量回填，则按 `id` 读取）。
+   - 核对 `task_type`（`task1` / `task2`）、`test_name`、`practiced_date`、`prompt_text`、`image_paths_json`（Task 1 若关联本地截图，先读取图片核对数据趋势）、`essay_text`、`word_count`、`duration_sec`。
 2. **按雅思官方四项独立评分并生成结构化精修（`review_json` v1）**：
    - 分别以 0.5 步长评定 `tr_score`（Task 1 对应 `TA`，Task 2 对应 `TR`）、`cc_score`（CC）、`lr_score`（LR）、`gra_score`（GRA）。
    - 计算四项均值并按 `0.25 -> .5`、`0.75 -> +1.0` 进位得到 `band_overall`。
-   - 生成符合 Schema v11.0 / Payload v1 精简规范的紧凑 JSON 写入 `review_json`：**有结构化 `review_json` 时不再同步生成大段 `feedback_md`（留空 `""`）**，且**不再输出 7 个零 UI 死键**（`structural_tag`、`criteria[*].code_tokens`、`criteria[*].score`、`model_essay.title`/`word_count`/`paragraph_count`、`paragraphs[*].role_label`/`role_kind`）；**必须保留 `sentences[*].paragraph_index`**（驱动左纸面按自然段分组渲染）：
+   - 生成符合 Schema v12.0 / Payload v1 精简规范的紧凑 JSON 写入 `review_json`，**不输出 7 个零 UI 死键**（`structural_tag`、`criteria[*].code_tokens`、`criteria[*].score`、`model_essay.title`/`word_count`/`paragraph_count`、`paragraphs[*].role_label`/`role_kind`）；**必须保留 `sentences[*].paragraph_index`**（驱动左纸面按自然段分组渲染）：
      ```json
      {
        "schema_version": 1,
@@ -219,9 +219,9 @@
        - **`inline_fixes[].note`**：针对该处行内纠错，用大白话讲透 **What → Why → 可迁移规则**，严禁只写改稿结论或扔未解释的语法黑话。
        - **`rationale`**：聚焦整句 `band7_rewrite` 的高分重构逻辑、数据/例证补充、段落职责及整句级规范（如普通名词不首字母大写、非限制性定语从句逗号），不要把下方已逐条写明的 `inline_fixes[].note` 再抄一遍。
      - **反例（禁止）**：`修正双限定词 The another 与 -ed/-ing 形容词误用（astonished），理顺“查明历史以核实安全与隐患”的逻辑关系并删去口语词 maybe。`（只陈述改了什么、抛未解释的术语，读者看完仍不知为何不能用 `The another` 或 `astonished`）。
-     - **正例（标准）**：对应 `inline_fixes[].note` 写清原理，例如 `The another → Another` 的 `note` 写作：`为什么不能用 The another：another 本身就是 an + other 合成的词，词里已经自带不定冠词 an；英语规定同一个名词前只能放一个中心限定词，绝不能把 the 和 an 叠放在一起。泛指“诸多原因中的另一个”直接写 Another reason；只有在明确“总共就两个、特指剩下的那一个”时，才用 The other reason。`；`rationale` 则点明整句如何以 `A further practical reason` 与 `structurally sound and free from...` 承接前段并补出具体房屋隐患。有结构化 `review_json` 时 `feedback_md` 留空 `""`，无需双写 Markdown。
+     - **正例（标准）**：对应 `inline_fixes[].note` 写清原理，例如 `The another → Another` 的 `note` 写作：`为什么不能用 The another：another 本身就是 an + other 合成的词，词里已经自带不定冠词 an；英语规定同一个名词前只能放一个中心限定词，绝不能把 the 和 an 叠放在一起。泛指“诸多原因中的另一个”直接写 Another reason；只有在明确“总共就两个、特指剩下的那一个”时，才用 The other reason。`；`rationale` 则点明整句如何以 `A further practical reason` 与 `structurally sound and free from...` 承接前段并补出具体房屋隐患。
 3. **顺手生成写作迁移验收题（`review_drills`，`stimulus.kind = "transfer_prompt"`）**：
-   - **范围与数量**：围绕本篇最核心的扣分病根（语法错误、拼写、假朋友、搭配不当、数据表述与逻辑连接），精选生成 **5–8 条** `drill_kind = "cloze"` 验收题（不得设置 `question_item_id` 或 `speaking_turn_id`）。
+   - **范围与数量**：围绕本篇最核心的扣分病根（语法错误、拼写、假朋友、搭配不当、数据表述与逻辑连接），精选生成 **5–8 条**填空验收题（不得设置 `question_item_id` 或 `speaking_turn_id`）。
    - **质量红线（`validateAlignment` 强制校验）**：
      - **100% 全新语境迁移句（Jaccard `< 0.70`）**：每条 `template`（分别对去占位符文本与填答后完整句检测）与 `writing_submissions.essay_text` 中任一原句的词级 Jaccard 相似度必须严格 **`< 0.70`**，彻底防止背诵旧作文原句；
      - **语义条件 `cue` 无泄题**：每个空可在 `cue` 中写清中文语义与时态/词性条件（如 `"稳步上升 · 过去时"`），但**严禁**写入任何首字母、词长、下划线遮罩或目标答案原文；提供 2–3 个语法正确且语义等价的 `accepted_answers`；
@@ -252,15 +252,15 @@
      }
      ```
 4. **单事务写回（零篡改原稿，支持顶层 `review_drills` 一体回填）**：
-   - 新批改作文：单事务更新 `writing_submissions` 的 `status = 'graded'`、`band_overall`、`tr_score`、`cc_score`、`lr_score`、`gra_score`、`feedback_md = ''`（有结构化 `review_json` 时留空 `""`，不再双存大段 Markdown）、紧凑 `review_json`、`graded_at = datetime('now', 'localtime')`；并向 `practice_logs` 插入唯一关联记录：`practiced_date`（当天 `YYYY-MM-DD`）、`skill = 'writing'`、`test_name`、`band_score = band_overall`、`writing_submission_id = <submission_id>`（**不再写入 v9.1 已移除的 `source_site`、`duration_min`、`criteria_json`，亦停止向 `practice_logs.notes` 写入写作死数据**，该列仅服务听/读）；随后同步写入验收题。
-   - **结构化回填 / 修订一体写回（推荐）**：事务前先备份 `data/ielts.db`。在传给 `writing-review-update` 的 JSON 顶层直接附带可选字段 `"review_drills": [...]`，单次调用即经 `updateWritingReviewWithDrills` 在**同一个 SQLite 事务**内同时更新 `writing_submissions.review_json` 与同步 `review_drills`（附带 `review_drills` 时默认开启严格校验，任一对齐错误整体回滚，返回 JSON 包含 `review_drills_sync`；可选 `--strict-drills` / `--reset-drill-progress`）：
+   - 新批改作文：单事务更新 `writing_submissions` 的 `status = 'graded'`、`band_overall`、`tr_score`、`cc_score`、`lr_score`、`gra_score` 与紧凑 `review_json`（Schema v12.0 中 `writing_submissions` 即为唯一数据源，不再向 `practice_logs` 写入写作镜像行）；随后同步写入验收题。
+   - **结构化回填 / 修订一体写回（推荐）**：事务前先备份 `data/ielts.db`。在传给 `writing-review-update` 的 JSON 顶层直接附带可选字段 `"review_drills": [...]`，单次调用即经 `updateWritingReviewWithDrills` 在**同一个 SQLite 事务**内同时更新 `writing_submissions.review_json` 与同步 `review_drills`（附带 `review_drills` 时自动执行严格校验，任一对齐错误整体回滚，返回 JSON 包含 `review_drills_sync`；可选 `--reset-drill-progress`）：
      ```bash
      app/.build/debug/ielts-cli writing-review-update \
        --db data/ielts.db --id <id> \
-       --review-json-file /tmp/writing_review_with_drills.json
+       --input-file /tmp/writing_review_with_drills.json
      ```
-   - 仅单独补充或修订已有作文的验收题时，可调用 `ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills_writing_<id>.json --strict`（输入 JSON 顶层带 `"writing_submission_id": <id>` 与 `"drills": [...]`）。
-   - 严禁篡改原始考试与作答字段：`task_type`、`test_name`、`prompt_text`、`image_path`、`essay_text`、`word_count`、`duration_sec`、`created_at`、`capture_fingerprint`、`source_url`。
+   - 仅单独补充或修订已有作文的验收题时，可调用 `ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills_writing_<id>.json --strict`（输入 JSON 顶层带 `"writing_submission_id": <id>` 与 `"review_drills": [...]`）。
+   - 严禁篡改原始考试与作答字段：`task_type`、`test_name`、`practiced_date`、`prompt_text`、`image_paths_json`、`essay_text`、`word_count`、`duration_sec`、`capture_fingerprint`、`source_url`。
 5. **验收核对**：
    - 运行只读 CLI 同时校验批改对齐与验收题对齐：
      ```bash
@@ -268,7 +268,7 @@
      app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db --writing-id <id>
      ```
      确认 `has_review_json` 为 `true`、`writing-review-inspect` 与 `review-drills-inspect` 的 `alignment_errors` 均为 `[]`，且 `review_drills` 数量在 5–8 条。
-   - SQL 确认 `writing_submissions.status = 'graded'`、`json_valid(review_json) = 1`，且 `practice_logs` 存在唯一关联行。
+   - SQL 确认 `writing_submissions.status = 'graded'`、`json_valid(review_json) = 1`。
    - 切回 App `复盘 · 作文`（单页双纸布局），确认顶部紧凑抬头条展示总分、四项小分与右侧「开始验收」入口，左纸面行内红绿纠错与点句原位展开 `Band 7+` 升档卡清晰无错位、右纸面四段范文与四项诊断及 3 条硬规矩完整呈现；`总览` 写作折线同步更新。
 
 ---
@@ -290,7 +290,7 @@
    - 核对每道题的 `id`（`turn_id`）、`part`、`turn_order`、`source_question_key`、`examiner_question`、`question_audio_abs_path` 与 `user_audio_abs_path`（确认 `user_audio_exists == true`）。
 2. **逐题听原音并生成严格对齐的转录、诊断与单题范文**：
    - 亲自使用多模态音频读取能力收听每道已录音题的 `user_audio_abs_path`（**严禁编造或润色用户原话**），写出严格逐字的原声转译 `user_transcript`（忠实保留停顿、重复、语法误用与易混发音词）。
-   - 为每道题生成符合 Schema v11.0 / Payload v1 规范的紧凑结构化 `analysis`（写入 `speaking_turns.analysis_json`），以及紧贴该题的 Band 7.0–7.5 自然口语单题示范回答 `model_answer_text`；**有结构化 `analysis_json` 时不再同步生成大段 `turn_feedback`（留空 `""`）**（Schema v9.1 已移除 `speaking_turns.recorded_at` 列）：
+   - 为每道题生成符合 Schema v12.0 / Payload v1 规范的紧凑结构化 `analysis`（写入 `speaking_turns.analysis_json`），以及紧贴该题的 Band 7.0–7.5 自然口语单题示范回答 `model_answer_text`：
      ```json
      {
        "schema_version": 1,
@@ -357,8 +357,8 @@
        }
      }
      ```
-5. **单事务原子写回评分、逐题分析、`practice_logs` 与 `review_drills`**：
-   - 独立评定 `fc_score`、`lr_score`、`gra_score`、`p_score`（0.5 步长）及按官方规则进位的 `band_overall`，生成紧凑结构化 `review`（写入 `speaking_sessions.review_json`，遵循 `SpeakingSessionReviewPayload`）：**不再输出 `criteria[*].code_tokens`**，且**有结构化 `review_json` 时不再同步生成大段 `summary_md`（留空 `""`）**（App 渲染口语复盘时存在 `review_json` 会直接跳过 `summary_md` 的 Markdown 解析缓存）；Schema v9.1 已移除 `speaking_sessions.{source_site, duration_min}` 与 `speaking_turns.recorded_at`：
+5. **单事务原子写回评分、逐题分析与 `review_drills`**：
+   - 独立评定 `fc_score`、`lr_score`、`gra_score`、`p_score`（0.5 步长）及按官方规则进位的 `band_overall`，生成紧凑结构化 `review`（写入 `speaking_sessions.review_json`，遵循 `SpeakingSessionReviewPayload`，不输出 `criteria[*].code_tokens`）：
      ```json
      {
        "schema_version": 1,
@@ -374,21 +374,21 @@
        ]
      }
      ```
-   - 在输入 JSON 顶层一并放入可选数组 `"review_drills": [...]`，执行原子回写（带 `--strict` 强制零对齐错误，可选 `--strict-drills` / `--reset-drill-progress`；经 `updateSpeakingReviewWithDrills` 在**单个事务**中同时写回评分、逐题分析、`practice_logs` 与 `review_drills`，任何对齐校验失败整体回滚，返回 JSON 附带 `review_drills_sync`）：
+   - 在输入 JSON 顶层一并放入可选数组 `"review_drills": [...]`，执行原子回写（带 `--strict` 强制零对齐错误，可选 `--reset-drill-progress`；经 `updateSpeakingReviewWithDrills` 在**单个事务**中同时写回评分、逐题分析与 `review_drills`，任何对齐校验失败整体回滚，返回 JSON 附带 `review_drills_sync`）：
      ```bash
      app/.build/debug/ielts-cli speaking-review-update \
        --db data/ielts.db --id <session_id> \
        --input-file /tmp/speaking_review_payload.json --strict
      ```
-   - 仅单独补充或更新口语验收题时，使用 `ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills_speaking_<id>.json --strict`（顶层带 `"speaking_session_id": <id>` 与 `"drills": [...]`）。
-   - 若用户仅录了整题组中的部分题目（例如先录 Q1），可按需保留 `status = 'recorded'`（只回写 Q1 转录、分析、示范音频及对应验收题，暂不写 `practice_logs`），待录完全部题目后再给出整场四项分与 `status = 'graded'`；或按单题表现直接结单评分。
+   - 仅单独补充或更新口语验收题时，使用 `ielts-cli review-drills-sync --db data/ielts.db --input-file /tmp/review_drills_speaking_<id>.json --strict`（顶层带 `"speaking_session_id": <id>` 与 `"review_drills": [...]`）。
+   - 若用户仅录了整题组中的部分题目（例如先录 Q1），可按需保留 `status = 'recorded'`（只回写 Q1 转录、分析、示范音频及对应验收题），待录完全部题目后再给出整场四项分与 `status = 'graded'`；或按单题表现直接结单评分。
 6. **验收核对**：
    - 运行只读 CLI 验收批改与口语验收题：
      ```bash
      app/.build/debug/ielts-cli speaking-review-inspect --db data/ielts.db --id <session_id>
      app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db --speaking-id <session_id>
      ```
-     确认每道已分析题的 `alignment_errors` 与 `review-drills-inspect` 的 `alignment_errors` 均为 `[]`、`user_audio_exists` 与 `model_answer_audio_exists` 均为 `true`；若已结单评分，确认 `status == "graded"` 且 `practice_logs` 存在唯一关联行。
+     确认每道已分析题的 `alignment_errors` 与 `review-drills-inspect` 的 `alignment_errors` 均为 `[]`、`user_audio_exists` 与 `model_answer_audio_exists` 均为 `true`；若已结单评分，确认 `status == "graded"`。
    - 切回 App `复盘 · 口语`，确认顶部展示评分（或待批状态）与右侧「开始验收」入口、每题依次可播放「原始题目录音 / 我的原始录音 / 单题示范音频」，转录区行内纠错高亮与单题示范卡清晰可读且支持划词收藏到 `study_clips`。
 
 #### 路径 B：语音模式全真口语模考（兼容旧版 SOP 3）
@@ -402,10 +402,9 @@
    - AGY 扮演雅思口语考官，按顺序完成 Part 1（日常问答）、Part 2（给定话题卡 + 1 分钟准备 + 2 分钟独白）、Part 3（围绕弱项延伸抽象追问）。
    - 模考过程中完整记录每一轮考官原问题与用户语音回答的真实转译，不做润色篡改。
 3. **结束后单事务落库**：
-   - 计算四项评分 `fc_score`、`lr_score`、`gra_score`、`p_score`（0.5 步长）与按官方规则进位后的 `band_overall`，生成紧凑结构化 `review_json`（`SpeakingSessionReviewPayload`，不含 `criteria[*].code_tokens`；有结构化 `review_json` 时 `summary_md` 留空 `""`，仅无结构化 JSON 时写回退 `summary_md`）。
-   - 插入 `speaking_sessions` 获取 `session_id`（`status = 'graded'`；Schema v9.1 已移除 `speaking_sessions.source_site` 与 `duration_min` 列）。
-   - 按 `part IN (1, 2, 3)` 与递增 `turn_order` 批量插入全部 `speaking_turns`（含 `examiner_question`、`user_transcript`、紧凑结构化 `analysis_json`、`model_answer_text` 及可选经本机 TTS 工具合成落盘的 `model_answer_audio_local_path`；有结构化 `analysis_json` 时 `turn_feedback` 留空 `""`，仅无结构化 JSON 时写回退文本；Schema v9.1 已移除 `speaking_turns.recorded_at` 列）。
-   - 插入关联 `practice_logs`：`practiced_date`、`skill = 'speaking'`、`test_name = topic_title`、`band_score = band_overall`、`speaking_session_id = <session_id>`（Schema v9.1 已移除 `practice_logs.source_site`、`duration_min` 与 `criteria_json` 列）。
+   - 计算四项评分 `fc_score`、`lr_score`、`gra_score`、`p_score`（0.5 步长）与按官方规则进位后的 `band_overall`，生成紧凑结构化 `review_json`（`SpeakingSessionReviewPayload`，不含 `criteria[*].code_tokens`）。
+   - 插入 `speaking_sessions` 获取 `session_id`（`status = 'graded'`；Schema v12.0 中 `speaking_sessions` 为唯一数据源，不再向 `practice_logs` 写入口语镜像行）。
+   - 按 `part IN (1, 2, 3)` 与递增 `turn_order` 批量插入全部 `speaking_turns`（含 `examiner_question`、`user_transcript`、紧凑结构化 `analysis_json`、`model_answer_text` 及可选经本机 TTS 工具合成落盘的 `model_answer_audio_local_path`）。
    - 按路径 A 第 4 步质量红线，顺手通过 `ielts-cli review-drills-sync --db data/ielts.db --input-file <json> --strict`（或 `speaking-review-update` 顶层 `review_drills`）为本场每道已分析的 `speaking_turn` 写入 1 条 `spoken_retell` 验收题（`speaking_turn_id` 必填且唯一）。
 4. **验收核对**：
    - SQL 确认 `speaking_turns` 行数与本场问答轮次一致且 `part` 均在 `1..3` 内，运行 `ielts-cli review-drills-inspect --db data/ielts.db --speaking-id <session_id>` 确认验收题 `alignment_errors == []`。
@@ -449,7 +448,7 @@
        ]
      }
      ```
-   - 运行原子批改命令写回 SQLite（支持 `--input-file` 或 stdin；校验 `drill_id` 唯一、均为 `spoken_retell`、存在本地录音路径且 `user_transcript` / `agy_feedback` 非空，任一校验失败整体回滚；通过时同步更新 `review_status = 'passed'`、`is_passed = 1` 与 `passed_at`，未通过时置 `review_status = 'retry'` 且若该题此前已通关绝不清空既有 `is_passed = 1` / `passed_at`；落库同时自动向 `obs_ui_events` 写入一条 `drill_grade` 遥测事件）：
+   - 运行原子批改命令写回 SQLite（支持 `--input-file` 或 stdin；校验 `drill_id` 唯一、均为口语复述题、存在本地录音路径且 `user_transcript` / `agy_feedback` 非空，任一校验失败整体回滚；通过时更新 `review_status = 'passed'`，未通过时置 `review_status = 'retry'` 且若该题此前已通关绝不清空既有 `review_status = 'passed'`；落库同时自动向 `obs_ui_events` 写入一条 `drill_grade` 遥测事件）：
      ```bash
      app/.build/debug/ielts-cli review-drills-grade \
        --db data/ielts.db \
@@ -526,7 +525,7 @@
    - 查询 `study_clips WHERE is_mastered = 0 ORDER BY CASE priority WHEN 3 THEN 3 WHEN 2 THEN 2 WHEN 0 THEN 1 ELSE 0 END DESC, created_at DESC LIMIT 8`（高权重优先抽取 5–8 条；若用户指定主题、科目或套题，按 `skill` / `source_test` 筛选）。
    - 向用户呈现本轮目标词句清单及其语境释义，明确练习目标。
 2. **在真实输出中引导运用**：
-   - **口语模考路径**：结合近期已批改 `speaking_sessions` / `speaking_turns` 暴露的薄弱项或当季口语题库，按 [SOP 3](#sop-3口语录音深度复盘与语音模考) 开展 Part 1–3 或专项追问，引导用户在口语回答中自然运用目标词句；结束后按 SOP 3 单事务写回 `speaking_sessions`、`speaking_turns` 与 `practice_logs`。
+   - **口语模考路径**：结合近期已批改 `speaking_sessions` / `speaking_turns` 暴露的薄弱项或当季口语题库，按 [SOP 3](#sop-3口语录音深度复盘与语音模考) 开展 Part 1–3 或专项追问，引导用户在口语回答中自然运用目标词句；结束后按 SOP 3 单事务写回 `speaking_sessions` 与 `speaking_turns`。
    - **作文升档改写路径**：选取用户近期 `writing_submissions` 段落或真经写作题干，引导用户使用目标词句或其同义替换完成句段改写，并逐句反馈搭配准确性、语域恰当度与语法自然度。
 3. **按实际表现更新掌握状态**：
    - 仅针对用户在本轮中准确且自然用出的词句，在单个 SQLite 事务中标记已掌握并同步巩固阶梯与时间戳：
@@ -602,11 +601,10 @@ ORDER BY pm.part ASC;
 -- 7. 按科目汇总四科复盘验收题（review_drills）的通关、待批与待测进度
 SELECT skill,
        COUNT(*) AS total_drills,
-       SUM(is_passed) AS passed_drills,
-       SUM(CASE WHEN review_status = 'submitted' AND is_passed = 0 THEN 1 ELSE 0 END) AS submitted_drills,
-       SUM(CASE WHEN review_status = 'retry' AND is_passed = 0 THEN 1 ELSE 0 END) AS retry_drills,
-       SUM(CASE WHEN is_passed = 0 THEN 1 ELSE 0 END) AS pending_drills,
-       SUM(attempt_count) AS total_attempts
+       SUM(CASE WHEN review_status = 'passed' THEN 1 ELSE 0 END) AS passed_drills,
+       SUM(CASE WHEN review_status = 'submitted' THEN 1 ELSE 0 END) AS submitted_drills,
+       SUM(CASE WHEN review_status = 'retry' THEN 1 ELSE 0 END) AS retry_drills,
+       SUM(CASE WHEN review_status != 'passed' THEN 1 ELSE 0 END) AS pending_drills
 FROM review_drills
 GROUP BY skill
 ORDER BY CASE skill WHEN 'listening' THEN 1 WHEN 'reading' THEN 2 WHEN 'writing' THEN 3 ELSE 4 END;
@@ -616,7 +614,7 @@ ORDER BY CASE skill WHEN 'listening' THEN 1 WHEN 'reading' THEN 2 WHEN 'writing'
 
 ## 5. 本地可观测性只读 CLI 巡检与崩溃排障
 
-在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v11.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md)。
+在开展周期复盘排查或诊断抓取、复盘验收、本地录音、口语批改、性能与崩溃问题（[SOP 5](#sop-5按真实新东方快照校准-js-适配器)）时，可通过以下**严格真只读** CLI 命令检视本地 SQLite（Schema v12.0）及本机崩溃报告（零写库、零触发迁移、零云端上传、零外部 API 调用）。完整表结构、指标字典与时区契约见 [observability-spec.md](../reference/observability-spec.md)。
 
 - **真只读保证**：下列所有数据库巡检命令均经由 `DatabaseManager(path: ..., readOnly: true)` 打开 SQLite（底层使用 `SQLITE_OPEN_READONLY` 与 `PRAGMA query_only = ON`，跳过文件创建与 DDL 迁移），可在 `chmod 444` 只读文件、正式运行库或 `data/backups/` 历史备份上无损运行。
 - **时间参数口径**：`obs_*` 表时间字段与 `--since` / `--until` 参数统一为 **UTC ISO-8601**（如 `2026-12-01T00:00:00.000Z`）；跨表关联本地时间的业务表（含 `review_drills`）或 `raw_captures.created_at` 时须显式使用 `datetime(ts, 'localtime')` 或 `datetime(created_at, 'utc')`。
@@ -663,7 +661,7 @@ app/.build/debug/ielts-cli review-drills-inspect --db data/ielts.db \
 - **`db-health`**：先核验 `quick_check_ok`、`foreign_key_violations`、`wal_file_bytes` 与 `obs_*` 表占比；若 WAL 接近 4 MB 或观测表体积膨胀，按 [build-and-verify.md](build-and-verify.md) 执行维护命令 `obs-prune --checkpoint`（写维护命令不在纯巡检阶段自动执行）。
 - **`obs-audit` + `obs-runs` + `obs-raw-capture`**：先通过 `obs-audit` 筛出失败或退化抓取（已排除 `skipped_duplicate` 与 `cancelled_superseded` 误报），再用 `obs-runs --attempt-group-id <id>` 串联同页完整重试过程，最后对非空 `raw_capture_id` 执行 `obs-raw-capture --id <id>` 直接检视原始负载以推进 [SOP 5](#sop-5按真实新东方快照校准-js-适配器)。
 - **`obs-summary` + `obs-events` + `obs-perf`**：周度复盘时结合 `audio_play_spans.transcript_block_heat` 定位反复回听的听力卡壳句段；性能排查时核对 `launch` 单调序（`did_finish_launching_ms <= first_frame_ms <= tti_ms`）、`warm_resume_ms` 的 `db_changed` 比例与 `fluidity/hang_ms` 卡顿分布，并按时间窗查 `obs-events` 与 `obs-sessions`。
-- **四科复盘验收、本地录音与口语批改排障（Schema v11.0）**：
+- **四科复盘验收、本地录音与口语批改排障（Schema v12.0）**：
   1. **总览巡检 `review_drills_summary`**：运行 `ielts-cli obs-summary --db data/ielts.db [--since <utc_iso>]`，当时间窗内存在任意验收、本地录音或口语批改事件时，返回 JSON 自动附带 `review_drills_summary`（无事件时省略该字段以兼容旧消费方），集中检视：
      - 会话完结率：`session_total`、`session_passed_count`、`session_submitted_count`、`session_abandoned_count`、`session_by_outcome`；
      - 填空答题表现：`attempt_total`、`attempt_pass_rate`、`attempt_by_skill` 及 `attempt_fail_reasons`（如 `empty_input`、`incomplete_and_mismatch`、`mismatch`、`no_blanks`）；

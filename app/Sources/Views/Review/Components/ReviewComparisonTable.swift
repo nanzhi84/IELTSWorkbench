@@ -8,18 +8,16 @@ public struct ReviewComparisonRow: Hashable, Identifiable, Sendable {
 }
 
 public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
-    public typealias Row = ReviewComparisonRow
-
     let leftHeader: String
     let rightHeader: String
-    let rows: [Row]
+    let rows: [ReviewComparisonRow]
     let clip: ClippableTextContext
     let leftMenuTitle: String
     let rightMenuTitle: String
     var showsLeadBar = true
     var showsHeader = true
-    let onTapRow: ((Row) -> Void)?
-    @ViewBuilder let accessory: (Row, Bool) -> Accessory
+    let onTapRow: ((ReviewComparisonRow) -> Void)?
+    @ViewBuilder let accessory: (ReviewComparisonRow, Bool) -> Accessory
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @State private var hoveredRowId: Int?

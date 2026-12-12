@@ -143,9 +143,9 @@ struct ReadingReviewView: View {
             let quote = anchor.evidenceQuote.dsTrimmed
             if quote.count >= 6, let hit = blocks.first(where: { $0.text.localizedCaseInsensitiveContains(quote) }) { return hit }
         }
-        if let label = LegacyReviewRecovery.extractFallbackParagraphLabel(from: cleanStem),
+        if let label = ObjectiveMaterialNormalizer.extractFallbackParagraphLabel(from: cleanStem),
            let hit = matchBlock(byParagraphLabel: label, in: blocks) { return hit }
-        return LegacyReviewRecovery.parseOfficialExplanation(item.effectiveOfficialExplanation)
+        return ObjectiveMaterialNormalizer.parseOfficialExplanation(item.effectiveOfficialExplanation)
             .fallbackParagraphLabel.flatMap { matchBlock(byParagraphLabel: $0, in: blocks) }
     }
 
@@ -242,7 +242,7 @@ struct ReadingReviewView: View {
 
         hosts.loadGate.run(work: {
             let (bundle, clips) = try ObjectiveReviewNavigation.fetchBundleAndClips(db: db, log: targetLog, skill: .reading)
-            let fetchedMaterials = bundle.materials.map(LegacyReviewRecovery.normalizeReadingMaterial)
+            let fetchedMaterials = bundle.materials.map(ObjectiveMaterialNormalizer.normalizeReadingMaterial)
             let groupsUnchanged = zip(bundle.materials, fetchedMaterials).allSatisfy { $0.questionGroups == $1.questionGroups }
             let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let built = Self.buildRenderModel(
@@ -280,7 +280,7 @@ struct ReadingReviewView: View {
                 surfaceBlocks: m.contentBlocks.map { SourceTextBlock(id: $0.id, label: $0.label.dsNonEmpty, text: $0.text) }
             )
         }
-        let recoveryBundle = preRecoveredBundle ?? LegacyReviewRecovery.recoverGroups(for: questions, existingMaterials: materials)
+        let recoveryBundle = preRecoveredBundle ?? ObjectiveMaterialNormalizer.recoverGroups(for: questions, existingMaterials: materials)
         let questionIndex = ObjectiveReviewQuestionIndex(questions: questions, recoveryBundle: recoveryBundle)
         let resolvedBlockByQId: [Int64: ContentBlock] = passages.isEmpty ? [:] : Dictionary(
             uniqueKeysWithValues: questions.compactMap { item in

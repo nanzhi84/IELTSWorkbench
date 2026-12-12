@@ -599,7 +599,7 @@ enum ReviewQuestionMutationHelper {
             isCorrect: item.isCorrect, isGuessed: isGuessed ?? item.isGuessed,
             autoErrorType: autoErrorType ?? item.autoErrorType,
             agyErrorType: agyErrorType ?? item.agyErrorType, agyDiagnosis: item.agyDiagnosis,
-            createdAt: item.createdAt, groupIndex: item.groupIndex, optionsJson: item.optionsJson,
+            groupIndex: item.groupIndex, optionsJson: item.optionsJson,
             officialExplanation: item.officialExplanation, evidenceAnchorJson: item.evidenceAnchorJson
         )
     }

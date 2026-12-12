@@ -43,7 +43,7 @@ struct QuestionReviewHeader: View {
 
     private func answerDiff(singleLine: Bool) -> some View {
         AnswerDiffView(
-            userAnswer: LegacyReviewRecovery.normalizeAnswerDisplay(item.userAnswer),
+            userAnswer: ObjectiveMaterialNormalizer.normalizeAnswerDisplay(item.userAnswer),
             correctAnswer: correctAnswer, state: answerState, isExpanded: isSelected,
             singleLine: singleLine, firstLineHeight: DS.Font.lh20, clip: context.clipContext,
             onTap: { context.onSelectQuestion(item) }

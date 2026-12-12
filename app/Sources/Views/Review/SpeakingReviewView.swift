@@ -12,8 +12,7 @@ struct SpeakingReviewView: View {
         let id: Int64
         let status: SpeakingStatus
         let reviewJSON: String
-        let summaryMd: String
-        let updatedAt: String
+        let bandOverall: Double?
     }
 
     private struct LoadedSessionState {
@@ -21,18 +20,9 @@ struct SpeakingReviewView: View {
         var turns: PreparedSpeakingSessionTurns = .empty
         var review: SpeakingSessionReviewPayload?
         var reviewSource = ""
-        var summarySource = ""
-        var summaryEntries: [ReviewFlatMarkdownEntry] = []
 
         func resolvedReview(for session: SpeakingSession) -> SpeakingSessionReviewPayload? {
             reviewSource == session.reviewJSON ? review : session.decodedReview
-        }
-
-        func resolvedSummaryEntries(for session: SpeakingSession, isLoading: Bool) -> [ReviewFlatMarkdownEntry] {
-            if resolvedReview(for: session) != nil { return [] }
-            if summarySource == session.summaryMd { return summaryEntries }
-            if let cached = ReviewFlatMarkdownCache.cachedEntries(for: session.summaryMd, style: .flatBody) { return cached }
-            return isLoading ? [] : ReviewFlatMarkdownCache.entries(for: session.summaryMd, style: .flatBody)
         }
     }
 
@@ -68,7 +58,7 @@ struct SpeakingReviewView: View {
     private var sessionReloadSignature: SessionReloadSignature? {
         session.map {
             SessionReloadSignature(
-                id: $0.id, status: $0.status, reviewJSON: $0.reviewJSON, summaryMd: $0.summaryMd, updatedAt: $0.updatedAt
+                id: $0.id, status: $0.status, reviewJSON: $0.reviewJSON, bandOverall: $0.bandOverall
             )
         }
     }
@@ -217,7 +207,6 @@ struct SpeakingReviewView: View {
                 activeTurn: activeTurn, recordedTurnCount: loaded.turns.recordedTurnCount,
                 totalTurnCount: loaded.turns.totalTurnCount,
                 structuredReview: loaded.resolvedReview(for: activeSession),
-                summaryEntries: loaded.resolvedSummaryEntries(for: activeSession, isLoading: loadGate.isRunning),
                 rightTabStore: rightTabStore, promptMirrorStore: promptMirrorStore,
                 topScrollToken: turnTopScrollToken, audioController: audioController,
                 clipContext: clipContext,
@@ -312,10 +301,8 @@ struct SpeakingReviewView: View {
             return
         }
         let sessionId = activeSession.id
-        let summaryMd = activeSession.summaryMd
         let reviewJSON = activeSession.reviewJSON
         let sourceTest = ReviewRecordHierarchy.speakingClipSourceTest(for: activeSession)
-        let legacySourceTest = activeSession.topicTitle.dsTrimmed
         let db = databaseManager
         let attachmentStore = db.attachmentStore
         let recorder = observabilityRecorder
@@ -325,15 +312,12 @@ struct SpeakingReviewView: View {
             let rawTurns = try db.fetchSpeakingTurns(sessionId: sessionId)
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
             let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
-            let summaryEntries = (review == nil && !summaryMd.dsTrimmed.isEmpty)
-                ? ReviewFlatMarkdownCache.entries(for: summaryMd, style: .flatBody)
-                : []
-            let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, legacySourceTest: legacySourceTest)
+            let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest)
             ReviewPerfLog.recordRenderIfSlow(
                 recorder: recorder, component: "speaking_build_session_turns", startNs: t0,
                 meta: ["session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
             )
-            return (sessionTurns, review, summaryEntries, clippedTexts)
+            return (sessionTurns, review, clippedTexts)
         }) { result in
             guard session?.id == sessionId, !loadGate.deferIfInactive(isActive, flag: dismissOverlay) else { return }
             switch result {
@@ -341,12 +325,11 @@ struct SpeakingReviewView: View {
                 let sessionTurns = payload.0
                 let isFirstLoad = loaded.loadedSessionId != sessionId
                 loaded = LoadedSessionState(
-                    loadedSessionId: sessionId, turns: sessionTurns, review: payload.1,
-                    reviewSource: reviewJSON, summarySource: summaryMd, summaryEntries: payload.2
+                    loadedSessionId: sessionId, turns: sessionTurns, review: payload.1, reviewSource: reviewJSON
                 )
                 wireSpeakingObservability()
                 sessionDataEpoch &+= 1
-                clipState.replace(with: payload.3)
+                clipState.replace(with: payload.2)
 
                 let env = ProcessInfo.processInfo.environment
                 let persistedTurn = !isFirstLoad ? selectedTurnId.flatMap { id in sessionTurns.turns.first { $0.id == id } } : nil
@@ -377,7 +360,7 @@ struct SpeakingReviewView: View {
                     audioController.cleanup()
                 }
                 if isFirstLoad {
-                    if activeSession.status == .recorded && payload.1 == nil && payload.2.isEmpty {
+                    if activeSession.status == .recorded && payload.1 == nil {
                         observabilityRecorder?.recordEdgeState(
                             kind: .ungradedWaiting, screen: "review.speaking", detail: "speaking_recorded_ungraded",
                             extra: [
@@ -407,18 +390,17 @@ struct SpeakingReviewView: View {
     }
 
     private nonisolated static func fetchSpeakingClippedTexts(
-        db: DatabaseManager, sourceTest: String, legacySourceTest: String
+        db: DatabaseManager, sourceTest: String
     ) -> [String] {
-        let sources = (!legacySourceTest.isEmpty && legacySourceTest != sourceTest) ? [sourceTest, legacySourceTest] : [sourceTest]
-        return ObjectiveReviewNavigation.collectUniqueTexts(sources.map { source in
-            do {
-                return try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: source)).clips.map(\.selectedText)
-            } catch {
-                let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
-                ObsLog.ui.warning("Speaking review failed to fetch study clips (\(source, privacy: .public)): \(detail, privacy: .public)")
-                return []
-            }
-        })
+        do {
+            return ObjectiveReviewNavigation.collectUniqueTexts([
+                try db.fetchStudyClips(mastered: .all, filter: .source(skill: .speaking, sourceTest: sourceTest)).clips.map(\.selectedText),
+            ])
+        } catch {
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+            ObsLog.ui.warning("Speaking review failed to fetch study clips (\(sourceTest, privacy: .public)): \(detail, privacy: .public)")
+            return []
+        }
     }
 
     private func presentUpgradeClip(upgrade: SpeakingUpgradePhrase, sessionTitle: String, anchorRect: CGRect) {

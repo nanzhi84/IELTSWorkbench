@@ -67,7 +67,7 @@ private struct QuestionReviewRowBody: View, Equatable {
             !$0.question.dsTrimmed.isEmpty && !$0.source.dsTrimmed.isEmpty
         }
         let hasProse = !trimmedDiagnosis.isEmpty
-        let normalizedCorrect = LegacyReviewRecovery.normalizeAnswerDisplay(item.correctAnswer).dsNonEmpty ?? item.correctAnswer
+        let normalizedCorrect = ObjectiveMaterialNormalizer.normalizeAnswerDisplay(item.correctAnswer).dsNonEmpty ?? item.correctAnswer
         let rowKey = AnyHashable(item.id)
         let ctx = card.context
         let selectSelf = { ctx.onSelectQuestion(item) }

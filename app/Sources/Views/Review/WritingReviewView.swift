@@ -6,10 +6,10 @@ struct WritingReviewView: View {
     private struct SubmissionCacheSignature: Hashable {
         let id: Int64
         let status: WritingStatus
-        let essayText, feedbackMd, reviewJSON: String
+        let essayText, reviewJSON: String
 
         init(_ s: WritingSubmission) {
-            (id, status, essayText, feedbackMd, reviewJSON) = (s.id, s.status, s.essayText, s.feedbackMd, s.reviewJSON)
+            (id, status, essayText, reviewJSON) = (s.id, s.status, s.essayText, s.reviewJSON)
         }
     }
 
@@ -56,7 +56,7 @@ struct WritingReviewView: View {
                 .filter { !$0.isEmpty }
                 .enumerated()
                 .map { SourceTextBlock(id: "p\($0 + 1)", label: "P\($0 + 1)", text: $1, timestampSec: nil) }
-            return (submission.effectiveReview, blocks)
+            return (submission.decodedReview, blocks)
         }
     }
 
@@ -95,7 +95,7 @@ struct WritingReviewView: View {
         let currentSignature = submission.map(SubmissionCacheSignature.init)
         let resolved = submission.map(Self.resolvePayload(for:))
         let sourceTest = submission.map(ReviewRecordHierarchy.writingClipSourceTest(for:)) ?? ""
-        let hasPromptOrChart = submission.map { !$0.promptText.dsTrimmed.isEmpty || !$0.allImagePaths.isEmpty } ?? false
+        let hasPromptOrChart = submission.map { !$0.promptText.dsTrimmed.isEmpty || !$0.imagePaths.isEmpty } ?? false
         let matcherId = ObjectIdentifier(ClippedTextMatcher.shared(for: clipState.texts))
 
         SubjectiveReviewSplitShell(
@@ -148,8 +148,8 @@ struct WritingReviewView: View {
             requestAuxiliaryReload(resetSelection: true)
         }
         .onChange(of: submission?.testName) { _, _ in requestAuxiliaryReload(resetSelection: false) }
-        .onChange(of: submission?.allImagePaths) { _, _ in
-            if !isActive { promptPopoverStore.resetCharts(isResolving: !(submission?.allImagePaths.isEmpty ?? true)) }
+        .onChange(of: submission?.imagePaths) { _, _ in
+            if !isActive { promptPopoverStore.resetCharts(isResolving: !(submission?.imagePaths.isEmpty ?? true)) }
             requestAuxiliaryReload(resetSelection: false)
         }
         .onChange(of: currentSignature) { oldSig, newSig in
@@ -329,7 +329,7 @@ struct WritingReviewView: View {
     private func resetAuxSelection() {
         dismissAllOverlaysAndSelections()
         expansionStore.resetAll()
-        promptPopoverStore.resetCharts(isResolving: !(submission?.allImagePaths.isEmpty ?? true))
+        promptPopoverStore.resetCharts(isResolving: !(submission?.imagePaths.isEmpty ?? true))
     }
 
     private func requestAuxiliaryReload(resetSelection: Bool) {
@@ -353,7 +353,7 @@ struct WritingReviewView: View {
             promptPopoverStore.resetCharts()
             return
         }
-        let rawPaths = sub.allImagePaths
+        let rawPaths = sub.imagePaths
         if rawPaths.isEmpty { promptPopoverStore.resetCharts() }
         else if resetSelection || promptPopoverStore.resolvedChartPaths.isEmpty { promptPopoverStore.resetCharts(isResolving: true) }
         let db = databaseManager
@@ -381,7 +381,7 @@ struct WritingReviewView: View {
                   !auxLoadGate.deferIfInactive(isActive, flag: resetSelection) else { return }
             clipState.replace(with: loaded.0)
             promptPopoverStore.setChartState(resolvedPaths: loaded.1, isResolving: false)
-            if sub.status == .submitted && sub.feedbackMd.dsTrimmed.isEmpty && Self.resolvePayload(for: sub).review == nil {
+            if sub.status == .submitted && Self.resolvePayload(for: sub).review == nil {
                 promptPopoverStore.reportUngradedIfNeeded(submissionId: sub.id, wordCount: sub.wordCount, recorder: observabilityRecorder)
             }
             if !rawPaths.isEmpty && loaded.1.count < rawPaths.count {
