@@ -225,20 +225,12 @@ enum ClipsPriorityMenuBuilder {
 
 enum ClipActionMenuBuilder {
     static func buildNodes(
-        for clip: StudyClip, isFullSentence: Bool, hasContextSentence: Bool,
-        onPlayTerm: @escaping () -> Void, onPlaySentence: @escaping () -> Void,
+        for clip: StudyClip,
         onUpdatePriority: ((StudyClipPriority) -> Void)? = nil,
         onMarkMastered: @escaping () -> Void, onResetProgress: @escaping () -> Void, onRequestDelete: @escaping () -> Void
     ) -> [DesktopMenuNode] {
-        let speakItem: DesktopMenuNode = (!isFullSentence && hasContextSentence)
-            ? .submenu(id: "m6:speak", title: "朗读", children: [
-                .item(id: "m6:speak:term", title: "词句", action: onPlayTerm),
-                .item(id: "m6:speak:sentence", title: "原句", action: onPlaySentence),
-            ])
-            : .item(id: "m6:speak:single", title: "朗读", action: onPlayTerm)
         let canReset = clip.isMastered || clip.recallStreak > 0 || clip.lastRecalledAt != nil
         return [
-            .group(id: "m6:speak-group", items: [speakItem]),
             onUpdatePriority.map { cb in
                 .group(id: "m6:priority-group", items: [
                     .submenu(

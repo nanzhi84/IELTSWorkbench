@@ -238,23 +238,13 @@ struct ClipDetailPaneView: View, Equatable {
         action(clip)
     }
 
-    private var masteryToggleButton: some View {
-        let mastered = clip.isMastered
-        let title = mastered ? "重置巩固进度" : "标记已掌握"
-        return DSIconButton(
-            mastered ? .rotateRight : .tickCircle, label: title, tooltip: title, layout: .compactSlot, iconSize: .body
-        ) { flushNoteThen(mastered ? actions.onResetProgress : actions.onMarkMastered) }
-    }
-
-    private func moreActionsButton(isFullSentence: Bool, hasDistinctContextSentence: Bool, primarySpeakable: String) -> some View {
+    private var moreActionsButton: some View {
         DesktopMenuIconButton(
             .more, label: "更多操作", layout: .compactSlot, iconSize: .body,
             alignment: .trailing, tooltip: "更多操作", onOpenChanged: { isMoreMenuOpen = $0 }
         ) {
             ClipActionMenuBuilder.buildNodes(
-                for: clip, isFullSentence: isFullSentence, hasContextSentence: hasDistinctContextSentence,
-                onPlayTerm: { onPlayTerm(primarySpeakable, isFullSentence) },
-                onPlaySentence: { onPlaySentence(trimmedContextSentence) },
+                for: clip,
                 onUpdatePriority: updatePriorityIfChanged,
                 onMarkMastered: { flushNoteThen(actions.onMarkMastered) },
                 onResetProgress: { flushNoteThen(actions.onResetProgress) },
@@ -283,10 +273,7 @@ struct ClipDetailPaneView: View, Equatable {
                 audioLabel: termAudioLabel, audioTooltip: termAudioTooltip(canSpeak: canSpeak),
                 lookupTooltip: lookupTooltip, phoneticTooltip: phoneticTooltip, isControlsRevealed: isRevealed,
                 actionsPlacement: .trailing, onPlayAudio: { onPlayTerm(primarySpeakable, false) },
-                extraActions: {
-                    masteryToggleButton
-                    moreActionsButton(isFullSentence: false, hasDistinctContextSentence: metadata.hasDistinctContextSentence, primarySpeakable: primarySpeakable)
-                },
+                extraActions: { moreActionsButton },
                 trailing: { EmptyView() }
             )
         }
@@ -308,8 +295,7 @@ struct ClipDetailPaneView: View, Equatable {
                                 label: termAudioLabel, tooltip: termAudioTooltip(canSpeak: canSpeak),
                                 layout: .compactSlot, iconSize: .body, isAccented: isPlayingTerm, isDisabled: !canSpeak
                             ) { onPlayTerm(primarySpeakable, true) }
-                            masteryToggleButton
-                            moreActionsButton(isFullSentence: true, hasDistinctContextSentence: false, primarySpeakable: primarySpeakable)
+                            moreActionsButton
                         }
                         .fixedSize().intentReveal(isVisible: isRevealed)
                         progressLabel

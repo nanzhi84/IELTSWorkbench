@@ -1594,7 +1594,7 @@ class TestClipsStage1UIPolishContracts:
         for tok in (
             "ClipConsolidationReadiness.evaluate(for: clip)",
             "ClipsHelpers.originDisplayText(for: clip)",
-            "private var masteryToggleButton: some View",
+            "private var moreActionsButton: some View",
             "private func meaningSection(",
             "private var noteStatusTrailingView: some View",
             "noteSaveSuccessToken",
@@ -1602,6 +1602,28 @@ class TestClipsStage1UIPolishContracts:
             "geo.size.width < 520 ? DS.Space.splitInset : DS.Space.pageInset",
         ):
             assert tok in detail_src
+
+        for forbidden_dup in ("masteryToggleButton", "标记已掌握", "重置巩固进度"):
+            assert forbidden_dup not in detail_src
+        header_row_body = extract_method_body(detail_src, r"private func headerRow\b[^{]*\{")
+        assert "extraActions: { moreActionsButton }" in header_row_body
+        assert "onPlayAudio:" in header_row_body
+        full_sentence_body = extract_method_body(detail_src, r"private func fullSentenceHeaderAndBody\b[^{]*\{")
+        assert "moreActionsButton" in full_sentence_body
+        assert ".volumeHigh" in full_sentence_body
+        assert ".rotateRight" not in full_sentence_body
+        assert ".tickCircle" not in full_sentence_body
+
+        menu_builders_src = (clips_dir / "ClipsMenuBuilders.swift").read_text(encoding="utf-8")
+        action_menu_body = extract_method_body(menu_builders_src, r"enum ClipActionMenuBuilder\s*\{")
+        for forbidden_speak in ("朗读", "m6:speak", "onPlayTerm", "onPlaySentence", "isFullSentence", "hasContextSentence"):
+            assert forbidden_speak not in action_menu_body
+        for expected_menu_tok in ('"m6:priority"', '"权重"', '"m6:master"', '"标记已掌握"', '"m6:reset"', '"重置巩固进度"', '"m6:delete"', '"删除"'):
+            assert expected_menu_tok in action_menu_body
+
+        callback_box_body = extract_method_body(vocab_src, r"private final class ClipsBrowseCallbackBox\s*\{")
+        assert "onPlayTerm" not in callback_box_body
+        assert "onPlaySentence" not in callback_box_body
 
         for forbidden_lifecycle in ("lifecycleFooter", "收录于", "上次复验", "掌握于"):
             assert forbidden_lifecycle not in detail_src

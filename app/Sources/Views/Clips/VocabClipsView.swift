@@ -125,8 +125,6 @@ public struct VocabClipsView: View {
     private func syncCallbacks() {
         let box = callbacks
         box.onSelectClip = { selectClip($0, trigger: "row") }
-        box.onPlayTerm = { speechPlayer.playBrowseTerm(clipId: $0.id, text: $0.speakableTermText, isFullSentence: $0.isFullSentence) }
-        box.onPlaySentence = { speechPlayer.playBrowseSentence(clipId: $0.id, text: $0.contextSentence) }
         box.onUpdatePriority = { updateClipPriorityAsync($0, priority: $1) }
         box.onMarkMastered = { mutateClipMasteryAsync($0, markMastered: true) }
         box.onResetProgress = { mutateClipMasteryAsync($0, markMastered: false) }
@@ -1234,8 +1232,6 @@ final class ClipsDetailCommandBox: ObservableObject {
 @MainActor
 private final class ClipsBrowseCallbackBox {
     var onSelectClip: (Int64) -> Void = { _ in }
-    var onPlayTerm: (CompactClipRowModel) -> Void = { _ in }
-    var onPlaySentence: (StudyClip) -> Void = { _ in }
     var onUpdatePriority: (StudyClip, StudyClipPriority) -> Void = { _, _ in }
     var onMarkMastered: (StudyClip) -> Void = { _ in }
     var onResetProgress: (StudyClip) -> Void = { _ in }
@@ -1566,8 +1562,7 @@ private struct ClipCompactListRow: View, Equatable {
     private func buildActionNodes() -> [DesktopMenuNode] {
         let clip = model.clip
         return ClipActionMenuBuilder.buildNodes(
-            for: clip, isFullSentence: model.isFullSentence, hasContextSentence: model.hasDistinctContextSentence,
-            onPlayTerm: { callbacks.onPlayTerm(model) }, onPlaySentence: { callbacks.onPlaySentence(clip) },
+            for: clip,
             onUpdatePriority: { callbacks.onUpdatePriority(clip, $0) }, onMarkMastered: { callbacks.onMarkMastered(clip) },
             onResetProgress: { callbacks.onResetProgress(clip) }, onRequestDelete: { callbacks.onRequestDelete(clip) }
         )
