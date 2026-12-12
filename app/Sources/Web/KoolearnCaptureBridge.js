@@ -45,9 +45,13 @@
   const NON_ENTITY_ROUTE_SLUGS = new Set([
     "answer", "result", "end", "lyric", "index", "list", "practice", "report", "analysis", "detail", "test", "mock", "newmock", "paper", "practical",
   ]);
-  const VOLATILE_QUERY_PARAMS = new Set([
+  const TRACKING_QUERY_PARAMS = new Set([
     "spm", "from", "source", "_t", "ts", "timestamp", "nonce", "ref", "share", "channel", "anchor", "rnd", "_", "fbclid", "gclid", "mc_cid", "mc_eid",
   ]);
+  const VOLATILE_QUERY_PARAMS = new Set([
+    ...TRACKING_QUERY_PARAMS, "questionno", "tab", "part", "page",
+  ]);
+  const SPEAKING_VIEW_QUERY_PARAMS = new Set(["test", "test2"]);
   const AUTHORITATIVE_FP_KINDS = new Set(["result", "report", "note", "record", "exam", "attempt"]);
 
   const RESULT_ID_KEYS = [
@@ -503,18 +507,21 @@
     const h = lower(host).trim();
     return h === "ielts.koolearn.com" ? "liuxue.koolearn.com" : h;
   };
-  function canonicalRouteUrl(rawUrl) {
+  function canonicalRouteUrl(rawUrl, opts) {
     const p = resolveUrl(rawUrl);
     if (!p) return String(rawUrl || "").trim().toLowerCase();
     const host = canonicalPracticeHost(p.hostname);
     const port = p.port && !((p.protocol === "https:" && p.port === "443") || (p.protocol === "http:" && p.port === "80")) ? `:${p.port}` : "";
     let path = normalizeRoutePathname(p.pathname).replace(/\/{2,}/g, "/");
     if (path.length > 1) path = path.replace(RE_TRAILING_SLASH, "");
+    const isApiPath = path.includes("/chuguoapi/") || path.includes("/api/");
+    const stripSet = isApiPath ? TRACKING_QUERY_PARAMS : VOLATILE_QUERY_PARAMS;
+    const stripSpeakResultParams = !isApiPath && (Boolean(opts?.stripSpeakingResultParams) || isSpeakingPath(path));
     const pairs = [];
     tryRun(() => {
       p.searchParams.forEach((val, key) => {
         const lk = lower(key).trim();
-        if (!lk || lk.startsWith("utm_") || VOLATILE_QUERY_PARAMS.has(lk)) return;
+        if (!lk || lk.startsWith("utm_") || stripSet.has(lk) || (stripSpeakResultParams && SPEAKING_VIEW_QUERY_PARAMS.has(lk))) return;
         pairs.push([lk, String(val || "").trim()]);
       });
     });
@@ -535,14 +542,13 @@
       const qual = parts.slice(4).map(normalizeEntityToken).filter(Boolean).join(":");
       return `${skill}:rec:${id}${qual ? `:${qual}` : ""}`;
     }
-    if (skill === "speaking" && (kind === "q" || kind === "part23") && parts.length >= 5 && !id.startsWith("h")) {
-      const date = String(parts[4] || "").trim();
-      if (date && date !== "unknown") return `speaking:${kind}:${id}:${date}`;
+    if (skill === "speaking" && (kind === "q" || kind === "part23" || kind === "entity") && !id.startsWith("h")) {
+      return `speaking:${kind}:${id}`;
     }
     return "";
   };
   const normalizeAnswerToken = (raw) =>
-    cleanText(raw).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-");
+    cleanText(String(raw || "").replace(/\u3000/g, " ")).toLowerCase().replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-");
   const getEntryMeta = (entry) => {
     if (!isObj(entry)) return null;
     if (entry.__metaResolved) return entry.__meta;
@@ -753,6 +759,33 @@
     ["mywriteanswer", "writing:my_answer"], ["writing/report", "writing:report"],
   ];
 
+  function extractWritingSlotKey(parsed, reqBodyParsed, body, meta) {
+    const taskKeys = ["taskType", "task_type", "task"];
+    const qIdKeys = ["questionId", "question_id", "questionCode", "serialNumber", "id"];
+    const records = extractWritingRecordsFromBody(body);
+    const bestRec = selectBestWritingRecord(records) || records[0] || null;
+    const data = unwrapDataObj(body) || body;
+    const qInfo = isObj(data?.questionInfo) ? data.questionInfo : isObj(data?.question) ? data.question : data;
+    const taskTok =
+      normalizeWritingTaskToken(qParamOf(parsed, taskKeys)) ||
+      normalizeWritingTaskToken(extractIdFromObject(reqBodyParsed, taskKeys)) ||
+      normalizeWritingTaskToken(extractIdFromObject(bestRec, taskKeys)) ||
+      normalizeWritingTaskToken(extractIdFromObject(qInfo, taskKeys)) ||
+      normalizeWritingTaskToken(
+        meta?.serialNumber || extractIdFromObject(bestRec, ["serialNumber", "questionCode"]) || extractIdFromObject(qInfo, ["serialNumber", "questionCode"])
+      ) ||
+      inferWritingTaskFromText(`${bestRec?.questionName || ""} ${qInfo?.questionName || ""} ${qInfo?.ieltsName || ""} ${meta?.questionName || ""}`);
+    const qIdTok =
+      normalizeEntityToken(qParamOf(parsed, ["questionId", "question_id", "questionCode", "id"])) ||
+      firstToken(["questionId", "question_id", "questionCode", "serialNumber"], reqBodyParsed, bestRec) ||
+      normalizeEntityToken(meta?.entityId || meta?.serialNumber || "") ||
+      firstToken(qIdKeys, qInfo);
+    const validQId = isValidEntity(qIdTok) ? qIdTok : "";
+    if (taskTok && validQId) return `${taskTok}:${validQId}`;
+    if (validQId) return `q:${validQId}`;
+    return taskTok || "";
+  }
+
   function classifyPinnedSlot(rawUrl, reqBodyParsed, body, precomputedMeta) {
     const lUrl = lower(rawUrl);
     const parsed = resolveUrl(rawUrl);
@@ -781,8 +814,17 @@
       return `question:${lower(meta?.serialNumber || meta?.entityId || meta?.resultId || fb)}`;
     }
     const wSlot = WRITING_PINNED_SLOTS.find(([needle]) => lUrl.includes(needle));
-    if (wSlot) return wSlot[1];
-    if (lUrl.includes("saveusernote")) return isFormalWritingSubmit(parsed, reqBodyParsed, body) ? "writing:submit" : null;
+    if (wSlot) {
+      const slotMeta = precomputedMeta !== undefined ? precomputedMeta : null;
+      const qual = extractWritingSlotKey(parsed, reqBodyParsed, body, slotMeta);
+      return qual ? `${wSlot[1]}:${qual}` : wSlot[1];
+    }
+    if (lUrl.includes("saveusernote")) {
+      if (!isFormalWritingSubmit(parsed, reqBodyParsed, body)) return null;
+      const slotMeta = precomputedMeta !== undefined ? precomputedMeta : null;
+      const qual = extractWritingSlotKey(parsed, reqBodyParsed, body, slotMeta);
+      return qual ? `writing:submit:${qual}` : "writing:submit";
+    }
     const tk = lUrl.includes("/_next/data/") && body?.pageProps ? extractNextDataTargetKey(rawUrl, body) : "";
     return tk ? `next_data:${tk}` : null;
   }
@@ -938,6 +980,7 @@
     while (networkCache.length > MAX_CACHE_ENTRIES) countEvictedResultEntry(networkCache.shift());
     enforceCacheHeapBudget(canonicalPageIdentity(safeHref()) || owningPassageKey);
     discoverAndReportMediaFromNetworkBody(entry.url, body, meta, requestBody, requestPassageKey);
+    return entry;
   }
 
   const clearFpState = (fp) => {
@@ -971,10 +1014,61 @@
   }, null, "ipc_handler_lookup");
 
   const lowerPathnameOf = (rawUrl) => lower(resolveUrl(rawUrl || safeHref())?.pathname);
+  const isNonCaptureListPathname = (p) => {
+    const n = normalizeRoutePathname(p).replace(RE_TRAILING_SLASH, "") || "/";
+    return (
+      isCatalogPathname(n) ||
+      /^\/ielts\/(?:my|user|account|history|records?)(?:\/|$)/.test(n) ||
+      /(?:^|\/)(?:list|history|records)(?:\/|$)/.test(n)
+    );
+  };
   const isEndSummaryRoute = (rawUrl) => /\/end(\/|$)/.test(lowerPathnameOf(rawUrl));
   const isSummaryHubRoute = (rawUrl) => /\/ielts\/(?:mock|newmock|paper)\/result(\/|$)/.test(lowerPathnameOf(rawUrl));
-  const isResultRoute = (rawUrl) => /\/(?:result|analysis|write\/report|report|(?:listen|read|write)\/detail)(\/|$)/.test(lowerPathnameOf(rawUrl));
-  const isAutoCaptureResultRoute = (rawUrl) => isResultRoute(rawUrl) && !isEndSummaryRoute(rawUrl) && !isSummaryHubRoute(rawUrl);
+  const isResultRoute = (rawUrl) => {
+    const p = lowerPathnameOf(rawUrl);
+    return Boolean(p) && !isCatalogPathname(p) && !isNonCaptureListPathname(p) &&
+      /\/(?:result|analysis|write\/report|report|(?:listen|read|write)\/detail)(\/|$)/.test(p);
+  };
+  const isAutoCaptureResultRoute = (rawUrl) => {
+    const p = lowerPathnameOf(rawUrl);
+    return Boolean(p) && !isCatalogPathname(p) && !isNonCaptureListPathname(p) &&
+      isResultRoute(rawUrl) && !isEndSummaryRoute(rawUrl) && !isSummaryHubRoute(rawUrl);
+  };
+  const isDedicatedWritingResultRoute = (rawUrl) => {
+    const p = normPathOf(rawUrl);
+    return Boolean(p) && !isNonCaptureListPathname(p) && (
+      /\/ielts\/write\/(?:result|report|detail)(?:\/|$)/.test(p) ||
+      /\/analysis\/write(?:\/|$)/.test(p) ||
+      /\/ielts\/(?:mock|newmock|paper)\/(?:analysis\/)?write\/(?:result|report|analysis|detail)(?:\/|$)/.test(p)
+    );
+  };
+  const isDedicatedSpeakingResultRoute = (rawUrl) => {
+    const p = normPathOf(rawUrl);
+    return Boolean(p) && !isNonCaptureListPathname(p) && (
+      /\/ielts\/speak\/(?:result|report|analysis|detail)(?:\/|$)/.test(p) ||
+      /\/analysis\/speak(?:\/|$)/.test(p) ||
+      /\/ielts\/(?:mock|newmock|paper)\/(?:analysis\/)?speak\/(?:result|report|analysis|detail)(?:\/|$)/.test(p)
+    );
+  };
+  function isWritingAnswerToResultTransition(prevHref, nextHref) {
+    if (!prevHref || !nextHref) return false;
+    const prevPath = normPathOf(prevHref);
+    const nextPath = normPathOf(nextHref);
+    if (!/\/write\/answer(?:\/|$)/.test(prevPath)) return false;
+    if (!isDedicatedWritingResultRoute(nextHref)) return false;
+    const prevEntity = extractPrimaryRouteId(prevHref);
+    const nextEntity = extractPrimaryRouteId(nextHref);
+    if (prevEntity && nextEntity) return prevEntity === nextEntity;
+    if (/\/write\/report(?:\/|$)/.test(nextPath)) return true;
+    const prevRid = extractRouteResultId(prevHref);
+    const nextRid = extractRouteResultId(nextHref);
+    return Boolean(prevRid && nextRid && prevRid === nextRid);
+  }
+  const isCrossNsPair = (a, b) => {
+    if (!a || !b || a === b) return false;
+    const aNum = RE_DIGITS_ONLY.test(a), other = aNum ? b : a;
+    return aNum !== RE_DIGITS_ONLY.test(b) && (other.includes("ielts") || other.includes("_"));
+  };
   const isMockMultiPath = (p) =>
     /\/ielts\/(?:mock|newmock|paper)(?:\/|$)|\/analysis\/(?:listen|read|write|speak)(?:\/|$)/.test(p);
   const isMockMultiPartRoute = (rawUrl) => isMockMultiPath(normPathOf(rawUrl));
@@ -1086,12 +1180,22 @@
 
   function isEntryResultResponse(entry, threshold, allowExact, ctx) {
     if (!entry) return false;
-    const stale = threshold > 0 && typeof entry.__seq === "number" && entry.__seq <= threshold;
-    if (stale && !(allowExact && isExactResultIdMatchedEntry(entry, ctx))) return false;
     const u = lower(entry.url);
-    return isObjectiveResultUrl(u) || isWritingSubmitEntry(entry, u) ||
-      (isWritingReadUrl(u, false) && writingApiResponseHasEssay(entry.body, entry.request_body, false)) ||
-      Boolean(extractSpeakingRecordings(u, entry.request_body, entry.body)?.items.length);
+    const stale = threshold > 0 && typeof entry.__seq === "number" && entry.__seq <= threshold;
+    const exactMatch = allowExact && (
+      isExactResultIdMatchedEntry(entry, ctx) ||
+      (isWritingSubmitEntry(entry, u) && Boolean(ctx?.entityId && entry.__entityId === ctx.entityId))
+    );
+    if (stale && !exactMatch) return false;
+    const href = ctx?.href || safeHref();
+    const writingReadAllowed = isWritingReadUrl(u, false) &&
+      (route.writingSubmit || isDedicatedWritingResultRoute(href) || u.includes("writing/report")) &&
+      writingApiResponseHasEssay(entry.body, entry.request_body, true);
+    const spkRec = extractSpeakingRecordings(u, entry.request_body, entry.body);
+    const speakAllowed = Boolean(spkRec?.items.length && (
+      spkRec.kind !== "speaking_my_record" || route.speakingSubmit || isDedicatedSpeakingResultRoute(href)
+    ));
+    return isObjectiveResultUrl(u) || isWritingSubmitEntry(entry, u) || writingReadAllowed || speakAllowed;
   }
 
   function hasCachedResultResponse(minSeq) {
@@ -1121,17 +1225,26 @@
 
   function classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody) {
     if (!parsedUrl) return null;
+    const href = safeHref();
+    if (isNonCaptureListPathname(normPathOf(href))) return null;
     const target = lower(`${parsedUrl.pathname || ""}${parsedUrl.search || ""}`);
     if (target.includes("saveusernote")) return isFormalWritingSubmit(parsedUrl, reqBodyParsed, respBody) ? "writing_submit" : null;
     const spk = extractSpeakingRecordings(parsedUrl.href, reqBodyParsed, respBody);
-    if (spk) return spk.items.length ? spk.kind : null;
-    const href = safeHref();
+    if (spk) {
+      if (!spk.items.length) return null;
+      if (spk.kind === "speaking_my_record") {
+        return route.speakingSubmit || isDedicatedSpeakingResultRoute(href) ? spk.kind : null;
+      }
+      return spk.kind;
+    }
     if (isObjectiveResultUrl(target)) {
       if (isEndSummaryRoute(href) || isSummaryHubRoute(href)) return null;
       return target.includes("getmockreport") ? "mock_report" : "objective_result";
     }
     if (isWritingReadUrl(target, false)) {
-      return writingApiResponseHasEssay(respBody, reqBodyParsed, !isAutoCaptureResultRoute(href)) ? "writing_result" : null;
+      const allowedRoute = route.writingSubmit || isDedicatedWritingResultRoute(href) || target.includes("writing/report");
+      if (!allowedRoute) return null;
+      return writingApiResponseHasEssay(respBody, reqBodyParsed, true) ? "writing_result" : null;
     }
     if (isQuestionEndpointUrl(target, false)) return isAutoCaptureResultRoute(href) || hasCachedResultResponse(0) ? "question_data" : null;
     return target.includes("getieltstreename") && isAutoCaptureResultRoute(href) && (route.ready || hasCachedResultResponse(0))
@@ -1223,11 +1336,6 @@
     const m = String(urlStr || "").match(RE_SPEAK_TS);
     const ms = m ? parseInt(m[1], 10) : 0;
     return Number.isFinite(ms) && ms > 0 ? ms : 0;
-  };
-  const formatLocalDateYMD = (msOrDate) => {
-    const d = msOrDate instanceof Date ? msOrDate : new Date(msOrDate);
-    return d && Number.isFinite(d.getTime())
-      ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}` : "";
   };
 
   function extractSpeakingRecordingMapFromEntries(entries, routeUrl, routeKey) {
@@ -1333,13 +1441,24 @@
       questionCount += qCount;
     }
 
+    const routeUrl = String(payload.source_url || "");
+    const routeKey = payloadRouteKeyOf(payload);
+    const isMockMulti = isMockMultiPartRoute(routeUrl);
+    const isSpeakPart23 = isSpeakingPart23Route(routeUrl);
     for (const e of combinePayloadEntries(payload)) {
       if (!e?.url || !isObj(e.body) || !isQuestionEndpointUrl(lower(e.url), true)) continue;
+      if (entryConflictsForPayload(e, routeKey, isMockMulti, isSpeakPart23)) continue;
       if (Array.isArray(e.body.data) && e.body.data.length) {
         e.body.data.forEach((item, j) => isObj(item) && absorbQuestionRoot(item, `${e.url}#part=${j + 1}`));
       } else absorbQuestionRoot(unwrapQuestionInfo(e.body), e.url);
     }
-    if (isObj(dom.next_data_question)) absorbQuestionRoot(dom.next_data_question, payload.source_url || "");
+    if (isObj(dom.next_data_question)) absorbQuestionRoot(dom.next_data_question, routeUrl);
+    if (partKeys.size === 0) {
+      for (const r of asArr(dom.question_rows)) {
+        const p = Number(r?.part);
+        if (Number.isFinite(p) && p >= 1 && p <= 4) partKeys.add(`part:${p}`);
+      }
+    }
     return {
       partCount: partKeys.size, partKeys: Array.from(partKeys).sort(),
       questionCount: Math.max(questionCount, asArr(dom.question_rows).length),
@@ -1356,7 +1475,7 @@
       const apiWHash = extractNormalizedWritingEssayHash(payload);
       const wSig = w || apiWHash ? [
         String(w?.prompt_text || "").length, String(w?.essay_text || "").length,
-        w?.essay_text ? fnv1aHex(cleanText(w.essay_text)) : "", apiWHash, w?.word_count || 0, w?.image_url || "",
+        w?.essay_text ? fnv1aHex(normalizeWritingEssayForFingerprint(w.essay_text)) : "", apiWHash, w?.word_count || 0, w?.image_url || "",
       ].join(":") : "";
       const cov = computeLoadedQuestionCoverage(payload);
       const net = asArr(payload.network_cache);
@@ -1516,9 +1635,20 @@
       const prevFpTier = dispatchedTierByFp.get(fp) || 0, prevAliasTier = aliasKey ? dispatchedTierByAlias.get(aliasKey) || 0 : 0;
       const prevTier = Math.max(prevFpTier, prevAliasTier);
       const prevFpCov = lastDispatchedCoverageByFp.get(fp) || null, prevAliasCov = aliasKey ? lastDispatchedCoverageByAlias.get(aliasKey) || null : null;
-      const prevCov = prevFpCov || prevAliasCov;
+      const prevPartKeysSet = new Set([...asArr(prevFpCov?.partKeys), ...asArr(prevAliasCov?.partKeys)]);
+      const prevCov = prevFpCov || prevAliasCov ? {
+        tier: Math.max(prevFpCov?.tier || 0, prevAliasCov?.tier || 0),
+        partCount: Math.max(prevFpCov?.partCount || 0, prevAliasCov?.partCount || 0, prevPartKeysSet.size),
+        partKeys: Array.from(prevPartKeysSet).sort(),
+        questionCount: Math.max(prevFpCov?.questionCount || 0, prevAliasCov?.questionCount || 0),
+        essayHash: prevFpCov?.essayHash || prevAliasCov?.essayHash || "",
+        speakingRecordingSig: prevFpCov?.speakingRecordingSig || prevAliasCov?.speakingRecordingSig || "",
+      } : null;
+      const hasNewPartKey = Boolean(prevCov && cov.partKeys.some((pk) => pk && !prevPartKeysSet.has(pk)));
+      const unionPartKeys = Array.from(new Set([...prevPartKeysSet, ...cov.partKeys])).sort();
       const improved = Boolean(
-        (prevCov && (cov.partCount > prevCov.partCount || cov.questionCount > prevCov.questionCount)) ||
+        hasNewPartKey ||
+        (prevCov && (unionPartKeys.length > prevCov.partCount || cov.partCount > prevCov.partCount || cov.questionCount > prevCov.questionCount)) ||
         (route.writingSubmit && essayHash && prevCov?.essayHash && essayHash !== prevCov.essayHash) ||
         (spkSig && (!prevCov || prevCov.speakingRecordingSig !== spkSig))
       );
@@ -1530,7 +1660,9 @@
       }
       const nextTier = Math.max(prevTier, tier);
       const nextCov = {
-        tier: nextTier, partCount: Math.max(prevCov?.partCount || 0, cov.partCount), questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
+        tier: nextTier, partCount: Math.max(prevCov?.partCount || 0, cov.partCount, unionPartKeys.length),
+        partKeys: unionPartKeys,
+        questionCount: Math.max(prevCov?.questionCount || 0, cov.questionCount),
         essayHash: essayHash || prevCov?.essayHash || "", speakingRecordingSig: spkSig || prevCov?.speakingRecordingSig || "",
       };
       touchDispatchedTierCov(fp, aliasKey, nextTier, nextCov);
@@ -1568,14 +1700,28 @@
     const fp = String(fingerprint || "").trim(), st = lower(status).trim();
     if (!fp) return;
     const aliasKey = canonicalAliasKeyFromFp(fp), currentUrl = safeHref();
-    const matchesCurrentRoute = fp === route.dispatchedFp || !route.dispatchedFp ||
-      (aliasKey && aliasKey === canonicalAliasKeyFromFp(route.dispatchedFp)) ||
+    const dispatchedFp = route.dispatchedFp || "";
+    const dispatchedAlias = dispatchedFp ? canonicalAliasKeyFromFp(dispatchedFp) : "";
+    const fpMatchesDispatched = Boolean(dispatchedFp && (
+      fp === dispatchedFp ||
+      dispatchedFp.startsWith(`${fp}:`) || fp.startsWith(`${dispatchedFp}:`) ||
+      (aliasKey && dispatchedAlias && (aliasKey === dispatchedAlias || dispatchedAlias.startsWith(`${aliasKey}:`) || aliasKey.startsWith(`${dispatchedAlias}:`)))
+    ));
+    const matchesCurrentRoute = fpMatchesDispatched || !dispatchedFp ||
       fpMatchesId(fp, extractRouteResultId(currentUrl)) || fpMatchesId(fp, extractPrimaryRouteId(currentUrl));
 
     if (st === "accepted" || st === "deferred") {
-      if (st === "accepted") { incompleteRetryCountByFp.delete(fp); clearAutoCaptureFailureKeysForRoute(currentUrl, [fp]); }
+      if (st === "accepted") {
+        incompleteRetryCountByFp.delete(fp);
+        if (fpMatchesDispatched && dispatchedFp !== fp) incompleteRetryCountByFp.delete(dispatchedFp);
+        clearAutoCaptureFailureKeysForRoute(currentUrl, fpMatchesDispatched ? [fp, dispatchedFp] : [fp]);
+      }
       acceptedFingerprints.add(fp); capCollectionSize(acceptedFingerprints, 128);
       if (aliasKey) { acceptedAliases.add(aliasKey); capCollectionSize(acceptedAliases, 128); }
+      if (fpMatchesDispatched && dispatchedFp !== fp) {
+        acceptedFingerprints.add(dispatchedFp); capCollectionSize(acceptedFingerprints, 128);
+        if (dispatchedAlias) { acceptedAliases.add(dispatchedAlias); capCollectionSize(acceptedAliases, 128); }
+      }
       if (matchesCurrentRoute) { route.accepted = true; if (!activeObs.resultDom) clearTimer("resultDomStop"); }
       return;
     }
@@ -1587,6 +1733,7 @@
     }
     touchLru(incompleteRetryCountByFp, fp, retryCount + 1, 64);
     clearDispatchedTierCov(fp, aliasKey, true);
+    if (fpMatchesDispatched && dispatchedFp !== fp) clearDispatchedTierCov(dispatchedFp, dispatchedAlias, true);
     if ((isAutoCaptureResultRoute(currentUrl) || route.writingSubmit || route.speakingSubmit) && !hasTimer("autoCapture")) {
       scheduleAutoCaptureCheck(AUTO_CAPTURE_BACKOFF_DELAYS[retryCount], true, retryCount + 1, "incomplete_retry");
     }
@@ -1612,13 +1759,39 @@
     return true;
   }
 
-  const flushPendingAutoCaptureBeforeLeave = () => { if (hasTimer("autoCapture") && route.ready) attemptAutoCapture(false, 0, "page_leave_flush"); };
-  const READY_NETWORK_TRIGGER_KINDS = new Set(["objective_result", "mock_report", "writing_result", "speaking_result", "speaking_my_record"]);
+  function flushPendingAutoCaptureBeforeLeave(prevHref, nextHref) {
+    if (!hasTimer("autoCapture") || !route.ready) return;
+    if (route.writingSubmit && isWritingAnswerToResultTransition(prevHref || safeHref(), nextHref || "")) {
+      clearTimer("autoCapture");
+      return;
+    }
+    attemptAutoCapture(false, 0, "page_leave_flush");
+  }
+  const READY_NETWORK_TRIGGER_KINDS = new Set(["objective_result", "mock_report", "writing_result", "speaking_result"]);
 
-  function onRelevantNetworkResponseCached(parsedUrl, reqBodyParsed, respBody) {
+  function onRelevantNetworkResponseCached(parsedUrl, reqBodyParsed, respBody, info, entry) {
+    const currentUrl = safeHref();
+    const ctx = buildCurrentRouteContext(currentUrl);
+    if (!ctx || ctx.isCatalog || isNonCaptureListPathname(normPathOf(currentUrl))) return;
+    const reqKey = lower(info?.reqKey || "").trim();
+    const curKey = lower(ctx.key || "").trim();
+    if (reqKey && curKey && passageKeysConflict(curKey, reqKey)) return;
+    if (entry) {
+      const meta = getEntryMeta(entry);
+      if (meta && metaConflictsWithCurrentRoute(meta, ctx)) return;
+      if (hasConflictingResultId(entryRid(entry), ctx, true)) return;
+      if (!ctx.isMultiEntity && ctx.entityId && entry.__entityId &&
+        entry.__entityId !== ctx.entityId && !isCrossNsPair(ctx.entityId, entry.__entityId)) return;
+      if (typeof info?.seq === "number" && route.enteredSeq > 0 && info.seq <= route.enteredSeq) {
+        const sameRouteOrId = (reqKey && curKey && reqKey === curKey) || entryMatchesCtxIds(entry, ctx, true);
+        if (!sameRouteOrId) return;
+      }
+    } else if (reqKey && curKey && reqKey !== curKey && typeof info?.seq === "number" && route.enteredSeq > 0 && info.seq <= route.enteredSeq) {
+      return;
+    }
     const kind = classifyNetworkAutoTrigger(parsedUrl, reqBodyParsed, respBody);
     if (!kind) return;
-    const currentUrl = safeHref(), cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
+    const cands = collectRouteFingerprints(currentUrl, [incompleteRetryCountByFp]);
     if (cands.size > 0) clearAutoCaptureFailureKeysForRoute(currentUrl, cands);
     for (const fp of cands) {
       const count = incompleteRetryCountByFp.get(fp) || 0;
@@ -1628,7 +1801,10 @@
     }
     if (kind === "writing_submit") route.writingSubmit = true;
     else if (kind === "speaking_submit") route.speakingSubmit = true;
-    if (kind === "writing_submit" || kind === "speaking_submit" || READY_NETWORK_TRIGGER_KINDS.has(kind)) route.ready = true;
+    if (kind === "writing_submit" || kind === "speaking_submit" || READY_NETWORK_TRIGGER_KINDS.has(kind) ||
+      (kind === "speaking_my_record" && isDedicatedSpeakingResultRoute(currentUrl))) {
+      route.ready = true;
+    }
     scheduleAutoCaptureCheck(AUTO_CAPTURE_DEBOUNCE_MS, isAutoCaptureResultRoute(currentUrl), 0, `network:${kind}`);
   }
 
@@ -1649,7 +1825,7 @@
     try {
       const before = String(prevHref || lastObservedHref || ""), after = String(nextHref || safeHref() || "");
       const routeChanged = canonicalRouteUrl(before) !== canonicalRouteUrl(after);
-      if (routeChanged) safeRun(flushPendingAutoCaptureBeforeLeave, "route_leave_flush");
+      if (routeChanged) safeRun(() => flushPendingAutoCaptureBeforeLeave(before, after), "route_leave_flush");
       lastObservedHref = after;
       safeRun(() => { clearSelectionAll(false); clearTimer("highlightPostAction"); }, "route_clear_selection");
       if (routeChanged) {
@@ -2059,10 +2235,10 @@
       for (const isReplace of [false, true]) {
         patchHistory(isReplace ? "replaceState" : "pushState", (origFn) => function wrappedHistoryState() {
           const prev = safeHref();
-          const argUrl = isReplace && arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
+          const argUrl = arguments.length >= 3 && arguments[2] != null ? String(arguments[2]) : "";
           const candNext = argUrl ? resolveUrl(argUrl)?.href || prev : prev;
           if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) {
-            safeRun(flushPendingAutoCaptureBeforeLeave, "history_leave_flush");
+            safeRun(() => flushPendingAutoCaptureBeforeLeave(prev, candNext), "history_leave_flush");
           }
           const result = origFn.apply(this, arguments);
           const after = safeHref();
@@ -2091,8 +2267,8 @@
     if (authJson !== null) inspectAuthJsonBody(authParsedUrl, authKind, status, authJson);
   }
 
-  const makeInterceptInfo = (method, reqBody, reqKey, authUrl, authKind, prefetch = false) => ({
-    method, reqBody, seq: (nextSequence += 1), ts: new Date().toISOString(), reqKey, authUrl, authKind, prefetch,
+  const makeInterceptInfo = (method, reqBody, reqKey, authUrl, authKind, prefetch = false, reqSeq = 0) => ({
+    method, reqBody, seq: reqSeq > 0 ? reqSeq : (nextSequence += 1), ts: new Date().toISOString(), reqKey, authUrl, authKind, prefetch,
   });
 
   function commitInterceptedResponse(parsedUrl, status, jsonBody, info) {
@@ -2101,8 +2277,8 @@
     if (info.prefetch && lower(parsedUrl.pathname).includes("/_next/data/")) {
       return updateStickyMetaFromNetworkEntry(parsedUrl.href, jsonBody, info.seq, info.reqKey);
     }
-    pushCacheEntry(parsedUrl.href, info.method, status, jsonBody, info.seq, info.ts, info.reqBody, info.reqKey);
-    onRelevantNetworkResponseCached(parsedUrl, info.reqBody, jsonBody);
+    const cachedEntry = pushCacheEntry(parsedUrl.href, info.method, status, jsonBody, info.seq, info.ts, info.reqBody, info.reqKey);
+    onRelevantNetworkResponseCached(parsedUrl, info.reqBody, jsonBody, info, cachedEntry);
   }
 
   function inspectNetworkResponse(respUrl, status, contentType, onSniffAuth, onRelevant) {
@@ -2120,6 +2296,7 @@
     const originalFetch = window.fetch;
     const wrappedFetch = function wrappedFetch(input, init) {
       let reqUrl = "", reqMethod = "GET", reqBody = null, reqBodyPromise = null, prefetch = false;
+      const reqSeq = (nextSequence += 1);
       const reqKey = canonicalPageIdentity(safeHref());
       tryRun(() => {
         prefetch = isPrefetchRequest(input, init);
@@ -2151,7 +2328,7 @@
           (parsedUrl, authUrl, authKind) => {
             const cloned = response.clone();
             if (typeof cloned?.text !== "function") return;
-            const info = makeInterceptInfo(reqMethod, null, reqKey, authUrl, authKind, prefetch);
+            const info = makeInterceptInfo(reqMethod, null, reqKey, authUrl, authKind, prefetch, reqSeq);
             const finish = (text, finalReq) =>
               commitInterceptedResponse(parsedUrl, response.status, tryParseJson(text, "net_parse_json"), { ...info, reqBody: finalReq });
             (reqBodyPromise !== null
@@ -2186,6 +2363,7 @@
       xhrProto.open = wrappedOpen;
       xhrProto.send = function wrappedSend(body) {
         tryRun(() => {
+          this.__ieltsWbRequestSeq = (nextSequence += 1);
           this.__ieltsWbRequestBody = parseRequestBody(body);
           this.__ieltsWbRequestPassageKey = canonicalPageIdentity(safeHref());
           if (this.__ieltsWbListenerAttached || typeof this.addEventListener !== "function") return;
@@ -2205,7 +2383,8 @@
                     try { jsonBody = cloneResponseShallow(this.response); } catch (err) { recordBridgeError("xhr_clone_response", err); }
                   } else if (respType === "" || respType === "text") jsonBody = tryParseJson(safeXhrText(), "net_parse_json");
                   commitInterceptedResponse(parsedUrl, this.status, jsonBody, makeInterceptInfo(
-                    this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null, this.__ieltsWbRequestPassageKey || "", authUrl, authKind
+                    this.__ieltsWbMethod || "GET", this.__ieltsWbRequestBody || null, this.__ieltsWbRequestPassageKey || "",
+                    authUrl, authKind, false, this.__ieltsWbRequestSeq || 0
                   ));
                 }
               );
@@ -2478,11 +2657,11 @@
       seenSeq.add(entry.__seq);
       discoverAndReportMediaFromNetworkBody(entry.url, entry.body, meta, entry.request_body, entry.__requestPassageKey);
     };
-    forEachRoutePinnedEntry(ctx, (entry, meta) => { reportEntry(entry, meta); });
+    forEachRoutePinnedEntry(ctx, (entry, meta) => { reportEntry(entry, meta); }, { checkPart23: true, includeResultId2: true });
     for (const entry of networkCache) {
       if (!entry?.body || seenSeq.has(entry.__seq)) continue;
       const keyHit = ctx.key && (entry.__passageKey === ctx.key || entry.__requestPassageKey === ctx.key);
-      if (!keyHit && !entryMatchesCtxIds(entry, ctx, false)) continue;
+      if (!keyHit && !entryMatchesCtxIds(entry, ctx, true)) continue;
       const meta = getEntryMeta(entry);
       if (!meta || !metaConflictsWithCurrentRoute(meta, ctx)) reportEntry(entry, meta);
     }
@@ -2815,7 +2994,7 @@
     const t = String(raw || "");
     return t && /<[a-z]/i.test(t) ? htmlToNormalizedText(t, true) : t && t.includes("&") ? decodeWritingHtmlEntities(t) : t;
   };
-  const normalizeWritingEssayForFingerprint = (raw) => cleanText(stripHtmlOrDecodeEntities(raw));
+  const normalizeWritingEssayForFingerprint = (raw) => normalizeAnswerToken(stripHtmlOrDecodeEntities(raw));
 
   function normalizeMediaUrl(raw) {
     if (typeof raw !== "string") return "";
@@ -2893,19 +3072,26 @@
   }
 
   function inferWritingTaskFromText(raw) {
-    const text = cleanText(raw);
+    const text = normalizeWritingSourceCode(raw);
     if (!text) return "";
     const t1 = /\btask\s*1\b|小作文|\b20\s*minutes\b|at\s+least\s+150\s+words/i.test(text);
     const t2 = /\btask\s*2\b|大作文|\b40\s*minutes\b|at\s+least\s+250\s+words/i.test(text);
     return t1 !== t2 ? (t1 ? "task1" : "task2") : "";
   }
 
-  function inferMockWritingQualifier(parsedPage, dom, entries) {
+  function isMockWritingContext(sourceUrl, routeCtx, entries) {
+    const normPath = normPathOf(sourceUrl);
+    if (/\/ielts\/(?:mock|newmock|paper)(?:\/|$)|\/analysis\/write(?:\/|$)/.test(normPath)) return true;
+    if (routeCtx?.isMockMulti) return true;
+    return asArr(entries).some((e) => lower(e?.url).includes("getmockreport"));
+  }
+
+  function inferWritingTaskAndFallbackQId(parsedPage, dom, entries) {
     const taskKeys = ["taskType", "task_type", "task"];
     const direct = (parsedPage && normalizeWritingTaskToken(qParamOf(parsedPage, taskKeys))) ||
       (isObj(dom?.writing) && (inferWritingTaskFromText(dom.writing.prompt_text || "") || (dom.writing.image_url ? "task1" : ""))) ||
       (isObj(dom) && inferWritingTaskFromText(`${dom.title || ""} ${asArr(dom.headings).join(" ")}`));
-    if (direct) return direct;
+    if (direct) return { taskType: direct, fallbackQId: "" };
 
     const list = asArr(entries);
     const qIdKeys = ["questionId", "question_id", "questionCode", "serialNumber"];
@@ -2916,24 +3102,44 @@
       if (!u || !(isQuestionEndpointUrl(u, false) || isWritingApiUrl(u))) continue;
       const reqBody = isObj(entry.request_body) ? entry.request_body : null;
       const body = isObj(entry.body) ? entry.body : null;
+      const records = isWritingApiUrl(u) && body ? extractWritingRecordsFromBody(body) : [];
+      const bestRec = records.length ? selectBestWritingRecord(records) || records[0] : null;
       const data = body
         ? Array.isArray(body.data) && isObj(body.data[0]) ? body.data[body.data.length - 1] : isObj(body.data) ? body.data : body : null;
       const qInfo = data ? (isObj(data.questionInfo) ? data.questionInfo : isObj(data.question) ? data.question : data) : null;
-      const entryQId = firstToken(qIdKeys, reqBody) || firstToken([...qIdKeys, "id"], qInfo) || firstToken(qIdKeys, data);
+      const entryQId = firstToken(qIdKeys, reqBody, bestRec) || firstToken([...qIdKeys, "id"], qInfo) || firstToken(qIdKeys, data);
       if (fallbackQId && entryQId && entryQId !== fallbackQId) continue;
 
       const task = (reqBody && (normalizeWritingTaskToken(extractIdFromObject(reqBody, taskKeys)) ||
+          normalizeWritingTaskToken(extractIdFromObject(reqBody, ["serialNumber", "questionCode"])) ||
           inferWritingTaskFromText(reqBody.questionName || ""))) ||
+        (bestRec && (normalizeWritingTaskToken(extractIdFromObject(bestRec, taskKeys)) ||
+          normalizeWritingTaskToken(extractIdFromObject(bestRec, ["serialNumber", "questionCode"])) ||
+          inferWritingTaskFromText(`${bestRec.questionName || ""} ${bestRec.ieltsName || ""}`))) ||
         (qInfo && (normalizeWritingTaskToken(
           extractIdFromObject(qInfo, taskKeys) || extractIdFromObject(data, taskKeys) ||
           extractIdFromObject(qInfo, ["serialNumber", "questionCode"])
         ) || inferWritingTaskFromText(`${qInfo.questionName || ""} ${qInfo.ieltsName || ""} ${qInfo.stem || ""}`)));
-      if (task) return task;
+      if (task) return { taskType: task, fallbackQId };
       if (!fallbackQId && entryQId) fallbackQId = entryQId;
     }
     const urlQId = parsedPage ? normalizeEntityToken(qParamOf(parsedPage, ["questionId", "question_id", "questionCode", "id"])) : "";
-    const chosen = (isValidEntity(urlQId) && urlQId) || (isValidEntity(fallbackQId) && fallbackQId);
-    return chosen ? `q:${chosen}` : "";
+    const chosen = (isValidEntity(urlQId) && urlQId) || (isValidEntity(fallbackQId) && fallbackQId) || "";
+    return { taskType: "", fallbackQId: chosen };
+  }
+
+  function inferWritingTaskType(parsedPage, dom, entries) {
+    return inferWritingTaskAndFallbackQId(parsedPage, dom, entries).taskType;
+  }
+
+  function inferMockWritingQualifier(parsedPage, dom, entries, isMockWriting) {
+    const { taskType, fallbackQId } = inferWritingTaskAndFallbackQId(parsedPage, dom, entries);
+    if (isMockWriting) {
+      if (taskType) return `mock:${taskType}`;
+      if (fallbackQId) return `mock:q:${fallbackQId}`;
+      return "mock";
+    }
+    return taskType || "";
   }
 
   function findWritingEssayInList(list, opts) {
@@ -2951,18 +3157,25 @@
     return "";
   }
 
+  function parsePassageKey(key) {
+    const p = lower(key).trim().split(":");
+    return p.length < 2 || !/^(?:listen|read|write|speak|mock|newmock|paper)$/.test(p[0]) ? null
+      : { skill: p[0], kind: p.length === 2 ? "entity" : p[1], id: p.length === 2 ? p[1] : p.slice(2).join(":") };
+  }
+
   function passageKeysConflict(routeKey, entryKey) {
-    const parseKey = (key) => {
-      const p = lower(key).trim().split(":");
-      return p.length < 2 || !/^(?:listen|read|write|speak)$/.test(p[0]) ? null
-        : { skill: p[0], kind: p.length === 2 ? "entity" : p[1], id: p.length === 2 ? p[1] : p.slice(2).join(":") };
-    };
     const rRaw = lower(routeKey).trim();
     const eRaw = lower(entryKey).trim();
     if (!rRaw || !eRaw || rRaw === eRaw) return false;
-    const r = parseKey(rRaw);
-    const e = parseKey(eRaw);
-    return Boolean(r && e && (r.skill !== e.skill || (r.kind === "entity" && e.kind === "entity" && r.id && e.id && r.id !== e.id)));
+    const r = parsePassageKey(rRaw);
+    const e = parsePassageKey(eRaw);
+    if (!r || !e) return false;
+    if (!skillsCompatible(r.skill, e.skill)) return true;
+    return Boolean(
+      r.kind === e.kind &&
+      (r.kind === "entity" || r.kind === "result" || r.kind === "report") &&
+      r.id && e.id && r.id !== e.id
+    );
   }
 
   function extractObjectiveAnswersDigest(dom, entries) {
@@ -3004,52 +3217,70 @@
     return Array.from(byNum.keys()).sort((a, b) => a - b).map((n) => `${n}:${byNum.get(n).u}:${byNum.get(n).c}`).join("|");
   }
 
+  function isNetworkEntryCompatibleWithRoute(entry, skillHint, routeCtx) {
+    if (!isObj(entry)) return false;
+    if (!routeCtx) return true;
+    const skillTag = skillHint && skillHint !== "unknown" ? skillHint : "unknown";
+    const routeKey = lower(routeCtx.key || "").trim();
+    const reqPKey = lower(entry.__requestPassageKey || entry.request_passage_key || "").trim();
+    if (routeCtx.isCatalog) return !reqPKey || !routeKey || reqPKey === routeKey;
+
+    const lowerEntryUrl = lower(entry.url), meta = getEntryMeta(entry), pKey = entryPKey(entry);
+    if (skillTag === "writing" || skillTag === "speaking") {
+      const shortSeg = skillTag === "writing" ? "write" : "speak";
+      if (lowerEntryUrl.includes("gettestresultinfobyresultid") || lowerEntryUrl.includes("listtestresult")) return false;
+      if (meta?.skillSeg && meta.skillSeg !== shortSeg && meta.skillSeg !== skillTag && !MOCK_SKILL_SEGS.has(meta.skillSeg)) return false;
+      if (pKey && /^(?:listen|read|write|speak):/.test(pKey) && !pKey.startsWith(`${shortSeg}:`)) return false;
+      if (reqPKey && /^(?:listen|read|write|speak):/.test(reqPKey) && !reqPKey.startsWith(`${shortSeg}:`)) return false;
+    } else if (skillTag === "listening" || skillTag === "reading") {
+      const shortSeg = skillTag === "listening" ? "listen" : "read";
+      if (meta?.skillSeg && !skillsCompatible(meta.skillSeg, shortSeg)) return false;
+      if (pKey && /^(?:listen|read|write|speak):/.test(pKey) && !pKey.startsWith(`${shortSeg}:`)) return false;
+      if (reqPKey && /^(?:listen|read|write|speak):/.test(reqPKey) && !reqPKey.startsWith(`${shortSeg}:`)) return false;
+    }
+    if (meta && metaConflictsWithCurrentRoute(meta, routeCtx)) return false;
+    if (routeKey && entryConflictsForPayload(entry, routeKey, routeCtx.isMockMulti, routeCtx.isSpeakPart23)) return false;
+    if (routeKey && reqPKey && passageKeysConflict(routeKey, reqPKey)) return false;
+
+    const entryEntityId = normalizeEntityToken(entry.__entityId || entry.entity_id || meta?.entityId || "");
+    if (!routeCtx.isMultiEntity && routeCtx.entityId && entryEntityId &&
+      entryEntityId !== routeCtx.entityId && !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
+
+    const entryResultId = entryRid(entry) || normalizeEntityToken(meta?.resultId || "");
+    if (hasConflictingResultId(entryResultId, routeCtx, true)) return false;
+    if (routeCtx.isMockMulti && routeCtx.resultId && entryResultId && !routeMatchesResultId(entryResultId, routeCtx) &&
+      (isObjectiveResultUrl(lowerEntryUrl) || lowerEntryUrl.includes("listtestresult"))) return false;
+
+    if (typeof entry.__seq === "number" && route.enteredSeq > 0 && entry.__seq <= route.enteredSeq) {
+      const epk = lower(entry.__passageKey || entry.passage_key || "").trim();
+      const matchesKey = Boolean(routeKey && (epk === routeKey || reqPKey === routeKey));
+      const matchesEntity = Boolean(routeCtx.entityId && entryEntityId && entryEntityId === routeCtx.entityId);
+      const matchesResult = routeMatchesResultId(entryResultId, routeCtx);
+      if (!matchesKey && !matchesEntity && !matchesResult) return false;
+    }
+    return true;
+  }
+
   function computeSourceFingerprint(sourceUrl, skillHint, dom, cachedResponses) {
     const skillTag = skillHint && skillHint !== "unknown" ? skillHint : "unknown";
     const parsedPage = resolveUrl(sourceUrl), entries = Array.isArray(cachedResponses) ? cachedResponses : networkCache;
-    const routeCtx = buildCurrentRouteContext(sourceUrl), { isMockMulti, isSpeakPart23, isMultiEntity } = routeCtx;
-    const scopeMockWriting = skillTag === "writing" && Boolean(parsedPage && (isMockMulti || qParamOf(parsedPage, ["taskType", "task_type", "task"])));
-    const isCrossNsPair = (a, b) => {
-      if (!a || !b || a === b) return false;
-      const aNum = RE_DIGITS_ONLY.test(a), other = aNum ? b : a;
-      return aNum !== RE_DIGITS_ONLY.test(b) && (other.includes("ielts") || other.includes("_"));
-    };
-    const compatibleEntries = entries.filter((entry) => {
-      if (!isObj(entry)) return false;
-      const lowerEntryUrl = lower(entry.url), meta = getEntryMeta(entry), pKey = entryPKey(entry);
-      if (skillTag === "writing" || skillTag === "speaking") {
-        const shortSeg = skillTag === "writing" ? "write" : "speak";
-        if (lowerEntryUrl.includes("gettestresultinfobyresultid") || lowerEntryUrl.includes("listtestresult")) return false;
-        if (meta?.skillSeg && meta.skillSeg !== shortSeg && meta.skillSeg !== skillTag) return false;
-        if (pKey && /^(?:listen|read|write|speak):/.test(pKey) && !pKey.startsWith(`${shortSeg}:`)) return false;
-      } else if ((skillTag === "listening" || skillTag === "reading") && pKey && routeCtx.skillSeg &&
-        !pKey.startsWith(`${routeCtx.skillSeg}:`) && !/^(?:mock|paper|analysis):/.test(pKey)) return false;
-      if ((meta && metaConflictsWithCurrentRoute(meta, routeCtx)) || (routeCtx.key && entryConflictsForPayload(entry, routeCtx.key, isMockMulti, isSpeakPart23))) return false;
-      const entryEntityId = normalizeEntityToken(entry.__entityId || entry.entity_id || meta?.entityId || "");
-      if (!isMultiEntity && routeCtx.entityId && entryEntityId && entryEntityId !== routeCtx.entityId && !isCrossNsPair(routeCtx.entityId, entryEntityId)) return false;
-      const entryResultId = entryRid(entry) || normalizeEntityToken(meta?.resultId || "");
-      if (hasConflictingResultId(entryResultId, routeCtx)) return false;
-      if (typeof entry.__seq === "number" && route.enteredSeq > 0 && entry.__seq <= route.enteredSeq) {
-        const epk = String(entry.__passageKey || entry.passage_key || "");
-        if (!((routeCtx.key && epk === routeCtx.key) || (routeCtx.entityId && entryEntityId === routeCtx.entityId) || routeMatchesResultId(entryResultId, routeCtx))) return false;
-      }
-      return true;
-    });
+    const routeCtx = buildCurrentRouteContext(sourceUrl), { isMockMulti, isSpeakPart23 } = routeCtx;
+    const compatibleEntries = entries.filter((entry) => isNetworkEntryCompatibleWithRoute(entry, skillTag, routeCtx));
+    const isMockWriting = skillTag === "writing" && isMockWritingContext(sourceUrl, routeCtx, compatibleEntries);
     if (skillTag === "speaking") {
-      const scope = isSpeakPart23 || compatibleEntries.some((e) => lower(e?.url).includes("orderquestionlist")) ? "part23" : "q";
+      const isPart23Deterministic = isSpeakPart23 || lower(dom?.next_data_hint?.query?.type) === "part23";
+      const scope = isPart23Deterministic ? "part23" : "q";
       const firstSpk = dom?.next_data_speaking_list?.[0];
       const entityId = (isValidEntity(routeCtx.entityId) && routeCtx.entityId) ||
+        (isValidEntity(routeCtx.labelId) && routeCtx.labelId) ||
         (firstSpk && normalizeEntityToken(firstSpk.id || firstSpk.parentQuestionCode || firstSpk.serialNumber || "")) ||
-        (routeCtx.serialNumber && normalizeEntityToken(routeCtx.serialNumber)) || `h${fnv1aHex(canonicalRouteUrl(sourceUrl || ""))}`;
-      const recMap = extractSpeakingRecordingMapFromEntries(compatibleEntries, sourceUrl, routeCtx.key || "");
-      const latestTimeMs = Math.max(0, ...Array.from(recMap.values(), (r) => (typeof r?.timeMs === "number" ? r.timeMs : 0))) ||
-        Math.max(0, ...asArr(dom?.speaking?.recorded_audio_urls).map(extractTimestampFromRecordingUrl));
-      const dateStr = (latestTimeMs > 0 ? formatLocalDateYMD(latestTimeMs) : "") || formatLocalDateYMD(new Date()) || "unknown";
-      return `koolearn:speaking:${scope}:${entityId}:${dateStr}`;
+        (routeCtx.serialNumber && normalizeEntityToken(routeCtx.serialNumber)) ||
+        `h${fnv1aHex(canonicalRouteUrl(sourceUrl || "", { stripSpeakingResultParams: true }))}`;
+      return `koolearn:speaking:${scope}:${entityId}`;
     }
     const scopeWriting = (base) => {
-      if (!scopeMockWriting) return base;
-      const q = inferMockWritingQualifier(parsedPage, dom, compatibleEntries);
+      if (skillTag !== "writing") return base;
+      const q = inferMockWritingQualifier(parsedPage, dom, compatibleEntries, isMockWriting);
       return q ? `${base}:${q}` : base;
     };
     if (parsedPage) {
@@ -3064,11 +3295,11 @@
     for (let i = compatibleEntries.length - 1; i >= 0; i -= 1) {
       const entry = compatibleEntries[i];
       if (!entry) continue;
-      const allowRid = skillTag !== "writing" || isMockMulti || writingFpRe.test(lower(entry.url));
+      const allowRid = skillTag !== "writing" || isMockMulti || isMockWriting || writingFpRe.test(lower(entry.url));
       const bodyRid = allowRid ? extractIdFromObject(entry.body, RESULT_ID_KEYS) : "";
       if (bodyRid) return scopeWriting(`koolearn:${skillTag}:result:${bodyRid}`);
       const noteId = extractIdFromObject(entry.body, ["writingNoteId", "writing_note_id"]);
-      if (noteId) return `koolearn:${skillTag}:note:${noteId}`;
+      if (noteId) return scopeWriting(`koolearn:${skillTag}:note:${noteId}`);
       const apiId = allowRid ? qParamOf(entry.url, RESULT_ID_KEYS) : "";
       if (apiId) return scopeWriting(`koolearn:${skillTag}:result:${apiId}`);
     }
@@ -3358,6 +3589,19 @@
     return nextKey;
   }
   lastPassageKey = canonicalPageIdentity(lastObservedHref);
+  const initialSsrIdentity = (() => {
+    const p = resolveUrl(lastObservedHref);
+    if (!p) return { path: "", search: "", canonicalUrl: "", entityId: "", resultId: "", labelId: "" };
+    const normTrim = (path) => normalizeRoutePathname(path).replace(RE_TRAILING_SLASH, "").replace(/\/index$/, "") || "/";
+    return {
+      path: normTrim(p.pathname),
+      search: String(p.search || ""),
+      canonicalUrl: canonicalRouteUrl(p.href),
+      entityId: extractPrimaryRouteId(p.href),
+      resultId: extractRouteResultId(p.href),
+      labelId: extractRouteLabelId(p.href),
+    };
+  })();
 
   const isGenericSiteFallbackTitle = (raw) => {
     const text = cleanText(raw);
@@ -3460,10 +3704,20 @@
   function nextDataMatchesCurrentRoute(nd) {
     if (!isObj(nd)) return false;
     const parsed = resolveUrl(safeHref());
-    if (!parsed) return true;
-    const normTrim = (p) => normalizeRoutePathname(p).replace(/\/+$/, "").replace(/\/index$/, "");
-    const currentPath = normTrim(parsed.pathname) || "/";
-    const ndPage = normTrim(nd.page || "");
+    if (!parsed) return false;
+    const normTrim = (p) => normalizeRoutePathname(p).replace(RE_TRAILING_SLASH, "").replace(/\/index$/, "") || "/";
+    const currentPath = normTrim(parsed.pathname);
+    if (initialSsrIdentity.path && currentPath !== initialSsrIdentity.path) return false;
+    const isSpeak = isSpeakingPath(currentPath);
+    const curEntity = extractPrimaryRouteId(parsed.href);
+    const curResult = extractRouteResultId(parsed.href);
+    const curLabel = extractRouteLabelId(parsed.href);
+    if (initialSsrIdentity.canonicalUrl && canonicalRouteUrl(parsed.href) !== initialSsrIdentity.canonicalUrl) return false;
+    if ((initialSsrIdentity.entityId || curEntity) && initialSsrIdentity.entityId !== curEntity) return false;
+    if (!isSpeak && (initialSsrIdentity.resultId || curResult) && initialSsrIdentity.resultId !== curResult) return false;
+    if ((initialSsrIdentity.labelId || curLabel) && initialSsrIdentity.labelId !== curLabel) return false;
+
+    const ndPage = nd.page ? normTrim(nd.page) : "";
     if (ndPage) {
       if (ndPage.includes("[")) {
         const prefix = ndPage.split("/[")[0];
@@ -3473,10 +3727,23 @@
     }
     const q = isObj(nd.query) ? nd.query : {};
     const ppQ = extractPagePropsQuestionObject(nd.props?.pageProps);
-    const mismatch = (rVal, nVal) => Boolean(rVal && nVal && nVal !== rVal);
-    return !mismatch(extractPrimaryRouteId(parsed.href), firstToken(ENTITY_OR_CODE_KEYS, q, ppQ)) &&
-      !mismatch(extractRouteResultId(parsed.href), tokenFromObj(q, ROUTE_RESULT_ID_KEYS)) &&
-      !mismatch(extractRouteLabelId(parsed.href), firstToken(LABEL_ID_KEYS, q, ppQ));
+    const firstSpk = !ppQ ? extractPagePropsSpeakingList(nd.props?.pageProps)?.[0] || null : null;
+    const ndEntity = firstToken(ENTITY_OR_CODE_KEYS, q, ppQ, firstSpk);
+    const ndResult = tokenFromObj(q, ROUTE_RESULT_ID_KEYS);
+    const ndLabel = firstToken(LABEL_ID_KEYS, q, ppQ, firstSpk);
+    if (curEntity && ndEntity && ndEntity !== curEntity) return false;
+    if (!isSpeak && curResult && ndResult && ndResult !== curResult) return false;
+    if (curLabel && ndLabel && ndLabel !== curLabel) return false;
+
+    const routeHasIds = Boolean(curEntity || (!isSpeak && curResult) || curLabel);
+    const ndHasIds = Boolean(ndEntity || ndResult || ndLabel);
+    if (routeHasIds && ndHasIds) {
+      const matchedEntity = Boolean(curEntity && ndEntity && curEntity === ndEntity);
+      const matchedResult = Boolean(!isSpeak && curResult && ndResult && curResult === ndResult);
+      const matchedLabel = Boolean(curLabel && ndLabel && curLabel === ndLabel);
+      if (!matchedEntity && !matchedResult && !matchedLabel) return false;
+    }
+    return true;
   }
 
   const readRouteMatchedNextDataPageProps = () => tryRun(() => {
@@ -3730,20 +3997,22 @@
       return fullName ? buildMeta(kind, { resultId: routeResultId || tokenFromObj(data, RESULT_ID_KEYS), skillSeg: inferSkillSegmentFromMetadata(data, rawUrl), fullName, ...extra }) : null;
     };
     if (isQuestionEndpointUrl(lowerUrl, false)) {
-      const qInfo = isObj(data.questionInfo) ? data.questionInfo : data;
-      const serial = cleanText(qInfo.serialNumber || data.serialNumber || qInfo.questionCode || data.questionCode || qParam(["questionCode"]) || "");
-      const entityId = queryEntityId || firstToken(ENTITY_ID_KEYS, qInfo, data);
-      const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(data, rawUrl) || inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
-      return buildFromPair("question_data", qInfo, data, serial, { targetKey: skillSeg && entityId ? `${skillSeg}:${entityId}` : "", entityId, labelId: routeLabelId || firstToken(LABEL_ID_KEYS, qInfo, data), skillSeg });
+      const batchFirst = Array.isArray(body.data) && isObj(body.data[0]) ? body.data[0] : null;
+      const baseData = batchFirst || data;
+      const qInfo = isObj(baseData.questionInfo) ? baseData.questionInfo : baseData;
+      const serial = cleanText(qInfo.serialNumber || baseData.serialNumber || qInfo.questionCode || baseData.questionCode || qParam(["questionCode"]) || "");
+      const entityId = queryEntityId || firstToken(ENTITY_ID_KEYS, qInfo, baseData);
+      const skillSeg = inferSkillSegmentFromMetadata(qInfo, rawUrl) || inferSkillSegmentFromMetadata(baseData, rawUrl) || inferSkillSegmentFromMetadata({ serialNumber: serial }, "");
+      return buildFromPair("question_data", qInfo, baseData, serial, { targetKey: skillSeg && entityId ? `${skillSeg}:${entityId}` : "", entityId, labelId: routeLabelId || firstToken(LABEL_ID_KEYS, qInfo, baseData), skillSeg });
     }
-    if (lowerUrl.includes("getmockreport")) return buildNamed("mock_report", data.labelName, { entityId: normalizeEntityToken(qParam(["id", "paperId"])), labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS) });
+    if (lowerUrl.includes("getmockreport")) return buildNamed("mock_report", data.labelName || data.paperName || data.paper_name || data.examName || data.ieltsName, { entityId: normalizeEntityToken(qParam(["id", "paperId"])), labelId: routeLabelId || tokenFromObj(data, LABEL_ID_KEYS) });
     if (isWritingApiUrl(lowerUrl) || lowerUrl.includes("getteachermodelessay")) {
       const records = extractWritingRecordsFromBody(body), bestRec = selectBestWritingRecord(records) || records[0] || data;
       const serial = cleanText(bestRec?.serialNumber || bestRec?.questionCode || data.serialNumber || data.questionCode || qParam(["questionCode", "serialNumber"]) || "");
       const entityId = queryEntityId || firstToken(["questionId", "question_id"], bestRec, data);
       return buildFromPair("writing_api", bestRec, data, serial, { targetKey: entityId ? `write:${entityId}` : "", entityId, resultId: routeResultId || firstToken(RESULT_ID_KEYS, bestRec, data), skillSeg: "write" });
     }
-    return buildNamed("generic", data.paperName || data.paper_name, { entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS) });
+    return buildNamed("generic", data.paperName || data.paper_name || data.ieltsName || data.labelName, { entityId: queryEntityId || tokenFromObj(data, ENTITY_ID_KEYS) });
   }
 
   function buildCurrentRouteContext(rawHref) {
@@ -4699,11 +4968,165 @@
     forEachRoutePinnedEntry(ctx, (entry) => {
       seenSeq.add(entry.__seq);
       collected.push(entry);
-    }, { checkPart23: true, includeResultId2: false, skipEntry: (e) => seenSeq.has(e.__seq) });
+    }, { checkPart23: true, includeResultId2: true, skipEntry: (e) => seenSeq.has(e.__seq) });
     return collected.sort((a, b) => (a.__seq || 0) - (b.__seq || 0));
   }
 
   const getPinnedResponses = (excludeSeqs) => getPinnedEntriesRaw(excludeSeqs).map(serializeCacheEntry);
+
+  function buildIdentityHints(sourceUrl, pageTitle, skillHint, dom, routeCtx, compatibleEntries, cov) {
+    const parsedPage = resolveUrl(sourceUrl);
+    const segToSkill = { listen: "listening", read: "reading", write: "writing", speak: "speaking" };
+    let skill = skillHint && skillHint !== "unknown" ? skillHint : "";
+    if (!skill && routeCtx?.skillSeg && segToSkill[routeCtx.skillSeg]) skill = segToSkill[routeCtx.skillSeg];
+    if (!skill) {
+      const entrySkills = new Set();
+      for (const e of asArr(compatibleEntries)) {
+        const seg = getEntryMeta(e)?.skillSeg;
+        if (seg && segToSkill[seg]) entrySkills.add(segToSkill[seg]);
+      }
+      skill = entrySkills.size === 1 ? Array.from(entrySkills)[0] : "unknown";
+    }
+
+    const hostNormalized = parsedPage ? canonicalPracticeHost(parsedPage.hostname) : "";
+    const canonicalUrl = canonicalRouteUrl(sourceUrl);
+    const firstSpk = dom?.next_data_speaking_list?.[0] || null;
+    const isMock = Boolean(
+      routeCtx?.isMockMulti ||
+      isMockMultiPath(normPathOf(sourceUrl)) ||
+      asArr(compatibleEntries).some((e) => lower(e?.url).includes("getmockreport"))
+    );
+
+    let entityId = isValidEntity(routeCtx?.entityId) ? routeCtx.entityId : "";
+    if (!entityId && skill === "speaking") {
+      entityId = (isValidEntity(routeCtx?.labelId) && routeCtx.labelId) ||
+        (firstSpk && normalizeEntityToken(firstSpk.id || firstSpk.parentQuestionCode || firstSpk.serialNumber || "")) || "";
+    }
+    if (!entityId) {
+      for (let i = compatibleEntries.length - 1; i >= 0 && !entityId; i -= 1) {
+        const e = compatibleEntries[i];
+        const meta = getEntryMeta(e);
+        const cand = skill === "writing"
+          ? firstToken(["questionId", "question_id"], e?.request_body, e?.body) || normalizeEntityToken(e?.__entityId || meta?.entityId || "")
+          : normalizeEntityToken(e?.__entityId || meta?.entityId || "") || firstToken(ENTITY_ID_KEYS, e?.body);
+        if (isValidEntity(cand)) entityId = cand;
+      }
+    }
+
+    const writingFpRe = /(?:saveusernote|getusernotelist|getlastusernote|mywriteanswer|writing\/report|writemodelessay|getmockreport|\/write\/|\/writing\/)/;
+    let resultId = routeCtx?.resultId || "";
+    if (!resultId && parsedPage) {
+      const reportMatch = String(parsedPage.pathname || "").match(RE_WRITE_PATH_REPORT);
+      if (reportMatch?.[1] && isValidEntity(normalizeEntityToken(reportMatch[1]))) resultId = normalizeEntityToken(reportMatch[1]);
+    }
+    if (!resultId) {
+      for (let i = compatibleEntries.length - 1; i >= 0 && !resultId; i -= 1) {
+        const e = compatibleEntries[i];
+        const eu = lower(e?.url);
+        if ((skill === "writing" || skill === "speaking") && (eu.includes("gettestresultinfobyresultid") || eu.includes("listtestresult"))) continue;
+        if (skill === "writing" && !isMock && !writingFpRe.test(eu)) continue;
+        const cand = entryRid(e) || normalizeEntityToken(extractIdFromObject(e?.body, RESULT_ID_KEYS) || qParamOf(e?.url, RESULT_ID_KEYS));
+        if (isValidEntity(cand)) resultId = cand;
+      }
+    }
+
+    let resultId2 = routeCtx?.resultId2 || "";
+    if (!resultId2 && skill === "speaking") {
+      for (let i = compatibleEntries.length - 1; i >= 0 && !resultId2; i -= 1) {
+        const cand = entryRid(compatibleEntries[i]);
+        if (isValidEntity(cand) && cand !== resultId) resultId2 = cand;
+      }
+    }
+
+    let writingNoteId = "";
+    if (skill === "writing") {
+      for (let i = compatibleEntries.length - 1; i >= 0 && !writingNoteId; i -= 1) {
+        const e = compatibleEntries[i];
+        const explicitNote = normalizeEntityToken(extractIdFromObject(e?.body, ["writingNoteId", "writing_note_id"]));
+        if (isValidEntity(explicitNote)) { writingNoteId = explicitNote; break; }
+        if (isWritingReadUrl(lower(e?.url), true) && isObj(e?.body)) {
+          const bestRec = selectBestWritingRecord(extractWritingRecordsFromBody(e.body));
+          if (bestRec && !isNumStatus(bestRec.status, 0)) {
+            const recNote = normalizeEntityToken(bestRec.writingNoteId || bestRec.writing_note_id || bestRec.id || "");
+            if (isValidEntity(recNote)) writingNoteId = recNote;
+          }
+        }
+      }
+    }
+
+    const taskType = skill === "writing" ? inferWritingTaskType(parsedPage, dom, compatibleEntries) : "";
+
+    let partKeys = asArr(cov?.partKeys).slice();
+    if (!partKeys.length && skill === "speaking") {
+      const spkParts = new Set();
+      for (const item of asArr(dom?.next_data_speaking_list)) {
+        const tok = extractPartTokenFromObject(item, "");
+        if (tok) spkParts.add(tok);
+      }
+      if (!spkParts.size && (routeCtx?.isSpeakPart23 || lower(dom?.next_data_hint?.query?.type) === "part23")) {
+        spkParts.add("part:2"); spkParts.add("part:3");
+      }
+      partKeys = Array.from(spkParts).sort();
+    }
+
+    let serialNumber = cleanText(routeCtx?.serialNumber || "");
+    if (!serialNumber) {
+      for (let i = compatibleEntries.length - 1; i >= 0 && !serialNumber; i -= 1) {
+        const s = cleanText(getEntryMeta(compatibleEntries[i])?.serialNumber || "");
+        if (s) serialNumber = s;
+      }
+    }
+    if (!serialNumber) {
+      serialNumber = cleanText(
+        dom?.next_data_question?.serialNumber || firstSpk?.parentQuestionCode || firstSpk?.serialNumber || ""
+      );
+    }
+
+    const titleCol = makeUniqueCollector(8);
+    const addTitle = (raw) => {
+      const cleaned = cleanSourceTestTitle(raw || "");
+      if (cleaned) titleCol.add(lower(cleaned), cleaned);
+    };
+    addTitle(dom?.title);
+    const sticky = routeCtx?.key ? stickyMetaByKey.get(routeCtx.key) : null;
+    if (sticky) {
+      addTitle(sticky.fullName);
+      addTitle(combineTreeAndQuestionName(sticky.treeName, sticky.questionName));
+    }
+    for (let i = compatibleEntries.length - 1; i >= 0; i -= 1) {
+      const m = getEntryMeta(compatibleEntries[i]);
+      if (!m) continue;
+      addTitle(m.fullName);
+      addTitle(combineTreeAndQuestionName(m.treeName, m.questionName));
+      addTitle(m.questionName);
+    }
+    if (isObj(dom?.next_data_question)) {
+      addTitle(dom.next_data_question.ieltsName);
+      addTitle(dom.next_data_question.paperName);
+      addTitle(dom.next_data_question.questionName);
+    }
+    if (firstSpk) {
+      addTitle(firstSpk.ieltsName);
+      addTitle(firstSpk.questionName);
+    }
+    for (const h of asArr(dom?.headings).slice(0, 2)) addTitle(h);
+    addTitle(pageTitle);
+
+    return {
+      skill,
+      canonical_url: canonicalUrl,
+      host_normalized: hostNormalized,
+      entity_id: entityId,
+      result_id: resultId,
+      result_id_2: resultId2,
+      writing_note_id: writingNoteId,
+      is_mock: isMock,
+      task_type: taskType,
+      part_keys: partKeys,
+      serial_number: serialNumber,
+      title_candidates: titleCol.items,
+    };
+  }
 
   function capture() {
     const captureStartMs = safePerfNow();
@@ -4712,9 +5135,11 @@
     const dom = extractDom();
     const skillHint = inferSkillHint(sourceUrl, pageTitle, dom.headings);
     const routeCtx = buildCurrentRouteContext(sourceUrl);
-    const pinnedRaw = getPinnedEntriesRaw(networkCache.map((e) => e.__seq));
+    const filteredNetworkRaw = networkCache.filter((e) => isNetworkEntryCompatibleWithRoute(e, skillHint, routeCtx));
+    const pinnedRaw = getPinnedEntriesRaw(filteredNetworkRaw.map((e) => e.__seq));
     const pinnedResponses = pinnedRaw.map(serializeCacheEntry);
-    const allRawForFp = pinnedRaw.concat(networkCache);
+    const networkResponses = filteredNetworkRaw.map(serializeCacheEntry);
+    const allRawForFp = pinnedRaw.concat(filteredNetworkRaw).sort((a, b) => (a.__seq || 0) - (b.__seq || 0));
 
     const ssrResult = extractCurrentNextDataResult(sourceUrl);
     if (ssrResult && !hasCachedResultResponse(route.enteredSeq)) {
@@ -4740,10 +5165,13 @@
       source_url: sourceUrl, page_title: pageTitle, skill_hint: skillHint, source_fingerprint: sourceFingerprint,
       route_context: {
         passage_key: routeCtx.key, entity_id: routeCtx.entityId, result_id: routeCtx.resultId,
+        result_id_2: routeCtx.resultId2,
         label_id: routeCtx.labelId, skill_seg: routeCtx.skillSeg, serial_number: routeCtx.serialNumber,
       },
-      dom, network_cache: getCachedResponses(), pinned_cache: pinnedResponses,
+      dom, network_cache: networkResponses, pinned_cache: pinnedResponses,
     };
+    const cov = computeLoadedQuestionCoverage(payload);
+    payload.identity_hints = buildIdentityHints(sourceUrl, pageTitle, skillHint, dom, routeCtx, allRawForFp, cov);
     const tier = computeCompletenessTier(payload);
     payload.bridge_telemetry = makeBaseTelemetry(route.triggerSource || "manual_capture", {
       js_retries: sourceFingerprint ? incompleteRetryCountByFp.get(sourceFingerprint) || 0 : 0,
