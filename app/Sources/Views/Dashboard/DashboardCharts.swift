@@ -324,18 +324,24 @@ private struct TrendHoverReadoutLeaf: View {
     var body: some View {
         let isHovering = hoveredReadout != nil
         ZStack(alignment: .trailing) {
+            Text("00/00  听力 0.0（+0.0）")
+                .font(DS.Font.bodyTabular)
+                .lineLimit(1)
+                .hidden()
             Text(restingTargetLabel)
                 .font(DS.Font.bodyTabular)
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineLimit(1)
                 .opacity(isHovering ? 0 : 1)
-                .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: isHovering)
-            Text(hoveredReadout ?? "00/00  听力 0.0（+0.0）")
-                .font(DS.Font.bodyTabular)
-                .foregroundStyle(DS.Color.ink)
-                .lineLimit(1)
-                .intentReveal(isVisible: isHovering)
+            if let hoveredReadout {
+                Text(hoveredReadout)
+                    .font(DS.Font.bodyTabular)
+                    .foregroundStyle(DS.Color.ink)
+                    .lineLimit(1)
+                    .transition(.opacity)
+            }
         }
+        .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: isHovering)
         .fixedSize()
     }
 }
