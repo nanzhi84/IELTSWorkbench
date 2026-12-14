@@ -137,7 +137,7 @@
     [/(^|[^\d])1[3-9]\d{9}(?=[^\d]|$)/g, "$1[redacted]"],
   ];
   const BRIDGE_ERROR_FILE_RE = /KoolearnCaptureBridge|ieltsWorkbench|ielts_wb/i;
-  const BRIDGE_ERROR_SYM_RE = /(?:KoolearnCaptureBridge|__ieltsWorkbench|__ieltsWb|ieltsWorkbench(?:AutoCapture|LoginState|Selection|QuickSaveSelection|QuickHighlight|MediaDiscovered)|wrappedFetch|wrappedOpen|wrappedSend|wrappedHistoryState|wrappedMediaPlay|dispatchSharedMutations|attemptAutoCapture|postAutoCaptureMessage|emitAutoCaptureFailed|handleRouteChange|syncRouteFromHost|detectLoginState|checkAndReportLoginState|pushCacheEntry|enforceCacheHeapBudget|pruneMemoryCaches)/i;
+  const BRIDGE_ERROR_SYM_RE = /(?:KoolearnCaptureBridge|__ieltsWorkbench|__ieltsWb|ieltsWorkbench(?:AutoCapture|LoginState|Selection|QuickSaveSelection|QuickHighlight|MediaDiscovered|PracticeActivity)|wrappedFetch|wrappedOpen|wrappedSend|wrappedHistoryState|wrappedMediaPlay|dispatchSharedMutations|attemptAutoCapture|postAutoCaptureMessage|emitAutoCaptureFailed|handleRouteChange|syncRouteFromHost|detectLoginState|checkAndReportLoginState|pushCacheEntry|enforceCacheHeapBudget|pruneMemoryCaches|recordActivity|enqueueActivityEvent|flushActivityQueue|shadowTap|onActivity)/i;
 
   const sanitizeErrorText = (raw, maxLen = 160) => {
     let out = String(raw || "").replace(RE_WS, " ").trim();
@@ -1924,6 +1924,7 @@
       const liveHref = safeHref(), explicitHref = strVal(href).trim();
       const targetHref = resolveUrl(explicitHref || liveHref)?.href || explicitHref || liveHref;
       if (!targetHref || (explicitHref && liveHref && canonicalRouteUrl(liveHref) !== canonicalRouteUrl(targetHref))) return false;
+      safeRun(() => recordActivityRouteChange(lastActivityHref, targetHref, "host_sync"), "activity_host_sync");
       const routeChanged = canonicalRouteUrl(lastObservedHref) !== canonicalRouteUrl(targetHref);
       const needsUnsettledSync = isAutoCaptureResultRoute(targetHref) && !(
         route.accepted || Boolean(route.dispatchedFp) || hasTimer("autoCapture") || activeObs.resultDom ||
@@ -1956,6 +1957,7 @@
           if (isDocumentHidden()) {
             clearTimer("loginDomDebounce");
             if (hasTimer("loginHydrationStop")) { clearTimer("loginHydrationStop"); if (activeObs.loginHydration) pendingVis.loginStop = true; }
+            safeRun(() => flushPendingActivityAndQueue("visibility_hidden"), "activity_vis_flush");
             return;
           }
           const take = (k) => { const v = pendingVis[k]; pendingVis[k] = false; return v; };
@@ -1966,9 +1968,13 @@
         });
       }
       window.addEventListener?.("pagehide", () => {
+        safeRun(() => flushPendingActivityAndQueue("pagehide"), "activity_pagehide_flush");
         flushPendingAutoCaptureBeforeLeave(); clearSelectionSnapshot(); clearTimer("loginDomDebounce");
         stopLoginHydrationObserver(); unsubscribeObserver(containerObserverEntries, "login_containers");
         stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
+      });
+      window.addEventListener?.("beforeunload", () => {
+        safeRun(() => flushPendingActivityAndQueue("beforeunload"), "activity_beforeunload_flush");
       });
       window.addEventListener?.("error", (e) => sampleGlobalError("window_error", e?.error || null, e?.filename, e?.message));
       window.addEventListener?.("unhandledrejection", (e) => sampleGlobalError("unhandled_rejection", e?.reason, "", strVal(e?.reason)));
@@ -2316,8 +2322,12 @@
             if (!isReplace || (!isSpeakingQueryOnlyReplace(prev, candNext) && candNext !== prev)) {
               safeRun(() => flushPendingAutoCaptureBeforeLeave(prev, candNext), "history_leave_flush");
             }
+            if (hasPracticeActivityHandler() && candNext !== prev && sanitizeActivityUrl(candNext) !== lastActivityHref) {
+              safeRun(() => flushPendingInputsAndDraftForLeave(prev, "route_leave"), "activity_route_leave");
+            }
             const result = origFn.apply(this, arguments);
             const after = safeHref();
+            safeRun(() => recordActivityRouteChange(prev, after, isReplace ? "replaceState" : "pushState"), "activity_history_route");
             if (isReplace && isSpeakingQueryOnlyReplace(prev, after)) {
               lastObservedHref = after;
               if (isActivePracticeMediaRoute(after)) discoverAndReportMediaFromDOM();
@@ -2326,7 +2336,15 @@
           });
         }
       }
-      window.addEventListener?.("popstate", () => handleRouteChange(lastObservedHref, safeHref()));
+      window.addEventListener?.("popstate", () => {
+        const prev = lastObservedHref;
+        const next = safeHref();
+        handleRouteChange(prev, next);
+        safeRun(() => recordActivityRouteChange(prev, next, "popstate"), "activity_popstate_route");
+      });
+      window.addEventListener?.("hashchange", () => {
+        safeRun(() => recordActivityRouteChange(lastActivityHref, safeHref(), "hashchange"), "activity_hashchange_route");
+      });
     }, undefined, "route_history_patch");
   }
 
@@ -2396,6 +2414,9 @@
       const resultPromise = originalFetch.apply(this, arguments);
       resultPromise?.then?.((response) => safeRun(() => {
         if (typeof response?.clone !== "function") return;
+        if (isKoolearnOrigin && hasPracticeActivityHandler()) {
+          safeRun(() => shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise), "activity_fetch_tap");
+        }
         inspectNetworkResponse(
           response.url || reqUrl, response.status, response.headers?.get?.("content-type") || "",
           (authUrl, authKind) => {
@@ -2416,7 +2437,11 @@
             ).catch((err) => recordBridgeError("fetch_read_body", err));
           }
         );
-      }, "fetch_response"), () => {});
+      }, "fetch_response"), () => {
+        if (isKoolearnOrigin && hasPracticeActivityHandler()) {
+          safeRun(() => shadowTapFetchFailure(reqUrl, reqMethod, reqBody, reqBodyPromise), "activity_fetch_err");
+        }
+      });
       return resultPromise;
     };
     wrappedFetch.__ieltsWbWrapped = true;
@@ -2478,6 +2503,9 @@
           this.addEventListener("load", function onBridgeLoad() {
             safeRun(() => {
               const respType = String(this.responseType || ""), safeXhrText = () => tryRun(() => String(this.responseText || ""), "");
+              if (isKoolearnOrigin && hasPracticeActivityHandler()) {
+                safeRun(() => shadowTapXhrResponse(this, respType, safeXhrText), "activity_xhr_tap");
+              }
               inspectNetworkResponse(
                 this.responseURL || this.__ieltsWbUrl || "", this.status, this.getResponseHeader?.("content-type") || "",
                 (authUrl, authKind) => {
@@ -2496,6 +2524,11 @@
                 }
               );
             }, "xhr_load");
+          });
+          this.addEventListener("error", function onBridgeError() {
+            if (isKoolearnOrigin && hasPracticeActivityHandler()) {
+              safeRun(() => shadowTapXhrFailure(this), "activity_xhr_err");
+            }
           });
         }, undefined, "net_xhr_send");
         return originalSend.apply(this, arguments);
@@ -2788,6 +2821,7 @@
         const origPlay = mp.play;
         const wrappedMediaPlay = function wrappedMediaPlay() {
           tryRun(() => recordDomAudio(this, this.currentSrc || this.src || ""), undefined, "media_observer_capture");
+          tryRun(() => { if (!this?.isConnected) attachActivityAudioInstanceListeners(this); }, undefined, "activity_audio_bind");
           return origPlay.apply(this, arguments);
         };
         wrappedMediaPlay.__ieltsWbWrapped = true;
@@ -2812,7 +2846,9 @@
             undefined,
             "media_observer_capture"
           );
-          return arguments.length === 0 || src === undefined ? new OrigAudio() : new OrigAudio(src);
+          const inst = arguments.length === 0 || src === undefined ? new OrigAudio() : new OrigAudio(src);
+          tryRun(() => attachActivityAudioInstanceListeners(inst), undefined, "activity_audio_bind");
+          return inst;
         };
         WrappedAudio.__ieltsWbWrapped = true;
         WrappedAudio.prototype = OrigAudio.prototype;
@@ -5065,11 +5101,1042 @@
     if (d?.body) startObs(); else tryRun(() => d?.addEventListener?.("DOMContentLoaded", startObs, { once: true }));
   }
 
+  const ACTIVITY_SCHEMA_VERSION = 1;
+  const ACTIVITY_FLUSH_BATCH_SIZE = 10;
+  const ACTIVITY_FLUSH_INTERVAL_MS = 1500;
+  const ACTIVITY_MAX_EVENTS_PER_POST = 32;
+  const ACTIVITY_MAX_POST_BYTES = 64 * 1024;
+  const ACTIVITY_MAX_QUEUE_LEN = 128;
+  const ACTIVITY_CLICK_COALESCE_MS = 150;
+  const ACTIVITY_INPUT_DEBOUNCE_MS = 1500;
+  const ACTIVITY_DRAFT_PAUSE_MS = 4000;
+  const ACTIVITY_DRAFT_MIN_DELTA_CHARS = 20;
+  const ACTIVITY_DRAFT_MIN_ELAPSED_MS = 30000;
+  const ACTIVITY_MAX_LABEL_CHARS = 120;
+  const ACTIVITY_MAX_INPUT_VALUE_CHARS = 500;
+  const ACTIVITY_MAX_SUBMIT_ANSWER_CHARS = 2000;
+  const ACTIVITY_MAX_ESSAY_CHARS = 32768;
+
+  const ACTIVITY_BLOCKED_PATH_RE = /(login|sso|signin|auth|register|logout|account|user|pay|vip|order|checkout)/i;
+  const ACTIVITY_SENSITIVE_QUERY_PARAM_RE = /^(?:token|access_?token|refresh_?token|id_?token|auth_?token|koo_?token|ticket|st|tgt|auth|authorization|password|passwd|pwd|secret|cookie|session_?token|session_?cookie|sid|xdf_?sid|jsessionid|sms_?code|verify_?code|vcode|captcha|phone|mobile|tel|email|api_?key|access_?key|private_?key|secret_?key|sign|signature)$/i;
+  const ACTIVITY_SENSITIVE_INPUT_TYPES = new Set(["password", "tel", "email", "hidden"]);
+  const ACTIVITY_NON_TEXT_INPUT_TYPES = new Set([
+    "radio", "checkbox", "button", "submit", "reset", "image", "file", "range", "color",
+    "password", "tel", "email", "hidden",
+  ]);
+  const ACTIVITY_SENSITIVE_ANCESTOR_CLASS_RE = /(?:dxlogin|geetest|uverify|login|auth|captcha|verify|pay|vip)/i;
+  const ACTIVITY_SENSITIVE_ANCESTOR_ID_RE = /(?:dxlogin|geetest|xdf-slide|uverify|login|auth|captcha|verify|pay|vip)/i;
+  const ACTIVITY_SENSITIVE_FIELD_ATTR_RE = /password|passwd|pwd|sms|code|captcha|verify|vcode|phone|mobile|tel|email|token|cookie|secret|account|card|cvv|验证码|密码|手机|邮箱|账号/i;
+  const ACTIVITY_CLICK_TAGS = new Set(["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA", "LI"]);
+  const ACTIVITY_CLICK_ROLES = new Set(["button", "tab", "option", "radio", "checkbox"]);
+  const ACTIVITY_CLICK_CLASS_RE = /(?:btn|tab|option|checked|audio|record|speed|progress|style_single-|style_multiple-|style_checkbox-)/i;
+  const ACTIVITY_OPTION_CLASS_RE = /(?:style_single-|style_multiple-|style_checkbox-|choice-item|option-item)/i;
+  const ACTIVITY_OPTION_ROLES = new Set(["option", "radio", "checkbox"]);
+  const ACTIVITY_OPTION_CHECKED_CLASS_RE = /(?:^|[\s_-])(?:checked|selected|active)(?:$|[\s_-]|__)/i;
+  const ACTIVITY_MEDIA_EVENTS = ["play", "pause", "seeking", "seeked", "ratechange", "ended"];
+  const ACTIVITY_SEG_TO_SKILL = { listen: "listening", read: "reading", write: "writing", speak: "speaking" };
+  const ACTIVITY_SUBMIT_ENDPOINTS = [
+    ["startexam", "startexam"],
+    ["continuetest", "continuetest"],
+    ["submitsingleuseranswer", "submitsingleuseranswer"],
+    ["insertorupdatenote", "insertorupdatenote"],
+    ["saveusernote", "saveUserNote"],
+    ["submitoralanswer", "submitOralAnswer"],
+    ["gettestresultinfobyresultid", "getTestResultInfoByResultId"],
+    ["getmockreport", "getMockReport"],
+  ];
+
+  const activityQueue = [];
+  const lastCommittedInputByKey = new Map();
+  const pendingInputTimers = new Map();
+  const draftStateByKey = new Map();
+  const composingElements = typeof WeakSet === "function" ? new WeakSet() : null;
+  const mediaStateByEl = typeof WeakMap === "function" ? new WeakMap() : null;
+  let lastActivityHref = "";
+  let lastClickTarget = null;
+  let lastClickSig = "";
+  let lastClickAtMs = 0;
+  let activeDraftEl = null;
+  let activeDraftHref = "";
+
+  const hasPracticeActivityHandler = () => Boolean(getMessageHandler("ieltsWorkbenchPracticeActivity"));
+
+  const elementClassString = (el) => {
+    if (!el) return "";
+    if (typeof el.className === "string") return el.className;
+    if (typeof el.className?.baseVal === "string") return el.className.baseVal;
+    return strVal(el.getAttribute?.("class"));
+  };
+
+  function sanitizeActivityUrl(rawUrl) {
+    const raw = String(rawUrl || "").trim();
+    if (!raw) return "";
+    if (/^blob:/i.test(raw)) return raw;
+    const parsed = resolveUrl(raw);
+    if (!parsed) return raw;
+    const protocol = lower(parsed.protocol);
+    if (protocol !== "https:" && protocol !== "http:") return "";
+    const kept = [];
+    tryRun(() => {
+      parsed.searchParams.forEach((val, key) => {
+        if (!ACTIVITY_SENSITIVE_QUERY_PARAM_RE.test(String(key || "").trim())) kept.push([key, val]);
+      });
+    });
+    const search = kept.length
+      ? `?${kept.map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join("&")}`
+      : "";
+    return `${parsed.origin}${parsed.pathname}${search}${parsed.hash || ""}`;
+  }
+
+  function isActivityBlockedRoute(rawUrl) {
+    const parsed = resolveUrl(rawUrl || safeHref());
+    if (!parsed) return true;
+    const protocol = lower(parsed.protocol);
+    const host = lower(parsed.hostname).replace(/\.+$/, "");
+    if ((protocol !== "https:" && protocol !== "http:") || !KOOLEARN_HOSTS.has(host)) return true;
+    const pathname = safeDecodePathComponent(parsed.pathname || "");
+    return ACTIVITY_BLOCKED_PATH_RE.test(pathname);
+  }
+
+  function isLoginOverlayPresent() {
+    if (loginRoute.dxPortalOpen) return true;
+    const nodes = safeQueryAll('.dxlogin-root, [class*="dxlogin"]');
+    return nodes.some((n) => isConnectedEl(n) && !isElementHiddenBySite(n));
+  }
+
+  function isActivityBlockedNow(rawUrl) {
+    return isActivityBlockedRoute(rawUrl || safeHref()) || isLoginOverlayPresent();
+  }
+
+  function isSensitiveElement(el) {
+    if (!isEl(el)) return false;
+    if (upperTag(el) === "INPUT") {
+      const propType = lower(el.type).trim();
+      const attrType = lower(el.getAttribute?.("type")).trim();
+      if (ACTIVITY_SENSITIVE_INPUT_TYPES.has(propType) || ACTIVITY_SENSITIVE_INPUT_TYPES.has(attrType)) return true;
+    }
+    const attrNames = ["autocomplete", "name", "id", "placeholder", "aria-label"];
+    for (const attr of attrNames) {
+      const aVal = strVal(el.getAttribute?.(attr));
+      if (aVal && ACTIVITY_SENSITIVE_FIELD_ATTR_RE.test(aVal)) return true;
+    }
+    for (const prop of ["autocomplete", "name", "id", "placeholder"]) {
+      const pVal = typeof el[prop] === "string" ? el[prop] : "";
+      if (pVal && ACTIVITY_SENSITIVE_FIELD_ATTR_RE.test(pVal)) return true;
+    }
+    return walkAncestors(el, 32, (cur) => {
+      if (!isEl(cur)) return false;
+      const cls = elementClassString(cur);
+      if (cls && ACTIVITY_SENSITIVE_ANCESTOR_CLASS_RE.test(cls)) return true;
+      const idStr = strVal(cur.id || cur.getAttribute?.("id"));
+      return Boolean(idStr && ACTIVITY_SENSITIVE_ANCESTOR_ID_RE.test(idStr));
+    });
+  }
+
+  function isSensitiveForm(formEl) {
+    if (!isEl(formEl) || isSensitiveElement(formEl)) return true;
+    const inputs = tryRun(() => Array.from(formEl.querySelectorAll?.("input, textarea, select") || []), []);
+    return inputs.some((inp) => isSensitiveElement(inp));
+  }
+
+  function resolveActivitySkill(href) {
+    const seg = extractSkillSegmentFromPath(resolveUrl(href)?.pathname || "");
+    if (seg && ACTIVITY_SEG_TO_SKILL[seg]) return ACTIVITY_SEG_TO_SKILL[seg];
+    return inferSkillHint(href, cleanText(doc()?.title || ""), []) || "unknown";
+  }
+
+  function extractQuestionNumFromElement(el) {
+    if (!isEl(el)) return null;
+    const parsePositive = (raw) => {
+      const m = String(raw || "").match(/(\d+)/);
+      if (!m) return null;
+      const n = parseInt(m[1], 10);
+      return Number.isFinite(n) && n > 0 && n <= 200 ? n : null;
+    };
+    const idStr = strVal(el.id || el.getAttribute?.("id"));
+    const titleNum = idStr.match(/titleNum(\d+)/i);
+    if (titleNum) return parsePositive(titleNum[1]);
+    let found = null;
+    walkAncestors(el, 6, (cur) => {
+      if (!isEl(cur)) return false;
+      const raw = cur.dataset?.qnum ?? cur.getAttribute?.("data-qnum") ?? cur.getAttribute?.("data-question-num") ?? cur.getAttribute?.("data-q-num");
+      if (raw != null && String(raw).trim() !== "") {
+        found = parsePositive(raw);
+        return found !== null;
+      }
+      return false;
+    });
+    if (found !== null) return found;
+    const nameStr = strVal(el.name || el.getAttribute?.("name"));
+    const nameMatch = nameStr.match(/^q(?:uestion)?[_-]?(\d+)$/i);
+    return nameMatch ? parsePositive(nameMatch[1]) : null;
+  }
+
+  function stripCssModuleHashes(rawClass) {
+    const tokens = String(rawClass || "").trim().split(/\s+/).filter(Boolean);
+    if (!tokens.length) return "";
+    const out = [];
+    const seen = new Set();
+    for (const tok of tokens) {
+      const stripped = tok.replace(/__[A-Za-z0-9_-]+$/, "");
+      if (stripped && !seen.has(stripped)) {
+        seen.add(stripped);
+        out.push(stripped);
+        if (out.length >= 4) break;
+      }
+    }
+    return out.join(" ").slice(0, 120);
+  }
+
+  function describeActivityTarget(el, opts) {
+    const empty = { tag: opts?.fallbackTag || "", role: "", id: "", q_num: null, class_prefix: "", label: "" };
+    if (!isEl(el)) return empty;
+    const tag = lower(el.tagName || "");
+    const role = cleanText(el.getAttribute?.("role") || "").slice(0, 48);
+    const id = cleanText(el.id || el.getAttribute?.("id") || "").slice(0, 80);
+    const qNum = extractQuestionNumFromElement(el);
+    const classPrefix = stripCssModuleHashes(elementClassString(el));
+    const isEditable = tag === "input" || tag === "textarea" || tag === "select" || isContentEditableNode(el);
+    let label = "";
+    if (opts?.includeLabel !== false) {
+      const explicitLabel = cleanText(el.getAttribute?.("aria-label") || el.getAttribute?.("title") || "");
+      label = (isEditable ? explicitLabel : explicitLabel || cleanText(fastText(el, 180))).slice(0, ACTIVITY_MAX_LABEL_CHARS);
+    }
+    return { tag, role, id, q_num: qNum, class_prefix: classPrefix, label };
+  }
+
+  function buildActivityEvent(kind, targetEl, payload, opts) {
+    const href = opts?.href || safeHref();
+    return {
+      ts_ms: tryRun(() => Date.now(), 0),
+      kind: String(kind || ""),
+      route_url: sanitizeActivityUrl(href),
+      passage_key: canonicalPageIdentity(href) || "",
+      skill: resolveActivitySkill(href),
+      entity_id: opts?.entityId !== undefined ? String(opts.entityId || "") : extractPrimaryRouteId(href) || "",
+      result_id: opts?.resultId !== undefined ? String(opts.resultId || "") : extractRouteResultId(href) || "",
+      is_trusted: opts?.isTrusted !== undefined ? Boolean(opts.isTrusted) : true,
+      target: describeActivityTarget(targetEl, opts?.targetOpts),
+      payload: isPlainObj(payload) ? payload : {},
+    };
+  }
+
+  function utf8ByteLength(str) {
+    const s = String(str || "");
+    if (typeof TextEncoder === "function") {
+      const n = tryRun(() => new TextEncoder().encode(s).length, -1);
+      if (n >= 0) return n;
+    }
+    let bytes = 0;
+    for (let i = 0; i < s.length; i += 1) {
+      const c = s.charCodeAt(i);
+      if (c < 0x80) bytes += 1;
+      else if (c < 0x800) bytes += 2;
+      else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) { bytes += 4; i += 1; }
+      else bytes += 3;
+    }
+    return bytes;
+  }
+
+  function fitSingleActivityEventToBudget(event) {
+    const singleBytes = (ev) => utf8ByteLength(JSON.stringify({ schema_version: ACTIVITY_SCHEMA_VERSION, events: [ev] }));
+    if (singleBytes(event) <= ACTIVITY_MAX_POST_BYTES) return event;
+    const copy = { ...event, payload: { ...(event.payload || {}) } };
+    for (const key of ["essay_text", "submitted_answer", "value", "prev_value"]) {
+      while (typeof copy.payload[key] === "string" && copy.payload[key].length > 256 && singleBytes(copy) > ACTIVITY_MAX_POST_BYTES) {
+        const nextLen = Math.max(256, Math.floor(copy.payload[key].length * 0.7));
+        copy.payload[key] = copy.payload[key].slice(0, nextLen);
+      }
+    }
+    return copy;
+  }
+
+  function flushActivityQueue() {
+    clearTimer("activityFlush");
+    if (!activityQueue.length) return 0;
+    const handler = getMessageHandler("ieltsWorkbenchPracticeActivity");
+    if (!handler) {
+      activityQueue.length = 0;
+      return 0;
+    }
+    const items = activityQueue.splice(0, activityQueue.length);
+    let sentPosts = 0;
+    let chunk = [];
+    const postChunk = () => {
+      if (!chunk.length) return;
+      const envelope = { schema_version: ACTIVITY_SCHEMA_VERSION, events: chunk };
+      chunk = [];
+      try {
+        handler.postMessage(envelope);
+        sentPosts += 1;
+      } catch (err) {
+        recordBridgeError("ipc_practice_activity", err);
+      }
+    };
+    const baseOverhead = utf8ByteLength(`{"schema_version":${ACTIVITY_SCHEMA_VERSION},"events":[]}`);
+    let chunkBytes = baseOverhead;
+    for (const rawEv of items) {
+      const ev = fitSingleActivityEventToBudget(rawEv);
+      const evBytes = utf8ByteLength(JSON.stringify(ev)) + 1;
+      if (chunk.length > 0 && (chunk.length >= ACTIVITY_MAX_EVENTS_PER_POST || chunkBytes + evBytes > ACTIVITY_MAX_POST_BYTES)) {
+        postChunk();
+        chunkBytes = baseOverhead;
+      }
+      chunk.push(ev);
+      chunkBytes += evBytes;
+    }
+    postChunk();
+    return sentPosts;
+  }
+
+  function enqueueActivityEvent(event, immediate = false) {
+    if (!event || !hasPracticeActivityHandler()) return false;
+    if (activityQueue.length >= ACTIVITY_MAX_QUEUE_LEN) activityQueue.shift();
+    activityQueue.push(event);
+    if (immediate || activityQueue.length >= ACTIVITY_FLUSH_BATCH_SIZE) {
+      flushActivityQueue();
+    } else if (!hasTimer("activityFlush")) {
+      setTimer("activityFlush", ACTIVITY_FLUSH_INTERVAL_MS, flushActivityQueue);
+    }
+    return true;
+  }
+
+  const isContentEditableNode = (el) => {
+    if (!isEl(el)) return false;
+    const ce = el.getAttribute?.("contenteditable");
+    return el.isContentEditable === true || ce === "" || lower(ce) === "true";
+  };
+
+  function findEssayHostElement(el) {
+    if (!isEl(el)) return null;
+    if (upperTag(el) === "TEXTAREA") return el;
+    let root = null;
+    walkAncestors(el, 16, (cur) => {
+      if (!isEl(cur)) return false;
+      if (isContentEditableNode(cur)) {
+        root = cur;
+        return false;
+      }
+      return Boolean(root);
+    });
+    return root;
+  }
+
+  function isShortInputElement(el) {
+    if (!isEl(el)) return false;
+    const tag = upperTag(el);
+    if (tag === "SELECT") return true;
+    if (tag !== "INPUT") return false;
+    const t = lower(el.getAttribute?.("type") || el.type || "text").trim() || "text";
+    return !ACTIVITY_NON_TEXT_INPUT_TYPES.has(t);
+  }
+
+  function isRadioOrCheckboxInput(el) {
+    if (!isEl(el) || upperTag(el) !== "INPUT") return false;
+    const t = lower(el.getAttribute?.("type") || el.type || "").trim();
+    return t === "radio" || t === "checkbox";
+  }
+
+  function resolveFieldKey(el, passageKey) {
+    const id = cleanText(el?.id || el?.getAttribute?.("id") || "");
+    if (id) return id.slice(0, 80);
+    const qNum = extractQuestionNumFromElement(el);
+    if (qNum !== null) return `q_${qNum}`;
+    const name = cleanText(el?.name || el?.getAttribute?.("name") || "");
+    if (name) return name.slice(0, 80);
+    const cls = stripCssModuleHashes(elementClassString(el));
+    return `${passageKey || "page"}:${lower(el?.tagName || "input")}:${cls || "field"}`.slice(0, 120);
+  }
+
+  function readShortInputValue(el) {
+    if (!isEl(el)) return "";
+    return String(el.value ?? "").slice(0, ACTIVITY_MAX_INPUT_VALUE_CHARS);
+  }
+
+  function clearPendingInputTimer(stateKey) {
+    const entry = pendingInputTimers.get(stateKey);
+    if (!entry) return;
+    if (entry.timerId != null) tryRun(() => clearTimeout(entry.timerId));
+    pendingInputTimers.delete(stateKey);
+  }
+
+  function commitShortInputElement(el, trigger, explicitHref) {
+    if (!hasPracticeActivityHandler() || !isShortInputElement(el)) return false;
+    const href = explicitHref || safeHref();
+    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return false;
+    const passageKey = canonicalPageIdentity(href) || "";
+    const fieldKey = resolveFieldKey(el, passageKey);
+    const stateKey = `${passageKey}::${fieldKey}`;
+    clearPendingInputTimer(stateKey);
+    const value = readShortInputValue(el);
+    const hasPrev = lastCommittedInputByKey.has(stateKey);
+    const prevValue = hasPrev ? lastCommittedInputByKey.get(stateKey) : "";
+    if (!hasPrev && value === "") return false;
+    if (hasPrev && value === prevValue) return false;
+    touchLru(lastCommittedInputByKey, stateKey, value, 128);
+    return enqueueActivityEvent(
+      buildActivityEvent("web_input_commit", el, {
+        field_key: fieldKey,
+        value,
+        prev_value: prevValue,
+        trigger: String(trigger || "change"),
+      }, { href }),
+      false
+    );
+  }
+
+  function scheduleShortInputDebounce(el) {
+    if (!hasPracticeActivityHandler() || !isShortInputElement(el)) return;
+    const href = safeHref();
+    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return;
+    const passageKey = canonicalPageIdentity(href) || "";
+    const fieldKey = resolveFieldKey(el, passageKey);
+    const stateKey = `${passageKey}::${fieldKey}`;
+    clearPendingInputTimer(stateKey);
+    const timerId = tryRun(() => setTimeout(() => {
+      pendingInputTimers.delete(stateKey);
+      safeRun(() => {
+        if (composingElements?.has(el)) return;
+        commitShortInputElement(el, "debounce", href);
+      }, "activity_input_debounce");
+    }, ACTIVITY_INPUT_DEBOUNCE_MS), null);
+    if (timerId != null) pendingInputTimers.set(stateKey, { timerId, el, href });
+  }
+
+  function readEssayTextFromElement(el) {
+    if (!isEl(el)) return "";
+    const raw = upperTag(el) === "TEXTAREA"
+      ? normalizeWritingParagraphText(typeof el.value === "string" ? el.value : extractWritingBlockText(el))
+      : extractWritingBlockText(el);
+    return String(raw || "").slice(0, ACTIVITY_MAX_ESSAY_CHARS);
+  }
+
+  function resolveWritingTaskTypeForActivity(href, taskTypeHint) {
+    const direct = normalizeWritingTaskToken(taskTypeHint || "");
+    if (direct) return direct;
+    const parsed = resolveUrl(href);
+    return inferWritingTaskType(parsed, null, []) || inferWritingTaskFromText(doc()?.title || "") || "";
+  }
+
+  function emitDraftSnapshotFromText(rawEssayText, opts) {
+    if (!hasPracticeActivityHandler()) return false;
+    const href = opts?.href || safeHref();
+    if (isActivityBlockedNow(href)) return false;
+    const essayText = String(rawEssayText || "").trim().slice(0, ACTIVITY_MAX_ESSAY_CHARS);
+    if (!essayText) return false;
+    const draftKey = canonicalPageIdentity(href) || canonicalRouteUrl(href) || "writing";
+    const prev = draftStateByKey.get(draftKey) || { lastHash: "", lastCharCount: 0, lastAtMs: 0 };
+    const contentHash = fnv1aHex(essayText);
+    if (prev.lastHash === contentHash) return false;
+    const now = tryRun(() => Date.now(), 0);
+    const charCount = essayText.length;
+    const charDelta = charCount - (prev.lastCharCount || 0);
+    if (opts?.enforcePauseThresholds) {
+      const elapsed = prev.lastAtMs > 0 ? Math.max(0, now - prev.lastAtMs) : 0;
+      if (Math.abs(charDelta) < ACTIVITY_DRAFT_MIN_DELTA_CHARS && elapsed < ACTIVITY_DRAFT_MIN_ELAPSED_MS) return false;
+    }
+    touchLru(draftStateByKey, draftKey, { lastHash: contentHash, lastCharCount: charCount, lastAtMs: now }, 16);
+    const wordCount = essayText.split(RE_WS).filter(Boolean).length;
+    const taskType = resolveWritingTaskTypeForActivity(href, opts?.taskTypeHint);
+    return enqueueActivityEvent(
+      buildActivityEvent("web_draft_snapshot", opts?.targetEl || null, {
+        task_type: taskType,
+        word_count: wordCount,
+        char_count: charCount,
+        char_delta: charDelta,
+        content_hash: contentHash,
+        essay_text: essayText,
+        trigger: String(opts?.trigger || "pause"),
+      }, { href }),
+      Boolean(opts?.immediate)
+    );
+  }
+
+  function captureDraftFromElement(el, trigger, opts) {
+    if (!hasPracticeActivityHandler() || !isEl(el)) return false;
+    const href = opts?.href || safeHref();
+    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return false;
+    const essayText = readEssayTextFromElement(el);
+    if (!essayText) return false;
+    return emitDraftSnapshotFromText(essayText, {
+      href,
+      targetEl: el,
+      trigger,
+      enforcePauseThresholds: Boolean(opts?.enforcePauseThresholds),
+      immediate: Boolean(opts?.immediate),
+    });
+  }
+
+  function scheduleDraftPauseSnapshot(el) {
+    if (!hasPracticeActivityHandler() || !isEl(el)) return;
+    const href = safeHref();
+    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return;
+    activeDraftEl = el;
+    activeDraftHref = href;
+    setTimer("activityDraftPause", ACTIVITY_DRAFT_PAUSE_MS, () => {
+      safeRun(() => {
+        if (composingElements?.has(el)) return;
+        captureDraftFromElement(el, "pause", { href, enforcePauseThresholds: true });
+      }, "activity_draft_pause");
+    });
+  }
+
+  function flushPendingInputsAndDraftForLeave(leaveHref, trigger) {
+    if (!hasPracticeActivityHandler()) return;
+    const href = leaveHref || safeHref();
+    for (const [stateKey, entry] of Array.from(pendingInputTimers.entries())) {
+      clearPendingInputTimer(stateKey);
+      safeRun(() => commitShortInputElement(entry.el, trigger, entry.href || href), "activity_leave_input");
+    }
+    clearTimer("activityDraftPause");
+    if (activeDraftEl) {
+      const targetEl = activeDraftEl;
+      const targetHref = activeDraftHref || href;
+      activeDraftEl = null;
+      activeDraftHref = "";
+      safeRun(() => captureDraftFromElement(targetEl, trigger, { href: targetHref }), "activity_leave_draft");
+    } else if (/\/write\/answer(?:\/|$)/i.test(normPathOf(href)) && !isActivityBlockedNow(href)) {
+      const ta = firstVisible(['[class*="user-answer-card"] textarea', "textarea", '[contenteditable="true"]']);
+      if (ta && !isSensitiveElement(ta)) {
+        safeRun(() => captureDraftFromElement(ta, trigger, { href }), "activity_leave_dom_draft");
+      }
+    }
+  }
+
+  function flushPendingActivityAndQueue(trigger) {
+    if (!hasPracticeActivityHandler()) return 0;
+    flushPendingInputsAndDraftForLeave(safeHref(), trigger);
+    return flushActivityQueue();
+  }
+
+  function flushPracticeActivity() {
+    return tryRun(() => flushPendingActivityAndQueue("manual_flush"), 0, "activity_manual_flush");
+  }
+
+  function isInteractiveClickNode(el) {
+    if (!isEl(el)) return false;
+    if (ACTIVITY_CLICK_TAGS.has(upperTag(el))) return true;
+    const role = lower(el.getAttribute?.("role")).trim();
+    if (role && ACTIVITY_CLICK_ROLES.has(role)) return true;
+    if (el.dataset?.qnum != null || el.getAttribute?.("data-qnum") !== null) return true;
+    const cls = elementClassString(el);
+    return Boolean(cls && ACTIVITY_CLICK_CLASS_RE.test(cls));
+  }
+
+  function findClosestInteractiveClickNode(startEl) {
+    let found = null;
+    const d = doc();
+    walkAncestors(startEl, 12, (cur) => {
+      if (!isEl(cur) || cur === d?.body || cur === d?.documentElement) return true;
+      if (isInteractiveClickNode(cur)) {
+        found = cur;
+        return true;
+      }
+      return false;
+    });
+    return found;
+  }
+
+  function findClosestCustomOptionNode(startEl) {
+    if (!isEl(startEl)) return null;
+    const startTag = upperTag(startEl);
+    if (startTag === "INPUT" || startTag === "TEXTAREA" || startTag === "SELECT") return null;
+    let found = null;
+    const d = doc();
+    walkAncestors(startEl, 6, (cur) => {
+      if (!isEl(cur) || cur === d?.body || cur === d?.documentElement) return true;
+      const cls = elementClassString(cur);
+      const role = lower(cur.getAttribute?.("role")).trim();
+      const hasOptionAttr = cur.getAttribute?.("data-option") !== null || cur.getAttribute?.("data-value") !== null;
+      const hasQNum = cur.dataset?.qnum != null || cur.getAttribute?.("data-qnum") !== null;
+      if ((cls && ACTIVITY_OPTION_CLASS_RE.test(cls)) || (role && ACTIVITY_OPTION_ROLES.has(role)) || hasOptionAttr || hasQNum) {
+        if (cur.querySelector?.('input[type="radio"], input[type="checkbox"]')) return true;
+        if (hasQNum && !(cls && ACTIVITY_OPTION_CLASS_RE.test(cls)) && !role && !hasOptionAttr) {
+          if (cur.querySelector?.("input, textarea, select")) return true;
+        }
+        found = cur;
+        return true;
+      }
+      return false;
+    });
+    return found;
+  }
+
+  function onActivityClick(evt) {
+    if (!hasPracticeActivityHandler() || evt?.isTrusted === false) return;
+    const rawNode = (typeof evt?.composedPath === "function" ? tryRun(() => evt.composedPath()?.[0], null) : null) || evt?.target || null;
+    const rawEl = isEl(rawNode) ? rawNode : rawNode?.parentElement || rawNode?.parentNode || null;
+    if (!isEl(rawEl) || isActivityBlockedNow() || isSensitiveElement(rawEl)) return;
+    const resolved = findClosestInteractiveClickNode(rawEl);
+    if (!resolved || isSensitiveElement(resolved)) return;
+    const now = tryRun(() => Date.now(), 0);
+    const targetDesc = describeActivityTarget(resolved);
+    const sig = `${targetDesc.tag}#${targetDesc.id}.${targetDesc.class_prefix}:${targetDesc.q_num ?? ""}:${targetDesc.label}`;
+    if (lastClickAtMs > 0 && now - lastClickAtMs < ACTIVITY_CLICK_COALESCE_MS && (resolved === lastClickTarget || sig === lastClickSig)) {
+      return;
+    }
+    lastClickTarget = resolved;
+    lastClickSig = sig;
+    lastClickAtMs = now;
+    const clickPayload = {};
+    if (upperTag(resolved) === "A") {
+      const rawHref = strVal(resolved.getAttribute?.("href") || resolved.href);
+      if (rawHref && !/^javascript:/i.test(rawHref)) clickPayload.href = sanitizeActivityUrl(rawHref);
+    } else if (upperTag(resolved) === "INPUT") {
+      clickPayload.input_type = lower(resolved.getAttribute?.("type") || resolved.type || "text") || "text";
+    }
+    const clickEvent = buildActivityEvent("web_click", resolved, clickPayload, { isTrusted: true });
+    clickEvent.target = targetDesc;
+    enqueueActivityEvent(clickEvent, false);
+
+    const optEl = findClosestCustomOptionNode(rawEl);
+    if (optEl && !isSensitiveElement(optEl)) {
+      const href = safeHref();
+      const passageKey = canonicalPageIdentity(href) || "";
+      const fieldKey = resolveFieldKey(optEl, passageKey);
+      const optVal = cleanText(
+        optEl.getAttribute?.("data-option") || optEl.getAttribute?.("data-value") ||
+        optEl.dataset?.option || optEl.dataset?.value || fastText(optEl, 120) || ""
+      ).slice(0, 120);
+      const cls = elementClassString(optEl);
+      const ariaChecked = lower(optEl.getAttribute?.("aria-checked") || "");
+      const isToggleMulti = /(?:style_checkbox-|style_multiple-)/i.test(cls) || lower(optEl.getAttribute?.("role")) === "checkbox";
+      const currentlySelected = ariaChecked === "true" || ACTIVITY_OPTION_CHECKED_CLASS_RE.test(cls);
+      const checked = ariaChecked === "false" ? true : isToggleMulti ? !currentlySelected : true;
+      enqueueActivityEvent(
+        buildActivityEvent("web_option_select", optEl, {
+          field_key: fieldKey,
+          value: optVal,
+          checked,
+          trigger: "click",
+        }, { href, isTrusted: true }),
+        false
+      );
+    }
+  }
+
+  function onActivityInput(evt) {
+    if (!hasPracticeActivityHandler()) return;
+    const target = evt?.target;
+    if (!isEl(target) || isActivityBlockedNow() || isSensitiveElement(target)) return;
+    if (evt?.isComposing === true || composingElements?.has(target)) return;
+    const essayHost = findEssayHostElement(target);
+    if (essayHost) {
+      if (essayHost !== target && isSensitiveElement(essayHost)) return;
+      if (composingElements?.has(essayHost)) return;
+      scheduleDraftPauseSnapshot(essayHost);
+      return;
+    }
+    if (isShortInputElement(target)) scheduleShortInputDebounce(target);
+  }
+
+  function onActivityChange(evt) {
+    if (!hasPracticeActivityHandler()) return;
+    const target = evt?.target;
+    if (!isEl(target) || isActivityBlockedNow() || isSensitiveElement(target)) return;
+    if (isRadioOrCheckboxInput(target)) {
+      const href = safeHref();
+      const passageKey = canonicalPageIdentity(href) || "";
+      const fieldKey = cleanText(target.name || target.getAttribute?.("name") || "") || resolveFieldKey(target, passageKey);
+      const value = cleanText(target.value || target.getAttribute?.("value") || target.getAttribute?.("data-option") || "").slice(0, 120);
+      enqueueActivityEvent(
+        buildActivityEvent("web_option_select", target, {
+          field_key: fieldKey,
+          value,
+          checked: Boolean(target.checked),
+          trigger: "change",
+        }, { href, isTrusted: evt?.isTrusted !== false }),
+        false
+      );
+      return;
+    }
+    if (isShortInputElement(target)) commitShortInputElement(target, "change");
+  }
+
+  function onActivityBlur(evt) {
+    if (!hasPracticeActivityHandler()) return;
+    const target = evt?.target;
+    if (!isEl(target) || isActivityBlockedNow() || isSensitiveElement(target)) return;
+    const essayHost = findEssayHostElement(target);
+    if (essayHost) {
+      if (essayHost !== target && isSensitiveElement(essayHost)) return;
+      clearTimer("activityDraftPause");
+      if (activeDraftEl === essayHost) { activeDraftEl = null; activeDraftHref = ""; }
+      captureDraftFromElement(essayHost, "blur");
+      return;
+    }
+    if (isShortInputElement(target)) commitShortInputElement(target, "blur");
+  }
+
+  function onActivityCompositionStart(evt) {
+    if (!hasPracticeActivityHandler()) return;
+    const target = evt?.target;
+    if (!isEl(target)) return;
+    composingElements?.add(target);
+    const essayHost = findEssayHostElement(target);
+    if (essayHost) {
+      composingElements?.add(essayHost);
+      clearTimer("activityDraftPause");
+      return;
+    }
+    if (isShortInputElement(target)) {
+      const passageKey = canonicalPageIdentity(safeHref()) || "";
+      clearPendingInputTimer(`${passageKey}::${resolveFieldKey(target, passageKey)}`);
+    }
+  }
+
+  function onActivityCompositionEnd(evt) {
+    if (!hasPracticeActivityHandler()) return;
+    const target = evt?.target;
+    if (!isEl(target)) return;
+    composingElements?.delete(target);
+    const essayHost = findEssayHostElement(target);
+    if (essayHost) {
+      composingElements?.delete(essayHost);
+      if (!isActivityBlockedNow() && !isSensitiveElement(essayHost)) scheduleDraftPauseSnapshot(essayHost);
+      return;
+    }
+    if (isShortInputElement(target)) commitShortInputElement(target, "compositionend");
+  }
+
+  function onActivityFormSubmit(evt) {
+    if (!hasPracticeActivityHandler() || evt?.isTrusted === false) return;
+    const formEl = isEl(evt?.target) ? evt.target : null;
+    if (!formEl || isActivityBlockedNow() || isSensitiveForm(formEl)) return;
+    const method = String(formEl.getAttribute?.("method") || formEl.method || "GET").toUpperCase();
+    enqueueActivityEvent(
+      buildActivityEvent("web_submit", formEl, {
+        endpoint: "dom_form_submit",
+        method,
+        http_status: 0,
+        biz_status: null,
+        question_code: "",
+        submitted_answer: "",
+        essay_text: "",
+        duration_sec: null,
+        is_formal: true,
+      }, { isTrusted: true }),
+      true
+    );
+  }
+
+  function matchActivitySubmitEndpoint(rawUrl) {
+    const parsed = resolveUrl(rawUrl);
+    if (!parsed) return null;
+    const protocol = lower(parsed.protocol);
+    const host = lower(parsed.hostname).replace(/\.+$/, "");
+    if ((protocol !== "https:" && protocol !== "http:") || !KOOLEARN_HOSTS.has(host)) return null;
+    const path = lower(parsed.pathname || "");
+    const hit = ACTIVITY_SUBMIT_ENDPOINTS.find(([needle]) => path.includes(needle));
+    return hit ? { endpoint: hit[1], parsedUrl: parsed } : null;
+  }
+
+  function extractSubmitQuestionCode(parsedUrl, reqBody, respJson) {
+    const keys = [
+      "childQuestionCode", "child_question_code", "questionCode", "question_code",
+      "serialNumber", "serial_number", "questionId", "question_id", "paperId", "paper_id", "id",
+    ];
+    const respData = unwrapDataObj(respJson);
+    const raw =
+      extractIdFromObject(reqBody, keys) ||
+      qParamOf(parsedUrl, keys) ||
+      extractIdFromObject(respData, keys) ||
+      extractIdFromObject(respJson, keys);
+    return String(raw || "").trim().slice(0, 120);
+  }
+
+  function extractSubmitDurationSec(reqBody, respJson) {
+    const msKeys = ["recordingTimeConsuming", "timeConsuming", "durationMs", "duration_ms"];
+    const secKeys = ["useTime", "use_time", "durationSec", "duration_sec", "duration", "recordingTime", "recording_time"];
+    const sources = [reqBody, unwrapDataObj(respJson), respJson].filter(isObj);
+    for (const src of sources) {
+      for (const k of msKeys) {
+        const n = numericField(src[k]);
+        if (n !== null && n >= 0) return Math.round((n / 1000) * 1000) / 1000;
+      }
+      for (const k of secKeys) {
+        const n = numericField(src[k]);
+        if (n !== null && n >= 0) return n;
+      }
+    }
+    return null;
+  }
+
+  function serializeCompactAnswerValue(val) {
+    if (val == null) return "";
+    if (typeof val === "string") return val.trim().slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS);
+    if (typeof val === "number" || typeof val === "boolean") return String(val);
+    if (Array.isArray(val)) {
+      if (val.length === 1 && (typeof val[0] === "string" || typeof val[0] === "number")) {
+        return String(val[0]).trim().slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS);
+      }
+      return tryRun(() => JSON.stringify(val), "").slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS);
+    }
+    return isObj(val) ? tryRun(() => JSON.stringify(val), "").slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS) : "";
+  }
+
+  function extractSubmittedAnswer(endpoint, reqBody, respJson) {
+    const respData = unwrapDataObj(respJson);
+    if (endpoint === "submitOralAnswer") {
+      for (const src of [reqBody, respData, respJson]) {
+        if (!isObj(src)) continue;
+        for (const k of ["recordingUrl", "recording_url", "audioUrl", "audio_url", "url"]) {
+          if (typeof src[k] === "string" && src[k].trim()) {
+            const v = src[k].trim();
+            return (/^blob:/i.test(v) ? v : sanitizeActivityUrl(v) || v).slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS);
+          }
+        }
+      }
+      return "";
+    }
+    if (endpoint === "submitsingleuseranswer") {
+      if (isObj(reqBody)) {
+        for (const k of ["userAnswer", "user_answer", "answer", "answers", "studentAnswer", "myAnswer", "value", "content"]) {
+          if (reqBody[k] !== undefined && reqBody[k] !== null) {
+            const out = serializeCompactAnswerValue(reqBody[k]);
+            if (out) return out;
+          }
+        }
+      }
+      return "";
+    }
+    if (endpoint === "insertorupdatenote") {
+      if (isObj(reqBody)) {
+        for (const k of ["note", "noteContent", "content", "remark", "text"]) {
+          if (typeof reqBody[k] === "string" && reqBody[k].trim()) {
+            return reqBody[k].trim().slice(0, ACTIVITY_MAX_SUBMIT_ANSWER_CHARS);
+          }
+        }
+      }
+      return "";
+    }
+    return "";
+  }
+
+  function extractSubmitEssayText(endpoint, reqBody, respJson) {
+    if (endpoint !== "saveUserNote") return "";
+    const fromReq = isObj(reqBody) ? extractEssayTextFromWritingRecord(reqBody) : "";
+    const fromResp = !fromReq && isObj(respJson)
+      ? extractEssayTextFromWritingRecord(selectBestWritingRecord(extractWritingRecordsFromBody(respJson)) || unwrapDataObj(respJson))
+      : "";
+    const raw = fromReq || fromResp;
+    if (!raw) return "";
+    return normalizeWritingParagraphText(stripHtmlOrDecodeEntities(raw)).slice(0, ACTIVITY_MAX_ESSAY_CHARS);
+  }
+
+  function emitShadowSubmitEvent(match, method, httpStatus, reqBody, respJson) {
+    if (!match || !hasPracticeActivityHandler() || isActivityBlockedNow()) return;
+    const { endpoint, parsedUrl } = match;
+    const href = safeHref();
+    const bizStatus = isObj(respJson) ? (numericField(respJson.status) ?? numericField(respJson.code)) : null;
+    const questionCode = extractSubmitQuestionCode(parsedUrl, reqBody, respJson);
+    const submittedAnswer = extractSubmittedAnswer(endpoint, reqBody, respJson);
+    const essayText = extractSubmitEssayText(endpoint, reqBody, respJson);
+    const durationSec = extractSubmitDurationSec(reqBody, respJson);
+    const isFormal = endpoint === "saveUserNote"
+      ? isFormalWritingSubmit(parsedUrl, reqBody, respJson)
+      : endpoint === "submitOralAnswer" || endpoint === "getTestResultInfoByResultId" || endpoint === "getMockReport";
+    const resolvedResultId = extractRouteResultId(href) ||
+      tokenFromObj(reqBody, REQ_RESULT_ID_KEYS) ||
+      tokenFromObj(respJson, RESULT_ID_KEYS) ||
+      (endpoint === "submitOralAnswer" && typeof respJson?.data === "number" ? String(respJson.data) : "");
+    enqueueActivityEvent(
+      buildActivityEvent("web_submit", null, {
+        endpoint,
+        method: String(method || "GET").toUpperCase(),
+        http_status: Number(httpStatus || 0),
+        biz_status: bizStatus,
+        question_code: questionCode,
+        submitted_answer: submittedAnswer,
+        essay_text: essayText,
+        duration_sec: durationSec,
+        is_formal: Boolean(isFormal),
+      }, { href, resultId: resolvedResultId }),
+      false
+    );
+    if (endpoint === "saveUserNote" && essayText) {
+      const taskHint = extractIdFromObject(reqBody, ["taskType", "task_type", "task"]) ||
+        qParamOf(parsedUrl, ["taskType", "task_type", "task"]);
+      emitDraftSnapshotFromText(essayText, {
+        href,
+        taskTypeHint: taskHint,
+        trigger: isFormal ? "save_user_note_submit" : "save_user_note_draft",
+        immediate: false,
+      });
+    }
+    flushActivityQueue();
+  }
+
+  function shadowTapFetchResponse(response, reqUrl, reqMethod, reqBody, reqBodyPromise) {
+    const match = matchActivitySubmitEndpoint(response?.url || reqUrl);
+    if (!match || isActivityBlockedNow()) return;
+    const tapClone = typeof response?.clone === "function" ? tryRun(() => response.clone(), null) : null;
+    const textPromise = typeof tapClone?.text === "function" ? tapClone.text().catch(() => "") : Promise.resolve("");
+    const reqPromise = reqBodyPromise !== null ? reqBodyPromise.catch(() => reqBody) : Promise.resolve(reqBody);
+    Promise.all([textPromise, reqPromise]).then(([rawText, finalReq]) => safeRun(() => {
+      emitShadowSubmitEvent(match, reqMethod, response.status, finalReq || reqBody, tryParseJson(rawText));
+    }, "activity_fetch_submit")).catch(() => {});
+  }
+
+  function shadowTapFetchFailure(reqUrl, reqMethod, reqBody, reqBodyPromise) {
+    const match = matchActivitySubmitEndpoint(reqUrl);
+    if (!match || isActivityBlockedNow()) return;
+    const reqPromise = reqBodyPromise !== null ? reqBodyPromise.catch(() => reqBody) : Promise.resolve(reqBody);
+    reqPromise.then((finalReq) => safeRun(() => {
+      emitShadowSubmitEvent(match, reqMethod, 0, finalReq || reqBody, null);
+    }, "activity_fetch_submit_err")).catch(() => {});
+  }
+
+  function shadowTapXhrResponse(xhr, respType, safeXhrText) {
+    const match = matchActivitySubmitEndpoint(xhr?.responseURL || xhr?.__ieltsWbUrl || "");
+    if (!match || isActivityBlockedNow()) return;
+    let respJson = null;
+    if (respType === "json" && isObj(xhr.response)) respJson = xhr.response;
+    else if (respType === "" || respType === "text") respJson = tryParseJson(safeXhrText());
+    emitShadowSubmitEvent(match, xhr.__ieltsWbMethod || "GET", xhr.status, xhr.__ieltsWbRequestBody || null, respJson);
+  }
+
+  function shadowTapXhrFailure(xhr) {
+    const match = matchActivitySubmitEndpoint(xhr?.responseURL || xhr?.__ieltsWbUrl || "");
+    if (!match || isActivityBlockedNow()) return;
+    emitShadowSubmitEvent(match, xhr.__ieltsWbMethod || "GET", Number(xhr?.status || 0), xhr.__ieltsWbRequestBody || null, null);
+  }
+
+  function onActivityMediaEvent(evt, explicitEl) {
+    if (!hasPracticeActivityHandler()) return;
+    const el = explicitEl || evt?.target;
+    if (!el || isActivityBlockedNow()) return;
+    if (isEl(el)) {
+      if (upperTag(el) === "VIDEO" || isSensitiveElement(el)) return;
+    }
+    const action = lower(evt?.type || "");
+    if (!action || !ACTIVITY_MEDIA_EVENTS.includes(action)) return;
+    const round3 = (n) => Math.round(n * 1000) / 1000;
+    const rawCur = Number(el.currentTime);
+    const curTime = Number.isFinite(rawCur) && rawCur >= 0 ? round3(rawCur) : 0;
+    const rawDur = Number(el.duration);
+    const duration = Number.isFinite(rawDur) && rawDur > 0 ? round3(rawDur) : null;
+    const rawRate = Number(el.playbackRate);
+    const rate = Number.isFinite(rawRate) && rawRate > 0 ? round3(rawRate) : 1;
+    const rawSrc = strVal(el.currentSrc || el.src || el.getAttribute?.("src"));
+    const srcHash = rawSrc ? fnv1aHex(sanitizeActivityUrl(rawSrc) || rawSrc) : "";
+    const state = (mediaStateByEl && mediaStateByEl.get(el)) || { playing: false, spanStartSec: null, lastTimeSec: 0, lastRate: 1 };
+    let startSec = curTime;
+    let endSec = curTime;
+    if (action === "play") {
+      state.playing = true;
+      state.spanStartSec = curTime;
+      state.lastTimeSec = curTime;
+      state.lastRate = rate;
+    } else if (action === "pause") {
+      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
+      endSec = curTime;
+      state.playing = false;
+      state.spanStartSec = null;
+      state.lastTimeSec = curTime;
+      state.lastRate = rate;
+    } else if (action === "ended") {
+      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
+      endSec = curTime > 0 ? curTime : (duration ?? state.lastTimeSec);
+      state.playing = false;
+      state.spanStartSec = null;
+      state.lastTimeSec = endSec;
+      state.lastRate = rate;
+    } else if (action === "seeking") {
+      startSec = state.spanStartSec !== null ? state.spanStartSec : state.lastTimeSec;
+      endSec = curTime;
+      state.seekFromSec = startSec;
+      if (state.playing) state.spanStartSec = curTime;
+    } else if (action === "seeked") {
+      startSec = state.seekFromSec !== undefined ? state.seekFromSec : state.lastTimeSec;
+      endSec = curTime;
+      delete state.seekFromSec;
+      state.lastTimeSec = curTime;
+      if (state.playing) state.spanStartSec = curTime;
+    } else if (action === "ratechange") {
+      startSec = state.spanStartSec !== null ? state.spanStartSec : curTime;
+      endSec = curTime;
+      state.lastRate = rate;
+      if (state.playing) state.spanStartSec = curTime;
+    }
+    mediaStateByEl?.set(el, state);
+    enqueueActivityEvent(
+      buildActivityEvent("web_audio", isEl(el) ? el : null, {
+        action,
+        start_sec: startSec,
+        end_sec: endSec,
+        duration_sec: duration,
+        playback_rate: rate,
+        src_hash: srcHash,
+      }, { targetOpts: { fallbackTag: "audio", includeLabel: false } }),
+      false
+    );
+  }
+
+  function attachActivityAudioInstanceListeners(inst) {
+    if (!inst || typeof inst.addEventListener !== "function" || inst.__ieltsWbActivityAudioBound) return;
+    tryRun(() => {
+      Object.defineProperty(inst, "__ieltsWbActivityAudioBound", { value: true, enumerable: false, configurable: true });
+    });
+    if (!inst.__ieltsWbActivityAudioBound) inst.__ieltsWbActivityAudioBound = true;
+    for (const evType of ACTIVITY_MEDIA_EVENTS) {
+      inst.addEventListener(evType, (evt) => {
+        if (inst.isConnected === true) return;
+        safeRun(() => onActivityMediaEvent(evt || { type: evType, target: inst }, inst), "activity_audio_inst");
+      }, { passive: true });
+    }
+  }
+
+  function recordActivityRouteChange(prevHref, nextHref, navTrigger) {
+    const rawNext = String(nextHref || safeHref() || "");
+    const sanitizedNext = sanitizeActivityUrl(rawNext);
+    const rawPrev = prevHref || lastActivityHref;
+    const sanitizedPrev = isActivityBlockedRoute(rawPrev) ? "" : sanitizeActivityUrl(rawPrev);
+    if (!sanitizedNext || sanitizedNext === lastActivityHref) return;
+    if (hasPracticeActivityHandler() && !isActivityBlockedRoute(prevHref || lastActivityHref)) {
+      flushPendingInputsAndDraftForLeave(prevHref || lastActivityHref, "route_leave");
+    }
+    lastActivityHref = sanitizedNext;
+    if (!hasPracticeActivityHandler()) return;
+    if (isActivityBlockedNow(rawNext)) {
+      flushActivityQueue();
+      return;
+    }
+    enqueueActivityEvent(
+      buildActivityEvent("web_route", null, {
+        prev_url: sanitizedPrev,
+        next_url: sanitizedNext,
+        trigger: String(navTrigger || "route_change"),
+      }, { href: rawNext }),
+      true
+    );
+  }
+
+  function installPracticeActivityCollectors() {
+    lastActivityHref = sanitizeActivityUrl(safeHref());
+    tryRun(() => {
+      window.addEventListener?.("click", (evt) => safeRun(() => onActivityClick(evt), "activity_click"), { capture: true, passive: true });
+      window.addEventListener?.("input", (evt) => safeRun(() => onActivityInput(evt), "activity_input"), { capture: true, passive: true });
+      window.addEventListener?.("change", (evt) => safeRun(() => onActivityChange(evt), "activity_change"), { capture: true, passive: true });
+      window.addEventListener?.("blur", (evt) => safeRun(() => onActivityBlur(evt), "activity_blur"), { capture: true, passive: true });
+      window.addEventListener?.("compositionstart", (evt) => safeRun(() => onActivityCompositionStart(evt), "activity_comp_start"), { capture: true, passive: true });
+      window.addEventListener?.("compositionend", (evt) => safeRun(() => onActivityCompositionEnd(evt), "activity_comp_end"), { capture: true, passive: true });
+      window.addEventListener?.("submit", (evt) => safeRun(() => onActivityFormSubmit(evt), "activity_submit"), { capture: true, passive: true });
+      const d = doc();
+      if (typeof d?.addEventListener === "function") {
+        for (const evType of ACTIVITY_MEDIA_EVENTS) {
+          d.addEventListener(evType, (evt) => safeRun(() => onActivityMediaEvent(evt), "activity_media"), { capture: true, passive: true });
+        }
+      }
+    }, undefined, "activity_install");
+  }
+
   if (isKoolearnOrigin) {
     installPassiveMediaObservers();
     installLiveSelectionListeners();
     scheduleHighlightRestoreForCurrentPage();
     installLifecycleListeners();
+    installPracticeActivityCollectors();
   }
 
   const serializeCacheEntry = (e) => ({
@@ -5316,6 +6383,7 @@
       highlightCurrentSelection, removeHighlightsInCurrentSelection, clearPageHighlights,
       getPageHighlightState, renderHighlights,
       detectLoginState, checkLoginState, armLoginWatch,
+      flushPracticeActivity,
     };
   } else if (isAuthSignalOrigin) {
     window.__ieltsWorkbenchBridge = {
@@ -5327,6 +6395,7 @@
       resetFingerprint: () => {},
       retryAutoCapture: () => false,
       detectLoginState, checkLoginState, armLoginWatch,
+      flushPracticeActivity,
     };
   } else {
     window.__ieltsWorkbenchBridge = {

@@ -935,7 +935,7 @@ struct GuardsProbe {{
         assert {r["id"]: r["attempt_status"] for r in logs_res["logs"]} == {1: "active", 2: "archived"}
 
         health = run_cli_json(["db-health"], db_path=v12_db)
-        assert health["user_version"] == 1300 and health["schema_version"] == "13.0"
+        assert health["user_version"] == 1400 and health["schema_version"] == "14.0"
         assert health["quick_check_ok"] is True and health["foreign_key_violations"] == 0
 
         audit = run_cli_json(["obs-audit"], db_path=v12_db)
@@ -971,7 +971,7 @@ struct GuardsProbe {{
         wal_logs = run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_wal_copy)
         assert len(wal_logs["logs"]) == 1
         post_health = run_cli_json(["db-health"], db_path=tmp_wal_copy)
-        assert post_health["user_version"] == 1300 and post_health["schema_version"] == "13.0"
+        assert post_health["user_version"] == 1400 and post_health["schema_version"] == "14.0"
         assert post_health["quick_check_ok"] is True and post_health["foreign_key_violations"] == 0
         post_audit = run_cli_json(["obs-audit"], db_path=tmp_wal_copy)
         assert post_audit["duplicate_active_canonical_count"] == 0
@@ -986,7 +986,7 @@ struct GuardsProbe {{
             run_cli_json(["obs-prune"], db_path=tmp_live)
             run_cli_json(["practice-logs", "--include-archived"], db_path=tmp_live)
             live_health = run_cli_json(["db-health"], db_path=tmp_live)
-            assert live_health["user_version"] == 1300 and live_health["schema_version"] == "13.0"
+            assert live_health["user_version"] == 1400 and live_health["schema_version"] == "14.0"
             assert live_health["quick_check_ok"] is True and live_health["foreign_key_violations"] == 0
             live_audit = run_cli_json(["obs-audit"], db_path=tmp_live)
             assert live_audit["duplicate_active_canonical_count"] == 0

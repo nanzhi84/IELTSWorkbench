@@ -216,6 +216,7 @@ public struct CaptureSheetView: View {
     @State private var hydrationWarningMessage: String?
     @State private var isEditingTitle = false
     @State private var showOnlyAttentionItems = false
+    @State private var isSnapshotSourceExpanded = false
     @State private var loadedWritingImages: [NSImage] = []
     @State private var isLoadingWritingImages: Bool
     @State private var hasWritingImageRefs: Bool
@@ -247,6 +248,11 @@ public struct CaptureSheetView: View {
         self.onCancel = onCancel
     }
 
+    private var captureEntityId: String {
+        PracticeDraftHelpers.resolvedFingerprint(draft: draft, runContext: runContext).dsNonEmpty
+            ?? KoolearnCaptureParser.canonicalPageKind(for: draft, fallback: runContext?.pageKind ?? "unknown")
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s9) {
             Group {
@@ -264,6 +270,7 @@ public struct CaptureSheetView: View {
         .frame(width: Self.sheetWidth)
         .frame(minHeight: 480, idealHeight: 580, maxHeight: 720)
         .background(DS.Color.canvas)
+        .obsScreen("practice.capture_sheet")
         .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isSaving || isHydratingInitialState) }
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r24, style: .continuous))
         .presentationCornerRadius(DS.Radius.r24)
@@ -454,6 +461,36 @@ public struct CaptureSheetView: View {
         }
     }
 
+    private func recordTitleEdit(before: String, after: String, cancelled: Bool, trigger: String) {
+        let cappedBefore = ObsSanitizer.capLearningContent(before, maxLength: 500)
+        let cappedAfter = ObsSanitizer.capLearningContent(after, maxLength: 500)
+        if cancelled {
+            observabilityRecorder?.recordInputEvent(
+                surface: "practice.capture_sheet",
+                fieldName: "capture_title",
+                action: "cancel",
+                contentText: cappedAfter,
+                previousText: cappedBefore,
+                entityType: "capture",
+                entityId: captureEntityId,
+                trigger: trigger,
+                outcome: "cancelled"
+            )
+        } else if cappedAfter != cappedBefore {
+            observabilityRecorder?.recordInputEvent(
+                surface: "practice.capture_sheet",
+                fieldName: "capture_title",
+                action: "submit",
+                contentText: cappedAfter,
+                previousText: cappedBefore,
+                entityType: "capture",
+                entityId: captureEntityId,
+                trigger: trigger,
+                outcome: "committed"
+            )
+        }
+    }
+
     private func sheetHeader(
         title: String, placeholder: String, focalMetric: String,
         secondaryMetric: String? = nil, secondaryFont: Font = DS.Font.bodyTabular
@@ -461,7 +498,10 @@ public struct CaptureSheetView: View {
         HStack(alignment: .firstTextBaseline, spacing: DS.Space.s4) {
             CaptureInlineEditableTitle(
                 text: draftTitleBinding(fallback: title), placeholder: placeholder,
-                isEditing: $isEditingTitle, isFocused: $isTitleFocused
+                isEditing: $isEditingTitle, isFocused: $isTitleFocused,
+                onEditFinished: { before, after, cancelled, trigger in
+                    recordTitleEdit(before: before, after: after, cancelled: cancelled, trigger: trigger)
+                }
             )
             .layoutPriority(1)
             Spacer(minLength: DS.Space.s4)
@@ -529,7 +569,22 @@ public struct CaptureSheetView: View {
                             showOnlyAttentionItems ? "显示全部 (\(objective.items.count))" : "仅看错题与蒙对 (\(attentionCount))",
                             muted: !showOnlyAttentionItems, tabular: true, flushRail: .trailing, slotHeight: DS.Font.lh20,
                             tooltip: showOnlyAttentionItems ? "切换回显示全部题目" : "仅筛选错题与蒙对题以便快速核对"
-                        ) { showOnlyAttentionItems.toggle() }
+                        ) {
+                            let nextValue = !showOnlyAttentionItems
+                            showOnlyAttentionItems = nextValue
+                            observabilityRecorder?.recordClick(
+                                controlId: "capture_filter_attention",
+                                surface: "practice.capture_sheet",
+                                entityType: "capture",
+                                entityId: captureEntityId,
+                                meta: [
+                                    "show_only_attention": nextValue ? "true" : "false",
+                                    "attention_count": "\(attentionCount)",
+                                    "total_count": "\(objective.items.count)",
+                                ]
+                            )
+                        }
+                        .obsSkipAutoClick(true)
                         .fixedSize()
                     }
                 }
@@ -557,7 +612,18 @@ public struct CaptureSheetView: View {
                     if displayedItems.isEmpty {
                         DSEmptyState("当前筛选无错题或蒙对项", actionTitle: "显示全部", layout: .compact) {
                             showOnlyAttentionItems = false
+                            observabilityRecorder?.recordClick(
+                                controlId: "capture_filter_show_all",
+                                surface: "practice.capture_sheet",
+                                entityType: "capture",
+                                entityId: captureEntityId,
+                                meta: [
+                                    "show_only_attention": "false",
+                                    "source": "empty_filter_state",
+                                ]
+                            )
                         }
+                        .obsSkipAutoClick(true)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         sheetScrollRail {
@@ -587,10 +653,30 @@ public struct CaptureSheetView: View {
               current.items.indices.contains(index), !current.items[index].isCorrect
         else { return }
         saveErrorMessage = nil
+        let item = current.items[index]
+        let previousRaw = item.autoErrorType.dsTrimmed
         let normalized = errorCode.dsTrimmed
         current.items[index].autoErrorType = normalized
-        manuallySelectedErrorTypesByQNum[current.items[index].qNum] = normalized
+        manuallySelectedErrorTypesByQNum[item.qNum] = normalized
         draft = .objectiveTest(current)
+        if normalized != previousRaw {
+            observabilityRecorder?.recordInputEvent(
+                surface: "practice.capture_sheet",
+                fieldName: "error_type",
+                action: "select",
+                contentText: normalized,
+                previousText: previousRaw,
+                entityType: "capture_question",
+                entityId: "\(captureEntityId)#q\(item.qNum)",
+                trigger: "capture_sheet_menu",
+                outcome: "selected",
+                meta: [
+                    "q_num": "\(item.qNum)",
+                    "part": "\(item.part)",
+                    "skill": current.skill.rawValue,
+                ]
+            )
+        }
     }
 
     private func toggleGuessed(at index: Int) {
@@ -598,8 +684,11 @@ public struct CaptureSheetView: View {
               current.items.indices.contains(index), current.items[index].isCorrect
         else { return }
         saveErrorMessage = nil
-        manuallyToggledGuessedQNums.insert(current.items[index].qNum)
-        Self.setGuessed(!current.items[index].isGuessed, on: &current.items[index], skill: current.skill)
+        let item = current.items[index]
+        let wasGuessed = item.isGuessed
+        let nextGuessed = !wasGuessed
+        manuallyToggledGuessedQNums.insert(item.qNum)
+        Self.setGuessed(nextGuessed, on: &current.items[index], skill: current.skill)
         if showOnlyAttentionItems {
             let remainingAttention = current.items.filter { !$0.isCorrect || $0.isGuessed }.count
             if remainingAttention == 0 || remainingAttention >= current.items.count {
@@ -607,6 +696,22 @@ public struct CaptureSheetView: View {
             }
         }
         draft = .objectiveTest(current)
+        observabilityRecorder?.recordInputEvent(
+            surface: "practice.capture_sheet",
+            fieldName: "is_guessed",
+            action: "toggle",
+            contentText: nextGuessed ? "true" : "false",
+            previousText: wasGuessed ? "true" : "false",
+            entityType: "capture_question",
+            entityId: "\(captureEntityId)#q\(item.qNum)",
+            trigger: "capture_sheet_button",
+            outcome: "toggled",
+            meta: [
+                "q_num": "\(item.qNum)",
+                "part": "\(item.part)",
+                "skill": current.skill.rawValue,
+            ]
+        )
     }
 
     private func writingContent(_ writing: CapturedWritingDraft) -> some View {
@@ -787,7 +892,27 @@ public struct CaptureSheetView: View {
                 layout: .compact
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            DSInlineDisclosure("查看快照来源信息", trailingSummary: "\(payloadKB) KB") {
+            DSInlineDisclosure(
+                "查看快照来源信息",
+                trailingSummary: "\(payloadKB) KB",
+                isExpanded: Binding(
+                    get: { isSnapshotSourceExpanded },
+                    set: { next in
+                        guard next != isSnapshotSourceExpanded else { return }
+                        isSnapshotSourceExpanded = next
+                        observabilityRecorder?.recordClick(
+                            controlId: "capture_snapshot_source_disclosure",
+                            surface: "practice.capture_sheet",
+                            entityType: "capture_snapshot",
+                            entityId: captureEntityId,
+                            meta: [
+                                "expanded": next ? "true" : "false",
+                                "payload_kb": "\(payloadKB)",
+                            ]
+                        )
+                    }
+                )
+            ) {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
                     if !hostPath.isEmpty {
                         Text("来源页面：\(hostPath)")
@@ -803,6 +928,7 @@ public struct CaptureSheetView: View {
                 }
                 .padding(.top, DS.Space.s1)
             }
+            .obsSkipAutoClick(true)
         }
     }
 
@@ -833,10 +959,12 @@ public struct CaptureSheetView: View {
             savingStatusLabel = ""
             onCancel()
         }
+        .obsControlId("capture_cancel")
         let saveBtn = DSPrimaryButton(saveTitle, isDisabled: isSaving || isHydratingInitialState) {
             isEditingTitle = false
             persistDraft()
         }
+        .obsControlId("capture_save")
         return HStack(alignment: .center, spacing: DS.Space.s3) {
             if let saveErrorMessage {
                 DSInlineBanner(saveErrorMessage, icon: .warning, style: .compact)
@@ -1308,6 +1436,7 @@ private struct ObjectiveQuestionCaptureRow: View, Equatable {
                 .messageQuestion, label: label, tooltip: label,
                 layout: .inlineSlot, isActive: item.isGuessed, action: onToggleGuessed
             )
+            .obsControlId("capture_toggle_guessed")
             .intentReveal(isVisible: item.isGuessed || isRowHovered)
         } else {
             Color.clear.frame(width: DS.Space.iconSlotSize, height: DS.Font.lh20).accessibilityHidden(true)
@@ -1320,42 +1449,66 @@ private struct CaptureInlineEditableTitle: View {
     let placeholder: String
     @Binding var isEditing: Bool
     var isFocused: FocusState<Bool>.Binding
+    var onEditFinished: ((_ before: String, _ after: String, _ cancelled: Bool, _ trigger: String) -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
     @State private var textBeforeEdit = ""
+    @State private var didResolveCurrentEdit = true
+
+    private func finishEdit(cancelled: Bool, trigger: String) {
+        guard !didResolveCurrentEdit else { return }
+        didResolveCurrentEdit = true
+        let before = textBeforeEdit
+        let attempted = text
+        if cancelled { text = before }
+        isEditing = false
+        onEditFinished?(before, attempted, cancelled, trigger)
+    }
 
     var body: some View {
         let isEmpty = text.dsTrimmed.isEmpty
         let displayText = isEmpty ? placeholder : text
-        if isEditing {
-            DSInputField(text: $text, placeholder: placeholder, size: .regular, showsFocusRing: true, onSubmit: { isEditing = false })
+        Group {
+            if isEditing {
+                DSInputField(text: $text, placeholder: placeholder, size: .regular, showsFocusRing: true, onSubmit: {
+                    finishEdit(cancelled: false, trigger: "return_key")
+                })
                 .focused(isFocused)
                 .frame(minWidth: 160, maxWidth: 360, alignment: .leading)
                 .onKeyPress(.escape) {
-                    text = textBeforeEdit
-                    isEditing = false
+                    finishEdit(cancelled: true, trigger: "escape")
                     return .handled
                 }
-                .onChange(of: isFocused.wrappedValue) { _, focused in if !focused { isEditing = false } }
-        } else {
-            DSPressableButton {
-                textBeforeEdit = text
-                isEditing = true
-                DispatchQueue.main.async { isFocused.wrappedValue = true }
-            } label: { isPressed in
-                let engaged = isHovered || isPressed
-                let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
-                HStack(alignment: .center, spacing: DS.Space.s1) {
-                    Text(displayText).font(DS.Font.title).foregroundStyle(isEmpty ? DS.Color.inkSecondary : DS.Color.ink)
-                        .lineLimit(1).truncationMode(.tail)
-                    Reicon(.edit2, size: .body, color: engaged ? DS.Color.ink : DS.Color.inkSecondary).intentReveal(isVisible: engaged)
+                .onChange(of: isFocused.wrappedValue) { _, focused in
+                    if !focused && isEditing { finishEdit(cancelled: false, trigger: "blur") }
                 }
-                .dsFlushRailPill(fill: fill, leadingOutset: DS.Space.s2, trailingOutset: DS.Space.s2, verticalOutset: DS.Space.s1)
-                .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+            } else {
+                DSPressableButton {
+                    textBeforeEdit = text
+                    didResolveCurrentEdit = false
+                    isEditing = true
+                    DispatchQueue.main.async { isFocused.wrappedValue = true }
+                } label: { isPressed in
+                    let engaged = isHovered || isPressed
+                    let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isHovered)
+                    HStack(alignment: .center, spacing: DS.Space.s1) {
+                        Text(displayText).font(DS.Font.title).foregroundStyle(isEmpty ? DS.Color.inkSecondary : DS.Color.ink)
+                            .lineLimit(1).truncationMode(.tail)
+                        Reicon(.edit2, size: .body, color: engaged ? DS.Color.ink : DS.Color.inkSecondary).intentReveal(isVisible: engaged)
+                    }
+                    .dsFlushRailPill(fill: fill, leadingOutset: DS.Space.s2, trailingOutset: DS.Space.s2, verticalOutset: DS.Space.s1)
+                    .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
+                }
+                .obsControlId("capture_title_edit")
+                .dsTrackHover($isHovered)
+                .help("点击修改名称：\(displayText)")
+                .accessibilityLabel("修改名称：\(displayText)")
             }
-            .dsTrackHover($isHovered)
-            .help("点击修改名称：\(displayText)")
-            .accessibilityLabel("修改名称：\(displayText)")
+        }
+        .onChange(of: isEditing) { _, editing in
+            if !editing && !didResolveCurrentEdit {
+                finishEdit(cancelled: false, trigger: "save_button")
+            }
         }
     }
 }

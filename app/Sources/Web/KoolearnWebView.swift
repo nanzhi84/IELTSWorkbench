@@ -215,8 +215,9 @@ public final class KoolearnWebController: ObservableObject {
         static let quickHighlight = "ieltsWorkbenchQuickHighlight"
         static let mediaDiscovered = "ieltsWorkbenchMediaDiscovered"
         static let loginState = "ieltsWorkbenchLoginState"
+        static let practiceActivity = "ieltsWorkbenchPracticeActivity"
         static let allNames = [
-            autoCapture, selection, quickSaveSelection, quickHighlight, mediaDiscovered, loginState,
+            autoCapture, selection, quickSaveSelection, quickHighlight, mediaDiscovered, loginState, practiceActivity,
         ]
     }
 
@@ -648,9 +649,39 @@ public final class KoolearnWebController: ObservableObject {
         let next = Self.clampZoom(target)
         if abs(next - pageZoom) > 1e-6 { pageZoom = next }
     }
-    public func zoomIn() { setZoom(pageZoom + 0.1) }
-    public func zoomOut() { setZoom(pageZoom - 0.1) }
-    public func resetZoom() { setZoom(1.0) }
+    private func applyZoomAction(_ target: Double, controlId: String, trigger: String, keyCombo: String? = nil) {
+        let fromZoom = pageZoom
+        setZoom(target)
+        let toZoom = pageZoom
+        var meta: [String: String] = [
+            "from_zoom": String(format: "%.2f", fromZoom),
+            "to_zoom": String(format: "%.2f", toZoom),
+            "changed": abs(toZoom - fromZoom) > 1e-6 ? "true" : "false",
+            "trigger": trigger,
+        ]
+        if let keyCombo, !keyCombo.isEmpty { meta["key_combo"] = keyCombo }
+        observabilityRecorder?.recordClick(
+            controlId: controlId,
+            surface: "practice.web",
+            source: "native",
+            eventType: trigger == "shortcut" ? .hotkeyAction : .uiClick,
+            entityType: "practice_zoom",
+            entityId: controlId,
+            meta: meta
+        )
+    }
+    public func zoomIn() { applyZoomAction(pageZoom + 0.1, controlId: "zoom_in", trigger: "control") }
+    public func zoomOut() { applyZoomAction(pageZoom - 0.1, controlId: "zoom_out", trigger: "control") }
+    public func resetZoom() { applyZoomAction(1.0, controlId: "zoom_reset", trigger: "control") }
+    public func performZoomIn(trigger: String, keyCombo: String? = nil) {
+        applyZoomAction(pageZoom + 0.1, controlId: "zoom_in", trigger: trigger, keyCombo: keyCombo)
+    }
+    public func performZoomOut(trigger: String, keyCombo: String? = nil) {
+        applyZoomAction(pageZoom - 0.1, controlId: "zoom_out", trigger: trigger, keyCombo: keyCombo)
+    }
+    public func performResetZoom(trigger: String, keyCombo: String? = nil) {
+        applyZoomAction(1.0, controlId: "zoom_reset", trigger: trigger, keyCombo: keyCombo)
+    }
 
     private func syncPureModeSetting(_ enabled: Bool) {
         selectionState.updatePureMode(enabled)
@@ -748,6 +779,7 @@ public final class KoolearnWebController: ObservableObject {
     public func trimTransientMemoryOnLeave() {
         cancelSurfaceLeaveMemoryTrim()
         guard !isPracticeSurfaceVisible, webView != nil else { return }
+        flushPracticeActivityInWebView()
         scheduleManagedTask(.surfaceLeaveTrim) { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, let self, !self.isPracticeSurfaceVisible,
@@ -814,6 +846,7 @@ public final class KoolearnWebController: ObservableObject {
         cancelManagedTask(.loginState)
         cancelManagedTask(.cookieRecheck)
         guard let wv = webView else { return }
+        flushPracticeActivityInWebView()
         wv.pauseAllMediaPlayback(completionHandler: nil)
         guard !wv.isHidden else { return }
         if !isWindowVisible || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { return wv.isHidden = true }
@@ -982,6 +1015,7 @@ public final class KoolearnWebController: ObservableObject {
         observations.forEach { $0.invalidate() }
         observations.removeAll()
         if let wv = webView {
+            flushPracticeActivityInWebView()
             wv.pauseAllMediaPlayback(completionHandler: nil)
             wv.stopLoading()
             WebViewTeardownBox.detachHandlers(from: wv, messageNames: ScriptMessageName.allNames, cookieObserver: cookieObserver)
@@ -1096,29 +1130,48 @@ public final class KoolearnWebController: ObservableObject {
         webView?.evaluateJavaScript(js, completionHandler: nil)
     }
 
-    public func highlightCurrentSelection(fallbackDraft: SelectionClipDraft? = nil) {
-        invokeHighlight("highlightCurrentSelection", fallback: fallbackDraft ?? activeSelectionClip, action: "add")
-    }
-    public func removeHighlightsInCurrentSelection(fallbackDraft: SelectionClipDraft? = nil) {
-        invokeHighlight("removeHighlightsInCurrentSelection", fallback: fallbackDraft ?? activeSelectionClip, action: "remove")
-    }
-    internal func clearPageHighlights() {
-        invokeHighlight("clearPageHighlights", fallback: nil, action: "clear", includeArg: false)
+    public func flushPracticeActivityInWebView() {
+        guard let webView else { return }
+        webView.evaluateJavaScript(Self.bridgeInvokeJS("flushPracticeActivity"), completionHandler: nil)
     }
 
-    private func invokeHighlight(_ method: String, fallback: SelectionClipDraft?, action: String, includeArg: Bool = true) {
+    public func highlightCurrentSelection(fallbackDraft: SelectionClipDraft? = nil) {
+        invokeHighlight("highlightCurrentSelection", fallback: fallbackDraft ?? activeSelectionClip, action: "add", trigger: "selection_popover")
+    }
+    public func removeHighlightsInCurrentSelection(fallbackDraft: SelectionClipDraft? = nil) {
+        invokeHighlight("removeHighlightsInCurrentSelection", fallback: fallbackDraft ?? activeSelectionClip, action: "remove", trigger: "selection_popover")
+    }
+    internal func clearPageHighlights() {
+        invokeHighlight("clearPageHighlights", fallback: nil, action: "clear", includeArg: false, trigger: "context_menu")
+    }
+    fileprivate func highlightCurrentSelectionFromContextMenu() {
+        invokeHighlight("highlightCurrentSelection", fallback: activeSelectionClip, action: "add", trigger: "context_menu")
+    }
+    fileprivate func removeHighlightsFromContextMenu() {
+        invokeHighlight("removeHighlightsInCurrentSelection", fallback: activeSelectionClip, action: "remove", trigger: "context_menu")
+    }
+
+    private func invokeHighlight(
+        _ method: String, fallback: SelectionClipDraft?, action: String, includeArg: Bool = true, trigger: String = "control"
+    ) {
         guard let webView else { return }
-        let args = includeArg ? [Self.highlightFallbackJSONLiteral(from: fallback)] : []
+        let draftSnapshot = fallback
+        let args = includeArg ? [Self.highlightFallbackJSONLiteral(from: draftSnapshot)] : []
         let missing = #"JSON.stringify({ ok: false, action: "none", reason: "bridge_unavailable" })"#
         let script = Self.bridgeInvokeJS(method, args: args, returnExpr: "JSON.stringify(r)", missingReturn: missing)
         activeSelectionClip = nil
         evalJS(script, in: webView) { this, _, result, error in
             guard error == nil, let jsonStr = result as? String, let dict = WebSharedJSON.decodeDict(from: jsonStr) else {
                 let reason = error != nil ? "eval_error" : "invalid_result"
+                this.recordHighlightActionObservability(
+                    action: action, ok: false, reason: reason, count: this.selectionState.pageHighlightCount,
+                    selectedText: draftSnapshot?.selectedText ?? "", contextSentence: draftSnapshot?.contextSentence ?? "",
+                    trigger: trigger
+                )
                 this.onHighlightActionFailed?(Self.highlightFailureMessage(reason: reason, action: action))
                 return
             }
-            this.applyHighlightActionResult(dict, requestedAction: action)
+            this.applyHighlightActionResult(dict, requestedAction: action, fallbackDraft: draftSnapshot, trigger: trigger)
         }
     }
 
@@ -1138,14 +1191,70 @@ public final class KoolearnWebController: ObservableObject {
         return action == "remove" ? "未能取消高亮，请重新划选" : (action == "clear" ? "未能清除本页高亮，请重试" : "当前选区无法高亮，请重新划选")
     }
 
-    private func applyHighlightActionResult(_ dict: [String: Any], requestedAction: String? = nil) {
+    private func recordHighlightActionObservability(
+        action: String, ok: Bool, reason: String, count: Int,
+        selectedText: String, contextSentence: String, trigger: String
+    ) {
+        guard let recorder = observabilityRecorder else { return }
+        let resolvedAction = action.webLowerTrimmed.isEmpty ? "unknown" : action.webLowerTrimmed
+        let cappedText = ObsSanitizer.capLearningContent(selectedText.webTrimmed, maxLength: 500)
+        let cappedContext = ObsSanitizer.capLearningContent(contextSentence.webTrimmed, maxLength: 500)
+        let resolvedURL = webView?.url ?? currentURL
+        let hp = Self.hostPath(for: resolvedURL)
+        var meta: [String: String] = [
+            "action": resolvedAction,
+            "ok": ok ? "true" : "false",
+            "count": "\(count)",
+            "trigger": trigger,
+        ]
+        if !ok && !reason.isEmpty { meta["reason"] = ObsSanitizer.capLearningContent(reason, maxLength: 64) }
+        if !hp.combined.isEmpty { meta["host_path"] = hp.combined }
+        if let resolvedURL { meta["url"] = ObsSanitizer.sanitizeURL(resolvedURL.absoluteString) }
+        if !cappedContext.isEmpty { meta["context_sentence"] = cappedContext }
+        recorder.recordClick(
+            controlId: "web_highlight_\(resolvedAction)",
+            surface: "practice.web",
+            source: "native",
+            eventType: trigger == "web_shortcut" ? .hotkeyAction : .uiClick,
+            entityType: "web_highlight",
+            entityId: resolvedAction,
+            meta: meta
+        )
+        recorder.recordInputEvent(
+            surface: "practice.web",
+            fieldName: "web_highlight",
+            action: resolvedAction,
+            contentText: cappedText,
+            previousText: nil,
+            source: "native",
+            entityType: "web_highlight",
+            entityId: hp.combined,
+            trigger: trigger,
+            outcome: ok ? "ok" : (reason.isEmpty ? "failed" : reason),
+            meta: meta
+        )
+    }
+
+    private func applyHighlightActionResult(
+        _ dict: [String: Any], requestedAction: String? = nil,
+        fallbackDraft: SelectionClipDraft? = nil, trigger: String = "control"
+    ) {
         if let count = WebSharedJSON.intValue(dict["count"]) { selectionState.updatePageHighlightCount(count) }
-        guard (dict["ok"] as? Bool) == true else {
-            let reason = (dict["reason"] as? String) ?? ""
+        let ok = (dict["ok"] as? Bool) == true
+        let rawAction = (dict["action"] as? String)?.webLowerTrimmed ?? ""
+        let resolvedAction = (!rawAction.isEmpty && rawAction != "none") ? rawAction : (requestedAction ?? "unknown")
+        let reason = (dict["reason"] as? String)?.webTrimmed ?? ""
+        let selectedText = (dict["selected_text"] as? String)?.webTrimmed ?? fallbackDraft?.selectedText ?? ""
+        let contextSentence = (dict["context_sentence"] as? String)?.webTrimmed ?? fallbackDraft?.contextSentence ?? ""
+        recordHighlightActionObservability(
+            action: resolvedAction, ok: ok, reason: reason, count: selectionState.pageHighlightCount,
+            selectedText: selectedText, contextSentence: contextSentence, trigger: trigger
+        )
+        guard ok else {
             onHighlightActionFailed?(Self.highlightFailureMessage(reason: reason, action: requestedAction))
             return
         }
-        if let msg = ["added": "已高亮", "removed": "已取消高亮", "cleared": "已清除高亮"][(dict["action"] as? String) ?? ""] {
+        if let msg = ["added": "已高亮", "removed": "已取消高亮", "cleared": "已清除高亮"][rawAction] {
             onHighlightStatusChanged?(msg)
         }
     }
@@ -1710,7 +1819,7 @@ public final class KoolearnWebController: ObservableObject {
             return isAllowedAuthSignalHost(host)
         case ScriptMessageName.autoCapture, ScriptMessageName.selection,
              ScriptMessageName.quickSaveSelection, ScriptMessageName.quickHighlight,
-             ScriptMessageName.mediaDiscovered:
+             ScriptMessageName.mediaDiscovered, ScriptMessageName.practiceActivity:
             return isAllowedPracticeHost(host)
         default:
             return false
@@ -1746,10 +1855,14 @@ public final class KoolearnWebController: ObservableObject {
             emitQuickSaveSelection((body as? [String: Any]).flatMap(parseSelectionClipDraft(from:)))
         case ScriptMessageName.quickHighlight:
             guard isPureModeEnabled else { return true }
+            let priorDraft = activeSelectionClip
             activeSelectionClip = nil
-            if let dict = body as? [String: Any] { applyHighlightActionResult(dict, requestedAction: nil) }
+            if let dict = body as? [String: Any] {
+                applyHighlightActionResult(dict, requestedAction: nil, fallbackDraft: priorDraft, trigger: "web_shortcut")
+            }
         case ScriptMessageName.mediaDiscovered: handleMediaDiscoveredMessage(body)
         case ScriptMessageName.loginState: handleLoginStateMessage(body)
+        case ScriptMessageName.practiceActivity: handlePracticeActivityMessage(body)
         default: return false
         }
         return true
@@ -1775,6 +1888,374 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     public func receiveAutoCaptureMessage(_ body: Any) { handleAutoCaptureMessage(body) }
+
+    public func receivePracticeActivityMessage(_ body: Any) { handlePracticeActivityMessage(body) }
+
+    nonisolated private static let blockedActivityPathTokens: [String] = [
+        "login", "sso", "signin", "auth", "register", "logout",
+        "account", "user", "pay", "vip", "order", "checkout",
+    ]
+    nonisolated private static let maxPracticeActivityBatchSize = 32
+    nonisolated private static let allowedPracticeActivitySkills: Set<String> = [
+        "listening", "reading", "writing", "speaking", "mock", "practice",
+    ]
+
+    nonisolated private static func hasBlockedActivityPath(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        if blockedActivityPathTokens.contains(where: { lower.contains($0) }) { return true }
+        if let decoded = path.removingPercentEncoding?.lowercased(), decoded != lower {
+            return blockedActivityPathTokens.contains(where: { decoded.contains($0) })
+        }
+        return false
+    }
+
+    nonisolated public static func isAllowedPracticeActivityURL(_ rawURL: String) -> Bool {
+        let trimmed = rawURL.webTrimmed
+        guard !trimmed.isEmpty, let url = URL(string: trimmed) else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host, isAllowedPracticeHost(host) else { return false }
+        return !hasBlockedActivityPath(url.path)
+    }
+
+    nonisolated private static func normalizedActivitySkill(_ raw: String) -> String {
+        let lower = raw.webLowerTrimmed
+        return allowedPracticeActivitySkills.contains(lower) ? lower : "practice"
+    }
+
+    nonisolated private static func resolveWebClickControlId(
+        targetId: String, classPrefix: String, role: String, tag: String, qNum: Int?
+    ) -> String {
+        if !targetId.isEmpty { return ObsSanitizer.capLearningContent(targetId, maxLength: 96) }
+        if let qNum, qNum > 0 { return "q_\(qNum)" }
+        if !classPrefix.isEmpty { return ObsSanitizer.capLearningContent(classPrefix, maxLength: 96) }
+        if !role.isEmpty { return ObsSanitizer.capLearningContent(role, maxLength: 64) }
+        if !tag.isEmpty { return ObsSanitizer.capLearningContent(tag, maxLength: 32) }
+        return "web_element"
+    }
+
+    nonisolated private static func activityTimestampISO(from rawMs: Any?) -> String? {
+        guard let ms = WebSharedJSON.doubleValue(rawMs), ms.isFinite, ms > 1_000_000_000_000 else { return nil }
+        return ObsTimestamp.formatISO8601(Date(timeIntervalSince1970: ms / 1000.0))
+    }
+
+    nonisolated private static func mapWebAudioAction(_ raw: String) -> ObsAudioEventAction? {
+        switch raw.webLowerTrimmed {
+        case "play": return .play
+        case "pause": return .pause
+        case "seeking", "seeked", "seek": return .seek
+        case "ratechange", "rate_change": return .rateChange
+        case "ended", "complete": return .complete
+        default: return nil
+        }
+    }
+
+    nonisolated private static func sanitizedActivityMetaJSON(_ meta: [String: String]) -> String? {
+        guard !meta.isEmpty else { return nil }
+        return ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(meta))
+    }
+
+    private func handlePracticeActivityMessage(_ body: Any) {
+        guard let recorder = observabilityRecorder,
+              let envelope = WebSharedJSON.decodeDict(from: body),
+              WebSharedJSON.intValue(envelope["schema_version"]) == 1,
+              let rawEvents = envelope["events"] as? [[String: Any]], !rawEvents.isEmpty
+        else { return }
+
+        let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
+        for event in rawEvents.prefix(Self.maxPracticeActivityBatchSize) {
+            let kind = (event["kind"] as? String)?.webLowerTrimmed ?? ""
+            guard !kind.isEmpty else { continue }
+            let rawRouteURL = ((event["route_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackURL
+            guard Self.isAllowedPracticeActivityURL(rawRouteURL) else { continue }
+
+            let safeRouteURL = ObsSanitizer.sanitizeURL(rawRouteURL)
+            let skill = Self.normalizedActivitySkill((event["skill"] as? String) ?? "")
+            let surface = "koolearn.\(skill)"
+            let entityType = "koolearn_\(skill)"
+            let passageKey = ObsSanitizer.capLearningContent(((event["passage_key"] as? String)?.webTrimmed ?? ""), maxLength: 160)
+            let entityIdRaw = ObsSanitizer.capLearningContent(((event["entity_id"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+            let resultId = ObsSanitizer.capLearningContent(((event["result_id"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+            let isTrusted = (event["is_trusted"] as? Bool) ?? true
+            let resolvedEntityId: String? = !entityIdRaw.isEmpty ? entityIdRaw : (!passageKey.isEmpty ? passageKey : nil)
+            let ts = Self.activityTimestampISO(from: event["ts_ms"])
+            let target = event["target"] as? [String: Any] ?? [:]
+            let payload = event["payload"] as? [String: Any] ?? [:]
+
+            let tag = ObsSanitizer.capLearningContent(((target["tag"] as? String)?.webLowerTrimmed ?? ""), maxLength: 32)
+            let role = ObsSanitizer.capLearningContent(((target["role"] as? String)?.webLowerTrimmed ?? ""), maxLength: 32)
+            let targetId = ObsSanitizer.capLearningContent(((target["id"] as? String)?.webTrimmed ?? ""), maxLength: 80)
+            let qNum = WebSharedJSON.intValue(target["q_num"])
+            let classPrefix = ObsSanitizer.capLearningContent(((target["class_prefix"] as? String)?.webTrimmed ?? ""), maxLength: 96)
+            let label = ObsSanitizer.capLearningContent(((target["label"] as? String)?.webTrimmed ?? ""), maxLength: 120)
+
+            var meta: [String: String] = ["route_url": safeRouteURL]
+            if !passageKey.isEmpty { meta["passage_key"] = passageKey }
+            if !resultId.isEmpty { meta["result_id"] = resultId }
+            if let qNum, qNum > 0 { meta["q_num"] = "\(qNum)" }
+            if !tag.isEmpty { meta["tag"] = tag }
+            if !role.isEmpty { meta["role"] = role }
+            if !targetId.isEmpty { meta["target_id"] = targetId }
+            if !classPrefix.isEmpty { meta["class_prefix"] = classPrefix }
+            if !label.isEmpty { meta["label"] = label }
+            if !isTrusted { meta["is_trusted"] = "false" }
+
+            switch kind {
+            case "web_click":
+                let controlId = Self.resolveWebClickControlId(
+                    targetId: targetId, classPrefix: classPrefix, role: role, tag: tag, qNum: qNum
+                )
+                if let href = (payload["href"] as? String)?.webTrimmed, !href.isEmpty {
+                    meta["href"] = ObsSanitizer.sanitizeURL(href)
+                }
+                if let inputType = (payload["input_type"] as? String)?.webLowerTrimmed, !inputType.isEmpty {
+                    meta["input_type"] = ObsSanitizer.capLearningContent(inputType, maxLength: 32)
+                }
+                recorder.recordClick(
+                    controlId: controlId,
+                    surface: surface,
+                    source: "koolearn_web",
+                    eventType: .webClick,
+                    entityType: entityType,
+                    entityId: resolvedEntityId,
+                    meta: meta,
+                    ts: ts
+                )
+
+            case "web_route":
+                let rawNext = ((payload["next_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? rawRouteURL
+                guard Self.isAllowedPracticeActivityURL(rawNext) else { continue }
+                let safeNext = ObsSanitizer.sanitizeURL(rawNext)
+                meta["next_url"] = safeNext
+                if let rawPrev = (payload["prev_url"] as? String)?.webTrimmed,
+                   !rawPrev.isEmpty, Self.isAllowedPracticeActivityURL(rawPrev) {
+                    meta["prev_url"] = ObsSanitizer.sanitizeURL(rawPrev)
+                }
+                if let trigger = (payload["trigger"] as? String)?.webTrimmed, !trigger.isEmpty {
+                    meta["trigger"] = ObsSanitizer.capLearningContent(trigger, maxLength: 48)
+                }
+                recorder.recordUIEvent(
+                    type: .webRoute,
+                    entityType: entityType,
+                    entityId: resolvedEntityId ?? safeNext,
+                    meta: meta,
+                    ts: ts,
+                    source: "koolearn_web",
+                    surface: surface,
+                    controlId: "route_change"
+                )
+
+            case "web_input_commit":
+                let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
+                let prevValue = (payload["prev_value"] as? String).map { ObsSanitizer.capLearningContent($0, maxLength: 500) }
+                let fieldKey = ObsSanitizer.capLearningContent(((payload["field_key"] as? String)?.webTrimmed ?? ""), maxLength: 120)
+                let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "commit"), maxLength: 48)
+                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+                if !fieldKey.isEmpty { meta["field_key"] = fieldKey }
+                recorder.recordInputEvent(ObsInputEventDraft(
+                    ts: ts ?? "",
+                    source: "koolearn_web",
+                    surface: surface,
+                    fieldName: "web_input_commit",
+                    action: "commit",
+                    entityType: entityType,
+                    entityId: resolvedEntityId ?? fieldKey,
+                    trigger: trigger,
+                    contentText: value,
+                    previousText: prevValue,
+                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
+                    outcome: "committed",
+                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                ))
+
+            case "web_option_select":
+                let value = ObsSanitizer.capLearningContent((payload["value"] as? String) ?? "", maxLength: 500)
+                let fieldKey = ObsSanitizer.capLearningContent(((payload["field_key"] as? String)?.webTrimmed ?? ""), maxLength: 120)
+                let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "select"), maxLength: 48)
+                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+                if !fieldKey.isEmpty { meta["field_key"] = fieldKey }
+                if let checked = payload["checked"] as? Bool { meta["checked"] = checked ? "true" : "false" }
+                recorder.recordInputEvent(ObsInputEventDraft(
+                    ts: ts ?? "",
+                    source: "koolearn_web",
+                    surface: surface,
+                    fieldName: "web_option_select",
+                    action: "select",
+                    entityType: entityType,
+                    entityId: resolvedEntityId ?? fieldKey,
+                    trigger: trigger,
+                    contentText: value,
+                    previousText: nil,
+                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
+                    outcome: "selected",
+                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                ))
+
+            case "web_draft_snapshot":
+                let essayText = ObsSanitizer.capLearningContent(
+                    (payload["essay_text"] as? String) ?? "", maxLength: ObsSanitizer.maxInputContentLength
+                )
+                let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+                let trigger = ObsSanitizer.capLearningContent(((payload["trigger"] as? String)?.webTrimmed ?? "snapshot"), maxLength: 48)
+                if let taskType = (payload["task_type"] as? String)?.webTrimmed, !taskType.isEmpty {
+                    meta["task_type"] = ObsSanitizer.capLearningContent(taskType, maxLength: 32)
+                }
+                if let wordCount = WebSharedJSON.intValue(payload["word_count"]) { meta["word_count"] = "\(wordCount)" }
+                if let charCount = WebSharedJSON.intValue(payload["char_count"]) { meta["char_count"] = "\(charCount)" }
+                if let charDelta = WebSharedJSON.intValue(payload["char_delta"]) { meta["char_delta"] = "\(charDelta)" }
+                recorder.recordInputEvent(ObsInputEventDraft(
+                    ts: ts ?? "",
+                    source: "koolearn_web",
+                    surface: surface,
+                    fieldName: "web_draft_snapshot",
+                    action: "draft_snapshot",
+                    entityType: entityType,
+                    entityId: resolvedEntityId ?? "",
+                    trigger: trigger,
+                    contentText: essayText,
+                    previousText: nil,
+                    contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(essayText),
+                    outcome: "captured",
+                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                ))
+
+            case "web_submit":
+                let endpoint = ObsSanitizer.capLearningContent(((payload["endpoint"] as? String)?.webTrimmed ?? "submit"), maxLength: 160)
+                let method = ObsSanitizer.capLearningContent(((payload["method"] as? String)?.webTrimmed ?? ""), maxLength: 16)
+                let httpStatus = WebSharedJSON.intValue(payload["http_status"])
+                let bizStatus = WebSharedJSON.stringValue(payload["biz_status"])
+                    .map { ObsSanitizer.capLearningContent($0.webTrimmed, maxLength: 48) } ?? ""
+                let questionCode = ObsSanitizer.capLearningContent(((payload["question_code"] as? String)?.webTrimmed ?? ""), maxLength: 120)
+                let rawEssay = (payload["essay_text"] as? String) ?? ""
+                let rawAnswer = (payload["submitted_answer"] as? String) ?? ""
+                let durationSec = WebSharedJSON.doubleValue(payload["duration_sec"])
+                let isFormal = (payload["is_formal"] as? Bool) ?? true
+
+                meta["endpoint"] = endpoint
+                meta["is_formal"] = isFormal ? "true" : "false"
+                if !method.isEmpty { meta["method"] = method }
+                if let httpStatus { meta["http_status"] = "\(httpStatus)" }
+                if !bizStatus.isEmpty { meta["biz_status"] = bizStatus }
+                if !questionCode.isEmpty { meta["question_code"] = questionCode }
+                if let durationSec, durationSec.isFinite, durationSec >= 0 {
+                    meta["duration_sec"] = String(format: "%.2f", durationSec)
+                }
+
+                let submitEntityId = resolvedEntityId ?? (!questionCode.isEmpty ? questionCode : endpoint)
+                recorder.recordUIEvent(
+                    type: .webSubmit,
+                    entityType: entityType,
+                    entityId: submitEntityId,
+                    meta: meta,
+                    ts: ts,
+                    source: "koolearn_web",
+                    surface: surface,
+                    controlId: endpoint
+                )
+
+                if !rawEssay.isEmpty || !rawAnswer.isEmpty {
+                    let contentText: String
+                    if !rawEssay.isEmpty {
+                        contentText = ObsSanitizer.capLearningContent(rawEssay, maxLength: ObsSanitizer.maxInputContentLength)
+                    } else {
+                        contentText = ObsSanitizer.capLearningContent(rawAnswer, maxLength: 2_000)
+                    }
+                    let outcome = httpStatus.map { (200...299).contains($0) ? "http_\($0)" : "http_err_\($0)" } ?? "submitted"
+                    let jsHash = ObsSanitizer.capLearningContent(((payload["content_hash"] as? String)?.webTrimmed ?? ""), maxLength: 128)
+                    recorder.recordInputEvent(ObsInputEventDraft(
+                        ts: ts ?? "",
+                        source: "koolearn_web",
+                        surface: surface,
+                        fieldName: "web_submit",
+                        action: isFormal ? "submit" : "draft_snapshot",
+                        entityType: entityType,
+                        entityId: submitEntityId,
+                        trigger: endpoint,
+                        contentText: contentText,
+                        previousText: nil,
+                        contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(contentText),
+                        outcome: outcome,
+                        metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                    ))
+                }
+
+            case "web_audio":
+                let rawAction = (payload["action"] as? String)?.webLowerTrimmed ?? ""
+                guard let mappedAction = Self.mapWebAudioAction(rawAction) else { continue }
+                let startSec = WebSharedJSON.doubleValue(payload["start_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                let endSec = WebSharedJSON.doubleValue(payload["end_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+                let durationSec = WebSharedJSON.doubleValue(payload["duration_sec"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+                let rate = WebSharedJSON.doubleValue(payload["playback_rate"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+                let srcHash = ObsSanitizer.capLearningContent(((payload["src_hash"] as? String)?.webTrimmed ?? ""), maxLength: 64)
+                let numericEntityId = Int64(entityIdRaw) ?? 0
+                if !srcHash.isEmpty { meta["src_hash"] = srcHash }
+                if !rawAction.isEmpty { meta["web_action"] = rawAction }
+                let endReason = (mappedAction == .pause || mappedAction == .complete || mappedAction == .seek) ? rawAction : ""
+
+                recorder.recordAudioEvent(
+                    action: mappedAction,
+                    playSessionId: srcHash,
+                    source: "koolearn_web",
+                    skill: skill,
+                    barSurface: "koolearn_web_audio",
+                    entityType: "koolearn_web",
+                    entityId: numericEntityId,
+                    trackKind: "web_audio",
+                    fromSec: startSec,
+                    toSec: endSec,
+                    trackDurationSec: durationSec,
+                    toRate: rate,
+                    trigger: rawAction,
+                    endReason: endReason,
+                    meta: meta,
+                    ts: ts
+                )
+                if let startSec, let endSec, endSec > startSec {
+                    _ = recorder.recordAudioSpan(ObsAudioPlaySpanDraft(
+                        ts: ts ?? "",
+                        logId: 0,
+                        partIndex: 0,
+                        startSec: startSec,
+                        endSec: endSec,
+                        playbackRate: rate ?? 1.0,
+                        trigger: "web:\(rawAction)",
+                        skill: skill,
+                        entityType: "koolearn_web",
+                        entityId: numericEntityId,
+                        barSurface: "koolearn_web_audio",
+                        trackKind: "web_audio",
+                        playSessionId: srcHash,
+                        trackDurationSec: durationSec,
+                        endReason: rawAction
+                    ))
+                }
+
+            default:
+                continue
+            }
+        }
+    }
+
+    fileprivate func recordWebContextMenuEvent(
+        action: String, itemId: String, itemTitle: String? = nil, meta extra: [String: String] = [:]
+    ) {
+        guard let recorder = observabilityRecorder else { return }
+        var meta = extra
+        meta["action"] = action
+        meta["item_id"] = itemId
+        if let itemTitle, !itemTitle.webTrimmed.isEmpty {
+            meta["item_title"] = ObsSanitizer.capLearningContent(itemTitle.webTrimmed, maxLength: 120)
+        }
+        let hp = Self.hostPath(for: webView?.url ?? currentURL)
+        if !hp.combined.isEmpty { meta["host_path"] = hp.combined }
+        recorder.recordClick(
+            controlId: itemId == "webview_context_menu" ? "webview_context_menu" : "webview_context_menu.\(itemId)",
+            surface: "practice.web",
+            source: "native",
+            eventType: .menuAction,
+            entityType: "webview_context_menu",
+            entityId: itemId,
+            meta: meta
+        )
+    }
 
     private static func hostPath(for url: URL?) -> (host: String, path: String, combined: String) {
         let host = url?.host?.lowercased() ?? ""
@@ -3170,9 +3651,48 @@ private final class WeakCookieStoreObserver: NSObject, WKHTTPCookieStoreObserver
     func cookiesDidChange(in cookieStore: WKHTTPCookieStore) { controller?.handleCookiesDidChange() }
 }
 
+private final class WebContextMenuCopyProxy: NSObject, NSMenuItemValidation {
+    weak var controller: KoolearnWebController?
+    private weak var originalTarget: AnyObject?
+    private var originalAction: Selector?
+
+    func wrap(_ item: NSMenuItem, controller: KoolearnWebController) {
+        self.controller = controller
+        self.originalTarget = item.target
+        self.originalAction = item.action
+        item.target = self
+        item.action = #selector(handleCopyMenuItem(_:))
+    }
+
+    func reset() {
+        originalTarget = nil
+        originalAction = nil
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        true
+    }
+
+    @objc private func handleCopyMenuItem(_ sender: NSMenuItem) {
+        MainActor.assumeIsolated {
+            let target = originalTarget
+            let action = originalAction
+            sender.target = target
+            sender.action = action
+            controller?.recordWebContextMenuEvent(action: "select", itemId: "copy", itemTitle: sender.title)
+            if let action {
+                NSApp.sendAction(action, to: target, from: sender)
+            } else {
+                NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: sender)
+            }
+        }
+    }
+}
+
 private final class KoolearnFocusWebView: WKWebView {
     private typealias LookupMenuPayload = (clickPoint: NSPoint, fallbackTerm: String?)
     weak var controller: KoolearnWebController?
+    private let copyProxy = WebContextMenuCopyProxy()
     private static let geistMenuFont: NSFont? = NSFont(name: "Geist-Regular", size: 14)
 
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -3191,9 +3711,14 @@ private final class KoolearnFocusWebView: WKWebView {
     override func willOpenMenu(_ menu: NSMenu, with event: NSEvent) {
         super.willOpenMenu(menu, with: event)
         guard let controller else { return }
+        copyProxy.reset()
         let clickPoint = convert(event.locationInWindow, from: nil)
         let selectionIds: Set<String> = ["WKMenuItemIdentifierCopy", "WKMenuItemIdentifierLookUp", "WKMenuItemIdentifierSearchWeb"]
         let hasWebKitSelectionItem = menu.items.contains { selectionIds.contains($0.identifier?.rawValue ?? "") }
+
+        for item in menu.items where item.identifier?.rawValue == "WKMenuItemIdentifierCopy" {
+            copyProxy.wrap(item, controller: controller)
+        }
 
         for idx in menu.items.indices.reversed() where menu.items[idx].identifier?.rawValue == "WKMenuItemIdentifierLookUp" {
             let item = menu.items[idx]
@@ -3205,10 +3730,23 @@ private final class KoolearnFocusWebView: WKWebView {
             menu.insertItem(replacement, at: idx)
         }
 
-        guard controller.isPureModeEnabled else { return }
-
         let hasSelection = controller.activeSelectionClip != nil || hasWebKitSelectionItem
         let hasHighlights = controller.selectionState.pageHighlightCount > 0
+        defer {
+            controller.recordWebContextMenuEvent(
+                action: "open",
+                itemId: "webview_context_menu",
+                meta: [
+                    "pure_mode": controller.isPureModeEnabled ? "true" : "false",
+                    "has_selection": hasSelection ? "true" : "false",
+                    "has_highlights": hasHighlights ? "true" : "false",
+                    "item_count": "\(menu.items.count)",
+                ]
+            )
+        }
+
+        guard controller.isPureModeEnabled else { return }
+
         guard hasSelection || hasHighlights else { return }
         var insertedIndex = 0
         func insert(_ title: String, _ action: Selector) {
@@ -3231,14 +3769,35 @@ private final class KoolearnFocusWebView: WKWebView {
 
     @objc private func handleLocalDictionaryLookUpMenuItem(_ sender: NSMenuItem) {
         let payload = sender.representedObject as? LookupMenuPayload
+        var extra: [String: String] = [:]
+        if let term = payload?.fallbackTerm?.webTrimmed, !term.isEmpty {
+            extra["term"] = ObsSanitizer.capLearningContent(term, maxLength: 120)
+        }
+        controller?.recordWebContextMenuEvent(action: "select", itemId: "lookup", itemTitle: sender.title, meta: extra)
         controller?.triggerLocalDictionaryLookupFromContextMenu(
             clickPoint: payload?.clickPoint ?? NSPoint(x: bounds.midX, y: bounds.midY), fallbackTerm: payload?.fallbackTerm
         )
     }
-    @objc private func handleQuickSaveSelectionMenuItem(_ sender: Any?) { controller?.triggerQuickSaveSelectionFromContextMenu() }
-    @objc private func handleHighlightSelectionMenuItem(_ sender: Any?) { controller?.highlightCurrentSelection() }
-    @objc private func handleRemoveHighlightMenuItem(_ sender: Any?) { controller?.removeHighlightsInCurrentSelection() }
-    @objc private func handleClearPageHighlightsMenuItem(_ sender: Any?) { controller?.clearPageHighlights() }
+    @objc private func handleQuickSaveSelectionMenuItem(_ sender: Any?) {
+        let title = (sender as? NSMenuItem)?.title ?? "收入词句"
+        controller?.recordWebContextMenuEvent(action: "select", itemId: "quick_save_clip", itemTitle: title)
+        controller?.triggerQuickSaveSelectionFromContextMenu()
+    }
+    @objc private func handleHighlightSelectionMenuItem(_ sender: Any?) {
+        let title = (sender as? NSMenuItem)?.title ?? "高亮"
+        controller?.recordWebContextMenuEvent(action: "select", itemId: "highlight_add", itemTitle: title)
+        controller?.highlightCurrentSelectionFromContextMenu()
+    }
+    @objc private func handleRemoveHighlightMenuItem(_ sender: Any?) {
+        let title = (sender as? NSMenuItem)?.title ?? "取消高亮"
+        controller?.recordWebContextMenuEvent(action: "select", itemId: "highlight_remove", itemTitle: title)
+        controller?.removeHighlightsFromContextMenu()
+    }
+    @objc private func handleClearPageHighlightsMenuItem(_ sender: Any?) {
+        let title = (sender as? NSMenuItem)?.title ?? "清除本页高亮"
+        controller?.recordWebContextMenuEvent(action: "select", itemId: "highlight_clear_page", itemTitle: title)
+        controller?.clearPageHighlights()
+    }
 }
 
 @MainActor

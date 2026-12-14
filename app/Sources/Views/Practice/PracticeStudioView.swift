@@ -35,6 +35,7 @@ public struct PracticeStudioView: View {
     @State private var hasDismissedLoginBanner = false
     @State private var inlineNotice: InlineNotice?
     @State private var inlineNoticeTask: Task<Void, Never>?
+    @State private var lifecycleToken: UInt64?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -65,11 +66,21 @@ public struct PracticeStudioView: View {
         VStack(spacing: 0) {
             PracticeToolbarView(
                 controller: controller,
+                observabilityRecorder: resolvedObservabilityRecorder,
                 isActive: isActive,
                 isCapturing: isCapturing,
                 onTabSelected: { captureRecoveryEvent = nil },
                 onTogglePureMode: handlePureModeToggle,
-                onTriggerCapture: { Task { await triggerCapture() } }
+                onTriggerCapture: {
+                    resolvedObservabilityRecorder?.recordClick(
+                        controlId: "practice_recapture",
+                        surface: "practice",
+                        entityType: "practice_capture",
+                        entityId: "manual_recapture",
+                        meta: ["trigger": "more_menu"]
+                    )
+                    Task { await triggerCapture() }
+                }
             )
             PracticeWebProcessRecoveryBar(controller: controller)
             PracticeLoginNoticeBar(
@@ -82,6 +93,12 @@ public struct PracticeStudioView: View {
                     onRetry: { handleRetryFailedAutoCapture(failureEvent) },
                     onSaveDiagnosticSnapshot: { Task { await saveDiagnosticSnapshotFromRecoveryBar(for: failureEvent) } },
                     onDismiss: {
+                        resolvedObservabilityRecorder?.recordClick(
+                            controlId: "capture_recovery_dismiss",
+                            surface: "practice",
+                            entityType: "capture_recovery",
+                            entityId: failureEvent.reason
+                        )
                         resolvedObservabilityRecorder?.recordErrorAndRecovery(
                             category: .capture, source: "practice_auto_capture", code: failureEvent.reason,
                             message: failureEvent.detail.dsNonEmpty ?? failureEvent.reason, recovery: .dismiss
@@ -114,12 +131,29 @@ public struct PracticeStudioView: View {
                         actionTitle: notice.actionTitle,
                         onAction: notice.onAction.map { handler in
                             {
+                                resolvedObservabilityRecorder?.recordClick(
+                                    controlId: "inline_notice_action",
+                                    surface: "practice",
+                                    entityType: "inline_notice",
+                                    entityId: notice.actionTitle ?? "action",
+                                    meta: ["kind": Self.inlineNoticeKindLabel(notice.kind)]
+                                )
                                 dismissInlineNotice()
                                 handler()
                             }
                         },
-                        onDismiss: notice.dismissible ? { dismissInlineNotice() } : nil
+                        onDismiss: notice.dismissible ? {
+                            resolvedObservabilityRecorder?.recordClick(
+                                controlId: "inline_notice_dismiss",
+                                surface: "practice",
+                                entityType: "inline_notice",
+                                entityId: "dismiss",
+                                meta: ["kind": Self.inlineNoticeKindLabel(notice.kind)]
+                            )
+                            dismissInlineNotice()
+                        } : nil
                     )
+                    .obsSkipAutoClick(true)
                     .padding(.top, DS.Space.s3)
                     .allowsHitTesting(notice.dismissible || notice.onAction != nil)
                     .transition(.move(edge: .top).combined(with: .opacity))
@@ -129,6 +163,7 @@ public struct PracticeStudioView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(DS.Color.canvas)
+        .obsScreen("practice")
         .environment(\.isIntentRevealActive, isActive)
         .onAppear { handleAppear() }
         .onChange(of: isActive) { oldActive, newActive in
@@ -138,7 +173,10 @@ public struct PracticeStudioView: View {
                 autoCapture.drainNextQueuedIfReady(delayNanoseconds: 0)
             } else {
                 LocalDictionaryPopoverPresenter.shared.dismiss()
-                if oldActive { controller.trimTransientMemoryOnLeave() }
+                if oldActive {
+                    controller.flushPracticeActivityInWebView()
+                    controller.trimTransientMemoryOnLeave()
+                }
             }
         }
         .onReceive(controller.$currentURL.dropFirst().removeDuplicates()) { newURL in
@@ -152,6 +190,11 @@ public struct PracticeStudioView: View {
             else if !autoCapture.isAwaitingSheetDismissal { autoCapture.finalizeExternalClear() }
         }
         .onDisappear {
+            controller.flushPracticeActivityInWebView()
+            if let token = lifecycleToken {
+                ObservabilityLifecycleBridge.shared.unregister(token)
+                lifecycleToken = nil
+            }
             controller.onAutoCaptureDetectedWithContext = nil
             controller.onAutoCaptureFailed = nil
             controller.onExplicitReload = nil
@@ -181,6 +224,16 @@ public struct PracticeStudioView: View {
             await MainActor.run { webController.configureGeistWebFont(base64: b64) }
         }
         controller.onPresentLocalDictionaryLookup = { LocalDictionaryPopoverPresenter.shared.present(term: $0, relativeTo: $1, of: $2) }
+        if let existingToken = lifecycleToken {
+            ObservabilityLifecycleBridge.shared.unregister(existingToken)
+        }
+        lifecycleToken = ObservabilityLifecycleBridge.shared.register(
+            onResignActive: { [weak webController] in webController?.flushPracticeActivityInWebView() },
+            onVisibilityChanged: { [weak webController] visible in
+                if !visible { webController?.flushPracticeActivityInWebView() }
+            },
+            onTerminate: { [weak webController] in webController?.flushPracticeActivityInWebView() }
+        )
         configureAutoCaptureCoordinator()
         syncPresentedSheetFromExternalDraft(presentedDraft)
     }
@@ -455,6 +508,14 @@ public struct PracticeStudioView: View {
             savedLogID: nil, targetTable: "raw_captures",
             attemptGroupIDOverride: runContext.attemptGroupID ?? failureEvent?.attemptGroupID
         )
+    }
+
+    private static func inlineNoticeKindLabel(_ kind: DSStatusPill.Kind) -> String {
+        switch kind {
+        case .info: "info"
+        case .success: "success"
+        case .error: "error"
+        }
     }
 
     @MainActor
@@ -1637,6 +1698,7 @@ private struct PracticeLoginNoticeBar: View {
                         )
                         controller.triggerLogin()
                     }
+                    .obsControlId("practice_login_notice_cta")
                     DSIconButton(.xmark, label: "暂时隐藏登录提示", tooltip: "隐藏", layout: .flushSlot) {
                         observabilityRecorder?.recordErrorAndRecovery(
                             category: .auth, source: "practice_auth", code: "auth_required",
@@ -1644,6 +1706,7 @@ private struct PracticeLoginNoticeBar: View {
                         )
                         isDismissed = true
                     }
+                    .obsControlId("practice_login_notice_dismiss")
                 }
             }
         }
@@ -1770,6 +1833,7 @@ private struct PracticeCaptureRecoveryBar: View {
     var body: some View {
         DSInlineBanner(message, icon: .warning) {
             DSTextButton("重试", isDisabled: isSavingSnapshot, tooltip: "重新识别当前页面的作答结果", action: onRetry)
+                .obsControlId("capture_recovery_retry")
             DSTextButton(
                 isSavingSnapshot ? "保存中" : "保存诊断快照",
                 muted: true,
@@ -1777,7 +1841,9 @@ private struct PracticeCaptureRecoveryBar: View {
                 tooltip: "将本页结构保存至本地以便排查，不会上传云端",
                 action: onSaveDiagnosticSnapshot
             )
+            .obsControlId("capture_recovery_snapshot")
             DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .flushSlot, action: onDismiss)
+                .obsSkipAutoClick(true)
         }
     }
 }
@@ -1828,6 +1894,7 @@ private struct PracticeWebProcessRecoveryBar: View {
 
 private struct PracticeToolbarView: View {
     @ObservedObject var controller: KoolearnWebController
+    let observabilityRecorder: ObservabilityRecorder?
     let isActive: Bool
     let isCapturing: Bool
     let onTabSelected: () -> Void
@@ -1853,10 +1920,13 @@ private struct PracticeToolbarView: View {
                 DSIconButton(.arrowLeft5, label: "后退", tooltip: "后退", layout: .flushSlot, isDisabled: !controller.canGoBack) {
                     controller.goBack()
                 }
+                .obsControlId("practice_back")
                 DSIconButton(.arrowRight5, label: "前进", tooltip: "前进", layout: .flushSlot, isDisabled: !controller.canGoForward) {
                     controller.goForward()
                 }
+                .obsControlId("practice_forward")
                 DSIconButton(.rotateRight, label: "刷新", tooltip: "刷新 ⌘R", layout: .flushSlot) { controller.reload() }
+                    .obsControlId("practice_reload")
             }
             .fixedSize()
         } center: {
@@ -1880,7 +1950,17 @@ private struct PracticeToolbarView: View {
                     alignment: .trailing, tooltip: "缩放、纯净模式与手动抓取", nodes: buildMoreMenuNodes
                 )
                 if controller.shouldShowLoginButton {
-                    DSTextButton("登录", flushRail: .trailing, tooltip: "登录新东方") { controller.triggerLogin() }.transition(.opacity)
+                    DSTextButton("登录", flushRail: .trailing, tooltip: "登录新东方") {
+                        (observabilityRecorder ?? controller.observabilityRecorder)?.recordClick(
+                            controlId: "practice_login",
+                            surface: "practice",
+                            entityType: "practice_toolbar",
+                            entityId: "login"
+                        )
+                        controller.triggerLogin()
+                    }
+                    .obsSkipAutoClick(true)
+                    .transition(.opacity)
                 }
             }
             .fixedSize()
@@ -1888,10 +1968,14 @@ private struct PracticeToolbarView: View {
         .background {
             if isActive {
                 ZStack {
-                    Button("") { if canZoomOut { controller.zoomOut() } }.keyboardShortcut("-", modifiers: .command)
-                    Button("") { if canZoomIn { controller.zoomIn() } }.keyboardShortcut("+", modifiers: .command)
-                    Button("") { if canZoomIn { controller.zoomIn() } }.keyboardShortcut("=", modifiers: .command)
-                    Button("") { controller.resetZoom() }.keyboardShortcut("0", modifiers: .command)
+                    Button("") { if canZoomOut { controller.performZoomOut(trigger: "shortcut", keyCombo: "cmd+-") } }
+                        .keyboardShortcut("-", modifiers: .command)
+                    Button("") { if canZoomIn { controller.performZoomIn(trigger: "shortcut", keyCombo: "cmd++") } }
+                        .keyboardShortcut("+", modifiers: .command)
+                    Button("") { if canZoomIn { controller.performZoomIn(trigger: "shortcut", keyCombo: "cmd+=") } }
+                        .keyboardShortcut("=", modifiers: .command)
+                    Button("") { controller.performResetZoom(trigger: "shortcut", keyCombo: "cmd+0") }
+                        .keyboardShortcut("0", modifiers: .command)
                 }
                 .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
             }
@@ -1904,15 +1988,18 @@ private struct PracticeToolbarView: View {
                 .submenu(id: "practice.zoom", title: "网页缩放", trailingText: "\(zoomPercentValue)%", children: [
                     .item(
                         id: "practice.zoom.out", title: "缩小", trailingText: "⌘−",
-                        isSelected: safeZoom < 0.99, isDisabled: !canZoomOut, action: controller.zoomOut
+                        isSelected: safeZoom < 0.99, isDisabled: !canZoomOut,
+                        action: { controller.performZoomOut(trigger: "more_menu") }
                     ),
                     .item(
                         id: "practice.zoom.in", title: "放大", trailingText: "⌘+",
-                        isSelected: safeZoom > 1.01, isDisabled: !canZoomIn, action: controller.zoomIn
+                        isSelected: safeZoom > 1.01, isDisabled: !canZoomIn,
+                        action: { controller.performZoomIn(trigger: "more_menu") }
                     ),
                     .toggle(
                         id: "practice.zoom.reset", title: "实际大小",
-                        isOn: abs(safeZoom - 1.0) <= 0.01, trailingText: "⌘0", action: controller.resetZoom
+                        isOn: abs(safeZoom - 1.0) <= 0.01, trailingText: "⌘0",
+                        action: { controller.performResetZoom(trigger: "more_menu") }
                     ),
                 ]),
             ]),

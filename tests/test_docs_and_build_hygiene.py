@@ -37,6 +37,7 @@ ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-koolearn-domain-purifier-and-c
 ADR_0003_DOC = REPO_ROOT / "docs" / "adr" / "0003-black-box-core-cli-verification.md"
 REF_INDEX_DOC = REPO_ROOT / "docs" / "reference" / "INDEX.md"
 SCHEMA_V13_DOC = REPO_ROOT / "docs" / "reference" / "schema-v13-canonical-identity-supplement.md"
+SCHEMA_V14_DOC = REPO_ROOT / "docs" / "reference" / "schema-v14-observability-supplement.md"
 
 
 class TestSchemaAndDocsAlignment:
@@ -52,10 +53,12 @@ class TestSchemaAndDocsAlignment:
         assert f"{table_count} 张表" in text
         assert f"{index_count} 条显式索引" in text
 
-        # Ensure stale v12.0 / 37-index assertions have been eliminated
+        # Ensure stale v12.0 / v13.0 version & index-count assertions have been eliminated
         assert "Schema v12.0" not in text
         assert "user_version = 1200" not in text
         assert "37 条显式索引" not in text
+        assert "user_version = 1300" not in text
+        assert "44 条显式索引" not in text
 
         # New Wave 1/Wave 2 verification & ops commands documented
         for required_token in (
@@ -69,25 +72,48 @@ class TestSchemaAndDocsAlignment:
         ):
             assert required_token in text, f"Missing {required_token!r} in build-and-verify.md"
 
-    def test_agy_workflow_doc_aligned_to_v13_and_documents_agy_lint(self) -> None:
+    def test_agy_workflow_doc_aligned_to_v14_and_documents_agy_lint(self) -> None:
         text = AGY_WORKFLOW_DOC.read_text(encoding="utf-8")
         assert f"Schema v{INIT_DB_MOD.SCHEMA_VERSION}" in text
         assert f"user_version = {INIT_DB_MOD.USER_VERSION}" in text
         assert "Schema v12.0" not in text
+        assert "user_version = 1300" not in text
         assert "ielts-cli agy-lint" in text
         assert "ielts-cli db-backup" in text
         assert "ielts-cli db-verify-backup" in text
+        assert "ielts-cli obs-inputs" in text
+        assert "ielts-cli obs-audio-events" in text
+        assert "ielts-cli speaking-takes" in text
 
-    def test_v13_reference_supplement_registered_in_index_and_adr_0003_amended(self) -> None:
+    def test_v13_and_v14_reference_supplements_registered_in_index_and_adr_0003_amended(self) -> None:
         assert SCHEMA_V13_DOC.is_file()
         v13_text = SCHEMA_V13_DOC.read_text(encoding="utf-8")
-        assert f"user_version = {INIT_DB_MOD.USER_VERSION}" in v13_text
-        assert f"{len(INIT_DB_MOD.INDEX_DEFINITIONS)} 条" in v13_text
+        assert "user_version = 1300" in v13_text
+        assert "44 条" in v13_text
         assert "canonical_test_key" in v13_text
         assert "attempt_status" in v13_text
 
+        assert SCHEMA_V14_DOC.is_file()
+        v14_text = SCHEMA_V14_DOC.read_text(encoding="utf-8")
+        assert f"user_version = {INIT_DB_MOD.USER_VERSION}" in v14_text
+        assert f"{len(INIT_DB_MOD.TABLE_SCHEMAS)} 张表" in v14_text
+        assert f"{len(INIT_DB_MOD.INDEX_DEFINITIONS)} 条" in v14_text
+        for required_token in (
+            "obs_input_events",
+            "obs_audio_events",
+            "speaking_audio_takes",
+            "无 TTL",
+            "ObsSanitizer",
+            "ieltsWorkbenchPracticeActivity",
+            "obs-inputs",
+            "obs-audio-events",
+            "speaking-takes",
+        ):
+            assert required_token in v14_text, f"Missing {required_token!r} in schema-v14-observability-supplement.md"
+
         index_text = REF_INDEX_DOC.read_text(encoding="utf-8")
         assert "schema-v13-canonical-identity-supplement.md" in index_text
+        assert "schema-v14-observability-supplement.md" in index_text
 
         adr3_text = ADR_0003_DOC.read_text(encoding="utf-8")
         assert "IELTSAppCore" in adr3_text

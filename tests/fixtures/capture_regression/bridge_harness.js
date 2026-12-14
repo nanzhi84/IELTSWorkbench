@@ -134,8 +134,30 @@ function descendantsOf(root) {
   return out;
 }
 
-function MockHTMLMediaElement() {}
-MockHTMLMediaElement.prototype.play = function play() { return Promise.resolve(); };
+function MockHTMLMediaElement() {
+  this._mediaListeners = {};
+  this.currentTime = 0;
+  this.duration = 120;
+  this.playbackRate = 1;
+  this.paused = true;
+}
+MockHTMLMediaElement.prototype.play = function play() { this.paused = false; return Promise.resolve(); };
+MockHTMLMediaElement.prototype.pause = function pause() { this.paused = true; };
+MockHTMLMediaElement.prototype.addEventListener = function addEventListener(type, fn) {
+  if (typeof fn !== "function") return;
+  this._mediaListeners ||= {};
+  (this._mediaListeners[type] ||= []).push(fn);
+};
+MockHTMLMediaElement.prototype.removeEventListener = function removeEventListener(type, fn) {
+  if (this._mediaListeners?.[type]) {
+    this._mediaListeners[type] = this._mediaListeners[type].filter((f) => f !== fn);
+  }
+};
+MockHTMLMediaElement.prototype.dispatchEvent = function dispatchEvent(evt) {
+  const type = evt?.type;
+  if (!type || !this._mediaListeners?.[type]) return;
+  for (const fn of this._mediaListeners[type].slice()) fn.call(this, Object.assign({ target: this, currentTarget: this }, evt));
+};
 Object.defineProperty(MockHTMLMediaElement.prototype, "src", {
   configurable: true,
   enumerable: true,
@@ -150,6 +172,11 @@ function MockAudio(src) {
     hadUndefinedArg: arguments.length > 0 && src === undefined,
     src: arguments.length > 0 ? String(src) : "",
   });
+  this._mediaListeners = {};
+  this.currentTime = 0;
+  this.duration = 120;
+  this.playbackRate = 1;
+  this.paused = true;
   this._src = arguments.length > 0 ? String(src) : "";
   this.currentSrc = this._src;
 }
@@ -157,7 +184,7 @@ MockAudio.prototype = Object.create(MockHTMLMediaElement.prototype);
 MockAudio.prototype.constructor = MockAudio;
 
 const TOKEN_REGEX =
-  /<(\/?)(body|h1|h2|h3|h4|div|section|article|span|p|li|ul|ol|header|main|nav|aside|textarea|input|button|a|table|thead|tbody|tr|td|th|img|audio|source|script|strong|em)\b([^>]*?)(\/?)>/gi;
+  /<(\/?)(body|h1|h2|h3|h4|div|section|article|span|p|li|ul|ol|header|main|nav|aside|form|label|select|option|textarea|input|button|a|table|thead|tbody|tr|td|th|img|audio|source|script|strong|em)\b([^>]*?)(\/?)>/gi;
 const VOID_TAGS = new Set(["IMG", "SOURCE", "INPUT"]);
 
 function extractElements(markup, rootBody) {
@@ -182,9 +209,14 @@ function extractElements(markup, rootBody) {
         isConnected: true,
         className: attrs["class"] || "",
         id: attrs["id"] || "",
+        name: attrs["name"] || "",
         alt: attrs["alt"] || "",
         type: attrs["type"] || "",
         href: attrs["href"] || "",
+        placeholder: attrs["placeholder"] || "",
+        autocomplete: attrs["autocomplete"] || "",
+        checked: "checked" in attrs && attrs["checked"] !== "false",
+        isContentEditable: attrs["contenteditable"] === "" || String(attrs["contenteditable"] || "").toLowerCase() === "true",
         parentElement: parent,
         parentNode: parent,
         children: [],
@@ -207,9 +239,10 @@ function extractElements(markup, rootBody) {
           return matchSelector(descendantsOf(this), sel);
         },
         closest(sel) {
+          const parts = String(sel || "").split(",").map((p) => p.trim()).filter(Boolean);
           let cur = this;
           while (cur) {
-            if (matchSingleSelector(cur, sel)) return cur;
+            if (parts.some((part) => matchSingleSelector(cur, part))) return cur;
             cur = cur.parentElement || null;
           }
           return null;
@@ -221,6 +254,11 @@ function extractElements(markup, rootBody) {
         get() { return this.children.length; },
       });
       if (tagName === "AUDIO") {
+        node._mediaListeners = {};
+        node.currentTime = 0;
+        node.duration = Number(attrs["data-duration"] || 120);
+        node.playbackRate = 1;
+        node.paused = true;
         node._src = attrs["src"] || "";
         node.currentSrc = attrs["src"] || "";
       } else {
@@ -600,6 +638,9 @@ function hostFetch(input) {
     Object.defineProperty(notFound, "url", { value: absUrl });
     return Promise.resolve(notFound);
   }
+  if (spec.rejectNetwork) {
+    return Promise.reject(new TypeError(spec.rejectMessage || "Simulated network error"));
+  }
   const contentType = spec.contentType || "application/json";
   const bodyTextOut = serializeBody(spec.responseBody);
   if (spec.deferBody) {
@@ -651,6 +692,13 @@ class HostXMLHttpRequest {
     transportStats.xhrCalls += 1;
     this._requestBody = body !== undefined ? body : null;
     const spec = dequeueResponse(this.responseURL);
+    if (spec?.rejectNetwork) {
+      this.status = 0;
+      this.readyState = 4;
+      this._emit("error");
+      this._emit("loadend");
+      return;
+    }
     const contentType = spec?.contentType || "application/json";
     const rawBody = spec ? serializeBody(spec.responseBody) : "Not Found";
     this._respHeaders = { "content-type": contentType };
@@ -671,6 +719,7 @@ const mediaDiscoveredMessages = [];
 const rawAutoCaptureMessages = [];
 const selectionEvents = [];
 const loginMessages = [];
+const practiceActivityMessages = [];
 let failNextCapturePostMessage = false;
 
 const messageHandlers = {};
@@ -719,6 +768,19 @@ if (config.enableSelectionHandlers) {
         handler: "quickSave",
         atMs: nowMs - startMs,
         message: msg === null ? null : safeDecodeMsg(msg),
+      });
+    },
+  };
+}
+if (config.enablePracticeActivityHandler) {
+  messageHandlers.ieltsWorkbenchPracticeActivity = {
+    postMessage(msg) {
+      const rawStr = typeof msg === "string" ? msg : JSON.stringify(msg);
+      practiceActivityMessages.push({
+        atMs: nowMs - startMs,
+        routeUrl: locationObj.href,
+        byteLength: Buffer.byteLength(rawStr, "utf8"),
+        message: safeDecodeMsg(msg),
       });
     },
   };
@@ -872,6 +934,16 @@ async function runTimeline() {
     statsAfterCapture = { ...transportStats };
   }
 
+  const namedAudioInstances = {};
+  let lastAudioInstance = null;
+  const resolveTargetNode = (sel) => (sel ? documentObj.querySelector(sel) : bodyElement);
+  const buildPathFrom = (node) => {
+    const path = [];
+    for (let cur = node; cur; cur = cur.parentElement || null) path.push(cur);
+    path.push(documentObj, globalThis);
+    return path;
+  };
+
   for (let idx = 0; idx < actions.length; idx += 1) {
     const action = actions[idx];
     const bridge = window.__ieltsWorkbenchBridge;
@@ -882,7 +954,7 @@ async function runTimeline() {
     } else if (t === "setClock") {
       nowMs = Number(action.ms);
     } else if (t === "fetch") {
-      if (action.responseBody !== undefined || action.body !== undefined || action.status !== undefined) {
+      if (action.responseBody !== undefined || action.body !== undefined || action.status !== undefined || action.rejectNetwork) {
         enqueueResponse(action);
       }
       const reqBody = action.requestBody !== undefined ? action.requestBody : action.reqBody;
@@ -892,14 +964,18 @@ async function runTimeline() {
       };
       if (reqBody !== undefined) init.body = serializeBody(reqBody, "");
       const target = action.useRequestObject ? new Request(new URL(action.url, locationObj.href).href, init) : action.url;
-      const resp = action.useRequestObject ? await window.fetch(target) : await window.fetch(target, init);
-      if (!action.deferBody && !action.skipCallerRead) await resp.text();
+      try {
+        const resp = action.useRequestObject ? await window.fetch(target) : await window.fetch(target, init);
+        if (!action.deferBody && !action.skipCallerRead) await resp.text();
+      } catch (err) {
+        if (!action.rejectNetwork) throw err;
+      }
       await flushMicrotasks();
     } else if (t === "resolveDeferredFetches") {
       while (deferredTextResolvers.length > 0) deferredTextResolvers.shift()();
       await flushMicrotasks();
     } else if (t === "xhr") {
-      if (action.responseBody !== undefined || action.body !== undefined || action.status !== undefined) {
+      if (action.responseBody !== undefined || action.body !== undefined || action.status !== undefined || action.rejectNetwork) {
         enqueueResponse(action);
       }
       const xhr = new window.XMLHttpRequest();
@@ -1084,12 +1160,89 @@ async function runTimeline() {
       bodyAttached = true;
     } else if (t === "newAudio") {
       const a = new window.Audio(action.url);
+      if (action.duration !== undefined) a.duration = Number(action.duration);
+      if (action.playbackRate !== undefined) a.playbackRate = Number(action.playbackRate);
+      lastAudioInstance = a;
+      if (action.name) namedAudioInstances[action.name] = a;
       if (action.play && typeof a.play === "function") await a.play();
     } else if (t === "newAudioNoArg") {
-      new window.Audio();
+      lastAudioInstance = new window.Audio();
     } else if (t === "playAudioSelector") {
       const node = documentObj.querySelector(action.selector);
       if (node && typeof node.play === "function") await node.play();
+    } else if (t === "click") {
+      const target = resolveTargetNode(action.selector);
+      const path = target ? buildPathFrom(target) : [documentObj, globalThis];
+      window.dispatchEvent({
+        type: "click",
+        target,
+        isTrusted: action.isTrusted !== false,
+        composedPath: () => path,
+        ...(action.extra || {}),
+      });
+      await flushMicrotasks();
+    } else if (t === "setInputValue") {
+      const target = resolveTargetNode(action.selector);
+      if (target) {
+        if (action.value !== undefined) {
+          if (target.isContentEditable) {
+            target.innerHTML = String(action.value);
+            target.textContent = stripTags(action.value);
+            target.innerText = target.textContent;
+          } else {
+            target.value = String(action.value);
+          }
+        }
+        if (action.checked !== undefined) target.checked = Boolean(action.checked);
+        const evTypes = Array.isArray(action.events) ? action.events : (action.event ? [action.event] : ["input"]);
+        for (const evType of evTypes) {
+          window.dispatchEvent({
+            type: evType,
+            target,
+            isTrusted: action.isTrusted !== false,
+            isComposing: Boolean(action.isComposing),
+          });
+        }
+      }
+      await flushMicrotasks();
+    } else if (t === "dispatchWindowEvent") {
+      const target = action.selector ? resolveTargetNode(action.selector) : globalThis;
+      window.dispatchEvent(Object.assign({ target, isTrusted: action.isTrusted !== false }, action.event || {}));
+      await flushMicrotasks();
+    } else if (t === "dispatchMediaEvent") {
+      const el = action.audioName
+        ? namedAudioInstances[action.audioName]
+        : action.selector
+          ? documentObj.querySelector(action.selector)
+          : lastAudioInstance;
+      if (el) {
+        if (action.src !== undefined) el.src = action.src;
+        if (action.currentTime !== undefined) el.currentTime = Number(action.currentTime);
+        if (action.duration !== undefined) el.duration = Number(action.duration);
+        if (action.playbackRate !== undefined) el.playbackRate = Number(action.playbackRate);
+        const evObj = { type: action.event || action.mediaEvent || "play", target: el, isTrusted: true };
+        if (el.isConnected) documentObj.dispatchEvent(evObj);
+        else if (typeof el.dispatchEvent === "function") el.dispatchEvent(evObj);
+      }
+      await flushMicrotasks();
+    } else if (t === "hashchange") {
+      if (action.url) updateLocation(action.url);
+      else if (action.hash !== undefined) {
+        const nextHash = String(action.hash).startsWith("#") ? String(action.hash) : `#${action.hash}`;
+        updateLocation(`${locationObj.origin}${locationObj.pathname}${locationObj.search}${nextHash}`);
+      }
+      window.dispatchEvent({ type: "hashchange", isTrusted: true });
+      await flushMicrotasks();
+    } else if (t === "beforeunload") {
+      window.dispatchEvent({ type: "beforeunload", isTrusted: true });
+      await flushMicrotasks();
+    } else if (t === "submitForm") {
+      const formEl = resolveTargetNode(action.selector);
+      window.dispatchEvent({ type: "submit", target: formEl, isTrusted: action.isTrusted !== false });
+      await flushMicrotasks();
+    } else if (t === "flushPracticeActivity") {
+      if (bridge && typeof bridge.flushPracticeActivity === "function") bridge.flushPracticeActivity();
+      await flushMicrotasks();
     } else if (t === "checkpoint") {
       const activeObs = mockObservers.filter((o) => o._connected);
       checkpoints[action.name] = {
@@ -1099,6 +1252,13 @@ async function runTimeline() {
         captureCount: autoCaptureCaptures.length,
         failureCount: autoCaptureFailures.length,
         mediaCount: mediaDiscoveredMessages.length,
+        ...(config.enablePracticeActivityHandler ? {
+          practiceActivityPostCount: practiceActivityMessages.length,
+          practiceActivityEventCount: practiceActivityMessages.reduce(
+            (acc, m) => acc + (Array.isArray(m.message?.events) ? m.message.events.length : 0),
+            0
+          ),
+        } : {}),
         activeTimers: activeTimers.size,
         timeoutCount: timeoutDelays.length,
         intervalCount: intervalDelays.length,
@@ -1146,6 +1306,7 @@ async function runTimeline() {
       mediaDiscoveredMessages,
       selectionEvents,
       loginMessages,
+      practiceActivityMessages,
       hostSyncEvents,
       syncResults,
       selectionResults,
