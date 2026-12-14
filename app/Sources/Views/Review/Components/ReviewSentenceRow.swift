@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 struct PreparedSentenceDisplay: Equatable, @unchecked Sendable {
@@ -28,6 +29,9 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
     let onToggle: () -> Void
     @ViewBuilder let expansion: (_ isActionRevealed: Bool) -> Expansion
 
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
     @State private var isRowHovered = false
 
     static func == (lhs: ReviewSentenceRow, rhs: ReviewSentenceRow) -> Bool {
@@ -65,7 +69,7 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
             clippedTexts: clip.clippedTexts, contextMode: .preferredSentences(prepared.contextCandidates),
             wholeUnitMenuTitle: "原句", sentenceMenuTitle: "所在原句", menuExtras: prepared.menuExtras,
             overlayAnchorRef: clip.overlayAnchorRef, selectionCoordinator: clip.selectionCoordinator,
-            onTap: prepared.isExpandable ? onToggle : nil,
+            onTap: prepared.isExpandable ? handleToggle : nil,
             onClipSelection: { clip.onClipSelection(sanitize($0)) },
             onQuickClip: { clip.onQuickClip(sanitize($0)) },
             onClearSelection: clip.onClearSelection, onLookUp: clip.onLookUp
@@ -82,7 +86,7 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
             .padding(.horizontal, -DS.Space.s3).padding(.vertical, -DS.Space.s1)
             .contentShape(RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous))
             .onTapGesture {
-                if prepared.isExpandable { onToggle() } else { clip.clearSelectionAndOverlay() }
+                if prepared.isExpandable { handleToggle() } else { handleClearSelection() }
             }
         }
         .contentShape(DSOutsetRoundedRectShape(cornerRadius: DS.Radius.r8, horizontalOutset: DS.Space.s3, verticalOutset: DS.Space.s1))
@@ -94,6 +98,41 @@ struct ReviewSentenceRow<Expansion: View>: View, Equatable {
         }
         .accessibilityValue(prepared.isExpandable ? (isExpanded ? "已展开" : "已收起") : "")
         .accessibilityHint(prepared.isExpandable ? (isExpanded ? "收起句子解析" : "展开句子解析") : "")
+    }
+
+    private func handleToggle() {
+        let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+        let nextExpanded = !isExpanded
+        var meta = obsEntityContext
+        meta["action"] = nextExpanded ? "expand_sentence" : "collapse_sentence"
+        meta["expanded"] = nextExpanded ? "1" : "0"
+        meta["row_id"] = "\(prepared.rowId)"
+        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: meta)
+        recorder?.recordClick(
+            controlId: nextExpanded ? "review_sentence_expand" : "review_sentence_collapse",
+            surface: obsScreen,
+            eventType: .uiClick,
+            entityType: entityType ?? "review_sentence",
+            entityId: entityId ?? "\(prepared.rowId)",
+            meta: meta
+        )
+        onToggle()
+    }
+
+    private func handleClearSelection() {
+        let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+        var meta = obsEntityContext
+        meta["row_id"] = "\(prepared.rowId)"
+        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: meta)
+        recorder?.recordClick(
+            controlId: "review_sentence_clear_selection",
+            surface: obsScreen,
+            eventType: .uiClick,
+            entityType: entityType ?? "review_sentence",
+            entityId: entityId ?? "\(prepared.rowId)",
+            meta: meta
+        )
+        clip.clearSelectionAndOverlay()
     }
 }
 

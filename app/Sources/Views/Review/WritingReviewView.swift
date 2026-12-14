@@ -61,13 +61,20 @@ struct WritingReviewView: View {
         }
     }
 
-    private func setPromptPresented(_ presented: Bool, userInitiated: Bool = false) {
+    private func setPromptPresented(_ presented: Bool, trigger: String? = nil) {
         guard isPromptPresented != presented else { return }
         promptPopoverStore.setPromptPresented(presented)
-        if userInitiated, let subId = submission?.id {
+        if let trigger, let subId = submission?.id {
             observabilityRecorder?.recordUIEvent(
                 type: .reviewAction, entityType: "writing_submission", entityId: "\(subId)",
-                meta: ["skill": "writing", "action": "toggle_prompt", "presented": presented ? "1" : "0"]
+                meta: [
+                    "skill": "writing",
+                    "action": "toggle_prompt",
+                    "presented": presented ? "1" : "0",
+                    "trigger": trigger,
+                ],
+                surface: "review.writing",
+                controlId: "writing_prompt_toggle"
             )
         }
         LocalDictionaryPopoverPresenter.shared.dismiss()
@@ -167,6 +174,8 @@ struct WritingReviewView: View {
             )
         }
         .sheet(item: $zoomedImageItem) { ReviewImagePreviewSheet(image: $0.image, title: $0.title) }
+        .obsScreen("review.writing")
+        .obsEntityContext(submission.map { ["submission_id": "\($0.id)", "skill": "writing"] } ?? ["skill": "writing"])
     }
 
     private func wireRightTabObservability() {
@@ -228,7 +237,7 @@ struct WritingReviewView: View {
                 submission: sub, dataEpoch: derivedDataEpoch, review: review, fallbackEssayBlocks: resolved.blocks,
                 hasPromptOrChart: hasPromptOrChart, promptPopoverStore: promptPopoverStore, expansionStore: expansionStore,
                 clipContext: clipContext, fallbackSurfaceController: fallbackSurfaceController,
-                onTogglePrompt: { setPromptPresented(!isPromptPresented, userInitiated: true) },
+                onTogglePrompt: { setPromptPresented(!isPromptPresented, trigger: "header_button") },
                 onDismissOverlaysForToggle: dismissAllOverlaysAndSelections,
                 onClipFromFallbackSelection: { selection in
                     if let selection {
@@ -276,11 +285,15 @@ struct WritingReviewView: View {
             )
             paneClipHost(pane: .prompt, submission: sub, sourceTest: sourceTest, sourceURL: sub.sourceUrl) { clipContext in
                 ZStack(alignment: .topLeading) {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { setPromptPresented(false) }
+                    Color.clear.contentShape(Rectangle()).obsTap(
+                        controlId: "writing_prompt_backdrop_dismiss",
+                        surface: "review.writing",
+                        meta: ["submission_id": "\(sub.id)"]
+                    ) { setPromptPresented(false, trigger: "backdrop_tap") }
                     WritingPromptPopoverView(
                         submission: sub, clipContext: clipContext,
                         resolvedChartPaths: resolvedChartPaths, isResolvingCharts: isResolvingCharts,
-                        viewportSize: proxy.size, onDismiss: { setPromptPresented(false) },
+                        viewportSize: proxy.size, onDismiss: { setPromptPresented(false, trigger: "close_button") },
                         onZoomImage: { zoomedImageItem = ReviewZoomedImageItem(image: $0, title: $1) },
                         onScrollDismissOverlay: { clipHost.clipController(for: .prompt).dismiss() }
                     )
@@ -293,14 +306,21 @@ struct WritingReviewView: View {
 
     private func handleSentenceKeyDown(_ event: NSEvent) -> Bool {
         let prefs = WorkbenchPreferencesStore.shared
+        let subMeta = submission.map { ["submission_id": "\($0.id)"] }
         if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)) {
             if clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "clear_selection", surface: "review.writing", event: event, meta: subMeta
+                )
                 clipHost.selectionCoordinator.clearSelection()
                 dismissAllClipOverlays(clearFallbackSurface: true)
                 return true
             }
             if isPromptPresented {
-                setPromptPresented(false)
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "writing_prompt_close", surface: "review.writing", event: event, meta: subMeta
+                )
+                setPromptPresented(false, trigger: "escape")
                 return true
             }
         }
@@ -309,7 +329,8 @@ struct WritingReviewView: View {
         return expansionStore.handleNavigationEvent(
             event, scope: AnyHashable(sub.id),
             expandableIndices: review.sentences.filter(\.hasExpandableContent).map(\.index),
-            defaultIndex: review.firstExpandableSentenceIndex, beforeStep: dismissAllOverlaysAndSelections
+            defaultIndex: review.firstExpandableSentenceIndex, beforeStep: dismissAllOverlaysAndSelections,
+            surface: "review.writing", entityMeta: ["submission_id": "\(sub.id)"]
         )
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 struct SourceTextBlock: Identifiable, Equatable, Hashable, Sendable {
@@ -120,6 +121,8 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
 
         let textView = SourceNSTextView(frame: .zero, textContainer: textContainer)
         textView.configureDefaults(topContentInset: topContentInset)
+        textView.obsSurface = context.environment.obsScreen.dsNonEmpty ?? "review.source_text"
+        textView.obsEntityContext = context.environment.obsEntityContext
         textView.delegate = context.coordinator
         textView.coordinator = context.coordinator
         scrollView.documentView = textView
@@ -131,6 +134,10 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
 
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         bindController(context.coordinator)
+        context.coordinator.updateObservability(
+            surface: context.environment.obsScreen.dsNonEmpty ?? "review.source_text",
+            entityContext: context.environment.obsEntityContext
+        )
         context.coordinator.sync(with: self, isInitial: false)
     }
 
@@ -233,6 +240,11 @@ struct SourceTextSurface: NSViewRepresentable, Equatable {
         }
 
         fileprivate func seedImperativePlaybackBlockId(_ blockId: String?) { imperativePlaybackBlockId = blockId }
+
+        fileprivate func updateObservability(surface: String, entityContext: [String: String]) {
+            textView?.obsSurface = surface
+            textView?.obsEntityContext = entityContext
+        }
 
         fileprivate func setImperativePlaybackBlockId(_ blockId: String?) {
             guard imperativePlaybackBlockId != blockId else { return }
@@ -704,6 +716,8 @@ fileprivate final class SourceNSTextView: NSTextView {
     }
 
     weak var coordinator: SourceTextSurface.Coordinator?
+    var obsSurface: String = "review.source_text"
+    var obsEntityContext: [String: String] = [:]
     var documentGeneration = 0 { didSet { if oldValue != documentGeneration { invalidateHighlightGeometryCache() } } }
     var hasHangingGutter = false { didSet { if oldValue != hasHangingGutter { invalidateHighlightGeometryCache() } } }
     var blockHighlights: [NSRange] = [] { didSet { bumpHighlightsIfChanged(oldValue != blockHighlights) } }
@@ -804,6 +818,12 @@ fileprivate final class SourceNSTextView: NSTextView {
             super.cancelOperation(sender)
             return
         }
+        WindowKeyDownMonitor.recordHandledShortcut(
+            actionId: "source_text_clear_selection",
+            surface: obsSurface,
+            keyCombo: "esc",
+            meta: obsEntityContext.isEmpty ? nil : obsEntityContext
+        )
         setSelectedRange(NSRange(location: 0, length: 0))
         coordinator?.didFinishSelection(in: self)
     }
@@ -832,15 +852,23 @@ fileprivate final class SourceNSTextView: NSTextView {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers?.lowercased() == "s",
            window?.firstResponder === self, selectedRange().length > 0 {
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "source_text_quick_clip",
+                surface: obsSurface,
+                event: event,
+                meta: obsEntityContext.isEmpty ? nil : obsEntityContext
+            )
             coordinator?.triggerQuickClip(from: self)
             return true
         }
         return super.performKeyEquivalent(with: event)
     }
 
-    private func makeMenuItem(_ title: String, tag: Int, key: String = "", action: Selector? = nil) -> NSMenuItem {
+    private func makeMenuItem(_ title: String, tag: Int, itemId: String, key: String = "", action: Selector? = nil) -> NSMenuItem {
         let item = DSAppKitMenuBuilder.makeItem(
-            title: title, action: action ?? #selector(handleContextMenu(_:)), keyEquivalent: key, target: self
+            title: title, action: action ?? #selector(handleContextMenu(_:)), keyEquivalent: key, target: self,
+            obsSurface: obsSurface, obsMenuId: "source_text_context_menu", obsItemId: itemId,
+            obsMeta: obsEntityContext.isEmpty ? nil : obsEntityContext
         )
         item.tag = tag
         if !key.isEmpty { item.keyEquivalentModifierMask = .command }
@@ -850,20 +878,33 @@ fileprivate final class SourceNSTextView: NSTextView {
     override func menu(for event: NSEvent) -> NSMenu? {
         contextMenuCharIndex = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         let menu = NSMenu()
-        if selectedRange().length > 0 {
+        let hasSelection = selectedRange().length > 0
+        if hasSelection {
             menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "收入", items: [
-                makeMenuItem("选中内容", tag: 1, key: "s"), makeMenuItem("所在原句", tag: 2),
+                makeMenuItem("选中内容", tag: 1, itemId: "source_menu_clip_selection", key: "s"),
+                makeMenuItem("所在原句", tag: 2, itemId: "source_menu_clip_sentence"),
             ]))
             menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "复制", items: [
-                makeMenuItem("选中内容", tag: 0, key: "c", action: #selector(NSText.copy(_:))), makeMenuItem("所在原句", tag: 4),
+                makeMenuItem("选中内容", tag: 0, itemId: "source_menu_copy_selection", key: "c", action: #selector(NSText.copy(_:))),
+                makeMenuItem("所在原句", tag: 4, itemId: "source_menu_copy_sentence"),
             ]))
-            menu.addItem(makeMenuItem("查词", tag: 5))
-            return menu
+            menu.addItem(makeMenuItem("查词", tag: 5, itemId: "source_menu_lookup"))
+        } else {
+            if coordinator?.blockText(at: contextMenuCharIndex) != nil {
+                menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "复制", items: [
+                    makeMenuItem("所在段落", tag: 6, itemId: "source_menu_copy_paragraph"),
+                ]))
+            }
+            menu.addItem(makeMenuItem("全选", tag: 0, itemId: "source_menu_select_all", key: "a", action: #selector(NSText.selectAll(_:))))
         }
-        if coordinator?.blockText(at: contextMenuCharIndex) != nil {
-            menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "复制", items: [makeMenuItem("所在段落", tag: 6)]))
-        }
-        menu.addItem(makeMenuItem("全选", tag: 0, key: "a", action: #selector(NSText.selectAll(_:))))
+        var openMeta = obsEntityContext
+        openMeta["has_selection"] = hasSelection ? "1" : "0"
+        DSAppKitMenuBuilder.recordMenuOpen(
+            menuId: "source_text_context_menu",
+            surface: obsSurface,
+            itemCount: menu.items.count,
+            meta: openMeta
+        )
         return menu
     }
 

@@ -36,7 +36,13 @@ struct MainWindowView: View {
         .background(WindowChromeConfigurator(controller: controller, captureCoordinator: captureCoordinator))
         .background(WorkbenchDiagnosticsSheetHost(sheetStore: controller.diagnosticsSheetStore, controller: controller))
         .environment(\.observabilityRecorder, controller.observabilityRecorder)
-        .onAppear { controller.webController.isPracticeSurfaceVisible = (controller.selectedTab == .practice) }
+        .onAppear {
+            ObservabilityLifecycleBridge.shared.recorder = controller.observabilityRecorder
+            controller.webController.isPracticeSurfaceVisible = (controller.selectedTab == .practice)
+        }
+        .onChange(of: controller.observabilityRecorder?.sessionId) { _, _ in
+            ObservabilityLifecycleBridge.shared.recorder = controller.observabilityRecorder
+        }
         .onChange(of: controller.selectedTab) { oldTab, newTab in
             if oldTab != newTab {
                 DesktopMenuManager.shared.closeActiveMenu(animated: false)
@@ -71,6 +77,7 @@ struct MainWindowView: View {
         .padding(.bottom, DS.Space.s3)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(DS.Color.surface)
+        .obsScreen("shell.sidebar")
         .animation(DS.Motion.tabIndicatorAnimation(reduceMotion: reduceMotion), value: controller.selectedTab)
     }
 
@@ -83,7 +90,17 @@ struct MainWindowView: View {
                 isRetrying: controller.isDatabaseLoading,
                 onRetry: { controller.retryDatabaseInitialization() },
                 onRevealDirectory: { controller.revealDataDirectoryInFinder() },
-                onCopyPath: { controller.copyDatabasePathToPasteboard() }
+                onCopyPath: {
+                    controller.recordClick(controlId: "db_error_copy_path", surface: "shell.error")
+                    controller.copyDatabasePathToPasteboard()
+                },
+                onToggleDetails: { expanded in
+                    controller.recordClick(
+                        controlId: "db_error_details_toggle",
+                        surface: "shell.error",
+                        meta: ["expanded": expanded ? "1" : "0"]
+                    )
+                }
             )
         } else {
             persistentTabsContainer
@@ -166,6 +183,8 @@ private struct DatabaseInitErrorView: View {
     let onRetry: () -> Void
     let onRevealDirectory: () -> Void
     let onCopyPath: () -> Void
+    let onToggleDetails: (Bool) -> Void
+    @State private var showErrorDetails = false
 
     var body: some View {
         VStack(spacing: DS.Space.s6) {
@@ -178,9 +197,11 @@ private struct DatabaseInitErrorView: View {
             }
             HStack(spacing: DS.Space.s3) {
                 DSPrimaryButton(isRetrying ? "重试中…" : "重试", isDisabled: isRetrying, action: onRetry)
+                    .obsControlId("db_error_retry")
                 DSTextButton("打开数据目录", action: onRevealDirectory)
+                    .obsControlId("db_error_reveal_dir")
             }
-            DSInlineDisclosure("查看错误详情") {
+            DSInlineDisclosure("查看错误详情", isExpanded: $showErrorDetails) {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
                     Text(errorDetail).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                         .lineSpacing(DS.Font.lineSpacingBodyMultiline).textSelection(.enabled)
@@ -189,16 +210,25 @@ private struct DatabaseInitErrorView: View {
                         Text(databasePath).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                             .lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        DSTextButton("复制路径", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: onCopyPath).fixedSize()
+                        DSTextButton("复制路径", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: onCopyPath)
+                            .obsControlId("db_error_copy_path")
+                            .obsSkipAutoClick(true)
+                            .fixedSize()
                     }
                 }
                 .padding(.top, DS.Space.s1)
             }
+            .obsControlId("db_error_details_toggle")
+            .obsSkipAutoClick(true)
             .frame(maxWidth: 440, alignment: .leading)
+            .onChange(of: showErrorDetails) { _, expanded in
+                onToggleDetails(expanded)
+            }
         }
         .frame(maxWidth: 480).padding(DS.Space.pageInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity).background(DS.Color.canvas)
         .overlay(alignment: .top) { DSIndeterminateHairline(isActive: isRetrying) }
+        .obsScreen("shell.error")
     }
 }
 
@@ -206,6 +236,14 @@ private struct WorkbenchToastOverlay: View {
     @ObservedObject var toastStore: WorkbenchToastStore
     let onDismiss: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static func toastKindName(_ kind: DSStatusPill.Kind) -> String {
+        switch kind {
+        case .info: "info"
+        case .success: "success"
+        case .error: "error"
+        }
+    }
 
     var body: some View {
         Group {
@@ -221,6 +259,11 @@ private struct WorkbenchToastOverlay: View {
                     },
                     onDismiss: onDismiss
                 )
+                .obsScreen("shell.toast")
+                .obsEntityContext([
+                    "toast_kind": Self.toastKindName(toast.kind),
+                    "has_action": toast.actionTitle != nil ? "1" : "0",
+                ])
                 .padding(.trailing, DS.Space.s6)
                 .padding(.bottom, DS.Space.s6)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -370,6 +413,8 @@ private struct SidebarRowButton: View {
             .contentShape(shape)
         }
         .onHover { if isHovered != $0 { isHovered = $0 } }
+        .obsControlId("sidebar_tab_\(tab.rawValue)")
+        .obsEntityContext(["tab": tab.rawValue, "was_selected": isSelected ? "1" : "0"])
         .help(tab.title)
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

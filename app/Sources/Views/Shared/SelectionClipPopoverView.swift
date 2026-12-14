@@ -66,6 +66,9 @@ struct SelectionClipPopoverView: View {
     @State private var isNoteExpanded = false
     @FocusState private var isNoteFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
 
     private var trimmedMeaning: String { draft.meaning.dsTrimmed }
     private var hasPendingNote: Bool { note.dsNonEmpty != nil }
@@ -87,6 +90,7 @@ struct SelectionClipPopoverView: View {
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 HStack(spacing: DS.Space.iconSlotClusterSpacing) {
                     DSIconButton(.book2, label: "查词", tooltip: "查词", layout: .compactSlot, iconSize: .body, action: onLookUp)
+                        .obsControlId("selection_popover_lookup")
                     if let onToggleHighlight {
                         let hl = draft.overlapsHighlight
                         DSIconButton(
@@ -94,29 +98,37 @@ struct SelectionClipPopoverView: View {
                             tooltip: hl ? "取消高亮 ⌘E" : "高亮 ⌘E", layout: .compactSlot, iconSize: .body,
                             isActive: hl, action: { triggerHighlight(onToggleHighlight) }
                         )
+                        .obsControlId("selection_popover_highlight")
                     }
                     DSIconButton(
                         .edit2, label: isNoteExpanded ? "收起备注" : "添加备注", tooltip: isNoteExpanded ? "收起备注" : "添加备注",
                         layout: .compactSlot, iconSize: .body, isActive: isNoteExpanded, action: toggleNoteEditor
                     )
+                    .obsControlId("selection_popover_toggle_note")
                 }
                 Spacer(minLength: DS.Space.s2)
                 Group {
                     if isAlreadyClipped && !hasPendingNote {
                         DSSecondaryButton("已收入", icon: .frame5Filled, compact: true, tooltip: "取消收录", action: onRemove)
+                            .obsControlId("selection_popover_unclip")
                     } else {
                         DSPrimaryButton(
                             isAlreadyClipped ? "更新备注" : "收入词句", compact: true,
                             tooltip: isAlreadyClipped ? "更新备注 ⌘S" : "收入词句 ⌘S", action: onSave
                         )
+                        .obsControlId("selection_popover_save")
                         .keyboardShortcut("s", modifiers: .command)
                     }
                 }
             }
 
             if isNoteExpanded {
-                DSInputField(text: $note, placeholder: "备注", size: .regular, onSubmit: onSave)
-                    .focused($isNoteFocused).onExitCommand(perform: onDismiss).transition(.opacity)
+                DSInputField(
+                    text: $note, placeholder: "备注", size: .regular,
+                    onSubmit: onSave, externalFocus: $isNoteFocused
+                )
+                .onExitCommand(perform: handleEscapeDismiss)
+                .transition(.opacity)
             }
         }
         .padding(DS.Space.s4).frame(width: popoverWidth, alignment: .leading)
@@ -127,16 +139,61 @@ struct SelectionClipPopoverView: View {
             isNoteExpanded = false
             isNoteFocused = false
         }
-        .onExitCommand(perform: onDismiss)
+        .onExitCommand(perform: handleEscapeDismiss)
         .background {
             ZStack {
-                Button("", action: onDismiss).keyboardShortcut(.cancelAction)
+                Button("", action: handleEscapeDismiss).keyboardShortcut(.cancelAction)
                 if let onToggleHighlight, isNoteFocused {
-                    Button("", action: { triggerHighlight(onToggleHighlight) }).keyboardShortcut("e", modifiers: .command)
+                    Button("", action: { handleHighlightShortcut(onToggleHighlight) }).keyboardShortcut("e", modifiers: .command)
                 }
             }
             .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
         }
+    }
+
+    private var resolvedSurface: String {
+        obsScreen.isEmpty ? "selection_clip_popover" : obsScreen
+    }
+
+    private func handleHighlightShortcut(_ handler: () -> Void) {
+        var meta = obsEntityContext
+        meta["skill"] = draft.skill.rawValue
+        meta["was_highlighted"] = draft.overlapsHighlight ? "1" : "0"
+        WindowKeyDownMonitor.recordHandledShortcut(
+            actionId: "selection_popover_highlight",
+            surface: resolvedSurface,
+            keyCombo: "cmd+e",
+            meta: meta
+        )
+        triggerHighlight(handler)
+    }
+
+    private func handleEscapeDismiss() {
+        var meta = obsEntityContext
+        meta["skill"] = draft.skill.rawValue
+        meta["has_note_draft"] = hasPendingNote ? "1" : "0"
+        WindowKeyDownMonitor.recordHandledShortcut(
+            actionId: "selection_popover_dismiss",
+            surface: resolvedSurface,
+            keyCombo: "esc",
+            meta: meta
+        )
+        if let pendingNote = note.dsNonEmpty {
+            let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+            recorder?.recordInputEvent(
+                surface: resolvedSurface,
+                fieldName: "clip_note",
+                action: "cancel",
+                contentText: pendingNote,
+                previousText: draft.note.dsNonEmpty,
+                entityType: "study_clip",
+                entityId: draft.skill.rawValue,
+                trigger: "escape",
+                outcome: "cancelled",
+                meta: ["skill": draft.skill.rawValue, "selected_text": draft.selectedText]
+            )
+        }
+        onDismiss()
     }
 
     private func triggerHighlight(_ handler: () -> Void) {
@@ -146,6 +203,18 @@ struct SelectionClipPopoverView: View {
 
     private func toggleNoteEditor() {
         let next = !isNoteExpanded
+        let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+        var meta = obsEntityContext
+        meta["skill"] = draft.skill.rawValue
+        meta["expanded"] = next ? "1" : "0"
+        recorder?.recordUIEvent(
+            type: .clipAction,
+            entityType: "selection_clip",
+            entityId: "toggle_note",
+            meta: meta,
+            surface: resolvedSurface,
+            controlId: "selection_popover_toggle_note"
+        )
         if next { onPinInteraction?() }
         dsWithMotion(reduceMotion: reduceMotion, duration: DS.Motion.select) { isNoteExpanded = next }
         if next { DispatchQueue.main.async { isNoteFocused = true } } else { isNoteFocused = false }

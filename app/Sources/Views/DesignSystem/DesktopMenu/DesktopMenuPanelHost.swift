@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 @MainActor
@@ -47,27 +48,38 @@ public final class DesktopMenuManager {
     public func openMenu(
         triggerId: UUID, nodes: [DesktopMenuNode], triggerView: NSView,
         alignment: DesktopMenuAlignment = .leading, anchorOutsets: NSEdgeInsets = NSEdgeInsetsZero,
+        obsMenuId: String? = nil, obsSurface: String = "", obsEntityContext: [String: String] = [:],
+        obsOpenTrigger: String = "click",
         onClosed: (() -> Void)? = nil
     ) {
-        closeActiveMenu(animated: false)
+        closeActiveMenu(animated: false, reason: "replaced")
         guard let hostWindow = triggerView.window else { return }
         let flattened = DesktopMenuBuilder.autoFlattened(nodes)
         guard !flattened.isEmpty else { return }
+        let resolvedMenuId = obsMenuId?.dsNonEmpty ?? "menu"
         let session = DesktopMenuSession(
             triggerId: triggerId, hostWindow: hostWindow, triggerView: triggerView,
-            alignment: alignment, anchorOutsets: anchorOutsets, rootNodes: flattened
+            alignment: alignment, anchorOutsets: anchorOutsets, rootNodes: flattened,
+            obsMenuId: resolvedMenuId, obsSurface: obsSurface, obsEntityContext: obsEntityContext
         ) { [weak self] closedId in
             if self?.activeSession?.triggerId == closedId { self?.activeSession = nil }
             onClosed?()
         }
         activeSession = session
         session.presentRoot()
+        session.recordMenuEvent(
+            action: "open",
+            extraMeta: [
+                "trigger": obsOpenTrigger,
+                "item_count": "\(flattened.count)",
+            ]
+        )
     }
 
-    public func closeActiveMenu(animated: Bool = false) {
+    public func closeActiveMenu(animated: Bool = false, reason: String = "programmatic") {
         guard let current = activeSession else { return }
         activeSession = nil
-        current.closeAll(animated: animated)
+        current.closeAll(animated: animated, reason: reason)
     }
 }
 
@@ -89,6 +101,9 @@ internal final class DesktopMenuSession {
     private let alignment: DesktopMenuAlignment
     private let anchorOutsets: NSEdgeInsets
     private let rootNodes: [DesktopMenuNode]
+    private let obsMenuId: String
+    private let obsSurface: String
+    private let obsEntityContext: [String: String]
     private let onClosed: (UUID) -> Void
 
     private var levels: [Level] = []
@@ -101,13 +116,17 @@ internal final class DesktopMenuSession {
     private var resignObserver: NSObjectProtocol?
     private var debugOverlay: (panel: BorderlessMenuPanel, canvas: SafeAimDebugCanvasView)?
     private var phase: ClosePhase = .open
+    private var didRecordSelection = false
+    private var didRecordDismiss = false
 
     var allFloatingWindows: [NSWindow] { levels.map(\.panel) + (debugOverlay.map { [$0.panel] } ?? []) }
     private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     init(
         triggerId: UUID, hostWindow: NSWindow, triggerView: NSView, alignment: DesktopMenuAlignment,
-        anchorOutsets: NSEdgeInsets = NSEdgeInsetsZero, rootNodes: [DesktopMenuNode], onClosed: @escaping (UUID) -> Void
+        anchorOutsets: NSEdgeInsets = NSEdgeInsetsZero, rootNodes: [DesktopMenuNode],
+        obsMenuId: String = "menu", obsSurface: String = "", obsEntityContext: [String: String] = [:],
+        onClosed: @escaping (UUID) -> Void
     ) {
         self.triggerId = triggerId
         self.hostWindow = hostWindow
@@ -115,7 +134,27 @@ internal final class DesktopMenuSession {
         self.alignment = alignment
         self.anchorOutsets = anchorOutsets
         self.rootNodes = rootNodes
+        self.obsMenuId = obsMenuId
+        self.obsSurface = obsSurface
+        self.obsEntityContext = obsEntityContext
         self.onClosed = onClosed
+    }
+
+    func recordMenuEvent(action: String, extraMeta: [String: String] = [:]) {
+        guard let recorder = ObservabilityLifecycleBridge.shared.recorder else { return }
+        var meta = obsEntityContext
+        meta["menu_id"] = obsMenuId
+        meta["action"] = action
+        for (k, v) in extraMeta { meta[k] = v }
+        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: obsEntityContext)
+        recorder.recordClick(
+            controlId: obsMenuId,
+            surface: obsSurface,
+            eventType: .menuAction,
+            entityType: entityType ?? "menu",
+            entityId: entityId ?? obsMenuId,
+            meta: meta
+        )
     }
 
     deinit {
@@ -193,7 +232,7 @@ internal final class DesktopMenuSession {
 
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: hostWindow, queue: .main
-        ) { [weak self] _ in Task { @MainActor [weak self] in self?.closeAll(animated: false) } }
+        ) { [weak self] _ in Task { @MainActor [weak self] in self?.closeAll(animated: false, reason: "window_resign") } }
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]) {
             [weak self] event in
@@ -208,7 +247,7 @@ internal final class DesktopMenuSession {
                 let inTrigger = self.triggerView.flatMap { tv in
                     self.hostWindow.map { self.triggerScreenRect(tv, in: $0).contains(pt) }
                 } ?? false
-                self.closeAll(animated: false)
+                self.closeAll(animated: false, reason: inTrigger ? "trigger_click" : "outside_click")
                 return inTrigger ? nil : event
             case .keyDown: return self.handleKeyDown(event) ? nil : event
             default: return event
@@ -216,8 +255,12 @@ internal final class DesktopMenuSession {
         }
     }
 
-    func closeAll(animated: Bool) {
+    func closeAll(animated: Bool, reason: String = "programmatic") {
         guard phase != .closed else { return }
+        if !didRecordDismiss && !didRecordSelection {
+            didRecordDismiss = true
+            recordMenuEvent(action: "dismiss", extraMeta: ["reason": reason])
+        }
         let wasClosing = phase == .closing
         phase = .closing
         timers.values.forEach { $0.cancel() }
@@ -444,7 +487,7 @@ internal final class DesktopMenuSession {
         let highlighted = hiIdx.map { rows[$0] }
 
         switch event.keyCode {
-        case 53: closeAll(animated: false)
+        case 53: closeAll(animated: false, reason: "escape")
         case 126, 125:
             let enabled = rows.filter { !$0.isDisabled }
             guard !enabled.isEmpty else { return true }
@@ -464,7 +507,7 @@ internal final class DesktopMenuSession {
                 if let parentId { levels[activeIdx - 1].state.set(\.highlightedRowId, to: parentId) }
             }
         case 36, 76, 49:
-            if let row = highlighted, !row.isDisabled { handleRowActivation(row, inLevel: activeIdx) }
+            if let row = highlighted, !row.isDisabled { handleRowActivation(row, inLevel: activeIdx, trigger: "keyboard") }
         default:
             guard let chars = event.charactersIgnoringModifiers?.dsTrimmed, chars.count == 1,
                   let target = chars.lowercased().first, !rows.isEmpty else { return false }
@@ -476,11 +519,22 @@ internal final class DesktopMenuSession {
         return true
     }
 
-    private func handleRowActivation(_ row: DesktopMenuRowModel, inLevel levelIdx: Int) {
+    private func handleRowActivation(_ row: DesktopMenuRowModel, inLevel levelIdx: Int, trigger: String) {
         switch row.kind {
         case .action(let action):
+            didRecordSelection = true
+            recordMenuEvent(
+                action: "select",
+                extraMeta: [
+                    "item_id": row.id,
+                    "item_title": row.title,
+                    "trigger": trigger,
+                    "is_on": row.isChecked ? "1" : "0",
+                    "level": "\(levelIdx)",
+                ]
+            )
             action()
-            closeAll(animated: true)
+            closeAll(animated: true, reason: "selected")
         case .submenu(let children):
             openSubmenuImmediately(parentLevel: levelIdx, row: row, children: children, focusFirstChild: true)
         }
@@ -495,7 +549,7 @@ internal final class DesktopMenuSession {
         let panel = BorderlessMenuPanel(contentRect: panelFrame, hostWindow: hostWindow, levelOffset: 1, ignoresMouse: false)
         let hostView = NSHostingView(rootView: DesktopMenuLevelView(
             state: state, shadowPadding: Self.shadowPad, reduceMotion: reduceMotion
-        ) { [weak self] in self?.handleRowActivation($0, inLevel: index) })
+        ) { [weak self] in self?.handleRowActivation($0, inLevel: index, trigger: "mouse") })
         hostView.frame = NSRect(origin: .zero, size: panelFrame.size)
         panel.contentView = hostView
         return Level(panel: panel, state: state, logicalFrame: logicalFrame, parentRowId: parentRowId)

@@ -16,6 +16,7 @@ public struct SettingsView: View {
     @State private var recordingAction: WorkbenchShortcutAction?
     @State private var notice: RecorderNotice?
     @State private var noticeDismissTask: Task<Void, Never>?
+    @State private var showShortcutRules = false
     @Namespace private var accentNamespace
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.observabilityRecorder) private var envObservabilityRecorder
@@ -30,7 +31,9 @@ public struct SettingsView: View {
         self._preferences = ObservedObject(wrappedValue: preferences ?? .shared)
     }
 
-    private var resolvedRecorder: ObservabilityRecorder? { explicitObservabilityRecorder ?? envObservabilityRecorder }
+    private var resolvedRecorder: ObservabilityRecorder? {
+        explicitObservabilityRecorder ?? envObservabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+    }
     private var customizedCount: Int { preferences.shortcuts.overrides.count }
 
     public var body: some View {
@@ -49,7 +52,21 @@ public struct SettingsView: View {
             DS.Color.canvas
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if recordingAction != nil { recordingAction = nil }
+                    if let active = recordingAction {
+                        recordingAction = nil
+                        resolvedRecorder?.recordClick(
+                            controlId: "settings_canvas_cancel_recording",
+                            surface: "settings",
+                            entityType: "shortcut",
+                            entityId: active.rawValue,
+                            meta: ["action": "shortcut_record_cancel", "trigger": "canvas_tap"]
+                        )
+                        resolvedRecorder?.recordUIEvent(
+                            type: .settingsChange, entityType: "shortcut", entityId: active.rawValue,
+                            meta: ["action": "shortcut_record_cancel", "trigger": "canvas_tap"],
+                            surface: "settings", controlId: "settings_canvas_cancel_recording"
+                        )
+                    }
                 }
         }
         .background(
@@ -58,7 +75,8 @@ public struct SettingsView: View {
             }
             .frame(width: 0, height: 0)
         )
-        .onChange(of: preferences.speechAccent) { _, next in
+        .obsScreen("settings")
+        .onChange(of: preferences.speechAccent) { previous, next in
             guard isActive else { return }
             resolvedRecorder?.recordOptimisticUpdate(
                 action: "speech_accent_change", entityType: "settings", entityId: next.rawValue,
@@ -66,7 +84,13 @@ public struct SettingsView: View {
             )
             resolvedRecorder?.recordUIEvent(
                 type: .settingsChange, entityType: "settings", entityId: "speech_accent",
-                meta: ["accent": next.rawValue]
+                meta: ["accent": next.rawValue, "previous_accent": previous.rawValue],
+                surface: "settings", controlId: "settings_speech_accent"
+            )
+            resolvedRecorder?.recordInputEvent(
+                surface: "settings", fieldName: "speech_accent", action: "change",
+                contentText: next.rawValue, previousText: previous.rawValue,
+                entityType: "settings", entityId: "speech_accent", trigger: "tab", outcome: "committed"
             )
         }
         .onChange(of: isActive) { _, active in
@@ -107,6 +131,7 @@ public struct SettingsView: View {
                     tooltip: Self.accentTooltip,
                     title: \.displayName
                 )
+                .obsControlId("settings_speech_accent")
                 .fixedSize()
             }
         }
@@ -149,8 +174,20 @@ public struct SettingsView: View {
                             action: "shortcut_reset_all", entityType: "shortcut", entityId: "all",
                             outcome: .committed, durationMs: ms, extra: ["count": "\(prevCount)"]
                         )
+                        resolvedRecorder?.recordUIEvent(
+                            type: .settingsChange, entityType: "shortcut", entityId: "all",
+                            meta: ["action": "shortcut_reset_all", "count": "\(prevCount)"],
+                            surface: "settings", controlId: "settings_shortcut_reset_all"
+                        )
+                        resolvedRecorder?.recordInputEvent(
+                            surface: "settings", fieldName: "shortcut_binding", action: "reset_all",
+                            contentText: "defaults", previousText: "\(prevCount)_overrides",
+                            entityType: "shortcut", entityId: "all", trigger: "reset_all_button",
+                            outcome: "committed", meta: ["count": "\(prevCount)"]
+                        )
                         setNotice(.applied(message: "已恢复全部默认快捷键", undoConfiguration: previous), autoDismissSeconds: 6.0)
                     }
+                    .obsControlId("settings_shortcut_reset_all")
                 }
                 .fixedSize()
             }
@@ -169,7 +206,7 @@ public struct SettingsView: View {
                 }
             }
 
-            DSInlineDisclosure("键位规则说明") {
+            DSInlineDisclosure("键位规则说明", isExpanded: $showShortcutRules) {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
                     Text("正在输入文本时，单键操作会自动配合 ⌘ 或 ⌥ 触发，避免干扰正常打字。")
                     Text("不同场景（例如听力复盘与词句巩固）允许复用同一按键；仅同场景冲突时会提示交换。")
@@ -179,6 +216,14 @@ public struct SettingsView: View {
                 .foregroundStyle(DS.Color.inkSecondary)
                 .lineSpacing(DS.Font.lineSpacingBodyMultiline)
                 .padding(.top, DS.Space.s1)
+            }
+            .obsControlId("settings_shortcut_rules_disclosure")
+            .onChange(of: showShortcutRules) { _, expanded in
+                resolvedRecorder?.recordUIEvent(
+                    type: .settingsChange, entityType: "settings", entityId: "shortcut_rules_disclosure",
+                    meta: ["action": "disclosure_toggle", "expanded": expanded ? "1" : "0"],
+                    surface: "settings", controlId: "settings_shortcut_rules_disclosure"
+                )
             }
         }
         .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: recordingAction)
@@ -192,12 +237,19 @@ public struct SettingsView: View {
         return DSInlineBanner(message, icon: .infoCircle3, style: .compact) {
             DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20) {
                 recordingAction = nil
+                resolvedRecorder?.recordUIEvent(
+                    type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                    meta: ["action": "shortcut_record_cancel", "trigger": "banner_button"],
+                    surface: "settings", controlId: "shortcut_record_cancel"
+                )
             }
+            .obsControlId("shortcut_record_cancel")
         }
     }
 
     private var dismissNoticeButton: some View {
         DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .compactSlot, iconSize: .inline, action: clearNotice)
+            .obsControlId("settings_notice_dismiss")
     }
 
     @ViewBuilder
@@ -209,12 +261,31 @@ public struct SettingsView: View {
                 DSTextButton("交换", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
                     let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                     let previous = preferences.shortcuts
+                    let previousBinding = previous.binding(for: action).displayText
                     let ok = preferences.assignShortcutResolvingConflicts(binding, for: action)
                     let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    let conflictIds = conflicts.map(\.rawValue).joined(separator: ",")
                     if ok {
                         resolvedRecorder?.recordOptimisticUpdate(
                             action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
                             outcome: .committed, durationMs: ms, extra: ["binding": binding.displayText]
+                        )
+                        resolvedRecorder?.recordUIEvent(
+                            type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                            meta: [
+                                "action": "shortcut_swap",
+                                "binding": binding.displayText,
+                                "previous_binding": previousBinding,
+                                "conflicts": conflictIds,
+                            ],
+                            surface: "settings", controlId: "shortcut_conflict_swap"
+                        )
+                        resolvedRecorder?.recordInputEvent(
+                            surface: "settings", fieldName: "shortcut_binding", action: "swap",
+                            contentText: binding.displayText, previousText: previousBinding,
+                            entityType: "shortcut", entityId: action.rawValue,
+                            trigger: "conflict_swap", outcome: "committed",
+                            meta: ["conflicts": conflictIds]
                         )
                         setNotice(
                             .applied(message: "已将「\(action.title)」设为 \(binding.displayText) 并调整冲突键位", undoConfiguration: previous),
@@ -225,17 +296,43 @@ public struct SettingsView: View {
                             action: "shortcut_swap", entityType: "shortcut", entityId: action.rawValue,
                             outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "multi_conflict"
                         )
+                        resolvedRecorder?.recordInputEvent(
+                            surface: "settings", fieldName: "shortcut_binding", action: "swap",
+                            contentText: binding.displayText, previousText: previousBinding,
+                            entityType: "shortcut", entityId: action.rawValue,
+                            trigger: "conflict_swap", outcome: "rejected",
+                            meta: ["conflicts": conflictIds, "reason": "multi_conflict"]
+                        )
                         setNotice(.rejected(action: action, message: "该快捷键存在多重冲突，请换用其他按键"))
                     }
                 }
-                DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20, action: clearNotice)
+                .obsControlId("shortcut_conflict_swap")
+                DSTextButton("取消", muted: true, flushRail: .trailing, slotHeight: DS.Font.lh20) {
+                    resolvedRecorder?.recordUIEvent(
+                        type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                        meta: ["action": "shortcut_conflict_cancel", "binding": binding.displayText],
+                        surface: "settings", controlId: "shortcut_conflict_cancel"
+                    )
+                    clearNotice()
+                }
+                .obsControlId("shortcut_conflict_cancel")
             }
         case .rejected(let action, let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
                 DSTextButton("重新录制", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
                     clearNotice()
                     recordingAction = action
+                    resolvedRecorder?.recordUIEvent(
+                        type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                        meta: [
+                            "action": "shortcut_record_start",
+                            "trigger": "rerecord_button",
+                            "current_binding": preferences.binding(for: action).displayText,
+                        ],
+                        surface: "settings", controlId: "shortcut_rerecord"
+                    )
                 }
+                .obsControlId("shortcut_rerecord")
                 dismissNoticeButton
             }
         case .applied(let message, let undoConfiguration):
@@ -244,6 +341,7 @@ public struct SettingsView: View {
                     DSTextButton("撤销", flushRail: .horizontal, slotHeight: DS.Font.lh20) {
                         restoreShortcutConfiguration(undoConfiguration)
                     }
+                    .obsControlId("shortcut_undo")
                 }
                 dismissNoticeButton
             }
@@ -265,17 +363,51 @@ public struct SettingsView: View {
                         isRecording: recordingAction == action,
                         onToggleRecording: {
                             clearNotice()
-                            recordingAction = (recordingAction == action) ? nil : action
+                            if recordingAction == action {
+                                recordingAction = nil
+                                resolvedRecorder?.recordUIEvent(
+                                    type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                                    meta: ["action": "shortcut_record_cancel", "trigger": "pill_toggle"],
+                                    surface: "settings", controlId: "shortcut_record_\(action.rawValue)"
+                                )
+                            } else {
+                                recordingAction = action
+                                resolvedRecorder?.recordUIEvent(
+                                    type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                                    meta: [
+                                        "action": "shortcut_record_start",
+                                        "trigger": "pill_toggle",
+                                        "current_binding": preferences.binding(for: action).displayText,
+                                    ],
+                                    surface: "settings", controlId: "shortcut_record_\(action.rawValue)"
+                                )
+                            }
                         },
                         onReset: {
                             let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
                             let previous = preferences.shortcuts
+                            let previousBinding = previous.binding(for: action).displayText
                             if recordingAction == action { recordingAction = nil }
                             preferences.resetShortcut(action)
                             let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
                             resolvedRecorder?.recordOptimisticUpdate(
                                 action: "shortcut_reset", entityType: "shortcut", entityId: action.rawValue,
                                 outcome: .committed, durationMs: ms
+                            )
+                            resolvedRecorder?.recordUIEvent(
+                                type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                                meta: [
+                                    "action": "shortcut_reset",
+                                    "binding": action.defaultBinding.displayText,
+                                    "previous_binding": previousBinding,
+                                ],
+                                surface: "settings", controlId: "shortcut_reset_\(action.rawValue)"
+                            )
+                            resolvedRecorder?.recordInputEvent(
+                                surface: "settings", fieldName: "shortcut_binding", action: "reset",
+                                contentText: action.defaultBinding.displayText, previousText: previousBinding,
+                                entityType: "shortcut", entityId: action.rawValue,
+                                trigger: "reset_button", outcome: "committed"
                             )
                             setNotice(
                                 .applied(message: "已恢复「\(action.title)」为默认 \(action.defaultBinding.displayText)", undoConfiguration: previous),
@@ -300,17 +432,40 @@ public struct SettingsView: View {
             return false
         case .cancel:
             recordingAction = nil
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "shortcut_record_cancel", surface: "settings", event: event,
+                meta: ["target_action": action.rawValue]
+            )
+            resolvedRecorder?.recordUIEvent(
+                type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                meta: ["action": "shortcut_record_cancel", "trigger": "escape"],
+                surface: "settings", controlId: "shortcut_record_cancel"
+            )
             return true
         case .rejected(let message):
+            let previousBinding = preferences.binding(for: action).displayText
+            let attemptedCombo = WindowKeyDownMonitor.normalizedKeyCombo(for: event)
             recordingAction = nil
             resolvedRecorder?.recordErrorAndRecovery(
                 category: .validation, source: "settings_shortcut", code: "shortcut_rejected", message: message
             )
+            resolvedRecorder?.recordInputEvent(
+                surface: "settings", fieldName: "shortcut_binding", action: "rejected",
+                contentText: attemptedCombo, previousText: previousBinding,
+                entityType: "shortcut", entityId: action.rawValue,
+                trigger: "key_record", outcome: "rejected", meta: ["reason": message]
+            )
             setNotice(.rejected(action: action, message: message))
             return true
         case .captured(let candidate):
+            let previousBinding = preferences.binding(for: action).displayText
             recordingAction = nil
             if candidate == preferences.binding(for: action) {
+                resolvedRecorder?.recordUIEvent(
+                    type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                    meta: ["action": "shortcut_unchanged", "binding": candidate.displayText],
+                    surface: "settings", controlId: "shortcut_record_\(action.rawValue)"
+                )
                 setNotice(.info("「\(action.title)」当前已是 \(candidate.displayText)"), autoDismissSeconds: 3.0)
                 return true
             }
@@ -325,6 +480,21 @@ public struct SettingsView: View {
                         action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
                         outcome: .committed, durationMs: ms, extra: ["binding": candidate.displayText]
                     )
+                    resolvedRecorder?.recordUIEvent(
+                        type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                        meta: [
+                            "action": "shortcut_assign",
+                            "binding": candidate.displayText,
+                            "previous_binding": previousBinding,
+                        ],
+                        surface: "settings", controlId: "shortcut_record_\(action.rawValue)"
+                    )
+                    resolvedRecorder?.recordInputEvent(
+                        surface: "settings", fieldName: "shortcut_binding", action: "assign",
+                        contentText: candidate.displayText, previousText: previousBinding,
+                        entityType: "shortcut", entityId: action.rawValue,
+                        trigger: "key_record", outcome: "committed"
+                    )
                     setNotice(
                         .applied(message: "已将「\(action.title)」设为 \(candidate.displayText)", undoConfiguration: previous),
                         autoDismissSeconds: 5.0
@@ -334,9 +504,33 @@ public struct SettingsView: View {
                         action: "shortcut_assign", entityType: "shortcut", entityId: action.rawValue,
                         outcome: .rolledBack, durationMs: ms, errorCategory: .validation, errorMessage: "apply_failed"
                     )
+                    resolvedRecorder?.recordInputEvent(
+                        surface: "settings", fieldName: "shortcut_binding", action: "assign",
+                        contentText: candidate.displayText, previousText: previousBinding,
+                        entityType: "shortcut", entityId: action.rawValue,
+                        trigger: "key_record", outcome: "rejected", meta: ["reason": "apply_failed"]
+                    )
                     setNotice(.rejected(action: action, message: "未能应用该按键，请重试或换用其他按键"))
                 }
             } else {
+                let conflictIds = conflicts.map(\.rawValue).joined(separator: ",")
+                resolvedRecorder?.recordUIEvent(
+                    type: .settingsChange, entityType: "shortcut", entityId: action.rawValue,
+                    meta: [
+                        "action": "shortcut_conflict",
+                        "candidate_binding": candidate.displayText,
+                        "previous_binding": previousBinding,
+                        "conflicts": conflictIds,
+                    ],
+                    surface: "settings", controlId: "shortcut_conflict"
+                )
+                resolvedRecorder?.recordInputEvent(
+                    surface: "settings", fieldName: "shortcut_binding", action: "conflict",
+                    contentText: candidate.displayText, previousText: previousBinding,
+                    entityType: "shortcut", entityId: action.rawValue,
+                    trigger: "key_record", outcome: "conflict",
+                    meta: ["conflicts": conflictIds]
+                )
                 setNotice(.conflict(action: action, binding: candidate, conflicts: conflicts))
             }
             return true
@@ -345,6 +539,7 @@ public struct SettingsView: View {
 
     private func restoreShortcutConfiguration(_ target: WorkbenchShortcutConfiguration) {
         let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let previousCount = preferences.shortcuts.overrides.count
         recordingAction = nil
         preferences.resetAllShortcuts()
         let desired = WorkbenchShortcutAction.allCases.compactMap { action -> (WorkbenchShortcutAction, ShortcutBinding)? in
@@ -366,9 +561,21 @@ public struct SettingsView: View {
         }
         let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
         let matched = preferences.shortcuts == target
+        let nextCount = preferences.shortcuts.overrides.count
         resolvedRecorder?.recordOptimisticUpdate(
             action: "shortcut_undo", entityType: "shortcut", entityId: "all",
             outcome: matched ? .committed : .superseded, durationMs: ms
+        )
+        resolvedRecorder?.recordUIEvent(
+            type: .settingsChange, entityType: "shortcut", entityId: "all",
+            meta: ["action": "shortcut_undo", "matched": matched ? "1" : "0"],
+            surface: "settings", controlId: "shortcut_undo"
+        )
+        resolvedRecorder?.recordInputEvent(
+            surface: "settings", fieldName: "shortcut_binding", action: "undo",
+            contentText: "\(nextCount)_overrides", previousText: "\(previousCount)_overrides",
+            entityType: "shortcut", entityId: "all",
+            trigger: "undo_button", outcome: matched ? "committed" : "superseded"
         )
         if matched {
             setNotice(.info("已撤销上次快捷键修改"), autoDismissSeconds: 3.0)
@@ -458,6 +665,7 @@ private struct ShortcutSettingRow: View, Equatable {
                         iconSize: .inline,
                         action: onReset
                     )
+                    .obsControlId("shortcut_reset_\(action.rawValue)")
                     .intentReveal(isVisible: isRowHovered || isRecording)
                 }
 
@@ -488,6 +696,8 @@ private struct ShortcutSettingRow: View, Equatable {
                     .contentShape(shape)
                     .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPillHovered)
                 }
+                .obsControlId("shortcut_record_\(action.rawValue)")
+                .obsEntityContext(["shortcut_action": action.rawValue, "is_recording": isRecording ? "1" : "0"])
                 .dsTrackHover($isPillHovered)
                 .help(pillTooltip)
                 .accessibilityLabel(isRecording ? "正在录制「\(action.title)」快捷键" : "\(action.title)，当前快捷键 \(binding.displayText)")

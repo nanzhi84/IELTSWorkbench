@@ -3,6 +3,7 @@ import SwiftUI
 
 private struct DesktopMenuTrigger<Label: View>: View {
     var debugId: String? = nil
+    var obsFallbackMenuId: String? = nil
     var alignment: DesktopMenuAlignment = .leading
     var anchorOutsets: NSEdgeInsets = NSEdgeInsetsZero
     var hitOutsets: NSEdgeInsets? = nil
@@ -12,13 +13,16 @@ private struct DesktopMenuTrigger<Label: View>: View {
     var nodes: () -> [DesktopMenuNode]
     @ViewBuilder var label: (_ isOpen: Bool, _ isPressed: Bool) -> Label
 
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
+    @Environment(\.obsControlId) private var obsControlId
     @State private var triggerId = UUID()
     @State private var isOpen = false
     @State private var anchorBox = MenuAnchorBox()
 
     var body: some View {
         let hit = hitOutsets ?? anchorOutsets
-        DSPressableButton(action: { openMenu(toggleIfOpen: true) }) { isPressed in
+        DSPressableButton(action: { openMenu(toggleIfOpen: true, openTrigger: "click") }) { isPressed in
             label(isOpen, isPressed)
                 .background(MenuTriggerAnchorRepresentable(box: anchorBox))
                 .contentShape(DSOutsetRoundedRectShape(
@@ -26,17 +30,18 @@ private struct DesktopMenuTrigger<Label: View>: View {
                     trailingOutset: hit.right, verticalOutset: max(hit.top, hit.bottom)
                 ))
         }
+        .obsSkipAutoClick(true)
         .disabled(isDisabled)
         .onKeyPress(.downArrow) {
             guard !isDisabled else { return .ignored }
-            openMenu(toggleIfOpen: false)
+            openMenu(toggleIfOpen: false, openTrigger: "keyboard")
             return .handled
         }
-        .onChange(of: isDisabled) { _, disabled in if disabled && isOpen { closeIfMine() } }
-        .onAppear { DesktopMenuDebugBridge.shared.register(debugId: debugId) { openMenu(toggleIfOpen: false) } }
+        .onChange(of: isDisabled) { _, disabled in if disabled && isOpen { closeIfMine(reason: "disabled") } }
+        .onAppear { DesktopMenuDebugBridge.shared.register(debugId: debugId) { openMenu(toggleIfOpen: false, openTrigger: "debug") } }
         .onDisappear {
             DesktopMenuDebugBridge.shared.unregister(debugId: debugId)
-            closeIfMine()
+            closeIfMine(reason: "disappear")
             anchorBox.view = nil
         }
         .dsOptionalHelp(tooltip)
@@ -48,20 +53,24 @@ private struct DesktopMenuTrigger<Label: View>: View {
         onOpenChanged?(next)
     }
 
-    private func closeIfMine() {
+    private func closeIfMine(reason: String) {
         if DesktopMenuManager.shared.isMenuOpen(triggerId: triggerId) {
-            DesktopMenuManager.shared.closeActiveMenu(animated: false)
+            DesktopMenuManager.shared.closeActiveMenu(animated: false, reason: reason)
         }
         setOpen(false)
     }
 
-    private func openMenu(toggleIfOpen: Bool) {
+    private func openMenu(toggleIfOpen: Bool, openTrigger: String) {
         guard !isDisabled, let anchorView = anchorBox.view else { return }
-        if toggleIfOpen, DesktopMenuManager.shared.isMenuOpen(triggerId: triggerId) { return closeIfMine() }
+        if toggleIfOpen, DesktopMenuManager.shared.isMenuOpen(triggerId: triggerId) { return closeIfMine(reason: "toggle") }
         setOpen(true)
+        let resolvedMenuId = obsControlId?.dsNonEmpty ?? debugId?.dsNonEmpty ?? obsFallbackMenuId?.dsNonEmpty ?? "menu"
         DesktopMenuManager.shared.openMenu(
             triggerId: triggerId, nodes: nodes(), triggerView: anchorView,
-            alignment: alignment, anchorOutsets: anchorOutsets, onClosed: { setOpen(false) }
+            alignment: alignment, anchorOutsets: anchorOutsets,
+            obsMenuId: resolvedMenuId, obsSurface: obsScreen,
+            obsEntityContext: obsEntityContext, obsOpenTrigger: openTrigger,
+            onClosed: { setOpen(false) }
         )
     }
 }
@@ -94,7 +103,7 @@ public struct DesktopMenuButton: View {
         let outsets = NSEdgeInsets(top: vOutset, left: leadOutset, bottom: vOutset, right: trailOutset)
 
         let trigger = DesktopMenuTrigger(
-            debugId: debugId, alignment: alignment, anchorOutsets: outsets, tooltip: tooltip,
+            debugId: debugId, obsFallbackMenuId: title, alignment: alignment, anchorOutsets: outsets, tooltip: tooltip,
             onOpenChanged: onOpenChanged, nodes: nodes
         ) { isOpen, isPressed in
             let engaged = isOpen || isHovered || isPressed
@@ -144,7 +153,7 @@ public struct DesktopMenuIconButton: View {
         } ?? NSEdgeInsetsZero
 
         DesktopMenuTrigger(
-            debugId: debugId, alignment: alignment, anchorOutsets: outsets, tooltip: tooltip,
+            debugId: debugId, obsFallbackMenuId: label, alignment: alignment, anchorOutsets: outsets, tooltip: tooltip,
             isDisabled: isDisabled, onOpenChanged: onOpenChanged, nodes: buildNodes
         ) { isOpen, isPressed in
             let engaged = !isDisabled && (isOpen || isHovered || isPressed)
@@ -188,7 +197,7 @@ public struct DesktopMenuChipTrigger: View {
     public var body: some View {
         let vOutset = max(0, (DS.Space.buttonHeight - size.height) * 0.5)
         DesktopMenuTrigger(
-            debugId: debugId, alignment: alignment,
+            debugId: debugId, obsFallbackMenuId: title, alignment: alignment,
             hitOutsets: NSEdgeInsets(top: vOutset, left: 0, bottom: vOutset, right: 0),
             tooltip: tooltip, nodes: nodes
         ) { isOpen, isPressed in

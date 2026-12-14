@@ -1,3 +1,4 @@
+import AppKit
 import IELTSData
 import SwiftUI
 
@@ -96,9 +97,13 @@ struct ClipDetailPaneView: View, Equatable {
     let noteFlusher: ClipNoteFlushCoordinator
     let onPlayTerm: (String, Bool) -> Void
     let onPlaySentence: (String) -> Void
-    let onSaveNote: (_ clipId: Int64, _ note: String, _ isDetached: Bool) -> Void
+    let onSaveNote: (_ clipId: Int64, _ note: String, _ isDetached: Bool, _ trigger: ClipNoteActionTrigger) -> Void
+    var onCancelNote: ((_ clipId: Int64, _ draftText: String, _ persistedNote: String, _ trigger: ClipNoteActionTrigger) -> Void)? = nil
     var onNoteErrorRecovery: ((_ recovery: ObsRecoveryAction, _ message: String) -> Void)? = nil
-    let actions: ClipItemActions
+    let onUpdatePriority: (_ clip: StudyClip, _ priority: StudyClipPriority, _ trigger: String) -> Void
+    let onMarkMastered: (_ clip: StudyClip, _ trigger: String) -> Void
+    let onResetProgress: (_ clip: StudyClip, _ trigger: String) -> Void
+    let onRequestDelete: (_ clip: StudyClip, _ trigger: String) -> Void
 
     static func == (lhs: ClipDetailPaneView, rhs: ClipDetailPaneView) -> Bool {
         lhs.clip == rhs.clip && lhs.speechAccent == rhs.speechAccent && lhs.isActive == rhs.isActive
@@ -109,6 +114,7 @@ struct ClipDetailPaneView: View, Equatable {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.observabilityRecorder) private var envRecorder
     @State private var loadedClipId: Int64?
     @State private var draftNote = ""
     @State private var suppressNextBlurSave = false
@@ -153,7 +159,7 @@ struct ClipDetailPaneView: View, Equatable {
                                     contextSentenceSection(metadata: metadata).padding(.top, DS.Space.s6)
                                 }
                             }
-                            meaningSection(isFullSentence: metadata.isFullSentence, showsContext: showsContext)
+                            meaningSection(isFullSentence: metadata.isFullSentence, showsContext: showsContext, selectedTerm: selectedTerm)
                             personalNoteSection.padding(.top, DS.Space.s6)
                         }
                         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
@@ -162,6 +168,8 @@ struct ClipDetailPaneView: View, Equatable {
                     }
                 }
                 .background(DS.Color.canvas)
+                .obsScreen("clips.detail")
+                .obsEntityContext(["clip_id": "\(clip.id)", "skill": clip.skill.rawValue])
                 .onAppear { loadClipState(clip) }
                 .onDisappear(perform: handleDisappear)
                 .task(id: currentPhoneticKey) {
@@ -192,7 +200,7 @@ struct ClipDetailPaneView: View, Equatable {
                     if nowFocused { suppressNextBlurSave = false }
                     else if wasFocused {
                         cancelNoteDebounce()
-                        if suppressNextBlurSave { suppressNextBlurSave = false } else { flushPendingNoteIfNeeded(for: loadedClipId) }
+                        if suppressNextBlurSave { suppressNextBlurSave = false } else { flushPendingNoteIfNeeded(for: loadedClipId, trigger: .blur) }
                     }
                 }
                 .onChange(of: detailCommands.focusNoteToken) { _, _ in if isActive { isNoteFocused = true } }
@@ -228,27 +236,39 @@ struct ClipDetailPaneView: View, Equatable {
         .accessibilityElement(children: .ignore).accessibilityLabel("巩固状态 \(state.compactLabel)")
     }
 
-    private func updatePriorityIfChanged(_ next: StudyClipPriority) {
-        if next != clip.priority { actions.onUpdatePriority(clip, next) }
+    private func updatePriorityIfChanged(_ next: StudyClipPriority, trigger: String) {
+        if next != clip.priority { onUpdatePriority(clip, next, trigger) }
+    }
+
+    private func triggerDetailDictionaryLookup(term: String, trigger: String, controlId: String) {
+        (envRecorder ?? ObservabilityLifecycleBridge.shared.recorder)?.recordClick(
+            controlId: controlId,
+            surface: "clips.detail",
+            entityType: "study_clip",
+            entityId: "\(clip.id)",
+            meta: ["trigger": trigger, "term": term, "skill": clip.skill.rawValue]
+        )
+        dictionaryLookupToken &+= 1
     }
 
     private func flushNoteThen(_ action: (StudyClip) -> Void) {
         cancelNoteDebounce()
-        flushPendingNoteIfNeeded(for: loadedClipId)
+        flushPendingNoteIfNeeded(for: loadedClipId, trigger: .flush)
         action(clip)
     }
 
     private var moreActionsButton: some View {
         DesktopMenuIconButton(
             .more, label: "更多操作", layout: .compactSlot, iconSize: .body,
-            alignment: .trailing, tooltip: "更多操作", onOpenChanged: { isMoreMenuOpen = $0 }
+            debugId: "clips-detail-more-menu", alignment: .trailing, tooltip: "更多操作",
+            onOpenChanged: { isMoreMenuOpen = $0 }
         ) {
             ClipActionMenuBuilder.buildNodes(
                 for: clip,
-                onUpdatePriority: updatePriorityIfChanged,
-                onMarkMastered: { flushNoteThen(actions.onMarkMastered) },
-                onResetProgress: { flushNoteThen(actions.onResetProgress) },
-                onRequestDelete: { actions.onRequestDelete(clip) }
+                onUpdatePriority: { updatePriorityIfChanged($0, trigger: "detail_more_menu") },
+                onMarkMastered: { flushNoteThen { onMarkMastered($0, "detail_more_menu") } },
+                onResetProgress: { flushNoteThen { onResetProgress($0, "detail_more_menu") } },
+                onRequestDelete: { onRequestDelete(clip, "detail_more_menu") }
             )
         }
     }
@@ -273,6 +293,10 @@ struct ClipDetailPaneView: View, Equatable {
                 audioLabel: termAudioLabel, audioTooltip: termAudioTooltip(canSpeak: canSpeak),
                 lookupTooltip: lookupTooltip, phoneticTooltip: phoneticTooltip, isControlsRevealed: isRevealed,
                 actionsPlacement: .trailing, onPlayAudio: { onPlayTerm(primarySpeakable, false) },
+                onLookupDictionary: { trigger in
+                    let controlId = trigger == "ipa_button" ? "clips_headword_ipa_dict" : "clips_headword_dict_icon"
+                    triggerDetailDictionaryLookup(term: selectedTerm, trigger: trigger, controlId: controlId)
+                },
                 extraActions: { moreActionsButton },
                 trailing: { EmptyView() }
             )
@@ -295,6 +319,8 @@ struct ClipDetailPaneView: View, Equatable {
                                 label: termAudioLabel, tooltip: termAudioTooltip(canSpeak: canSpeak),
                                 layout: .compactSlot, iconSize: .body, isAccented: isPlayingTerm, isDisabled: !canSpeak
                             ) { onPlayTerm(primarySpeakable, true) }
+                            .obsControlId("clips_headword_tts")
+                            .obsSkipAutoClick(true)
                             moreActionsButton
                         }
                         .fixedSize().intentReveal(isVisible: isRevealed)
@@ -325,7 +351,7 @@ struct ClipDetailPaneView: View, Equatable {
             title: clip.priority.displayName, tone: ClipsHelpers.chipTone(for: clip.priority),
             debugId: "clips-detail-priority-menu", alignment: .leading,
             tooltip: "修改权重（\(clip.priority.descriptionText)）"
-        ) { ClipsPriorityMenuBuilder.buildPriorityPickerNodes(currentPriority: clip.priority, onSelectPriority: updatePriorityIfChanged) }
+        ) { ClipsPriorityMenuBuilder.buildPriorityPickerNodes(currentPriority: clip.priority) { updatePriorityIfChanged($0, trigger: "detail_priority_chip") } }
         .fixedSize().accessibilityLabel("权重 \(clip.priority.displayName)，点击修改")
     }
 
@@ -348,7 +374,7 @@ struct ClipDetailPaneView: View, Equatable {
     }
 
     @ViewBuilder
-    private func meaningSection(isFullSentence: Bool, showsContext: Bool) -> some View {
+    private func meaningSection(isFullSentence: Bool, showsContext: Bool, selectedTerm: String) -> some View {
         if !trimmedMeaning.isEmpty {
             VStack(alignment: .leading, spacing: DS.Space.s2) {
                 Text("词义与搭配").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
@@ -359,8 +385,10 @@ struct ClipDetailPaneView: View, Equatable {
             HStack(alignment: .center, spacing: DS.Space.s2) {
                 Text("暂无释义").font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
                 DSTextButton("查本地词典", icon: .book2, muted: true, flushRail: .horizontal, slotHeight: DS.Font.lh20, tooltip: lookupTooltip) {
-                    dictionaryLookupToken &+= 1
+                    triggerDetailDictionaryLookup(term: selectedTerm, trigger: "detail_lookup_button", controlId: "clips_detail_dict_button")
                 }
+                .obsControlId("clips_detail_dict_button")
+                .obsSkipAutoClick(true)
             }
             .padding(.top, DS.Space.s6)
         }
@@ -379,20 +407,26 @@ struct ClipDetailPaneView: View, Equatable {
                 text: $draftNote, placeholder: "记下易混词、同义替换或错因提醒…",
                 lineSpacing: DS.Font.lineSpacingBodyMultiline, minHeight: 48, maxHeight: 200,
                 isFocused: $isNoteFocused, isInteractionEnabled: isActive,
-                onCommitShortcut: { finishNoteShortcut(restorePersisted: false) },
-                onCancelShortcut: { finishNoteShortcut(restorePersisted: true) }
+                onCommitShortcut: { trigger in finishNoteShortcut(restorePersisted: false, trigger: trigger) },
+                onCancelShortcut: { trigger in finishNoteShortcut(restorePersisted: true, trigger: trigger) }
             )
 
             if let errorMessage = noteSaveError {
-                ClipsHelpers.errorBanner(errorMessage, onRetry: {
-                    onNoteErrorRecovery?(.retry, errorMessage)
-                    cancelNoteDebounce()
-                    flushPendingNoteIfNeeded(for: loadedClipId, force: true)
-                }) {
-                    onNoteErrorRecovery?(.dismiss, errorMessage)
-                    noteSaveError = nil
-                    noteFlusher.clearFailedDraft(for: loadedClipId)
-                }
+                ClipsHelpers.instrumentedErrorBanner(
+                    errorMessage,
+                    retryControlId: "clips_detail_note_error_retry",
+                    dismissControlId: "clips_detail_note_error_dismiss",
+                    onRetry: {
+                        onNoteErrorRecovery?(.retry, errorMessage)
+                        cancelNoteDebounce()
+                        flushPendingNoteIfNeeded(for: loadedClipId, force: true, trigger: .retry)
+                    },
+                    onDismiss: {
+                        onNoteErrorRecovery?(.dismiss, errorMessage)
+                        noteSaveError = nil
+                        noteFlusher.clearFailedDraft(for: loadedClipId)
+                    }
+                )
                 .transition(.opacity)
             }
         }
@@ -439,7 +473,9 @@ struct ClipDetailPaneView: View, Equatable {
     private func handleDisappear() {
         cancelNoteDebounce()
         cancelSavedClear()
-        if let pending = noteFlusher.pendingSaveIfNeeded(markEnqueued: true) { onSaveNote(pending.clipId, pending.note, true) }
+        if let pending = noteFlusher.pendingSaveIfNeeded(markEnqueued: true) {
+            onSaveNote(pending.clipId, pending.note, true, .clipSwitch)
+        }
         noteFlusher.clear(ifMatching: loadedClipId, discardFailedDraft: false)
     }
 
@@ -447,13 +483,13 @@ struct ClipDetailPaneView: View, Equatable {
         cancelNoteDebounce()
         if isNoteFocused { (suppressNextBlurSave, isNoteFocused) = (true, false) }
         ClipsOverlayHelpers.clearFirstResponder()
-        flushPendingNoteIfNeeded(for: loadedClipId)
+        flushPendingNoteIfNeeded(for: loadedClipId, trigger: .clipSwitch)
     }
 
     private func handleClipSwitch(scrollProxy: ScrollViewProxy) {
         cancelNoteDebounce()
         cancelSavedClear()
-        if let prevId = loadedClipId, prevId != clip.id { flushPendingNoteIfNeeded(for: prevId) }
+        if let prevId = loadedClipId, prevId != clip.id { flushPendingNoteIfNeeded(for: prevId, trigger: .clipSwitch) }
         let wasFocused = isNoteFocused
         if wasFocused {
             isNoteFocused = false
@@ -464,17 +500,20 @@ struct ClipDetailPaneView: View, Equatable {
         reviewWithoutAnimation { scrollProxy.scrollTo(Self.topScrollAnchorId, anchor: .top) }
     }
 
-    private func finishNoteShortcut(restorePersisted: Bool) {
+    private func finishNoteShortcut(restorePersisted: Bool, trigger: ClipNoteActionTrigger) {
         cancelNoteDebounce()
         suppressNextBlurSave = isNoteFocused
         if restorePersisted {
+            let cancelledDraft = draftNote
             let persisted = noteFlusher.lastPersistedNote
+            let targetId = loadedClipId ?? clip.id
+            onCancelNote?(targetId, cancelledDraft, persisted, trigger)
             draftNote = persisted
             noteFlusher.updateDraft(persisted, for: loadedClipId)
             noteFlusher.clearFailedDraft(for: loadedClipId)
             (noteSaveError, noteSaveStatus) = (nil, .idle)
         } else {
-            flushPendingNoteIfNeeded(for: loadedClipId)
+            flushPendingNoteIfNeeded(for: loadedClipId, trigger: trigger)
         }
         isNoteFocused = false
     }
@@ -492,16 +531,21 @@ struct ClipDetailPaneView: View, Equatable {
         noteDebounceTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
             guard !Task.isCancelled, loadedClipId == clipId else { return }
-            flushPendingNoteIfNeeded(for: clipId)
+            guard !WindowKeyDownMonitor.hasMarkedText(in: NSApp.keyWindow) else { return }
+            flushPendingNoteIfNeeded(for: clipId, trigger: .debounce)
         }
     }
 
-    private func flushPendingNoteIfNeeded(for clipId: Int64?, force: Bool = false) {
+    private func flushPendingNoteIfNeeded(
+        for clipId: Int64?,
+        force: Bool = false,
+        trigger: ClipNoteActionTrigger = .flush
+    ) {
         let decision = noteFlusher.resolveFlush(draft: draftNote, for: clipId, force: force)
         if decision.clearError && loadedClipId == clipId { noteSaveError = nil }
         if let note = decision.note, let clipId {
             if loadedClipId == clipId { noteSaveStatus = .saving }
-            onSaveNote(clipId, note, false)
+            onSaveNote(clipId, note, false, trigger)
         } else if loadedClipId == clipId && draftNote.dsTrimmed == noteFlusher.lastPersistedNote.dsTrimmed {
             noteSaveStatus = .idle
         }

@@ -33,6 +33,8 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
     private let rightBuilder: () -> Right
     @Environment(\.isIntentRevealActive) private var environmentIsActive
     @Environment(\.observabilityRecorder) private var observabilityRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
 
     public init(
         minLeftWidth: CGFloat = 340, minRightWidth: CGFloat = 360, defaultRatio: CGFloat = 0.52,
@@ -55,7 +57,10 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
         ReviewSplitViewController(
             leftView: leftBuilder(), rightView: rightBuilder(), leftVersion: leftVersion, rightVersion: rightVersion,
             isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive,
-            observabilityRecorder: observabilityRecorder, config: config
+            observabilityRecorder: observabilityRecorder,
+            obsScreen: obsScreen,
+            obsEntityContext: obsEntityContext,
+            config: config
         )
     }
 
@@ -63,7 +68,10 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
         controller.update(
             leftBuilder: leftBuilder, rightBuilder: rightBuilder, leftVersion: leftVersion, rightVersion: rightVersion,
             isActive: isActive && environmentIsActive && context.environment.isIntentRevealActive,
-            observabilityRecorder: observabilityRecorder, config: config
+            observabilityRecorder: observabilityRecorder,
+            obsScreen: obsScreen,
+            obsEntityContext: obsEntityContext,
+            config: config
         )
     }
 
@@ -75,12 +83,25 @@ public struct ReviewSplitContainer<Left: View, Right: View>: NSViewControllerRep
 @MainActor
 private final class SplitPaneActivityState: ObservableObject {
     @Published private(set) var isActive: Bool
+    @Published private(set) var obsScreen: String
+    @Published private(set) var obsEntityContext: [String: String]
     weak var observabilityRecorder: ObservabilityRecorder?
-    init(isActive: Bool, observabilityRecorder: ObservabilityRecorder?) {
+    init(
+        isActive: Bool,
+        observabilityRecorder: ObservabilityRecorder?,
+        obsScreen: String = "",
+        obsEntityContext: [String: String] = [:]
+    ) {
         self.isActive = isActive
         self.observabilityRecorder = observabilityRecorder
+        self.obsScreen = obsScreen
+        self.obsEntityContext = obsEntityContext
     }
     func setActive(_ next: Bool) { if isActive != next { isActive = next } }
+    func setObsContext(screen: String, entityContext: [String: String]) {
+        if obsScreen != screen { obsScreen = screen }
+        if obsEntityContext != entityContext { obsEntityContext = entityContext }
+    }
 }
 
 private struct SplitPaneHostRoot<Content: View>: View {
@@ -90,6 +111,8 @@ private struct SplitPaneHostRoot<Content: View>: View {
         content
             .environment(\.isIntentRevealActive, activity.isActive)
             .environment(\.observabilityRecorder, activity.observabilityRecorder)
+            .environment(\.obsScreen, activity.obsScreen)
+            .environment(\.obsEntityContext, activity.obsEntityContext)
     }
 }
 
@@ -115,9 +138,13 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     init(
         leftView: Left, rightView: Right, leftVersion: AnyHashable?,
-        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?, config: SplitLayoutConfig
+        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?,
+        obsScreen: String = "", obsEntityContext: [String: String] = [:], config: SplitLayoutConfig
     ) {
-        let activity = SplitPaneActivityState(isActive: isActive, observabilityRecorder: observabilityRecorder)
+        let activity = SplitPaneActivityState(
+            isActive: isActive, observabilityRecorder: observabilityRecorder,
+            obsScreen: obsScreen, obsEntityContext: obsEntityContext
+        )
         self.activityState = activity
         self.leftHosting = NSHostingController(rootView: SplitPaneHostRoot(activity: activity, content: leftView))
         self.rightHosting = NSHostingController(rootView: SplitPaneHostRoot(activity: activity, content: rightView))
@@ -159,6 +186,13 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
                 if !didMove, let prev = self.suspendedDragRatio {
                     self.hasUserDragged = false
                     self.installRatioConstraint(for: prev)
+                } else if didMove {
+                    let total = self.splitView.bounds.width - self.splitView.dividerThickness
+                    let leftWidth = self.splitView.arrangedSubviews.first?.frame.width ?? 0
+                    let ratio = (total.isFinite && total > 0 && leftWidth.isFinite)
+                        ? Double(SplitLayoutConfig.clampRatio(leftWidth / total, fallback: self.config.defaultRatio))
+                        : Double(self.config.defaultRatio)
+                    self.recordSplitInteraction(controlId: "split_divider_drag", trigger: "drag", ratio: ratio)
                 }
                 self.suspendedDragRatio = nil
             }
@@ -184,11 +218,13 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
 
     func update(
         leftBuilder: () -> Left, rightBuilder: () -> Right, leftVersion: AnyHashable?,
-        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?, config next: SplitLayoutConfig
+        rightVersion: AnyHashable?, isActive: Bool, observabilityRecorder: ObservabilityRecorder?,
+        obsScreen: String = "", obsEntityContext: [String: String] = [:], config next: SplitLayoutConfig
     ) {
         if activityState.observabilityRecorder !== observabilityRecorder {
             activityState.observabilityRecorder = observabilityRecorder
         }
+        activityState.setObsContext(screen: obsScreen, entityContext: obsEntityContext)
         if isViewLoaded && splitView.isHidden != !isActive { splitView.isHidden = !isActive }
         if isSurfaceActive != isActive {
             isSurfaceActive = isActive
@@ -308,8 +344,25 @@ public final class ReviewSplitViewController<Left: View, Right: View>: NSSplitVi
         return SplitLayoutConfig.clampRatio(stored, fallback: config.defaultRatio)
     }
 
+    private func recordSplitInteraction(controlId: String, trigger: String, ratio: Double) {
+        let recorder = activityState.observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+        var meta = activityState.obsEntityContext
+        meta["storage_key"] = config.ratioStorageKey
+        meta["ratio"] = String(format: "%.3f", ratio)
+        meta["trigger"] = trigger
+        recorder?.recordClick(
+            controlId: controlId,
+            surface: activityState.obsScreen.isEmpty ? "review.split" : activityState.obsScreen,
+            eventType: .uiClick,
+            entityType: "split_container",
+            entityId: config.ratioStorageKey.isEmpty ? "split" : config.ratioStorageKey,
+            meta: meta
+        )
+    }
+
     private func resetDividerToDefault() {
         let safe = config.defaultRatio
+        recordSplitInteraction(controlId: "split_divider_reset", trigger: "double_click", ratio: Double(safe))
         cancelPendingPersist()
         suspendedDragRatio = nil
         hasUserDragged = false

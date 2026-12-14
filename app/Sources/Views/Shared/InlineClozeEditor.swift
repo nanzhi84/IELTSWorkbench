@@ -318,6 +318,12 @@ public struct InlineClozeEditorView: View {
     let orderedBlanks: [ClozeBlank]
     let tokens: [InlineClozeToken]
 
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
+    @State private var lastExplicitClickBlank: Int?
+    @State private var lastExplicitClickUptime: TimeInterval = 0
+
     public init(
         payload: ClozeDrillPayload,
         inputs: Binding<[Int: String]>,
@@ -353,6 +359,24 @@ public struct InlineClozeEditorView: View {
         return Dictionary(uniqueKeysWithValues: evaluation.blankResults.map { ($0.index, $0) })
     }
 
+    private var resolvedSurface: String {
+        obsScreen.isEmpty ? "review.cloze_drill" : obsScreen
+    }
+
+    private func recordBlankFocus(index: Int, fromIndex: Int?, trigger: String) {
+        var meta = obsEntityContext
+        meta["blank_index"] = "\(index)"
+        meta["trigger"] = trigger
+        if let fromIndex { meta["from_blank"] = "\(fromIndex)" }
+        (envRecorder ?? ObservabilityLifecycleBridge.shared.recorder)?.recordClick(
+            controlId: "cloze_blank_\(index)",
+            surface: resolvedSurface,
+            entityType: "cloze_blank",
+            entityId: "\(index)",
+            meta: meta
+        )
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.s3) {
             InlineClozeFlowLayout(wordSpacing: DS.Space.s1, lineSpacing: DS.Font.lineSpacingReading) {
@@ -364,6 +388,34 @@ public struct InlineClozeEditorView: View {
 
             if evaluation == nil && !nonEmptyCueBlanks.isEmpty {
                 cuesSection
+            }
+        }
+        .onChange(of: focusedBlankIndex) { oldIndex, newIndex in
+            guard evaluation == nil, let newIndex, newIndex != oldIndex else { return }
+            if lastExplicitClickBlank == newIndex {
+                lastExplicitClickBlank = nil
+                if (ProcessInfo.processInfo.systemUptime - lastExplicitClickUptime) < 0.15 { return }
+            }
+            guard let event = NSApp.currentEvent else { return }
+            switch event.type {
+            case .keyDown:
+                let blankSwitch = WorkbenchPreferencesStore.shared.matchesBlankSwitch(event, isTextInputFocused: false)
+                if blankSwitch.matched {
+                    recordBlankFocus(index: newIndex, fromIndex: oldIndex, trigger: blankSwitch.backward ? "shift_tab" : "tab")
+                } else if event.keyCode == 48
+                    || event.charactersIgnoringModifiers == "\t"
+                    || event.charactersIgnoringModifiers == "\u{19}"
+                {
+                    let isBackward = event.charactersIgnoringModifiers == "\u{19}"
+                        || event.modifierFlags.contains(.shift)
+                    recordBlankFocus(index: newIndex, fromIndex: oldIndex, trigger: isBackward ? "shift_tab" : "tab")
+                } else if event.keyCode == 36 || event.keyCode == 76 {
+                    recordBlankFocus(index: newIndex, fromIndex: oldIndex, trigger: "enter_focus")
+                }
+            case .leftMouseDown, .leftMouseUp:
+                recordBlankFocus(index: newIndex, fromIndex: oldIndex, trigger: "field_click")
+            default:
+                break
             }
         }
     }
@@ -408,7 +460,12 @@ public struct InlineClozeEditorView: View {
                     trailingText: trailingText,
                     text: bindingForBlank(index),
                     isVisuallyFocused: activeFocusedIndex == index,
-                    focusedBlankIndex: $focusedBlankIndex
+                    focusedBlankIndex: $focusedBlankIndex,
+                    surface: resolvedSurface,
+                    onWillTapBlank: { idx in
+                        lastExplicitClickBlank = idx
+                        lastExplicitClickUptime = ProcessInfo.processInfo.systemUptime
+                    }
                 )
                 .layoutValue(key: InlineClozeGluedKey.self, value: glued)
             }
@@ -491,6 +548,8 @@ private struct InlineBlankSlot: View {
     @Binding var text: String
     let isVisuallyFocused: Bool
     @FocusState.Binding var focusedBlankIndex: Int?
+    let surface: String
+    let onWillTapBlank: (Int) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isHovered = false
@@ -532,7 +591,14 @@ private struct InlineBlankSlot: View {
                     .foregroundStyle(isVisuallyFocused ? DS.Color.accent : DS.Color.inkSecondary)
                     .padding(.trailing, DS.Space.s1)
                     .contentShape(Rectangle())
-                    .onTapGesture { focusedBlankIndex = blankIndex }
+                    .obsTap(
+                        controlId: "cloze_blank_\(blankIndex)",
+                        surface: surface,
+                        meta: ["blank_index": "\(blankIndex)", "trigger": "badge_click"]
+                    ) {
+                        onWillTapBlank(blankIndex)
+                        focusedBlankIndex = blankIndex
+                    }
             }
 
             Text(sizerText)
@@ -556,7 +622,14 @@ private struct InlineBlankSlot: View {
                 .background(
                     slotShape
                         .fill(backgroundFill)
-                        .onTapGesture { focusedBlankIndex = blankIndex }
+                        .obsTap(
+                            controlId: "cloze_blank_\(blankIndex)",
+                            surface: surface,
+                            meta: ["blank_index": "\(blankIndex)", "trigger": "slot_click"]
+                        ) {
+                            onWillTapBlank(blankIndex)
+                            focusedBlankIndex = blankIndex
+                        }
                 )
                 .overlay(alignment: .bottom) {
                     Capsule()

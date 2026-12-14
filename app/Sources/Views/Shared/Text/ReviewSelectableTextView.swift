@@ -575,6 +575,8 @@ public struct ReviewSelectableTextView: NSViewRepresentable {
         tv.props = self
         tv.overlayAnchorRef = overlayAnchorRef
         tv.selectionCoordinator = selectionCoordinator
+        tv.obsSurface = context.environment.obsScreen.dsNonEmpty ?? "review.text"
+        tv.obsEntityContext = context.environment.obsEntityContext
         tv.setHoverTrackingEnabled(isIntentRevealActive && context.environment.isIntentRevealActive)
         if let tc = tv.textContainer {
             let limit = max(0, maximumNumberOfLines ?? 0)
@@ -765,6 +767,8 @@ public final class ReviewSelectableNSTextView: NSTextView {
     weak var overlayAnchorRef: ReviewOverlayAnchorRef?
     weak var selectionCoordinator: ReviewTextSelectionCoordinator?
     var sourceText = ""
+    var obsSurface: String = "review.text"
+    var obsEntityContext: [String: String] = [:]
 
     private var clippableTargets: [ReviewClippableTarget] { props?.clippableTargets ?? [] }
     private var clippableRanges: [(range: NSRange, targetIndex: Int)] = []
@@ -1034,6 +1038,19 @@ public final class ReviewSelectableNSTextView: NSTextView {
         guard hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y) < 4 else { return clearAndNotifySelection() }
 
         if let hit = clippableTargetHit(at: endPoint) {
+            var meta = obsEntityContext
+            meta["phrase"] = hit.target.phrase
+            meta["is_clipped"] = isRangeClipped(hit.range) ? "1" : "0"
+            if let unitTitle = props?.wholeUnitMenuTitle, !unitTitle.isEmpty { meta["unit_title"] = unitTitle }
+            let (entityType, entityId) = ObsContextHelper.resolveEntity(from: meta)
+            ObservabilityLifecycleBridge.shared.recorder?.recordClick(
+                controlId: "clippable_target_tap",
+                surface: obsSurface,
+                eventType: .uiClick,
+                entityType: entityType ?? "clippable_target",
+                entityId: entityId ?? hit.target.phrase,
+                meta: meta
+            )
             if let hoverSink = overlayAnchorRef?.hoverSink, let ctx = overlayAnchorRef?.clipTargetContext,
                let payload = hoverPayload(for: hit) {
                 selectionCoordinator?.clearSelection()
@@ -1062,11 +1079,32 @@ public final class ReviewSelectableNSTextView: NSTextView {
 
     public override func selectAll(_ sender: Any?) {
         super.selectAll(sender)
-        if selectedRange().length > 0 { activateSelection(selectedRange()) }
+        if selectedRange().length > 0 {
+            var meta = obsEntityContext
+            meta["action"] = "select_all"
+            if let unitTitle = props?.wholeUnitMenuTitle, !unitTitle.isEmpty { meta["unit_title"] = unitTitle }
+            ObservabilityLifecycleBridge.shared.recorder?.recordClick(
+                controlId: "selectable_text_select_all",
+                surface: obsSurface,
+                eventType: .menuAction,
+                entityType: "text_selection",
+                entityId: "select_all",
+                meta: meta
+            )
+            activateSelection(selectedRange())
+        }
     }
 
     public override func cancelOperation(_ sender: Any?) {
-        if selectedRange().length > 0 || selectionCoordinator?.activeTextView === self { clearAndNotifySelection() }
+        if selectedRange().length > 0 || selectionCoordinator?.activeTextView === self {
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "selectable_text_clear_selection",
+                surface: obsSurface,
+                keyCombo: "esc",
+                meta: obsEntityContext.isEmpty ? nil : obsEntityContext
+            )
+            clearAndNotifySelection()
+        }
         else { super.cancelOperation(sender) }
     }
 
@@ -1074,6 +1112,12 @@ public final class ReviewSelectableNSTextView: NSTextView {
         guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
               event.charactersIgnoringModifiers?.lowercased() == "s",
               window?.firstResponder === self, selectedRange().length > 0 else { return super.performKeyEquivalent(with: event) }
+        WindowKeyDownMonitor.recordHandledShortcut(
+            actionId: "selectable_text_quick_clip",
+            surface: obsSurface,
+            event: event,
+            meta: obsEntityContext.isEmpty ? nil : obsEntityContext
+        )
         if let payload = buildClipPayload(forCharacterRange: selectedRange(), explicitTarget: nil) {
             (props?.onQuickClip ?? props?.onClipSelection)?(payload)
         }
@@ -1091,10 +1135,12 @@ public final class ReviewSelectableNSTextView: NSTextView {
 
     @objc private func handleMenuAction(_ sender: NSMenuItem) { (sender.representedObject as? MenuActionBox)?.run() }
 
-    private func makeMenuItem(_ title: String, key: String = "", action: @escaping () -> Void) -> NSMenuItem {
+    private func makeMenuItem(_ title: String, itemId: String, key: String = "", action: @escaping () -> Void) -> NSMenuItem {
         let item = DSAppKitMenuBuilder.makeItem(
             title: title, action: #selector(handleMenuAction(_:)), keyEquivalent: key,
-            target: self, representedObject: MenuActionBox(action)
+            target: self, representedObject: MenuActionBox(action),
+            obsSurface: obsSurface, obsMenuId: "selectable_text_context_menu",
+            obsItemId: itemId, obsMeta: obsEntityContext.isEmpty ? nil : obsEntityContext
         )
         if !key.isEmpty { item.keyEquivalentModifierMask = .command }
         return item
@@ -1152,38 +1198,44 @@ public final class ReviewSelectableNSTextView: NSTextView {
         let wholeTitle = props?.wholeUnitMenuTitle ?? "整段"
         if hasPartial {
             clipItems.append(makeMenuItem(
-                target != nil ? "高分表达" : "选中内容", key: target == nil ? "s" : "",
+                target != nil ? "高分表达" : "选中内容", itemId: target != nil ? "selectable_menu_clip_target" : "selectable_menu_clip_selection",
+                key: target == nil ? "s" : "",
                 action: clipRange(range, target: target, quick: target == nil)
             ))
-            copyItems.append(makeMenuItem("选中内容", key: "c", action: copyRange(range)))
+            copyItems.append(makeMenuItem("选中内容", itemId: "selectable_menu_copy_selection", key: "c", action: copyRange(range)))
             if let p = buildClipPayload(forCharacterRange: range, explicitTarget: nil),
                !p.contextSentence.isEmpty, p.contextSentence.caseInsensitiveCompare(p.selectedText) != .orderedSame {
                 let extra = ReviewExtraMenuItem(
                     title: props?.sentenceMenuTitle ?? "所在原句", text: p.contextSentence, contextSentence: p.contextSentence
                 )
-                clipItems.append(makeMenuItem(extra.title, action: clipExtra(extra, anchor: range)))
-                copyItems.append(makeMenuItem(extra.title) { [weak self] in self?.copyText(extra.text) })
+                clipItems.append(makeMenuItem(extra.title, itemId: "selectable_menu_clip_sentence", action: clipExtra(extra, anchor: range)))
+                copyItems.append(makeMenuItem(extra.title, itemId: "selectable_menu_copy_sentence") { [weak self] in self?.copyText(extra.text) })
             }
         } else {
             let extras = props?.menuExtras
-            clipItems = (extras?.clipItems ?? []).map { makeMenuItem($0.title, action: clipExtra($0, anchor: wholeRange)) }
+            clipItems = (extras?.clipItems ?? []).map {
+                makeMenuItem($0.title, itemId: "selectable_menu_clip_extra", action: clipExtra($0, anchor: wholeRange))
+            }
             if clipItems.isEmpty {
-                clipItems.append(makeMenuItem(wholeTitle, action: clipRange(wholeRange)))
+                clipItems.append(makeMenuItem(wholeTitle, itemId: "selectable_menu_clip_whole", action: clipRange(wholeRange)))
                 if let first = clippableRanges.first, clippableTargets.indices.contains(first.targetIndex) {
-                    clipItems.append(makeMenuItem("高分表达", action: clipRange(first.range, target: clippableTargets[first.targetIndex])))
+                    clipItems.append(makeMenuItem(
+                        "高分表达", itemId: "selectable_menu_clip_target",
+                        action: clipRange(first.range, target: clippableTargets[first.targetIndex])
+                    ))
                 }
             }
             copyItems = (extras?.copyItems ?? []).map { item in
-                makeMenuItem(item.title) { [weak self] in self?.copyText(item.text) }
+                makeMenuItem(item.title, itemId: "selectable_menu_copy_extra") { [weak self] in self?.copyText(item.text) }
             }
-            if copyItems.isEmpty { copyItems.append(makeMenuItem(wholeTitle, action: copyRange(wholeRange))) }
+            if copyItems.isEmpty { copyItems.append(makeMenuItem(wholeTitle, itemId: "selectable_menu_copy_whole", action: copyRange(wholeRange))) }
         }
 
         let lookupRange = hasPartial ? range : (wordRange(at: localPoint) ?? range)
         let menu = NSMenu()
         if !clipItems.isEmpty { menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "收入", items: clipItems)) }
         if !copyItems.isEmpty { menu.addItem(DSAppKitMenuBuilder.makeSubmenuItem(title: "复制", items: copyItems)) }
-        menu.addItem(makeMenuItem("查词") { [weak self] in
+        menu.addItem(makeMenuItem("查词", itemId: "selectable_menu_lookup") { [weak self] in
             guard let self else { return }
             let raw = Range(lookupRange, in: self.sourceText).map { ReviewSentenceExtractor.clean(String(self.sourceText[$0])) } ?? ""
             let term = raw.isEmpty ? (self.props?.menuExtras?.fallbackLookupTerm ?? "") : raw
@@ -1194,6 +1246,16 @@ public final class ReviewSelectableNSTextView: NSTextView {
             let overlay = self.overlayRect(forCharacterRange: lookupRange)
             self.props?.onLookUp(term, CGPoint(x: overlay.midX, y: overlay.maxY))
         })
+        var openMeta = obsEntityContext
+        openMeta["has_selection"] = hasValidSel ? "1" : "0"
+        openMeta["has_target_hit"] = hit != nil ? "1" : "0"
+        openMeta["unit_title"] = wholeTitle
+        DSAppKitMenuBuilder.recordMenuOpen(
+            menuId: "selectable_text_context_menu",
+            surface: obsSurface,
+            itemCount: menu.items.count,
+            meta: openMeta
+        )
         return menu
     }
 

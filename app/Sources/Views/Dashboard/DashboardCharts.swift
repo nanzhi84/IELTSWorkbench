@@ -283,6 +283,8 @@ struct DashboardTrendChartView: View, Equatable {
                         layout: .compact,
                         action: onStartPractice
                     )
+                    .obsControlId("dashboard_trend_start_practice")
+                    .obsEntityContext(["source": "trend_empty_state", "skill": selectedSkill.rawValue])
                 }
                 .frame(height: 240)
             } else {

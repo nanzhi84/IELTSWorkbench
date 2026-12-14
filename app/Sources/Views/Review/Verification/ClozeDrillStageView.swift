@@ -69,6 +69,8 @@ struct ClozeDrillStageView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.reveal), value: evaluation != nil)
         }
         .frame(maxWidth: DS.Layout.proseMaxWidth, alignment: .leading)
+        .obsScreen("review.cloze_drill")
+        .obsEntityContext(["drill_id": "\(drill.id)", "skill": drill.record.skill.rawValue])
     }
 
     @ViewBuilder
@@ -157,6 +159,7 @@ struct ClozeDrillStageView: View {
             SprintActionRow(topPadding: DS.Space.s2) {
                 if payload.stimulus.kind == .audioClip {
                     DSTextButton("重播切片", icon: .rotateRight, muted: true, flushRail: .leading, tooltip: "重播切片", action: onReplayAudio)
+                        .obsControlId("cloze_drill_replay_audio")
                 }
             } trailing: {
                 DSPrimaryButton(
@@ -164,6 +167,7 @@ struct ClozeDrillStageView: View {
                     tooltip: "继续",
                     action: onAdvance
                 )
+                .obsControlId((isLastQueueItem && eval.passed) ? "cloze_drill_view_summary" : "cloze_drill_next")
             }
         }
     }
@@ -360,6 +364,7 @@ private struct ClozeSubmitActionLeaf: View {
                 tooltip: "提交判分",
                 action: onSubmit
             )
+            .obsControlId("cloze_drill_submit")
         }
     }
 }

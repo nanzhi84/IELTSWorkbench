@@ -247,6 +247,16 @@ struct ClipConsolidationSprintView: View {
         return phase == .summary ? 1.0 : min(1.0, max(0, Double(progressStepNumber) / Double(initialUniqueCount)))
     }
 
+    private var sprintEntityContext: [String: String] {
+        var ctx: [String: String] = ["scope": ClipsHelpers.scopeLabel(for: navigationFilter)]
+        if let clip = displayedClip {
+            ctx["clip_id"] = "\(clip.id)"
+            ctx["skill"] = clip.skill.rawValue
+            ctx["mode"] = activeMode.rawValue
+        }
+        return ctx
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             sprintToolbar
@@ -256,6 +266,8 @@ struct ClipConsolidationSprintView: View {
                 .background(DS.Color.canvas)
         }
         .background(DS.Color.canvas)
+        .obsScreen("clips.sprint")
+        .obsEntityContext(sprintEntityContext)
         .background(
             WindowKeyDownMonitor(isActive: isActive) { event in
                 MainActor.assumeIsolated { handleSprintKeyDown(event, WindowKeyDownMonitor.isTextInputFocused(in: event.window)) }
@@ -305,12 +317,33 @@ struct ClipConsolidationSprintView: View {
 
     private func stateStage(
         icon: ReiconName, iconColor: Color = DS.Color.inkSecondary, title: String, subtitle: String?,
-        metrics: [DSMetricColumn] = [], secondary: SprintStateAction? = nil, primary: SprintStateAction
+        metrics: [DSMetricColumn] = [],
+        secondary: SprintStateAction? = nil, secondaryControlId: String? = nil,
+        primary: SprintStateAction, primaryControlId: String
     ) -> some View {
-        SprintStateStage(
+        let wrappedSecondary = secondary.map { act in
+            SprintStateAction(act.title) {
+                observabilityRecorder?.recordClick(
+                    controlId: secondaryControlId ?? act.title,
+                    surface: "clips.sprint",
+                    meta: sprintEntityContext
+                )
+                act.action()
+            }
+        }
+        let wrappedPrimary = SprintStateAction(primary.title) {
+            observabilityRecorder?.recordClick(
+                controlId: primaryControlId,
+                surface: "clips.sprint",
+                meta: sprintEntityContext
+            )
+            primary.action()
+        }
+        return SprintStateStage(
             icon: icon, iconColor: iconColor, title: title, subtitle: subtitle,
-            metrics: metrics, secondary: secondary, primary: primary
+            metrics: metrics, secondary: wrappedSecondary, primary: wrappedPrimary
         )
+        .obsSkipAutoClick(true)
         .transition(.opacity)
     }
 
@@ -324,25 +357,28 @@ struct ClipConsolidationSprintView: View {
         case .loadError(let message):
             stateStage(
                 icon: .warning, title: "巩固队列加载失败", subtitle: message.dsNonEmpty,
-                secondary: backAction, primary: SprintStateAction("重试") {
+                secondary: backAction, secondaryControlId: "clips_sprint_back",
+                primary: SprintStateAction("重试") {
                     observabilityRecorder?.recordErrorAndRecovery(
                         category: .database, source: "clips_sprint", code: "sprint_load_failed",
                         message: message, recovery: .retry
                     )
                     startSprint(includeEarlyCooldown: lastIncludeEarlyCooldown)
-                }
+                },
+                primaryControlId: "clips_sprint_load_retry"
             )
         case .emptyNoClips:
             stateStage(
                 icon: .frame5, title: "当前范围暂无词句",
-                subtitle: "返回「词句」切换其他范围，或在复盘、刷题页面划选收录新词句。", primary: backAction
+                subtitle: "返回「词句」切换其他范围，或在复盘、刷题页面划选收录新词句。",
+                primary: backAction, primaryControlId: "clips_sprint_back"
             )
         case .emptyAllMastered:
             stateStage(
                 icon: .tickCircle, iconColor: DS.Color.accent, title: "已全部掌握",
                 subtitle: "本范围词句均已通过巩固，满 \(spotDays) 天后会自动纳入远期抽查。",
                 metrics: [stageMetric("待巩固", "0"), stageMetric("已掌握", "\(scopeClipCount)", accented: true), stageMetric("远期抽查", "\(spotDays) 天")],
-                primary: backAction
+                primary: backAction, primaryControlId: "clips_sprint_back"
             )
         case .emptyCooldownOnly:
             stateStage(
@@ -352,7 +388,9 @@ struct ClipConsolidationSprintView: View {
                     stageMetric("待巩固", "0"), stageMetric("冷却中", "\(queueInfo.coolingDownCount)"),
                     stageMetric("下次复验", "\(queueInfo.earliestNextReadyDays ?? 1) 天", accented: true),
                 ],
-                secondary: backAction, primary: SprintStateAction("提前加练") { startSprint(includeEarlyCooldown: true) }
+                secondary: backAction, secondaryControlId: "clips_sprint_back",
+                primary: SprintStateAction("提前加练") { startSprint(includeEarlyCooldown: true) },
+                primaryControlId: "clips_sprint_early_practice"
             )
         case .active:
             activeStageCanvas.transition(.opacity)
@@ -371,6 +409,7 @@ struct ClipConsolidationSprintView: View {
             progress: showProgress ? progressFraction : nil,
             onBack: exitSprint
         )
+        .obsControlId("clips_sprint_toolbar_back")
     }
 
     private var activeStageCanvas: some View {
@@ -379,7 +418,10 @@ struct ClipConsolidationSprintView: View {
                 let cache = renderCache(for: clip)
                 VStack(alignment: .leading, spacing: DS.Space.s4) {
                     if let errorMessage = sprintInlineError {
-                        ClipsHelpers.errorBanner(errorMessage) {
+                        ClipsHelpers.instrumentedErrorBanner(
+                            errorMessage,
+                            dismissControlId: "clips_sprint_error_dismiss"
+                        ) {
                             observabilityRecorder?.recordErrorAndRecovery(
                                 category: .optimisticRollback, source: "clips_sprint", code: "sprint_judgment",
                                 message: errorMessage, recovery: .dismiss
@@ -457,6 +499,7 @@ struct ClipConsolidationSprintView: View {
                                 )
                                 advanceHint()
                             }
+                            .obsControlId("clips_sprint_show_hint")
                         }
                     }
                 }
@@ -492,7 +535,7 @@ struct ClipConsolidationSprintView: View {
                 if activeMode.requiresTyping {
                     DSInputField(
                         text: $card.typedInput, placeholder: "输入拼写后按回车校验", size: .large,
-                        showsFocusRing: true, onSubmit: submitTypedAnswerIfNonEmpty
+                        showsFocusRing: true, onSubmit: { submitTypedAnswerIfNonEmpty(trigger: "enter") }
                     )
                     .focused($isAnswerFieldFocused)
                 }
@@ -517,7 +560,7 @@ struct ClipConsolidationSprintView: View {
         let tip = !canSpeak ? "无可朗读英文文本"
             : (!speechPlayer.isVoiceAvailable ? "系统英文语音暂不可用，点击重试"
                 : ClipsShortcutText.withKey("重播发音", ClipsShortcutText.key(for: .replayAudio, whileTyping: activeMode.requiresTyping)))
-        return DSPressableButton(scalesOnPress: canSpeak, action: { playCurrentAudio(sentence: false) }) { isPressed in
+        return DSPressableButton(scalesOnPress: canSpeak, action: { playCurrentAudio(sentence: false, trigger: "button") }) { isPressed in
             let baseFill: Color = (isAudioPromptHovered || isPressed) ? DS.Color.fillPressed : DS.Color.fillSelected
             Reicon(unavailable ? .volumeSlash : .volumeHigh, color: isPlaying ? DS.Color.accent : DS.Color.ink)
                 .frame(width: 48, height: 48)
@@ -525,6 +568,8 @@ struct ClipConsolidationSprintView: View {
                 .contentShape(shape)
                 .dsHoverOpacity(isDisabled: !canSpeak, isHovered: isAudioPromptHovered, reduceMotion: reduceMotion)
         }
+        .obsControlId("clips_sprint_prompt_tts")
+        .obsSkipAutoClick(true)
         .disabled(!canSpeak).dsTrackHover($isAudioPromptHovered).help(tip)
         .accessibilityLabel(isPlaying ? "正在播放发音" : "播放发音")
     }
@@ -581,21 +626,25 @@ struct ClipConsolidationSprintView: View {
                     .lampOn, label: "提示", tooltip: hintTooltip, layout: .compactSlot, iconSize: .body,
                     isAccented: card.hintLevel > 0 && !hintExhausted, isDisabled: hintExhausted, action: advanceHint
                 )
+                .obsControlId("clips_sprint_hint")
                 DSIconButton(
                     (canSpeak && !speechPlayer.isVoiceAvailable) ? .volumeSlash : .volumeHigh,
                     label: "朗读", tooltip: audioTooltip, layout: .compactSlot, iconSize: .body,
                     isAccented: isPlaying, isDisabled: !canSpeak
-                ) { playCurrentAudio(sentence: false) }
+                ) { playCurrentAudio(sentence: false, trigger: "button") }
+                .obsControlId("clips_sprint_prompt_tts_icon")
+                .obsSkipAutoClick(true)
             }
             .intentReveal(isVisible: isRevealed)
         } trailing: {
             DSPrimaryButton(primaryTitle, tooltip: primaryTooltip) {
                 if typing {
-                    if hasTyped { submitTypedAnswerIfNonEmpty() } else { skipTypingAndReveal() }
+                    if hasTyped { submitTypedAnswerIfNonEmpty(trigger: "button") } else { skipTypingAndReveal(trigger: "reveal_button") }
                 } else if phase == .active && !card.isRevealed {
                     revealCard()
                 }
             }
+            .obsControlId((typing && hasTyped) ? "clips_sprint_check_typing" : "clips_sprint_reveal")
         }
     }
 
@@ -670,7 +719,18 @@ struct ClipConsolidationSprintView: View {
                         lookupTooltip: ClipsShortcutText.withKey("本地词典查词", lookupKey),
                         phoneticTooltip: ClipsShortcutText.withKey("\(speechPlayer.accent.displayName)音标 · 点击查词", lookupKey),
                         isControlsRevealed: isStageRevealed, actionsPlacement: .trailing,
-                        onPlayAudio: { playCurrentAudio(sentence: false) },
+                        onPlayAudio: { playCurrentAudio(sentence: false, trigger: "button") },
+                        onLookupDictionary: { trigger in
+                            let controlId = trigger == "ipa_button" ? "clips_headword_ipa_dict" : "clips_headword_dict_icon"
+                            observabilityRecorder?.recordClick(
+                                controlId: controlId,
+                                surface: "clips.sprint",
+                                entityType: "study_clip",
+                                entityId: "\(clip.id)",
+                                meta: ["trigger": trigger, "term": cache.targetText, "skill": clip.skill.rawValue, "mode": activeMode.rawValue]
+                            )
+                            dictionaryLookupToken &+= 1
+                        },
                         extraActions: { EmptyView() }, trailing: { EmptyView() }
                     )
                 }
@@ -683,7 +743,7 @@ struct ClipConsolidationSprintView: View {
                         isPlayingAudio: isPlayingSentence, isAudioDisabled: !canSpeakSentence,
                         isAudioUnavailable: canSpeakSentence && !speechPlayer.isVoiceAvailable,
                         audioTooltip: canSpeakSentence ? "朗读原句" : "无可朗读原句",
-                        isAudioRevealed: isStageRevealed, onPlayAudio: { playCurrentAudio(sentence: true) }
+                        isAudioRevealed: isStageRevealed, onPlayAudio: { playCurrentAudio(sentence: true, trigger: "button") }
                     )
                     .padding(.top, isFull ? 0 : DS.Space.s6)
                 }
@@ -721,29 +781,40 @@ struct ClipConsolidationSprintView: View {
                     text: $card.quickNoteDraft, placeholder: "记下易混词、同义替换或错因提醒…",
                     lineSpacing: DS.Font.lineSpacingBodyMultiline, minHeight: 48, maxHeight: 120,
                     isFocused: $isQuickNoteFocused, isInteractionEnabled: isActive,
-                    onCommitShortcut: commitQuickNoteEdit, onCancelShortcut: { closeQuickNoteEditor(restoreDraft: true) }
+                    onCommitShortcut: { trigger in commitQuickNoteEdit(trigger: trigger.rawValue) },
+                    onCancelShortcut: { trigger in closeQuickNoteEditor(restoreDraft: true, trigger: trigger.rawValue) }
                 )
                 if let noteErr = card.quickNoteError {
-                    ClipsHelpers.errorBanner(noteErr, onRetry: {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
-                            message: noteErr, recovery: .retry
-                        )
-                        commitQuickNoteEdit()
-                    }) {
-                        observabilityRecorder?.recordErrorAndRecovery(
-                            category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
-                            message: noteErr, recovery: .dismiss
-                        )
-                        card.quickNoteError = nil
-                    }
+                    ClipsHelpers.instrumentedErrorBanner(
+                        noteErr,
+                        retryControlId: "clips_sprint_note_error_retry",
+                        dismissControlId: "clips_sprint_note_error_dismiss",
+                        onRetry: {
+                            observabilityRecorder?.recordErrorAndRecovery(
+                                category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
+                                message: noteErr, recovery: .retry
+                            )
+                            commitQuickNoteEdit(trigger: "retry")
+                        },
+                        onDismiss: {
+                            observabilityRecorder?.recordErrorAndRecovery(
+                                category: .database, source: "clips_sprint_note", code: "sprint_quick_note",
+                                message: noteErr, recovery: .dismiss
+                            )
+                            card.quickNoteError = nil
+                        }
+                    )
                 }
                 HStack(spacing: DS.Space.s2) {
                     Spacer(minLength: DS.Space.s2)
                     DSTextButton("取消", muted: true, slotHeight: DS.Font.lh20, tooltip: ClipsShortcutText.withKey("取消编辑", cancelKey)) {
-                        closeQuickNoteEditor(restoreDraft: true)
+                        closeQuickNoteEditor(restoreDraft: true, trigger: "cancel_button")
                     }
-                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存备注（⌘↩）", action: commitQuickNoteEdit)
+                    .obsControlId("clips_sprint_quick_note_cancel")
+                    DSTextButton("保存", flushRail: .trailing, slotHeight: DS.Font.lh20, tooltip: "保存备注（⌘↩）") {
+                        commitQuickNoteEdit(trigger: "save_button")
+                    }
+                    .obsControlId("clips_sprint_quick_note_save")
                 }
             }
         } else {
@@ -759,6 +830,7 @@ struct ClipConsolidationSprintView: View {
                 .dsFlushRailPill(fill: fill, leadingOutset: DS.Space.s2, trailingOutset: DS.Space.s2, verticalOutset: DS.Space.s2)
                 .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: hovered)
             }
+            .obsControlId("clips_sprint_quick_note_edit")
             .dsTrackHover($card.isQuickNoteRowHovered).help("点击编辑备注").accessibilityLabel("编辑备注：\(trimmedNote)")
         }
     }
@@ -771,27 +843,32 @@ struct ClipConsolidationSprintView: View {
                 DSIconButton(.edit2, label: "添加备注", tooltip: "添加个人备注", layout: .flushSlot, iconSize: .body) {
                     beginQuickNoteEdit(initial: "")
                 }
+                .obsControlId("clips_sprint_quick_note_add")
                 .intentReveal(isVisible: isStageRevealed)
             }
         } trailing: {
             if !card.hasJudged {
                 DSSecondaryButton("没想起", tooltip: ClipsShortcutText.withKey("没想起，本轮稍后重练", missedKey)) {
-                    judgeAndAdvance(passed: false, isOverride: false)
+                    judgeAndAdvance(passed: false, isOverride: false, trigger: "button")
                 }
+                .obsControlId("clips_sprint_missed")
                 DSPrimaryButton("记住了", tooltip: ClipsShortcutText.withKey("记住了，记录本次复验", ClipsShortcutText.key(for: .recallPassed))) {
-                    judgeAndAdvance(passed: true, isOverride: false)
+                    judgeAndAdvance(passed: true, isOverride: false, trigger: "button")
                 }
+                .obsControlId("clips_sprint_passed")
             } else {
                 if card.passed {
                     DSSecondaryButton("没想起", tooltip: ClipsShortcutText.withKey("改判为没想起并本轮重练", missedKey)) {
-                        judgeAndAdvance(passed: false, isOverride: true)
+                        judgeAndAdvance(passed: false, isOverride: true, trigger: "override_button")
                     }
+                    .obsControlId("clips_sprint_override_missed")
                 }
                 DSPrimaryButton(
                     isLast ? "完成" : "下一题",
                     tooltip: ClipsShortcutText.withKey(isLast ? "查看本轮总结" : "下一题", ClipsShortcutText.key(for: .confirmOrAdvance)),
                     action: advanceToNextCard
                 )
+                .obsControlId(isLast ? "clips_sprint_finish" : "clips_sprint_next")
             }
         }
     }
@@ -820,7 +897,9 @@ struct ClipConsolidationSprintView: View {
                 spotTotal > 0 ? stageMetric("抽查通过", "\(spotPassed)/\(spotTotal)") : stageMetric("待冷却", "\(stats.count(.coolingDown))"),
             ],
             secondary: SprintStateAction("返回词句", action: exitSprint),
-            primary: SprintStateAction("再来一轮") { startSprint(includeEarlyCooldown: false) }
+            secondaryControlId: "clips_sprint_back",
+            primary: SprintStateAction("再来一轮") { startSprint(includeEarlyCooldown: false) },
+            primaryControlId: "clips_sprint_restart"
         )
     }
 
@@ -953,16 +1032,57 @@ struct ClipConsolidationSprintView: View {
         let isCueLessSentence = activeMode == .sentenceRecall
             && cache.maskedMeaning.isEmpty && cache.maskedNote.isEmpty
             && (cache.metadata.isFullSentence || !cache.metadata.hasUsableClozeContext)
-        if activeMode == .audioDictation || isCueLessSentence { playCurrentAudio(sentence: false) }
+        if activeMode == .audioDictation || isCueLessSentence { playCurrentAudio(sentence: false, trigger: "auto") }
     }
 
-    private func playCurrentAudio(sentence: Bool) {
+    private func playCurrentAudio(sentence: Bool, trigger: String) {
         guard let clip = displayedClip else { return }
         let cache = renderCache(for: clip)
         if sentence {
             let text = cache.trimmedContextSentence.isEmpty ? cache.speakablePrimaryText : cache.trimmedContextSentence
-            if !text.isEmpty { speechPlayer.play(key: "sprint-sentence:\(clip.id)", text: text, isSentence: true) }
+            let trimmed = text.dsTrimmed
+            guard !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) else { return }
+            let wasPlaying = speechPlayer.isPlaying(key: "sprint-sentence:\(clip.id)")
+            observabilityRecorder?.recordAudioEvent(
+                action: .play,
+                source: "native",
+                skill: "clips_tts",
+                barSurface: "clips_sentence_tts",
+                entityType: "study_clip",
+                entityId: clip.id,
+                trackKind: "sentence",
+                wasPlaying: wasPlaying,
+                trigger: trigger,
+                meta: [
+                    "text": trimmed,
+                    "accent": speechPlayer.accent.rawValue,
+                    "surface": "clips.sprint",
+                    "mode": activeMode.rawValue,
+                ]
+            )
+            speechPlayer.play(key: "sprint-sentence:\(clip.id)", text: text, isSentence: true)
         } else {
+            let trimmed = cache.speakablePrimaryText.dsTrimmed
+            if !trimmed.isEmpty, ClipsHelpers.hasSpeakableContent(trimmed) {
+                let wasPlaying = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
+                observabilityRecorder?.recordAudioEvent(
+                    action: .play,
+                    source: "native",
+                    skill: "clips_tts",
+                    barSurface: "clips_headword_tts",
+                    entityType: "study_clip",
+                    entityId: clip.id,
+                    trackKind: "headword",
+                    wasPlaying: wasPlaying,
+                    trigger: trigger,
+                    meta: [
+                        "text": trimmed,
+                        "accent": speechPlayer.accent.rawValue,
+                        "surface": "clips.sprint",
+                        "mode": activeMode.rawValue,
+                    ]
+                )
+            }
             speechPlayer.play(key: "sprint-prompt:\(clip.id)", text: cache.speakablePrimaryText, isSentence: cache.metadata.isFullSentence)
         }
     }
@@ -978,27 +1098,29 @@ struct ClipConsolidationSprintView: View {
         animate { (card.typedEvaluation, card.isRevealed) = (evaluation, true) }
     }
 
-    private func submitTypedAnswerIfNonEmpty() {
+    private func submitTypedAnswerIfNonEmpty(trigger: String = "enter") {
         guard phase == .active, !card.isRevealed, activeMode.requiresTyping, let item = currentItem,
               !card.typedInput.dsTrimmed.isEmpty else { return }
         let eval = StudyClipConsolidationEngine.evaluateTypedAnswer(input: card.typedInput, expected: renderCache(for: item.clip).targetText)
-        if commitJudgment(for: item, passed: eval.isCorrect, isOverrideFromPass: false) { revealCard(evaluation: eval) }
+        if commitJudgment(for: item, passed: eval.isCorrect, isOverrideFromPass: false, trigger: trigger) { revealCard(evaluation: eval) }
     }
 
-    private func skipTypingAndReveal() {
+    private func skipTypingAndReveal(trigger: String = "reveal_button") {
         guard phase == .active, !card.isRevealed, let item = currentItem else { return }
-        if commitJudgment(for: item, passed: false, isOverrideFromPass: false) { revealCard() }
+        if commitJudgment(for: item, passed: false, isOverrideFromPass: false, trigger: trigger) { revealCard() }
     }
 
-    private func judgeAndAdvance(passed: Bool, isOverride: Bool) {
+    private func judgeAndAdvance(passed: Bool, isOverride: Bool, trigger: String = "button") {
         guard phase == .active, card.isRevealed, let item = currentItem else { return }
         let eligible = isOverride ? (card.hasJudged && card.passed) : !card.hasJudged
-        guard eligible, commitJudgment(for: item, passed: passed, isOverrideFromPass: isOverride) else { return }
+        guard eligible, commitJudgment(for: item, passed: passed, isOverrideFromPass: isOverride, trigger: trigger) else { return }
         advanceToNextCard()
     }
 
     @discardableResult
-    private func commitJudgment(for item: SprintQueueItem, passed: Bool, isOverrideFromPass: Bool) -> Bool {
+    private func commitJudgment(
+        for item: SprintQueueItem, passed: Bool, isOverrideFromPass: Bool, trigger: String = "button"
+    ) -> Bool {
         let clipId = item.clip.id, hadMissedEarlier = stats.contains(clipId, flag: .missed)
         let now = Date(), sessionGen = sprintSessionGeneration
         let rollback = (
@@ -1025,6 +1147,28 @@ struct ClipConsolidationSprintView: View {
         }
 
         let (db, modeRaw, currentHintLevel) = (databaseManager, activeMode.rawValue, card.hintLevel)
+        let typedInput = card.typedInput
+        let targetText = renderCache(for: item.clip).targetText
+        if activeMode.requiresTyping || !typedInput.dsTrimmed.isEmpty {
+            observabilityRecorder?.recordInputEvent(
+                surface: "clips.sprint",
+                fieldName: "typed_spelling",
+                action: "submit",
+                contentText: typedInput,
+                previousText: nil,
+                entityType: "study_clip",
+                entityId: "\(clipId)",
+                trigger: trigger,
+                outcome: passed ? "passed" : "failed",
+                meta: [
+                    "target_text": targetText,
+                    "mode": modeRaw,
+                    "hint_level": "\(currentHintLevel)",
+                    "is_override": isOverrideFromPass ? "1" : "0",
+                    "streak": "\(transition.recallStreak)",
+                ]
+            )
+        }
         let startedNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let actionName = isOverrideFromPass ? "sprint_judgment_override" : "sprint_judgment"
         ClipAsyncWriteQueue.shared.enqueueDetached({
@@ -1099,7 +1243,7 @@ struct ClipConsolidationSprintView: View {
 
     private func advanceToNextCard() {
         guard phase == .active else { return }
-        if card.isEditingQuickNote { commitQuickNoteEdit() }
+        if card.isEditingQuickNote { commitQuickNoteEdit(trigger: "advance") }
         ClipsOverlayHelpers.dismissTransientOverlays(speechPlayer: speechPlayer)
         let next = currentIndex + 1
         if next < queueItems.count {
@@ -1118,7 +1262,7 @@ struct ClipConsolidationSprintView: View {
     }
 
     private func exitSprint() {
-        if card.isEditingQuickNote { commitQuickNoteEdit() }
+        if card.isEditingQuickNote { commitQuickNoteEdit(trigger: "exit") }
         observabilityRecorder?.recordFunnelTransition(
             from: .clipSprint, to: .clips, trigger: phase == .summary ? "completed_exit" : "user_exit",
             entityId: ClipsHelpers.scopeLabel(for: navigationFilter)
@@ -1141,17 +1285,38 @@ struct ClipConsolidationSprintView: View {
         isQuickNoteFocused = true
     }
 
-    private func closeQuickNoteEditor(restoreDraft: Bool = false) {
-        if restoreDraft { card.quickNoteDraft = displayedClip?.note ?? "" }
+    private func closeQuickNoteEditor(restoreDraft: Bool = false, trigger: String = "close") {
+        if restoreDraft {
+            let cancelledDraft = card.quickNoteDraft
+            if let clip = displayedClip {
+                let persisted = clip.note
+                observabilityRecorder?.recordInputEvent(
+                    surface: "clips.sprint",
+                    fieldName: "clip_note",
+                    action: "cancel",
+                    contentText: cancelledDraft,
+                    previousText: persisted,
+                    entityType: "study_clip",
+                    entityId: "\(clip.id)",
+                    trigger: trigger,
+                    meta: [
+                        "had_changes": cancelledDraft.dsTrimmed != persisted.dsTrimmed ? "1" : "0",
+                        "selected_text": clip.selectedText,
+                    ]
+                )
+            }
+            card.quickNoteDraft = displayedClip?.note ?? ""
+        }
         (card.quickNoteError, isQuickNoteFocused) = (nil, false)
         ClipsOverlayHelpers.clearFirstResponder()
         animate { card.isEditingQuickNote = false }
     }
 
-    private func commitQuickNoteEdit() {
+    private func commitQuickNoteEdit(trigger: String = "save_button") {
         let trimmed = card.quickNoteDraft.dsTrimmed
         guard let clip = displayedClip, trimmed != clip.note.dsTrimmed else { closeQuickNoteEditor(); return }
         let previousClip = clip
+        let previousNote = clip.note
         applyClipUpdateInSprint(ClipsHelpers.updating(clip, note: trimmed))
         hasUnsyncedMutations = true
         closeQuickNoteEditor()
@@ -1164,7 +1329,19 @@ struct ClipConsolidationSprintView: View {
             case .success(let saved):
                 observabilityRecorder?.recordOptimisticUpdate(
                     action: "sprint_quick_note", entityType: "clip", entityId: "\(clipId)",
-                    outcome: .committed, durationMs: elapsedMs
+                    outcome: .committed, durationMs: elapsedMs, extra: ["trigger": trigger]
+                )
+                observabilityRecorder?.recordInputEvent(
+                    surface: "clips.sprint",
+                    fieldName: "clip_note",
+                    action: "save",
+                    contentText: saved.note,
+                    previousText: previousNote,
+                    entityType: "study_clip",
+                    entityId: "\(clipId)",
+                    trigger: trigger,
+                    outcome: "committed",
+                    meta: ["selected_text": saved.selectedText]
                 )
                 guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(saved, colorSchemeOverride: activeScheme)
@@ -1176,6 +1353,18 @@ struct ClipConsolidationSprintView: View {
                 observabilityRecorder?.recordErrorAndRecovery(
                     category: .optimisticRollback, source: "clips_sprint_note", code: "sprint_quick_note",
                     message: error.localizedDescription, recovery: .rollback
+                )
+                observabilityRecorder?.recordInputEvent(
+                    surface: "clips.sprint",
+                    fieldName: "clip_note",
+                    action: "save",
+                    contentText: trimmed,
+                    previousText: previousNote,
+                    entityType: "study_clip",
+                    entityId: "\(clipId)",
+                    trigger: trigger,
+                    outcome: "failed",
+                    meta: ["selected_text": previousClip.selectedText]
                 )
                 guard !isTornDown, sprintSessionGeneration == sessionGen else { return }
                 applyClipUpdateInSprint(previousClip, colorSchemeOverride: activeScheme)
@@ -1201,6 +1390,16 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
+    private func sprintShortcutMeta(extra: [String: String] = [:]) -> [String: String]? {
+        var meta = extra
+        if let clip = displayedClip {
+            meta["clip_id"] = "\(clip.id)"
+            meta["skill"] = clip.skill.rawValue
+            meta["mode"] = activeMode.rawValue
+        }
+        return meta.isEmpty ? nil : meta
+    }
+
     @MainActor
     private func handleSprintKeyDown(_ event: NSEvent, _ isTextInputFocused: Bool) -> Bool {
         guard DesktopMenuManager.shared.activePanelWindows.isEmpty else { return false }
@@ -1211,55 +1410,180 @@ struct ClipConsolidationSprintView: View {
         if card.isEditingQuickNote {
             if isQuickNoteFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
             if prefs.matchesCancel(event, isTextInputFocused: isQuickNoteFocused || isTextInputFocused) {
-                return ClipsHelpers.consume { closeQuickNoteEditor(restoreDraft: true) }
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_quick_note_cancel", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    closeQuickNoteEditor(restoreDraft: true, trigger: "cancel")
+                }
             }
-            return (isReturn && mods == .command) ? ClipsHelpers.consume(commitQuickNoteEdit) : false
+            if isReturn && mods == .command {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_quick_note_commit", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    commitQuickNoteEdit(trigger: "cmd_return")
+                }
+            }
+            return false
         }
         if phase != .active {
-            return prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) ? ClipsHelpers.consume(exitSprint) : false
+            guard prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) else { return false }
+            return ClipsHelpers.consume {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sprint_exit", surface: "clips.sprint", event: event,
+                    meta: ["scope": ClipsHelpers.scopeLabel(for: navigationFilter)]
+                )
+                exitSprint()
+            }
         }
         let isTypingPrompt = !card.isRevealed && activeMode.requiresTyping
         if isTypingPrompt && isTextInputFocused && WindowKeyDownMonitor.hasMarkedText(in: event.window) { return false }
-        if prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) { return ClipsHelpers.consume(exitSprint) }
+        if prefs.matchesCancel(event, isTextInputFocused: isTextInputFocused) {
+            return ClipsHelpers.consume {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sprint_exit", surface: "clips.sprint", event: event,
+                    meta: sprintShortcutMeta()
+                )
+                exitSprint()
+            }
+        }
         if prefs.matchesReplayAudio(event, isTextInputFocused: isTypingPrompt && isTextInputFocused) {
-            return ClipsHelpers.consume { playCurrentAudio(sentence: false) }
+            return ClipsHelpers.consume {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sprint_replay_audio", surface: "clips.sprint", event: event,
+                    meta: sprintShortcutMeta()
+                )
+                playCurrentAudio(sentence: false, trigger: "hotkey")
+            }
         }
         if isTypingPrompt {
-            if prefs.matchesShowHint(event, isTextInputFocused: isTextInputFocused) { return ClipsHelpers.consume(advanceHint) }
-            if prefs.matchesRevealAnswer(event, isTypingPrompt: true) { return ClipsHelpers.consume(skipTypingAndReveal) }
+            if prefs.matchesShowHint(event, isTextInputFocused: isTextInputFocused) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_show_hint", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    advanceHint()
+                }
+            }
+            if prefs.matchesRevealAnswer(event, isTypingPrompt: true) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_skip_reveal", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    skipTypingAndReveal(trigger: "reveal_hotkey")
+                }
+            }
             let isFocused = isAnswerFieldFocused || isTextInputFocused
             let usesDefaultReturn = prefs.binding(for: .confirmOrAdvance) == WorkbenchShortcutAction.confirmOrAdvance.defaultBinding
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isFocused), !isFocused || !usesDefaultReturn {
                 return ClipsHelpers.consume {
-                    if !card.typedInput.dsTrimmed.isEmpty { submitTypedAnswerIfNonEmpty() } else { isAnswerFieldFocused = true }
+                    let hasInput = !card.typedInput.dsTrimmed.isEmpty
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: hasInput ? "sprint_submit_typing" : "sprint_focus_typing",
+                        surface: "clips.sprint", event: event, meta: sprintShortcutMeta()
+                    )
+                    if hasInput { submitTypedAnswerIfNonEmpty(trigger: "hotkey") } else { isAnswerFieldFocused = true }
                 }
             }
             return false
         }
         if !card.isRevealed {
-            if prefs.matchesRevealAnswer(event, isTypingPrompt: false) { return ClipsHelpers.consume { revealCard() } }
-            return prefs.matchesShowHint(event, isTextInputFocused: false) ? ClipsHelpers.consume(advanceHint) : false
+            if prefs.matchesRevealAnswer(event, isTypingPrompt: false) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_reveal", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    revealCard()
+                }
+            }
+            if prefs.matchesShowHint(event, isTextInputFocused: false) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_show_hint", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    advanceHint()
+                }
+            }
+            return false
         }
         if !isTextInputFocused, let clip = displayedClip {
-            let meta = renderCache(for: clip).metadata
+            let cache = renderCache(for: clip)
+            let meta = cache.metadata
             if prefs.matchesReplaySentence(event), meta.isFullSentence || meta.hasDistinctContextSentence {
-                return ClipsHelpers.consume { playCurrentAudio(sentence: true) }
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_replay_sentence", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    playCurrentAudio(sentence: true, trigger: "hotkey")
+                }
             }
             if prefs.matches(.lookupDictionary, event: event), !meta.isFullSentence {
-                return ClipsHelpers.consume { dictionaryLookupToken &+= 1 }
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "lookup_dictionary", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta(extra: ["trigger": "hotkey_d", "term": cache.targetText])
+                    )
+                    dictionaryLookupToken &+= 1
+                }
             }
-            if prefs.matches(.editNote, event: event) { return ClipsHelpers.consume { beginQuickNoteEdit(initial: clip.note) } }
+            if prefs.matches(.editNote, event: event) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_edit_note", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    beginQuickNoteEdit(initial: clip.note)
+                }
+            }
         }
         if !card.hasJudged {
-            if prefs.matches(.recallMissed, event: event) { return ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: false) } }
-            if prefs.matches(.recallPassed, event: event) { return ClipsHelpers.consume { judgeAndAdvance(passed: true, isOverride: false) } }
+            if prefs.matches(.recallMissed, event: event) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_recall_missed", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    judgeAndAdvance(passed: false, isOverride: false, trigger: "hotkey")
+                }
+            }
+            if prefs.matches(.recallPassed, event: event) {
+                return ClipsHelpers.consume {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "sprint_recall_passed", surface: "clips.sprint", event: event,
+                        meta: sprintShortcutMeta()
+                    )
+                    judgeAndAdvance(passed: true, isOverride: false, trigger: "hotkey")
+                }
+            }
             return false
         }
         if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) || prefs.matchesSecondarySpaceAdvance(event, in: .clipsSprint) {
-            return ClipsHelpers.consume(advanceToNextCard)
+            return ClipsHelpers.consume {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sprint_advance", surface: "clips.sprint", event: event,
+                    meta: sprintShortcutMeta()
+                )
+                advanceToNextCard()
+            }
         }
-        return (card.passed && prefs.matches(.recallMissed, event: event))
-            ? ClipsHelpers.consume { judgeAndAdvance(passed: false, isOverride: true) } : false
+        if card.passed && prefs.matches(.recallMissed, event: event) {
+            return ClipsHelpers.consume {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sprint_override_missed", surface: "clips.sprint", event: event,
+                    meta: sprintShortcutMeta()
+                )
+                judgeAndAdvance(passed: false, isOverride: true, trigger: "override_hotkey")
+            }
+        }
+        return false
     }
 }
 

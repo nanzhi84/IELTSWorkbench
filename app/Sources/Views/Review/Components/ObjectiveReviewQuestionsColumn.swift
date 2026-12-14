@@ -6,7 +6,7 @@ import SwiftUI
 final class ObjectiveReviewActionBox {
     var onSelectQuestion: (QuestionItem) -> Void = { _ in }
     var onSelectQuestionNumber: (Int) -> Void = { _ in }
-    var onToggleGuessed: (QuestionItem) -> Void = { _ in }
+    var onToggleGuessed: (QuestionItem, String) -> Void = { _, _ in }
     var onUpdateErrorType: (QuestionItem, String?) -> Void = { _, _ in }
     var onPlayAudio: ((QuestionItem) -> Void)?
     var onTapParaphrase: ((QuestionItem, String) -> Void)?
@@ -16,7 +16,7 @@ final class ObjectiveReviewActionBox {
     func update(
         onSelectQuestion: @escaping (QuestionItem) -> Void,
         onSelectQuestionNumber: @escaping (Int) -> Void,
-        onToggleGuessed: @escaping (QuestionItem) -> Void,
+        onToggleGuessed: @escaping (QuestionItem, String) -> Void,
         onUpdateErrorType: @escaping (QuestionItem, String?) -> Void,
         onPlayAudio: ((QuestionItem) -> Void)?,
         onTapParaphrase: ((QuestionItem, String) -> Void)?,
@@ -36,7 +36,7 @@ final class ObjectiveReviewActionBox {
     func clear() {
         onSelectQuestion = { _ in }
         onSelectQuestionNumber = { _ in }
-        onToggleGuessed = { _ in }
+        onToggleGuessed = { _, _ in }
         onUpdateErrorType = { _, _ in }
         onPlayAudio = nil
         onTapParaphrase = nil
@@ -58,7 +58,8 @@ struct ObjectiveReviewColumnContext: Equatable {
 
     @MainActor var onSelectQuestion: (QuestionItem) -> Void { { actions.onSelectQuestion($0) } }
     @MainActor var onSelectQuestionNumber: (Int) -> Void { { actions.onSelectQuestionNumber($0) } }
-    @MainActor var onToggleGuessed: (QuestionItem) -> Void { { actions.onToggleGuessed($0) } }
+    @MainActor var onToggleGuessed: (QuestionItem) -> Void { { actions.onToggleGuessed($0, "header_button") } }
+    @MainActor func toggleGuessed(_ item: QuestionItem, trigger: String) { actions.onToggleGuessed(item, trigger) }
     @MainActor var onUpdateErrorType: (QuestionItem, String?) -> Void { { actions.onUpdateErrorType($0, $1) } }
     @MainActor var onPlayAudio: ((QuestionItem) -> Void)? { hasPlayAudio ? { actions.onPlayAudio?($0) } : nil }
     @MainActor var onTapParaphrase: ((QuestionItem, String) -> Void)? { hasTapParaphrase ? { actions.onTapParaphrase?($0, $1) } : nil }
@@ -526,12 +527,15 @@ final class ObjectiveReviewMutationCoordinator {
     func mutate(
         kind: MutationKind, skill: Skill, item: QuestionItem, questions: [QuestionItem], targetLogId: Int64?,
         databaseManager: DatabaseManager, observabilityRecorder: ObservabilityRecorder? = nil,
+        trigger: String = "header_button",
         currentLogId: @escaping () -> Int64?,
         apply: @escaping (Int64, (QuestionItem) -> QuestionItem) -> Void,
         onDataMutated: @escaping () -> Void, onShowNotice: ((String, DSStatusPill.Kind) -> Void)?
     ) {
         let itemId = item.id
         let previousItem = questions.first { $0.id == itemId } ?? item
+        let previousGuessed = previousItem.isGuessed
+        let previousErrorType = previousItem.effectiveErrorType
         let field: FieldKind = switch kind {
         case .toggleGuessed: .guessed
         case .updateErrorType: .errorType
@@ -567,7 +571,8 @@ final class ObjectiveReviewMutationCoordinator {
             }.value
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             let extraMeta: [String: String] = [
-                "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)", "q_num": "\(item.qNum)",
+                "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)",
+                "q_num": "\(item.qNum)", "trigger": trigger,
             ]
             if let err {
                 let didRollback = self.map { currentLogId() == targetLogId && $0.fieldGenerations[fieldKey] == nextGen } ?? false
@@ -596,6 +601,7 @@ final class ObjectiveReviewMutationCoordinator {
                     action: actionName, entityType: "question", entityId: "\(itemId)",
                     outcome: outcome, durationMs: elapsedMs, extra: extraMeta
                 )
+                let surface = "review.\(skill.rawValue)"
                 switch kind {
                 case .toggleGuessed:
                     observabilityRecorder?.recordUIEvent(
@@ -604,16 +610,37 @@ final class ObjectiveReviewMutationCoordinator {
                             "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)",
                             "q_num": "\(item.qNum)", "action": "toggle_guessed",
                             "is_guessed": nextGuessed ? "1" : "0",
-                        ]
+                            "previous_is_guessed": previousGuessed ? "1" : "0",
+                            "trigger": trigger,
+                        ],
+                        surface: surface, controlId: "question_toggle_guessed"
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: surface, fieldName: "is_guessed", action: "toggle",
+                        contentText: nextGuessed ? "1" : "0",
+                        previousText: previousGuessed ? "1" : "0",
+                        entityType: "question", entityId: "\(itemId)",
+                        trigger: trigger, outcome: outcome.rawValue, meta: extraMeta
                     )
                 case .updateErrorType(let code):
+                    let nextErrorType = code?.dsTrimmed ?? ""
                     observabilityRecorder?.recordUIEvent(
                         type: .reviewAction, entityType: "question", entityId: "\(itemId)",
                         meta: [
                             "skill": skill.rawValue, "log_id": "\(targetLogId ?? item.logId)",
                             "q_num": "\(item.qNum)", "action": "update_error_type",
-                            "error_type": code?.dsTrimmed ?? "",
-                        ]
+                            "error_type": nextErrorType,
+                            "previous_error_type": previousErrorType,
+                            "trigger": trigger,
+                        ],
+                        surface: surface, controlId: "question_update_error_type"
+                    )
+                    observabilityRecorder?.recordInputEvent(
+                        surface: surface, fieldName: "error_type", action: "change",
+                        contentText: nextErrorType,
+                        previousText: previousErrorType,
+                        entityType: "question", entityId: "\(itemId)",
+                        trigger: trigger, outcome: outcome.rawValue, meta: extraMeta
                     )
                 }
                 onDataMutated()
@@ -729,10 +756,15 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         reportFilterEdgeStateIfNeeded()
     }
 
-    private func mutateQuestion(_ item: QuestionItem, kind: ObjectiveReviewMutationCoordinator.MutationKind) {
+    private func mutateQuestion(
+        _ item: QuestionItem,
+        kind: ObjectiveReviewMutationCoordinator.MutationKind,
+        trigger: String
+    ) {
         hosts.mutationCoordinator.mutate(
             kind: kind, skill: skill, item: item, questions: model.questions, targetLogId: log?.id,
-            databaseManager: databaseManager, observabilityRecorder: observabilityRecorder, currentLogId: { log?.id },
+            databaseManager: databaseManager, observabilityRecorder: observabilityRecorder,
+            trigger: trigger, currentLogId: { log?.id },
             apply: { itemId, transform in
                 guard let idx = model.questions.firstIndex(where: { $0.id == itemId }) else { return }
                 model.replaceQuestion(at: idx, with: transform(model.questions[idx]))
@@ -794,8 +826,23 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         .background(DS.Color.canvas)
         .environment(\.isIntentRevealActive, isActive)
         .background(
-            WindowKeyDownMonitor(isActive: isActive && log != nil, ignoreWhenTextInputFocused: true, handler: onKeyDown)
-                .frame(width: 0, height: 0)
+            WindowKeyDownMonitor(isActive: isActive && log != nil, ignoreWhenTextInputFocused: true) { event in
+                MainActor.assumeIsolated {
+                    if WorkbenchPreferencesStore.shared.matchesCancel(event, isTextInputFocused: false),
+                       hosts.hasActiveBlockingInput || hosts.sourceClipController.activeDraft != nil {
+                        WindowKeyDownMonitor.recordHandledShortcut(
+                            actionId: "clear_selection",
+                            surface: "review.\(skill.rawValue)",
+                            event: event,
+                            meta: log.map { ["log_id": "\($0.id)"] }
+                        )
+                        hosts.dismissAllTransientOverlays()
+                        return true
+                    }
+                    return onKeyDown(event)
+                }
+            }
+            .frame(width: 0, height: 0)
         )
         .sheet(item: $state.zoomedImage) { ReviewImagePreviewSheet(image: $0.image, title: $0.title) }
         .onReceive(NotificationCenter.default.publisher(for: Notification.Name("IELTSCaptureReviewScrollToCards"))) { notif in
@@ -878,7 +925,11 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
                         }
                         .frame(maxWidth: .infinity, minHeight: max(0, viewportH), alignment: .top)
                         .background(
-                            Color.clear.contentShape(Rectangle()).onTapGesture {
+                            Color.clear.contentShape(Rectangle()).obsTap(
+                                controlId: "review_questions_clear_selection",
+                                surface: "review.\(skill.rawValue)",
+                                meta: ["log_id": "\(log.id)"]
+                            ) {
                                 if hosts.hasActiveBlockingInput { hosts.dismissQuestionOverlays() }
                                 hosts.dismissSourceOverlays(onlyIfDraftActive: true)
                             }
@@ -906,11 +957,11 @@ struct ObjectiveReviewAttemptShell<Model: ObjectiveAttemptModel, LeftPane: View>
         let quantizedViewportH = viewportH.isFinite ? (viewportH / 4.0).rounded() * 4.0 : 0
         hosts.actionBox.update(
             onSelectQuestion: onSelectQuestion, onSelectQuestionNumber: onSelectQuestionNumber,
-            onToggleGuessed: { mutateQuestion($0, kind: .toggleGuessed) },
+            onToggleGuessed: { item, trigger in mutateQuestion(item, kind: .toggleGuessed, trigger: trigger) },
             onUpdateErrorType: { item, newCode in
                 let activeFilter = selectedErrorType?.dsTrimmed ?? ""
                 let nextCode = ReviewQuestionMutationHelper.applyingErrorType(newCode, to: item).effectiveErrorType
-                mutateQuestion(item, kind: .updateErrorType(newCode))
+                mutateQuestion(item, kind: .updateErrorType(newCode), trigger: "error_type_menu")
                 if !activeFilter.isEmpty && nextCode != activeFilter { onShowNotice?("已移出当前筛选", .info) }
             },
             onPlayAudio: onPlayAudio, onTapParaphrase: onTapParaphrase,

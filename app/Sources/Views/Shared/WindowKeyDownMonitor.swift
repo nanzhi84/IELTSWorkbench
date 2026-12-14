@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 internal final class UncheckedSendableBox<Value>: @unchecked Sendable {
@@ -105,13 +106,82 @@ public struct WindowKeyDownMonitor: NSViewRepresentable {
 
     @MainActor
     public static func isTextInputFocused(in window: NSWindow? = nil) -> Bool {
-        guard let responder = (window ?? NSApp.keyWindow)?.firstResponder else { return false }
+        guard let responder = (window ?? NSApp?.keyWindow)?.firstResponder else { return false }
         return (responder is NSTextField) || ((responder as? NSTextView).map { $0.isEditable || $0.isFieldEditor } ?? false)
     }
 
     @MainActor
     public static func hasMarkedText(in window: NSWindow? = nil) -> Bool {
-        ((window ?? NSApp.keyWindow)?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+        ((window ?? NSApp?.keyWindow)?.firstResponder as? NSTextView)?.hasMarkedText() ?? false
+    }
+
+    public nonisolated static func normalizedKeyCombo(for event: NSEvent) -> String {
+        let flags = event.modifierFlags.intersection([.control, .option, .shift, .command])
+        var parts: [String] = []
+        if flags.contains(.control) { parts.append("ctrl") }
+        if flags.contains(.option) { parts.append("opt") }
+        if flags.contains(.shift) { parts.append("shift") }
+        if flags.contains(.command) { parts.append("cmd") }
+        let keyName: String = switch event.keyCode {
+        case 53: "esc"
+        case 36, 76: "enter"
+        case 48: "tab"
+        case 49: "space"
+        case 51: "delete"
+        case 117: "forward_delete"
+        case 123: "left"
+        case 124: "right"
+        case 125: "down"
+        case 126: "up"
+        case 115: "home"
+        case 119: "end"
+        case 116: "page_up"
+        case 121: "page_down"
+        default:
+            event.charactersIgnoringModifiers?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().dsNonEmpty
+                ?? "key_\(event.keyCode)"
+        }
+        parts.append(keyName)
+        return parts.joined(separator: "+")
+    }
+
+    public nonisolated static func recordHandledShortcut(
+        actionId: String,
+        surface: String,
+        event: NSEvent,
+        meta: [String: String]? = nil
+    ) {
+        var merged = meta ?? [:]
+        merged["key_code"] = "\(event.keyCode)"
+        recordHandledShortcut(
+            actionId: actionId,
+            surface: surface,
+            keyCombo: normalizedKeyCombo(for: event),
+            meta: merged
+        )
+    }
+
+    public nonisolated static func recordHandledShortcut(
+        actionId: String,
+        surface: String,
+        keyCombo: String,
+        meta: [String: String]? = nil
+    ) {
+        guard let recorder = ObservabilityLifecycleBridge.currentRecorder else { return }
+        var merged = meta ?? [:]
+        merged["action_id"] = actionId
+        merged["key_combo"] = keyCombo
+        if !surface.isEmpty { merged["surface"] = surface }
+        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: merged)
+        recorder.recordUIEvent(
+            type: .hotkeyAction,
+            entityType: entityType ?? (surface.isEmpty ? "shortcut" : surface),
+            entityId: entityId ?? actionId,
+            meta: merged,
+            source: "native",
+            surface: surface,
+            controlId: actionId
+        )
     }
 
     @MainActor

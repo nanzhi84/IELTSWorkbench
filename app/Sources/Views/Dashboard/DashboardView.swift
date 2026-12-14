@@ -98,6 +98,7 @@ public struct DashboardView: View {
         .onChange(of: snapshot.trendPoints) { _, _ in refreshLocalPreparedIfNeeded() }
         .onChange(of: snapshot.diagnostics) { _, _ in refreshLocalPreparedIfNeeded() }
         .onChange(of: snapshot.config.currentMinTarget) { _, _ in refreshLocalPreparedIfNeeded() }
+        .obsScreen("dashboard")
     }
 
     private func reportDashboardEdgeStatesIfNeeded() {
@@ -453,6 +454,8 @@ private struct SkillMetricSelectorColumn: View {
             .contentShape(Rectangle())
         }
         .dsTrackHover($isHovered)
+        .obsControlId("dashboard_skill_\(skill.rawValue)")
+        .obsEntityContext(["skill": skill.rawValue, "was_selected": isSelected ? "1" : "0"])
         .help(tooltipText)
         .accessibilityLabel("\(skill.displayName)，\(scoreText)")
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -518,6 +521,8 @@ private struct PracticeSkillRow: View, Equatable {
             .contentShape(shape)
         }
         .dsTrackHover($isHovered)
+        .obsControlId("dashboard_practice_\(item.skill.rawValue)")
+        .obsEntityContext(["skill": item.skill.rawValue])
         .help("前往雅思真题：\(item.skill.displayName)（\(accessibilityStatus)）")
         .accessibilityLabel("\(item.skill.displayName)，\(accessibilityStatus)")
     }
@@ -583,6 +588,8 @@ private struct PendingCaptureNoticeRow: View, Equatable {
                 .foregroundStyle(engaged ? DS.Color.ink : DS.Color.inkSecondary).lineLimit(1)
             Spacer(minLength: DS.Space.s2)
         }
+        .obsControlId("dashboard_pending_captures")
+        .obsEntityContext(["pending_count": "\(count)"])
     }
 }
 
@@ -638,6 +645,8 @@ private struct PendingReviewRow: View, Equatable {
                 .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
             Text(statusText).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).fixedSize()
         }
+        .obsControlId("dashboard_pending_review")
+        .obsEntityContext(["skill": item.skill.rawValue, "item_id": item.id])
     }
 }
 
@@ -678,5 +687,6 @@ private struct ClipLoopActionRow: View, Equatable {
             Spacer(minLength: DS.Space.s2)
             Text(spec.text).font(spec.font).foregroundStyle(spec.tone).fixedSize()
         }
+        .obsControlId("dashboard_clips")
     }
 }

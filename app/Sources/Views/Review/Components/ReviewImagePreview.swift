@@ -19,6 +19,7 @@ struct DSMediaPlaceholder: View {
                 .multilineTextAlignment(.center).lineLimit(2)
             if let onRetry {
                 DSTextButton("重试", muted: true, tooltip: "重新加载题图", action: onRetry)
+                    .obsControlId("review_image_retry")
             }
         }
         .padding(DS.Space.s4)
@@ -47,6 +48,8 @@ struct ReviewImageTile: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.observabilityRecorder) private var observabilityRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
     @State private var loadedImage: NSImage?
     @State private var loadedPath: String?
     @State private var didAttemptLoad = false
@@ -74,7 +77,23 @@ struct ReviewImageTile: View {
             if let image = loadedImage {
                 IntentRevealContainer(proximityOutset: 24) { isRevealed in
                     ZStack(alignment: .bottomTrailing) {
-                        Button(action: { onZoom(image) }) {
+                        Button(action: {
+                            let recorder = observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+                            let fileName = URL(fileURLWithPath: resolvedPath).lastPathComponent
+                            var meta = obsEntityContext
+                            meta["title"] = title
+                            meta["file"] = fileName
+                            meta["trigger"] = "image_tap"
+                            recorder?.recordClick(
+                                controlId: "review_image_tile_zoom",
+                                surface: obsScreen.isEmpty ? "review.image" : obsScreen,
+                                eventType: .uiClick,
+                                entityType: "review_image",
+                                entityId: fileName,
+                                meta: meta
+                            )
+                            onZoom(image)
+                        }) {
                             Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
                                 .frame(maxWidth: .infinity, maxHeight: maxImageHeight, alignment: .center)
                                 .padding(DS.Space.s3).background(DS.Color.mediaMat).clipShape(cardShape).contentShape(cardShape)
@@ -83,6 +102,7 @@ struct ReviewImageTile: View {
                         DSIconButton(.maximize4, label: helpText, tooltip: "放大", layout: .fixed, iconSize: .body) {
                             onZoom(image)
                         }
+                        .obsControlId("review_image_tile_maximize")
                         .floatingSurface(cornerRadius: DS.Radius.r8).padding(DS.Space.s3).intentReveal(isVisible: isRevealed)
                     }
                     .frame(maxWidth: .infinity)
@@ -176,16 +196,20 @@ struct ReviewImagePreviewSheet: View {
                     DSIconButton(.searchZoomOut, label: "缩小", tooltip: "缩小 (-)", layout: iconSlot, isDisabled: zoomScale <= 0.75) {
                         zoomScale = max(0.75, zoomScale - 0.25)
                     }
+                    .obsControlId("image_preview_zoom_out")
                     .keyboardShortcut("-", modifiers: [])
                     DSTextButton("\(Int(round(zoomScale * 100)))%", muted: true, tabular: true, slotHeight: DS.Font.lh24, tooltip: "实际大小 (0)") {
                         zoomScale = 1.0
                     }
+                    .obsControlId("image_preview_zoom_reset")
                     .keyboardShortcut("0", modifiers: [])
                     DSIconButton(.searchZoomIn, label: "放大", tooltip: "放大 (+)", layout: iconSlot, isDisabled: zoomScale >= 2.5) {
                         zoomScale = min(2.5, zoomScale + 0.25)
                     }
+                    .obsControlId("image_preview_zoom_in")
                     .keyboardShortcut("=", modifiers: [])
                     DSIconButton(.xmark, label: "关闭", tooltip: "关闭 (Esc)", layout: iconSlot) { dismiss() }
+                        .obsControlId("image_preview_close")
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -202,5 +226,10 @@ struct ReviewImagePreviewSheet: View {
         .padding(DS.Space.s6).frame(minWidth: 720, minHeight: 540).background(DS.Color.canvas)
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.r24, style: .continuous))
         .presentationCornerRadius(DS.Radius.r24)
+        .obsScreen("review.image_preview")
+        .obsEntityContext([
+            "title": title.isEmpty ? "题图预览" : title,
+            "zoom_pct": "\(Int(round(zoomScale * 100)))",
+        ])
     }
 }

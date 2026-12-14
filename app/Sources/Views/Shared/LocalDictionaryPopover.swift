@@ -17,8 +17,14 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
     private let cache = BoundedValueCache<CacheKey, LocalDictionaryEntry?>(countLimit: 64, registerMemoryPurge: false)
     private var requestGeneration: UInt64 = 0
     private var activePopover: NSPopover?
+    private var activePopoverTerm: String?
+    private var activePopoverDismissRecorded = false
     private var escapeKeyMonitor: Any?
     public weak var observabilityRecorder: ObservabilityRecorder?
+
+    private var resolvedRecorder: ObservabilityRecorder? {
+        observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+    }
 
     private override init() {
         super.init()
@@ -34,7 +40,12 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
 
     public func dismiss() {
         requestGeneration &+= 1
-        closeActivePopover()
+        closeActivePopover(reason: "programmatic")
+    }
+
+    private func dismiss(reason: String) {
+        requestGeneration &+= 1
+        closeActivePopover(reason: reason)
     }
 
     public func present(
@@ -77,8 +88,22 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         var meta = extra
         meta["term"] = term
         meta["found"] = found ? "1" : "0"
-        observabilityRecorder?.recordUIEvent(
-            type: .dictLookup, entityType: "dictionary", entityId: term.lowercased(), durationMs: durationMs, meta: meta
+        resolvedRecorder?.recordUIEvent(
+            type: .dictLookup, entityType: "dictionary", entityId: term.lowercased(), durationMs: durationMs,
+            meta: meta, surface: "local_dict", controlId: "local_dict_lookup"
+        )
+    }
+
+    private func recordDismissIfNeeded(reason: String) {
+        guard !activePopoverDismissRecorded, let term = activePopoverTerm else { return }
+        activePopoverDismissRecorded = true
+        resolvedRecorder?.recordClick(
+            controlId: "local_dict_dismiss",
+            surface: "local_dict",
+            eventType: .uiClick,
+            entityType: "dictionary",
+            entityId: term.lowercased(),
+            meta: ["reason": reason, "term": term]
         )
     }
 
@@ -86,16 +111,33 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         term: String, entry: LocalDictionaryEntry?, cacheHit: Bool, startNs: UInt64,
         rect: NSRect, view: NSView, edge: NSRectEdge?
     ) {
-        if observabilityRecorder != nil {
+        let found = entry != nil
+        if let recorder = resolvedRecorder {
             let endNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
             let ms = Double(endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000.0
             recordLookupEvent(
-                term: term, found: entry != nil, durationMs: Int(ms.rounded()),
+                term: term, found: found, durationMs: Int(ms.rounded()),
                 extra: ["cache_hit": cacheHit ? "1" : "0"]
+            )
+            recorder.recordInputEvent(
+                surface: "local_dict",
+                fieldName: "dict_term",
+                action: "lookup",
+                contentText: term,
+                previousText: nil,
+                entityType: "dictionary",
+                entityId: term.lowercased(),
+                trigger: "popover_lookup",
+                outcome: found ? "found" : "not_found",
+                meta: [
+                    "cache_hit": cacheHit ? "1" : "0",
+                    "found": found ? "1" : "0",
+                    "accent": WorkbenchPreferencesStore.shared.speechAccent.rawValue,
+                ]
             )
         }
         guard view.window != nil, !view.isHiddenOrHasHiddenAncestor else { return }
-        closeActivePopover()
+        closeActivePopover(reason: "replaced")
 
         let dictURL = LocalDictionaryFormatter.dictionaryAppURL(for: entry?.headword ?? term)
             ?? LocalDictionaryFormatter.dictionaryAppURL(for: term)
@@ -104,7 +146,7 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
             onOpenInDictionaryApp: dictURL.map { url in
                 { [weak self] in
                     self?.recordLookupEvent(term: term, found: entry != nil, extra: ["opened_dict_app": "1"])
-                    self?.dismiss()
+                    self?.dismiss(reason: "open_external")
                     NSWorkspace.shared.open(url)
                 }
             }
@@ -120,6 +162,8 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         popover.contentViewController = hosting
         popover.delegate = self
         activePopover = popover
+        activePopoverTerm = term
+        activePopoverDismissRecorded = false
 
         if escapeKeyMonitor == nil {
             escapeKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -130,7 +174,13 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
                               event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)
                           )
                     else { return false }
-                    self.dismiss()
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "local_dict_dismiss",
+                        surface: "local_dict",
+                        event: event,
+                        meta: self.activePopoverTerm.map { ["term": $0] }
+                    )
+                    self.dismiss(reason: "escape")
                     return true
                 }
                 return handled ? nil : event
@@ -139,15 +189,21 @@ public final class LocalDictionaryPopoverPresenter: NSObject, NSPopoverDelegate 
         popover.show(relativeTo: clampedRect(rect, in: view), of: view, preferredEdge: edge ?? (view.isFlipped ? .maxY : .minY))
     }
 
-    private func closeActivePopover() {
+    private func closeActivePopover(reason: String) {
         removeEscapeMonitor()
         guard let existing = activePopover else { return }
+        recordDismissIfNeeded(reason: reason)
         activePopover = nil
+        activePopoverTerm = nil
         if existing.isShown { existing.performClose(nil) }
     }
 
     public func popoverDidClose(_ notification: Notification) {
-        if let closed = notification.object as? NSPopover, closed === activePopover { activePopover = nil }
+        if let closed = notification.object as? NSPopover, closed === activePopover {
+            recordDismissIfNeeded(reason: "transient_outside_click")
+            activePopover = nil
+            activePopoverTerm = nil
+        }
         removeEscapeMonitor()
     }
 
@@ -236,11 +292,16 @@ private struct LocalDictionaryPopoverView: View {
                 }
             }
             if let onOpenInDictionaryApp {
-                rowBox { DSTextButton("在词典中打开", icon: .book2, muted: true, flushRail: .leading, action: onOpenInDictionaryApp) }
+                rowBox {
+                    DSTextButton("在词典中打开", icon: .book2, muted: true, flushRail: .leading, action: onOpenInDictionaryApp)
+                        .obsControlId("local_dict_open_external")
+                }
             }
         }
         .padding(.top, DS.Space.s4).padding(.bottom, onOpenInDictionaryApp != nil ? DS.Space.s2 : DS.Space.s4)
         .frame(width: 360, alignment: .leading)
+        .obsScreen("local_dict")
+        .obsEntityContext(["term": queriedTerm])
     }
 
     private func sectionView(_ section: LocalDictionarySection) -> some View {

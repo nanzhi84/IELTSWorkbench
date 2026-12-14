@@ -204,6 +204,8 @@ struct ListeningReviewView: View {
             onDataMutated: onDataMutated, onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onShowNotice: onShowNotice,
             leftPane: audioAndTranscriptPane
         )
+        .obsScreen("review.listening")
+        .obsEntityContext(log.map { ["log_id": "\($0.id)", "skill": "listening"] } ?? ["skill": "listening"])
         .onDisappear {
             hosts.loadGate.cancel()
             audioController.onCurrentTimeChanged = nil
@@ -316,6 +318,7 @@ struct ListeningReviewView: View {
                 AudioPlayerStatusRow(icon: .volumeSlash, message: "本地听力录音暂不可用") {
                     if renderModel.audioPartSegments.count > 1 {
                         FlatTabs(items: renderModel.audioPartSegments, selection: transcriptOnlyPartBinding, title: { "P\($0.part)" })
+                            .obsControlId("listening_part_tabs")
                     }
                 }
                 .padding(.top, DS.Space.splitInset).padding(.horizontal, DS.Space.splitInset)
@@ -422,10 +425,14 @@ struct ListeningReviewView: View {
         )?.startSec
     }
 
-    private func recordQuestionClick(_ item: QuestionItem, trigger: String) {
+    private func recordQuestionClick(_ item: QuestionItem, trigger: String, extraMeta: [String: String]? = nil) {
+        var meta = ObjectiveReviewNavigation.questionClickMeta(skill: .listening, item: item, trigger: trigger)
+        if let extraMeta {
+            for (k, v) in extraMeta { meta[k] = v }
+        }
         observabilityRecorder?.recordUIEvent(
             type: .questionClick, entityType: "question", entityId: "\(item.id)",
-            meta: ObjectiveReviewNavigation.questionClickMeta(skill: .listening, item: item, trigger: trigger)
+            meta: meta, surface: "review.listening", controlId: "question_click"
         )
     }
 
@@ -454,7 +461,10 @@ struct ListeningReviewView: View {
     private func focusParaphrase(_ sourcePhrase: String, for item: QuestionItem) {
         let trimmed = sourcePhrase.dsNonEmpty
         state.selectBase(item, hosts: hosts, dismissSourceOnlyIfDraftActive: false, quoteOverride: trimmed)
-        recordQuestionClick(item, trigger: "paraphrase")
+        recordQuestionClick(
+            item, trigger: "paraphrase",
+            extraMeta: ["phrase": trimmed ?? sourcePhrase]
+        )
         syncPartIfSeparateFile(for: item.part, trigger: "question")
         let entries = activeScope.entries
         let target = trimmed.flatMap { q in entries.first { $0.block.text.localizedCaseInsensitiveContains(q) } }
@@ -476,29 +486,55 @@ struct ListeningReviewView: View {
     private func handleKeyDown(_ event: NSEvent) -> Bool {
         guard !hosts.hasActiveBlockingInput else { return false }
         let prefs = WorkbenchPreferencesStore.shared
+        let logIdMeta = log.map { ["log_id": "\($0.id)"] } ?? [:]
         if prefs.matches(.audioSkipBackward, event: event) {
             guard audioController.isReady else { return false }
-            audioController.skip(by: -5, trigger: "skip")
+            var meta = logIdMeta
+            meta["delta_sec"] = "-5"
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "audio_skip_backward", surface: "review.listening", event: event, meta: meta
+            )
+            audioController.skip(by: -5, trigger: "hotkey")
             return true
         }
         if prefs.matches(.audioSkipForward, event: event) {
             guard audioController.isReady else { return false }
-            audioController.skip(by: 5, trigger: "skip")
+            var meta = logIdMeta
+            meta["delta_sec"] = "5"
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "audio_skip_forward", surface: "review.listening", event: event, meta: meta
+            )
+            audioController.skip(by: 5, trigger: "hotkey")
             return true
         }
         if prefs.matches(.toggleAudioPlayPause, event: event) {
             guard audioController.isReady else { return false }
-            audioController.togglePlayPause(trigger: ObsAudioTrigger.playButton.rawValue)
+            var meta = logIdMeta
+            meta["was_playing"] = audioController.isPlaying ? "1" : "0"
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "toggle_audio_play_pause", surface: "review.listening", event: event, meta: meta
+            )
+            audioController.togglePlayPause(trigger: "hotkey")
             return true
         }
         if prefs.matchesReplayAudio(event, isTextInputFocused: false) {
             guard let item = selectedQuestion else { return false }
+            var meta = logIdMeta
+            meta["q_num"] = "\(item.qNum)"
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "replay_question_audio", surface: "review.listening", event: event, meta: meta
+            )
             playQuestionWithLeadIn(item, trigger: "keyboard_r")
             return true
         }
         if let next = ObjectiveReviewNavigation.nextQuestionForKeyEvent(
             event, in: filteredQuestions, selectedId: state.selectedQuestionId
         ) {
+            var meta = logIdMeta
+            meta["q_num"] = "\(next.qNum)"
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "review_question_nav", surface: "review.listening", event: event, meta: meta
+            )
             selectAndScrollToQuestion(next, trigger: "keyboard")
             return true
         }

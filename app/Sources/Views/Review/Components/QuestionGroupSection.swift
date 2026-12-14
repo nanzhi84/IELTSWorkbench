@@ -344,7 +344,13 @@ public struct QuestionGroupSection: View, Equatable {
                         activeQNum: activeQNum, onTapLine: tapHandler
                     )
                     if let tapHandler {
-                        bodyView.background(Color.clear.contentShape(Rectangle()).onTapGesture(perform: tapHandler))
+                        bodyView.background(
+                            Color.clear.contentShape(Rectangle()).obsTap(
+                                controlId: "question_sheet_note_line",
+                                meta: ["group_index": "\(group.groupIndex)", "line_index": "\(index)"],
+                                action: tapHandler
+                            )
+                        )
                     } else {
                         bodyView
                     }
@@ -441,7 +447,11 @@ public struct QuestionGroupSection: View, Equatable {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         return content().background(
             shape.fill(isSelected ? DS.Color.fillHover : Color.clear)
-                .padding(-DS.Space.s2).contentShape(shape).onTapGesture(perform: onTap)
+                .padding(-DS.Space.s2).contentShape(shape).obsTap(
+                    controlId: "question_sheet_row",
+                    meta: ["group_index": "\(group.groupIndex)"],
+                    action: onTap
+                )
         )
     }
 

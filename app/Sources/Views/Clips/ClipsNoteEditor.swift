@@ -45,6 +45,17 @@ final class ClipsNoteTextSizer {
     }
 }
 
+enum ClipNoteActionTrigger: String, Sendable {
+    case debounce = "debounce"
+    case blur = "blur"
+    case cmdReturn = "cmd_return"
+    case clipSwitch = "switch"
+    case cancel = "cancel"
+    case button = "button"
+    case retry = "retry"
+    case flush = "flush"
+}
+
 struct ClipsMultilineNoteEditor: View {
     @Binding var text: String
     var placeholder: String = "备注"
@@ -53,16 +64,18 @@ struct ClipsMultilineNoteEditor: View {
     var maxHeight: CGFloat = 200
     @Binding var isFocused: Bool
     var isInteractionEnabled: Bool = true
-    let onCommitShortcut: () -> Void
-    let onCancelShortcut: () -> Void
+    let onCommitShortcut: (ClipNoteActionTrigger) -> Void
+    let onCancelShortcut: (ClipNoteActionTrigger) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.obsScreen) private var obsScreen
     @State private var isHovered = false
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
         let fillColor = (isHovered && !isFocused) ? DS.Color.fillSelected : DS.Color.fillHover
         let borderColor: Color = isFocused ? DS.Color.hairline : .clear
+        let resolvedSurface = obsScreen.isEmpty ? "clips.detail" : obsScreen
 
         ZStack(alignment: .topLeading) {
             if text.isEmpty && !isFocused {
@@ -75,6 +88,7 @@ struct ClipsMultilineNoteEditor: View {
             ClipsNoteNSTextViewRepresentable(
                 text: $text, isFocused: $isFocused, isInteractionEnabled: isInteractionEnabled,
                 lineSpacing: lineSpacing, minHeight: minHeight, maxHeight: maxHeight,
+                obsSurface: resolvedSurface,
                 onCommitShortcut: onCommitShortcut, onCancelShortcut: onCancelShortcut
             )
         }
@@ -84,7 +98,7 @@ struct ClipsMultilineNoteEditor: View {
             shape
                 .fill(fillColor)
                 .contentShape(shape)
-                .onTapGesture {
+                .obsTap(controlId: "clip_note_editor_focus", surface: resolvedSurface) {
                     if isInteractionEnabled && !isFocused { isFocused = true }
                 }
         }
@@ -103,8 +117,9 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
     let lineSpacing: CGFloat
     let minHeight: CGFloat
     let maxHeight: CGFloat
-    let onCommitShortcut: () -> Void
-    let onCancelShortcut: () -> Void
+    let obsSurface: String
+    let onCommitShortcut: (ClipNoteActionTrigger) -> Void
+    let onCancelShortcut: (ClipNoteActionTrigger) -> Void
 
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
@@ -221,9 +236,10 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         textView.delegate = context.coordinator
 
         let coordinator = context.coordinator
+        textView.obsSurface = obsSurface
         textView.onFocusChanged = { [weak coordinator] in coordinator?.handleFocusChanged($0) }
-        textView.onCommitShortcut = { [weak coordinator] in coordinator?.parent.onCommitShortcut() }
-        textView.onCancelShortcut = { [weak coordinator] in coordinator?.parent.onCancelShortcut() }
+        textView.onCommitShortcut = { [weak coordinator] trigger in coordinator?.parent.onCommitShortcut(trigger) }
+        textView.onCancelShortcut = { [weak coordinator] trigger in coordinator?.parent.onCancelShortcut(trigger) }
         textView.allowsFocus = isInteractionEnabled
         applyTypography(to: textView, string: text)
 
@@ -241,6 +257,7 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
         guard !coordinator.isDismantled, let textView = coordinator.textView else { return }
         if nsView.scrollerStyle != .overlay { nsView.scrollerStyle = .overlay }
         if textView.minSize.height != minHeight { textView.minSize = NSSize(width: 0, height: minHeight) }
+        textView.obsSurface = obsSurface
 
         if !textView.hasMarkedText() && textView.string != text {
             coordinator.isApplyingProgrammaticText = true
@@ -296,9 +313,10 @@ final class NoteEditorNSTextView: NSTextView {
     static let containerVerticalPadding: CGFloat = DS.Space.s2
 
     var allowsFocus = true
+    var obsSurface = "clips.detail"
     var onFocusChanged: ((Bool) -> Void)?
-    var onCommitShortcut: (() -> Void)?
-    var onCancelShortcut: (() -> Void)?
+    var onCommitShortcut: ((ClipNoteActionTrigger) -> Void)?
+    var onCancelShortcut: ((ClipNoteActionTrigger) -> Void)?
     private var outsideClickMonitor: Any?
 
     var isOutsideClickMonitorInstalled: Bool { outsideClickMonitor != nil }
@@ -370,7 +388,8 @@ final class NoteEditorNSTextView: NSTextView {
         guard allowsFocus, window?.firstResponder === self, !hasMarkedText(), isCommitKey(event) else {
             return super.performKeyEquivalent(with: event)
         }
-        onCommitShortcut?()
+        WindowKeyDownMonitor.recordHandledShortcut(actionId: "clip_note_commit", surface: obsSurface, event: event)
+        onCommitShortcut?(.cmdReturn)
         return true
     }
 
@@ -378,11 +397,13 @@ final class NoteEditorNSTextView: NSTextView {
         guard allowsFocus else { return }
         if !hasMarkedText() {
             if WorkbenchPreferencesStore.shared.matchesCancel(event, isTextInputFocused: true) {
-                onCancelShortcut?()
+                WindowKeyDownMonitor.recordHandledShortcut(actionId: "clip_note_cancel", surface: obsSurface, event: event)
+                onCancelShortcut?(.cancel)
                 return
             }
             if isCommitKey(event) {
-                onCommitShortcut?()
+                WindowKeyDownMonitor.recordHandledShortcut(actionId: "clip_note_commit", surface: obsSurface, event: event)
+                onCommitShortcut?(.cmdReturn)
                 return
             }
         }

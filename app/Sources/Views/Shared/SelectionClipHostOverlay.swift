@@ -123,6 +123,27 @@ public final class SelectionClipHostController: ObservableObject {
         }
     }
 
+    internal static func encodeClipInputContent(
+        selectedText: String,
+        contextSentence: String,
+        note: String,
+        meaning: String,
+        sourceTest: String
+    ) -> String {
+        let payload: [String: String] = [
+            "selected_text": selectedText,
+            "context_sentence": contextSentence,
+            "note": note,
+            "meaning": meaning,
+            "source_test": sourceTest,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
+              let json = String(data: data, encoding: .utf8) else {
+            return selectedText
+        }
+        return json
+    }
+
     @discardableResult
     public func save(
         _ draft: SelectionClipDraft, note overrideNote: String? = nil, databaseManager: DatabaseManager,
@@ -139,7 +160,7 @@ public final class SelectionClipHostController: ObservableObject {
         let effectiveSelected = Self.resolvedSelectedText(for: draft)
         let resolvedKey = Self.clipKey(selectedText: effectiveSelected, contextSentence: draft.contextSentence)
         let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
-        let recorder = observabilityRecorder
+        let recorder = observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let hasNote = !resolvedNote.dsTrimmed.isEmpty
         let wasSaved = sessionSavedKeys.contains(key) || sessionSavedKeys.contains(resolvedKey)
@@ -186,6 +207,28 @@ public final class SelectionClipHostController: ObservableObject {
                         "inserted": saved.inserted ? "1" : "0",
                         "has_note": hasNote ? "1" : "0",
                         "trigger": effectiveTrigger,
+                    ]
+                )
+                recorder?.recordInputEvent(
+                    surface: "selection_clip",
+                    fieldName: "clip_save",
+                    action: saved.inserted ? "save" : "update",
+                    contentText: Self.encodeClipInputContent(
+                        selectedText: effectiveSelected,
+                        contextSentence: draft.contextSentence,
+                        note: resolvedNote,
+                        meaning: resolvedMeaning,
+                        sourceTest: draft.sourceTest
+                    ),
+                    previousText: nil,
+                    entityType: "study_clip",
+                    entityId: "\(saved.id)",
+                    trigger: effectiveTrigger,
+                    outcome: saved.inserted ? "inserted" : "updated",
+                    meta: [
+                        "skill": draft.skill.rawValue,
+                        "has_note": hasNote ? "1" : "0",
+                        "source_test": draft.sourceTest,
                     ]
                 )
                 onSaved?()
@@ -238,7 +281,7 @@ public final class SelectionClipHostController: ObservableObject {
         let key = Self.clipKey(draft)
         let resolvedKey = Self.clipKey(selectedText: effectiveSelected, contextSentence: draft.contextSentence)
         let effectiveTrigger = trigger ?? pendingSaveTrigger ?? (presentationMode == .hover ? "hover_popover" : "popover")
-        let recorder = observabilityRecorder
+        let recorder = observabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let wasSaved = sessionSavedKeys.contains(key) || sessionSavedKeys.contains(resolvedKey)
         sessionSavedKeys.remove(key)
@@ -282,6 +325,28 @@ public final class SelectionClipHostController: ObservableObject {
                         "skill": draft.skill.rawValue,
                         "deleted_count": "\(deletedIds.count)",
                         "trigger": effectiveTrigger,
+                    ]
+                )
+                recorder?.recordInputEvent(
+                    surface: "selection_clip",
+                    fieldName: "clip_unclip",
+                    action: "unclip",
+                    contentText: Self.encodeClipInputContent(
+                        selectedText: effectiveSelected,
+                        contextSentence: draft.contextSentence,
+                        note: draft.note,
+                        meaning: draft.meaning,
+                        sourceTest: draft.sourceTest
+                    ),
+                    previousText: nil,
+                    entityType: "study_clip",
+                    entityId: entityId,
+                    trigger: effectiveTrigger,
+                    outcome: "deleted",
+                    meta: [
+                        "skill": draft.skill.rawValue,
+                        "deleted_count": "\(deletedIds.count)",
+                        "source_test": draft.sourceTest,
                     ]
                 )
                 onRemoved?()
@@ -562,7 +627,9 @@ public struct SelectionClipHostOverlay: View {
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
     @Environment(\.observabilityRecorder) private var envObservabilityRecorder
 
-    private var resolvedRecorder: ObservabilityRecorder? { observabilityRecorder ?? envObservabilityRecorder }
+    private var resolvedRecorder: ObservabilityRecorder? {
+        observabilityRecorder ?? envObservabilityRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+    }
     private var displayedDraft: SelectionClipDraft? { (!isSuppressed && isSurfaceActive) ? controller.activeDraft : nil }
 
     public var body: some View {
@@ -616,7 +683,32 @@ public struct SelectionClipHostOverlay: View {
             },
             onToggleHighlight: onToggleHighlight.map { handler in
                 {
+                    let noteSnapshot = controller.note
                     if !controller.note.isEmpty { controller.note = "" }
+                    let action = draft.overlapsHighlight ? "unhighlight" : "highlight"
+                    let effectiveSelected = SelectionClipHostController.resolvedSelectedText(for: draft)
+                    resolvedRecorder?.recordInputEvent(
+                        surface: "selection_clip",
+                        fieldName: "web_highlight",
+                        action: action,
+                        contentText: SelectionClipHostController.encodeClipInputContent(
+                            selectedText: effectiveSelected,
+                            contextSentence: draft.contextSentence,
+                            note: noteSnapshot,
+                            meaning: draft.meaning,
+                            sourceTest: draft.sourceTest
+                        ),
+                        previousText: nil,
+                        entityType: "web_highlight",
+                        entityId: draft.skill.rawValue,
+                        trigger: "popover",
+                        outcome: action,
+                        meta: [
+                            "skill": draft.skill.rawValue,
+                            "overlaps_highlight": draft.overlapsHighlight ? "1" : "0",
+                            "source_test": draft.sourceTest,
+                        ]
+                    )
                     handler(draft)
                 }
             },

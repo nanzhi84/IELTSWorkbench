@@ -106,7 +106,11 @@ private struct QuestionReviewRowBody: View, Equatable {
                     .fill(card.isSelected ? DS.Color.fillHover : Color.clear)
                     .animation(reduceMotion ? nil : .easeOut(duration: DS.Motion.select), value: card.isSelected)
                     .padding(-DS.Space.s3).allowsHitTesting(false)
-                Color.clear.contentShape(Rectangle()).onTapGesture(perform: selectSelf)
+                Color.clear.contentShape(Rectangle()).obsTap(
+                    controlId: "question_card",
+                    meta: ["q_id": "\(item.id)", "q_num": "\(item.qNum)"],
+                    action: selectSelf
+                )
             }
         }
         .onHover { hovering in
@@ -114,7 +118,26 @@ private struct QuestionReviewRowBody: View, Equatable {
             else if focusCoordinator.hoveredRowId == rowKey { focusCoordinator.hoveredRowId = nil }
         }
         .contextMenu {
-            if item.isCorrect { Button(item.isGuessed ? "取消蒙对" : "标记为蒙对") { ctx.onToggleGuessed(item) } }
+            if item.isCorrect {
+                let menuTitle = item.isGuessed ? "取消蒙对" : "标记为蒙对"
+                Button(menuTitle) {
+                    ObservabilityLifecycleBridge.shared.recorder?.recordClick(
+                        controlId: "question_card_context_menu_toggle_guessed",
+                        surface: "review.\(ctx.skill.rawValue)",
+                        eventType: .menuAction,
+                        entityType: "question",
+                        entityId: "\(item.id)",
+                        meta: [
+                            "action": "select",
+                            "item_title": menuTitle,
+                            "q_num": "\(item.qNum)",
+                            "log_id": "\(item.logId)",
+                            "trigger": "context_menu",
+                        ]
+                    )
+                    ctx.toggleGuessed(item, trigger: "context_menu")
+                }
+            }
         }
     }
 
@@ -143,6 +166,7 @@ private struct QuestionReviewRowBody: View, Equatable {
             ) {
                 ctx.onQuickClipParaphrase(item, pair(row))
             }
+            .obsControlId("paraphrase_quick_clip")
             .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: focusCoordinator)
         }
         .equatable()

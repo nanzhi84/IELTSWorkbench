@@ -318,6 +318,18 @@ public struct ReviewView: View {
         }
     }
 
+    private var activeRecordEntityContext: [String: String] {
+        var ctx: [String: String] = ["skill": selectedSegment.rawValue]
+        if let active = activeRecordKey {
+            switch active.segment {
+            case .listening, .reading: ctx["log_id"] = "\(active.recordId)"
+            case .writing: ctx["submission_id"] = "\(active.recordId)"
+            case .speaking: ctx["speaking_session_id"] = "\(active.recordId)"
+            }
+        }
+        return ctx
+    }
+
     private var isBrowseVisible: Bool { activeVerification == nil }
     private var isBrowseActive: Bool { isActive && isBrowseVisible }
 
@@ -377,9 +389,12 @@ public struct ReviewView: View {
         ZStack {
             VStack(spacing: 0) {
                 toolbar
+                    .obsScreen("review.shell")
+                    .obsEntityContext(activeRecordEntityContext)
                 contentArea.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .background(DS.Color.canvas)
+            .obsScreen("review.shell")
             .opacity(browseVisible ? 1 : 0)
             .allowsHitTesting(browseVisible)
             .accessibilityHidden(!browseVisible)
@@ -533,6 +548,7 @@ public struct ReviewView: View {
                 items: ReviewSegment.allCases, selection: $selectedSegment,
                 namespace: segmentTabNamespace, indicatorID: "review-segment-pill", title: \.title
             )
+            .obsControlId("review_segment_tabs")
             .fixedSize()
             ZStack(alignment: .trailing) {
                 if hasRight { rightToolbarControls.transition(.opacity) } else { Color.clear.frame(width: 0, height: 1) }
@@ -683,6 +699,7 @@ public struct ReviewView: View {
                     DSTextButton("重测", muted: true, flushRail: .trailing, tooltip: "重新完整验收（保留已有通关记录）") {
                         enterVerification(isRetest: true)
                     }
+                    .obsControlId("review_verification_retest")
                 }
                 .fixedSize()
             } else if summary.isAwaitingAgyReview {
@@ -700,6 +717,7 @@ public struct ReviewView: View {
                     DSTextButton("重录", muted: true, flushRail: .trailing, tooltip: "重新录制待评判题目") {
                         enterVerification(isRetest: false, scope: .unpassedOnly)
                     }
+                    .obsControlId("review_verification_rerecord")
                 }
                 .fixedSize()
             } else {
@@ -723,6 +741,7 @@ public struct ReviewView: View {
                 ) {
                     enterVerification(isRetest: false)
                 }
+                .obsControlId("review_verification_start")
                 .fixedSize()
             }
         }
@@ -753,20 +772,30 @@ public struct ReviewView: View {
         guard let spec = objectiveFilterSpec else { return [] }
         let currentCode = spec.errorFilter.wrappedValue
         let currentErrorLabel = currentCode.flatMap { $0.isEmpty ? nil : ErrorTypeMenuBuilder.shortLabel(skill: spec.skill, code: $0) }
-        let recordFilter: (String, String) -> Void = { action, value in
+        let recordFilter: (String, String, String) -> Void = { action, previousValue, value in
             observabilityRecorder?.recordUIEvent(
                 type: .reviewAction, entityType: "review_filter", entityId: "\(spec.skill.rawValue):\(action)",
-                meta: ["skill": spec.skill.rawValue, "action": action, "value": value]
+                meta: [
+                    "skill": spec.skill.rawValue, "action": action,
+                    "previous_value": previousValue, "value": value,
+                ],
+                surface: "review.shell", controlId: "review-filter-menu"
+            )
+            observabilityRecorder?.recordInputEvent(
+                surface: "review.\(spec.skill.rawValue)", fieldName: action, action: "change",
+                contentText: value, previousText: previousValue,
+                entityType: "review_filter", entityId: spec.skill.rawValue,
+                trigger: "filter_menu", outcome: "committed"
             )
         }
         return [
             .group(id: "scope", items: [
                 .item(id: "scope-only-wrong", title: "仅错题", isSelected: spec.onlyWrong.wrappedValue) {
-                    if !spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "1") }
+                    if !spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "0", "1") }
                     spec.onlyWrong.wrappedValue = true
                 },
                 .item(id: "scope-all", title: "全部", isSelected: !spec.onlyWrong.wrappedValue) {
-                    if spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "0") }
+                    if spec.onlyWrong.wrappedValue { recordFilter("filter_only_wrong", "1", "0") }
                     spec.onlyWrong.wrappedValue = false
                 },
             ]),
@@ -775,7 +804,7 @@ public struct ReviewView: View {
                     id: "error-type-submenu", title: "错因", trailingText: currentErrorLabel,
                     children: ErrorTypeMenuBuilder.filterNodes(skill: spec.skill, current: currentCode) { nextCode in
                         if spec.errorFilter.wrappedValue != nextCode {
-                            recordFilter("filter_error_type", nextCode ?? "all")
+                            recordFilter("filter_error_type", spec.errorFilter.wrappedValue ?? "all", nextCode ?? "all")
                         }
                         spec.errorFilter.wrappedValue = nextCode
                     }

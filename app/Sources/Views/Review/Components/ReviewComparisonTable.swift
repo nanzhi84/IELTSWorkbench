@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 public struct ReviewComparisonRow: Hashable, Identifiable, Sendable {
@@ -20,6 +21,9 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
     @ViewBuilder let accessory: (ReviewComparisonRow, Bool) -> Accessory
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
     @State private var hoveredRowId: Int?
 
     private var hasAccessory: Bool { Accessory.self != EmptyView.self }
@@ -64,7 +68,25 @@ public struct ReviewComparisonTable<Accessory: View>: View, Equatable {
             ForEach(rows) { row in
                 let isRowHovered = isSurfaceActive && hoveredRowId == row.id
                 let isAccentActive = onTapRow != nil && isRowHovered
-                let tapAction = onTapRow.map { h in { h(row) } }
+                let tapAction = onTapRow.map { h in
+                    {
+                        let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+                        var meta = obsEntityContext
+                        meta["row_id"] = "\(row.id)"
+                        meta["question_phrase"] = row.left
+                        meta["source_phrase"] = row.right
+                        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: meta)
+                        recorder?.recordClick(
+                            controlId: "paraphrase_row",
+                            surface: obsScreen,
+                            eventType: .uiClick,
+                            entityType: entityType,
+                            entityId: entityId,
+                            meta: meta
+                        )
+                        h(row)
+                    }
+                }
                 let rowTooltip: String? = onTapRow != nil ? "点击定位同义替换，划词可收入" : nil
 
                 if let tapAction {

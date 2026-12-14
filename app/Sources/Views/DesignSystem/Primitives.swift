@@ -1,4 +1,5 @@
 import AppKit
+import IELTSData
 import SwiftUI
 
 internal extension String {
@@ -94,19 +95,66 @@ public struct DSPressableButton<Label: View>: View {
     }
 
     private let scalesOnPress: Bool
+    private let obsFallbackLabel: String?
+    private let obsMeta: [String: String]?
     private let action: () -> Void
     private let label: (Bool) -> Label
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
+    @Environment(\.obsControlId) private var obsControlId
+    @Environment(\.obsSkipAutoClick) private var obsSkipAutoClick
 
     public init(scalesOnPress: Bool = false, action: @escaping () -> Void, @ViewBuilder label: @escaping (Bool) -> Label) {
         self.scalesOnPress = scalesOnPress
+        self.obsFallbackLabel = nil
+        self.obsMeta = nil
+        self.action = action
+        self.label = label
+    }
+
+    internal init(
+        scalesOnPress: Bool = false,
+        obsFallbackLabel: String?,
+        obsMeta: [String: String]? = nil,
+        action: @escaping () -> Void,
+        @ViewBuilder label: @escaping (Bool) -> Label
+    ) {
+        self.scalesOnPress = scalesOnPress
+        self.obsFallbackLabel = obsFallbackLabel
+        self.obsMeta = obsMeta
         self.action = action
         self.label = label
     }
 
     public var body: some View {
-        Button(action: action) { EmptyView() }
+        Button(action: handleAction) { EmptyView() }
             .buttonStyle(RelayStyle(scalesOnPress: scalesOnPress, reduceMotion: reduceMotion, content: label))
+    }
+
+    private func handleAction() {
+        if !obsSkipAutoClick {
+            let recorder = envRecorder ?? ObservabilityLifecycleBridge.shared.recorder
+            let resolvedControlId = obsControlId?.dsNonEmpty ?? obsFallbackLabel?.dsNonEmpty ?? "button"
+            var mergedMeta = obsEntityContext
+            if let obsMeta {
+                for (k, v) in obsMeta { mergedMeta[k] = v }
+            }
+            if let fallback = obsFallbackLabel?.dsNonEmpty, fallback != resolvedControlId {
+                mergedMeta["label"] = fallback
+            }
+            let (entityType, entityId) = ObsContextHelper.resolveEntity(from: mergedMeta)
+            recorder?.recordClick(
+                controlId: resolvedControlId,
+                surface: obsScreen,
+                eventType: .uiClick,
+                entityType: entityType,
+                entityId: entityId,
+                meta: mergedMeta.isEmpty ? nil : mergedMeta
+            )
+        }
+        action()
     }
 }
 
@@ -150,6 +198,7 @@ public struct FlatTabs<Item: Identifiable & Hashable>: View {
     var title: (Item) -> String
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.obsControlId) private var parentControlId
     @Namespace private var localNamespace
     @State private var hoveredItem: Item?
 
@@ -162,8 +211,13 @@ public struct FlatTabs<Item: Identifiable & Hashable>: View {
                 let isHovered = hoveredItem == item
                 let labelText = title(item)
                 let tip = tooltip(item)
+                let tabControlId = (parentControlId?.dsNonEmpty).map { "\($0):\(labelText)" } ?? "tab:\(labelText)"
 
-                DSPressableButton(action: { selection = item }) { isPressed in
+                DSPressableButton(
+                    obsFallbackLabel: labelText,
+                    obsMeta: ["tab_title": labelText, "was_selected": isSelected ? "1" : "0"],
+                    action: { selection = item }
+                ) { isPressed in
                     let restFg = isItemDimmed(item)
                         ? DS.Color.inkSecondary.opacity(DS.Color.disabledOpacity) : DS.Color.inkSecondary
                     Text(labelText).font(isSelected ? DS.Font.bodyStrong : DS.Font.body)
@@ -182,6 +236,7 @@ public struct FlatTabs<Item: Identifiable & Hashable>: View {
                         }
                         .contentShape(shape)
                 }
+                .obsControlId(tabControlId)
                 .onHover { hovering in
                     let next = hovering ? item : (hoveredItem == item ? nil : hoveredItem)
                     if hoveredItem != next { hoveredItem = next }
@@ -226,7 +281,7 @@ public struct DSIconButton: View {
 
     public var body: some View {
         let m = layout.metrics
-        let button = DSPressableButton(action: action) { isPressed in
+        let button = DSPressableButton(obsFallbackLabel: label, action: action) { isPressed in
             let engaged = !isDisabled && (isActive || isHovered || isPressed)
             let fg = isAccented ? DS.Color.accent : (engaged ? DS.Color.ink : DS.Color.inkSecondary)
             let fill = dsInteractiveFill(
@@ -271,7 +326,12 @@ private struct DSFilledButton: View {
     var body: some View {
         let fg = isPrimary ? DS.Color.accentOnFill : DS.Color.ink
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        DSPressableButton(scalesOnPress: !isDisabled, action: action) { isPressed in
+        DSPressableButton(
+            scalesOnPress: !isDisabled,
+            obsFallbackLabel: title,
+            obsMeta: ["button_kind": isPrimary ? "primary" : "secondary"],
+            action: action
+        ) { isPressed in
             let activeSec = !isDisabled && (isHovered || isPressed)
             let base = isPrimary ? DS.Color.accent : (activeSec ? DS.Color.fillPressed : DS.Color.fillSelected)
             let pOv: Color = isPressed ? DS.Color.accentOverlayPressed : (isHovered ? DS.Color.accentOverlayHover : .clear)
@@ -336,7 +396,7 @@ public struct DSTextButton: View {
         let vOutset = slotHeight != nil ? max(0, (DS.Space.buttonHeight - resolvedHeight) * 0.5) : 0
         let font = muted ? (tabular ? DS.Font.bodyTabular : DS.Font.body) : (tabular ? DS.Font.bodyStrongTabular : DS.Font.bodyStrong)
 
-        DSPressableButton(action: action) { isPressed in
+        DSPressableButton(obsFallbackLabel: title, action: action) { isPressed in
             let fg = (muted && !isHovered && !isActive && !isPressed) ? DS.Color.inkSecondary : DS.Color.ink
             let fill = dsInteractiveFill(isDisabled: isDisabled, isPressed: isPressed, isActive: isActive, isHovered: isHovered)
             HStack(spacing: DS.Space.s1) {
@@ -398,10 +458,12 @@ public struct DSStatusPill: View {
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 320, alignment: .leading)
             if let actionTitle, let onAction {
                 DSTextButton(actionTitle, flushRail: .horizontal, slotHeight: DS.Font.lh20, action: onAction)
+                    .obsControlId("status_pill_action")
                     .fixedSize()
             }
             if let onDismiss {
                 DSIconButton(.xmark, label: "关闭提示", tooltip: "关闭", layout: .inlineSlot, iconSize: .inline, action: onDismiss)
+                    .obsControlId("status_pill_dismiss")
                     .intentReveal(isVisible: isHovered || kind == .error)
             }
         }
@@ -517,13 +579,133 @@ public struct DSLoadingState: View {
 }
 
 public enum DSAppKitMenuBuilder {
+    private final class AssocKeySentinel: NSObject, @unchecked Sendable {
+        static let shared = AssocKeySentinel()
+    }
+
+    private final class MenuActionProxy: NSObject, NSMenuItemValidation {
+        weak var target: AnyObject?
+        let originalAction: Selector
+        let obsSurface: String
+        let obsMenuId: String
+        let obsItemId: String
+        let obsTitle: String
+        let obsMeta: [String: String]?
+
+        init(
+            target: AnyObject?,
+            originalAction: Selector,
+            obsSurface: String,
+            obsMenuId: String,
+            obsItemId: String,
+            obsTitle: String,
+            obsMeta: [String: String]?
+        ) {
+            self.target = target
+            self.originalAction = originalAction
+            self.obsSurface = obsSurface
+            self.obsMenuId = obsMenuId
+            self.obsItemId = obsItemId
+            self.obsTitle = obsTitle
+            self.obsMeta = obsMeta
+        }
+
+        func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            MainActor.assumeIsolated {
+                let probe = NSMenuItem(title: menuItem.title, action: originalAction, keyEquivalent: menuItem.keyEquivalent)
+                probe.tag = menuItem.tag
+                probe.representedObject = menuItem.representedObject
+                if let target {
+                    if let validator = target as? NSMenuItemValidation {
+                        return validator.validateMenuItem(probe)
+                    }
+                    return true
+                }
+                guard let resolved = NSApp.target(forAction: originalAction, to: nil, from: probe) else {
+                    return false
+                }
+                if let validator = resolved as? NSMenuItemValidation {
+                    return validator.validateMenuItem(probe)
+                }
+                return true
+            }
+        }
+
+        @objc func invoke(_ sender: NSMenuItem) {
+            MainActor.assumeIsolated {
+                if let recorder = ObservabilityLifecycleBridge.currentRecorder {
+                    var meta = obsMeta ?? [:]
+                    meta["action"] = "select"
+                    meta["item_title"] = obsTitle
+                    meta["trigger"] = "context_menu"
+                    if !obsMenuId.isEmpty { meta["menu_id"] = obsMenuId }
+                    if !obsItemId.isEmpty { meta["item_id"] = obsItemId }
+                    if sender.tag != 0 { meta["tag"] = "\(sender.tag)" }
+                    recorder.recordClick(
+                        controlId: obsItemId.isEmpty ? "context_menu:\(obsTitle)" : obsItemId,
+                        surface: obsSurface,
+                        eventType: .menuAction,
+                        entityType: "context_menu",
+                        entityId: obsMenuId.isEmpty ? obsTitle : obsMenuId,
+                        meta: meta
+                    )
+                }
+                _ = NSApp.sendAction(originalAction, to: target, from: sender)
+            }
+        }
+    }
+
+    public static func recordMenuOpen(
+        menuId: String,
+        surface: String,
+        itemCount: Int,
+        meta: [String: String]? = nil
+    ) {
+        guard let recorder = ObservabilityLifecycleBridge.currentRecorder else { return }
+        var merged = meta ?? [:]
+        merged["action"] = "open"
+        merged["menu_id"] = menuId
+        merged["item_count"] = "\(itemCount)"
+        merged["trigger"] = "context_menu"
+        let (entityType, entityId) = ObsContextHelper.resolveEntity(from: merged)
+        recorder.recordClick(
+            controlId: menuId,
+            surface: surface,
+            eventType: .menuAction,
+            entityType: entityType ?? "context_menu",
+            entityId: entityId ?? menuId,
+            meta: merged
+        )
+    }
+
     public static func makeItem(
         title: String, action: Selector? = nil, keyEquivalent: String = "",
-        target: AnyObject? = nil, representedObject: Any? = nil
+        target: AnyObject? = nil, representedObject: Any? = nil,
+        obsSurface: String = "", obsMenuId: String = "", obsItemId: String = "",
+        obsMeta: [String: String]? = nil, obsSkipAutoLog: Bool = false
     ) -> NSMenuItem {
         let item = NSMenuItem(title: title, action: action, keyEquivalent: keyEquivalent)
         item.target = target
         item.representedObject = representedObject
+        if let action, !obsSkipAutoLog {
+            let proxy = MenuActionProxy(
+                target: target,
+                originalAction: action,
+                obsSurface: obsSurface,
+                obsMenuId: obsMenuId,
+                obsItemId: obsItemId,
+                obsTitle: title,
+                obsMeta: obsMeta
+            )
+            item.target = proxy
+            item.action = #selector(MenuActionProxy.invoke(_:))
+            objc_setAssociatedObject(
+                item,
+                Unmanaged.passUnretained(AssocKeySentinel.shared).toOpaque(),
+                proxy,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+        }
         if !title.isEmpty { item.attributedTitle = NSAttributedString(string: title, attributes: [.font: DS.Font.nsBody]) }
         return item
     }

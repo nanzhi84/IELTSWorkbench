@@ -1,3 +1,4 @@
+import IELTSData
 import SwiftUI
 
 struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
@@ -15,11 +16,35 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     let isControlsRevealed: Bool
     var actionsPlacement: ActionsPlacement = .trailing
     let onPlayAudio: () -> Void
+    var onLookupDictionary: ((_ trigger: String) -> Void)? = nil
     @ViewBuilder let extraActions: () -> ExtraActions
     @ViewBuilder let trailing: () -> Trailing
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.observabilityRecorder) private var envRecorder
+    @Environment(\.obsScreen) private var obsScreen
+    @Environment(\.obsEntityContext) private var obsEntityContext
     @State private var isPhoneticHovered = false
+
+    private func triggerDictionaryLookup(trigger: String, controlId: String) {
+        if let onLookupDictionary {
+            onLookupDictionary(trigger)
+        } else {
+            var meta = obsEntityContext
+            meta["trigger"] = trigger
+            meta["term"] = headword
+            let surface = obsScreen.isEmpty ? "clips.detail" : obsScreen
+            let entityId = obsEntityContext["clip_id"] ?? headword
+            (envRecorder ?? ObservabilityLifecycleBridge.shared.recorder)?.recordClick(
+                controlId: controlId,
+                surface: surface,
+                entityType: obsEntityContext["clip_id"] != nil ? "study_clip" : "dictionary",
+                entityId: entityId,
+                meta: meta
+            )
+            dictionaryLookupToken &+= 1
+        }
+    }
 
     var body: some View {
         let controls = HStack(alignment: .center, spacing: DS.Space.iconSlotClusterSpacing) {
@@ -27,9 +52,13 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
                 isAudioUnavailable ? .volumeSlash : .volumeHigh, label: audioLabel, tooltip: audioTooltip,
                 layout: .compactSlot, iconSize: .body, isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
             )
+            .obsControlId("clips_headword_tts")
+            .obsSkipAutoClick(true)
             DSIconButton(.book2, label: "查词", tooltip: lookupTooltip, layout: .compactSlot, iconSize: .body) {
-                dictionaryLookupToken &+= 1
+                triggerDictionaryLookup(trigger: "dict_icon", controlId: "clips_headword_dict_icon")
             }
+            .obsControlId("clips_headword_dict_icon")
+            .obsSkipAutoClick(true)
             extraActions()
         }
         .frame(height: Self.focalAxisHeight, alignment: .center).fixedSize().intentReveal(isVisible: isControlsRevealed)
@@ -74,7 +103,9 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
     }
 
     private func phoneticButton(ipa: String) -> some View {
-        DSPressableButton { dictionaryLookupToken &+= 1 } label: { isPressed in
+        DSPressableButton {
+            triggerDictionaryLookup(trigger: "ipa_button", controlId: "clips_headword_ipa_dict")
+        } label: { isPressed in
             let fill = dsInteractiveFill(isDisabled: false, isPressed: isPressed, isActive: false, isHovered: isPhoneticHovered)
             Text(ipa).font(DS.Font.body)
                 .foregroundStyle((isPhoneticHovered || isPressed) ? DS.Color.ink : DS.Color.inkSecondary)
@@ -82,6 +113,8 @@ struct ClipHeadwordBlock<ExtraActions: View, Trailing: View>: View {
                 .dsFlushRailPill(fill: fill, leadingOutset: DS.Space.s1, trailingOutset: DS.Space.s1, verticalOutset: DS.Space.s1)
                 .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isPhoneticHovered)
         }
+        .obsControlId("clips_headword_ipa_dict")
+        .obsSkipAutoClick(true)
         .dsTrackHover($isPhoneticHovered).help(phoneticTooltip ?? lookupTooltip).accessibilityLabel("音标 \(ipa)，点击查词")
     }
 }
@@ -115,6 +148,8 @@ struct ClipContextSentenceRow: View {
                     layout: .slot(width: DS.Space.iconFlushSlotWidth, height: Self.readingAxisHeight, hitSize: DS.Space.iconHitSize),
                     iconSize: .body, isAccented: isPlayingAudio, isDisabled: isAudioDisabled, action: onPlayAudio
                 )
+                .obsControlId("clips_sentence_tts")
+                .obsSkipAutoClick(true)
                 .intentReveal(isVisible: isAudioRevealed)
             }
         }

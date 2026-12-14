@@ -252,25 +252,65 @@ enum ClipActionMenuBuilder {
     }
 
     @ViewBuilder
-    static func contextMenuContent(for nodes: [DesktopMenuNode]) -> some View { ClipContextMenuContent(nodes: nodes) }
+    static func contextMenuContent(
+        for nodes: [DesktopMenuNode],
+        clipId: Int64? = nil,
+        surface: String = "clips.browse"
+    ) -> some View {
+        ClipContextMenuContent(nodes: nodes, clipId: clipId, surface: surface)
+    }
 }
 
 private struct ClipContextMenuContent: View {
     let nodes: [DesktopMenuNode]
+    let clipId: Int64?
+    let surface: String
+
+    @Environment(\.observabilityRecorder) private var envRecorder
+
+    private func recordContextMenuSelection(id: String, title: String, extra: [String: String] = [:]) {
+        var meta: [String: String] = [
+            "action": "select",
+            "item_id": id,
+            "item_title": title,
+            "trigger": "context_menu",
+        ]
+        for (k, v) in extra { meta[k] = v }
+        (envRecorder ?? ObservabilityLifecycleBridge.shared.recorder)?.recordClick(
+            controlId: id,
+            surface: surface,
+            eventType: .menuAction,
+            entityType: clipId != nil ? "study_clip" : "clips_menu",
+            entityId: clipId.map { "\($0)" } ?? id,
+            meta: meta
+        )
+    }
 
     var body: some View {
         ForEach(Array(nodes.enumerated()), id: \.element.id) { index, node in
             if index > 0, case .group = node { Divider() }
             switch node {
             case .group(_, let items):
-                ClipContextMenuContent(nodes: items)
+                ClipContextMenuContent(nodes: items, clipId: clipId, surface: surface)
             case .submenu(_, let title, let trailingText, _, _, let children):
-                Menu(trailingText.map { "\(title)（\($0)）" } ?? title) { ClipContextMenuContent(nodes: children) }
+                Menu(trailingText.map { "\(title)（\($0)）" } ?? title) {
+                    ClipContextMenuContent(nodes: children, clipId: clipId, surface: surface)
+                }
             case .item(let id, let title, _, let isSelected, let isDisabled, let action):
-                Button(isSelected ? "✓ \(title)" : title, role: id == "m6:delete" ? .destructive : nil, action: action)
-                    .disabled(isDisabled)
-            case .toggle(_, let title, let isOn, _, let isDisabled, let action):
-                Button(isOn ? "✓ \(title)" : title, action: action).disabled(isDisabled)
+                Button(isSelected ? "✓ \(title)" : title, role: id == "m6:delete" ? .destructive : nil) {
+                    recordContextMenuSelection(id: id, title: title)
+                    action()
+                }
+                .disabled(isDisabled)
+            case .toggle(let id, let title, let isOn, _, let isDisabled, let action):
+                Button(isOn ? "✓ \(title)" : title) {
+                    recordContextMenuSelection(
+                        id: id, title: title,
+                        extra: ["is_on": isOn ? "1" : "0", "next_is_on": isOn ? "0" : "1"]
+                    )
+                    action()
+                }
+                .disabled(isDisabled)
             }
         }
     }

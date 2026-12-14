@@ -634,21 +634,42 @@ struct SubjectivePaneVersion: Hashable {
 extension ReviewSentenceExpansionStore {
     @MainActor
     func handleNavigationEvent(
-        _ event: NSEvent, scope: AnyHashable, expandableIndices: [Int], defaultIndex: Int?, beforeStep: () -> Void
+        _ event: NSEvent, scope: AnyHashable, expandableIndices: [Int], defaultIndex: Int?, beforeStep: () -> Void,
+        surface: String = "", entityMeta: [String: String]? = nil
     ) -> Bool {
         let prefs = WorkbenchPreferencesStore.shared
         if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)) {
-            return collapseAll(in: scope, defaultIndex: defaultIndex)
+            let collapsed = collapseAll(in: scope, defaultIndex: defaultIndex)
+            if collapsed, !surface.isEmpty {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sentence_collapse_all", surface: surface, event: event, meta: entityMeta
+                )
+            }
+            return collapsed
         }
         guard !expandableIndices.isEmpty else { return false }
         if prefs.matches(.nextItem, event: event) {
             beforeStep()
-            step(delta: 1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            let target = step(delta: 1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            if !surface.isEmpty {
+                var meta = entityMeta ?? [:]
+                if let target { meta["sentence_index"] = "\(target)" }
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sentence_next", surface: surface, event: event, meta: meta
+                )
+            }
             return true
         }
         if prefs.matches(.previousItem, event: event) {
             beforeStep()
-            step(delta: -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            let target = step(delta: -1, expandableIndices: expandableIndices, in: scope, defaultIndex: defaultIndex)
+            if !surface.isEmpty {
+                var meta = entityMeta ?? [:]
+                if let target { meta["sentence_index"] = "\(target)" }
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "sentence_prev", surface: surface, event: event, meta: meta
+                )
+            }
             return true
         }
         return false
@@ -675,9 +696,21 @@ struct ReviewProseScrollPane<Content: View>: View {
                     .frame(maxWidth: DS.Layout.proseMaxWidth + DS.Space.splitInset * 2, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
             }
-            .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onClearSelection) }
+            .background {
+                Color.clear.contentShape(Rectangle()).obsTap(
+                    controlId: "review_prose_clear_selection",
+                    meta: ["source": "prose_inner"],
+                    action: onClearSelection
+                )
+            }
         }
-        .background { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onClearSelection) }
+        .background {
+            Color.clear.contentShape(Rectangle()).obsTap(
+                controlId: "review_prose_clear_selection",
+                meta: ["source": "prose_outer"],
+                action: onClearSelection
+            )
+        }
         .coordinateSpace(name: coordinateSpaceName)
     }
 }

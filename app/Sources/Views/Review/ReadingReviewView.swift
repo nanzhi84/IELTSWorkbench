@@ -84,6 +84,8 @@ struct ReadingReviewView: View {
             onDataMutated: onDataMutated, onClipSaved: onClipSaved, onClipRemoved: onClipRemoved, onShowNotice: onShowNotice,
             leftPane: passagePane
         )
+        .obsScreen("review.reading")
+        .obsEntityContext(log.map { ["log_id": "\($0.id)", "skill": "reading"] } ?? ["skill": "reading"])
         .onDisappear {
             state.resetForDisappear(hosts: hosts)
             partTracker.reset()
@@ -178,10 +180,14 @@ struct ReadingReviewView: View {
         return nil
     }
 
-    private func recordQuestionClick(_ item: QuestionItem, trigger: String) {
+    private func recordQuestionClick(_ item: QuestionItem, trigger: String, extraMeta: [String: String]? = nil) {
+        var meta = ObjectiveReviewNavigation.questionClickMeta(skill: .reading, item: item, trigger: trigger)
+        if let extraMeta {
+            for (k, v) in extraMeta { meta[k] = v }
+        }
         observabilityRecorder?.recordUIEvent(
             type: .questionClick, entityType: "question", entityId: "\(item.id)",
-            meta: ObjectiveReviewNavigation.questionClickMeta(skill: .reading, item: item, trigger: trigger)
+            meta: meta, surface: "review.reading", controlId: "question_click"
         )
     }
 
@@ -214,7 +220,10 @@ struct ReadingReviewView: View {
     private func focusParaphrase(_ sourcePhrase: String, for item: QuestionItem) {
         let trimmed = sourcePhrase.dsNonEmpty
         state.selectBase(item, hosts: hosts, dismissSourceOnlyIfDraftActive: false, quoteOverride: trimmed)
-        recordQuestionClick(item, trigger: "paraphrase")
+        recordQuestionClick(
+            item, trigger: "paraphrase",
+            extraMeta: ["phrase": trimmed ?? sourcePhrase]
+        )
         recordPartSwitchIfNeeded(to: item.part, trigger: "paraphrase")
         guard let material = (item.part > 0 ? renderModel.passage(for: item.part) : activePassage)?.material else { return }
         let targetBlock = trimmed.flatMap { q in material.contentBlocks.first { $0.text.localizedCaseInsensitiveContains(q) } }
@@ -235,6 +244,12 @@ struct ReadingReviewView: View {
               let next = ObjectiveReviewNavigation.nextQuestionForKeyEvent(
                   event, in: filteredQuestions, selectedId: state.selectedQuestionId
               ) else { return false }
+        WindowKeyDownMonitor.recordHandledShortcut(
+            actionId: "review_question_nav",
+            surface: "review.reading",
+            event: event,
+            meta: ["log_id": "\(log?.id ?? 0)", "q_num": "\(next.qNum)"]
+        )
         selectQuestion(next, forceScrollSource: true, trigger: "keyboard")
         state.scrollToQuestionToken = UUID()
         return true
