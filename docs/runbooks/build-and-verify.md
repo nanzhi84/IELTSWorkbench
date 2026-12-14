@@ -89,7 +89,7 @@ swift test --package-path app
 
 `tests/` 目录按领域组织，核心入口包括：
 - [test_database_schema.py](../../tests/test_database_schema.py)：Schema v13.0 全表结构（15 张表 = 10 张业务表 + 5 张 `obs_*` 表、44 条显式索引，含三张作答主表规范身份与 `attempt_status` 列及部分唯一索引、15 列 `review_drills` 与 5 条局部索引，Python/Swift 建库 100% 一致）、`CHECK` 约束、外键 `CASCADE` / `SET NULL` 与 WAL 读写并发。
-- [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位与总览近 3 次均值计算。
+- [test_band_calculator.py](../../tests/test_band_calculator.py)：Academic Listening / Reading 40 题换算、官方 `0.25 -> .5` / `0.75 -> +1.0` 进位、总览同套完整四科配对（近 3 套折算均分）与四科最近 3 次统一 0.5 档进位计算。
 - [test_error_classifier.py](../../tests/test_error_classifier.py)：听力自动错因初筛全规则（`lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review`）。
 - [test_koolearn_capture.py](../../tests/test_koolearn_capture.py)：[KoolearnCaptureBridge.js](../../app/Sources/Web/KoolearnCaptureBridge.js) 同域被动缓存环形队列与 `ielts-cli parse-capture` 结构化解析及快照兜底。
 - [test_docs_and_build_hygiene.py](../../tests/test_docs_and_build_hygiene.py)：文档与 Schema v13.0 版本/索引数漂移断言、`build_app.sh` 严格编译与本地代码签名接线校验、共享脚本环境变量与工作区清理安全性断言。

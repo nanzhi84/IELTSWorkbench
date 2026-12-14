@@ -492,6 +492,13 @@ class TestDashboardClosedLoopRealShapeAndContracts:
             conn.commit()
 
         snap = _snapshot(db_path, now="2026-12-10 12:00:00")
+        assert snap["overall"] == pytest.approx(5.5, abs=1e-6)
+        assert snap["skills"] == {
+            "listening": pytest.approx(5.5, abs=1e-6),
+            "reading": pytest.approx(7.0, abs=1e-6),
+            "writing": pytest.approx(5.0, abs=1e-6),
+            "speaking": pytest.approx(5.0, abs=1e-6),
+        }
         vol = snap["closed_loop"]["practice_volume"]
         by_skill = {item["skill"]: item for item in vol["by_skill"]}
         assert vol["total_complete_tests"] == 5

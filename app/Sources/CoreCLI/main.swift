@@ -1323,7 +1323,8 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Run synthetic or DB-backed performance and concurrent WAL read/write stress benchmarks."),
     .init("band", category: "scoring", mode: "stateless", stdin: "required", description: "Convert objective raw score to IELTS band score."),
     .init("overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute IELTS overall band from four skill scores."),
-    .init("dashboard-overall", category: "scoring", mode: "stateless", stdin: "required", description: "Compute dashboard overall and per-skill scores."),
+    .init("dashboard-overall", category: "scoring", mode: "stateless", stdin: "required",
+          description: "Compute dashboard overall (latest 3 same-test 4-skill sets) and per-skill recent-3 0.5-rounded bands from keyed records (or unkeyed skills)."),
     .init("trend-y-axis", category: "scoring", mode: "stateless", stdin: "required", description: "Compute trend chart Y-axis scale for band scores."),
     .init("classify-listening", category: "scoring", mode: "stateless", stdin: "required", description: "Classify listening question errors."),
     .init("answers-match", category: "scoring", mode: "stateless", stdin: "required", description: "Evaluate whether a user answer matches normalized IELTS answer variants."),
@@ -1696,11 +1697,61 @@ private func runCLI() throws {
         try writeObj(["overall": j(try BandCalculator.overallBand(scores: try JSONInput.fromStdin().reqDoubles("scores")))])
 
     case "dashboard-overall":
-        guard let sk = try JSONInput.fromStdin().dict("skills") else { throw CLIError.invalidArgument("Missing required field 'skills'") }
-        try writeJSON(try BandCalculator.dashboardOverall(
-            listening: sk.doubles("listening") ?? [], reading: sk.doubles("reading") ?? [],
-            writing: sk.doubles("writing") ?? [], speaking: sk.doubles("speaking") ?? []
-        ))
+        let inp = try JSONInput.fromStdin()
+        let hasRecords = inp.raw.keys.contains("records") && !(inp.raw["records"] is NSNull)
+        let hasSkills = inp.raw.keys.contains("skills") && !(inp.raw["skills"] is NSNull)
+        if hasRecords && hasSkills {
+            throw CLIError.invalidArgument("Provide either 'records' or 'skills' for dashboard-overall, not both.")
+        }
+        if hasRecords {
+            guard let rawRecords = inp.raw["records"] as? [Any] else {
+                throw CLIError.invalidArgument("Field 'records' must be a JSON array.")
+            }
+            var records: [OfficialBandRecord] = []
+            records.reserveCapacity(rawRecords.count)
+            for (idx, elem) in rawRecords.enumerated() {
+                guard let dict = elem as? [String: Any] else {
+                    throw CLIError.invalidArgument("records[\(idx)] must be a JSON object.")
+                }
+                let item = JSONInput(raw: dict)
+                let skill = try parseSkill(try item.reqStr("skill"))
+                let band = try item.reqDbl("band_score")
+                let practicedDate = item.str("practiced_date") ?? ""
+                let canonicalTestKey = item.str("canonical_test_key") ?? ""
+                let logId = try parseOptionalJSONInt64(item, key: "log_id") ?? Int64(idx + 1)
+                let testName = item.str("test_name") ?? ""
+                let isAssembled = item.bool("is_assembled") ?? false
+                records.append(OfficialBandRecord(
+                    logId: logId,
+                    practicedDate: practicedDate,
+                    skill: skill,
+                    bandScore: band,
+                    testName: testName,
+                    isAssembled: isAssembled,
+                    canonicalTestKey: canonicalTestKey
+                ))
+            }
+            try writeJSON(try BandCalculator.dashboardOverall(records: records))
+        } else if hasSkills {
+            guard let sk = inp.dict("skills") else {
+                throw CLIError.invalidArgument("Missing or invalid field 'skills'")
+            }
+            func reqSkillDoubles(_ key: String) throws -> [Double] {
+                guard let val = sk.raw[key], !(val is NSNull) else { return [] }
+                guard let arr = sk.doubles(key) else {
+                    throw CLIError.invalidArgument("Field 'skills.\(key)' must be an array of numbers.")
+                }
+                return arr
+            }
+            try writeJSON(try BandCalculator.dashboardOverall(
+                listening: try reqSkillDoubles("listening"),
+                reading: try reqSkillDoubles("reading"),
+                writing: try reqSkillDoubles("writing"),
+                speaking: try reqSkillDoubles("speaking")
+            ))
+        } else {
+            throw CLIError.invalidArgument("Missing required field 'records' (or unkeyed 'skills').")
+        }
 
     case "classify-listening":
         try writeJSON(ErrorClassifier.classifyListening(try cliJSONDecoder.decode([ListeningClassificationInput].self, from: try readStdinData())))

@@ -1353,29 +1353,10 @@ public enum KoolearnCaptureParser {
             firstIeltsName, combineNameParts(treeName, orderLabelName), orderLabelName, firstQuestionName,
             envelope.dom.str("title"), cleanPageTitle(envelope.pageTitle),
         ] + envelope.identityHints.titleCandidates.map(Optional.some)
-        var rawTopicTitle = resolveTestName(
+        let rawTopicTitle = resolveTestName(
             candidates: speakingTitleCandidates,
             fallback: "IELTS Speaking \(partScopeDisplay)"
         )
-        if distinctParts == [1] {
-            let baseResolved = CanonicalTestIdentity.resolveSpeaking(
-                topicTitle: rawTopicTitle, partScope: partScope, coveredParts: coveredPartSet
-            )
-            if baseResolved.canonicalTestTitle != nil, (baseResolved.subtitle ?? "").isEmpty, !baseResolved.canonicalTestKey.isEmpty {
-                for cand in speakingTitleCandidates {
-                    guard let cleaned = cleanTestNameCandidate(cand), !cleaned.isEmpty else { continue }
-                    let candResolved = CanonicalTestIdentity.resolveSpeaking(
-                        topicTitle: cleaned, partScope: partScope, coveredParts: coveredPartSet
-                    )
-                    if candResolved.canonicalTestKey == baseResolved.canonicalTestKey,
-                       let sub = candResolved.subtitle, !sub.isEmpty
-                    {
-                        rawTopicTitle = cleaned
-                        break
-                    }
-                }
-            }
-        }
         let recDate = latestRecordingTimestampMs > 0 ? formatEpochTM(seconds: time_t(latestRecordingTimestampMs / 1000), utc: false) : nil
         let practicedDate = recDate ?? (fingerprintDateHint?.isEmpty == false ? fingerprintDateHint : nil) ?? todayISODateFast()
         let normalizedExplicitSpeakingFp = normalizeSpeakingFingerprint(fpTrimmed)

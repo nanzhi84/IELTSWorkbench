@@ -785,7 +785,6 @@ extension DatabaseManager {
             logs: chronologicalLogs, compactItemParts: compactParts,
             writingSubmissions: writingOfficialInputs, speakingSessions: speakingOfficialInputs
         )
-        var bySkill: [[Double]] = [[], [], [], []]
         var trendPoints: [SkillTrendPoint] = []
         trendPoints.reserveCapacity(officialRecords.count)
 
@@ -794,7 +793,6 @@ extension DatabaseManager {
         var lastParsedDate: Date?
 
         for record in officialRecords {
-            bySkill[Int(CompactLogSkillTable.encode(record.skill)) - 1].append(record.bandScore)
             let parsedDate: Date
             if !lastDateStr.isEmpty && record.practicedDate == lastDateStr, let cached = lastParsedDate {
                 parsedDate = cached
@@ -808,9 +806,7 @@ extension DatabaseManager {
                 skill: record.skill, bandScore: record.bandScore, testName: record.testName
             ))
         }
-        let overall = try BandCalculator.dashboardOverall(
-            listening: bySkill[0], reading: bySkill[1], writing: bySkill[2], speaking: bySkill[3]
-        )
+        let overall = try BandCalculator.dashboardOverall(records: officialRecords)
         return (officialRecords, overall, trendPoints)
     }
 

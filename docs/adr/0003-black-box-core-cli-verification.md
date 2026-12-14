@@ -14,7 +14,7 @@ IELTS Workbench 包含三类生产代码：Python 数据库初始化脚本（`sc
 在 `app/Package.swift` 中独立声明纯本地、零网络的命令行可执行目标 `ielts-cli`（编译产物 `app/.build/debug/ielts-cli`），直接链接并调用 `app/Sources/Data/` 与 `app/Sources/Web/` 的生产解析与计算模块，通过标准输入输出（stdin/stdout JSON）暴露确定性黑盒契约：
 
 1. `ielts-cli band`：接收 `{"skill", "raw_score"}`，输出官方 Academic Listening / Reading 40 题换算后的 `{"band_score"}`；非法科目或越界分数返回非零退出码。
-2. `ielts-cli overall` 与 `ielts-cli dashboard-overall`：验证官方 `0.25 -> .5`、`0.75 -> +1.0` 进位逻辑，以及总览页“各科最近最多 3 次均值”与缺科返回 `null` 行为。
+2. `ielts-cli overall` 与 `ielts-cli dashboard-overall`：验证官方 `0.25 -> .5`、`0.75 -> +1.0` 进位逻辑，以及总览页“总分按同一规范套题配对完整四科并取最近最多 3 套先折算再均分进位、无完整四科套题时返回 `null`，四科单项各自取最近最多 3 次正式成绩统一按 0.5 档进位”行为。
 3. `ielts-cli classify-listening`：接收 40 题作答数组，输出每题 `auto_error_type`（覆盖 `lost_track`、`missed_blank`、`spelling_form`、`distractor_trap`、`guessed_lucky`、`needs_review` 与正确未蒙对空串）。
 4. `ielts-cli parse-capture`：接收抓取载荷 JSON，输出听/读/写 `structured` 解析结果或无法识别时的 `snapshot`（`status = "pending"`）兜底结果。
 

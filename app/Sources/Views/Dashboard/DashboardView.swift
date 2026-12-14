@@ -210,9 +210,9 @@ public struct DashboardView: View {
         let overallHelp = overall.map {
             let delta = overallTarget - $0
             return delta <= 1e-9
-                ? "当前总分 \(fmt($0))，已达\(stageLabel)目标 \(overallTargetText)"
-                : "当前总分 \(fmt($0))，距\(stageLabel)目标 \(overallTargetText) 还差 \(fmt(delta))"
-        } ?? "\(stageLabel)总分目标 \(overallTargetText)，完成四科测验后自动计算综合均分"
+                ? "当前总分 \(fmt($0))（近 3 套同套完整四科折算），已达\(stageLabel)目标 \(overallTargetText)"
+                : "当前总分 \(fmt($0))（近 3 套同套完整四科折算），距\(stageLabel)目标 \(overallTargetText) 还差 \(fmt(delta))"
+        } ?? "\(stageLabel)总分目标 \(overallTargetText)，完成同一套题的听、读、写、口四科测验后自动计算总分"
 
         return HStack(alignment: .top, spacing: detailWidth >= 900 ? DS.Space.s12 : DS.Space.s6) {
             DSMetricColumn(
@@ -227,8 +227,8 @@ public struct DashboardView: View {
                 let scoreColor: Color = score.map { $0 + 1e-9 >= minTarget ? DS.Color.inkSecondary : DS.Color.ink } ?? DS.Color.inkSecondary
                 let tooltipText = score.map {
                     metTarget
-                        ? "切换至\(skill.displayName)诊断 · 当前 \(fmt($0)) 已达底线 \(minTargetText)"
-                        : "切换至\(skill.displayName)诊断 · 当前 \(fmt($0))，距底线 \(minTargetText) 差 \(fmt(minTarget - $0))"
+                        ? "切换至\(skill.displayName)诊断 · 近 3 套 \(fmt($0))，已达底线 \(minTargetText)"
+                        : "切换至\(skill.displayName)诊断 · 近 3 套 \(fmt($0))，距底线 \(minTargetText) 差 \(fmt(minTarget - $0))"
                 } ?? "切换至\(skill.displayName)诊断 · 暂无成绩，阶段底线 \(minTargetText)"
                 SkillMetricSelectorColumn(
                     skill: skill, scoreText: Self.formatBand(score),

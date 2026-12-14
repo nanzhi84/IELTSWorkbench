@@ -91,6 +91,25 @@ public struct OfficialBandRecord: Equatable, Hashable, Sendable {
     public let bandScore: Double
     public let testName: String
     public let isAssembled: Bool
+    public let canonicalTestKey: String
+
+    public init(
+        logId: Int64,
+        practicedDate: String,
+        skill: Skill,
+        bandScore: Double,
+        testName: String,
+        isAssembled: Bool,
+        canonicalTestKey: String = ""
+    ) {
+        self.logId = logId
+        self.practicedDate = practicedDate
+        self.skill = skill
+        self.bandScore = bandScore
+        self.testName = testName
+        self.isAssembled = isAssembled
+        self.canonicalTestKey = canonicalTestKey
+    }
 }
 
 internal struct WritingOfficialInput: Sendable {
@@ -116,13 +135,6 @@ internal struct SpeakingOfficialInput: Sendable {
     var canonicalUnitKey: String = ""
     var sourceUrl: String = ""
     var captureFingerprint: String = ""
-}
-
-extension BandCalculator {
-    public static func roundToHalfBand(_ value: Double) -> Double {
-        guard value.isFinite else { return 0.0 }
-        return floor(min(max(value, 0.0), 9.0) * 2.0 + 0.5 + 1e-9) / 2.0
-    }
 }
 
 public enum ObjectiveSetAssembler {
@@ -297,7 +309,8 @@ public enum ObjectiveSetAssembler {
                 let displayTitle = parsedName.parentDisplayName ?? log.testName
                 let rec = OfficialBandRecord(
                     logId: log.id, practicedDate: log.practicedDate, skill: log.skill,
-                    bandScore: band, testName: displayTitle, isAssembled: false
+                    bandScore: band, testName: displayTitle, isAssembled: false,
+                    canonicalTestKey: canonKey
                 )
                 if !canonKey.isEmpty {
                     let gk = GroupKey(skill: log.skill, parentKey: canonKey)
@@ -345,7 +358,8 @@ public enum ObjectiveSetAssembler {
             ) else { continue }
             let assembled = OfficialBandRecord(
                 logId: completed.latest.log.id, practicedDate: completed.latest.log.practicedDate,
-                skill: groupKey.skill, bandScore: band, testName: completed.latest.displayParent, isAssembled: true
+                skill: groupKey.skill, bandScore: band, testName: completed.latest.displayParent,
+                isAssembled: true, canonicalTestKey: groupKey.parentKey
             )
             // Replaces any older full mock record for the same (skill, canonicalTestKey) so count is strictly 1
             canonicalRecordsByKey[groupKey] = assembled
@@ -372,7 +386,8 @@ public enum ObjectiveSetAssembler {
             } else {
                 let rec = OfficialBandRecord(
                     logId: sub.id, practicedDate: sub.practicedDate, skill: .writing,
-                    bandScore: band, testName: sub.testName, isAssembled: false
+                    bandScore: band, testName: sub.testName, isAssembled: false,
+                    canonicalTestKey: canonTestKey
                 )
                 if !canonTestKey.isEmpty {
                     upsertCanonical(rec, key: GroupKey(skill: .writing, parentKey: canonTestKey))
@@ -402,7 +417,8 @@ public enum ObjectiveSetAssembler {
             if let c = chosen {
                 canonicalRecordsByKey[GroupKey(skill: .writing, parentKey: key)] = OfficialBandRecord(
                     logId: c.latest.id, practicedDate: c.latest.practicedDate,
-                    skill: .writing, bandScore: c.band, testName: c.latest.displayTitle, isAssembled: true
+                    skill: .writing, bandScore: c.band, testName: c.latest.displayTitle,
+                    isAssembled: true, canonicalTestKey: key
                 )
             }
         }
@@ -431,7 +447,8 @@ public enum ObjectiveSetAssembler {
             let displayTitle = resolved.canonicalTestTitle ?? sess.topicTitle
             let rec = OfficialBandRecord(
                 logId: sess.id, practicedDate: sess.practicedDate, skill: .speaking,
-                bandScore: band, testName: displayTitle, isAssembled: false
+                bandScore: band, testName: displayTitle, isAssembled: false,
+                canonicalTestKey: canonTestKey
             )
             if !canonTestKey.isEmpty {
                 upsertCanonical(rec, key: GroupKey(skill: .speaking, parentKey: canonTestKey))
@@ -450,7 +467,8 @@ public enum ObjectiveSetAssembler {
             }
             canonicalRecordsByKey[GroupKey(skill: .speaking, parentKey: key)] = OfficialBandRecord(
                 logId: completed.latest.id, practicedDate: completed.latest.practicedDate,
-                skill: .speaking, bandScore: completed.band, testName: completed.latest.displayTitle, isAssembled: true
+                skill: .speaking, bandScore: completed.band, testName: completed.latest.displayTitle,
+                isAssembled: true, canonicalTestKey: key
             )
         }
 

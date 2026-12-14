@@ -376,16 +376,24 @@ class TestP0BackupVerifyAndMigrationSafety:
         # Verify Swift rejects unsupported future (uv=1400) & legacy (uv=1100) schemas without mutating DB
         future_db = tmp_path / "future_v14.db"
         init_db(future_db)
-        with open_conn(future_db) as conn:
-            conn.execute("PRAGMA user_version = 1400;")
-            conn.commit()
+        conn_future = open_conn(future_db)
+        try:
+            conn_future.execute("PRAGMA user_version = 1400;")
+            conn_future.commit()
+            conn_future.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        finally:
+            conn_future.close()
         future_sha = hashlib.sha256(future_db.read_bytes()).hexdigest()
 
         legacy_db = tmp_path / "legacy_v11.db"
         init_db(legacy_db)
-        with open_conn(legacy_db) as conn:
-            conn.execute("PRAGMA user_version = 1100;")
-            conn.commit()
+        conn_legacy = open_conn(legacy_db)
+        try:
+            conn_legacy.execute("PRAGMA user_version = 1100;")
+            conn_legacy.commit()
+            conn_legacy.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        finally:
+            conn_legacy.close()
         legacy_sha = hashlib.sha256(legacy_db.read_bytes()).hexdigest()
 
         probe = f"""

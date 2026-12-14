@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -613,8 +614,8 @@ class TestSpeakingSwitcherHierarchy:
             conn.commit()
 
         res = _inspect(db_path, "speaking", s1)
-        assert res["trigger_title"] == "剑16 Test 1 Part 1 · 一起工作/学习的人"
-        assert res["speaking_clip_source_test"] == "剑16 Test 1 Part 1 · 一起工作/学习的人"
+        assert res["trigger_title"] == "剑16 Test 1 Part 1"
+        assert res["speaking_clip_source_test"] == "剑16 Test 1 Part 1"
         assert [g["id"] for g in res["nodes"]] == ["tests"] and len(res["nodes"][0]["items"]) == 1
         test_node = res["nodes"][0]["items"][0]
         assert test_node["kind"] == "submenu"
@@ -627,7 +628,7 @@ class TestSpeakingSwitcherHierarchy:
             c["trailing_text"],
             c["is_selected"],
             c["record_id"],
-        ) for c in test_node["children"]] == [("Part 1 · 一起工作/学习的人", "待批改", True, s1)]
+        ) for c in test_node["children"]] == [("Part 1", "待批改", True, s1)]
 
     def test_speaking_multi_test_multi_part_sorting_repeats_book_only_and_fallback(
         self, tmp_path: Path
@@ -661,8 +662,8 @@ class TestSpeakingSwitcherHierarchy:
             conn.commit()
 
         res = _inspect(db_path, "speaking", ids["c16_t2_p1"])
-        assert res["trigger_title"] == "剑16 Test 2 Part 1 · 音乐与休闲"
-        assert res["speaking_clip_source_test"] == "剑16 Test 2 Part 1 · 音乐与休闲"
+        assert res["trigger_title"] == "剑16 Test 2 Part 1"
+        assert res["speaking_clip_source_test"] == "剑16 Test 2 Part 1"
         groups = res["nodes"]
         assert [g["id"] for g in groups] == ["tests", "fallback"]
 
@@ -678,9 +679,9 @@ class TestSpeakingSwitcherHierarchy:
         ) for c in test_nodes[0]["children"]] == [("Part 2", "7.5", ids["c17_t1_p2"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in test_nodes[1]["children"]] == [
             ("模考", "7.0", ids["c16_t1_full"]),
-            ("Part 1 · Work or study", "6.5", ids["c16_t1_p1_same_early"]),
-            ("Part 1 · 一起工作/学习的人", "6.0", ids["c16_t1_p1_old"]),
-            ("Part 1 · 家乡与住所", "待批改", ids["c16_t1_p1_same_late"]),
+            ("Part 1 12-05 #2", "待批改", ids["c16_t1_p1_same_late"]),
+            ("Part 1 12-05 #1", "6.5", ids["c16_t1_p1_same_early"]),
+            ("Part 1 12-03", "6.0", ids["c16_t1_p1_old"]),
             ("Part 1 & 2", "6.5", ids["c16_t1_p12"]),
             ("Part 2", "6.0", ids["c16_t1_p2"]),
             ("Part 2 & 3", "6.5", ids["c16_t1_p23"]),
@@ -691,7 +692,7 @@ class TestSpeakingSwitcherHierarchy:
             c["trailing_text"],
             c["is_selected"],
             c["record_id"],
-        ) for c in test_nodes[2]["children"]] == [("Part 1 · 音乐与休闲", "待批改", True, ids["c16_t2_p1"])]
+        ) for c in test_nodes[2]["children"]] == [("Part 1", "待批改", True, ids["c16_t2_p1"])]
         assert [(c["title"], c["trailing_text"], c["record_id"]) for c in groups[1]["items"]] == [
             ("当季口语 Part 2&3 Describe a person who helped you", "待批改", ids["seasonal_id"]),
             ("模考 1 Part 2 环保话题", "6.5", ids["mock1_p2"]),
@@ -701,7 +702,7 @@ class TestSpeakingSwitcherHierarchy:
         ]
 
         for key, expected_title in [
-            ("c16_t1_full", "剑16 Test 1 模考"), ("c16_t1_p1_same_early", "剑16 Test 1 Part 1 · Work or study"),
+            ("c16_t1_full", "剑16 Test 1 模考"), ("c16_t1_p1_same_early", "剑16 Test 1 Part 1"),
             ("c16_t1_p2", "剑16 Test 1 Part 2"), ("c16_t1_p23", "剑16 Test 1 Part 2 & 3"),
             ("c16_series_p1", "剑16 Part 1 日常习惯"), ("mock1_p2", "模考 1 Part 2 环保话题"), ("custom_new", "A Memorable Trip"),
         ]:
@@ -709,10 +710,77 @@ class TestSpeakingSwitcherHierarchy:
             assert inspected["trigger_title"] == expected_title
             assert inspected["speaking_clip_source_test"] == expected_title
 
+    def test_speaking_strips_cambridge_subtopics_while_preserving_seasonal_and_standalone_titles(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "speaking_subtopic_regression.db"
+        init_db(db_path)
+
+        specs = [
+            ("cam_p1_cn", "剑16 Test 1 Part 1 一起工作/学习的人", "part1", "2026-12-08", "graded", 5.0),
+            ("cam_p1_dot", "剑16 Test 2 Part 1 · Work or study", "part1", "2026-12-09", "recorded", None),
+            ("cam_p2_cn", "剑16 Test 1 Part 2 旅游景点", "part2", "2026-12-08", "graded", 5.0),
+            ("cam_p3_dot", "剑16 Test 1 Part 3 · 社会讨论", "part3", "2026-12-08", "graded", 5.0),
+            ("seasonal_p1", "当季口语 Part 1 Work or study", "part1", "2026-12-09", "recorded", None),
+            ("seasonal_p23", "当季口语 Part 2&3 Describe a person who helped you", "part2_3", "2026-12-09", "recorded", None),
+            ("standalone_p1", "Work and Study", "part1", "2026-12-07", "graded", 6.0),
+            ("legacy_mock", "Legacy Voice Mock", "", "2026-12-06", "graded", 6.5),
+        ]
+        ids: dict[str, int] = {}
+        with open_conn(db_path) as conn:
+            for key, title, scope, dt, status, band in specs:
+                ids[key] = _insert_speaking_session(
+                    conn, topic_title=title, part_scope=scope, practiced_date=dt, status=status, band_overall=band,
+                )
+            conn.commit()
+
+        expected_triggers = {
+            "cam_p1_cn": "剑16 Test 1 Part 1",
+            "cam_p1_dot": "剑16 Test 2 Part 1",
+            "cam_p2_cn": "剑16 Test 1 Part 2",
+            "cam_p3_dot": "剑16 Test 1 Part 3",
+            "seasonal_p1": "当季口语 Part 1 Work or study",
+            "seasonal_p23": "当季口语 Part 2&3 Describe a person who helped you",
+            "standalone_p1": "Work and Study",
+            "legacy_mock": "Legacy Voice Mock",
+        }
+        for key, expected in expected_triggers.items():
+            inspected = _inspect(db_path, "speaking", ids[key])
+            assert inspected["trigger_title"] == expected, f"{key}: {inspected['trigger_title']}"
+            assert inspected["speaking_clip_source_test"] == expected
+
+        menu = _inspect(db_path, "speaking", ids["cam_p1_cn"])["nodes"]
+        assert [g["id"] for g in menu] == ["tests", "fallback"]
+        cam16_t1 = next(n for n in menu[0]["items"] if n["title"] == "剑16 Test 1")
+        cam16_t2 = next(n for n in menu[0]["items"] if n["title"] == "剑16 Test 2")
+        assert [c["title"] for c in cam16_t1["children"]] == ["Part 1", "Part 2", "Part 3"]
+        assert [c["title"] for c in cam16_t2["children"]] == ["Part 1"]
+        assert {item["title"] for item in menu[1]["items"]} == {
+            "当季口语 Part 1 Work or study",
+            "当季口语 Part 2&3 Describe a person who helped you",
+            "Work and Study",
+            "Legacy Voice Mock",
+        }
+
     def test_speaking_capture_parser_produces_clean_cambridge_topic_titles_without_chinese_suffix(self) -> None:
         for fname, expected in [
-            ("koolearn_speaking_cam16_part1_answer.json", "剑16 Test 1 Part 1 · Work or study"),
+            ("koolearn_speaking_cam16_part1_answer.json", "剑16 Test 1 Part 1"),
+            ("koolearn_speaking_cam16_part1_my_records.json", "剑16 Test 1 Part 1"),
             ("koolearn_speaking_cam16_part2.json", "剑16 Test 1 Part 2"),
             ("koolearn_speaking_seasonal_part23.json", "当季口语 Part 2&3 Describe a person who helped you"),
         ]:
             assert _parse((FIXTURES_DIR / fname).read_text(encoding="utf-8"))["topic_title"] == expected
+
+        cam_p1_cn_payload = json.loads((FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text(encoding="utf-8"))
+        cam_p1_cn_payload["pinned_cache"][0]["body"]["data"]["questionInfo"]["questionName"] = "一起工作/学习的人"
+        cam_p1_cn_payload["pinned_cache"][1]["body"]["data"]["questionName"] = "一起工作/学习的人"
+        assert _parse(cam_p1_cn_payload)["topic_title"] == "剑16 Test 1 Part 1"
+
+        seasonal_p1_payload = json.loads((FIXTURES_DIR / "koolearn_speaking_cam16_part1_answer.json").read_text(encoding="utf-8"))
+        seasonal_p1_payload["page_title"] = "当季口语 Part 1 Work or study - 新东方在线雅思"
+        seasonal_p1_payload["dom"]["title"] = "当季口语 Part 1 Work or study"
+        seasonal_p1_payload["pinned_cache"][0]["body"]["data"]["questionInfo"]["ieltsName"] = "当季口语 Part 1"
+        seasonal_p1_payload["pinned_cache"][0]["body"]["data"]["questionInfo"]["questionName"] = "Work or study"
+        seasonal_p1_payload["pinned_cache"][1]["body"]["data"]["ieltsTreeName"] = "当季口语 Part 1"
+        seasonal_p1_payload["pinned_cache"][1]["body"]["data"]["questionName"] = "Work or study"
+        assert _parse(seasonal_p1_payload)["topic_title"] == "当季口语 Part 1 Work or study"

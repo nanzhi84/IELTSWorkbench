@@ -23,8 +23,37 @@ public struct TrendYAxisScale: Codable, Equatable, Hashable, Sendable {
     public var domain: ClosedRange<Double> { lower...upper }
 }
 
+public struct CompleteFourSkillTestScore: Codable, Equatable, Hashable, Sendable {
+    public let canonicalTestKey: String
+    public let completionDate: String
+    public let listening: Double
+    public let reading: Double
+    public let writing: Double
+    public let speaking: Double
+    public let overallBand: Double
+
+    public init(
+        canonicalTestKey: String,
+        completionDate: String,
+        listening: Double,
+        reading: Double,
+        writing: Double,
+        speaking: Double,
+        overallBand: Double
+    ) {
+        self.canonicalTestKey = canonicalTestKey
+        self.completionDate = completionDate
+        self.listening = listening
+        self.reading = reading
+        self.writing = writing
+        self.speaking = speaking
+        self.overallBand = overallBand
+    }
+}
+
 public enum BandCalculator {
     public static let fullTestMinimumQuestions = 38
+    public static let recentWindowLimit = 3
 
     private static let listeningTable: [Double] = [
         0.0, 1.0, 1.5, 2.0, 2.5, 2.5, 3.0, 3.0, 3.5, 3.5,
@@ -75,11 +104,173 @@ public enum BandCalculator {
         return TrendYAxisScale(ticks: ticks, lower: max(0.0, lowerTick - 0.15), upper: min(9.0, upperTick + 0.15))
     }
 
+    public static func roundToHalfBand(_ value: Double) -> Double {
+        guard value.isFinite else { return 0.0 }
+        return floor(min(max(value, 0.0), 9.0) * 2.0 + 0.5 + 1e-9) / 2.0
+    }
+
     public static func overallBand(scores: [Double]) throws -> Double {
         guard !scores.isEmpty else { throw BandCalculationError.emptyScores }
         try validateBands(scores)
         let avg = scores.reduce(0.0, +) / Double(scores.count)
-        return avg.isFinite ? floor(min(max(avg, 0.0), 9.0) * 2.0 + 0.5 + 1e-9) / 2.0 : 0.0
+        return roundToHalfBand(avg)
+    }
+
+    private struct IndexedOfficialRecord {
+        let record: OfficialBandRecord
+        let index: Int
+    }
+
+    private struct FourSkillTestSlots {
+        var listening: IndexedOfficialRecord?
+        var reading: IndexedOfficialRecord?
+        var writing: IndexedOfficialRecord?
+        var speaking: IndexedOfficialRecord?
+
+        @inline(__always)
+        private static func update(_ slot: inout IndexedOfficialRecord?, with candidate: IndexedOfficialRecord) {
+            if let existing = slot {
+                if BandCalculator.isLaterRecord(candidate, than: existing) { slot = candidate }
+            } else {
+                slot = candidate
+            }
+        }
+
+        mutating func insert(_ candidate: IndexedOfficialRecord) {
+            switch candidate.record.skill {
+            case .listening: Self.update(&listening, with: candidate)
+            case .reading: Self.update(&reading, with: candidate)
+            case .writing: Self.update(&writing, with: candidate)
+            case .speaking: Self.update(&speaking, with: candidate)
+            }
+        }
+    }
+
+    @inline(__always)
+    private static func isLaterRecord(_ lhs: IndexedOfficialRecord, than rhs: IndexedOfficialRecord) -> Bool {
+        if lhs.record.practicedDate != rhs.record.practicedDate {
+            return lhs.record.practicedDate > rhs.record.practicedDate
+        }
+        if lhs.record.logId != rhs.record.logId {
+            return lhs.record.logId > rhs.record.logId
+        }
+        return lhs.index > rhs.index
+    }
+
+    @inline(__always)
+    private static func isEarlierRecord(_ lhs: IndexedOfficialRecord, than rhs: IndexedOfficialRecord) -> Bool {
+        if lhs.record.practicedDate != rhs.record.practicedDate {
+            return lhs.record.practicedDate < rhs.record.practicedDate
+        }
+        if lhs.record.logId != rhs.record.logId {
+            return lhs.record.logId < rhs.record.logId
+        }
+        return lhs.index < rhs.index
+    }
+
+    public static func completeFourSkillSets(from records: [OfficialBandRecord]) throws -> [CompleteFourSkillTestScore] {
+        try validateBands(records.map(\.bandScore))
+        return try computeCompleteFourSkillSetsValidated(from: records)
+    }
+
+    private static func computeCompleteFourSkillSetsValidated(
+        from records: [OfficialBandRecord]
+    ) throws -> [CompleteFourSkillTestScore] {
+        var buckets: [String: FourSkillTestSlots] = [:]
+        for (idx, record) in records.enumerated() {
+            guard let key = CanonicalTestIdentity.normalizedCrossSkillTestKey(record.canonicalTestKey) else {
+                continue
+            }
+            buckets[key, default: FourSkillTestSlots()].insert(IndexedOfficialRecord(record: record, index: idx))
+        }
+
+        var completed: [CompleteFourSkillTestScore] = []
+        completed.reserveCapacity(buckets.count)
+        for (key, slots) in buckets {
+            guard let l = slots.listening, let r = slots.reading, let w = slots.writing, let s = slots.speaking else {
+                continue
+            }
+            let completionDate = max(
+                max(l.record.practicedDate, r.record.practicedDate),
+                max(w.record.practicedDate, s.record.practicedDate)
+            )
+            let testOverall = try overallBand(scores: [
+                l.record.bandScore, r.record.bandScore, w.record.bandScore, s.record.bandScore,
+            ])
+            completed.append(CompleteFourSkillTestScore(
+                canonicalTestKey: key,
+                completionDate: completionDate,
+                listening: l.record.bandScore,
+                reading: r.record.bandScore,
+                writing: w.record.bandScore,
+                speaking: s.record.bandScore,
+                overallBand: testOverall
+            ))
+        }
+        completed.sort { lhs, rhs in
+            if lhs.completionDate != rhs.completionDate {
+                return lhs.completionDate < rhs.completionDate
+            }
+            return CanonicalTestIdentity.areCrossSkillTestKeysOrdered(lhs.canonicalTestKey, rhs.canonicalTestKey)
+        }
+        return completed
+    }
+
+    @inline(__always)
+    private static func skillIndex(_ skill: Skill) -> Int {
+        switch skill {
+        case .listening: return 0
+        case .reading: return 1
+        case .writing: return 2
+        case .speaking: return 3
+        }
+    }
+
+    public static func dashboardOverall(
+        records: [OfficialBandRecord],
+        limit: Int = recentWindowLimit
+    ) throws -> DashboardOverallResult {
+        try validateBands(records.map(\.bandScore))
+        let window = max(0, limit)
+        var keyedLatestBySkill: [[String: IndexedOfficialRecord]] = [[:], [:], [:], [:]]
+        var standaloneBySkill: [[IndexedOfficialRecord]] = [[], [], [], []]
+
+        for (idx, record) in records.enumerated() {
+            let sIdx = skillIndex(record.skill)
+            let item = IndexedOfficialRecord(record: record, index: idx)
+            if let key = CanonicalTestIdentity.normalizedCrossSkillTestKey(record.canonicalTestKey) {
+                if let existing = keyedLatestBySkill[sIdx][key] {
+                    if isLaterRecord(item, than: existing) { keyedLatestBySkill[sIdx][key] = item }
+                } else {
+                    keyedLatestBySkill[sIdx][key] = item
+                }
+            } else {
+                standaloneBySkill[sIdx].append(item)
+            }
+        }
+
+        func skillAverage(_ sIdx: Int) throws -> Double? {
+            var combined = standaloneBySkill[sIdx]
+            combined.reserveCapacity(combined.count + keyedLatestBySkill[sIdx].count)
+            combined.append(contentsOf: keyedLatestBySkill[sIdx].values)
+            guard window > 0, !combined.isEmpty else { return nil }
+            combined.sort(by: isEarlierRecord)
+            return try recentAverage(combined.map(\.record.bandScore), limit: window)
+        }
+
+        let l = try skillAverage(0)
+        let r = try skillAverage(1)
+        let w = try skillAverage(2)
+        let s = try skillAverage(3)
+
+        let completeSets = try computeCompleteFourSkillSetsValidated(from: records)
+        let recentSets = window > 0 ? completeSets.suffix(window) : []
+        let overall: Double? = recentSets.isEmpty ? nil : try overallBand(scores: recentSets.map(\.overallBand))
+
+        return DashboardOverallResult(
+            overall: overall,
+            skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
+        )
     }
 
     public static func dashboardOverall(
@@ -89,14 +280,8 @@ public enum BandCalculator {
         let r = try recentAverage(reading)
         let w = try recentAverage(writing)
         let s = try recentAverage(speaking)
-        let overall: Double?
-        if let l, let r, let w, let s {
-            overall = try overallBand(scores: [l, r, w, s])
-        } else {
-            overall = nil
-        }
         return DashboardOverallResult(
-            overall: overall, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
+            overall: nil, skills: DashboardSkillAverages(listening: l, reading: r, writing: w, speaking: s)
         )
     }
 
@@ -106,10 +291,10 @@ public enum BandCalculator {
         }
     }
 
-    private static func recentAverage(_ scores: [Double], limit: Int = 3) throws -> Double? {
-        guard !scores.isEmpty else { return nil }
+    private static func recentAverage(_ scores: [Double], limit: Int = recentWindowLimit) throws -> Double? {
+        guard limit > 0, !scores.isEmpty else { return nil }
         try validateBands(scores)
         let recent = scores.suffix(limit)
-        return recent.reduce(0.0, +) / Double(recent.count)
+        return roundToHalfBand(recent.reduce(0.0, +) / Double(recent.count))
     }
 }

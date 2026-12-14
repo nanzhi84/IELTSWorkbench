@@ -743,3 +743,231 @@ class TestSubjectivePerTestUnitAssembly:
         assert [(r["id"], r["band_overall"], r["topic_title"]) for r in snap["diagnostics"]["recent_speaking"]] == [
             (full_s_sid, 7.0, "Standalone Full Mock"),
         ]
+
+
+def _seed_canonical_four_skill_test(
+    conn: sqlite3.Connection,
+    *,
+    test_title: str,
+    bands: tuple[float, float, float, float],
+    dates: str | tuple[str, str, str, str],
+) -> None:
+    l_band, r_band, w_band, s_band = bands
+    l_dt, r_dt, w_dt, s_dt = (dates, dates, dates, dates) if isinstance(dates, str) else dates
+    conn.execute(
+        "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES (?, 'listening', ?, ?);",
+        (l_dt, test_title, l_band),
+    )
+    conn.execute(
+        "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES (?, 'reading', ?, ?);",
+        (r_dt, test_title, r_band),
+    )
+    _insert_writing(conn, practiced_date=w_dt, task_type="task1", test_name=f"{test_title} Task 1", band=w_band)
+    _insert_writing(conn, practiced_date=w_dt, task_type="task2", test_name=f"{test_title} Task 2", band=w_band)
+    _insert_speaking(
+        conn, practiced_date=s_dt, topic_title=test_title, part_scope="full",
+        band=s_band, criteria=(s_band, s_band, s_band, s_band),
+    )
+
+
+class TestDashboardSameTestPairingAndUniformRounding:
+    def test_mismatched_four_skills_across_different_tests_keep_overall_null(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "mismatched_four_skills.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # Each skill has a complete official record, but on 4 different canonical tests -> 0 complete 4-skill sets.
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-01', 'listening', '剑16 Test 1', 6.5);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-02', 'reading', '剑16 Test 2', 7.0);"
+            )
+            _insert_writing(conn, practiced_date="2026-12-03", task_type="task1", test_name="剑16 Test 3 Task 1", band=6.0)
+            _insert_writing(conn, practiced_date="2026-12-03", task_type="task2", test_name="剑16 Test 3 Task 2", band=6.0)
+            _insert_speaking(
+                conn, practiced_date="2026-12-04", topic_title="剑16 Test 4", part_scope="full",
+                band=6.5, criteria=(6.5, 6.5, 6.5, 6.5),
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["overall"] is None
+        assert snap["skills"] == {"listening": 6.5, "reading": 7.0, "writing": 6.0, "speaking": 6.5}
+
+    def test_assembled_four_skills_pair_same_test_while_incomplete_second_test_updates_only_reading(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "assembled_same_test_and_incomplete_t2.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # 剑16 Test 1 assembled across all 4 skills (empty canonical_test_key column -> resolved by ObjectiveSetAssembler):
+            # Listening: 4+4+3+3 = 14/40 -> 4.5
+            for p, raw in ((1, 4), (2, 4), (3, 3), (4, 3)):
+                _insert_obj(conn, practiced_date="2026-12-05", skill="listening", test_name=f"剑16 Test 1 Part {p}", part_specs=[(p, raw, 10)])
+            # Reading: 12+6+11 = 29/40 -> 6.5
+            for p, raw, tot in ((1, 12, 13), (2, 6, 13), (3, 11, 14)):
+                _insert_obj(conn, practiced_date="2026-12-05", skill="reading", test_name=f"剑16 Test 1 Passage {p}", part_specs=[(p, raw, tot)])
+            # Writing: Task 1 (5.0) + Task 2 (5.0) -> 5.0
+            _insert_writing(conn, practiced_date="2026-12-06", task_type="task1", test_name="剑16 Test 1 Task 1", band=5.0)
+            _insert_writing(conn, practiced_date="2026-12-07", task_type="task2", test_name="剑16 Test 1 Task 2", band=5.0)
+            # Speaking: Part 1 + Part 2 + Part 3 (5.0 each) -> 5.0
+            for p in (1, 2, 3):
+                _insert_speaking(
+                    conn, practiced_date="2026-12-08", topic_title=f"剑16 Test 1 Part {p}",
+                    part_scope=f"part{p}", band=5.0, criteria=(5.0, 5.0, 5.0, 5.0),
+                )
+            # 剑16 Test 2: Reading completed (9+12+11 = 32/40 -> 7.0), Listening only Part 1 (incomplete), no W/S
+            for p, raw, tot in ((1, 9, 13), (2, 12, 13), (3, 11, 14)):
+                _insert_obj(conn, practiced_date="2026-12-09", skill="reading", test_name=f"剑16 Test 2 Passage {p}", part_specs=[(p, raw, tot)])
+            _insert_obj(conn, practiced_date="2026-12-09", skill="listening", test_name="剑16 Test 2 Part 1", part_specs=[(1, 8, 10)])
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        # Overall comes strictly from 剑16 Test 1: (4.5 + 6.5 + 5.0 + 5.0) / 4 = 5.25 -> 5.5
+        assert snap["overall"] == pytest.approx(5.5, abs=1e-6)
+        # Reading recent-3 avg: (6.5 + 7.0) / 2 = 6.75 -> 7.0 (uniform 0.5 rounding)
+        assert snap["skills"] == {
+            "listening": pytest.approx(4.5, abs=1e-6),
+            "reading": pytest.approx(7.0, abs=1e-6),
+            "writing": pytest.approx(5.0, abs=1e-6),
+            "speaking": pytest.approx(5.0, abs=1e-6),
+        }
+
+    def test_db_snapshot_per_test_overall_average_diverges_from_skill_averages(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "divergence_db.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # T1: (6.5+6.5+6.0+6.0)/4 = 6.25 -> 6.5
+            # T2: (6.0+6.0+6.5+6.5)/4 = 6.25 -> 6.5
+            # T3: (6.0+6.0+6.0+6.0)/4 = 6.00 -> 6.0
+            # Every skill has avg 6.1667 -> 6.0, whereas avg of per-test overalls is (6.5+6.5+6.0)/3 = 6.3333 -> 6.5.
+            _seed_canonical_four_skill_test(conn, test_title="剑16 Test 1", bands=(6.5, 6.5, 6.0, 6.0), dates="2026-12-01")
+            _seed_canonical_four_skill_test(conn, test_title="剑16 Test 2", bands=(6.0, 6.0, 6.5, 6.5), dates="2026-12-02")
+            _seed_canonical_four_skill_test(conn, test_title="剑16 Test 3", bands=(6.0, 6.0, 6.0, 6.0), dates="2026-12-03")
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["skills"] == {"listening": 6.0, "reading": 6.0, "writing": 6.0, "speaking": 6.0}
+        assert snap["overall"] == pytest.approx(6.5, abs=1e-6)
+
+    def test_latest_three_complete_sets_window_and_completion_date_promotion_on_retake(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "latest_three_sets_retake.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # 4 complete sets: T1 (12-01, 5.0), T2 (12-02, 6.0), T3 (12-03, 6.5), T4 (12-04, 7.0)
+            _seed_canonical_four_skill_test(conn, test_title="剑17 Test 1", bands=(5.0, 5.0, 5.0, 5.0), dates="2026-12-01")
+            _seed_canonical_four_skill_test(conn, test_title="剑17 Test 2", bands=(6.0, 6.0, 6.0, 6.0), dates="2026-12-02")
+            _seed_canonical_four_skill_test(conn, test_title="剑17 Test 3", bands=(6.5, 6.5, 6.5, 6.5), dates="2026-12-03")
+            _seed_canonical_four_skill_test(conn, test_title="剑17 Test 4", bands=(7.0, 7.0, 7.0, 7.0), dates="2026-12-04")
+            conn.commit()
+
+        snap_before = _cli("dashboard-snapshot", {}, db_path)
+        # Oldest T1 (5.0) dropped -> latest 3 are [6.0, 6.5, 7.0] -> avg 6.5 -> 6.5
+        assert snap_before["overall"] == pytest.approx(6.5, abs=1e-6)
+        assert snap_before["skills"] == {"listening": 6.5, "reading": 6.5, "writing": 6.5, "speaking": 6.5}
+
+        # Retake 剑17 Test 1 Speaking on 2026-12-10 with band 9.0 -> T1 completionDate jumps to 2026-12-10
+        # (T1 overall = (5.0+5.0+5.0+9.0)/4 = 6.0). Now latest 3 complete sets are T3(6.5), T4(7.0), T1(6.0);
+        # T2(6.0) drops out; avg = (6.5+7.0+6.0)/3 = 6.5.
+        # Add an even higher retake on Listening+Reading+Writing for T1 on 2026-12-10 to make the shift unambiguous:
+        with _open(db_path) as conn:
+            conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, fc_score, lr_score, gra_score, p_score) "
+                "VALUES ('2026-12-10', '剑17 Test 1', 'full', 'graded', 9.0, 9.0, 9.0, 9.0, 9.0);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
+                "VALUES ('2026-12-10', 'listening', '剑17 Test 1', 9.0);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) "
+                "VALUES ('2026-12-10', 'reading', '剑17 Test 1', 9.0);"
+            )
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task1", test_name="剑17 Test 1 Task 1", band=9.0)
+            _insert_writing(conn, practiced_date="2026-12-10", task_type="task2", test_name="剑17 Test 1 Task 2", band=9.0)
+            conn.commit()
+
+        snap_after = _cli("dashboard-snapshot", {}, db_path)
+        # Latest 3 sets: T3 (6.5), T4 (7.0), T1 (9.0) -> avg 22.5/3 = 7.5!
+        assert snap_after["overall"] == pytest.approx(7.5, abs=1e-6)
+        assert snap_after["skills"] == {"listening": 7.5, "reading": 7.5, "writing": 7.5, "speaking": 7.5}
+
+    def test_standalone_partial_and_archived_records_never_form_complete_four_skill_set(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "standalone_and_archived.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # 1. Standalone unkeyed/seasonal full records across all 4 skills -> skills show bands, overall stays None.
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-01', 'listening', '全真听力模考', 6.5);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-02', 'reading', '独立阅读模考', 7.0);"
+            )
+            _insert_writing(conn, practiced_date="2026-12-03", task_type="task2", test_name="独立大作文", band=6.5)
+            _insert_speaking(
+                conn, practiced_date="2026-12-04", topic_title="Standalone Full Mock", part_scope="full",
+                band=6.0, criteria=(6.0, 6.0, 6.0, 6.0),
+            )
+            # 2. Archived speaking record for 剑18 Test 1 must NOT pair with active L/R/W of 剑18 Test 1.
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-05', 'listening', '剑18 Test 1', 7.0);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-05', 'reading', '剑18 Test 1', 7.5);"
+            )
+            _insert_writing(conn, practiced_date="2026-12-05", task_type="task1", test_name="剑18 Test 1 Task 1", band=7.0)
+            _insert_writing(conn, practiced_date="2026-12-05", task_type="task2", test_name="剑18 Test 1 Task 2", band=7.0)
+            conn.execute(
+                "INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, band_overall, "
+                "fc_score, lr_score, gra_score, p_score, canonical_test_key, canonical_unit_key, attempt_status) "
+                "VALUES ('2026-12-05', '剑18 Test 1', 'full', 'graded', 7.5, 7.5, 7.5, 7.5, 7.5, 'cambridge:18:test:1', 'mock', 'archived');"
+            )
+            # 3. Partial speaking (Part 1 only) for 剑18 Test 1 must NOT complete Speaking either.
+            _insert_speaking(
+                conn, practiced_date="2026-12-06", topic_title="剑18 Test 1 Part 1", part_scope="part1",
+                band=7.5, criteria=(7.5, 7.5, 7.5, 7.5),
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        assert snap["overall"] is None
+        # L: [6.5, 7.0] -> 6.75 -> 7.0; R: [7.0, 7.5] -> 7.25 -> 7.5; W: [6.5, 7.0] -> 6.75 -> 7.0; S: [6.0] -> 6.0
+        assert snap["skills"] == {
+            "listening": pytest.approx(7.0, abs=1e-6),
+            "reading": pytest.approx(7.5, abs=1e-6),
+            "writing": pytest.approx(7.0, abs=1e-6),
+            "speaking": pytest.approx(6.0, abs=1e-6),
+        }
+
+    def test_custom_and_mock_series_pair_within_same_key_only(self, tmp_path: Path) -> None:
+        db_path = tmp_path / "custom_and_mock_series.db"
+        init_db(db_path)
+        with _open(db_path) as conn:
+            # custom:真经:test:1 complete across all 4 skills: (6.0+7.0+6.5+6.5)/4 = 6.5
+            _seed_canonical_four_skill_test(conn, test_title="真经 Test 1", bands=(6.0, 7.0, 6.5, 6.5), dates="2026-12-01")
+            # cambridge:16:mock:1 has only L/R, while cambridge:16:test:1 has only W/S -> must NOT cross-pair!
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-02', 'listening', '剑16 模考 1', 8.5);"
+            )
+            conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, band_score) VALUES ('2026-12-02', 'reading', '剑16 模考 1', 8.5);"
+            )
+            _insert_writing(conn, practiced_date="2026-12-02", task_type="task1", test_name="剑16 Test 1 Task 1", band=8.5)
+            _insert_writing(conn, practiced_date="2026-12-02", task_type="task2", test_name="剑16 Test 1 Task 2", band=8.5)
+            _insert_speaking(
+                conn, practiced_date="2026-12-02", topic_title="剑16 Test 1", part_scope="full",
+                band=8.5, criteria=(8.5, 8.5, 8.5, 8.5),
+            )
+            conn.commit()
+
+        snap = _cli("dashboard-snapshot", {}, db_path)
+        # Only 真经 Test 1 is complete across all 4 skills -> overall = 6.5 (not contaminated by 8.5 records!)
+        assert snap["overall"] == pytest.approx(6.5, abs=1e-6)
+        # Skills independently average their latest records with 0.5 rounding:
+        # L: [6.0, 8.5] -> 7.25 -> 7.5; R: [7.0, 8.5] -> 7.75 -> 8.0; W: [6.5, 8.5] -> 7.5; S: [6.5, 8.5] -> 7.5
+        assert snap["skills"] == {
+            "listening": pytest.approx(7.5, abs=1e-6),
+            "reading": pytest.approx(8.0, abs=1e-6),
+            "writing": pytest.approx(7.5, abs=1e-6),
+            "speaking": pytest.approx(7.5, abs=1e-6),
+        }

@@ -53,20 +53,22 @@ struct CanonicalIdentityProbe {
             precondition(r.canonicalTestTitle == "剑16 Test 1", "Variant failed title: \(raw) -> \(String(describing: r.canonicalTestTitle))")
         }
 
-        // Trailing subtitles preserved on Speaking Part 1 while unifying canonical test key
+        // Trailing subtitles parsed into `subtitle` (and unitKey fallback) while Part 1 display label stays clean `"Part 1"`
         let spSub1 = CanonicalTestIdentity.resolveSpeaking(
             topicTitle: "剑16 Test 1 Part 1 一起工作/学习的人", partScope: "part1", sourceEntityId: "4179"
         )
         precondition(spSub1.canonicalTestKey == "cambridge:16:test:1")
         precondition(spSub1.canonicalUnitKey == "part1:entity:4179")
-        precondition(spSub1.unitDisplayLabel == "Part 1 · 一起工作/学习的人", "Got: \(spSub1.unitDisplayLabel)")
+        precondition(spSub1.subtitle == "一起工作/学习的人", "Got subtitle: \(String(describing: spSub1.subtitle))")
+        precondition(spSub1.unitDisplayLabel == "Part 1", "Got: \(spSub1.unitDisplayLabel)")
 
         let spSub2 = CanonicalTestIdentity.resolveSpeaking(
             topicTitle: "C21-T1-P1 发型", partScope: "part1", sourceEntityId: "9201"
         )
         precondition(spSub2.canonicalTestKey == "cambridge:21:test:1")
         precondition(spSub2.canonicalUnitKey == "part1:entity:9201")
-        precondition(spSub2.unitDisplayLabel == "Part 1 · 发型", "Got: \(spSub2.unitDisplayLabel)")
+        precondition(spSub2.subtitle == "发型", "Got subtitle: \(String(describing: spSub2.subtitle))")
+        precondition(spSub2.unitDisplayLabel == "Part 1", "Got: \(spSub2.unitDisplayLabel)")
 
         // Non-Cambridge series get distinct, non-colliding canonical keys
         let zj = CanonicalTestIdentity.resolveObjective(testName: "雅思真经 Test 1 Part 2", skill: .listening, totalQuestions: 10)

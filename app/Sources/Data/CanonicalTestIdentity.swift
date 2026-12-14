@@ -450,13 +450,7 @@ public enum CanonicalTestIdentity {
                 } else {
                     unitKey = "part1"
                 }
-                let label: String
-                if let sub = parsed.subtitle, !sub.isEmpty, parsed.canonicalTestTitle != nil {
-                    label = "Part 1 · \(sub)"
-                } else {
-                    label = "Part 1"
-                }
-                return (unitKey, label, 10)
+                return (unitKey, "Part 1", 10)
             case [1, 2]:
                 return ("part1_2", "Part 1 & 2", 12)
             case [1, 3]:
@@ -536,6 +530,97 @@ public enum CanonicalTestIdentity {
                 unitDisplayLabel: "", unitSortOrder: Int.max, bookSortOrder: p.bookSortOrder
             )
         }
+    }
+
+    public static func normalizedCrossSkillTestKey(_ rawKey: String) -> String? {
+        let key = rawKey.trimmed.lowercased()
+        guard !key.isEmpty else { return nil }
+        guard let parsed = parseCrossSkillTestKeySortOrder(key) else { return nil }
+        return parsed.normalizedKey
+    }
+
+    public static func isCrossSkillTestKey(_ rawKey: String) -> Bool {
+        normalizedCrossSkillTestKey(rawKey) != nil
+    }
+
+    public static func areCrossSkillTestKeysOrdered(_ lhs: String, _ rhs: String) -> Bool {
+        let lKey = lhs.trimmed.lowercased()
+        let rKey = rhs.trimmed.lowercased()
+        guard lKey != rKey else { return false }
+        let l = parseCrossSkillTestKeySortOrder(lKey)
+        let r = parseCrossSkillTestKeySortOrder(rKey)
+        switch (l, r) {
+        case let (lv?, rv?):
+            if lv.seriesRank != rv.seriesRank { return lv.seriesRank < rv.seriesRank }
+            if lv.seriesName != rv.seriesName { return lv.seriesName < rv.seriesName }
+            if lv.primaryNumber != rv.primaryNumber { return lv.primaryNumber < rv.primaryNumber }
+            if lv.subKindRank != rv.subKindRank { return lv.subKindRank < rv.subKindRank }
+            if lv.secondaryNumber != rv.secondaryNumber { return lv.secondaryNumber < rv.secondaryNumber }
+            return lv.normalizedKey < rv.normalizedKey
+        case (_?, nil):
+            return true
+        case (nil, _?):
+            return false
+        case (nil, nil):
+            return lKey < rKey
+        }
+    }
+
+    private struct CrossSkillTestKeySortOrder {
+        let seriesRank: Int
+        let seriesName: String
+        let primaryNumber: Int
+        let subKindRank: Int
+        let secondaryNumber: Int
+        let normalizedKey: String
+    }
+
+    private static func parseNonNegativeASCIIInt(_ slice: Substring) -> Int? {
+        guard !slice.isEmpty, slice.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+        return Int(slice)
+    }
+
+    private static func parseCrossSkillTestKeySortOrder(_ key: String) -> CrossSkillTestKeySortOrder? {
+        guard !key.isEmpty else { return nil }
+        let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+        if key.hasPrefix("cambridge:") {
+            guard parts.count == 4,
+                  let book = parseNonNegativeASCIIInt(parts[1]), book > 0,
+                  let number = parseNonNegativeASCIIInt(parts[3])
+            else { return nil }
+            let subKindRank: Int
+            if parts[2] == "test" { subKindRank = 0 }
+            else if parts[2] == "mock" { subKindRank = 1 }
+            else { return nil }
+            return CrossSkillTestKeySortOrder(
+                seriesRank: 0, seriesName: "cambridge", primaryNumber: book,
+                subKindRank: subKindRank, secondaryNumber: number, normalizedKey: key
+            )
+        }
+        if key.hasPrefix("custom:") {
+            guard parts.count >= 4,
+                  parts[parts.count - 2] == "test",
+                  let number = parseNonNegativeASCIIInt(parts[parts.count - 1])
+            else { return nil }
+            let series = parts[1..<(parts.count - 2)].joined(separator: ":").trimmed
+            guard !series.isEmpty else { return nil }
+            return CrossSkillTestKeySortOrder(
+                seriesRank: 1, seriesName: series, primaryNumber: 0,
+                subKindRank: 0, secondaryNumber: number, normalizedKey: key
+            )
+        }
+        if key.hasPrefix("mock:") {
+            guard parts.count >= 3,
+                  let number = parseNonNegativeASCIIInt(parts[parts.count - 1])
+            else { return nil }
+            let series = parts[1..<(parts.count - 1)].joined(separator: ":").trimmed
+            guard !series.isEmpty else { return nil }
+            return CrossSkillTestKeySortOrder(
+                seriesRank: 2, seriesName: series, primaryNumber: 0,
+                subKindRank: 1, secondaryNumber: number, normalizedKey: key
+            )
+        }
+        return nil
     }
 
     public static func normalizedTopicSlug(_ raw: String) -> String {
