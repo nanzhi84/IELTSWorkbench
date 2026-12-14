@@ -1,3 +1,4 @@
+import IELTSData
 import SwiftUI
 
 struct SpeakingUserAttemptPaneView: View, Equatable {
@@ -11,7 +12,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     let topScrollToken: UUID
     let audioController: SpeakingAudioPlaybackController
     let clipContext: ClippableTextContext
-    let onSelectTurn: (Int64) -> Void
+    let onSelectTurn: (Int64, String) -> Void
     let onDismissOverlaysForToggle: () -> Void
     let onPromptSlotHeightChanged: (CGFloat) -> Void
     let onToggleDirectClip: (String, String, String) -> Void
@@ -25,6 +26,7 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
     }
 
     @Environment(\.isIntentRevealActive) private var isSurfaceActive
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
     @StateObject private var readingFocusCoordinator = ScrollReadingFocusCoordinator()
     @State private var scrollViewportHeight: CGFloat = 0
     @State private var hasUserScrolled = false
@@ -108,9 +110,22 @@ struct SpeakingUserAttemptPaneView: View, Equatable {
                     Text("我的作答").font(DS.Font.title).foregroundStyle(DS.Color.ink).fixedSize()
                     if hasExpandable {
                         DSTextButton(title, muted: true, tooltip: "收起全部") {
+                            let beforeCount = expansionStore.expandedIndices(in: scope, defaultIndex: defaultIndex).count
                             onDismissOverlaysForToggle()
-                            expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex)
+                            if expansionStore.collapseAll(in: scope, defaultIndex: defaultIndex) {
+                                observabilityRecorder?.recordUIEvent(
+                                    type: .reviewAction, entityType: "speaking_turn", entityId: "\(turn.id)",
+                                    meta: [
+                                        "skill": "speaking", "speaking_session_id": "\(sessionId)",
+                                        "speaking_turn_id": "\(turn.id)", "action": "collapse_all_sentences",
+                                        "collapsed_count": "\(beforeCount)", "trigger": "button",
+                                    ],
+                                    surface: "review.speaking", controlId: "speaking.collapse_all_sentences"
+                                )
+                            }
                         }
+                        .obsControlId("speaking.collapse_all_sentences")
+                        .obsSkipAutoClick(true)
                         .fixedSize()
                         .intentReveal(isVisible: showCollapseAll, fadeOutDelay: 0.0)
                     }
@@ -261,7 +276,7 @@ private struct SpeakingTurnSwitcher: View {
     let groups: [SpeakingTurnNavGroup]
     let selectedTurnId: Int64
     var layoutStyle: LayoutStyle = .automatic
-    let onSelectTurn: (Int64) -> Void
+    let onSelectTurn: (Int64, String) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var switcherNamespace
@@ -286,7 +301,7 @@ private struct SpeakingTurnSwitcher: View {
             id: selectedTurnId, part: 1, displayLabel: "",
             questionPreview: "", tooltipText: "", isUnrecorded: false, isRecordedButUngraded: false
         )
-        return Binding(get: { currentItem ?? fallback }, set: { onSelectTurn($0.id) })
+        return Binding(get: { currentItem ?? fallback }, set: { onSelectTurn($0.id, "tab") })
     }
 
     private var tabsRow: some View {
@@ -304,13 +319,14 @@ private struct SpeakingTurnSwitcher: View {
     }
 
     private var compactStepper: some View {
-        func stepButton(_ icon: ReiconName, label: String, tooltip: String, delta: Int, disabled: Bool) -> some View {
+        func stepButton(_ icon: ReiconName, label: String, tooltip: String, delta: Int, trigger: String, controlId: String, disabled: Bool) -> some View {
             DSIconButton(icon, label: label, tooltip: tooltip, layout: .compactSlot, iconSize: .inline, isDisabled: disabled) {
-                if items.indices.contains(currentIndex + delta) { onSelectTurn(items[currentIndex + delta].id) }
+                if items.indices.contains(currentIndex + delta) { onSelectTurn(items[currentIndex + delta].id, trigger) }
             }
+            .obsControlId(controlId)
         }
         return HStack(alignment: .center, spacing: DS.Space.s2) {
-            stepButton(.arrowLeft5, label: "上一题", tooltip: "上一题", delta: -1, disabled: currentIndex <= 0)
+            stepButton(.arrowLeft5, label: "上一题", tooltip: "上一题", delta: -1, trigger: "stepper_prev", controlId: "speaking.turn_stepper_prev", disabled: currentIndex <= 0)
             if let current = currentItem {
                 DesktopMenuButton(
                     title: "\(current.displayLabel) / \(items.count)", chevron: .persistent, compactSlot: true,
@@ -322,14 +338,14 @@ private struct SpeakingTurnSwitcher: View {
                                 id: "speaking-turn-\(item.id)",
                                 title: item.questionPreview.isEmpty ? item.displayLabel : "\(item.displayLabel)  \(item.questionPreview)",
                                 trailingText: item.isUnrecorded ? "未录制" : (item.isRecordedButUngraded ? "待复盘" : nil),
-                                isSelected: item.id == selectedTurnId, action: { onSelectTurn(item.id) }
+                                isSelected: item.id == selectedTurnId, action: { onSelectTurn(item.id, "stepper_menu") }
                             )
                         })
                     }
                 }
                 .fixedSize()
             }
-            stepButton(.arrowRight5, label: "下一题", tooltip: "下一题", delta: 1, disabled: currentIndex >= items.count - 1)
+            stepButton(.arrowRight5, label: "下一题", tooltip: "下一题", delta: 1, trigger: "stepper_next", controlId: "speaking.turn_stepper_next", disabled: currentIndex >= items.count - 1)
         }
         .fixedSize()
     }
@@ -381,7 +397,7 @@ private struct SpeakingPromptInlineAudioTrigger: View {
             totalDuration: controller.effectiveDuration(for: trackId, localURL: localURL, knownDuration: knownDuration),
             size: .compact, icon: .volumeHigh, isReady: true, isPlaying: isPlaying,
             help: isPlaying ? "暂停题目原音" : "播放题目原音",
-            action: { controller.togglePlayPause(trackId: trackId, localURL: localURL) }
+            action: { controller.togglePlayPause(trackId: trackId, localURL: localURL, knownDuration: knownDuration) }
         )
     }
 }

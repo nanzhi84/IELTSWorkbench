@@ -233,6 +233,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                         ) {
                             onToggleDirectClip(turn.trimmedModelAnswer, turn.trimmedModelAnswer, "示范作答")
                         }
+                        .obsControlId("speaking.clip_model_answer")
                         .intentReveal(
                             isVisible: isModelTab && !readingFocusCoordinator.isScrolling && (isPaneHovered || isProximityRevealed || isModelClipped)
                         )
@@ -320,6 +321,7 @@ struct SpeakingModelAndDiagnosisPaneView: View, Equatable {
                 ) {
                     onToggleUpgradeClip(phrase)
                 }
+                .obsControlId("speaking.clip_upgrade_phrase")
                 .intentReveal(isVisible: isRowHovered || isClipped, suppressedBy: readingFocusCoordinator)
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }

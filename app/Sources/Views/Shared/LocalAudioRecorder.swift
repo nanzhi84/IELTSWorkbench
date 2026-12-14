@@ -812,6 +812,12 @@ public final class LocalAudioRecorder: ObservableObject {
                 return false
             }
             state = .ready
+            ObsLog.audioRecorder.info("Microphone authorization granted (run=\(runId, privacy: .public))")
+            emitTelemetry(LocalAudioRecordingTelemetryEvent(
+                runId: runId,
+                stage: .authRequest,
+                reason: "microphone_granted"
+            ))
             return true
         @unknown default:
             handleMicrophoneDenied(runId: runId, reason: "status_unknown")

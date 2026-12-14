@@ -22,6 +22,7 @@ struct SpeakingReviewView: View {
         var turns: PreparedSpeakingSessionTurns = .empty
         var review: SpeakingSessionReviewPayload?
         var reviewSource = ""
+        var audioTakeIdByTrack: [SpeakingAudioTrackID: Int64] = [:]
 
         func resolvedReview(for session: SpeakingSession) -> SpeakingSessionReviewPayload? {
             reviewSource == session.reviewJSON ? review : session.decodedReview
@@ -75,6 +76,16 @@ struct SpeakingReviewView: View {
     private var isInitialLoadPending: Bool { session.map { loaded.loadedSessionId != $0.id } ?? false }
     private var isKeyboardNavEnabled: Bool { isActive && session != nil && !loaded.turns.turns.isEmpty }
 
+    private var speakingEntityContext: [String: String] {
+        var ctx: [String: String] = ["skill": "speaking"]
+        if let sid = session?.id { ctx["speaking_session_id"] = "\(sid)" }
+        if let tid = activeTurn?.id {
+            ctx["turn_id"] = "\(tid)"
+            ctx["speaking_turn_id"] = "\(tid)"
+        }
+        return ctx
+    }
+
     private func paneVersion(
         for activeSession: SpeakingSession, status: SpeakingStatus?, sessionTitle: String, matcherId: ObjectIdentifier
     ) -> AnyHashable {
@@ -102,6 +113,8 @@ struct SpeakingReviewView: View {
         ) { leftPane(for: $0, sessionTitle: sessionTitle) }
         right: { rightPane(for: $0, sessionTitle: sessionTitle) }
         overlay: { _ in EmptyView() }
+        .obsScreen("review.speaking")
+        .obsEntityContext(speakingEntityContext)
         .onAppear {
             wireSpeakingObservability()
             requestLoadSessionState(dismissOverlay: false)
@@ -118,7 +131,7 @@ struct SpeakingReviewView: View {
             loadGate.handleActiveChange(
                 isActive: active,
                 onDeactivate: {
-                    audioController.base.pause()
+                    audioController.base.pause(trigger: "lifecycle", endReason: "tab_inactive")
                     clipHost.dismissAll()
                 },
                 onFlushPending: loadSessionState
@@ -127,7 +140,7 @@ struct SpeakingReviewView: View {
         .onChange(of: refreshToken) { _, _ in requestLoadSessionState(dismissOverlay: false) }
         .onChange(of: sessionReloadSignature) { oldSig, newSig in
             if oldSig?.id != newSig?.id {
-                audioController.cleanup()
+                audioController.cleanup(endReason: "session_switch")
                 wireSpeakingObservability()
                 selectedTurnId = nil
                 clipState.reset()
@@ -138,6 +151,7 @@ struct SpeakingReviewView: View {
                 promptMirrorStore.reset()
                 loaded.loadedSessionId = nil
                 loaded.turns = .empty
+                loaded.audioTakeIdByTrack = [:]
                 requestLoadSessionState(dismissOverlay: true)
             } else {
                 requestLoadSessionState(dismissOverlay: false)
@@ -149,16 +163,35 @@ struct SpeakingReviewView: View {
         let recorder = observabilityRecorder
         let sessionId = session?.id
         let turns = loaded.turns.turns
+        let takeIds = loaded.audioTakeIdByTrack
         rightTabStore.onTabSwitched = { from, to, trigger in
             guard trigger != "reset", let sessionId else { return }
             recorder?.recordUIEvent(
                 type: .reviewAction, entityType: "speaking_session", entityId: "\(sessionId)",
-                meta: ["skill": "speaking", "action": "right_tab_switch", "from": from.rawValue, "to": to.rawValue, "trigger": trigger]
+                meta: [
+                    "skill": "speaking", "speaking_session_id": "\(sessionId)",
+                    "action": "right_tab_switch", "from": from.rawValue, "to": to.rawValue, "trigger": trigger,
+                ]
             )
         }
-        audioController.configureObservability(sessionId: sessionId, recorder: recorder) { turnId in
-            turns.first(where: { $0.id == turnId })?.turn.part ?? 1
-        }
+        audioController.configureObservability(
+            sessionId: sessionId,
+            recorder: recorder,
+            turnPartResolver: { turnId in
+                turns.first(where: { $0.id == turnId })?.turn.part ?? 1
+            },
+            audioPathResolver: { trackId in
+                guard let turn = turns.first(where: { $0.id == trackId.turnId })?.turn else { return nil }
+                switch trackId.kind {
+                case .question: return turn.questionAudioLocalPath
+                case .userAnswer: return turn.userAudioLocalPath
+                case .modelAnswer: return turn.modelAnswerAudioLocalPath
+                }
+            },
+            audioTakeIdResolver: { trackId in
+                takeIds[trackId]
+            }
+        )
     }
 
     private func clipSaveContext(sessionTitle: String) -> ReviewClipSaveContext {
@@ -201,7 +234,7 @@ struct SpeakingReviewView: View {
                 sessionId: activeSession.id, dataEpoch: sessionDataEpoch, isLoadingInitial: isInitialLoadPending,
                 activeTurn: currentTurn, navItems: loaded.turns.navItems, navGroups: loaded.turns.navGroups,
                 expansionStore: expansionStore, topScrollToken: turnTopScrollToken, audioController: audioController,
-                clipContext: clipContext, onSelectTurn: selectTurn,
+                clipContext: clipContext, onSelectTurn: { selectTurn($0, trigger: $1) },
                 onDismissOverlaysForToggle: { clipHost.dismissAll() },
                 onPromptSlotHeightChanged: { if let id = currentTurn?.id { promptMirrorStore.setHeight($0, for: id) } },
                 onToggleDirectClip: directToggleHandler(in: .left, title: sessionTitle),
@@ -229,20 +262,21 @@ struct SpeakingReviewView: View {
         }
     }
 
-    private func selectTurn(_ targetTurnId: Int64) {
+    private func selectTurn(_ targetTurnId: Int64, trigger: String = "tab") {
         guard selectedTurnId != targetTurnId, let target = loaded.turns.turns.first(where: { $0.id == targetTurnId }) else { return }
         let previousTurnId = selectedTurnId
-        audioController.cleanup()
+        audioController.cleanup(endReason: "turn_switch")
         clipHost.dismissAll()
         selectedTurnId = targetTurnId
         turnTopScrollToken = UUID()
         observabilityRecorder?.recordUIEvent(
             type: .reviewAction, entityType: "speaking_turn", entityId: "\(targetTurnId)",
             meta: [
-                "skill": "speaking", "session_id": "\(session?.id ?? 0)", "action": "turn_switch",
+                "skill": "speaking", "speaking_session_id": "\(session?.id ?? 0)", "action": "turn_switch",
                 "from_turn_id": "\(previousTurnId ?? 0)", "to_turn_id": "\(targetTurnId)",
-                "part": "\(target.turn.part)",
-            ]
+                "part": "\(target.turn.part)", "trigger": trigger,
+            ],
+            surface: "review.speaking", controlId: "speaking.turn_switch.\(trigger)"
         )
     }
 
@@ -250,41 +284,83 @@ struct SpeakingReviewView: View {
         if WindowKeyDownMonitor.hasMarkedText() { return false }
         let prefs = WorkbenchPreferencesStore.shared
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let isTextFocused = WindowKeyDownMonitor.isTextInputFocused(in: event.window)
         let blocked = clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasPinnedDraft
-        if prefs.matchesCancel(event, isTextInputFocused: WindowKeyDownMonitor.isTextInputFocused(in: event.window)),
+        if prefs.matchesCancel(event, isTextInputFocused: isTextFocused),
            clipHost.selectionCoordinator.hasActiveSelection || clipHost.hasActiveDraft
         {
             clipHost.dismissAll()
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "speaking.dismiss_overlay", surface: "review.speaking",
+                event: event, meta: speakingEntityContext
+            )
             return true
         }
         guard !blocked else { return false }
         if prefs.matches(.previousTurn, event: event) || prefs.matches(.nextTurn, event: event) {
             guard loaded.turns.turns.count > 1 else { return false }
-            stepTurn(delta: prefs.matches(.nextTurn, event: event) ? 1 : -1)
+            let isNext = prefs.matches(.nextTurn, event: event)
+            stepTurn(delta: isNext ? 1 : -1, trigger: "hotkey")
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: isNext ? "speaking.next_turn" : "speaking.previous_turn",
+                surface: "review.speaking", event: event, meta: speakingEntityContext
+            )
             return true
         }
         if modifiers == .command {
             let chars = event.charactersIgnoringModifiers ?? ""
             let delta = (event.keyCode == 33 || chars == "[") ? -1 : ((event.keyCode == 30 || chars == "]") ? 1 : 0)
             if delta != 0 {
-                stepTurn(delta: delta)
+                stepTurn(delta: delta, trigger: "hotkey")
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: delta > 0 ? "speaking.next_turn" : "speaking.previous_turn",
+                    surface: "review.speaking", event: event, meta: speakingEntityContext
+                )
                 return true
             }
         }
+        if !isTextFocused && prefs.matches(.toggleAudioPlayPause, event: event) {
+            if audioController.activeTrackId != nil && (audioController.base.isReady || audioController.base.isLoading) {
+                audioController.base.togglePlayPause(trigger: "hotkey")
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "speaking.audio_toggle_play_pause",
+                    surface: "review.speaking", event: event, meta: speakingEntityContext
+                )
+                return true
+            }
+            if let turn = activeTurn {
+                let targetPair: (SpeakingAudioTrackKind, SpeakingAudioAsset)? =
+                    turn.audioAsset(for: .userAnswer).map { (.userAnswer, $0) }
+                    ?? turn.audioAsset(for: .modelAnswer).map { (.modelAnswer, $0) }
+                if let (kind, asset) = targetPair {
+                    audioController.togglePlayPause(
+                        trackId: SpeakingAudioTrackID(turnId: turn.id, kind: kind),
+                        localURL: asset.url, knownDuration: asset.duration, trigger: "hotkey"
+                    )
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "speaking.audio_toggle_play_pause",
+                        surface: "review.speaking", event: event, meta: speakingEntityContext
+                    )
+                    return true
+                }
+            }
+        }
         guard let turn = activeTurn else { return false }
+        let scope = AnyHashable(turn.id)
         return expansionStore.handleNavigationEvent(
-            event, scope: AnyHashable(turn.id),
+            event, scope: scope,
             expandableIndices: turn.sentenceUnits.filter(\.isExpandable).map(\.index),
-            defaultIndex: turn.firstExpandableSentenceIndex, beforeStep: { clipHost.dismissAll() }
+            defaultIndex: turn.firstExpandableSentenceIndex, beforeStep: { clipHost.dismissAll() },
+            surface: "review.speaking", entityMeta: speakingEntityContext
         )
     }
 
-    private func stepTurn(delta: Int) {
+    private func stepTurn(delta: Int, trigger: String = "hotkey") {
         let turns = loaded.turns.turns
         guard !turns.isEmpty else { return }
         let currentIdx = selectedTurnId.flatMap { id in turns.firstIndex { $0.id == id } } ?? 0
         let targetIdx = min(max(0, currentIdx + delta), turns.count - 1)
-        if targetIdx != currentIdx { selectTurn(turns[targetIdx].id) }
+        if targetIdx != currentIdx { selectTurn(turns[targetIdx].id, trigger: trigger) }
     }
 
     private func resetLoadedSessionState(clearLookups: Bool = false) {
@@ -325,11 +401,18 @@ struct SpeakingReviewView: View {
             let sessionTurns = await PreparedSpeakingTurn.buildSessionTurns(from: rawTurns, attachmentStore: attachmentStore)
             let review = SpeakingSessionReviewPayload.decode(from: reviewJSON)
             let clippedTexts = Self.fetchSpeakingClippedTexts(db: db, sourceTest: sourceTest, fallbackTitle: rawTopicTitle)
+            let activeTakes = (try? db.fetchSpeakingAudioTakes(speakingSessionID: sessionId, activeOnly: true, limit: 200)) ?? []
+            var takeIdByTrack: [SpeakingAudioTrackID: Int64] = [:]
+            for take in activeTakes where take.review_drill_id == nil {
+                let kind: SpeakingAudioTrackKind = take.source_kind == "model_answer_audio" ? .modelAnswer : .userAnswer
+                let key = SpeakingAudioTrackID(turnId: take.speaking_turn_id, kind: kind)
+                if takeIdByTrack[key] == nil { takeIdByTrack[key] = take.id }
+            }
             ReviewPerfLog.recordRenderIfSlow(
                 recorder: recorder, component: "speaking_build_session_turns", startNs: t0,
-                meta: ["session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
+                meta: ["speaking_session_id": "\(sessionId)", "turns": "\(rawTurns.count)"]
             )
-            return (sessionTurns, review, clippedTexts)
+            return (sessionTurns, review, clippedTexts, takeIdByTrack)
         }) { result in
             guard session?.id == sessionId, !loadGate.deferIfInactive(isActive, flag: dismissOverlay) else { return }
             switch result {
@@ -337,7 +420,8 @@ struct SpeakingReviewView: View {
                 let sessionTurns = payload.0
                 let isFirstLoad = loaded.loadedSessionId != sessionId
                 loaded = LoadedSessionState(
-                    loadedSessionId: sessionId, turns: sessionTurns, review: payload.1, reviewSource: reviewJSON
+                    loadedSessionId: sessionId, turns: sessionTurns, review: payload.1,
+                    reviewSource: reviewJSON, audioTakeIdByTrack: payload.3
                 )
                 wireSpeakingObservability()
                 sessionDataEpoch &+= 1
@@ -364,19 +448,19 @@ struct SpeakingReviewView: View {
                 if let resolvedTurn, isFirstLoad, let autoplayKind, let asset = resolvedTurn.audioAsset(for: autoplayKind) {
                     audioController.playTrack(
                         SpeakingAudioTrackID(turnId: resolvedTurn.id, kind: autoplayKind),
-                        localURL: asset.url, seekTo: 3.0
+                        localURL: asset.url, seekTo: 3.0, knownDuration: asset.duration, trigger: "autoplay"
                     )
                 }
                 if let activeURL = audioController.base.loadedURL,
                    !sessionTurns.turns.contains(where: { $0.audioAssets.values.contains { $0.url == activeURL } }) {
-                    audioController.cleanup()
+                    audioController.cleanup(endReason: "audio_removed")
                 }
                 if isFirstLoad {
                     if activeSession.status == .recorded && payload.1 == nil {
                         observabilityRecorder?.recordEdgeState(
                             kind: .ungradedWaiting, screen: "review.speaking", detail: "speaking_recorded_ungraded",
                             extra: [
-                                "session_id": "\(sessionId)",
+                                "speaking_session_id": "\(sessionId)",
                                 "recorded_turns": "\(sessionTurns.recordedTurnCount)",
                                 "total_turns": "\(sessionTurns.totalTurnCount)",
                             ]
@@ -390,7 +474,7 @@ struct SpeakingReviewView: View {
                     if missingAudioTurns > 0 {
                         observabilityRecorder?.recordEdgeState(
                             kind: .mediaMissing, screen: "review.speaking", detail: "speaking_local_audio_missing",
-                            extra: ["session_id": "\(sessionId)", "missing_count": "\(missingAudioTurns)"]
+                            extra: ["speaking_session_id": "\(sessionId)", "missing_count": "\(missingAudioTurns)"]
                         )
                     }
                 }

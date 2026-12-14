@@ -53,6 +53,7 @@ public struct InlineAudioTrigger: View {
             )
             .dsHoverOpacity(isDisabled: !isReady, isHovered: isHovered, reduceMotion: reduceMotion)
         }
+        .obsSkipAutoClick(true)
         .dsInteractiveControl(
             isDisabled: !isReady, isHovered: $isHovered,
             label: help.isEmpty ? (staticDisplayText ?? "播放音频") : help, tooltip: help

@@ -221,6 +221,7 @@ struct SpokenDrillStageView: View {
                             tooltip: "取消本次录音",
                             action: onCancelRecording
                         )
+                        .obsSkipAutoClick(true)
                         SpokenLiveRecordingMeterLeaf(
                             meterState: recorder.meterState,
                             previewOverride: previewRecordingOverride
@@ -265,6 +266,7 @@ struct SpokenDrillStageView: View {
                         tooltip: "放弃当前录音并重录",
                         action: onRerecordDraft
                     )
+                    .obsSkipAutoClick(true)
 
                     SpokenDraftPlaybackButton(
                         wholeSecondState: audioController.relativeWholeSecondState,
@@ -286,6 +288,7 @@ struct SpokenDrillStageView: View {
                         tooltip: isLastQueueItem ? "保存录音并完成本轮录制" : "保存录音并进入下一题",
                         action: onSaveDraft
                     )
+                    .obsSkipAutoClick(true)
                 }
             }
         }
@@ -304,6 +307,8 @@ struct SpokenDrillStageView: View {
                     )
                     _ = recorder.refreshAvailability()
                 }
+                .obsControlId("verification.spoken.refresh_mic")
+                .obsSkipAutoClick(true)
                 DSTextButton("打开系统设置") {
                     observabilityRecorder?.recordErrorAndRecovery(
                         category: .permission, source: "local_audio_recorder", code: "mic_denied",
@@ -312,6 +317,8 @@ struct SpokenDrillStageView: View {
                     )
                     recorder.openMicrophonePrivacySettings()
                 }
+                .obsControlId("verification.spoken.open_mic_settings")
+                .obsSkipAutoClick(true)
             }
         case .error(let message):
             DSInlineBanner(message, icon: .warning, style: .compact) {
@@ -323,6 +330,8 @@ struct SpokenDrillStageView: View {
                     )
                     _ = recorder.refreshAvailability()
                 }
+                .obsControlId("verification.spoken.refresh_mic")
+                .obsSkipAutoClick(true)
             }
         case .idle, .requestingPermission, .ready, .recording:
             EmptyView()
@@ -385,6 +394,7 @@ struct SpokenDrillStageView: View {
             .contentShape(shape)
             .dsHoverOpacity(isDisabled: isDisabled, isHovered: isMicButtonHovered, reduceMotion: reduceMotion)
         }
+        .obsSkipAutoClick(true)
         .dsInteractiveControl(
             isDisabled: isDisabled,
             isHovered: $isMicButtonHovered,
@@ -417,6 +427,7 @@ struct SpokenDrillStageView: View {
                 tooltip: tooltip,
                 action: action
             )
+            .obsSkipAutoClick(true)
         }
     }
 
@@ -461,6 +472,7 @@ private struct SpokenDraftPlaybackButton: View {
             tooltip: isPlaying ? "暂停试听" : "试听本次录音",
             action: action
         )
+        .obsSkipAutoClick(true)
     }
 }
 

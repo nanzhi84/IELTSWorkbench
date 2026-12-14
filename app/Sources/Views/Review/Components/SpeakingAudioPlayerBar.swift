@@ -6,6 +6,22 @@ enum SpeakingAudioTrackKind: String, Hashable, Sendable {
     case question
     case userAnswer
     case modelAnswer
+
+    var barSurface: String {
+        switch self {
+        case .question: return "speaking_question_inline"
+        case .userAnswer: return "speaking_user_bar"
+        case .modelAnswer: return "speaking_model_bar"
+        }
+    }
+
+    var telemetryTrackKind: String {
+        switch self {
+        case .question: return "question"
+        case .userAnswer: return "user_answer"
+        case .modelAnswer: return "model_answer"
+        }
+    }
 }
 
 struct SpeakingAudioTrackID: Hashable, Sendable {
@@ -26,6 +42,8 @@ final class SpeakingAudioPlaybackController: ObservableObject {
     private weak var observabilityRecorder: ObservabilityRecorder?
     private var activeSessionId: Int64?
     private var turnPartResolver: ((Int64) -> Int)?
+    private var audioPathResolver: ((SpeakingAudioTrackID) -> String?)?
+    private var audioTakeIdResolver: ((SpeakingAudioTrackID) -> Int64?)?
     @Published private(set) var activeTrackId: SpeakingAudioTrackID?
 
     init() {
@@ -35,11 +53,16 @@ final class SpeakingAudioPlaybackController: ObservableObject {
     func configureObservability(
         sessionId: Int64?,
         recorder: ObservabilityRecorder?,
-        turnPartResolver: @escaping (Int64) -> Int
+        turnPartResolver: @escaping (Int64) -> Int,
+        audioPathResolver: ((SpeakingAudioTrackID) -> String?)? = nil,
+        audioTakeIdResolver: ((SpeakingAudioTrackID) -> Int64?)? = nil
     ) {
         self.activeSessionId = sessionId
         self.observabilityRecorder = recorder
         self.turnPartResolver = turnPartResolver
+        self.audioPathResolver = audioPathResolver
+        self.audioTakeIdResolver = audioTakeIdResolver
+        base.attachObservabilityRecorder(recorder)
         base.onAudioPlaySpanCompleted = { [weak recorder] span in
             recorder?.recordAudioSpan(span)
         }
@@ -50,16 +73,16 @@ final class SpeakingAudioPlaybackController: ObservableObject {
                 type: .uiError, entityType: "speaking_audio", entityId: code,
                 meta: [
                     "source_module": "speaking_audio", "source": "speaking_audio",
-                    "code": code, "session_id": "\(self?.activeSessionId ?? 0)",
-                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                    "code": code, "speaking_session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.telemetryTrackKind ?? "unknown",
                     "message": sanitized,
                 ]
             )
             recorder?.recordEdgeState(
                 kind: .mediaMissing, screen: "review.speaking", detail: code,
                 extra: [
-                    "session_id": "\(self?.activeSessionId ?? 0)",
-                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                    "speaking_session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.telemetryTrackKind ?? "unknown",
                 ]
             )
         }
@@ -70,8 +93,8 @@ final class SpeakingAudioPlaybackController: ObservableObject {
                 kind: .fluidity, metricName: ObsPerfMetricName.audioLoadMs,
                 value: (loadMs * 1000.0).rounded() / 1000.0, unit: "ms",
                 meta: [
-                    "skill": "speaking", "session_id": "\(self?.activeSessionId ?? 0)",
-                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.rawValue ?? "unknown",
+                    "skill": "speaking", "speaking_session_id": "\(self?.activeSessionId ?? 0)",
+                    "turn_id": "\(track?.turnId ?? 0)", "track_kind": track?.kind.telemetryTrackKind ?? "unknown",
                     "file": url.lastPathComponent,
                 ]
             )
@@ -82,9 +105,39 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         base.onAudioPlaySpanCompleted = nil
         base.onAudioError = nil
         base.onAudioLoaded = nil
+        base.attachObservabilityRecorder(nil)
         observabilityRecorder = nil
         activeSessionId = nil
         turnPartResolver = nil
+        audioPathResolver = nil
+        audioTakeIdResolver = nil
+    }
+
+    private func makeTrackContext(
+        trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double? = nil
+    ) -> AudioTrackContext {
+        let resolvedPart = turnPartResolver?(trackId.turnId) ?? 1
+        let explicitPath = audioPathResolver?(trackId) ?? ""
+        let path = AudioTrackContext.normalizedAudioPath(from: localURL, explicitRelativePath: explicitPath)
+        let takeId = audioTakeIdResolver?(trackId)
+        let sid = activeSessionId ?? 0
+        let resolvedDuration = effectiveDuration(for: trackId, localURL: localURL, knownDuration: knownDuration)
+        return AudioTrackContext(
+            skill: "speaking",
+            entityType: "speaking_session",
+            entityId: sid,
+            legacyLogId: sid,
+            partIndex: resolvedPart,
+            speakingTurnId: trackId.turnId,
+            reviewDrillId: nil,
+            barSurface: trackId.kind.barSurface,
+            trackKind: trackId.kind.telemetryTrackKind,
+            audioTakeId: takeId,
+            audioLocalPath: path,
+            trackDurationSec: resolvedDuration
+        )
     }
 
     func isActiveTrack(_ trackId: SpeakingAudioTrackID, localURL: URL) -> Bool {
@@ -99,62 +152,187 @@ final class SpeakingAudioPlaybackController: ObservableObject {
         isActiveTrack(trackId, localURL: localURL) && base.loadErrorMessage == nil && (base.isReady || base.isLoading)
     }
 
-    func togglePlayPause(trackId: SpeakingAudioTrackID, localURL: URL) {
-        if isCurrentTrack(trackId, localURL: localURL) { base.togglePlayPause() }
-        else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: nil) }
-    }
-
-    func retryTrack(trackId: SpeakingAudioTrackID, localURL: URL) {
-        observabilityRecorder?.recordErrorAndRecovery(
-            category: .audio, source: "speaking_audio", code: "audio_retry",
-            message: base.loadErrorMessage ?? "audio_retry", recovery: .retry,
-            extra: [
-                "session_id": "\(activeSessionId ?? 0)",
-                "turn_id": "\(trackId.turnId)", "track_kind": trackId.kind.rawValue,
-            ]
-        )
-        togglePlayPause(trackId: trackId, localURL: localURL)
-    }
-
-    func playTrack(_ trackId: SpeakingAudioTrackID, localURL: URL, seekTo seconds: Double) {
-        seekOrLoad(trackId: trackId, localURL: localURL, seconds: seconds, autoPlay: true)
-    }
-
-    func skip(by delta: Double, for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
-        guard delta.isFinite else { return }
+    func togglePlayPause(
+        trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double? = nil,
+        trigger: String = ObsAudioTrigger.playButton.rawValue
+    ) {
         if isCurrentTrack(trackId, localURL: localURL) {
-            base.seek(to: base.currentTime + delta, autoPlay: nil)
-        } else if delta > 0 {
-            loadAndPlay(trackId: trackId, localURL: localURL, seekTo: min(delta, knownDuration?.positiveFiniteDuration ?? delta))
+            base.togglePlayPause(trigger: trigger)
+        } else {
+            loadAndPlay(
+                trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+                seekTo: nil, trigger: trigger, emitSeekEvent: false
+            )
         }
     }
 
-    func commitScrub(to seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL) {
-        base.cancelPendingScrub()
-        seekOrLoad(trackId: trackId, localURL: localURL, seconds: seconds, autoPlay: nil)
-    }
-
-    func cleanup() {
-        activeTrackId = nil
-        base.cleanup()
-    }
-
-    private func seekOrLoad(trackId: SpeakingAudioTrackID, localURL: URL, seconds: Double, autoPlay: Bool?) {
-        guard seconds.isFinite else { return }
-        if isCurrentTrack(trackId, localURL: localURL) { base.seek(to: seconds, autoPlay: autoPlay) }
-        else { loadAndPlay(trackId: trackId, localURL: localURL, seekTo: max(0, seconds)) }
-    }
-
-    private func loadAndPlay(trackId: SpeakingAudioTrackID, localURL: URL, seekTo initialSeekSeconds: Double?) {
-        activeTrackId = trackId
-        base.cleanup()
-        let resolvedPart = turnPartResolver?(trackId.turnId) ?? 1
-        base.setObservabilityContext(
-            logId: activeSessionId, part: resolvedPart,
-            triggerPrefix: "speaking:\(trackId.kind.rawValue):t\(trackId.turnId):"
+    func retryTrack(trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+        let prevError = base.loadErrorMessage ?? "audio_retry"
+        observabilityRecorder?.recordErrorAndRecovery(
+            category: .audio, source: "speaking_audio", code: "audio_retry",
+            message: prevError, recovery: .retry,
+            extra: [
+                "speaking_session_id": "\(activeSessionId ?? 0)",
+                "turn_id": "\(trackId.turnId)", "track_kind": trackId.kind.telemetryTrackKind,
+            ]
         )
-        base.load(localURL: localURL, part: resolvedPart)
-        if let seek = initialSeekSeconds, seek > 0 { base.seek(to: seek, autoPlay: true) } else { base.play() }
+        let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+        let pos = isActiveTrack(trackId, localURL: localURL) ? base.currentTime : 0
+        base.telemetryTracker.recordRetry(at: pos, previousError: prevError, trigger: "retry_button", contextOverride: ctx)
+        loadAndPlay(
+            trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+            seekTo: nil, trigger: "retry", emitSeekEvent: false
+        )
+    }
+
+    func playTrack(
+        _ trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        seekTo seconds: Double,
+        knownDuration: Double? = nil,
+        trigger: String = "autoplay"
+    ) {
+        seekOrLoad(
+            trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+            seconds: seconds, autoPlay: true, trigger: trigger
+        )
+    }
+
+    func skip(
+        by delta: Double,
+        for trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double? = nil,
+        trigger: String = "skip"
+    ) {
+        guard delta.isFinite else { return }
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.skip(by: delta, trigger: trigger)
+        } else {
+            let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+            let dur = ctx.trackDurationSec ?? 0
+            let target = delta > 0 ? (dur > 0 ? min(delta, dur) : delta) : 0
+            base.telemetryTracker.recordSkip(
+                fromSec: 0, toSec: target, requestedDelta: delta,
+                wasPlaying: false, trigger: trigger, contextOverride: ctx
+            )
+            if delta > 0 {
+                let actionRaw = ObsAudioEventAction.skipForward.rawValue
+                loadAndPlay(
+                    trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+                    seekTo: target, trigger: actionRaw, emitSeekEvent: false
+                )
+            }
+        }
+    }
+
+    func beginScrub(at seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.beginScrub(at: seconds)
+        } else {
+            let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+            base.telemetryTracker.recordScrubStart(at: seconds, wasPlaying: false, trigger: "scrubber", contextOverride: ctx)
+        }
+    }
+
+    func commitScrub(to seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+        guard seconds.isFinite else { return }
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.commitScrub(to: seconds, trigger: "scrubber")
+        } else {
+            let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+            let clampedTarget = max(0, seconds)
+            base.telemetryTracker.recordScrubCommit(
+                fromSec: 0, toSec: clampedTarget, wasPlaying: false, trigger: "scrubber", contextOverride: ctx
+            )
+            loadAndPlay(
+                trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+                seekTo: clampedTarget, trigger: "scrub", emitSeekEvent: false
+            )
+        }
+    }
+
+    func cancelScrub(at seconds: Double, for trackId: SpeakingAudioTrackID, localURL: URL, knownDuration: Double? = nil) {
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.cancelPendingScrub(recordEvent: true)
+        } else {
+            let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+            base.telemetryTracker.recordScrubCancel(at: seconds, wasPlaying: false, trigger: "scrubber", contextOverride: ctx)
+        }
+    }
+
+    func setPlaybackRate(
+        _ rate: Float,
+        for trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double? = nil,
+        trigger: String = "speed_menu"
+    ) {
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.setPlaybackRate(rate, trigger: trigger)
+        } else {
+            let prevRate = base.playbackRate
+            let normalized = LocalAudioPlaybackEngine.closestRate(rate, in: Self.supportedRates)
+            base.setPlaybackRate(normalized, trigger: trigger, suppressTelemetry: true)
+            if abs(normalized - prevRate) > 0.001 {
+                let ctx = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+                base.telemetryTracker.recordRateChange(
+                    fromRate: prevRate, toRate: normalized, at: 0,
+                    wasPlaying: false, trigger: trigger, contextOverride: ctx
+                )
+            }
+        }
+    }
+
+    func cleanup(endReason: String = "view_disappear") {
+        base.cleanup(endReason: endReason)
+        activeTrackId = nil
+    }
+
+    private func seekOrLoad(
+        trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double?,
+        seconds: Double,
+        autoPlay: Bool?,
+        trigger: String
+    ) {
+        guard seconds.isFinite else { return }
+        if isCurrentTrack(trackId, localURL: localURL) {
+            base.seek(to: seconds, autoPlay: autoPlay, trigger: trigger)
+        } else {
+            loadAndPlay(
+                trackId: trackId, localURL: localURL, knownDuration: knownDuration,
+                seekTo: max(0, seconds), trigger: trigger, emitSeekEvent: true
+            )
+        }
+    }
+
+    private func loadAndPlay(
+        trackId: SpeakingAudioTrackID,
+        localURL: URL,
+        knownDuration: Double?,
+        seekTo initialSeekSeconds: Double?,
+        trigger: String,
+        emitSeekEvent: Bool
+    ) {
+        let previousTrack = activeTrackId
+        let nextContext = makeTrackContext(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+        let isTrackSwitch = previousTrack != nil && previousTrack != trackId
+        if isTrackSwitch {
+            base.setTrackContext(nextContext, endReason: "track_switch", emitTrackSwitch: true, trigger: trigger)
+        }
+        base.cleanup(endReason: isTrackSwitch ? "track_switch" : "load", emitStopIfPlaying: false)
+        activeTrackId = trackId
+        base.setTrackContext(nextContext, endReason: "load", emitTrackSwitch: false, trigger: trigger)
+        base.load(localURL: localURL, part: nextContext.partIndex)
+        if let seek = initialSeekSeconds, seek > 0 {
+            base.seek(to: seek, autoPlay: true, trigger: trigger, emitSeekEvent: emitSeekEvent)
+        } else {
+            base.play(trigger: trigger)
+        }
     }
 }
 
@@ -185,9 +363,19 @@ struct SpeakingAudioPlayerBar: View {
             playLabel: "播放\(label)", pauseLabel: "暂停\(label)", playTooltip: "播放\(label)", pauseTooltip: "暂停\(label)",
             skipBackwardTooltip: "快退 5 秒", skipForwardTooltip: "快进 5 秒",
             speedMenuDebugId: "speaking-speed-\(trackId.turnId)-\(trackId.kind.rawValue)",
-            onTogglePlayPause: { controller.togglePlayPause(trackId: trackId, localURL: localURL) },
-            onSkip: { controller.skip(by: $0, for: trackId, localURL: localURL, knownDuration: knownDuration) },
-            onSelectPlaybackRate: { base.setPlaybackRate($0) },
+            onTogglePlayPause: {
+                controller.togglePlayPause(trackId: trackId, localURL: localURL, knownDuration: knownDuration)
+            },
+            onSkip: {
+                controller.skip(by: $0, for: trackId, localURL: localURL, knownDuration: knownDuration)
+            },
+            onSelectPlaybackRate: {
+                controller.setPlaybackRate($0, for: trackId, localURL: localURL, knownDuration: knownDuration)
+            },
+            onScrubStart: { startSec in
+                scrubbingTrackId = trackId
+                controller.beginScrub(at: startSec, for: trackId, localURL: localURL, knownDuration: knownDuration)
+            },
             onScrubPreview: {
                 scrubbingTrackId = trackId
                 if controller.activeTrackId == trackId { base.scrubPreview(to: $0) }
@@ -195,17 +383,29 @@ struct SpeakingAudioPlayerBar: View {
             onCommitScrub: { seconds in
                 let shouldCommit = scrubbingTrackId == nil || scrubbingTrackId == trackId
                 scrubbingTrackId = nil
-                if shouldCommit { controller.commitScrub(to: seconds, for: trackId, localURL: localURL) }
+                if shouldCommit {
+                    controller.commitScrub(to: seconds, for: trackId, localURL: localURL, knownDuration: knownDuration)
+                }
             },
             onCancelScrub: {
+                let wasThisTrack = scrubbingTrackId == trackId || isActiveTrack
                 scrubbingTrackId = nil
-                if isActiveTrack { base.cancelPendingScrub() }
+                if wasThisTrack {
+                    controller.cancelScrub(
+                        at: isActiveTrack ? base.currentTime : 0,
+                        for: trackId, localURL: localURL, knownDuration: knownDuration
+                    )
+                }
             },
-            onRetry: { controller.retryTrack(trackId: trackId, localURL: localURL) }
+            onScrubCancel: { previewSec in
+                scrubbingTrackId = nil
+                controller.cancelScrub(at: previewSec, for: trackId, localURL: localURL, knownDuration: knownDuration)
+            },
+            onRetry: { controller.retryTrack(trackId: trackId, localURL: localURL, knownDuration: knownDuration) }
         ) { EmptyView() }
         .onChange(of: trackId) { oldTrackId, _ in
             scrubbingTrackId = nil
-            if controller.activeTrackId == oldTrackId { base.cancelPendingScrub() }
+            if controller.activeTrackId == oldTrackId { base.cancelPendingScrub(recordEvent: true) }
         }
     }
 }

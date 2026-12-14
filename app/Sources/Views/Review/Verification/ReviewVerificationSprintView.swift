@@ -41,6 +41,30 @@ struct ReviewVerificationSprintView: View {
         )
     }
 
+    private var verificationEntityContext: [String: String] {
+        var ctx: [String: String] = [
+            "skill": session.request.skill.rawValue,
+            "target_type": session.request.target.targetType,
+            "target_id": "\(session.request.target.recordId)",
+        ]
+        switch session.request.target {
+        case .practiceLog(let id):
+            ctx["log_id"] = "\(id)"
+        case .speakingSession(let id):
+            ctx["speaking_session_id"] = "\(id)"
+        case .writingSubmission(let id):
+            ctx["writing_submission_id"] = "\(id)"
+        }
+        if let drill = session.currentDrill {
+            ctx["drill_id"] = "\(drill.id)"
+            if let tid = drill.record.speakingTurnId {
+                ctx["turn_id"] = "\(tid)"
+                ctx["speaking_turn_id"] = "\(tid)"
+            }
+        }
+        return ctx
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             verificationToolbar
@@ -48,9 +72,11 @@ struct ReviewVerificationSprintView: View {
             if let persistenceError = session.persistenceErrorMessage, !persistenceError.isEmpty {
                 DSInlineBanner(persistenceError, icon: .warning, style: .bar) {
                     if session.pendingSpokenDraft != nil && !session.isSavingSpokenDraft {
-                        DSTextButton("重试保存") { session.savePendingSpokenDraftAndAdvance(isRetry: true) }
+                        DSTextButton("重试保存") { session.savePendingSpokenDraftAndAdvance(isRetry: true, trigger: "button") }
+                            .obsControlId("verification.error_banner.retry_save")
                     }
                     DSTextButton("关闭", muted: true) { session.dismissPersistenceError() }
+                        .obsControlId("verification.error_banner.dismiss")
                 }
             }
 
@@ -61,6 +87,8 @@ struct ReviewVerificationSprintView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(DS.Color.canvas)
         }
+        .obsScreen("review.verification")
+        .obsEntityContext(verificationEntityContext)
         .background(DS.Color.canvas)
         .background(
             VerificationKeyEventMonitor(
@@ -162,6 +190,7 @@ struct ReviewVerificationSprintView: View {
                 secondary: SprintStateAction("重测") { session.startRetest() },
                 primary: SprintStateAction("返回复盘", action: exitVerification)
             )
+            .obsEntityContext(verificationEntityContext.merging(["stage": "already_all_passed"]) { _, new in new })
 
         case .awaitingAgyReview(let totalCount, let passedCount, let submittedCount):
             SprintStateStage(
@@ -186,6 +215,7 @@ struct ReviewVerificationSprintView: View {
                 secondary: SprintStateAction("重录待评题") { session.startRerecordUnpassed() },
                 primary: SprintStateAction("返回复盘", action: exitVerification)
             )
+            .obsEntityContext(verificationEntityContext.merging(["stage": "awaiting_agy_review"]) { _, new in new })
 
         case .active:
             activeStageCanvas.transition(.opacity)
@@ -209,9 +239,9 @@ struct ReviewVerificationSprintView: View {
                             isLastQueueItem: session.isLastQueueItem,
                             audioController: session.audioController,
                             focusedBlankIndex: $focusedBlankIndex,
-                            onSubmit: submitCloze,
+                            onSubmit: { submitCloze(trigger: "button") },
                             onAdvance: { session.advanceToNext() },
-                            onReplayAudio: { session.replayListeningSlice() }
+                            onReplayAudio: { session.replayListeningSlice(trigger: "retry_button") }
                         )
                     } else if let spokenPayload = entry.drill.spokenPayload,
                               let recorder = session.audioRecorder {
@@ -226,13 +256,13 @@ struct ReviewVerificationSprintView: View {
                             tooShortMessage: session.spokenTooShortMessage,
                             recorder: recorder,
                             audioController: session.audioController,
-                            onToggleQuestionAudio: { session.toggleSpeakingQuestionAudio() },
-                            onTogglePreviousUserAudio: { session.toggleSpeakingPreviousUserAudio() },
-                            onToggleDraftAudio: { session.toggleSpeakingDraftAudio() },
+                            onToggleQuestionAudio: { session.toggleSpeakingQuestionAudio(trigger: "play_button") },
+                            onTogglePreviousUserAudio: { session.toggleSpeakingPreviousUserAudio(trigger: "play_button") },
+                            onToggleDraftAudio: { session.toggleSpeakingDraftAudio(trigger: "play_button") },
                             onToggleRecordingClick: handleSpokenRecordButtonClick,
                             onCancelRecording: {
                                 clearHoldToSpeakState()
-                                session.cancelSpokenRecording()
+                                session.cancelSpokenRecording(trigger: "button")
                             },
                             onRerecordDraft: {
                                 clearHoldToSpeakState()
@@ -240,7 +270,7 @@ struct ReviewVerificationSprintView: View {
                             },
                             onSaveDraft: {
                                 clearHoldToSpeakState()
-                                session.savePendingSpokenDraftAndAdvance()
+                                session.savePendingSpokenDraftAndAdvance(trigger: "button")
                             }
                         )
                     }
@@ -281,6 +311,7 @@ struct ReviewVerificationSprintView: View {
                 },
                 primary: SprintStateAction("返回复盘", action: exitVerification)
             )
+            .obsEntityContext(verificationEntityContext.merging(["stage": "summary_speaking"]) { _, new in new })
         } else {
             SprintStateStage(
                 icon: .tickCircle,
@@ -310,6 +341,7 @@ struct ReviewVerificationSprintView: View {
                 secondary: SprintStateAction("重测") { session.startRetest() },
                 primary: SprintStateAction("返回复盘", action: exitVerification)
             )
+            .obsEntityContext(verificationEntityContext.merging(["stage": "summary_cloze"]) { _, new in new })
         }
     }
 
@@ -318,10 +350,10 @@ struct ReviewVerificationSprintView: View {
         return nil
     }
 
-    private func submitCloze() {
+    private func submitCloze(trigger: String = "button") {
         guard session.canSubmitCloze else { return }
         clearBlankFocus()
-        session.submitCloze()
+        session.submitCloze(trigger: trigger)
     }
 
     private func clearHoldToSpeakState() {
@@ -337,9 +369,9 @@ struct ReviewVerificationSprintView: View {
         guard let recorder = session.audioRecorder, !session.isSavingSpokenDraft else { return }
         clearHoldToSpeakState()
         if recorder.isRecording {
-            session.finishSpokenRecording()
+            session.finishSpokenRecording(trigger: "button")
         } else if recorder.state.canStartRecording {
-            session.beginSpokenRecording(autoStartAfterPermission: true)
+            session.beginSpokenRecording(autoStartAfterPermission: true, trigger: "button")
         }
     }
 
@@ -388,7 +420,7 @@ struct ReviewVerificationSprintView: View {
         }
     }
 
-    private func handleClozeConfirmShortcut(for payload: ClozeDrillPayload) {
+    private func handleClozeConfirmShortcut(for payload: ClozeDrillPayload, event: NSEvent) {
         switch ClozeKeyboardRouting.resolveConfirm(
             blankIndices: payload.blanks.map(\.index),
             inputs: session.clozeInputs,
@@ -396,9 +428,21 @@ struct ReviewVerificationSprintView: View {
         ) {
         case .focusBlank(let targetIndex):
             focusedBlankIndex = targetIndex
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "verification.cloze_focus_next_blank",
+                surface: "review.verification",
+                event: event,
+                meta: verificationEntityContext
+            )
         case .submit:
             if session.canSubmitCloze {
-                submitCloze()
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "verification.cloze_submit",
+                    surface: "review.verification",
+                    event: event,
+                    meta: verificationEntityContext
+                )
+                submitCloze(trigger: "hotkey")
             }
         case nil:
             break
@@ -414,10 +458,22 @@ struct ReviewVerificationSprintView: View {
 
         if prefs.matchesCancel(event, isTextInputFocused: isTextFocused) {
             if session.audioRecorder?.isRecording == true {
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "verification.cancel_recording",
+                    surface: "review.verification",
+                    event: event,
+                    meta: verificationEntityContext
+                )
                 clearHoldToSpeakState()
-                session.cancelSpokenRecording()
+                session.cancelSpokenRecording(trigger: "hotkey")
                 return true
             }
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "verification.exit",
+                surface: "review.verification",
+                event: event,
+                meta: verificationEntityContext
+            )
             exitVerification()
             return true
         }
@@ -425,7 +481,15 @@ struct ReviewVerificationSprintView: View {
         switch session.phase {
         case .summary, .awaitingAgyReview:
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
-                if !event.isARepeat { exitVerification() }
+                if !event.isARepeat {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "verification.summary_exit",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
+                    exitVerification()
+                }
                 return true
             }
             return false
@@ -439,19 +503,31 @@ struct ReviewVerificationSprintView: View {
             if cloze.stimulus.kind == .audioClip
                 && prefs.matchesReplayAudio(event, isTextInputFocused: isTextFocused)
             {
-                session.replayListeningSlice()
+                WindowKeyDownMonitor.recordHandledShortcut(
+                    actionId: "verification.cloze_replay_audio",
+                    surface: "review.verification",
+                    event: event,
+                    meta: verificationEntityContext
+                )
+                session.replayListeningSlice(trigger: "hotkey")
                 return true
             }
 
             if session.stepEvaluation == nil {
                 let blankSwitch = prefs.matchesBlankSwitch(event, isTextInputFocused: isTextFocused)
                 if blankSwitch.matched && cloze.blanks.count > 1 {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: blankSwitch.backward ? "verification.cloze_prev_blank" : "verification.cloze_next_blank",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
                     cycleClozeBlankFocus(backward: blankSwitch.backward)
                     return true
                 }
                 if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: isTextFocused) {
                     if !event.isARepeat {
-                        handleClozeConfirmShortcut(for: cloze)
+                        handleClozeConfirmShortcut(for: cloze, event: event)
                     }
                     return true
                 }
@@ -461,7 +537,15 @@ struct ReviewVerificationSprintView: View {
             if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false)
                 || prefs.matchesSecondarySpaceAdvance(event, in: .verificationCloze)
             {
-                if !event.isARepeat { session.advanceToNext() }
+                if !event.isARepeat {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "verification.cloze_advance",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
+                    session.advanceToNext()
+                }
                 return true
             }
             return false
@@ -472,13 +556,29 @@ struct ReviewVerificationSprintView: View {
             if entry.drill.questionAudioURL != nil
                 && prefs.matchesReplayAudio(event, isTextInputFocused: false)
             {
-                if !event.isARepeat { session.toggleSpeakingQuestionAudio() }
+                if !event.isARepeat {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "verification.spoken_replay_question",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
+                    session.toggleSpeakingQuestionAudio(trigger: "hotkey")
+                }
                 return true
             }
 
             if session.pendingSpokenDraft != nil {
                 if prefs.matchesConfirmOrAdvance(event, isTextInputFocused: false) {
-                    if !event.isARepeat { session.savePendingSpokenDraftAndAdvance() }
+                    if !event.isARepeat {
+                        WindowKeyDownMonitor.recordHandledShortcut(
+                            actionId: "verification.spoken_save_draft",
+                            surface: "review.verification",
+                            event: event,
+                            meta: verificationEntityContext
+                        )
+                        session.savePendingSpokenDraftAndAdvance(trigger: "hotkey")
+                    }
                     return true
                 }
                 return false
@@ -488,15 +588,27 @@ struct ReviewVerificationSprintView: View {
                 if event.isARepeat { return true }
                 guard let recorder = session.audioRecorder else { return true }
                 if recorder.isRecording {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "verification.spoken_stop_recording",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
                     clearHoldToSpeakState()
-                    session.finishSpokenRecording()
+                    session.finishSpokenRecording(trigger: "space_toggle")
                 } else if recorder.state.canStartRecording {
+                    WindowKeyDownMonitor.recordHandledShortcut(
+                        actionId: "verification.spoken_start_recording",
+                        surface: "review.verification",
+                        event: event,
+                        meta: verificationEntityContext
+                    )
                     let code = WorkbenchPreferencesStore.normalizedKeyCode(from: event)
                     clearHoldToSpeakState()
                     heldSpeakKeyCode = code
                     speakKeyDownUptime = ProcessInfo.processInfo.systemUptime
                     speakKeyStartedRecording = true
-                    session.beginSpokenRecording(autoStartAfterPermission: false)
+                    session.beginSpokenRecording(autoStartAfterPermission: false, trigger: "space_hold")
                     let delayNs = UInt64(Self.smartSpaceHoldThresholdSec * 1_000_000_000)
                     holdIndicatorTask = Task { @MainActor in
                         try? await Task.sleep(nanoseconds: delayNs)
@@ -525,7 +637,13 @@ struct ReviewVerificationSprintView: View {
            heldDuration >= Self.smartSpaceHoldThresholdSec,
            session.audioRecorder?.isRecording == true
         {
-            session.finishSpokenRecording()
+            WindowKeyDownMonitor.recordHandledShortcut(
+                actionId: "verification.spoken_release_stop_recording",
+                surface: "review.verification",
+                event: event,
+                meta: verificationEntityContext
+            )
+            session.finishSpokenRecording(trigger: "space_release")
         }
         return true
     }

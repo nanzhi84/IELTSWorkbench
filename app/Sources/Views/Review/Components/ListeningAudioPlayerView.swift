@@ -33,12 +33,15 @@ final class ListeningAudioController: ObservableObject {
     private let missingFileErrorMessage: String?
 
     private let engine = LocalAudioPlaybackEngine()
+    let telemetryTracker = AudioPlaybackTelemetryTracker()
 
     var timeState: AudioPlaybackTimeState { engine.timeState }
     var wholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
     var currentTime: Double { engine.currentTime }
     var onCurrentTimeChanged: ((Double) -> Void)?
-    var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)?
+    var onAudioPlaySpanCompleted: ((ObsAudioPlaySpanDraft) -> Void)? {
+        didSet { telemetryTracker.onPlaySpanCompleted = onAudioPlaySpanCompleted }
+    }
     var onPartSwitched: ((_ fromPart: Int, _ toPart: Int, _ trigger: String) -> Void)?
     var onAudioError: ((_ code: String, _ message: String) -> Void)?
     var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
@@ -58,36 +61,42 @@ final class ListeningAudioController: ObservableObject {
                 playbackRate = normalized
                 return
             }
-            let rateChanged = abs(normalized - lastAppliedRate) > 0.001
+            let previousRate = lastAppliedRate
+            let rateChanged = abs(normalized - previousRate) > 0.001
+            let trigger = pendingRateChangeTrigger
+            pendingRateChangeTrigger = "speed_menu"
+            let suppressTelemetry = suppressNextRateTelemetry
+            suppressNextRateTelemetry = false
             lastAppliedRate = normalized
             LocalAudioPlaybackEngine.persistRate(normalized, defaultsKey: rateDefaultsKey)
-            guard isPlaying else { return }
-            if rateChanged {
+            if rateChanged && !suppressTelemetry {
                 let splitPos = resolvedPlaybackPositionSeconds()
-                flushActiveSpan(endSec: splitPos)
-                player?.rate = normalized
-                openActiveSpan(at: splitPos, trigger: "rate_change")
-            } else {
+                if isPlaying {
+                    flushActiveSpan(endSec: splitPos, endReason: "rate_change")
+                }
+                telemetryTracker.recordRateChange(
+                    fromRate: previousRate, toRate: normalized, at: splitPos,
+                    wasPlaying: isPlaying, trigger: trigger, manageSpans: false
+                )
+                if isPlaying {
+                    player?.rate = normalized
+                    openActiveSpan(at: splitPos, trigger: "rate_change")
+                }
+            } else if isPlaying {
                 player?.rate = normalized
             }
         }
     }
 
-    private struct ActiveAudioSpan {
-        let logId: Int64
-        let partIndex: Int
-        let startSec: Double
-        let playbackRate: Double
-        let trigger: String
-    }
-
     private var player: AVPlayer? { engine.player }
     private var cleanupBox: LocalAudioPlayerCleanupBox { engine.cleanupBox }
     private var activeLogId: Int64?
-    private var spanTriggerPrefix: String?
+    private var isCustomTrackContext = false
     private var loadStartNs: UInt64?
-    private var activeSpan: ActiveAudioSpan?
     private var pendingPlayTrigger = ObsAudioTrigger.playButton.rawValue
+    private var pendingRateChangeTrigger = "speed_menu"
+    private var suppressNextRateTelemetry = false
+    private var nextSpanEndReason = "pause"
     private var lastAppliedRate: Float = 1.0
     private(set) var configuredParts: [AudioPartSegment] = [] {
         didSet {
@@ -99,7 +108,7 @@ final class ListeningAudioController: ObservableObject {
     }
     private(set) var usesCombinedSingleFile = false
     private var cachedTimedParts: [(Int, Double)] = []
-    private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String)?
+    private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String, emitSeekEvent: Bool)?
     private var pendingPlayAfterReady = false
 
     init(
@@ -113,9 +122,14 @@ final class ListeningAudioController: ObservableObject {
         let initialRate = LocalAudioPlaybackEngine.loadPersistedRate(defaultsKey: rateDefaultsKey, supportedRates: supportedRates)
         lastAppliedRate = initialRate
         playbackRate = initialRate
-        let lifecycleToken = ObservabilityLifecycleBridge.shared.register(onTerminate: { [weak self] in
-            self?.flushActiveSpanForTermination()
-        })
+        let lifecycleToken = ObservabilityLifecycleBridge.shared.register(
+            onResignActive: { [weak self] in
+                self?.flushActiveSpanForResignActive()
+            },
+            onTerminate: { [weak self] in
+                self?.flushActiveSpanForTermination()
+            }
+        )
         cleanupBox.onMainDeinit = { ObservabilityLifecycleBridge.shared.unregister(lifecycleToken) }
     }
 
@@ -123,31 +137,82 @@ final class ListeningAudioController: ObservableObject {
         segment.localAudioURL ?? configuredParts.compactMap(\.localAudioURL).first
     }
 
-    func setObservabilityContext(logId: Int64?, part: Int = 1, triggerPrefix: String? = nil) {
-        if activeLogId != logId { flushActiveSpan() }
-        activeLogId = logId
-        activePart = part
-        spanTriggerPrefix = triggerPrefix
+    func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+        telemetryTracker.attachRecorder(recorder)
+    }
+
+    func setTrackContext(
+        _ context: AudioTrackContext?,
+        endReason: String = "track_switch",
+        emitTrackSwitch: Bool = false,
+        trigger: String = "track_switch"
+    ) {
+        isCustomTrackContext = context != nil
+        activeLogId = context?.legacyLogId
+        if let part = context?.partIndex { activePart = part }
+        telemetryTracker.setContext(
+            context,
+            currentPositionSec: resolvedPlaybackPositionSeconds(),
+            wasPlaying: isPlaying,
+            endReason: endReason,
+            emitTrackSwitch: emitTrackSwitch,
+            trigger: trigger
+        )
     }
 
     func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
-        spanTriggerPrefix = nil
-        if activeLogId != logId {
-            flushActiveSpan()
-            activeLogId = logId
-        }
+        isCustomTrackContext = false
+        let previousLogId = activeLogId
+        activeLogId = logId
         let sorted = parts.sortedByKeyIfNeeded(\.part)
         if configuredParts != sorted { configuredParts = sorted }
         guard let chosen = initialPart.flatMap({ p in sorted.first { $0.part == p } })
             ?? sorted.first(where: { $0.part == activePart }) ?? sorted.first else {
-            cleanup()
+            cleanup(endReason: "reconfigure_empty")
             return
         }
-        load(localURL: targetAudioURL(for: chosen), part: chosen.part)
+        let targetURL = targetAudioURL(for: chosen)
+        if let logId {
+            let switchedLog = previousLogId != nil && previousLogId != logId
+            let ctx = AudioTrackContext(
+                skill: "listening",
+                entityType: "practice_log",
+                entityId: logId,
+                legacyLogId: logId,
+                partIndex: chosen.part,
+                barSurface: "listening_main_bar",
+                trackKind: "listening_part",
+                audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
+                trackDurationSec: (loadedURL == targetURL ? duration.positiveFiniteDuration : nil)
+            )
+            telemetryTracker.setContext(
+                ctx,
+                currentPositionSec: resolvedPlaybackPositionSeconds(),
+                wasPlaying: isPlaying,
+                endReason: switchedLog ? "track_switch" : "reconfigure",
+                emitTrackSwitch: switchedLog,
+                trigger: "configure"
+            )
+        } else {
+            telemetryTracker.setContext(
+                nil,
+                currentPositionSec: resolvedPlaybackPositionSeconds(),
+                wasPlaying: isPlaying,
+                endReason: "cleanup"
+            )
+        }
+        load(localURL: targetURL, part: chosen.part)
     }
 
     func load(localURL: URL?, part: Int = 1) {
         if activePart != part { activePart = part }
+        telemetryTracker.updatePartIndex(part)
+        if !isCustomTrackContext {
+            let normalizedPath = AudioTrackContext.normalizedAudioPath(from: localURL)
+            if !normalizedPath.isEmpty { telemetryTracker.updateAudioLocalPath(normalizedPath) }
+        } else if (telemetryTracker.context?.audioLocalPath.isEmpty ?? false), let localURL {
+            telemetryTracker.updateAudioLocalPath(AudioTrackContext.normalizedAudioPath(from: localURL))
+        }
         let url: URL
         switch LocalAudioPlaybackEngine.validateLocalFile(localURL) {
         case .valid(let validated): url = validated
@@ -155,35 +220,56 @@ final class ListeningAudioController: ObservableObject {
             if let msg = missingFileErrorMessage {
                 let name = localURL?.lastPathComponent ?? "nil"
                 ObsLog.ui.warning("Local audio file missing (\(name, privacy: .public)): \(msg, privacy: .public)")
+                telemetryTracker.recordLoadError(
+                    code: "audio_file_missing", message: "\(msg) (\(name))",
+                    at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying
+                )
                 onAudioError?("audio_file_missing", "\(msg) (\(name))")
             }
             return failLoad(loadedURL: missingFileErrorMessage != nil ? localURL : nil, errorMessage: missingFileErrorMessage)
         case .emptyOrDirectory(let message):
             let name = localURL?.lastPathComponent ?? "nil"
             ObsLog.ui.error("Local audio file empty/dir (\(name, privacy: .public)): \(message, privacy: .public)")
+            telemetryTracker.recordLoadError(
+                code: "audio_file_empty", message: "\(message) (\(name))",
+                at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying
+            )
             onAudioError?("audio_file_empty", "\(message) (\(name))")
             return failLoad(loadedURL: localURL, errorMessage: message)
         case .unreadable(let message):
             let name = localURL?.lastPathComponent ?? "nil"
             ObsLog.ui.error("Local audio file unreadable (\(name, privacy: .public)): \(message, privacy: .public)")
+            telemetryTracker.recordLoadError(
+                code: "audio_file_unreadable", message: "\(message) (\(name))",
+                at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying
+            )
             onAudioError?("audio_file_unreadable", "\(message) (\(name))")
             return failLoad(loadedURL: localURL, errorMessage: message)
         }
         if loadedURL == url, player != nil, (isReady || isLoading), loadErrorMessage == nil { return }
 
-        teardownPlayer()
+        teardownPlayer(endReason: "track_switch")
         loadStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let session = engine.preparePlayer(for: url)
         resetPlaybackState(loadedURL: url, isLoading: true, errorMessage: nil)
         attachObservers(to: session.player, item: session.item, generation: session.generation)
         engine.startDurationValidation(
             for: session, isStillCurrent: { [weak self] in self?.loadedURL == url },
-            onDurationLoaded: { [weak self] in self?.duration = $0 },
+            onDurationLoaded: { [weak self] dur in
+                self?.duration = dur
+                self?.telemetryTracker.updateDuration(dur)
+            },
             onUnplayable: { [weak self] msg in
-                self?.flushActiveSpan(endSec: self?.resolvedPlaybackPositionSeconds())
-                self?.loadStartNs = nil
-                self?.markFailed(msg)
-                self?.onAudioError?("audio_unplayable", "\(msg) (\(url.lastPathComponent))")
+                guard let self else { return }
+                let pos = self.resolvedPlaybackPositionSeconds()
+                let wasPlaying = self.isPlaying
+                self.loadStartNs = nil
+                self.markFailed(msg)
+                self.telemetryTracker.recordLoadError(
+                    code: "audio_unplayable", message: "\(msg) (\(url.lastPathComponent))",
+                    at: pos, wasPlaying: wasPlaying
+                )
+                self.onAudioError?("audio_unplayable", "\(msg) (\(url.lastPathComponent))")
             },
             onDecodeError: { [weak self] msg in
                 guard let self, !self.isReady && self.loadErrorMessage == nil else { return }
@@ -192,25 +278,62 @@ final class ListeningAudioController: ObservableObject {
                 self.loadErrorMessage = msg
             },
             onDecodeFailureDetail: { [weak self] detail, _ in
-                self?.onAudioError?("audio_decode_failed", "\(url.lastPathComponent): \(detail)")
+                guard let self else { return }
+                self.telemetryTracker.recordLoadError(
+                    code: "audio_decode_failed", message: "\(url.lastPathComponent): \(detail)",
+                    at: self.resolvedPlaybackPositionSeconds(), wasPlaying: self.isPlaying
+                )
+                self.onAudioError?("audio_decode_failed", "\(url.lastPathComponent): \(detail)")
             }
         )
     }
 
     private func failLoad(loadedURL: URL?, errorMessage: String?) {
-        teardownPlayer()
+        teardownPlayer(endReason: "error")
         resetPlaybackState(loadedURL: loadedURL, errorMessage: errorMessage)
     }
 
     func selectPart(_ part: Int, autoPlay: Bool = false, trigger: String = "tab") {
-        flushActiveSpan()
+        let fromPos = resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
         let previousPart = activePart
         activePart = part
-        if previousPart != part { onPartSwitched?(previousPart, part, trigger) }
-        guard let segment = configuredParts.first(where: { $0.part == part }) else { return }
+        if previousPart != part {
+            telemetryTracker.flushSpan(endSec: fromPos, endReason: "part_switch")
+            onPartSwitched?(previousPart, part, trigger)
+        }
+        guard let segment = configuredParts.first(where: { $0.part == part }) else {
+            telemetryTracker.updatePartIndex(part)
+            return
+        }
         let targetURL = targetAudioURL(for: segment)
         let isSameFile = targetURL != nil && targetURL == loadedURL && player != nil && loadErrorMessage == nil
-        if !isSameFile { load(localURL: targetURL, part: part) }
+        if !isSameFile {
+            if !isCustomTrackContext, let logId = activeLogId {
+                let nextCtx = AudioTrackContext(
+                    skill: "listening",
+                    entityType: "practice_log",
+                    entityId: logId,
+                    legacyLogId: logId,
+                    partIndex: part,
+                    barSurface: "listening_main_bar",
+                    trackKind: "listening_part",
+                    audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
+                    trackDurationSec: nil
+                )
+                telemetryTracker.setContext(
+                    nextCtx,
+                    currentPositionSec: fromPos,
+                    wasPlaying: wasPlaying,
+                    endReason: "part_switch",
+                    emitTrackSwitch: previousPart != part,
+                    trigger: trigger
+                )
+            }
+            load(localURL: targetURL, part: part)
+        } else {
+            telemetryTracker.updatePartIndex(part)
+        }
         if let start = segment.startSec, start.isFinite, (isSameFile || start > 0) {
             seek(to: start, autoPlay: autoPlay, trigger: trigger)
         } else if autoPlay {
@@ -225,56 +348,112 @@ final class ListeningAudioController: ObservableObject {
             return
         }
         guard isReady, let player else { return }
-        if duration > 0 && currentTime >= duration - 0.15 {
-            flushActiveSpan(endSec: duration)
+        let fromPos = resolvedPlaybackPositionSeconds()
+        if duration > 0 && fromPos >= duration - 0.15 {
+            telemetryTracker.flushSpan(endSec: duration, endReason: "replay_from_end")
             player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
             setCurrentTime(0)
             syncActivePartForCurrentTime(0, fromPlaybackTick: false)
-        } else if activeSpan != nil {
-            flushActiveSpan()
+            player.playImmediately(atRate: playbackRate)
+            isPlaying = true
+            telemetryTracker.recordPlayStarted(
+                fromSec: fromPos, toSec: 0, playbackRate: playbackRate,
+                trigger: trigger, actionOverride: .replayFromEnd
+            )
+            return
         }
         player.playImmediately(atRate: playbackRate)
         isPlaying = true
-        openActiveSpan(at: currentTime, trigger: trigger)
+        telemetryTracker.recordPlayStarted(
+            fromSec: fromPos, toSec: fromPos, playbackRate: playbackRate, trigger: trigger
+        )
     }
 
-    func pause() {
+    func pause(trigger: String = ObsAudioTrigger.playButton.rawValue, endReason: String = "pause") {
+        let wasPlaying = isPlaying
+        let pos = resolvedPlaybackPositionSeconds()
+        nextSpanEndReason = endReason
         flushActiveSpan()
-        cancelPendingScrub()
+        if telemetryTracker.isScrubActive {
+            telemetryTracker.recordScrubCancel(at: pos, wasPlaying: wasPlaying)
+        }
+        engine.cancelPendingScrub()
         engine.cancelPendingSeek()
         pendingPlayAfterReady = false
         pendingSeekAfterReady = nil
         player?.pause()
         isPlaying = false
+        if wasPlaying {
+            telemetryTracker.recordPause(at: pos, wasPlaying: wasPlaying, trigger: trigger, endReason: endReason)
+        }
     }
 
     func togglePlayPause(trigger: String = ObsAudioTrigger.playButton.rawValue) {
-        if isPlaying { pause() } else { play(trigger: trigger) }
+        if isPlaying { pause(trigger: trigger, endReason: "pause") } else { play(trigger: trigger) }
+    }
+
+    func beginScrub(at seconds: Double? = nil) {
+        guard isReady, player != nil else { return }
+        let startSec = seconds.flatMap { $0.isFinite ? clamped($0) : nil } ?? resolvedPlaybackPositionSeconds()
+        telemetryTracker.recordScrubStart(at: startSec, wasPlaying: isPlaying, trigger: "scrubber")
     }
 
     func scrubPreview(to seconds: Double) {
         guard isReady, seconds.isFinite, player != nil else { return }
-        if engine.pendingScrubTargetSeconds == nil { flushActiveSpan() }
+        if engine.pendingScrubTargetSeconds == nil {
+            nextSpanEndReason = "scrub"
+            flushActiveSpan()
+            if !telemetryTracker.isScrubActive {
+                telemetryTracker.recordScrubStart(at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying, trigger: "scrubber")
+            }
+        }
         let clamped = clamped(seconds)
         setCurrentTime(clamped)
         syncActivePartForCurrentTime(clamped, fromPlaybackTick: false)
         engine.scheduleThrottledScrubSeek(to: clamped, toleranceSeconds: 0.15)
     }
 
-    func commitScrub(to seconds: Double) {
-        cancelPendingScrub()
-        seek(to: seconds, autoPlay: nil, trigger: "scrub")
+    func commitScrub(to seconds: Double, trigger: String = "scrubber") {
+        let fromPos = resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
+        engine.cancelPendingScrub()
+        guard seconds.isFinite else { return }
+        let target = clamped(seconds)
+        telemetryTracker.recordScrubCommit(fromSec: fromPos, toSec: target, wasPlaying: wasPlaying, trigger: trigger)
+        seek(to: target, autoPlay: nil, trigger: "scrub", emitSeekEvent: false)
     }
 
-    func cancelPendingScrub() { engine.cancelPendingScrub() }
+    func cancelPendingScrub(recordEvent: Bool = true) {
+        if recordEvent {
+            telemetryTracker.recordScrubCancel(at: resolvedPlaybackPositionSeconds(), wasPlaying: isPlaying)
+        }
+        engine.cancelPendingScrub()
+    }
 
-    func seek(to seconds: Double, autoPlay: Bool? = nil, trigger: String = ObsAudioTrigger.seek.rawValue) {
+    func seek(
+        to seconds: Double,
+        autoPlay: Bool? = nil,
+        trigger: String = ObsAudioTrigger.seek.rawValue,
+        emitSeekEvent: Bool = true,
+        eventAction: ObsAudioEventAction = .seek,
+        eventMeta: [String: String]? = nil
+    ) {
+        let fromPos = engine.isSeeking ? currentTime : resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
+        nextSpanEndReason = eventAction == .seek ? trigger : eventAction.rawValue
         flushActiveSpan()
-        cancelPendingScrub()
+        engine.cancelPendingScrub()
         guard seconds.isFinite else { return }
+        let targetForEvent = isReady ? clamped(seconds) : max(0, seconds)
+        if emitSeekEvent {
+            telemetryTracker.recordSeek(
+                fromSec: fromPos, toSec: targetForEvent, wasPlaying: wasPlaying,
+                trigger: trigger, action: eventAction, meta: eventMeta
+            )
+        }
         if isLoading && !isReady && player != nil {
             let safe = max(0, seconds)
-            pendingSeekAfterReady = (safe, autoPlay, trigger)
+            pendingSeekAfterReady = (safe, autoPlay, trigger, false)
             setCurrentTime(safe)
             syncActivePartForCurrentTime(safe, fromPlaybackTick: false)
             return
@@ -285,8 +464,19 @@ final class ListeningAudioController: ObservableObject {
         syncActivePartForCurrentTime(clamped, fromPlaybackTick: false)
         engine.performExactSeek(to: clamped) { [weak self] in
             guard let self else { return }
-            if let autoPlay { if autoPlay { self.play(trigger: trigger) } else { self.pause() } }
-            else if self.isPlaying {
+            if let autoPlay {
+                if autoPlay {
+                    if wasPlaying {
+                        self.player?.playImmediately(atRate: self.playbackRate)
+                        self.isPlaying = true
+                        self.openActiveSpan(at: clamped, trigger: trigger)
+                    } else {
+                        self.play(trigger: trigger)
+                    }
+                } else {
+                    self.pause(trigger: trigger, endReason: "seek")
+                }
+            } else if self.isPlaying {
                 self.player?.rate = self.playbackRate
                 self.openActiveSpan(at: clamped, trigger: trigger)
             }
@@ -294,37 +484,108 @@ final class ListeningAudioController: ObservableObject {
     }
 
     func skip(by delta: Double, trigger: String = "skip") {
-        if delta.isFinite { seek(to: currentTime + delta, autoPlay: nil, trigger: trigger) }
+        guard delta.isFinite else { return }
+        let fromPos = engine.isSeeking ? currentTime : resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
+        let target = clamped(fromPos + delta)
+        let actionRaw = delta < 0 ? ObsAudioEventAction.skipBackward.rawValue : ObsAudioEventAction.skipForward.rawValue
+        telemetryTracker.recordSkip(
+            fromSec: fromPos, toSec: target, requestedDelta: delta,
+            wasPlaying: wasPlaying, trigger: trigger
+        )
+        seek(to: target, autoPlay: nil, trigger: actionRaw, emitSeekEvent: false)
     }
 
-    func playFrom(part: Int, seconds: Double, leadIn: Double = 3.0, trigger: String = ObsAudioTrigger.replay.rawValue) {
+    func playFrom(
+        part: Int,
+        seconds: Double,
+        leadIn: Double = 3.0,
+        trigger: String = ObsAudioTrigger.replay.rawValue,
+        markerQNum: Int? = nil
+    ) {
         guard seconds.isFinite else { return }
-        flushActiveSpan()
+        let fromPos = resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
         let previousPart = activePart
         if let segment = configuredParts.first(where: { $0.part == part }),
            let targetURL = targetAudioURL(for: segment), targetURL != loadedURL || loadErrorMessage != nil {
+            if !isCustomTrackContext, let logId = activeLogId {
+                let nextCtx = AudioTrackContext(
+                    skill: "listening",
+                    entityType: "practice_log",
+                    entityId: logId,
+                    legacyLogId: logId,
+                    partIndex: part,
+                    barSurface: "listening_main_bar",
+                    trackKind: "listening_part",
+                    audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
+                    trackDurationSec: nil
+                )
+                telemetryTracker.setContext(
+                    nextCtx,
+                    currentPositionSec: fromPos,
+                    wasPlaying: wasPlaying,
+                    endReason: "part_switch",
+                    emitTrackSwitch: previousPart != part,
+                    trigger: trigger
+                )
+            }
             load(localURL: targetURL, part: part)
         } else {
             activePart = part
+            telemetryTracker.updatePartIndex(part)
         }
         if previousPart != part { onPartSwitched?(previousPart, part, trigger == "marker_tick" ? "marker" : "question") }
-        seek(to: max(0, seconds - (leadIn.isFinite ? max(0, leadIn) : 3.0)), autoPlay: true, trigger: trigger)
+        let targetSec = max(0, seconds - (leadIn.isFinite ? max(0, leadIn) : 3.0))
+        let eventAction: ObsAudioEventAction = trigger == "marker_tick" ? .markerClick : .seek
+        var meta: [String: String] = ["part": "\(part)"]
+        if let markerQNum { meta["q_num"] = "\(markerQNum)" }
+        seek(
+            to: targetSec, autoPlay: true, trigger: trigger,
+            emitSeekEvent: true, eventAction: eventAction, eventMeta: meta
+        )
     }
 
-    func flushActiveSpanForTermination() { flushActiveSpan() }
-    func setPlaybackRate(_ rate: Float) { playbackRate = LocalAudioPlaybackEngine.closestRate(rate, in: allowedRates) }
+    func flushActiveSpanForResignActive() {
+        telemetryTracker.flushForLifecycle(
+            at: resolvedPlaybackPositionSeconds(),
+            isStillPlaying: isPlaying,
+            playbackRate: playbackRate,
+            endReason: "resign_active"
+        )
+    }
 
-    func retryLoad() {
+    func flushActiveSpanForTermination() {
+        telemetryTracker.flushForLifecycle(
+            at: resolvedPlaybackPositionSeconds(),
+            isStillPlaying: false,
+            playbackRate: playbackRate,
+            endReason: "app_terminate"
+        )
+    }
+
+    func setPlaybackRate(_ rate: Float, trigger: String = "speed_menu", suppressTelemetry: Bool = false) {
+        pendingRateChangeTrigger = trigger
+        suppressNextRateTelemetry = suppressTelemetry
+        playbackRate = LocalAudioPlaybackEngine.closestRate(rate, in: allowedRates)
+    }
+
+    func retryLoad(trigger: String = "retry_button") {
         let targetURL = configuredParts.first(where: { $0.part == activePart }).flatMap(targetAudioURL(for:)) ?? loadedURL
         guard targetURL != nil else { return }
-        onAudioRetry?(loadErrorMessage ?? "audio_retry")
+        let prevError = loadErrorMessage ?? "audio_retry"
+        telemetryTracker.recordRetry(at: resolvedPlaybackPositionSeconds(), previousError: prevError, trigger: trigger)
+        onAudioRetry?(prevError)
         load(localURL: targetURL, part: activePart)
     }
 
-    func cleanup() {
-        teardownPlayer()
+    func cleanup(endReason: String = "view_disappear", emitStopIfPlaying: Bool = true) {
+        let pos = resolvedPlaybackPositionSeconds()
+        let wasPlaying = isPlaying
+        teardownPlayer(endReason: endReason, emitStopIfPlaying: emitStopIfPlaying && wasPlaying)
+        telemetryTracker.reset(endSec: pos, endReason: endReason)
         activeLogId = nil
-        spanTriggerPrefix = nil
+        isCustomTrackContext = false
         loadStartNs = nil
         configuredParts = []
         resetPlaybackState(loadedURL: nil, errorMessage: nil)
@@ -367,11 +628,17 @@ final class ListeningAudioController: ObservableObject {
                     if let url = self.loadedURL { self.onAudioLoaded?(loadMs, url) }
                 }
                 if !self.isReady { self.isReady = true }
-                if self.duration <= 0, let dur = self.engine.resolveItemDuration() { self.duration = dur }
+                if self.duration <= 0, let dur = self.engine.resolveItemDuration() {
+                    self.duration = dur
+                    self.telemetryTracker.updateDuration(dur)
+                }
                 if let pendingSeek = self.pendingSeekAfterReady {
                     self.pendingSeekAfterReady = nil
                     self.pendingPlayAfterReady = false
-                    self.seek(to: pendingSeek.seconds, autoPlay: pendingSeek.autoPlay, trigger: pendingSeek.trigger)
+                    self.seek(
+                        to: pendingSeek.seconds, autoPlay: pendingSeek.autoPlay,
+                        trigger: pendingSeek.trigger, emitSeekEvent: pendingSeek.emitSeekEvent
+                    )
                 } else if self.pendingPlayAfterReady {
                     let trigger = self.pendingPlayTrigger
                     self.pendingPlayAfterReady = false
@@ -380,11 +647,16 @@ final class ListeningAudioController: ObservableObject {
             },
             onFailed: { [weak self] errorMessage in
                 guard let self else { return }
+                let pos = self.resolvedPlaybackPositionSeconds()
+                let wasPlaying = self.isPlaying
                 self.loadStartNs = nil
-                self.flushActiveSpan(endSec: self.resolvedPlaybackPositionSeconds())
+                self.flushActiveSpan(endSec: pos, endReason: "error")
                 self.markFailed(errorMessage)
                 let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
                 ObsLog.ui.error("AVPlayerItem failed: \(sanitized, privacy: .public)")
+                self.telemetryTracker.recordLoadError(
+                    code: "player_item_failed", message: sanitized, at: pos, wasPlaying: wasPlaying
+                )
                 self.onAudioError?("player_item_failed", sanitized)
             }
         )
@@ -400,7 +672,11 @@ final class ListeningAudioController: ObservableObject {
                       let observedPlayer, self.player === observedPlayer, !self.engine.isSeeking
                 else { return }
                 self.setCurrentTime(max(0, secs), forceNotify: false)
-                if self.duration <= 0, let dur = self.engine.resolveItemDuration(from: observedPlayer) { self.duration = dur }
+                if self.isPlaying { self.telemetryTracker.notePlaybackProgress(self.currentTime) }
+                if self.duration <= 0, let dur = self.engine.resolveItemDuration(from: observedPlayer) {
+                    self.duration = dur
+                    self.telemetryTracker.updateDuration(dur)
+                }
                 self.syncActivePartForCurrentTime(self.currentTime, fromPlaybackTick: true)
             }
         }
@@ -411,17 +687,23 @@ final class ListeningAudioController: ObservableObject {
             onDidPlayToEnd: { [weak self] in
                 guard let self else { return }
                 let endSec = self.duration > 0 ? self.duration : self.resolvedPlaybackPositionSeconds()
-                self.flushActiveSpan(endSec: endSec)
+                self.flushActiveSpan(endSec: endSec, endReason: "complete")
+                self.telemetryTracker.recordComplete(at: endSec, trigger: "playback_end")
                 self.isPlaying = false
                 if self.duration > 0 { self.setCurrentTime(self.duration) }
             },
             onFailedToPlayToEnd: { [weak self] errorMessage in
                 guard let self else { return }
-                self.flushActiveSpan(endSec: self.resolvedPlaybackPositionSeconds())
+                let pos = self.resolvedPlaybackPositionSeconds()
+                let wasPlaying = self.isPlaying
+                self.flushActiveSpan(endSec: pos, endReason: "error")
                 self.isPlaying = false
                 self.loadErrorMessage = errorMessage
                 let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
                 ObsLog.ui.error("AVPlayerItem failed to play to end: \(sanitized, privacy: .public)")
+                self.telemetryTracker.recordLoadError(
+                    code: "failed_to_play_to_end", message: sanitized, at: pos, wasPlaying: wasPlaying
+                )
                 self.onAudioError?("failed_to_play_to_end", sanitized)
             }
         )
@@ -431,32 +713,27 @@ final class ListeningAudioController: ObservableObject {
     private func clamped(_ seconds: Double) -> Double { engine.clampTime(seconds, duration: duration) }
 
     private func openActiveSpan(at startSec: Double, trigger: String) {
-        guard let logId = activeLogId, startSec.isFinite else {
-            activeSpan = nil
-            return
-        }
-        let resolvedTrigger = spanTriggerPrefix.map { "\($0)\(trigger)" } ?? trigger
-        activeSpan = ActiveAudioSpan(
-            logId: logId, partIndex: activePart, startSec: clamped(startSec),
-            playbackRate: Double(playbackRate), trigger: resolvedTrigger
-        )
+        telemetryTracker.reopenSpanAfterTransition(at: clamped(startSec), playbackRate: playbackRate, trigger: trigger)
     }
 
-    private func flushActiveSpan(endSec explicitEnd: Double? = nil) {
-        guard let span = activeSpan else { return }
-        activeSpan = nil
+    private func flushActiveSpan() {
+        let reason = nextSpanEndReason
+        nextSpanEndReason = "pause"
+        flushActiveSpan(endSec: nil, endReason: reason)
+    }
+
+    private func flushActiveSpan(endSec explicitEnd: Double? = nil, endReason: String = "flush") {
         let resolvedEnd = explicitEnd ?? resolvedPlaybackPositionSeconds()
-        guard resolvedEnd.isFinite else { return }
-        let safeEnd = clamped(resolvedEnd)
-        guard safeEnd - span.startSec >= ObsAudioPlaySpanDraft.minimumPersistedDurationSec else { return }
-        onAudioPlaySpanCompleted?(ObsAudioPlaySpanDraft(
-            logId: span.logId, partIndex: span.partIndex, startSec: span.startSec,
-            endSec: safeEnd, playbackRate: span.playbackRate, trigger: span.trigger
-        ))
+        telemetryTracker.flushSpan(endSec: resolvedEnd, endReason: endReason)
     }
 
-    private func teardownPlayer() {
+    private func teardownPlayer(endReason: String = "track_switch", emitStopIfPlaying: Bool = false) {
+        let pos = resolvedPlaybackPositionSeconds()
+        nextSpanEndReason = endReason
         flushActiveSpan()
+        if emitStopIfPlaying {
+            telemetryTracker.recordStop(at: pos, wasPlaying: true, trigger: "lifecycle", endReason: endReason)
+        }
         pendingSeekAfterReady = nil
         pendingPlayAfterReady = false
         engine.resetGenerationsAndTasks()
@@ -470,12 +747,14 @@ final class ListeningAudioController: ObservableObject {
         for (part, start) in cachedTimedParts where seconds + 0.15 >= start { resolved = part }
         guard activePart != resolved else { return }
         let previousPart = activePart
-        if fromPlaybackTick && isPlaying && activeSpan != nil {
-            flushActiveSpan(endSec: seconds)
+        if fromPlaybackTick && isPlaying && telemetryTracker.hasActiveSpan {
+            flushActiveSpan(endSec: seconds, endReason: "part_boundary")
             activePart = resolved
+            telemetryTracker.updatePartIndex(resolved)
             openActiveSpan(at: seconds, trigger: "part_boundary")
         } else {
             activePart = resolved
+            telemetryTracker.updatePartIndex(resolved)
         }
         if fromPlaybackTick { onPartSwitched?(previousPart, resolved, "playback_boundary") }
     }
@@ -487,6 +766,7 @@ struct ListeningAudioPlayerView: View {
     var markers: [AudioQuestionMarker] = []
     var onSelectPart: ((Int) -> Void)? = nil
     var onSelectMarker: ((AudioQuestionMarker) -> Void)? = nil
+    @Environment(\.observabilityRecorder) private var observabilityRecorder
 
     private var scrubberDividers: [AudioScrubberDivider] {
         guard controller.usesCombinedSingleFile else { return [] }
@@ -530,11 +810,17 @@ struct ListeningAudioPlayerView: View {
             skipBackwardTooltip: "快退 5 秒", skipForwardTooltip: "快进 5 秒",
             speedMenuDebugId: "listening-speed-menu", dividers: scrubberDividers, markers: scrubberMarkers,
             onTogglePlayPause: { controller.togglePlayPause() }, onSkip: { controller.skip(by: $0, trigger: "skip") },
-            onSelectPlaybackRate: { controller.setPlaybackRate($0) }, onScrubPreview: { controller.scrubPreview(to: $0) },
+            onSelectPlaybackRate: { controller.setPlaybackRate($0, trigger: "speed_menu") },
+            onScrubStart: { controller.beginScrub(at: $0) },
+            onScrubPreview: { controller.scrubPreview(to: $0) },
             onCommitScrub: { controller.commitScrub(to: $0) }, onCancelScrub: { controller.cancelPendingScrub() },
+            onScrubCancel: { _ in controller.cancelPendingScrub(recordEvent: true) },
             onSelectMarker: { scrubberMarker in
                 guard let marker = currentMarkers.first(where: { $0.id == scrubberMarker.id }) else { return }
-                controller.playFrom(part: marker.part, seconds: marker.startSec, leadIn: 3.0, trigger: "marker_tick")
+                controller.playFrom(
+                    part: marker.part, seconds: marker.startSec, leadIn: 3.0,
+                    trigger: "marker_tick", markerQNum: marker.qNum
+                )
                 onSelectMarker?(marker)
             },
             onRetry: { controller.retryLoad() }
@@ -543,6 +829,7 @@ struct ListeningAudioPlayerView: View {
         }
         .padding(.top, DS.Space.splitInset).padding(.horizontal, DS.Space.splitInset)
         .padding(.bottom, DS.Space.s4).background(DS.Color.canvas)
-        .onDisappear { controller.cleanup() }
+        .onAppear { controller.attachObservabilityRecorder(observabilityRecorder) }
+        .onDisappear { controller.cleanup(endReason: "view_disappear") }
     }
 }

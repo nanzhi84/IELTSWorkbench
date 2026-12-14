@@ -1,0 +1,491 @@
+import Foundation
+import IELTSData
+import SQLite3
+import XCTest
+@testable import IELTSViews
+
+final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
+    private var tempDir: URL!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ielts-audio-telemetry-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        tempDir = dir
+    }
+
+    override func tearDownWithError() throws {
+        if let tempDir {
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+        tempDir = nil
+        try super.tearDownWithError()
+    }
+
+    private func makeTestDBAndRecorder(
+        name: String,
+        sessionId: String
+    ) throws -> (db: DatabaseManager, dbURL: URL, recorder: ObservabilityRecorder) {
+        let dbURL = tempDir.appendingPathComponent("\(name).db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: sessionId,
+            flushBatchSize: 200,
+            flushIntervalSeconds: 60.0
+        )
+        return (db, dbURL, recorder)
+    }
+
+    private struct PersistedAudioSpanRow {
+        let sessionId: String
+        let logId: Int64
+        let partIndex: Int
+        let startSec: Double
+        let endSec: Double
+        let playbackRate: Double
+        let trigger: String
+        let skill: String
+        let entityType: String
+        let entityId: Int64
+        let speakingTurnId: Int64?
+        let reviewDrillId: Int64?
+        let barSurface: String
+        let trackKind: String
+        let audioTakeId: Int64?
+        let audioLocalPath: String
+        let playSessionId: String
+        let trackDurationSec: Double?
+        let wallListenedMs: Int?
+        let endReason: String
+        let coverageRatio: Double?
+    }
+
+    private func fetchAudioSpanRows(at dbURL: URL, sessionId: String) throws -> [PersistedAudioSpanRow] {
+        var handle: OpaquePointer?
+        let openRC = sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil)
+        guard openRC == SQLITE_OK, let db = handle else {
+            let msg = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
+            if let handle { sqlite3_close_v2(handle) }
+            XCTFail("Failed to open SQLite db at \(dbURL.path): \(msg)")
+            return []
+        }
+        defer { sqlite3_close_v2(db) }
+
+        let sql = """
+        SELECT session_id, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+               skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
+               bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
+               track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
+        FROM obs_audio_play_spans
+        WHERE session_id = ?
+        ORDER BY id ASC;
+        """
+        var stmt: OpaquePointer?
+        let prepRC = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+        guard prepRC == SQLITE_OK, let statement = stmt else {
+            XCTFail("sqlite3_prepare_v2 failed: \(String(cString: sqlite3_errmsg(db)))")
+            return []
+        }
+        defer { sqlite3_finalize(statement) }
+
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sessionId.withCString { cStr in
+            _ = sqlite3_bind_text(statement, 1, cStr, -1, transient)
+        }
+
+        func strCol(_ idx: Int32) -> String {
+            guard let c = sqlite3_column_text(statement, idx) else { return "" }
+            return String(cString: c)
+        }
+        func optI64Col(_ idx: Int32) -> Int64? {
+            sqlite3_column_type(statement, idx) == SQLITE_NULL ? nil : sqlite3_column_int64(statement, idx)
+        }
+        func optDblCol(_ idx: Int32) -> Double? {
+            sqlite3_column_type(statement, idx) == SQLITE_NULL ? nil : sqlite3_column_double(statement, idx)
+        }
+
+        var rows: [PersistedAudioSpanRow] = []
+        while sqlite3_step(statement) == SQLITE_ROW {
+            rows.append(PersistedAudioSpanRow(
+                sessionId: strCol(0),
+                logId: sqlite3_column_int64(statement, 1),
+                partIndex: Int(sqlite3_column_int64(statement, 2)),
+                startSec: sqlite3_column_double(statement, 3),
+                endSec: sqlite3_column_double(statement, 4),
+                playbackRate: sqlite3_column_double(statement, 5),
+                trigger: strCol(6),
+                skill: strCol(7),
+                entityType: strCol(8),
+                entityId: sqlite3_column_int64(statement, 9),
+                speakingTurnId: optI64Col(10),
+                reviewDrillId: optI64Col(11),
+                barSurface: strCol(12),
+                trackKind: strCol(13),
+                audioTakeId: optI64Col(14),
+                audioLocalPath: strCol(15),
+                playSessionId: strCol(16),
+                trackDurationSec: optDblCol(17),
+                wallListenedMs: optI64Col(18).map(Int.init),
+                endReason: strCol(19),
+                coverageRatio: optDblCol(20)
+            ))
+        }
+        return rows
+    }
+
+    func testClassifyPlayActionAndNormalizedAudioPath() {
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.0, durationSec: 40.0), .play)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.08, durationSec: 40.0), .play)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.11, durationSec: 40.0), .resume)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 39.4, durationSec: 40.0), .resume)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 39.6, durationSec: 40.0), .replayFromEnd)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 40.0, durationSec: 40.0), .replayFromEnd)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: .nan, durationSec: 40.0), .play)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: -3.0, durationSec: 40.0), .play)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 0.0, durationSec: nil), .play)
+        XCTAssertEqual(AudioPlaybackTelemetryTracker.classifyPlayAction(fromSec: 5.0, durationSec: nil), .resume)
+
+        let attachmentURL = URL(fileURLWithPath: "/Users/example/data/attachments/audio/abc123def4567890.m4a")
+        XCTAssertEqual(
+            AudioTrackContext.normalizedAudioPath(from: attachmentURL),
+            "attachments/audio/abc123def4567890.m4a"
+        )
+        XCTAssertEqual(
+            AudioTrackContext.normalizedAudioPath(from: attachmentURL, explicitRelativePath: "attachments/audio/explicit.m4a"),
+            "attachments/audio/explicit.m4a"
+        )
+        let tempURL = URL(fileURLWithPath: "/var/folders/xx/T/ielts-spoken-run1.m4a")
+        XCTAssertEqual(
+            AudioTrackContext.normalizedAudioPath(from: tempURL),
+            "ielts-spoken-run1.m4a"
+        )
+        XCTAssertEqual(AudioTrackContext.normalizedAudioPath(from: nil), "")
+    }
+
+    @MainActor
+    func testPlaySessionIdContinuityAndResetAcrossTransitions() throws {
+        let sessionId = "sess-audio-continuity"
+        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_continuity", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let trackA = AudioTrackContext(
+            skill: "speaking",
+            entityType: "speaking_session",
+            entityId: 42,
+            legacyLogId: 42,
+            partIndex: 2,
+            speakingTurnId: 7,
+            barSurface: "speaking_user_bar",
+            trackKind: "user_answer",
+            audioTakeId: 99,
+            audioLocalPath: "attachments/audio/user_take99.m4a",
+            trackDurationSec: 60.0
+        )
+        let trackB = AudioTrackContext(
+            skill: "speaking",
+            entityType: "speaking_session",
+            entityId: 42,
+            legacyLogId: 42,
+            partIndex: 2,
+            speakingTurnId: 7,
+            barSurface: "speaking_model_bar",
+            trackKind: "model_answer",
+            audioTakeId: 100,
+            audioLocalPath: "attachments/audio/model_take100.m4a",
+            trackDurationSec: 30.0
+        )
+
+        tracker.setContext(trackA)
+        XCTAssertNil(tracker.activePlaySessionId)
+
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        let playSession1 = try XCTUnwrap(tracker.activePlaySessionId)
+        XCTAssertFalse(playSession1.isEmpty)
+
+        tracker.recordPause(at: 10.0, wasPlaying: true, trigger: "play_button", endReason: "pause")
+        XCTAssertEqual(tracker.activePlaySessionId, playSession1)
+
+        tracker.recordPlayStarted(fromSec: 10.0, playbackRate: 1.0, trigger: "play_button")
+        XCTAssertEqual(tracker.activePlaySessionId, playSession1)
+
+        tracker.recordSkip(fromSec: 10.0, toSec: 15.0, requestedDelta: 5.0, wasPlaying: true, trigger: "skip")
+        tracker.reopenSpanAfterTransition(at: 15.0, playbackRate: 1.0, trigger: "skip_forward")
+        tracker.recordRateChange(fromRate: 1.0, toRate: 1.25, at: 20.0, wasPlaying: true, trigger: "speed_menu")
+        XCTAssertEqual(tracker.activePlaySessionId, playSession1)
+
+        tracker.setContext(
+            trackB,
+            currentPositionSec: 25.0,
+            wasPlaying: true,
+            endReason: "track_switch",
+            emitTrackSwitch: true,
+            trigger: "play_button"
+        )
+        XCTAssertNil(tracker.activePlaySessionId)
+        XCTAssertEqual(tracker.maxReachedSec, 0.0)
+
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        let playSession2 = try XCTUnwrap(tracker.activePlaySessionId)
+        XCTAssertNotEqual(playSession2, playSession1)
+
+        tracker.recordComplete(at: 30.0, trigger: "playback_end")
+        XCTAssertNil(tracker.activePlaySessionId)
+        XCTAssertFalse(tracker.hasActiveSpan)
+
+        tracker.recordPlayStarted(fromSec: 30.0, toSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        let playSession3 = try XCTUnwrap(tracker.activePlaySessionId)
+        XCTAssertNotEqual(playSession3, playSession2)
+        tracker.recordStop(at: 5.0, wasPlaying: true, trigger: "stop", endReason: "stop")
+        XCTAssertNil(tracker.activePlaySessionId)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let eventsAsc = try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed()
+        let actions = eventsAsc.map(\.action)
+        XCTAssertEqual(
+            actions,
+            [
+                "play", "pause", "resume", "skip_forward", "rate_change",
+                "track_switch", "play", "complete", "replay_from_end", "stop",
+            ]
+        )
+
+        let trackAEvents = eventsAsc.prefix(6)
+        XCTAssertTrue(trackAEvents.allSatisfy { $0.play_session_id == playSession1 })
+        let switchEvent = try XCTUnwrap(eventsAsc.first { $0.action == "track_switch" })
+        XCTAssertEqual(switchEvent.bar_surface, "speaking_user_bar")
+        XCTAssertEqual(switchEvent.track_kind, "user_answer")
+        XCTAssertTrue(switchEvent.meta_json?.contains("\"to_track_kind\":\"model_answer\"") == true)
+
+        let replayEvent = try XCTUnwrap(eventsAsc.first { $0.action == "replay_from_end" })
+        XCTAssertEqual(replayEvent.play_session_id, playSession3)
+        XCTAssertEqual(replayEvent.from_sec ?? -1, 30.0, accuracy: 0.001)
+        XCTAssertEqual(replayEvent.to_sec ?? -1, 0.0, accuracy: 0.001)
+    }
+
+    @MainActor
+    func testMergedIntervalUniqueCoverageRatioAndMaxReachedSec() {
+        let tracker = AudioPlaybackTelemetryTracker()
+        var capturedSpans: [ObsAudioPlaySpanDraft] = []
+        tracker.onPlaySpanCompleted = { capturedSpans.append($0) }
+
+        let ctx = AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: 11,
+            partIndex: 1,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: "attachments/audio/listening_p1.mp3",
+            trackDurationSec: 100.0
+        )
+        tracker.setContext(ctx)
+
+        // Segment 1: [0, 20] -> 20s unique -> 0.20
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordPause(at: 20.0, wasPlaying: true)
+        XCTAssertEqual(tracker.maxReachedSec, 20.0, accuracy: 0.001)
+
+        // Segment 2 (overlapping replay): [10, 30] -> merged [0, 30] -> 30s unique (NOT 40s!) -> 0.30
+        tracker.recordPlayStarted(fromSec: 10.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordPause(at: 30.0, wasPlaying: true)
+        XCTAssertEqual(tracker.maxReachedSec, 30.0, accuracy: 0.001)
+
+        // Segment 3 (disjoint): [60, 80] -> merged [0, 30] U [60, 80] -> 50s unique -> 0.50
+        tracker.recordPlayStarted(fromSec: 60.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.notePlaybackProgress(85.5)
+        XCTAssertEqual(tracker.maxReachedSec, 85.5, accuracy: 0.001)
+        tracker.recordPause(at: 80.0, wasPlaying: true)
+
+        // Segment 4 (bridging gap within 0.05s tolerance): [29.98, 60.02] -> merged [0, 80] -> 80s unique -> 0.80
+        tracker.recordPlayStarted(fromSec: 29.98, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordComplete(at: 60.02)
+
+        XCTAssertEqual(capturedSpans.count, 4)
+        XCTAssertEqual(capturedSpans[0].coverageRatio ?? -1, 0.20, accuracy: 0.0005)
+        XCTAssertEqual(capturedSpans[1].coverageRatio ?? -1, 0.30, accuracy: 0.0005)
+        XCTAssertEqual(capturedSpans[2].coverageRatio ?? -1, 0.50, accuracy: 0.0005)
+        XCTAssertEqual(capturedSpans[3].coverageRatio ?? -1, 0.80, accuracy: 0.0005)
+        XCTAssertEqual(capturedSpans[3].endReason, "complete")
+        XCTAssertEqual(tracker.maxReachedSec, 0.0, "Complete resets session maxReachedSec")
+    }
+
+    @MainActor
+    func testPausedAndPlayingDiscreteAudioEventsAndScrubLifecycle() throws {
+        let sessionId = "sess-audio-paused-events"
+        let (db, _, recorder) = try makeTestDBAndRecorder(name: "audio_paused", sessionId: sessionId)
+        let tracker = AudioPlaybackTelemetryTracker(recorder: recorder)
+
+        let ctx = AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: 25,
+            partIndex: 2,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: "attachments/audio/listening_p2.mp3",
+            trackDurationSec: 120.0
+        )
+        tracker.setContext(ctx)
+
+        // Paused bar actions must ALL emit discrete obs_audio_events
+        tracker.recordSkip(fromSec: 0.0, toSec: 0.0, requestedDelta: -5.0, wasPlaying: false, trigger: "skip")
+        tracker.recordRateChange(fromRate: 1.0, toRate: 1.25, at: 0.0, wasPlaying: false, trigger: "speed_menu")
+
+        // Scrub start/cancel idempotency while paused
+        tracker.recordScrubStart(at: 0.0, wasPlaying: false)
+        XCTAssertTrue(tracker.isScrubActive)
+        tracker.recordScrubStart(at: 4.0, wasPlaying: false) // duplicate while active must be ignored
+        tracker.recordScrubCancel(at: 12.0, wasPlaying: false)
+        XCTAssertFalse(tracker.isScrubActive)
+        tracker.recordScrubCancel(at: 12.0, wasPlaying: false) // duplicate cancel must be ignored
+
+        // Scrub start -> commit while paused
+        tracker.recordScrubStart(at: 0.0, wasPlaying: false)
+        tracker.recordScrubCommit(fromSec: 0.0, toSec: 18.5, wasPlaying: false)
+
+        // Marker click, retry, load error while paused
+        tracker.recordMarkerClick(fromSec: 18.5, toSec: 32.0, wasPlaying: false, qNum: 14, part: 2)
+        tracker.recordRetry(at: 0.0, previousError: "decode failed")
+        tracker.recordLoadError(code: "audio_unplayable", message: "corrupt stream", at: 0.0, wasPlaying: false)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let events = Array(try db.fetchObservabilityAudioEvents(sessionID: sessionId, limit: 100).reversed())
+        XCTAssertEqual(
+            events.map(\.action),
+            [
+                "skip_backward",
+                "rate_change",
+                "scrub_start",
+                "scrub_cancel",
+                "scrub_start",
+                "scrub_commit",
+                "marker_click",
+                "retry",
+                "load_error",
+            ]
+        )
+
+        XCTAssertEqual(events[0].was_playing, false)
+        XCTAssertTrue(events[0].meta_json?.contains("\"requested_delta_sec\":\"-5.00\"") == true)
+
+        XCTAssertEqual(events[1].from_rate ?? -1, 1.0, accuracy: 0.001)
+        XCTAssertEqual(events[1].to_rate ?? -1, 1.25, accuracy: 0.001)
+        XCTAssertEqual(events[1].was_playing, false)
+
+        XCTAssertEqual(events[3].from_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(events[3].to_sec ?? -1, 12.0, accuracy: 0.001)
+        XCTAssertEqual(events[3].end_reason, "scrub_cancel")
+
+        XCTAssertEqual(events[5].from_sec ?? -1, 0.0, accuracy: 0.001)
+        XCTAssertEqual(events[5].to_sec ?? -1, 18.5, accuracy: 0.001)
+        XCTAssertEqual(events[5].delta_sec ?? -1, 18.5, accuracy: 0.001)
+
+        XCTAssertEqual(events[6].to_sec ?? -1, 32.0, accuracy: 0.001)
+        XCTAssertTrue(events[6].meta_json?.contains("\"q_num\":\"14\"") == true)
+
+        XCTAssertEqual(events[7].end_reason, "retry")
+        XCTAssertEqual(events[8].end_reason, "audio_unplayable")
+    }
+
+    @MainActor
+    func testEnrichedV14PlaySpansThresholdLifecycleFlushAndSQLiteRoundTrip() throws {
+        let sessionId = "sess-audio-v14-roundtrip"
+        let (db, dbURL, recorder) = try makeTestDBAndRecorder(name: "audio_v14_roundtrip", sessionId: sessionId)
+
+        // Verify fallback resolution through ObservabilityLifecycleBridge.shared.recorder as well
+        let previousBridgeRecorder = ObservabilityLifecycleBridge.shared.recorder
+        ObservabilityLifecycleBridge.shared.recorder = recorder
+        defer { ObservabilityLifecycleBridge.shared.recorder = previousBridgeRecorder }
+
+        let tracker = AudioPlaybackTelemetryTracker()
+        let drillContext = AudioTrackContext(
+            skill: "speaking",
+            entityType: "review_drill",
+            entityId: 501,
+            legacyLogId: 88,
+            partIndex: 2,
+            speakingTurnId: 12,
+            reviewDrillId: 501,
+            barSurface: "spoken_drill_previous",
+            trackKind: "drill_previous",
+            audioTakeId: 77,
+            audioLocalPath: "attachments/audio/take77.m4a",
+            trackDurationSec: 40.0
+        )
+        tracker.setContext(drillContext)
+
+        // Micro-play below minimumPersistedDurationSec (0.05s): discrete events persist, span is dropped
+        tracker.recordPlayStarted(fromSec: 0.0, playbackRate: 1.0, trigger: "play_button")
+        tracker.recordPause(at: 0.02, wasPlaying: true, trigger: "play_button", endReason: "pause")
+
+        // Real playback + resign_active (keeps playing) + app_terminate (ends session)
+        tracker.recordPlayStarted(fromSec: 2.0, playbackRate: 1.25, trigger: "play_button")
+        let expectedPlaySessionId = try XCTUnwrap(tracker.activePlaySessionId)
+
+        tracker.flushForLifecycle(at: 12.0, isStillPlaying: true, playbackRate: 1.25, endReason: "resign_active")
+        XCTAssertTrue(tracker.hasActiveSpan, "Active playback must reopen a span after resign_active")
+        XCTAssertEqual(tracker.activePlaySessionId, expectedPlaySessionId)
+
+        tracker.flushForLifecycle(at: 20.0, isStillPlaying: false, playbackRate: 1.25, endReason: "app_terminate")
+        XCTAssertFalse(tracker.hasActiveSpan)
+        XCTAssertNil(tracker.activePlaySessionId)
+
+        _ = recorder.flushSynchronouslyForTermination(includeSQLiteCacheHitRates: false)
+
+        let spans = try fetchAudioSpanRows(at: dbURL, sessionId: sessionId)
+        XCTAssertEqual(spans.count, 2, "Micro-play (<0.05s) must be filtered while both lifecycle spans persist")
+
+        let first = spans[0]
+        XCTAssertEqual(first.logId, 88)
+        XCTAssertEqual(first.partIndex, 2)
+        XCTAssertEqual(first.startSec, 2.0, accuracy: 0.001)
+        XCTAssertEqual(first.endSec, 12.0, accuracy: 0.001)
+        XCTAssertEqual(first.playbackRate, 1.25, accuracy: 0.001)
+        XCTAssertEqual(first.trigger, "play_button")
+        XCTAssertEqual(first.skill, "speaking")
+        XCTAssertEqual(first.entityType, "review_drill")
+        XCTAssertEqual(first.entityId, 501)
+        XCTAssertEqual(first.speakingTurnId, 12)
+        XCTAssertEqual(first.reviewDrillId, 501)
+        XCTAssertEqual(first.barSurface, "spoken_drill_previous")
+        XCTAssertEqual(first.trackKind, "drill_previous")
+        XCTAssertEqual(first.audioTakeId, 77)
+        XCTAssertEqual(first.audioLocalPath, "attachments/audio/take77.m4a")
+        XCTAssertEqual(first.playSessionId, expectedPlaySessionId)
+        XCTAssertEqual(first.trackDurationSec ?? -1, 40.0, accuracy: 0.001)
+        XCTAssertNotNil(first.wallListenedMs)
+        XCTAssertEqual(first.endReason, "resign_active")
+        XCTAssertEqual(first.coverageRatio ?? -1, 0.25, accuracy: 0.0005)
+
+        let second = spans[1]
+        XCTAssertEqual(second.startSec, 12.0, accuracy: 0.001)
+        XCTAssertEqual(second.endSec, 20.0, accuracy: 0.001)
+        XCTAssertEqual(second.trigger, "resign_active_continue")
+        XCTAssertEqual(second.endReason, "app_terminate")
+        XCTAssertEqual(second.playSessionId, expectedPlaySessionId)
+        XCTAssertEqual(second.coverageRatio ?? -1, 0.45, accuracy: 0.0005)
+
+        let persistedEvents = Array(
+            try db.fetchObservabilityAudioEvents(sessionID: sessionId, reviewDrillID: 501, limit: 50).reversed()
+        )
+        XCTAssertEqual(persistedEvents.map(\.action), ["play", "pause", "resume"])
+        XCTAssertTrue(persistedEvents.allSatisfy {
+            $0.skill == "speaking"
+                && $0.entity_type == "review_drill"
+                && $0.entity_id == 501
+                && $0.speaking_turn_id == 12
+                && $0.review_drill_id == 501
+                && $0.bar_surface == "spoken_drill_previous"
+                && $0.track_kind == "drill_previous"
+                && $0.audio_take_id == 77
+                && $0.audio_local_path == "attachments/audio/take77.m4a"
+        })
+
+        let summary = try db.fetchObservabilitySummary(sessionID: sessionId)
+        XCTAssertEqual(summary.audio_events_count, 3)
+    }
+}

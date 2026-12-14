@@ -123,9 +123,11 @@ public struct AudioPlayerBar<Trailing: View>: View {
     var onTogglePlayPause: () -> Void
     var onSkip: (Double) -> Void
     var onSelectPlaybackRate: (Float) -> Void
+    var onScrubStart: ((Double) -> Void)? = nil
     var onScrubPreview: (Double) -> Void
     var onCommitScrub: (Double) -> Void
     var onCancelScrub: () -> Void = {}
+    var onScrubCancel: ((Double) -> Void)? = nil
     var onSelectMarker: ((AudioScrubberMarker) -> Void)? = nil
     var onRetry: (() -> Void)? = nil
     @ViewBuilder var trailing: () -> Trailing
@@ -145,7 +147,9 @@ public struct AudioPlayerBar<Trailing: View>: View {
         .onDisappear {
             isSpeedMenuOpen = false
             if isScrubbing {
+                let lastPreview = scrubPreviewSeconds
                 isScrubbing = false
+                onScrubCancel?(lastPreview)
                 onCancelScrub()
             }
         }
@@ -168,8 +172,8 @@ public struct AudioPlayerBar<Trailing: View>: View {
                     timeState: timeState, isActiveTrack: isActiveTrack, isScrubEnabled: isScrubEnabled,
                     duration: duration, dividers: dividers, markers: markers,
                     isScrubbing: $isScrubbing, scrubPreviewSeconds: $scrubPreviewSeconds,
-                    onScrubPreview: onScrubPreview, onCommitScrub: onCommitScrub,
-                    onCancelScrub: onCancelScrub, onSelectMarker: onSelectMarker
+                    onScrubStart: onScrubStart, onScrubPreview: onScrubPreview, onCommitScrub: onCommitScrub,
+                    onCancelScrub: onCancelScrub, onScrubCancel: onScrubCancel, onSelectMarker: onSelectMarker
                 )
                 .frame(maxWidth: .infinity)
             }
@@ -184,6 +188,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
                 tooltip: isLoading ? "加载音频中" : (isPlaying ? pauseTooltip : playTooltip), layout: .flushSlot, iconSize: .standard,
                 isAccented: isPlayEnabled, isDisabled: !isPlayEnabled || isLoading, action: onTogglePlayPause
             )
+            .obsSkipAutoClick(true)
             .opacity(isLoading ? 0 : 1)
             .allowsHitTesting(!isLoading)
             if isLoading {
@@ -212,10 +217,12 @@ public struct AudioPlayerBar<Trailing: View>: View {
                 .backward5Seconds, label: "快退 5 秒", tooltip: skipBackwardTooltip,
                 layout: .compactSlot, iconSize: .body, isDisabled: !isSkipEnabled
             ) { onSkip(-5) }
+            .obsSkipAutoClick(true)
             DSIconButton(
                 .forward5Seconds, label: "快进 5 秒", tooltip: skipForwardTooltip,
                 layout: .compactSlot, iconSize: .body, isDisabled: !isSkipEnabled
             ) { onSkip(5) }
+            .obsSkipAutoClick(true)
             if !supportedRates.isEmpty {
                 DesktopMenuIconButton(
                     .more, label: "更多选项", layout: .compactSlot, iconSize: .body, debugId: speedMenuDebugId,
@@ -234,6 +241,7 @@ public struct AudioPlayerBar<Trailing: View>: View {
                         )]
                     }
                 )
+                .obsSkipAutoClick(true)
             }
         }
         if secondaryControls == .intentRevealed { cluster.intentReveal(isVisible: secondaryVisible) } else { cluster }
@@ -252,6 +260,7 @@ public struct AudioPlayerStatusRow<Trailing: View>: View {
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(2).truncationMode(.tail)
             if let onRetry {
                 DSTextButton("重试", muted: false, tooltip: "重新加载音频", action: onRetry)
+                    .obsSkipAutoClick(true)
                     .fixedSize()
             }
         }
@@ -309,9 +318,11 @@ private struct AudioPlayerScrubberTrack: View {
     let markers: [AudioScrubberMarker]
     @Binding var isScrubbing: Bool
     @Binding var scrubPreviewSeconds: Double
+    let onScrubStart: ((Double) -> Void)?
     let onScrubPreview: (Double) -> Void
     let onCommitScrub: (Double) -> Void
     let onCancelScrub: () -> Void
+    let onScrubCancel: ((Double) -> Void)?
     let onSelectMarker: ((AudioScrubberMarker) -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -369,14 +380,22 @@ private struct AudioPlayerScrubberTrack: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard canScrub, value.location.x.isFinite else { return }
+                        let wasScrubbing = isScrubbing
                         isScrubbing = true
                         let preview = min(max(value.location.x / w, 0), 1) * dur
                         scrubPreviewSeconds = preview
+                        if !wasScrubbing {
+                            onScrubStart?(isActiveTrack ? timeState.currentTime : 0)
+                        }
                         if isActiveTrack { onScrubPreview(preview) }
                     }
                     .onEnded { value in
+                        let wasScrubbing = isScrubbing
                         isScrubbing = false
-                        guard canScrub, value.location.x.isFinite else { return onCancelScrub() }
+                        guard canScrub, value.location.x.isFinite else {
+                            if wasScrubbing { onScrubCancel?(scrubPreviewSeconds) }
+                            return onCancelScrub()
+                        }
                         onCommitScrub(min(max(value.location.x / w, 0), 1) * dur)
                     }
             )

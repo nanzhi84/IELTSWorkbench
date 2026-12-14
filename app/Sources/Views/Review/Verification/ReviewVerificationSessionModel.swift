@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 import IELTSData
 import SwiftUI
@@ -47,12 +48,17 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
     let speakingTurnPart: Int
     let examinerQuestion: String
     let questionAudioURL, previousUserAudioURL: URL?
+    let listeningAudioLocalPath: String
+    let questionAudioLocalPath: String
+    let previousUserAudioTakeId: Int64?
 
     init(
         record: ReviewDrillRecord, clozePayload: ClozeDrillPayload? = nil, spokenPayload: SpokenRetellPayload? = nil,
         listeningAudioURL: URL? = nil, readingPassageBlocks: [ReviewVerificationPassageBlock] = [],
         speakingTurnPart: Int = 1, examinerQuestion: String = "",
-        questionAudioURL: URL? = nil, previousUserAudioURL: URL? = nil
+        questionAudioURL: URL? = nil, previousUserAudioURL: URL? = nil,
+        listeningAudioLocalPath: String = "", questionAudioLocalPath: String = "",
+        previousUserAudioTakeId: Int64? = nil
     ) {
         self.record = record
         self.clozePayload = clozePayload
@@ -65,6 +71,9 @@ struct PreparedReviewDrill: Identifiable, Hashable, Sendable {
         self.examinerQuestion = examinerQuestion
         self.questionAudioURL = questionAudioURL
         self.previousUserAudioURL = previousUserAudioURL
+        self.listeningAudioLocalPath = listeningAudioLocalPath
+        self.questionAudioLocalPath = questionAudioLocalPath
+        self.previousUserAudioTakeId = previousUserAudioTakeId
     }
 
     var speakingCueCardLines: [String] { speakingTurnPart == 2 ? examinerQuestion.speakingCueCardLines : [] }
@@ -88,14 +97,34 @@ struct SpokenRecordingDraft: Identifiable, Equatable, Hashable, Sendable {
     let durationSec: Double
     let fileBytes: Int64?
     let runId: String
+    let sampleRate: Int?
+    let channelCount: Int?
 
     init(
         id: UUID = UUID(), drillId: Int64, tempFileURL: URL,
-        durationSec: Double, fileBytes: Int64? = nil, runId: String = ""
+        durationSec: Double, fileBytes: Int64? = nil, runId: String = "",
+        sampleRate: Int? = nil, channelCount: Int? = nil
     ) {
         (self.id, self.drillId, self.tempFileURL, self.fileBytes, self.runId) = (id, drillId, tempFileURL, fileBytes, runId)
         self.durationSec = (durationSec.isFinite && durationSec >= 0) ? durationSec : 0
+        self.sampleRate = sampleRate
+        self.channelCount = channelCount
     }
+}
+
+private struct ClozeBlankInputTelemetryItem: Encodable {
+    let index: Int
+    let expected: String
+    let submitted: String
+    let matched: Bool
+}
+
+private struct SavedSpokenTakePayload: Sendable {
+    let updated: ReviewDrillRecord
+    let relPath: String
+    let audioTakeId: Int64?
+    let audioSHA256: String
+    let audioBytes: Int64?
 }
 
 struct ReviewDrillQueueEntry: Identifiable, Equatable {
@@ -327,6 +356,8 @@ final class ReviewVerificationSessionModel: ObservableObject {
     private var sessionTraceSpan: ObsActiveSpan?
     private var activeLoadSpan: ObsActiveSpan?
     private var activeRecordingSpan: ObsActiveSpan?
+    private var activeRecordingTrigger = "button"
+    private var activeRecordingStopTrigger = "button"
     private var inFlightSaveURL: URL?
     private var attemptCountByDrillId: [Int64: Int] = [:]
     private var loadTask: Task<Void, Never>?
@@ -402,13 +433,16 @@ final class ReviewVerificationSessionModel: ObservableObject {
             recorder: observabilityRecorder,
             isTabActive: isTabActive,
             onBackgrounded: { [weak self] in
-                self?.audioController.stop()
+                self?.audioController.stop(endReason: "lifecycle_background")
+                self?.activeRecordingStopTrigger = "lifecycle"
                 self?.audioRecorder?.cancelRecording(reason: "lifecycle_background")
             },
             onTerminate: { [weak self] in
-                self?.audioController.cleanup()
+                self?.recordAbandonedClozeDraftIfNeeded(exitReason: "app_terminate")
+                self?.audioController.cleanup(endReason: "app_terminate")
+                self?.activeRecordingStopTrigger = "lifecycle"
                 self?.audioRecorder?.cancelRecording(reason: "app_terminate")
-                self?.discardPendingSpokenDraft(stopAudio: false)
+                self?.discardPendingSpokenDraft(stopAudio: false, discardReason: "app_terminate")
             }
         )
         loadSession(scope: request.scope, isRetest: request.isRetest)
@@ -418,7 +452,8 @@ final class ReviewVerificationSessionModel: ObservableObject {
         isTabActive = active
         sessionTracker.setTabActive(active)
         if !active {
-            audioController.stop()
+            audioController.stop(endReason: "tab_inactive")
+            activeRecordingStopTrigger = "lifecycle"
             audioRecorder?.cancelRecording(reason: "tab_inactive")
         }
     }
@@ -431,8 +466,23 @@ final class ReviewVerificationSessionModel: ObservableObject {
         loadSession(scope: scope, isRetest: isRetest)
     }
 
-    func startRetest() { reloadWithScope(.allDrills, isRetest: true) }
-    func startRerecordUnpassed() { reloadWithScope(.unpassedOnly, isRetest: false) }
+    func startRetest() {
+        observabilityRecorder?.recordUIEvent(
+            type: .reviewAction, entityType: request.target.targetType, entityId: "\(request.target.recordId)",
+            meta: ["skill": request.skill.rawValue, "action": "verification_retest", "trigger": "button"],
+            surface: "review.verification", controlId: "verification.retest"
+        )
+        reloadWithScope(.allDrills, isRetest: true)
+    }
+
+    func startRerecordUnpassed() {
+        observabilityRecorder?.recordUIEvent(
+            type: .reviewAction, entityType: request.target.targetType, entityId: "\(request.target.recordId)",
+            meta: ["skill": request.skill.rawValue, "action": "verification_rerecord_unpassed", "trigger": "button"],
+            surface: "review.verification", controlId: "verification.rerecord_unpassed"
+        )
+        reloadWithScope(.unpassedOnly, isRetest: false)
+    }
     func retryLoad() {
         if case .loadError(let prevMsg) = phase {
             observabilityRecorder?.recordErrorAndRecovery(
@@ -465,6 +515,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
     func teardown(exitReason: String) {
         guard !isTornDown else { return }
+        recordAbandonedClozeDraftIfNeeded(exitReason: exitReason)
         isTornDown = true
         sessionGeneration &+= 1
         loadTask?.cancel()
@@ -472,10 +523,11 @@ final class ReviewVerificationSessionModel: ObservableObject {
         finishActiveSpans(status: .cancelled, reason: exitReason)
         audioRecorder?.onRecordingFinished = nil
         audioRecorder?.onRecordingTooShort = nil
+        activeRecordingStopTrigger = "abandon"
         audioRecorder?.cancelRecording(reason: exitReason)
         audioRecorder?.onTelemetryEvent = nil
-        discardPendingSpokenDraft(stopAudio: false)
-        audioController.cleanup()
+        discardPendingSpokenDraft(stopAudio: false, discardReason: exitReason)
+        audioController.cleanup(endReason: exitReason)
         sessionTracker.detach(exitReason: exitReason)
         if hasMutatedProgress {
             hasMutatedProgress = false
@@ -484,15 +536,17 @@ final class ReviewVerificationSessionModel: ObservableObject {
     }
 
     func loadSession(scope: ReviewVerificationScope, isRetest: Bool) {
+        recordAbandonedClozeDraftIfNeeded(exitReason: "reload")
         loadTask?.cancel()
         loadGeneration &+= 1
         sessionGeneration &+= 1
         let expectedLoadGen = loadGeneration
 
         finishActiveSpans(status: .cancelled, reason: "reload")
-        audioController.cleanup()
+        audioController.cleanup(endReason: "reload")
+        activeRecordingStopTrigger = "reload"
         audioRecorder?.cancelRecording(reason: "reload")
-        discardPendingSpokenDraft(stopAudio: false)
+        discardPendingSpokenDraft(stopAudio: false, discardReason: "reload")
         isSavingSpokenDraft = false
         phase = .loading
         queue = []
@@ -652,9 +706,10 @@ final class ReviewVerificationSessionModel: ObservableObject {
         persistenceErrorMessage = nil
         activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": "drill_switch"])
         activeRecordingSpan = nil
-        audioController.cleanup()
+        audioController.cleanup(endReason: "drill_switch")
+        activeRecordingStopTrigger = "drill_switch"
         audioRecorder?.cancelRecording(reason: "drill_switch")
-        discardPendingSpokenDraft(stopAudio: false)
+        discardPendingSpokenDraft(stopAudio: false, discardReason: "drill_switch")
 
         guard let drill = currentDrill else { return }
         if drill.record.skill == .listening, let cloze = drill.clozePayload {
@@ -663,12 +718,16 @@ final class ReviewVerificationSessionModel: ObservableObject {
                 url: drill.listeningAudioURL,
                 stimulus: cloze.stimulus,
                 drillId: drill.id,
-                autoPlay: autoPlayListening && isTabActive
+                autoPlay: autoPlayListening && isTabActive,
+                logId: drill.record.logId ?? request.target.recordId,
+                partIndex: cloze.stimulus.part ?? 1,
+                audioLocalPath: drill.listeningAudioLocalPath,
+                trigger: "autoplay"
             )
         }
     }
 
-    func submitCloze() {
+    func submitCloze(trigger: String = "button") {
         guard phase == .active, stepEvaluation == nil, let entry = currentEntry, let payload = entry.drill.clozePayload else { return }
         let eval = ReviewVerificationEngine.evaluateCloze(payload, answersByBlankIndex: clozeInputs)
         recordAndApplyClozeEvaluation(
@@ -676,6 +735,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
             eval: eval,
             evalMs: eval.evalMs,
             failReason: eval.failReason,
+            trigger: trigger,
             extraAttemptMeta: [
                 "blank_count": "\(eval.totalBlanks)",
                 "correct_blanks": "\(eval.correctBlanks)",
@@ -683,10 +743,11 @@ final class ReviewVerificationSessionModel: ObservableObject {
         )
     }
 
-    func replayListeningSlice() {
+    func replayListeningSlice(trigger: String = ObsAudioTrigger.replay.rawValue) {
         guard phase == .active, let drill = currentDrill, drill.record.skill == .listening, let cloze = drill.clozePayload else { return }
         let key = "listening-drill:\(drill.id)"
         if let prevError = audioController.loadErrorMessage, !prevError.isEmpty {
+            audioController.recordRetry(previousError: prevError, trigger: trigger)
             observabilityRecorder?.recordErrorAndRecovery(
                 category: .audio, source: "drill_audio", code: "audio_retry",
                 message: prevError, recovery: .retry, trace: sessionTraceSpan?.context,
@@ -694,64 +755,125 @@ final class ReviewVerificationSessionModel: ObservableObject {
             )
         }
         if audioController.activeTrackKey == key && audioController.isReady {
-            audioController.replayFromStart()
+            audioController.replayFromStart(trigger: trigger)
         } else {
             audioController.configureSlice(
                 trackKey: key,
                 url: drill.listeningAudioURL,
                 stimulus: cloze.stimulus,
                 drillId: drill.id,
-                autoPlay: true
+                autoPlay: true,
+                logId: drill.record.logId ?? request.target.recordId,
+                partIndex: cloze.stimulus.part ?? 1,
+                audioLocalPath: drill.listeningAudioLocalPath,
+                trigger: trigger
             )
         }
     }
 
-    private func toggleSpeakingTrack(trackKey: String, url: URL, drillId: Int64, trackKind: String, cancelRecorder: Bool) {
-        if cancelRecorder { audioRecorder?.cancelRecording(reason: "audio_playback") }
-        audioController.toggleShortTrack(trackKey: trackKey, url: url, drillId: drillId, trackKind: trackKind)
+    private func toggleSpeakingTrack(
+        trackKey: String,
+        url: URL,
+        drill: PreparedReviewDrill,
+        trackKind: String,
+        barSurface: String,
+        audioTakeId: Int64?,
+        audioLocalPath: String,
+        knownDurationSec: Double?,
+        trigger: String,
+        cancelRecorder: Bool
+    ) {
+        if cancelRecorder {
+            activeRecordingStopTrigger = "audio_playback"
+            audioRecorder?.cancelRecording(reason: "audio_playback")
+        }
+        audioController.toggleShortTrack(
+            trackKey: trackKey,
+            url: url,
+            drillId: drill.id,
+            trackKind: trackKind,
+            speakingSessionId: drill.record.speakingSessionId ?? request.target.recordId,
+            speakingTurnId: drill.record.speakingTurnId,
+            partIndex: drill.speakingTurnPart,
+            barSurface: barSurface,
+            audioTakeId: audioTakeId,
+            audioLocalPath: audioLocalPath,
+            knownDurationSec: knownDurationSec,
+            trigger: trigger
+        )
     }
 
-    func toggleSpeakingQuestionAudio() {
+    func toggleSpeakingQuestionAudio(trigger: String = ObsAudioTrigger.playButton.rawValue) {
         guard phase == .active, !isSavingSpokenDraft, let drill = currentDrill, let url = drill.questionAudioURL else { return }
-        toggleSpeakingTrack(trackKey: "speaking-question:\(drill.id)", url: url, drillId: drill.id, trackKind: "question", cancelRecorder: true)
+        toggleSpeakingTrack(
+            trackKey: "speaking-question:\(drill.id)",
+            url: url,
+            drill: drill,
+            trackKind: "question",
+            barSurface: "spoken_drill_question",
+            audioTakeId: nil,
+            audioLocalPath: drill.questionAudioLocalPath,
+            knownDurationSec: nil,
+            trigger: trigger,
+            cancelRecorder: true
+        )
     }
 
-    func toggleSpeakingPreviousUserAudio() {
+    func toggleSpeakingPreviousUserAudio(trigger: String = ObsAudioTrigger.playButton.rawValue) {
         guard phase == .active, !isSavingSpokenDraft, let drill = currentDrill, let url = drill.previousUserAudioURL else { return }
         toggleSpeakingTrack(
-            trackKey: "speaking-previous:\(drill.id)", url: url, drillId: drill.id,
-            trackKind: "previous_user_audio", cancelRecorder: true
+            trackKey: "speaking-previous:\(drill.id)",
+            url: url,
+            drill: drill,
+            trackKind: "drill_previous",
+            barSurface: "spoken_drill_previous",
+            audioTakeId: drill.previousUserAudioTakeId,
+            audioLocalPath: drill.record.userAudioLocalPath,
+            knownDurationSec: drill.record.userAudioDurationSec,
+            trigger: trigger,
+            cancelRecorder: true
         )
     }
 
-    func toggleSpeakingDraftAudio() {
+    func toggleSpeakingDraftAudio(trigger: String = ObsAudioTrigger.playButton.rawValue) {
         guard phase == .active, !isSavingSpokenDraft, let draft = pendingSpokenDraft, let drill = currentDrill else { return }
         toggleSpeakingTrack(
-            trackKey: "speaking-draft:\(draft.id.uuidString)", url: draft.tempFileURL, drillId: drill.id,
-            trackKind: "draft_preview", cancelRecorder: false
+            trackKey: "speaking-draft:\(draft.id.uuidString)",
+            url: draft.tempFileURL,
+            drill: drill,
+            trackKind: "drill_draft",
+            barSurface: "spoken_drill_draft",
+            audioTakeId: nil,
+            audioLocalPath: draft.tempFileURL.lastPathComponent,
+            knownDurationSec: draft.durationSec,
+            trigger: trigger,
+            cancelRecorder: false
         )
     }
 
-    func beginSpokenRecording(autoStartAfterPermission: Bool) {
+    func beginSpokenRecording(autoStartAfterPermission: Bool, trigger: String = "button") {
         guard phase == .active, !isSavingSpokenDraft, let recorder = audioRecorder else { return }
         spokenTooShortMessage = nil
         persistenceErrorMessage = nil
-        discardPendingSpokenDraft(stopAudio: true)
-        audioController.stop()
+        activeRecordingTrigger = trigger
+        discardPendingSpokenDraft(stopAudio: true, discardReason: "restart_recording")
+        audioController.stop(endReason: "recording_start")
         activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": "restarted"])
         activeRecordingSpan = observabilityRecorder?.startSpan(
             name: "spoken_drill_recording", kind: .audio, parent: sessionTraceSpan?.context,
-            attributes: ["skill": "speaking", "drill_id": "\(currentEntry?.drill.id ?? 0)"],
+            attributes: ["skill": "speaking", "drill_id": "\(currentEntry?.drill.id ?? 0)", "trigger": trigger],
             persistPerfSample: true, minPersistMs: 0
         )
         recorder.startRecording(autoStartAfterPermission: autoStartAfterPermission)
     }
 
-    func finishSpokenRecording() {
+    func finishSpokenRecording(trigger: String = "button") {
+        activeRecordingStopTrigger = trigger
         audioRecorder?.finishRecording()
     }
 
-    func cancelSpokenRecording() {
+    func cancelSpokenRecording(trigger: String = "button") {
+        activeRecordingStopTrigger = trigger
         audioRecorder?.cancelRecording(reason: "user_cancelled")
     }
 
@@ -759,10 +881,31 @@ final class ReviewVerificationSessionModel: ObservableObject {
         guard phase == .active, !isSavingSpokenDraft else { return }
         spokenTooShortMessage = nil
         persistenceErrorMessage = nil
-        discardPendingSpokenDraft(stopAudio: true)
+        if let draft = pendingSpokenDraft {
+            var meta: [String: String] = [
+                "run_id": draft.runId,
+                "audio_duration_ms": "\(max(0, Int((draft.durationSec * 1000.0).rounded())))",
+                "discard_reason": "rerecord",
+            ]
+            if let bytes = draft.fileBytes { meta["file_bytes"] = "\(max(0, bytes))" }
+            if let sr = draft.sampleRate { meta["sample_rate"] = "\(sr)" }
+            if let ch = draft.channelCount { meta["channel_count"] = "\(ch)" }
+            recordSpokenAudioEvent(
+                rawAction: "record_rerecord_discard",
+                drill: currentDrill,
+                playSessionId: draft.runId,
+                audioLocalPath: draft.tempFileURL.lastPathComponent,
+                toSec: draft.durationSec,
+                trackDurationSec: draft.durationSec,
+                trigger: "button",
+                endReason: "rerecord",
+                meta: meta
+            )
+        }
+        discardPendingSpokenDraft(stopAudio: true, discardReason: nil)
     }
 
-    func savePendingSpokenDraftAndAdvance(isRetry: Bool = false) {
+    func savePendingSpokenDraftAndAdvance(isRetry: Bool = false, trigger: String = "button") {
         guard phase == .active,
               !isSavingSpokenDraft,
               let entry = currentEntry,
@@ -772,9 +915,9 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
         let draftTrackKey = "speaking-draft:\(draft.id.uuidString)"
         if audioController.activeTrackKey == draftTrackKey {
-            audioController.cleanup()
+            audioController.cleanup(endReason: "draft_save")
         } else {
-            audioController.stop()
+            audioController.stop(endReason: "draft_save")
         }
 
         let prevPersistenceError = persistenceErrorMessage
@@ -785,6 +928,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
         let drill = entry.drill
         let drillId = drill.id
+        let speakingSessionId = drill.record.speakingSessionId ?? request.target.recordId
         let turnId = drill.record.speakingTurnId ?? 0
         let tempURL = draft.tempFileURL
         let durationSec = draft.durationSec
@@ -794,6 +938,11 @@ final class ReviewVerificationSessionModel: ObservableObject {
         let priorTask = persistenceTailTask
         let db = databaseManager
         let recorder = observabilityRecorder
+        let obsSessionId = recorder?.sessionId ?? ""
+        let runId = draft.runId
+        let draftBytes = draft.fileBytes
+        let sampleRate = draft.sampleRate
+        let channelCount = draft.channelCount
         let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         let saveSpan = recorder?.startSpan(
             name: "spoken_drill_save", kind: .drill, parent: sessionTraceSpan?.context,
@@ -812,8 +961,13 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
         persistenceTailTask = Task { @MainActor [weak self] in
             await priorTask?.value
-            let result: Result<ReviewDrillRecord, Error> = await Task.detached(priority: .userInitiated) {
+            let result: Result<SavedSpokenTakePayload, Error> = await Task.detached(priority: .userInitiated) {
                 do {
+                    let fileData = try? Data(contentsOf: tempURL, options: .mappedIfSafe)
+                    let audioSHA256: String = fileData.map { data in
+                        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                    } ?? ""
+                    let resolvedBytes: Int64? = draftBytes ?? fileData.map { Int64($0.count) }
                     let relPath = try db.attachmentStore.saveAttachment(
                         fromFileURL: tempURL,
                         kind: .audio,
@@ -822,10 +976,27 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     let updated = try db.submitSpokenReviewDrillRecording(
                         drillID: drillId,
                         audioLocalPath: relPath,
-                        audioDurationSec: durationSec
+                        audioDurationSec: durationSec,
+                        obsSessionId: obsSessionId,
+                        runId: runId,
+                        audioSHA256: audioSHA256,
+                        audioBytes: resolvedBytes,
+                        sampleRate: sampleRate,
+                        channelCount: channelCount
+                    )
+                    let audioTakeId = try? db.fetchLatestSpeakingAudioTakeId(
+                        speakingTurnId: turnId > 0 ? turnId : nil,
+                        reviewDrillId: drillId,
+                        sourceKind: "drill_submitted"
                     )
                     try? FileManager.default.removeItem(at: tempURL)
-                    return .success(updated)
+                    return .success(SavedSpokenTakePayload(
+                        updated: updated,
+                        relPath: relPath,
+                        audioTakeId: audioTakeId,
+                        audioSHA256: audioSHA256,
+                        audioBytes: resolvedBytes
+                    ))
                 } catch {
                     return .failure(error)
                 }
@@ -833,13 +1004,50 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
             let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
             switch result {
-            case .success:
+            case .success(let saved):
                 saveSpan?.end(status: .ok, attributes: ["audio_duration_ms": "\(audioDurationMs)"])
                 recorder?.recordOptimisticUpdate(
                     action: "drill_spoken_submit", entityType: "review_drill", entityId: "\(drillId)",
                     outcome: .committed, durationMs: elapsedMs, trace: saveSpan?.context,
                     extra: ["skill": "speaking", "speaking_turn_id": "\(turnId)"]
                 )
+                var saveEventMeta: [String: String] = [
+                    "speaking_session_id": "\(speakingSessionId)",
+                    "speaking_turn_id": "\(turnId)",
+                    "review_drill_id": "\(drillId)",
+                    "attempt_number": "\(attemptNumber)",
+                    "audio_duration_ms": "\(audioDurationMs)",
+                    "is_retry": isRetry ? "1" : "0",
+                ]
+                if !runId.isEmpty { saveEventMeta["run_id"] = runId }
+                if !saved.audioSHA256.isEmpty { saveEventMeta["audio_sha256"] = saved.audioSHA256 }
+                if let b = saved.audioBytes { saveEventMeta["audio_bytes"] = "\(max(0, b))" }
+                if let sr = sampleRate { saveEventMeta["sample_rate"] = "\(sr)" }
+                if let ch = channelCount { saveEventMeta["channel_count"] = "\(ch)" }
+                let saveMetaJSON = ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(saveEventMeta))
+                recorder?.recordAudioEvent(ObsAudioEventDraft(
+                    playSessionId: runId,
+                    source: "native",
+                    skill: "speaking",
+                    barSurface: "spoken_drill_recorder",
+                    entityType: "speaking_session",
+                    entityId: speakingSessionId,
+                    speakingTurnId: turnId > 0 ? turnId : nil,
+                    reviewDrillId: drillId,
+                    trackKind: "drill_submitted",
+                    audioTakeId: saved.audioTakeId,
+                    audioLocalPath: saved.relPath,
+                    rawAction: "record_save",
+                    fromSec: 0,
+                    toSec: durationSec,
+                    deltaSec: durationSec,
+                    trackDurationSec: durationSec,
+                    wasPlaying: false,
+                    trigger: isRetry ? "retry" : trigger,
+                    endReason: "saved",
+                    metaJSON: saveMetaJSON
+                ))
+
                 guard let self else {
                     notifyProgressChanged()
                     return
@@ -865,13 +1073,18 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     "skill": drill.record.skill.rawValue,
                     "drill_kind": drill.record.drillKind.rawValue,
                     "drill_id": "\(drillId)",
+                    "speaking_session_id": "\(speakingSessionId)",
                     "speaking_turn_id": "\(turnId)",
+                    "audio_local_path": saved.relPath,
                     "attempt_number": "\(attemptNumber)",
                     "outcome": "submitted",
                     "audio_duration_ms": "\(audioDurationMs)",
                     "is_requeue_retry": entry.isRequeueRetry ? "1" : "0",
                 ]
-                if let fileBytes = draft.fileBytes {
+                if let takeId = saved.audioTakeId {
+                    attemptMeta["audio_take_id"] = "\(takeId)"
+                }
+                if let fileBytes = saved.audioBytes {
                     attemptMeta["file_bytes"] = "\(max(0, fileBytes))"
                 }
                 if !draft.runId.isEmpty {
@@ -930,7 +1143,8 @@ final class ReviewVerificationSessionModel: ObservableObject {
     }
 
     private func advanceQueueOrComplete(outcome: ReviewVerificationSessionTracker.EndOutcome) {
-        audioController.cleanup()
+        audioController.cleanup(endReason: "advance")
+        activeRecordingStopTrigger = "advance"
         audioRecorder?.cancelRecording(reason: "advance")
 
         let next = currentIndex + 1
@@ -955,12 +1169,31 @@ final class ReviewVerificationSessionModel: ObservableObject {
         }
     }
 
-    private func discardPendingSpokenDraft(stopAudio: Bool) {
+    private func discardPendingSpokenDraft(stopAudio: Bool, discardReason: String? = nil) {
         guard let draft = pendingSpokenDraft else { return }
+        if let discardReason, !discardReason.isEmpty {
+            var meta: [String: String] = [
+                "run_id": draft.runId,
+                "audio_duration_ms": "\(max(0, Int((draft.durationSec * 1000.0).rounded())))",
+                "discard_reason": discardReason,
+            ]
+            if let bytes = draft.fileBytes { meta["file_bytes"] = "\(max(0, bytes))" }
+            recordSpokenAudioEvent(
+                rawAction: "record_cancel",
+                drill: currentDrill,
+                playSessionId: draft.runId,
+                audioLocalPath: draft.tempFileURL.lastPathComponent,
+                toSec: draft.durationSec,
+                trackDurationSec: draft.durationSec,
+                trigger: "abandon",
+                endReason: discardReason,
+                meta: meta
+            )
+        }
         if stopAudio {
             let trackKey = "speaking-draft:\(draft.id.uuidString)"
             if audioController.activeTrackKey == trackKey {
-                audioController.cleanup()
+                audioController.cleanup(endReason: "draft_discard")
             }
         }
         pendingSpokenDraft = nil
@@ -999,7 +1232,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
             ]
         )
         activeRecordingSpan = nil
-        discardPendingSpokenDraft(stopAudio: true)
+        discardPendingSpokenDraft(stopAudio: true, discardReason: nil)
         spokenTooShortMessage = nil
         persistenceErrorMessage = nil
         let draft = SpokenRecordingDraft(
@@ -1007,7 +1240,9 @@ final class ReviewVerificationSessionModel: ObservableObject {
             tempFileURL: url,
             durationSec: durationSec,
             fileBytes: metrics.fileBytes,
-            runId: metrics.runId
+            runId: metrics.runId,
+            sampleRate: metrics.sampleRate.map { Int($0.rounded()) },
+            channelCount: metrics.channelCount
         )
         pendingSpokenDraft = draft
         draftFileTracker.value = url
@@ -1047,6 +1282,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
         eval: ClozeDrillEvaluation,
         evalMs: Double,
         failReason: String?,
+        trigger: String,
         extraAttemptMeta: [String: String]
     ) {
         let drill = entry.drill
@@ -1063,6 +1299,40 @@ final class ReviewVerificationSessionModel: ObservableObject {
             queue.append(ReviewDrillQueueEntry(drill: drill, isRequeueRetry: true))
         }
         sessionTracker.updateProgress(passedCount: settledDrillIds.count, attempts: totalAttempts)
+
+        let byIndex = Dictionary(uniqueKeysWithValues: eval.blankResults.map { ($0.index, $0) })
+        let blankItems: [ClozeBlankInputTelemetryItem] = drill.orderedClozeBlanks.map { blank in
+            let result = byIndex[blank.index]
+            return ClozeBlankInputTelemetryItem(
+                index: blank.index,
+                expected: result?.expectedAnswer ?? blank.answer,
+                submitted: result?.userInput ?? (clozeInputs[blank.index] ?? ""),
+                matched: result?.isCorrect ?? false
+            )
+        }
+        let blanksJSON = ObsCompactJSON.encode(blankItems) ?? "[]"
+        var inputMeta: [String: String] = [
+            "skill": drill.record.skill.rawValue,
+            "attempt_index": "\(attemptNumber)",
+            "blank_count": "\(eval.totalBlanks)",
+            "correct_blanks": "\(eval.correctBlanks)",
+        ]
+        if let failReason, !failReason.isEmpty {
+            inputMeta["fail_reason"] = failReason
+        }
+        observabilityRecorder?.recordInputEvent(
+            surface: "review.cloze_drill",
+            fieldName: "cloze_blanks",
+            action: "submit",
+            contentText: blanksJSON,
+            source: "native",
+            entityType: "review_drill",
+            entityId: "\(drillId)",
+            trigger: trigger,
+            outcome: passed ? "passed" : "failed",
+            trace: sessionTraceSpan?.context,
+            meta: inputMeta
+        )
 
         let roundedEvalMs = (evalMs * 1000.0).rounded() / 1000.0
         var attemptMeta = extraAttemptMeta
@@ -1096,6 +1366,45 @@ final class ReviewVerificationSessionModel: ObservableObject {
         )
 
         enqueueAttemptPersistence(entry: entry, passed: passed)
+    }
+
+    private func recordAbandonedClozeDraftIfNeeded(exitReason: String) {
+        guard phase == .active,
+              stepEvaluation == nil,
+              let entry = currentEntry,
+              entry.drill.clozePayload != nil,
+              clozeInputStore.hasAnyInput(for: entry.drill.orderedClozeBlanks)
+        else { return }
+        let drill = entry.drill
+        let blankItems: [ClozeBlankInputTelemetryItem] = drill.orderedClozeBlanks.map { blank in
+            ClozeBlankInputTelemetryItem(
+                index: blank.index,
+                expected: blank.answer,
+                submitted: clozeInputs[blank.index] ?? "",
+                matched: false
+            )
+        }
+        let blanksJSON = ObsCompactJSON.encode(blankItems) ?? "[]"
+        let nextAttemptIndex = (attemptCountByDrillId[drill.id] ?? 0) + 1
+        observabilityRecorder?.recordInputEvent(
+            surface: "review.cloze_drill",
+            fieldName: "cloze_blanks",
+            action: "cancel",
+            contentText: blanksJSON,
+            source: "native",
+            entityType: "review_drill",
+            entityId: "\(drill.id)",
+            trigger: "abandon",
+            outcome: "abandoned",
+            trace: sessionTraceSpan?.context,
+            meta: [
+                "skill": drill.record.skill.rawValue,
+                "attempt_index": "\(nextAttemptIndex)",
+                "blank_count": "\(drill.orderedClozeBlanks.count)",
+                "exit_reason": exitReason,
+            ]
+        )
+        clozeInputStore.reset()
     }
 
     private func enqueueAttemptPersistence(entry: ReviewDrillQueueEntry, passed: Bool) {
@@ -1210,34 +1519,123 @@ final class ReviewVerificationSessionModel: ObservableObject {
         )
     }
 
+    private func recordSpokenAudioEvent(
+        rawAction: String,
+        drill: PreparedReviewDrill?,
+        playSessionId: String = "",
+        audioTakeId: Int64? = nil,
+        audioLocalPath: String = "",
+        toSec: Double? = nil,
+        trackDurationSec: Double? = nil,
+        wasPlaying: Bool? = nil,
+        trigger: String = "",
+        endReason: String = "",
+        meta: [String: String]? = nil
+    ) {
+        let resolvedSessionId = drill?.record.speakingSessionId ?? request.target.recordId
+        let resolvedTurnId = drill?.record.speakingTurnId
+        let resolvedDrillId = drill?.id
+        let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(meta)
+        let metaJSON = ObsCompactJSON.encodeDictionary(sanitizedMeta)
+        observabilityRecorder?.recordAudioEvent(ObsAudioEventDraft(
+            playSessionId: playSessionId,
+            source: "native",
+            skill: "speaking",
+            barSurface: "spoken_drill_recorder",
+            entityType: "speaking_session",
+            entityId: resolvedSessionId,
+            speakingTurnId: resolvedTurnId,
+            reviewDrillId: resolvedDrillId,
+            trackKind: "drill_recording",
+            audioTakeId: audioTakeId,
+            audioLocalPath: audioLocalPath,
+            rawAction: rawAction,
+            fromSec: 0,
+            toSec: toSec,
+            deltaSec: toSec,
+            trackDurationSec: trackDurationSec,
+            wasPlaying: wasPlaying,
+            trigger: trigger,
+            endReason: endReason,
+            metaJSON: metaJSON
+        ))
+    }
+
     private func handleAudioRecordingTelemetry(_ event: LocalAudioRecordingTelemetryEvent) {
-        let drillId = currentEntry?.drill.id ?? 0
-        let turnId = currentEntry?.drill.record.speakingTurnId ?? 0
+        let drill = currentEntry?.drill
+        let drillId = drill?.id ?? 0
+        let turnId = drill?.record.speakingTurnId ?? 0
+        let speakingSessionId = drill?.record.speakingSessionId ?? request.target.recordId
         let baseMeta: [String: String] = [
             "skill": "speaking",
             "drill_kind": ReviewDrillKind.spokenRetell.rawValue,
+            "speaking_session_id": "\(speakingSessionId)",
             "drill_id": "\(drillId)",
             "speaking_turn_id": "\(turnId)",
             "run_id": event.runId,
         ]
+        let enrichedMeta = event.toObservabilityMeta(extra: baseMeta)
+        let durationSec = event.audioDurationMs.map { max(0, $0 / 1000.0) }
         let recordAudioEvent = {
             self.observabilityRecorder?.recordUIEvent(
                 type: .audioRecording, entityType: "review_drill", entityId: "\(drillId)",
-                durationMs: event.durationMs, meta: event.toObservabilityMeta(extra: baseMeta)
+                durationMs: event.durationMs, meta: enrichedMeta
             )
         }
 
         switch event.stage {
         case .recordingStart:
             recordRecordingPerfIfFinite(metricName: ObsPerfMetricName.recordingStartMs, ms: event.startMs, meta: baseMeta)
-        case .recorded, .tooShort:
+            recordSpokenAudioEvent(
+                rawAction: "record_start",
+                drill: drill,
+                playSessionId: event.runId,
+                toSec: 0,
+                trigger: activeRecordingTrigger,
+                endReason: "",
+                meta: enrichedMeta
+            )
+        case .recorded:
             recordRecordingPerfIfFinite(metricName: ObsPerfMetricName.recordingStopMs, ms: event.stopMs, meta: baseMeta)
             recordAudioEvent()
+            recordSpokenAudioEvent(
+                rawAction: "record_stop",
+                drill: drill,
+                playSessionId: event.runId,
+                toSec: durationSec,
+                trackDurationSec: durationSec,
+                trigger: activeRecordingStopTrigger,
+                endReason: "recorded",
+                meta: enrichedMeta
+            )
+        case .tooShort:
+            recordRecordingPerfIfFinite(metricName: ObsPerfMetricName.recordingStopMs, ms: event.stopMs, meta: baseMeta)
+            recordAudioEvent()
+            recordSpokenAudioEvent(
+                rawAction: "record_too_short",
+                drill: drill,
+                playSessionId: event.runId,
+                toSec: durationSec,
+                trackDurationSec: durationSec,
+                trigger: activeRecordingStopTrigger,
+                endReason: event.reason ?? "too_short",
+                meta: enrichedMeta
+            )
         case .cancelled:
             let recordingTrace = activeRecordingSpan?.context ?? sessionTraceSpan?.context
             activeRecordingSpan?.end(status: .cancelled, attributes: ["reason": event.reason ?? "cancelled"])
             activeRecordingSpan = nil
             recordAudioEvent()
+            recordSpokenAudioEvent(
+                rawAction: "record_cancel",
+                drill: drill,
+                playSessionId: event.runId,
+                toSec: durationSec,
+                trackDurationSec: durationSec,
+                trigger: activeRecordingStopTrigger,
+                endReason: event.reason ?? "user_cancelled",
+                meta: enrichedMeta
+            )
             if phase == .active && currentEntry?.drill.spokenPayload != nil && pendingSpokenDraft == nil {
                 if event.reason == "audio_configuration_changed" {
                     spokenTooShortMessage = "音频输入设备发生变化，本次录音已中断，请重新录制。"
@@ -1261,6 +1659,15 @@ final class ReviewVerificationSessionModel: ObservableObject {
             recordAudioEvent()
             let errCode = event.errorCode.map(String.init) ?? event.stage.rawValue
             let errDetail = event.errorMessage ?? event.reason ?? event.stage.rawValue
+            recordSpokenAudioEvent(
+                rawAction: event.stage == .micDenied ? "record_auth" : "record_error",
+                drill: drill,
+                playSessionId: event.runId,
+                toSec: durationSec,
+                trigger: activeRecordingTrigger,
+                endReason: event.stage == .micDenied ? (event.reason ?? "mic_denied") : errCode,
+                meta: enrichedMeta
+            )
             activeRecordingSpan?.end(status: .error, attributes: ["stage": event.stage.rawValue, "code": errCode])
             activeRecordingSpan = nil
             if event.stage == .micDenied {
@@ -1286,6 +1693,14 @@ final class ReviewVerificationSessionModel: ObservableObject {
             ObsLog.audioRecorder.info(
                 "Local audio recorder auth request (drill_id=\(drillId), turn_id=\(turnId), reason=\(event.reason ?? "", privacy: .public))"
             )
+            recordSpokenAudioEvent(
+                rawAction: "record_auth",
+                drill: drill,
+                playSessionId: event.runId,
+                trigger: activeRecordingTrigger,
+                endReason: event.reason ?? "microphone",
+                meta: enrichedMeta
+            )
         }
     }
 
@@ -1307,18 +1722,26 @@ final class ReviewVerificationSessionModel: ObservableObject {
 
         let store = db.attachmentStore
         var audioURLByPart: [Int: URL] = [:]
+        var audioPathByPart: [Int: String] = [:]
         var fallbackListeningAudioURL: URL?
+        var fallbackListeningAudioPath = ""
         var blocksByPart: [Int: [ContentBlock]] = [:]
         var allBlocksById: [String: ContentBlock] = [:]
         var speakingTurnById: [Int64: SpeakingTurn] = [:]
+        var activeTakeIdByDrillId: [Int64: Int64] = [:]
 
         switch skill {
         case .listening:
             let materials = try db.fetchPracticeMaterials(logId: target.recordId).sortedByKeyIfNeeded(\.part)
             for material in materials {
-                if let url = material.audioLocalPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:)) {
+                if let rel = material.audioLocalPath.dsNonEmpty,
+                   let url = store.existingFileURL(forRelativePath: rel) {
                     audioURLByPart[material.part] = url
-                    if fallbackListeningAudioURL == nil { fallbackListeningAudioURL = url }
+                    audioPathByPart[material.part] = rel
+                    if fallbackListeningAudioURL == nil {
+                        fallbackListeningAudioURL = url
+                        fallbackListeningAudioPath = rel
+                    }
                 }
             }
 
@@ -1339,6 +1762,14 @@ final class ReviewVerificationSessionModel: ObservableObject {
             for turn in turns {
                 speakingTurnById[turn.id] = turn
             }
+            let takes = (try? db.fetchSpeakingAudioTakes(
+                speakingSessionID: target.recordId, sourceKind: "drill_submitted", activeOnly: true, limit: 200
+            )) ?? []
+            for take in takes {
+                if let did = take.review_drill_id, activeTakeIdByDrillId[did] == nil {
+                    activeTakeIdByDrillId[did] = take.id
+                }
+            }
         }
 
         var prepared: [PreparedReviewDrill] = []
@@ -1353,12 +1784,15 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     continue
                 }
                 let audioURL: URL?
+                let audioPath: String
                 let passageBlocks: [ReviewVerificationPassageBlock]
                 if record.skill == .listening {
                     audioURL = payload.stimulus.part.flatMap { audioURLByPart[$0] } ?? fallbackListeningAudioURL
+                    audioPath = payload.stimulus.part.flatMap { audioPathByPart[$0] } ?? fallbackListeningAudioPath
                     passageBlocks = []
                 } else if record.skill == .reading {
                     audioURL = nil
+                    audioPath = ""
                     let partBlocks = payload.stimulus.part.flatMap { blocksByPart[$0] } ?? []
                     let partBlockMap = Dictionary(uniqueKeysWithValues: partBlocks.map { ($0.id, $0) })
                     passageBlocks = payload.stimulus.blockIds.compactMap { rawId in
@@ -1372,10 +1806,12 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     }
                 } else {
                     audioURL = nil
+                    audioPath = ""
                     passageBlocks = []
                 }
                 prepared.append(PreparedReviewDrill(
-                    record: record, clozePayload: payload, listeningAudioURL: audioURL, readingPassageBlocks: passageBlocks
+                    record: record, clozePayload: payload, listeningAudioURL: audioURL,
+                    readingPassageBlocks: passageBlocks, listeningAudioLocalPath: audioPath
                 ))
 
             case .spokenRetell:
@@ -1384,12 +1820,14 @@ final class ReviewVerificationSessionModel: ObservableObject {
                     continue
                 }
                 let turn = record.speakingTurnId.flatMap { speakingTurnById[$0] }
-                let qURL = turn?.questionAudioLocalPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:))
+                let qPath = turn?.questionAudioLocalPath.dsTrimmed ?? ""
+                let qURL = qPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:))
                 let prevUserURL = record.userAudioLocalPath.dsNonEmpty.flatMap(store.existingFileURL(forRelativePath:))
                 prepared.append(PreparedReviewDrill(
                     record: record, spokenPayload: payload,
                     speakingTurnPart: turn?.part ?? 1, examinerQuestion: turn?.examinerQuestion.dsTrimmed ?? "",
-                    questionAudioURL: qURL, previousUserAudioURL: prevUserURL
+                    questionAudioURL: qURL, previousUserAudioURL: prevUserURL,
+                    questionAudioLocalPath: qPath, previousUserAudioTakeId: activeTakeIdByDrillId[record.id]
                 ))
             }
         }
