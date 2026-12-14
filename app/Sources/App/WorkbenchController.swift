@@ -231,8 +231,8 @@ final class WorkbenchReviewStore: ObservableObject {
 }
 
 @MainActor
-final class WorkbenchClipsStore: ObservableObject {
-    var refreshVersion: Int { refresh.published }
+public final class WorkbenchClipsStore: ObservableObject {
+    public var refreshVersion: Int { refresh.published }
     private var refresh = DeferredRefreshCounter()
     func bump(publishImmediately: Bool) { refresh.bump(publishImmediately: publishImmediately) { objectWillChange.send() } }
     func flushIfNeeded() { refresh.flushIfNeeded { objectWillChange.send() } }
@@ -275,9 +275,9 @@ public final class WorkbenchController: ObservableObject {
         func flag(_ key: String) -> Bool { text(key).map { $0 == "1" || $0 == "true" || $0 == "yes" } ?? false }
     }
 
-    private(set) var databaseManager: DatabaseManager?
-    private(set) var dbInitError: String?
-    private(set) var isDatabaseLoading = false
+    public private(set) var databaseManager: DatabaseManager?
+    public private(set) var dbInitError: String?
+    public private(set) var isDatabaseLoading = false
     private var _selectedTab: SidebarTab
 
     public var selectedTab: SidebarTab {
@@ -362,7 +362,7 @@ public final class WorkbenchController: ObservableObject {
     let diagnosticsSheetStore = WorkbenchValueStore<Bool>(false)
     let dashboardStore: WorkbenchDashboardStore
     let reviewStore: WorkbenchReviewStore
-    let clipsStore = WorkbenchClipsStore()
+    public let clipsStore = WorkbenchClipsStore()
     let practiceStore: WorkbenchValueStore<CaptureDraft?>
 
     let databasePath: String
@@ -726,7 +726,7 @@ public final class WorkbenchController: ObservableObject {
         )
     }
 
-    func recentDiagnosticErrors(limit: Int = 20) -> [ObsRecentErrorEvent] {
+    public func recentDiagnosticErrors(limit: Int = 20) -> [ObsRecentErrorEvent] {
         let raw = observabilityRecorder?.recentErrorEvents(limit: min(30, limit * 2)) ?? Array(fallbackRecentErrors.suffix(limit).reversed())
         var deduped: [ObsRecentErrorEvent] = []
         deduped.reserveCapacity(min(limit, raw.count))
@@ -1154,7 +1154,7 @@ public final class WorkbenchController: ObservableObject {
         if bumpClips { clipsStore.bump(publishImmediately: _selectedTab == .clips) }
     }
 
-    func retryDatabaseInitialization() {
+    public func retryDatabaseInitialization() {
         guard !isDatabaseLoading else { return }
         if let err = dbInitError {
             observabilityRecorder?.recordErrorAndRecovery(
@@ -1247,7 +1247,7 @@ public final class WorkbenchController: ObservableObject {
         })
     }
 
-    func showNotice(
+    public func showNotice(
         _ message: String, kind: DSStatusPill.Kind = .info, sourceModule: String = "workbench",
         actionTitle: String? = nil, onAction: (@MainActor @Sendable () -> Void)? = nil
     ) {
@@ -1264,7 +1264,7 @@ public final class WorkbenchController: ObservableObject {
     }
     func dismissNotice() { toastStore.dismissNotice() }
 
-    func refreshFromDatabase(force: Bool, warmResume: (startUptime: TimeInterval, awaySec: Double)? = nil) {
+    public func refreshFromDatabase(force: Bool, warmResume: (startUptime: TimeInterval, awaySec: Double)? = nil) {
         guard let db = databaseManager else {
             if force, dbInitError != nil { retryDatabaseInitialization() }
             return

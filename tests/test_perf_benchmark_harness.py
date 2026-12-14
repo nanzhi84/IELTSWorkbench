@@ -3,129 +3,61 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import plistlib
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 
-from conftest import APP_DIR, REPO_ROOT, init_db, load_script_module, open_conn
+from conftest import APP_DIR, REPO_ROOT, init_db, open_conn
 
 BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 CAPTURE_UI_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
 PROD_DB = REPO_ROOT / "data" / "ielts.db"
-bench = load_script_module("benchmark_perf", BENCH_SCRIPT)
+
 
 class TestPerfBenchmarkHarness:
-    def test_darwin_telemetry_samples_current_process(self) -> None:
-        telem = bench.DarwinTelemetry()
-        if sys.platform != "darwin":
-            pytest.skip("Darwin kernel telemetry is macOS-only")
-        assert telem.available is True
-        sample = telem.sample_pid(os.getpid())
-        assert sample is not None
-        assert sample.phys_footprint_bytes > 0
-        assert sample.peak_footprint_bytes >= sample.phys_footprint_bytes
-        assert sample.thread_count >= 1
+    def test_cli_help_and_stale_bundle_freshness_gate(self, tmp_path: Path) -> None:
+        help_res = subprocess.run(
+            [sys.executable, str(BENCH_SCRIPT), "--help"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert help_res.returncode == 0, help_res.stderr
+        for flag in ("--mode", "--seed-obs", "--allow-stale", "--compare", "--fail-on-regression", "--compare-live-obs"):
+            assert flag in help_res.stdout
 
-    def test_scaled_fixture_builder_preserves_prod_db(self, tmp_path: Path) -> None:
-        prod_sha_before = hashlib.sha256(PROD_DB.read_bytes()).hexdigest() if PROD_DB.is_file() else None
-        counts = bench.build_scaled_benchmark_db(tmp_path / "scaled_1x.db", scale=1)
-        assert counts == {
-            **counts,
-            "practice_logs": 40, "question_items": 2000, "study_clips": 500,
-            "writing_submissions": 10, "speaking_sessions": 10, "speaking_turns": 30,
-        }
-        if prod_sha_before is not None:
-            assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before
+        cli_candidates = [APP_DIR / ".build" / cfg / "ielts-cli" for cfg in ("release", "debug")]
+        cli_bin = next((p for p in cli_candidates if p.is_file()), None)
+        if cli_bin is None:
+            pytest.skip("No built ielts-cli binary available")
 
-    def test_scaled_fixture_builder_optional_obs_seeding_and_parser_flags(self, tmp_path: Path) -> None:
-        obs_db = tmp_path / "scaled_obs.db"
-        counts = bench.build_scaled_benchmark_db(obs_db, scale=1, seed_obs=True)
-        assert counts["obs_sessions"] >= 4
-        assert counts["obs_ui_events"] == 120
-        assert counts["obs_audio_play_spans"] == 40
-        assert counts["obs_capture_runs"] == 30
-        assert counts["obs_perf_samples"] == 160
-        with open_conn(obs_db) as conn:
-            assert str(conn.execute("PRAGMA integrity_check;").fetchone()[0]).lower() == "ok"
-            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+        stale_bundle = tmp_path / "StaleBench.app"
+        exe = stale_bundle / "Contents" / "MacOS" / "IELTSWorkbench"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(exe, 0o755)
+        (stale_bundle / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"IELTSGitSHA": "000000000000"}))
 
-        parser = bench.build_arg_parser()
-        parsed = parser.parse_args(["--mode", "quick", "--seed-obs", "--allow-stale"])
-        assert parsed.mode == "quick"
-        assert parsed.seed_obs is True
-        assert parsed.allow_stale is True
-        assert "IELTS_DASHBOARD_SKILL" in bench._STALE_APP_ENV_KEYS
-
-        stub = {
-            "dimensions": {
-                "launch": {},
-                "ui_responsiveness": {
-                    "cli_benchmarks": {},
-                    "feature_workloads_ms": {
-                        "obs_slo": {"median": 12.5},
-                        "obs_summary": {"median": 18.0},
-                        "obs_prune": {"median": 22.4},
-                    },
-                },
-                "memory": {},
-                "cpu_concurrency": {},
-                "energy_thermal": {},
-                "disk_io_footprint": {},
-                "stability": {},
-            }
-        }
-        flat = bench.extract_flat_metrics(stub)
-        assert flat["ui.obs_slo_ms"]["value"] == pytest.approx(12.5)
-        assert flat["ui.obs_summary_ms"]["value"] == pytest.approx(18.0)
-        assert flat["ui.obs_prune_ms"]["value"] == pytest.approx(22.4)
-
-    def test_parsers_dyld_and_sample_output(self) -> None:
-        dyld_stderr = """
-        Total pre-main time: 184.20 milliseconds (100.0%)
-                 dylib loading time: 92.10 milliseconds (50.0%)
-                rebase/binding time: 12.40 milliseconds (6.7%)
-                    ObjC setup time: 24.30 milliseconds (13.2%)
-                   initializer time: 55.40 milliseconds (30.1%)
-        """
-        parsed_dyld = bench.parse_dyld_statistics(dyld_stderr)
-        assert parsed_dyld is not None
-        assert parsed_dyld["total_pre_main_ms"] == pytest.approx(184.2, abs=0.05)
-        assert parsed_dyld["dylib_loading_ms"] == pytest.approx(92.1, abs=0.05)
-        assert parsed_dyld["initializer_ms"] == pytest.approx(55.4, abs=0.05)
-
-        sample_text = """
-Call graph:
-    2000 Thread_12345   DispatchQueue_1: com.apple.main-thread  (serial)
-    + 2000 start  (in dyld) + 2360
-    +   1900 NSApplicationMain  (in AppKit)
-    +     1900 __CFRunLoopServiceMachPort  (in CoreFoundation)
-    +       1900 mach_msg2_trap  (in libsystem_kernel.dylib)
-    +   100 ReviewSelectableTextView.decorateAttributedString  (in IELTSViews)
-    2000 Thread_67890   DispatchQueue_2: com.apple.root.utility-qos
-    + 2000 start_wqthread
-        """
-        parsed = bench.parse_sample_output(sample_text)
-        assert parsed["parsed"] is True and parsed["total_main_samples"] == 2000
-        assert parsed["idle_samples"] == 1900 and parsed["active_samples"] == 100
-        assert parsed["main_thread_active_pct"] == pytest.approx(5.0, abs=0.01)
-        assert parsed["top_active_symbols"][0]["samples"] == 100
-
-        appkit_text = """
-Call graph:
-    665 Thread_85975174: Main Thread   DispatchQueue_<multiple>
-    + 664 start  (in dyld) + 6652
-    + !   500 _DPSNextEvent  (in AppKit)
-    + !     500 mach_msg2_trap  (in libsystem_kernel.dylib)
-    + !   164 ReviewSelectableTextView.makeNSView  (in IELTSViews)
-Total number in stack (recursive counted multiple, when >=5):
-        """
-        parsed_appkit = bench.parse_sample_output(appkit_text)
-        assert parsed_appkit["parsed"] is True and parsed_appkit["total_main_samples"] == 665
-        assert parsed_appkit["idle_samples"] == 500 and parsed_appkit["active_samples"] == 165
-        assert parsed_appkit["top_active_symbols"][0]["samples"] == 164
+        res_stale = subprocess.run(
+            [
+                sys.executable, str(BENCH_SCRIPT),
+                "--mode", "quick",
+                "--binary", str(stale_bundle),
+                "--cli-binary", str(cli_bin),
+                "--output", str(tmp_path / "stale.json"),
+                "--markdown", str(tmp_path / "stale.md"),
+            ],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res_stale.returncode == 2, f"Expected exit 2 on stale app bundle, got {res_stale.returncode}\n{res_stale.stderr}"
+        assert "--allow-stale" in res_stale.stderr
 
     def test_compare_speedup_ratios_and_markdown_export(self, tmp_path: Path) -> None:
         base = {
@@ -154,15 +86,15 @@ Total number in stack (recursive counted multiple, when >=5):
             "metrics": {
                 "ui.study_clips_query_cold_us": {
                     "value": 1240.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
-                    "label": "Study Clips Query Cold"
+                    "label": "Study Clips Query Cold",
                 },
                 "ui.writing_inline_diff_hot_us": {
                     "value": 1450.0, "unit": "us", "direction": "lower_is_better", "dimension": "2. UI Resp",
-                    "label": "Writing Inline Diff Hot"
+                    "label": "Writing Inline Diff Hot",
                 },
                 "cpu.concurrent_rw_ops_s": {
                     "value": 10000.0, "unit": "ops/s", "direction": "higher_is_better", "dimension": "4. CPU",
-                    "label": "4R+1W Parallel Throughput"
+                    "label": "4R+1W Parallel Throughput",
                 },
             },
         }
@@ -172,26 +104,31 @@ Total number in stack (recursive counted multiple, when >=5):
         cand["metrics"]["ui.writing_inline_diff_hot_us"]["value"] = 10.0
         cand["metrics"]["cpu.concurrent_rw_ops_s"]["value"] = 50000.0
 
-        by_key = {r["key"]: r for r in bench.compute_comparison(base, cand)}
-        assert by_key["ui.study_clips_query_cold_us"]["speedup_display"] == "12.4x"
-        assert by_key["ui.study_clips_query_cold_us"]["status"] == "IMPROVED"
-        assert by_key["ui.writing_inline_diff_hot_us"]["speedup_display"] == "145.0x"
-        assert by_key["cpu.concurrent_rw_ops_s"]["speedup_display"] == "5.00x"
-
-        base_p, cand_p, md_p = tmp_path / "base.json", tmp_path / "cand.json", tmp_path / "diff.md"
+        base_p, cand_p = tmp_path / "base.json", tmp_path / "cand.json"
+        json_p, md_p = tmp_path / "diff.json", tmp_path / "diff.md"
         base_p.write_text(json.dumps(base), encoding="utf-8")
         cand_p.write_text(json.dumps(cand), encoding="utf-8")
 
         res = subprocess.run(
-            [sys.executable, str(BENCH_SCRIPT), "--compare", str(base_p), "--against", str(cand_p), "--markdown", str(md_p)],
+            [
+                sys.executable, str(BENCH_SCRIPT),
+                "--compare", str(base_p), "--against", str(cand_p),
+                "--json-out", str(json_p), "--markdown", str(md_p),
+            ],
             cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
         )
         assert res.returncode == 0, res.stderr
+        diff_payload = json.loads(json_p.read_text(encoding="utf-8"))
+        by_key = {r["key"]: r for r in diff_payload["comparison"]}
+        assert by_key["ui.study_clips_query_cold_us"]["speedup_display"] == "12.4x"
+        assert by_key["ui.study_clips_query_cold_us"]["status"] == "IMPROVED"
+        assert by_key["ui.writing_inline_diff_hot_us"]["speedup_display"] == "145.0x"
+        assert by_key["cpu.concurrent_rw_ops_s"]["speedup_display"] == "5.00x"
         assert "12.4x" in res.stdout and "145.0x" in res.stdout
         md_text = md_p.read_text(encoding="utf-8")
         assert "**12.4x**" in md_text and "**145.0x**" in md_text
 
-    def test_compare_signed_and_zero_metrics_never_divide_by_zero_or_invert_status(self) -> None:
+    def test_compare_signed_and_zero_metrics_never_divide_by_zero_or_invert_status(self, tmp_path: Path) -> None:
         specs = (
             ("neg_to_zero_lower", -1.5, 0.0, "MB", "lower_is_better", "REGRESSED", None, "+1.50 MB"),
             ("neg_to_more_neg_lower", -2.0, -5.0, "MB", "lower_is_better", "IMPROVED", None, "-3.00 MB"),
@@ -200,39 +137,97 @@ Total number in stack (recursive counted multiple, when >=5):
             ("zero_to_neg_higher", 0.0, -3.0, "score", "higher_is_better", "REGRESSED", None, None),
             ("pos_to_zero_higher", 10.0, 0.0, "ops/s", "higher_is_better", "REGRESSED", 0.0, "0.00x"),
         )
-        base = {"metrics": {k: {
-            "value": b, "unit": u, "direction": d, "dimension": "3. Memory", "label": k
-        } for k, b, _, u, d, *_ in specs}}
-        cand = {"metrics": {k: {
-            "value": c, "unit": u, "direction": d, "dimension": "3. Memory", "label": k
-        } for k, _, c, u, d, *_ in specs}}
-        rows = {r["key"]: r for r in bench.compute_comparison(base, cand)}
+        base = {
+            "metadata": {"git_commit_short": "base000", "build_config": "release", "git_branch": "main", "git_dirty": False},
+            "config": {"mode": "quick", "scale": 1, "iterations": 10},
+            "dimensions": {
+                "energy_thermal": {"app_nap_ready": True, "app_nap_blocker_count": 0, "repeating_timer_count": 0, "mutation_observer_count": 0},
+                "disk_io_footprint": {"main_thread_sync_io_total_hits": 0, "font_resources_size_kb": 665.0},
+                "stability": {"sqlite_integrity_ok": True, "sqlite_fk_ok": True, "external_cache_invalidation_ok": True, "prod_db_sha256_untouched": True},
+            },
+            "metrics": {
+                k: {"value": b, "unit": u, "direction": d, "dimension": "3. Memory", "label": k}
+                for k, b, _, u, d, *_ in specs
+            },
+        }
+        cand = {
+            "metadata": {"git_commit_short": "cand111", "build_config": "release", "git_branch": "main", "git_dirty": False},
+            "config": {"mode": "quick", "scale": 1, "iterations": 10},
+            "dimensions": base["dimensions"],
+            "metrics": {
+                k: {"value": c, "unit": u, "direction": d, "dimension": "3. Memory", "label": k}
+                for k, _, c, u, d, *_ in specs
+            },
+        }
+        base_p, cand_p, out_p = tmp_path / "signed_base.json", tmp_path / "signed_cand.json", tmp_path / "signed_out.json"
+        base_p.write_text(json.dumps(base), encoding="utf-8")
+        cand_p.write_text(json.dumps(cand), encoding="utf-8")
+
+        res = subprocess.run(
+            [
+                sys.executable, str(BENCH_SCRIPT),
+                "--compare", str(base_p), "--against", str(cand_p),
+                "--json-out", str(out_p),
+            ],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+        )
+        assert res.returncode == 0, res.stderr
+        rows = {r["key"]: r for r in json.loads(out_p.read_text(encoding="utf-8"))["comparison"]}
         for k, _, _, _, _, status, ratio, disp in specs:
             assert rows[k]["status"] == status and rows[k]["speedup_ratio"] == ratio
             if disp is not None:
                 assert rows[k]["speedup_display"] == disp
 
-    def test_cli_only_benchmark_end_to_end(self, tmp_path: Path) -> None:
+    def test_cli_only_benchmark_end_to_end_with_obs_seeding_and_darwin_telemetry(self, tmp_path: Path) -> None:
         if not any((APP_DIR / ".build" / cfg / "ielts-cli").is_file() for cfg in ("release", "debug")):
             pytest.skip("No built ielts-cli binary available")
 
+        prod_sha_before = hashlib.sha256(PROD_DB.read_bytes()).hexdigest() if PROD_DB.is_file() else None
         out_json, out_md = tmp_path / "cli_bench.json", tmp_path / "cli_bench.md"
         res = subprocess.run(
             [
-                sys.executable, str(BENCH_SCRIPT), "--mode", "cli-only", "--iterations", "10", "--output", str(out_json),
-                "--markdown", str(out_md)
+                sys.executable, str(BENCH_SCRIPT),
+                "--mode", "cli-only",
+                "--scale", "1",
+                "--seed-obs",
+                "--iterations", "10",
+                "--output", str(out_json),
+                "--markdown", str(out_md),
             ],
             cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=90,
         )
         assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+        if prod_sha_before is not None:
+            assert hashlib.sha256(PROD_DB.read_bytes()).hexdigest() == prod_sha_before
+
         payload = json.loads(out_json.read_text(encoding="utf-8"))
         for dim in ("launch", "ui_responsiveness", "memory", "cpu_concurrency", "energy_thermal", "disk_io_footprint", "stability"):
             assert dim in payload["dimensions"], f"Missing dimension: {dim}"
+        if sys.platform == "darwin":
+            assert payload["config"]["darwin_telemetry_available"] is True
+
+        counts = payload["config"]["fixture_counts"]
+        assert counts["practice_logs"] == 40
+        assert counts["question_items"] == 2000
+        assert counts["study_clips"] == 500
+        assert counts["writing_submissions"] == 10
+        assert counts["speaking_sessions"] == 10
+        assert counts["speaking_turns"] == 30
+        assert counts["obs_sessions"] >= 4
+        assert counts["obs_ui_events"] == 120
+        assert counts["obs_audio_play_spans"] == 40
+        assert counts["obs_capture_runs"] == 30
+        assert counts["obs_perf_samples"] == 160
+
         stab = payload["dimensions"]["stability"]
         assert stab["prod_db_sha256_untouched"] is True
         assert stab["sqlite_integrity_ok"] is True
+        assert stab["sqlite_fk_ok"] is True
         assert stab["stress_loop_failures"] == 0
         assert payload["metrics"]["launch.cli_cold_invoke_ms"]["value"] > 0
+        assert payload["metrics"]["ui.obs_slo_ms"]["value"] >= 0
+        assert payload["metrics"]["ui.obs_summary_ms"]["value"] >= 0
+        assert payload["metrics"]["ui.obs_prune_ms"]["value"] >= 0
         assert isinstance(payload.get("git_commit"), str) and len(payload["git_commit"]) > 0
         assert "git_branch" in payload and "git_dirty" in payload
         assert out_md.is_file()

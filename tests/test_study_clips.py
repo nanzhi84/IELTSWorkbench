@@ -1767,7 +1767,7 @@ class TestClipsNoteEditorFocusRuntime:
         swift_probe = r"""
 import AppKit
 import Foundation
-@testable import IELTSViews
+import IELTSViews
 
 @main
 struct NoteEditorFocusProbe {
@@ -2025,8 +2025,8 @@ class TestClipToggleAndUnclipBehavior:
         swift_probe = f"""
 import Foundation
 import SwiftUI
-@testable import IELTSData
-@testable import IELTSViews
+import IELTSData
+import IELTSViews
 
 @main
 struct ClipToggleRuntimeProbe {{

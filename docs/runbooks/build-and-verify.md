@@ -332,8 +332,8 @@ harness watch --timeout 30s -- harness doctor
 
 检查项涵盖：
 - 目录与文档生命周期：`CFG001`、`DIR001`、`GIT001`、`ADR001/002`、`REF001/002`、`LNK001/002`、`VOX001`、`SUP001`。
-- 测试纪律：`TST001`–`TST004`（领域命名、禁 Mock、子进程显式超时）。
-- 架构分层与红线门禁（由 [.agents/harness.json](../../.agents/harness.json) 声明）：`AST001`（`app/Sources/Data/` 禁止反向依赖 `Web` / `Views` / `App` / `CoreCLI`）与 `AST002`（禁止站点域名、DOM 选择器泄漏入 `Data`，禁止源码引入 `agy -p` 或外部大模型 API）。
+- 测试纪律：`TST001`–`TST005`（领域命名、禁 Mock、受保护路径、子进程显式超时，以及由 `.agents/harness.json` `testBoundaries` 启用的纯黑盒模块导入边界）。
+- 架构分层与红线门禁（由 [.agents/harness.json](../../.agents/harness.json) 声明）：`AST001`（`app/Sources/Data/` 禁止反向依赖 `Web` / `Views` / `App` / `CoreCLI`）与 `AST002`（禁止站点域名、DOM 选择器泄漏入 `Data`，禁止源码引入 `agy -p` 或外部大模型 API，禁止 `tests/` 通过 `importlib` / `load_script_module` / `__import__` / `runpy` / `sys.path` / `exec` / `eval` / `@testable import` 绕过黑盒边界；`app/Tests/` 的零 `@testable import` 与库目标边界由 `tests/test_docs_and_build_hygiene.py` 守门）。
 
 最后核对 Git 状态，确保运行数据、编译产物与沙盒文件均未进入版本跟踪：
 
@@ -356,4 +356,5 @@ git status --short
 | `capture_ui_screenshots.py` 报 `permission_denied` 或退出码 `2` | 在系统设置「隐私与安全性 -> 屏幕录制」中为终端授权后再跑 `--mode live` / `auto`；无录屏权限或仅验收原生页面时改用 `--mode batch --scenes all`（不要向 `--mode batch` 传入 `practice`/`capture-sheet`/`clip-popover`）。 |
 | `harness doctor` 报 `DIR001` | 检查是否在根目录放入未申报目录或临时文件；运行产物移至 `work/`、`artifacts/` 或 `dist/`。 |
 | `harness doctor` 报 `LNK001` / `LNK002` | 检查 Markdown 链接相对路径与标题锚点是否真实存在；尚未创建的源码路径应使用行内代码而非 Markdown 链接。 |
-| `harness doctor` 报 `AST001` / `AST002` | 将新东方域名与 DOM 选择器收口回 `app/Sources/Web/`，确保 `app/Sources/Data/` 零站点耦合且全仓零 `agy -p` / 外部 LLM API 调用。 |
+| `harness doctor` 报 `TST005` | 测试文件禁止直接静态导入 `app/Sources/` 或 `scripts/` 下的内部模块（当前 `testBoundaries.publicEntries: []` 为纯黑盒模式）；改为通过 `ielts-cli`、`scripts/*.py` 子进程或独立宿主沙盒验证。 |
+| `harness doctor` 报 `AST001` / `AST002` | 生产代码侧将新东方域名与 DOM 选择器收口回 `app/Sources/Web/`、保持全仓零 `agy -p` / 外部 LLM API；测试侧移除 `importlib` / `sys.path` / `runpy` / `@testable import` 等绕过写法，改经公开接口或 CLI 子进程验证。 |

@@ -17,7 +17,7 @@ private final class DrillBoundaryObserverBox: @unchecked Sendable {
 }
 
 @MainActor
-final class DrillClipAudioController: ObservableObject {
+public final class DrillClipAudioController: ObservableObject {
     static let supportedRates: [Float] = [0.75, 1.0, 1.25]
 
     private let engine = LocalAudioPlaybackEngine()
@@ -41,8 +41,8 @@ final class DrillClipAudioController: ObservableObject {
 
     @Published private(set) var activeTrackKey: String?
     @Published private(set) var loadedURL: URL?
-    @Published private(set) var isPlaying = false
-    @Published private(set) var isReady = false
+    @Published public private(set) var isPlaying = false
+    @Published public private(set) var isReady = false
     @Published private(set) var isLoading = false
     @Published private(set) var loadErrorMessage: String?
     @Published private(set) var assetDuration: Double = 0
@@ -51,7 +51,7 @@ final class DrillClipAudioController: ObservableObject {
     @Published private(set) var playbackRate: Float = 1.0
 
     var relativeTimeState: AudioPlaybackTimeState { engine.timeState }
-    var relativeWholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
+    public var relativeWholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
 
     var effectiveWindowEndSec: Double {
         if let end = windowEndSec, end.isFinite, end > windowStartSec {
@@ -60,16 +60,16 @@ final class DrillClipAudioController: ObservableObject {
         return assetDuration > windowStartSec ? assetDuration : windowStartSec
     }
 
-    var clipDurationSec: Double { max(0, effectiveWindowEndSec - windowStartSec) }
+    public var clipDurationSec: Double { max(0, effectiveWindowEndSec - windowStartSec) }
 
-    var currentRelativeTime: Double {
+    public var currentRelativeTime: Double {
         let raw = engine.currentTime
         guard raw.isFinite else { return 0 }
         let nonNegative = max(0, raw)
         return clipDurationSec > 0 ? min(nonNegative, clipDurationSec) : nonNegative
     }
 
-    init() {
+    public init() {
         let lifecycleToken = ObservabilityLifecycleBridge.shared.register(
             onResignActive: { [weak self] in
                 self?.flushForLifecycle(endReason: "resign_active", isStillPlaying: self?.isPlaying ?? false)
@@ -95,7 +95,7 @@ final class DrillClipAudioController: ObservableObject {
     func isLoadingTrack(_ trackKey: String) -> Bool { activeTrackKey == trackKey && isLoading }
     func errorMessage(for trackKey: String) -> String? { activeTrackKey == trackKey ? loadErrorMessage : nil }
 
-    func configureSlice(
+    public func configureSlice(
         trackKey: String,
         url: URL?,
         stimulus: ClozeStimulus,
@@ -300,7 +300,7 @@ final class DrillClipAudioController: ObservableObject {
         if isPlaying { engine.player?.rate = normalized }
     }
 
-    func skip(by delta: Double) {
+    public func skip(by delta: Double) {
         performSkip(by: delta, trigger: "skip")
     }
 
@@ -362,7 +362,7 @@ final class DrillClipAudioController: ObservableObject {
         }
     }
 
-    func cleanup(endReason: String = "view_disappear") {
+    public func cleanup(endReason: String = "view_disappear") {
         let relPos = currentRelativePlaybackPosition()
         let wasPlaying = isPlaying
         teardownPlayer(endReason: endReason, emitStopIfPlaying: wasPlaying)

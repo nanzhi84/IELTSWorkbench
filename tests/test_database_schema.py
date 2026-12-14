@@ -19,7 +19,6 @@ from conftest import (
     db_indexes,
     db_tables,
     init_db,
-    load_script_module,
     open_conn,
     run_cli_raw,
     table_columns,
@@ -650,14 +649,54 @@ class TestDatabaseConcurrency:
 
 
 class TestDatabasePathResolutionAndPackaging:
-    def test_init_db_default_path_is_repo_relative_and_supports_env_override(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        mod = load_script_module("init_db_path_check", INIT_DB_SCRIPT)
-        assert mod.DEFAULT_DB_PATH == REPO_ROOT / "data" / "ielts.db"
-        monkeypatch.delenv("IELTS_DB_PATH", raising=False)
-        assert mod.resolve_db_path() == REPO_ROOT / "data" / "ielts.db"
+    def test_init_db_default_path_is_repo_relative_and_supports_env_override(self, tmp_path: Path) -> None:
+        isolated_repo = tmp_path / "RenamedWorkbench"
+        copied_script = isolated_repo / "scripts" / "init_db.py"
+        copied_script.parent.mkdir(parents=True)
+        copied_script.write_text(INIT_DB_SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+
+        clean_env = os.environ.copy()
+        clean_env.pop("IELTS_DB_PATH", None)
+        res_default = subprocess.run(
+            [sys.executable, str(copied_script)],
+            env=clean_env,
+            cwd=str(tmp_path),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        expected_default_db = isolated_repo / "data" / "ielts.db"
+        assert res_default.returncode == 0, res_default.stderr
+        assert expected_default_db.is_file()
+        assert str(expected_default_db.resolve()) in res_default.stdout
+
         custom = tmp_path / "override" / "custom.db"
-        monkeypatch.setenv("IELTS_DB_PATH", str(custom))
-        assert mod.resolve_db_path() == custom
+        env_override = clean_env.copy()
+        env_override["IELTS_DB_PATH"] = str(custom)
+        res_env = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT)],
+            env=env_override,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res_env.returncode == 0, res_env.stderr
+        assert custom.is_file()
+        assert str(custom.resolve()) in res_env.stdout
+
+        explicit_db = tmp_path / "cli_arg" / "explicit.db"
+        res_cli = subprocess.run(
+            [sys.executable, str(INIT_DB_SCRIPT), "--db", str(explicit_db)],
+            env=env_override,
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res_cli.returncode == 0, res_cli.stderr
+        assert explicit_db.is_file()
+        assert str(explicit_db.resolve()) in res_cli.stdout
 
     def test_build_app_script_uses_configurable_open_source_bundle_id(self) -> None:
         build_sh = (REPO_ROOT / "app" / "scripts" / "build_app.sh").read_text(encoding="utf-8")

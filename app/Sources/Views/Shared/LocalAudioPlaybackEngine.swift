@@ -59,6 +59,8 @@ public final class LocalAudioPlaybackEngine {
     private var scrubSeekTask: Task<Void, Never>?
     private var lastLiveScrubSeekUptime: TimeInterval = 0
 
+    public init() {}
+
     deinit {
         durationLoadTask?.cancel()
         scrubSeekTask?.cancel()

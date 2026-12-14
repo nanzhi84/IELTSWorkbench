@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 import XCTest
-@testable import IELTSViews
+import IELTSViews
 
 final class LocalAudioPlaybackEngineTests: XCTestCase {
     private var tempDir: URL!

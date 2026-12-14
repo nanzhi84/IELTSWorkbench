@@ -308,36 +308,36 @@ private struct ClipsNoteNSTextViewRepresentable: NSViewRepresentable {
     }
 }
 
-final class NoteEditorNSTextView: NSTextView {
-    static let containerHorizontalPadding: CGFloat = DS.Space.s3
-    static let containerVerticalPadding: CGFloat = DS.Space.s2
+public final class NoteEditorNSTextView: NSTextView {
+    public static let containerHorizontalPadding: CGFloat = DS.Space.s3
+    public static let containerVerticalPadding: CGFloat = DS.Space.s2
 
-    var allowsFocus = true
+    public var allowsFocus = true
     var obsSurface = "clips.detail"
-    var onFocusChanged: ((Bool) -> Void)?
+    public var onFocusChanged: ((Bool) -> Void)?
     var onCommitShortcut: ((ClipNoteActionTrigger) -> Void)?
     var onCancelShortcut: ((ClipNoteActionTrigger) -> Void)?
     private var outsideClickMonitor: Any?
 
-    var isOutsideClickMonitorInstalled: Bool { outsideClickMonitor != nil }
+    public var isOutsideClickMonitorInstalled: Bool { outsideClickMonitor != nil }
 
     deinit { WindowKeyDownMonitor.removeMonitorSafely(outsideClickMonitor) }
 
-    override var acceptsFirstResponder: Bool { allowsFocus && super.acceptsFirstResponder }
+    public override var acceptsFirstResponder: Bool { allowsFocus && super.acceptsFirstResponder }
 
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
         if newWindow == nil { removeOutsideClickMonitor() }
         super.viewWillMove(toWindow: newWindow)
     }
 
-    override func becomeFirstResponder() -> Bool {
+    public override func becomeFirstResponder() -> Bool {
         guard allowsFocus, super.becomeFirstResponder() else { return false }
         installOutsideClickMonitorIfNeeded()
         onFocusChanged?(true)
         return true
     }
 
-    override func resignFirstResponder() -> Bool {
+    public override func resignFirstResponder() -> Bool {
         guard super.resignFirstResponder() else { return false }
         removeOutsideClickMonitor()
         onFocusChanged?(false)
@@ -359,7 +359,7 @@ final class NoteEditorNSTextView: NSTextView {
         NSEvent.removeMonitor(monitor)
     }
 
-    func containsWindowPoint(_ windowPoint: NSPoint) -> Bool {
+    public func containsWindowPoint(_ windowPoint: NSPoint) -> Bool {
         let containerView: NSView = enclosingScrollView ?? self
         guard !containerView.bounds.isEmpty else { return false }
         let localPoint = containerView.convert(windowPoint, from: nil)
@@ -371,7 +371,7 @@ final class NoteEditorNSTextView: NSTextView {
     }
 
     @discardableResult
-    func handleOutsideClickEvent(_ event: NSEvent) -> NSEvent? {
+    public func handleOutsideClickEvent(_ event: NSEvent) -> NSEvent? {
         guard let window, window.firstResponder === self, event.window === window else { return event }
         if !containsWindowPoint(event.locationInWindow) {
             window.makeFirstResponder(nil)
@@ -384,7 +384,7 @@ final class NoteEditorNSTextView: NSTextView {
             && event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command
     }
 
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard allowsFocus, window?.firstResponder === self, !hasMarkedText(), isCommitKey(event) else {
             return super.performKeyEquivalent(with: event)
         }
@@ -393,7 +393,7 @@ final class NoteEditorNSTextView: NSTextView {
         return true
     }
 
-    override func keyDown(with event: NSEvent) {
+    public override func keyDown(with event: NSEvent) {
         guard allowsFocus else { return }
         if !hasMarkedText() {
             if WorkbenchPreferencesStore.shared.matchesCancel(event, isTextInputFocused: true) {

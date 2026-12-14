@@ -856,7 +856,7 @@ class TestStage2WebObservabilityWiring:
         swift_src = f"""
 import Foundation
 import IELTSData
-@testable import IELTSWeb
+import IELTSWeb
 
 @main
 struct Stage2WebObsProbe {{

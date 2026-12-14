@@ -167,24 +167,24 @@ private final class AudioRecorderTapThrottleGate: @unchecked Sendable {
     }
 }
 
-internal struct LocalAudioFileCloseSummary: Sendable {
-    let writtenFrames: AVAudioFramePosition
-    let encodedSampleRate: Double
-    let encodedChannelCount: Int
-    let writeErrorDomain: String?
-    let writeErrorCode: Int?
-    let writeErrorMessage: String?
+public struct LocalAudioFileCloseSummary: Sendable {
+    public let writtenFrames: AVAudioFramePosition
+    public let encodedSampleRate: Double
+    public let encodedChannelCount: Int
+    public let writeErrorDomain: String?
+    public let writeErrorCode: Int?
+    public let writeErrorMessage: String?
 
-    var audioDurationSec: Double {
+    public var audioDurationSec: Double {
         guard writtenFrames > 0 && encodedSampleRate > 0 else { return 0 }
         return Double(writtenFrames) / encodedSampleRate
     }
 }
 
-internal final class LocalAudioFileWriter: @unchecked Sendable {
-    let outputURL: URL
-    let outputSampleRate: Double
-    let outputChannelCount: Int
+public final class LocalAudioFileWriter: @unchecked Sendable {
+    public let outputURL: URL
+    public let outputSampleRate: Double
+    public let outputChannelCount: Int
 
     private struct MutableState {
         var audioFile: AVAudioFile?
@@ -217,7 +217,7 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
         return (targetRate, targetChannels)
     }
 
-    init(outputURL: URL, inputFormat: AVAudioFormat) throws {
+    public init(outputURL: URL, inputFormat: AVAudioFormat) throws {
         guard inputFormat.sampleRate > 0 && inputFormat.channelCount > 0 else {
             throw LocalAudioRecorderError.noAudioInput
         }
@@ -285,7 +285,7 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
         )
     }
 
-    func append(_ buffer: AVAudioPCMBuffer) -> (durationSec: Double, newError: (domain: String, code: Int, message: String)?) {
+    public func append(_ buffer: AVAudioPCMBuffer) -> (durationSec: Double, newError: (domain: String, code: Int, message: String)?) {
         let rate = outputSampleRate
         return stateLock.withLock { state in
             guard !state.isClosed, state.firstWriteError == nil, let file = state.audioFile else {
@@ -329,7 +329,7 @@ internal final class LocalAudioFileWriter: @unchecked Sendable {
         }
     }
 
-    func close() -> LocalAudioFileCloseSummary {
+    public func close() -> LocalAudioFileCloseSummary {
         let rate = outputSampleRate
         let channels = outputChannelCount
         return stateLock.withLock { state in
@@ -727,7 +727,7 @@ public final class LocalAudioRecorder: ObservableObject {
     }
 
 #if DEBUG
-    internal func activateSimulatedRecordingForTesting(
+    public func activateSimulatedRecordingForTesting(
         runId: String,
         tempFileURL: URL,
         sampleRate: Double = 48_000,
@@ -1012,7 +1012,7 @@ public final class LocalAudioRecorder: ObservableObject {
         return max(0, number.int64Value)
     }
 
-    internal nonisolated static func normalizedRMSLevel(from buffer: AVAudioPCMBuffer) -> Double {
+    public nonisolated static func normalizedRMSLevel(from buffer: AVAudioPCMBuffer) -> Double {
         let frameLength = Int(buffer.frameLength)
         guard frameLength > 0 else { return 0.0 }
         let stride = buffer.format.isInterleaved ? max(1, Int(buffer.format.channelCount)) : 1

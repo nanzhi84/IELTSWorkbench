@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
-@testable import IELTSAppCore
+import IELTSAppCore
 import IELTSData
 import IELTSViews
 import IELTSWeb

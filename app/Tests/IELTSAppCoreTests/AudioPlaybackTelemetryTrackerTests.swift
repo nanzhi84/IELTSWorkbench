@@ -2,7 +2,7 @@ import Foundation
 import IELTSData
 import SQLite3
 import XCTest
-@testable import IELTSViews
+import IELTSViews
 
 final class AudioPlaybackTelemetryTrackerTests: XCTestCase {
     private var tempDir: URL!

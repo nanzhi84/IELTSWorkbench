@@ -4,18 +4,87 @@ import hashlib
 import json
 import os
 import plistlib
+import shutil
 import sqlite3
 import struct
+import subprocess
+import sys
 import zlib
 from pathlib import Path
 from typing import Any
 
-import pytest
+from conftest import FIXTURES_DIR, REPO_ROOT, init_db, open_conn
 
-from conftest import FIXTURES_DIR, REPO_ROOT, init_db, load_script_module, open_conn
-
+CAPTURE_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
 SPEAKING_FIXTURE = FIXTURES_DIR / "speaking_session_sample.json"
-harness = load_script_module("capture_ui_screenshots", REPO_ROOT / "scripts" / "capture_ui_screenshots.py")
+
+
+def _run_capture_cli(
+    args: list[str],
+    *,
+    extra_env: dict[str, str] | None = None,
+    timeout: float = 25.0,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        [sys.executable, str(CAPTURE_SCRIPT), *args],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+    )
+
+
+def _parse_leading_json(stdout: str) -> dict[str, Any]:
+    obj, _ = json.JSONDecoder().raw_decode(stdout.lstrip())
+    assert isinstance(obj, dict)
+    return obj
+
+
+def _head_short_sha() -> str:
+    res = subprocess.run(
+        ["git", "rev-parse", "--short=12", "HEAD"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 0, res.stderr
+    return res.stdout.strip()
+
+
+def _make_png(width: int, height: int, rgb_fn: Any, *, pad_bytes: int = 1200) -> bytes:
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw_rows = bytearray()
+    for y in range(height):
+        raw_rows.append(0)  # Filter None
+        for x in range(width):
+            r, g, b = rgb_fn(x, y)
+            raw_rows.extend((r, g, b))
+    idat = zlib.compress(bytes(raw_rows))
+    chunks = [b"\x89PNG\r\n\x1a\n", _chunk(b"IHDR", ihdr), _chunk(b"IDAT", idat)]
+    if pad_bytes > 0:
+        chunks.append(_chunk(b"tEXt", b"Comment\x00" + (b"x" * pad_bytes)))
+    chunks.append(_chunk(b"IEND", b""))
+    return b"".join(chunks)
+
+
+def _make_stub_app_bundle(bundle_dir: Path, *, git_sha: str, executable_body: str = "#!/bin/sh\nexit 0\n") -> Path:
+    exe = bundle_dir / "Contents" / "MacOS" / "IELTSWorkbench"
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text(executable_body, encoding="utf-8")
+    os.chmod(exe, 0o755)
+    plist_path = bundle_dir / "Contents" / "Info.plist"
+    plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": git_sha}))
+    return bundle_dir
+
 
 class TestIsolatedVisualDatabase:
     def test_clones_db_and_attachments_and_seeds_speaking_without_touching_source(self, tmp_path: Path) -> None:
@@ -38,162 +107,234 @@ class TestIsolatedVisualDatabase:
         before_sha = hashlib.sha256(prod_db.read_bytes()).hexdigest()
         before_mtime = prod_db.stat().st_mtime_ns
 
-        work_dir = tmp_path / "isolated_run"
-        temp_db, summary = harness.prepare_isolated_visual_db(
-            work_dir,
-            source_db=prod_db,
-            source_attachments=prod_dir / "attachments",
-            speaking_fixture=SPEAKING_FIXTURE,
+        res = _run_capture_cli(
+            [
+                "--prepare-db-only",
+                "--keep-temp-db",
+                "--source-db", str(prod_db),
+                "--speaking-fixture", str(SPEAKING_FIXTURE),
+            ],
+            timeout=20.0,
         )
+        assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+        summary = _parse_leading_json(res.stdout)
+        temp_db = Path(summary["db_path"])
+        temp_root = temp_db.parent.parent
 
-        assert hashlib.sha256(prod_db.read_bytes()).hexdigest() == before_sha
-        assert prod_db.stat().st_mtime_ns == before_mtime
-        with sqlite3.connect(f"file:{prod_db}?mode=ro", uri=True) as src_conn:
-            assert src_conn.execute("SELECT COUNT(*) FROM speaking_sessions;").fetchone()[0] == 0
+        try:
+            assert hashlib.sha256(prod_db.read_bytes()).hexdigest() == before_sha
+            assert prod_db.stat().st_mtime_ns == before_mtime
+            with sqlite3.connect(f"file:{prod_db}?mode=ro", uri=True) as src_conn:
+                assert src_conn.execute("SELECT COUNT(*) FROM speaking_sessions;").fetchone()[0] == 0
 
-        assert temp_db.is_file()
-        assert summary["cloned_from_production"] is True
-        assert summary["attachments_cloned"] is True
-        assert summary["speaking_seed"]["seeded"] is True
-        assert summary["table_counts"]["speaking_sessions"] == 1
-        assert summary["table_counts"]["speaking_turns"] == 3
-        assert summary["table_counts"]["practice_logs"] == 1
+            assert temp_db.is_file()
+            assert summary["cloned_from_production"] is True
+            assert summary["attachments_cloned"] is True
+            assert summary["speaking_seed"]["seeded"] is True
+            assert summary["table_counts"]["speaking_sessions"] == 1
+            assert summary["table_counts"]["speaking_turns"] == 3
+            assert summary["table_counts"]["practice_logs"] == 1
 
-        with open_conn(temp_db) as conn:
-            assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
-            p2_prompt = conn.execute("SELECT examiner_question FROM speaking_turns WHERE part = 2;").fetchone()[0]
-            assert "You should say:" in p2_prompt and "\n- " in p2_prompt
+            with open_conn(temp_db) as conn:
+                assert conn.execute("PRAGMA foreign_key_check;").fetchall() == []
+                p2_prompt = conn.execute("SELECT examiner_question FROM speaking_turns WHERE part = 2;").fetchone()[0]
+                assert "You should say:" in p2_prompt and "\n- " in p2_prompt
 
-            session_id = summary["speaking_seed"]["speaking_session_id"]
-            speaking_row = conn.execute(
-                "SELECT status, band_overall, fc_score, lr_score, gra_score, p_score, review_json "
-                "FROM speaking_sessions WHERE id = ?;",
-                (session_id,),
-            ).fetchone()
-            assert speaking_row is not None
-            assert speaking_row[:6] == ("graded", 6.5, 6.5, 6.5, 6.0, 6.5)
-            review_obj = json.loads(speaking_row[6])
-            assert review_obj.get("schema_version") == 1 and review_obj.get("executive_diagnosis")
-            turn_rows = conn.execute(
-                "SELECT analysis_json, model_answer_text FROM speaking_turns WHERE session_id = ? ORDER BY part, turn_order;",
-                (session_id,),
-            ).fetchall()
-            assert len(turn_rows) == 3
-            assert all(json.loads(r[0]).get("schema_version") == 1 and r[1] for r in turn_rows)
+                session_id = summary["speaking_seed"]["speaking_session_id"]
+                speaking_row = conn.execute(
+                    "SELECT status, band_overall, fc_score, lr_score, gra_score, p_score, review_json "
+                    "FROM speaking_sessions WHERE id = ?;",
+                    (session_id,),
+                ).fetchone()
+                assert speaking_row is not None
+                assert speaking_row[:6] == ("graded", 6.5, 6.5, 6.5, 6.0, 6.5)
+                review_obj = json.loads(speaking_row[6])
+                assert review_obj.get("schema_version") == 1 and review_obj.get("executive_diagnosis")
+                turn_rows = conn.execute(
+                    "SELECT analysis_json, model_answer_text FROM speaking_turns WHERE session_id = ? ORDER BY part, turn_order;",
+                    (session_id,),
+                ).fetchall()
+                assert len(turn_rows) == 3
+                assert all(json.loads(r[0]).get("schema_version") == 1 and r[1] for r in turn_rows)
 
-        cloned_img = work_dir / "attachments" / "images" / "chart_sample.png"
-        assert cloned_img.is_file() and not cloned_img.is_symlink()
-        assert cloned_img.read_bytes() == prod_img.read_bytes()
+            cloned_img = temp_db.parent / "attachments" / "images" / "chart_sample.png"
+            assert cloned_img.is_file() and not cloned_img.is_symlink()
+            assert cloned_img.read_bytes() == prod_img.read_bytes()
 
-        second_seed = harness.seed_speaking_session(temp_db, fixture_path=SPEAKING_FIXTURE)
-        assert second_seed["seeded"] is False
-        assert second_seed["existing_speaking_sessions"] == 1
+            second = _run_capture_cli(
+                [
+                    "--prepare-db-only",
+                    "--source-db", str(temp_db),
+                    "--speaking-fixture", str(SPEAKING_FIXTURE),
+                ],
+                timeout=20.0,
+            )
+            assert second.returncode == 0, second.stderr
+            second_summary = _parse_leading_json(second.stdout)
+            assert second_summary["speaking_seed"]["seeded"] is False
+            assert second_summary["speaking_seed"]["existing_speaking_sessions"] == 1
+        finally:
+            shutil.rmtree(temp_root, ignore_errors=True)
+
 
 class TestCaptureEnvProtocolAndHelpers:
-    def test_parse_size_and_png_dimensions(self, tmp_path: Path) -> None:
-        assert harness.parse_size("1280x820") == (1280, 820)
-        assert harness.parse_size("1024X680") == (1024, 680)
-        for bad in ("bad", "320x200"):
-            with pytest.raises(ValueError):
-                harness.parse_size(bad)
+    def test_dry_run_validates_sizes_routes_all_scenes_and_enforces_freshness_gate(self, tmp_path: Path) -> None:
+        prod_db = tmp_path / "source.db"
+        init_db(prod_db, timeout=15.0)
+        head_short = _head_short_sha()
 
-        png = tmp_path / "sample.png"
-        png.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 2560, 1640) + b"\x00" * 16)
-        assert harness.parse_png_dimensions(png) == (2560, 1640)
+        stale_bundle = _make_stub_app_bundle(tmp_path / "Stale.app", git_sha="000000000000")
+        fresh_bundle = _make_stub_app_bundle(tmp_path / "Fresh.app", git_sha=f"{head_short}-dirty")
 
-        bad_png = tmp_path / "bad.png"
-        bad_png.write_bytes(b"not a png")
-        with pytest.raises(ValueError):
-            harness.parse_png_dimensions(bad_png)
-
-    def test_batch_env_protocol_contract(self, tmp_path: Path) -> None:
-        env = harness.build_batch_env(
-            db_path=tmp_path / "ielts.db", capture_dir=tmp_path / "out",
-            appearance="dark", size="1024x680", scenes=list(harness.BATCH_SCENES),
-        )
-        assert env["IELTS_DB_PATH"] == str(tmp_path / "ielts.db")
-        assert env["IELTS_APPEARANCE"] == "dark"
-        assert env["IELTS_CAPTURE_DIR"] == str(tmp_path / "out")
-        assert env["IELTS_CAPTURE_SIZE"] == "1024x680"
-        assert env["IELTS_CAPTURE_SCENES"] == ",".join(harness.BATCH_SCENES)
-        assert env["IELTS_MENU_DEBUG"] == "1"
-
-        for menu_scene in ("menu-debug", "menu-clips-scope", "menu-practice-more"):
-            single = harness.build_batch_env(
-                db_path=tmp_path / "ielts.db", capture_dir=tmp_path / "out",
-                appearance="light", size="1280x820", scenes=[menu_scene],
+        for bad_size in ("bad", "320x200"):
+            res_bad = _run_capture_cli(
+                [
+                    "--dry-run",
+                    "--sizes", bad_size,
+                    "--binary", str(fresh_bundle),
+                    "--source-db", str(prod_db),
+                ],
+                timeout=15.0,
             )
-            assert single["IELTS_MENU_DEBUG"] == "1"
+            assert res_bad.returncode == 2, f"Expected exit 2 for --sizes {bad_size}, got {res_bad.returncode}"
 
-    def test_live_env_protocol_covers_all_scenes(self, tmp_path: Path) -> None:
+        res_stale = _run_capture_cli(
+            [
+                "--dry-run",
+                "--mode", "batch",
+                "--scenes", "dashboard",
+                "--binary", str(stale_bundle),
+                "--source-db", str(prod_db),
+            ],
+            timeout=15.0,
+        )
+        assert res_stale.returncode == 2, f"Stale app bundle must be rejected with exit 2, got {res_stale.returncode}"
+        assert "--allow-stale" in res_stale.stderr
+
+        res_allowed = _run_capture_cli(
+            [
+                "--dry-run",
+                "--mode", "batch",
+                "--scenes", "dashboard",
+                "--binary", str(stale_bundle),
+                "--source-db", str(prod_db),
+                "--allow-stale",
+            ],
+            timeout=15.0,
+        )
+        assert res_allowed.returncode == 0, res_allowed.stderr
+        allowed_plan = _parse_leading_json(res_allowed.stdout)
+        assert Path(allowed_plan["binary"]) == (stale_bundle / "Contents" / "MacOS" / "IELTSWorkbench").resolve()
+
+        res_fresh = _run_capture_cli(
+            [
+                "--dry-run",
+                "--mode", "auto",
+                "--scenes", "all",
+                "--sizes", "1280x820,1024X680",
+                "--binary", str(fresh_bundle),
+                "--source-db", str(prod_db),
+            ],
+            timeout=15.0,
+        )
+        assert res_fresh.returncode == 0, res_fresh.stderr
+        plan = _parse_leading_json(res_fresh.stdout)
+        assert plan["sizes"] == ["1280x820", "1024x680"]
+        assert plan["appearances"] == ["light", "dark"]
         expected_r2 = {
             "settings",
-            "review-listening-cards", "review-reading-cards", "clips-sprint-revealed",
-            "clips-hover", "menu-clips-scope", "menu-practice-more",
+            "review-listening-cards",
+            "review-reading-cards",
+            "clips-sprint-revealed",
+            "clips-hover",
+            "menu-clips-scope",
+            "menu-practice-more",
         }
-        assert expected_r2.issubset(set(harness.ALL_SCENES))
-        assert expected_r2.issubset(set(harness.BATCH_SCENES))
+        assert expected_r2.issubset(set(plan["batch_scenes"]))
+        assert set(plan["live_scenes"]) == {"practice", "capture-sheet", "clip-popover"}
 
-        for scene in harness.ALL_SCENES:
-            env = harness.build_live_env(db_path=tmp_path / "ielts.db", appearance="light", size="1280x820", scene=scene)
-            assert env["IELTS_DB_PATH"] == str(tmp_path / "ielts.db")
-            assert env["IELTS_APPEARANCE"] == "light" and env["IELTS_CAPTURE_SIZE"] == "1280x820"
-            assert "IELTS_CAPTURE_DIR" not in env and "IELTS_INITIAL_TAB" in env
-            if scene == "settings":
-                assert env["IELTS_INITIAL_TAB"] == "settings"
-            if scene in harness.MENU_DEBUG_SCENES:
-                assert env["IELTS_MENU_DEBUG"] == "1" and env["IELTS_INITIAL_MENU_DEBUG"] == "1"
-            if scene in {"clips-sprint", "clips-sprint-revealed"}:
-                assert env["IELTS_INITIAL_CLIPS_SPRINT"] == "1"
-            if scene == "clip-popover":
-                assert env["IELTS_PREVIEW_CLIP_POPOVER"] == "1"
-            if scene == "capture-sheet":
-                assert "IELTS_PREVIEW_CAPTURE_FIXTURE" in env
+    def test_batch_capture_protocol_png_dimensions_and_blank_frame_variance_end_to_end(self, tmp_path: Path) -> None:
+        prod_db = tmp_path / "batch_src.db"
+        init_db(prod_db, timeout=15.0)
 
-    def test_blank_frame_variance_detection_flags_solid_png_and_accepts_textured_png(self, tmp_path: Path) -> None:
-        def _make_png(width: int, height: int, rgb_fn: Any) -> bytes:
-            def _chunk(ctype: bytes, data: bytes) -> bytes:
-                crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
-                return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+        textured_path = tmp_path / "fixture_textured.png"
+        solid_path = tmp_path / "fixture_solid.png"
+        textured_path.write_bytes(
+            _make_png(64, 48, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42))
+        )
+        solid_path.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
+        env_dump_path = tmp_path / "received_env.json"
 
-            ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
-            raw_rows = bytearray()
-            for y in range(height):
-                raw_rows.append(0)  # Filter None
-                for x in range(width):
-                    r, g, b = rgb_fn(x, y)
-                    raw_rows.extend((r, g, b))
-            idat = zlib.compress(bytes(raw_rows))
-            return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+        stub_body = (
+            f"#!{sys.executable}\n"
+            "import json, os, shutil\n"
+            "from pathlib import Path\n"
+            f"Path({str(env_dump_path)!r}).write_text(json.dumps({{k: v for k, v in os.environ.items() if k.startswith('IELTS_')}}), encoding='utf-8')\n"
+            "out_dir = Path(os.environ['IELTS_CAPTURE_DIR'])\n"
+            "out_dir.mkdir(parents=True, exist_ok=True)\n"
+            f"shutil.copyfile({str(textured_path)!r}, out_dir / 'dashboard.png')\n"
+            f"shutil.copyfile({str(solid_path)!r}, out_dir / 'settings.png')\n"
+            "(out_dir / 'menu-debug.png').write_bytes(b'not-a-valid-png' * 120)\n"
+        )
+        stub_bundle = _make_stub_app_bundle(
+            tmp_path / "StubWorkbench.app",
+            git_sha=f"{_head_short_sha()}-dirty",
+            executable_body=stub_body,
+        )
 
-        solid_png = tmp_path / "solid_white.png"
-        solid_png.write_bytes(_make_png(32, 32, lambda _x, _y: (255, 255, 255)))
-        is_blank, stddev = harness.check_png_blank_frame(solid_png)
-        assert is_blank is True
-        assert stddev == 0.0
+        out_dir = tmp_path / "captures"
+        res_strict = _run_capture_cli(
+            [
+                "--mode", "batch",
+                "--appearances", "dark",
+                "--sizes", "1024x680",
+                "--scenes", "dashboard,settings,menu-debug",
+                "--out-dir", str(out_dir),
+                "--source-db", str(prod_db),
+                "--binary", str(stub_bundle),
+            ],
+            extra_env={"IELTS_DASHBOARD_SKILL": "reading"},
+            timeout=20.0,
+        )
+        assert res_strict.returncode == 1, f"Expected exit 1 when blank/invalid frames occur without --allow-partial:\n{res_strict.stdout}\n{res_strict.stderr}"
 
-        ui_png = tmp_path / "textured_ui.png"
-        ui_png.write_bytes(_make_png(32, 32, lambda x, y: (240, 240, 245) if (x + y) % 2 == 0 else (28, 32, 42)))
-        is_blank_ui, stddev_ui = harness.check_png_blank_frame(ui_png)
-        assert is_blank_ui is False
-        assert stddev_ui > 50.0
+        received_env = json.loads(env_dump_path.read_text(encoding="utf-8"))
+        assert received_env["IELTS_APPEARANCE"] == "dark"
+        assert received_env["IELTS_CAPTURE_SIZE"] == "1024x680"
+        assert received_env["IELTS_CAPTURE_SCENES"] == "dashboard,settings,menu-debug"
+        assert received_env["IELTS_MENU_DEBUG"] == "1"
+        assert received_env["IELTS_CAPTURE_DIR"] == str(out_dir / "dark_1024x680")
+        assert Path(received_env["IELTS_DB_PATH"]).resolve() != prod_db.resolve()
+        assert "IELTS_DASHBOARD_SKILL" not in received_env
 
-    def test_app_bundle_freshness_gate_blocks_stale_and_allows_opt_in(self, tmp_path: Path) -> None:
-        bundle = tmp_path / "IELTSWorkbench.app"
-        exe = bundle / "Contents" / "MacOS" / "IELTSWorkbench"
-        exe.parent.mkdir(parents=True)
-        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        os.chmod(exe, 0o755)
-        plist_path = bundle / "Contents" / "Info.plist"
-        plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": "000000000000"}))
+        manifest = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+        by_scene = {rec["scene"]: rec for rec in manifest["captures"]}
+        assert by_scene["dashboard"]["status"] == "ok"
+        assert by_scene["dashboard"]["pixel_width"] == 64
+        assert by_scene["dashboard"]["pixel_height"] == 48
+        assert by_scene["dashboard"]["pixel_stddev"] > 50.0
 
-        with pytest.raises(harness.StaleBinaryError):
-            harness.resolve_app_binary(bundle)
+        assert by_scene["settings"]["status"] == "blank_frame"
+        assert by_scene["settings"]["error_category"] == "blank_frame"
+        assert by_scene["settings"]["pixel_width"] == 32
+        assert by_scene["settings"]["pixel_height"] == 32
+        assert by_scene["settings"]["pixel_stddev"] == 0.0
 
-        resolved_allowed = harness.resolve_app_binary(bundle, allow_stale=True)
-        assert resolved_allowed == exe.resolve()
+        assert by_scene["menu-debug"]["status"] == "error"
+        assert by_scene["menu-debug"]["error_category"] == "invalid_png"
 
-        head_short = harness.collect_git_metadata()["git_commit_short"]
-        plist_path.write_bytes(plistlib.dumps({"IELTSGitSHA": f"{head_short}-dirty"}))
-        resolved_fresh = harness.resolve_app_binary(bundle)
-        assert resolved_fresh == exe.resolve()
+        # Passing --allow-partial exits 0 even with blank/invalid scenes
+        res_partial = _run_capture_cli(
+            [
+                "--mode", "batch",
+                "--appearances", "dark",
+                "--sizes", "1024x680",
+                "--scenes", "dashboard,settings,menu-debug",
+                "--out-dir", str(tmp_path / "captures_partial"),
+                "--source-db", str(prod_db),
+                "--binary", str(stub_bundle),
+                "--allow-partial",
+            ],
+            timeout=20.0,
+        )
+        assert res_partial.returncode == 0, res_partial.stderr

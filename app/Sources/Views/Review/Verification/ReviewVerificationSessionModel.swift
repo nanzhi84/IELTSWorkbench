@@ -4,17 +4,17 @@ import Foundation
 import IELTSData
 import SwiftUI
 
-enum ReviewVerificationScope: Equatable, Hashable, Sendable { case actionableOnly, unpassedOnly, allDrills }
+public enum ReviewVerificationScope: Equatable, Hashable, Sendable { case actionableOnly, unpassedOnly, allDrills }
 
-struct ReviewVerificationRequest: Identifiable, Equatable, Hashable, Sendable {
-    let id: UUID
-    let segment: ReviewSegment
-    let target: ReviewDrillTarget
-    let recordTitle: String
-    let isRetest: Bool
-    let scope: ReviewVerificationScope
+public struct ReviewVerificationRequest: Identifiable, Equatable, Hashable, Sendable {
+    public let id: UUID
+    public let segment: ReviewSegment
+    public let target: ReviewDrillTarget
+    public let recordTitle: String
+    public let isRetest: Bool
+    public let scope: ReviewVerificationScope
 
-    init(
+    public init(
         id: UUID = UUID(), segment: ReviewSegment, target: ReviewDrillTarget,
         recordTitle: String, isRetest: Bool, scope: ReviewVerificationScope? = nil
     ) {
@@ -137,7 +137,7 @@ struct ReviewDrillQueueEntry: Identifiable, Equatable {
     }
 }
 
-enum ReviewVerificationPhase: Equatable {
+public enum ReviewVerificationPhase: Equatable {
     case loading
     case loadError(String)
     case emptyNoDrills
@@ -322,18 +322,18 @@ private final class ReviewVerificationSessionTracker {
 }
 
 @MainActor
-final class ReviewVerificationSessionModel: ObservableObject {
+public final class ReviewVerificationSessionModel: ObservableObject {
     private let databaseManager: DatabaseManager
     private weak var observabilityRecorder: ObservabilityRecorder?
     private let onProgressChanged: () -> Void
     private let onShowNotice: ((_ message: String, _ kind: DSStatusPill.Kind) -> Void)?
 
     let audioController = DrillClipAudioController()
-    let audioRecorder: LocalAudioRecorder?
+    public let audioRecorder: LocalAudioRecorder?
     let clozeInputStore = ClozeDraftInputStore()
 
     @Published private(set) var request: ReviewVerificationRequest
-    @Published private(set) var phase: ReviewVerificationPhase = .loading
+    @Published public private(set) var phase: ReviewVerificationPhase = .loading
     @Published private(set) var queue: [ReviewDrillQueueEntry] = []
     @Published private(set) var currentIndex = 0
     @Published private(set) var initialUniqueCount = 0
@@ -368,7 +368,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
     private var isTabActive = true
     private var hasMutatedProgress = false
 
-    init(
+    public init(
         databaseManager: DatabaseManager,
         request: ReviewVerificationRequest,
         isActive: Bool,
@@ -427,7 +427,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
         return clozeInputStore.hasAnyInput(for: drill.orderedClozeBlanks)
     }
 
-    func attachAndStart() {
+    public func attachAndStart() {
         isTornDown = false
         sessionTracker.attach(
             recorder: observabilityRecorder,
@@ -513,7 +513,7 @@ final class ReviewVerificationSessionModel: ObservableObject {
         sessionTraceSpan = nil
     }
 
-    func teardown(exitReason: String) {
+    public func teardown(exitReason: String) {
         guard !isTornDown else { return }
         recordAbandonedClozeDraftIfNeeded(exitReason: exitReason)
         isTornDown = true

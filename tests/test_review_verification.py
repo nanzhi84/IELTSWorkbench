@@ -1977,7 +1977,7 @@ class TestReviewVerificationObservabilitySpeechAndUI:
 import AVFoundation
 import Foundation
 import IELTSData
-@testable import IELTSViews
+import IELTSViews
 
 @main
 struct LocalAudioRecorderProbe {{
@@ -2156,7 +2156,7 @@ struct LocalAudioRecorderProbe {{
         swift_probe = f"""
 import Foundation
 import IELTSData
-@testable import IELTSViews
+import IELTSViews
 
 @main
 struct TeardownRecordingTelemetryProbe {{
@@ -2549,7 +2549,7 @@ struct TeardownRecordingTelemetryProbe {{
         tokenizer_probe = f"""
 import Foundation
 import IELTSData
-@testable import IELTSViews
+import IELTSViews
 
 @main
 struct InlineClozeTokenizerProbe {{
@@ -2709,7 +2709,7 @@ import AppKit
 import Foundation
 import IELTSData
 import SwiftUI
-@testable import IELTSViews
+import IELTSViews
 
 struct CaretProbeHarnessView: View {
     let payload: ClozeDrillPayload

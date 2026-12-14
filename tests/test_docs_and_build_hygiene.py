@@ -1,14 +1,14 @@
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import os
 import plistlib
+import re
 import subprocess
 import sys
 from pathlib import Path
-
-import pytest
 
 from conftest import (
     APP_DIR,
@@ -16,20 +16,21 @@ from conftest import (
     SWIFT_TEST_CACHE_DIR,
     _SWIFT_CACHE_MAX_ENTRIES,
     compute_swift_cache_key,
-    load_script_module,
+    db_indexes,
+    db_tables,
+    init_db,
     normalize_swift_source_for_cache,
+    open_conn,
 )
-
-INIT_DB_MOD = load_script_module("init_db_hygiene", REPO_ROOT / "scripts" / "init_db.py")
-COMMON_MOD = load_script_module("_common_hygiene", REPO_ROOT / "scripts" / "_common.py")
-CAPTURE_MOD = load_script_module("capture_ui_hygiene", REPO_ROOT / "scripts" / "capture_ui_screenshots.py")
-BENCH_MOD = load_script_module("benchmark_perf_hygiene", REPO_ROOT / "scripts" / "benchmark_perf.py")
-PRUNE_MOD = load_script_module("prune_workspace_hygiene", REPO_ROOT / "scripts" / "prune_workspace.py")
+from test_design_system_lint import strip_swift_comments_and_strings
 
 BUILD_APP_SH = APP_DIR / "scripts" / "build_app.sh"
 SETUP_CODESIGN_SH = APP_DIR / "scripts" / "setup_local_codesign.sh"
 ENTITLEMENTS_PLIST = APP_DIR / "scripts" / "IELTSWorkbench.entitlements"
 PRUNE_SCRIPT = REPO_ROOT / "scripts" / "prune_workspace.py"
+COMMON_SCRIPT = REPO_ROOT / "scripts" / "_common.py"
+CAPTURE_SCRIPT = REPO_ROOT / "scripts" / "capture_ui_screenshots.py"
+BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
@@ -40,13 +41,27 @@ SCHEMA_V13_DOC = REPO_ROOT / "docs" / "reference" / "schema-v13-canonical-identi
 SCHEMA_V14_DOC = REPO_ROOT / "docs" / "reference" / "schema-v14-observability-supplement.md"
 
 
+def _probe_live_schema_metrics(tmp_path: Path) -> tuple[str, int, int, int]:
+    db_path = tmp_path / "hygiene_schema_probe.db"
+    init_db(db_path, timeout=15.0)
+    with open_conn(db_path) as conn:
+        user_ver = int(conn.execute("PRAGMA user_version;").fetchone()[0])
+        schema_ver = str(conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0])
+        tables = db_tables(conn) - {"sqlite_sequence"}
+        explicit_indexes = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND sql IS NOT NULL AND name NOT LIKE 'sqlite_%';"
+            ).fetchall()
+        }
+        assert explicit_indexes.issubset(db_indexes(conn))
+    return schema_ver, user_ver, len(tables), len(explicit_indexes)
+
+
 class TestSchemaAndDocsAlignment:
-    def test_build_and_verify_doc_matches_init_db_schema_version_and_index_count(self) -> None:
+    def test_build_and_verify_doc_matches_init_db_schema_version_and_index_count(self, tmp_path: Path) -> None:
         text = BUILD_AND_VERIFY_DOC.read_text(encoding="utf-8")
-        schema_ver = INIT_DB_MOD.SCHEMA_VERSION
-        user_ver = INIT_DB_MOD.USER_VERSION
-        table_count = len(INIT_DB_MOD.TABLE_SCHEMAS)
-        index_count = len(INIT_DB_MOD.INDEX_DEFINITIONS)
+        schema_ver, user_ver, table_count, index_count = _probe_live_schema_metrics(tmp_path)
 
         assert f"Schema v{schema_ver}" in text
         assert f"user_version = {user_ver}" in text
@@ -72,10 +87,11 @@ class TestSchemaAndDocsAlignment:
         ):
             assert required_token in text, f"Missing {required_token!r} in build-and-verify.md"
 
-    def test_agy_workflow_doc_aligned_to_v14_and_documents_agy_lint(self) -> None:
+    def test_agy_workflow_doc_aligned_to_v14_and_documents_agy_lint(self, tmp_path: Path) -> None:
         text = AGY_WORKFLOW_DOC.read_text(encoding="utf-8")
-        assert f"Schema v{INIT_DB_MOD.SCHEMA_VERSION}" in text
-        assert f"user_version = {INIT_DB_MOD.USER_VERSION}" in text
+        schema_ver, user_ver, _, _ = _probe_live_schema_metrics(tmp_path)
+        assert f"Schema v{schema_ver}" in text
+        assert f"user_version = {user_ver}" in text
         assert "Schema v12.0" not in text
         assert "user_version = 1300" not in text
         assert "ielts-cli agy-lint" in text
@@ -85,7 +101,8 @@ class TestSchemaAndDocsAlignment:
         assert "ielts-cli obs-audio-events" in text
         assert "ielts-cli speaking-takes" in text
 
-    def test_v13_and_v14_reference_supplements_registered_in_index_and_adr_0003_amended(self) -> None:
+    def test_v13_and_v14_reference_supplements_registered_in_index_and_adr_0003_amended(self, tmp_path: Path) -> None:
+        _, user_ver, table_count, index_count = _probe_live_schema_metrics(tmp_path)
         assert SCHEMA_V13_DOC.is_file()
         v13_text = SCHEMA_V13_DOC.read_text(encoding="utf-8")
         assert "user_version = 1300" in v13_text
@@ -95,9 +112,9 @@ class TestSchemaAndDocsAlignment:
 
         assert SCHEMA_V14_DOC.is_file()
         v14_text = SCHEMA_V14_DOC.read_text(encoding="utf-8")
-        assert f"user_version = {INIT_DB_MOD.USER_VERSION}" in v14_text
-        assert f"{len(INIT_DB_MOD.TABLE_SCHEMAS)} 张表" in v14_text
-        assert f"{len(INIT_DB_MOD.INDEX_DEFINITIONS)} 条" in v14_text
+        assert f"user_version = {user_ver}" in v14_text
+        assert f"{table_count} 张表" in v14_text
+        assert f"{index_count} 条" in v14_text
         for required_token in (
             "obs_input_events",
             "obs_audio_events",
@@ -161,11 +178,30 @@ class TestBuildAndCodesignHygiene:
 
 class TestSharedPlumbingAndWorkspacePruner:
     def test_shared_env_keys_and_window_probe_deduplicated_across_scripts(self) -> None:
-        assert "IELTS_DASHBOARD_SKILL" in COMMON_MOD.STALE_APP_ENV_KEYS
-        assert CAPTURE_MOD._STALE_ENV_KEYS == COMMON_MOD.STALE_APP_ENV_KEYS
-        assert BENCH_MOD._STALE_APP_ENV_KEYS == COMMON_MOD.STALE_APP_ENV_KEYS
-        assert CAPTURE_MOD._WINDOW_PROBE_SWIFT == COMMON_MOD.WINDOW_PROBE_SWIFT
-        assert BENCH_MOD._NATIVE_WINDOW_PROBE_SWIFT == COMMON_MOD.WINDOW_PROBE_SWIFT
+        common_tree = ast.parse(COMMON_SCRIPT.read_text(encoding="utf-8"), filename=str(COMMON_SCRIPT))
+        common_assigns: dict[str, ast.AST] = {}
+        for node in common_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name):
+                        common_assigns[tgt.id] = node.value
+            elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+                common_assigns[node.target.id] = node.value
+
+        stale_keys_val = ast.literal_eval(common_assigns["STALE_APP_ENV_KEYS"])
+        assert "IELTS_DASHBOARD_SKILL" in stale_keys_val
+        assert "WINDOW_PROBE_SWIFT" in common_assigns
+
+        for script_path in (CAPTURE_SCRIPT, BENCH_SCRIPT):
+            tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
+            imported_from_common: set[str] = set()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module == "_common":
+                    imported_from_common.update(alias.name for alias in node.names)
+            assert "STALE_APP_ENV_KEYS" in imported_from_common, f"{script_path.name} must import STALE_APP_ENV_KEYS from _common"
+            assert "WINDOW_PROBE_SWIFT" in imported_from_common, f"{script_path.name} must import WINDOW_PROBE_SWIFT from _common"
+            src = script_path.read_text(encoding="utf-8")
+            assert "IELTS_DASHBOARD_SKILL" not in src, f"{script_path.name} must not duplicate stale env key literals"
 
     def test_prune_workspace_dry_run_apply_and_strict_data_protection(self, tmp_path: Path) -> None:
         ws = tmp_path / "workspace"
@@ -255,15 +291,19 @@ class TestSharedPlumbingAndWorkspacePruner:
         assert not orphan_1.exists() and not orphan_2.exists()
         assert live_pyc.is_file()
 
-        # Protected data/ files untouched byte-for-byte
+        # Protected data/ files and .gitkeep remain untouched even with --keep-artifacts 0
+        zero_keep = subprocess.run(
+            [sys.executable, str(PRUNE_SCRIPT), "--repo-root", str(ws), "--keep-artifacts", "0", "--apply", "--json"],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, timeout=15,
+        )
+        assert zero_keep.returncode == 0, zero_keep.stderr
+        zero_data = json.loads(zero_keep.stdout)
+        assert zero_data["data_protected"] is True
+        assert zero_data["errors"] == []
+        assert (ws / "artifacts" / ".gitkeep").is_file()
+        assert (ws / "data" / ".gitkeep").is_file()
         for rel, before_sha in data_hashes_before.items():
             assert hashlib.sha256((ws / rel).read_bytes()).hexdigest() == before_sha
-
-        # Safety guard refuses data/ or .gitkeep directly
-        with pytest.raises(ValueError):
-            PRUNE_MOD._assert_safe_prune_target(db_file, ws)
-        with pytest.raises(ValueError):
-            PRUNE_MOD._assert_safe_prune_target(ws / "artifacts" / ".gitkeep", ws)
 
 
 class TestPytestSwiftCompilerCache:
@@ -346,3 +386,104 @@ class TestPytestSwiftCompilerCache:
         assert cn1 == cn2
         assert ce1["IELTS_PYTEST_TMPDIR"] == str(custom1)
         assert ce2["IELTS_PYTEST_TMPDIR"] == str(custom2)
+
+
+class TestBlackBoxImportBoundaries:
+    def test_harness_config_enforces_pure_black_box_test_boundaries_and_dynamic_import_ban(self) -> None:
+        harness_json = REPO_ROOT / ".agents" / "harness.json"
+        cfg = json.loads(harness_json.read_text(encoding="utf-8"))
+
+        tb = cfg.get("testBoundaries")
+        assert isinstance(tb, dict), "Missing testBoundaries in .agents/harness.json"
+        assert tb.get("publicEntries") == [], "testBoundaries.publicEntries must stay [] (pure black-box mode)"
+        assert tb.get("forbidPrivateSymbols") is True, "testBoundaries.forbidPrivateSymbols must be true"
+        assert {"app/Sources", "scripts"}.issubset(set(tb.get("sourceRoots") or []))
+        assert not tb.get("exemptFiles"), "testBoundaries.exemptFiles must stay empty"
+
+        cleanliness = (cfg.get("architecture") or {}).get("coreCleanliness") or []
+        tests_entries = [e for e in cleanliness if "tests" in (e.get("paths") or [])]
+        assert tests_entries, "Missing architecture.coreCleanliness guard for tests/"
+        compiled = [re.compile(pat) for entry in tests_entries for pat in entry.get("forbiddenPatterns") or []]
+        assert len(compiled) >= 9
+
+        # Verify compiled guard regexes catch every dynamic Python import bypass and Swift testable import
+        required_probes = (
+            "import " + "imp" + "ortlib.util",
+            "from _frozen_" + "imp" + "ortlib import spec",
+            "load_script" + "_module('x', p)",
+            "__imp" + "ort__('scripts.init_db')",
+            "import " + "run" + "py",
+            "sys." + "path.insert(0, 'scripts')",
+            "SourceFile" + "Loader('x', 'y')",
+            "ex" + "ec(code)",
+            "ev" + "al(expr)",
+            "@testable " + "import IELTSAppCore",
+        )
+        for probe in required_probes:
+            assert any(rx.search(probe) for rx in compiled), f"tests coreCleanliness missing guard matching {probe!r}"
+
+    def test_swift_test_target_forbids_testable_imports_and_only_links_library_targets(self) -> None:
+        swift_tests_dir = APP_DIR / "Tests"
+        swift_files = sorted(swift_tests_dir.rglob("*.swift"))
+        assert swift_files, "Expected SwiftPM test files under app/Tests/"
+
+        testable_attr_re = re.compile(r"@testable\b")
+        offenders: list[str] = []
+        for sf in swift_files:
+            stripped = strip_swift_comments_and_strings(sf.read_text(encoding="utf-8"))
+            for line_no, line in enumerate(stripped.splitlines(), start=1):
+                if testable_attr_re.search(line):
+                    offenders.append(f"{sf.relative_to(REPO_ROOT)}:{line_no}")
+        assert not offenders, (
+            f"SwiftPM tests must only import public library APIs (no @testable): {offenders}"
+        )
+
+        pkg_text = strip_swift_comments_and_strings((APP_DIR / "Package.swift").read_text(encoding="utf-8"))
+        test_target_match = re.search(r"\.testTarget\s*\((.*?)\)", pkg_text, re.DOTALL)
+        assert test_target_match is not None, "Expected .testTarget declaration in app/Package.swift"
+        test_target_block = test_target_match.group(1)
+        assert "IELTSWorkbench" not in test_target_block
+        assert "ielts-cli" not in test_target_block
+
+    def test_python_tests_contain_zero_direct_or_dynamic_imports_of_production_sources(self) -> None:
+        scripts_dir = REPO_ROOT / "scripts"
+        forbidden_roots = {"scripts", "app"} | {p.stem for p in scripts_dir.glob("*.py")}
+        forbidden_dynamic_mods = {"imp" + "ortlib", "_frozen_" + "imp" + "ortlib", "run" + "py", "imp"}
+        testable_probe_re = re.compile(r"@testable\b")
+
+        violations: list[str] = []
+        for py_file in sorted((REPO_ROOT / "tests").rglob("*.py")):
+            if "__pycache__" in py_file.parts:
+                continue
+            rel = str(py_file.relative_to(REPO_ROOT))
+            raw = py_file.read_text(encoding="utf-8")
+            tree = ast.parse(raw, filename=rel)
+
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        if top in forbidden_roots or top in forbidden_dynamic_mods:
+                            violations.append(f"{rel}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom):
+                    mod = node.module or ""
+                    top = mod.split(".", 1)[0] if mod else ""
+                    if top in forbidden_roots or top in forbidden_dynamic_mods:
+                        violations.append(f"{rel}:{node.lineno}: from {mod} import ...")
+                    elif node.level > 0:
+                        for alias in node.names:
+                            if alias.name in forbidden_roots:
+                                violations.append(f"{rel}:{node.lineno}: relative import {alias.name}")
+                elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                    if node.func.id in {"__imp" + "ort__", "ex" + "ec", "ev" + "al", "load_script" + "_module"}:
+                        violations.append(f"{rel}:{node.lineno}: call {node.func.id}()")
+                elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+                    if node.value.id == "sys" and node.attr == "path":
+                        violations.append(f"{rel}:{node.lineno}: sys path mutation")
+
+            if py_file != Path(__file__).resolve():
+                for line_no, line in enumerate(raw.splitlines(), start=1):
+                    if testable_probe_re.search(line):
+                        violations.append(f"{rel}:{line_no}: @testable in Python test")
+
+        assert not violations, "Black-box import boundary violations in tests/:\n" + "\n".join(violations)

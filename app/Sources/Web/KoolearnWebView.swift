@@ -3161,7 +3161,7 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     @discardableResult
-    internal func applyLoginStateSignal(
+    public func applyLoginStateSignal(
         loggedIn: Bool?, confidence: KoolearnLoginSignalConfidence,
         isFinalCheck: Bool = false, awaitingLogin: Bool = false,
         source: String? = nil, reason: String? = nil

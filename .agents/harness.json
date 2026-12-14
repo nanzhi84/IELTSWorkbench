@@ -73,7 +73,31 @@
           "api\\.anthropic\\.com",
           "generativelanguage\\.googleapis\\.com"
         ]
+      },
+      {
+        "paths": [
+          "tests"
+        ],
+        "forbiddenPatterns": [
+          "\\bimportlib\\b",
+          "\\b_frozen_importlib\\b",
+          "\\bload_script_module\\b",
+          "\\b__import__\\s*\\(",
+          "\\brunpy\\b",
+          "\\bsys\\.path\\b",
+          "\\bSourceFileLoader\\b",
+          "(?<![.\\w])(?:exec|eval)\\s*\\(",
+          "@testable\\s+import\\b"
+        ]
       }
     ]
+  },
+  "testBoundaries": {
+    "sourceRoots": [
+      "app/Sources",
+      "scripts"
+    ],
+    "publicEntries": [],
+    "forbidPrivateSymbols": true
   }
 }
