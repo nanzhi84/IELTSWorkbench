@@ -111,7 +111,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
                 return XCTFail("Expected unsupportedFutureSchema, got \(error)")
             }
             XCTAssertEqual(found, 9999)
-            XCTAssertEqual(supported, 1300)
+            XCTAssertEqual(supported, 1400)
         }
         XCTAssertEqual(try Data(contentsOf: dbURL), beforeBytes, "Future-schema DB bytes must never be mutated")
 
@@ -386,6 +386,40 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertEqual(errors[0].message, "{\"unexpected\":\"token\"}")
         XCTAssertEqual(errors[1].source, "clips")
         XCTAssertEqual(errors[1].message, "SQLite read timeout")
+    }
+
+    @MainActor
+    func testSelectTabMenuShortcutAndPreDBEarlyClickBuffer() async throws {
+        let dbURL = tempDir.appendingPathComponent("early_clicks_and_shortcuts.db")
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        defer { controller.shutdownForTermination() }
+
+        // Emit a click before async DB open completes — must be buffered and replayed once DB is ready!
+        controller.recordClick(controlId: "early.banner.btn", surface: "startup_shell", meta: ["phase": "pre_db"])
+
+        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+
+        controller.selectTab(.review, trigger: "menu_shortcut")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        if let recorder = controller.observabilityRecorder {
+            _ = await recorder.flushNow()
+        }
+
+        let db = try XCTUnwrap(controller.databaseManager)
+        let allEvents = try db.fetchObservabilityEvents(limit: 100)
+        XCTAssertTrue(
+            allEvents.contains { $0.event_type == "ui_click" && $0.control_id == "early.banner.btn" && $0.surface == "startup_shell" },
+            "Pre-DB early click must replay into obs_ui_events once DB opens"
+        )
+        XCTAssertTrue(
+            allEvents.contains { $0.event_type == "menu_action" && $0.control_id == "menu.nav.review" && $0.surface == "app_menu" },
+            "selectTab(..., trigger: 'menu_shortcut') must record menu_action"
+        )
+        XCTAssertTrue(
+            allEvents.contains { $0.event_type == "tab_switch" && $0.entity_id == "review" && $0.surface == "app_menu" },
+            "selectTab(..., trigger: 'menu_shortcut') must attribute tab_switch surface to app_menu"
+        )
     }
 }
 

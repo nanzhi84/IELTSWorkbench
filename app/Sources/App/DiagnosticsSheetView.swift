@@ -115,7 +115,10 @@ struct DiagnosticsSheetView: View {
             DSTextButton(
                 isLoading ? "刷新中…" : "刷新", icon: .rotateRight, muted: true,
                 isDisabled: isLoading, tooltip: "重新采集实时内存、数据库健康与 SLO 指标"
-            ) { Task { await reloadDiagnostics() } }
+            ) {
+                controller.recordClick(controlId: "diagnostics.refresh", surface: "diagnostics_sheet", meta: ["tab": selectedTab.rawValue])
+                Task { await reloadDiagnostics() }
+            }
         }
     }
 
@@ -155,6 +158,12 @@ struct DiagnosticsSheetView: View {
                 default: ""
                 }
                 DSPressableButton(action: {
+                    let prevTab = selectedTab.rawValue
+                    controller.recordClick(
+                        controlId: "diagnostics.tab.\(tab.rawValue)", surface: "diagnostics_sheet",
+                        entityType: "diagnostics_tab", entityId: tab.rawValue,
+                        meta: ["from": prevTab, "to": tab.rawValue]
+                    )
                     if reduceMotion { selectedTab = tab }
                     else { withAnimation(DS.Motion.tabIndicatorAnimation(reduceMotion: false)) { selectedTab = tab } }
                 }) { isPressed in
@@ -186,7 +195,10 @@ struct DiagnosticsSheetView: View {
         HStack(alignment: .center, spacing: DS.Space.s3) {
             Reicon(.warning, size: .body, color: DS.Color.ink)
             Text(message).font(DS.Font.body).foregroundStyle(DS.Color.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
-            DSTextButton("重试", icon: .rotateRight, muted: false) { Task { await reloadDiagnostics() } }
+            DSTextButton("重试", icon: .rotateRight, muted: false) {
+                controller.recordClick(controlId: "diagnostics.retry", surface: "diagnostics_sheet", meta: ["tab": selectedTab.rawValue])
+                Task { await reloadDiagnostics() }
+            }
         }
         .padding(.horizontal, DS.Space.s4).padding(.vertical, DS.Space.s3)
         .background(RoundedRectangle(cornerRadius: DS.Radius.r12, style: .continuous).fill(DS.Color.fillHover))
@@ -231,8 +243,10 @@ struct DiagnosticsSheetView: View {
         }
     }
 
-    private func disclosureToggle(_ title: String, isOpen: Binding<Bool>) -> some View {
+    private func disclosureToggle(_ title: String, controlId: String, isOpen: Binding<Bool>) -> some View {
         DSTextButton(title, icon: isOpen.wrappedValue ? .chevronDown : .chevronRight, muted: true, flushRail: .leading) {
+            let nextOpen = !isOpen.wrappedValue
+            controller.recordClick(controlId: controlId, surface: "diagnostics_sheet", meta: ["open": nextOpen ? "1" : "0"])
             if reduceMotion { isOpen.wrappedValue.toggle() }
             else { withAnimation(.easeOut(duration: DS.Motion.reveal)) { isOpen.wrappedValue.toggle() } }
         }
@@ -296,7 +310,7 @@ struct DiagnosticsSheetView: View {
             kvRow("版本 / 构建", "\(snap.appVersion) (\(snap.buildVersion)) · \(snap.gitSha)", tabular: true)
             kvRow("快捷键监听", "活跃 \(snap.keyMonitorStats.activeMonitorCount) · 命中 \(snap.keyMonitorStats.handledCount) · 文本放行 \(snap.keyMonitorStats.bypassedTextInputCount)", tabular: true)
             kvRow("缓存清理注册", "\(snap.cacheCounts.purgeHandlers) 项缓存 / \(snap.cacheCounts.mainActorEvictionHandlers) 项视图驱逐", tabular: true)
-            disclosureToggle(showEnvironmentDetails ? "收起环境详情" : "展开系统与路径详情", isOpen: $showEnvironmentDetails)
+            disclosureToggle(showEnvironmentDetails ? "收起环境详情" : "展开系统与路径详情", controlId: "diagnostics.disclosure.environment", isOpen: $showEnvironmentDetails)
             if showEnvironmentDetails {
                 kvRow("macOS", snap.osVersion)
                 kvRow("数据库路径", snap.databasePath)
@@ -374,8 +388,14 @@ struct DiagnosticsSheetView: View {
         let spans = showOnlySlowSpans ? snap.recentSlowOps : snap.recentSpans
         return sectionCard(title: "近期链路追踪（Spans）", subtitle: "内存环形缓冲保留最近 64 条完整 Span，点击单条展开 trace_id 与属性明细") {
             HStack(spacing: DS.Space.s2) {
-                DSTextButton("全部 (\(snap.recentSpans.count))", tabular: true, isActive: !showOnlySlowSpans) { showOnlySlowSpans = false }
-                DSTextButton("慢操作/异常 (\(snap.recentSlowOps.count))", tabular: true, isActive: showOnlySlowSpans) { showOnlySlowSpans = true }
+                DSTextButton("全部 (\(snap.recentSpans.count))", tabular: true, isActive: !showOnlySlowSpans) {
+                    controller.recordClick(controlId: "diagnostics.spans.filter.all", surface: "diagnostics_sheet")
+                    showOnlySlowSpans = false
+                }
+                DSTextButton("慢操作/异常 (\(snap.recentSlowOps.count))", tabular: true, isActive: showOnlySlowSpans) {
+                    controller.recordClick(controlId: "diagnostics.spans.filter.slow", surface: "diagnostics_sheet")
+                    showOnlySlowSpans = true
+                }
                 Spacer(minLength: DS.Space.s2)
             }
             if spans.isEmpty {
@@ -385,7 +405,15 @@ struct DiagnosticsSheetView: View {
                     ForEach(Array(spans.prefix(20).enumerated()), id: \.element.span_id) { idx, span in
                         let isExpanded = expandedSpanId == span.span_id
                         VStack(alignment: .leading, spacing: DS.Space.s1) {
-                            DSPressableButton(action: { expandedSpanId = isExpanded ? nil : span.span_id }) { _ in
+                            DSPressableButton(action: {
+                                let nextExpanded = !isExpanded
+                                controller.recordClick(
+                                    controlId: "diagnostics.spans.expand", surface: "diagnostics_sheet",
+                                    entityType: "span", entityId: span.span_id,
+                                    meta: ["expanded": nextExpanded ? "1" : "0", "span_name": span.name]
+                                )
+                                expandedSpanId = nextExpanded ? span.span_id : nil
+                            }) { _ in
                                 HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
                                     Reicon(isExpanded ? .chevronDown : .chevronRight, size: .chevron, color: DS.Color.inkSecondary)
                                     Text(span.name).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
@@ -427,9 +455,10 @@ struct DiagnosticsSheetView: View {
                 kvRow("完整性校验", ok ? "OK（FK 违规 0）" : "异常（quick_check=\(h.quick_check_ok ? "ok" : "fail"), FK=\(h.foreign_key_violations)）", tabular: true, accent: ok)
                 kvRow("文件体积", "DB \(Self.formatBytes(h.db_file_bytes)) · WAL \(Self.formatBytes(h.wal_file_bytes)) · SHM \(Self.formatBytes(h.shm_file_bytes))", tabular: true)
                 kvRow("obs_* 占比", obsInfo.summary, tabular: true)
-                ratioBar(ratio: obsInfo.share, caption: "预算上限 40%")
+                kvRow("轨迹 / 性能拆分", obsInfo.breakdown, tabular: true)
+                ratioBar(ratio: obsInfo.share, caption: "无 TTL 全量留存（仅统计参考）")
                 if !h.tables.isEmpty {
-                    disclosureToggle(showTableDetails ? "收起各表行数明细" : "展开全部 \(h.tables.count) 张表行数与体积", isOpen: $showTableDetails)
+                    disclosureToggle(showTableDetails ? "收起各表行数明细" : "展开全部 \(h.tables.count) 张表行数与体积", controlId: "diagnostics.disclosure.tables", isOpen: $showTableDetails)
                     if showTableDetails {
                         DS.Color.hairline.frame(height: 1)
                         LazyVGrid(columns: [GridItem(.flexible(), spacing: DS.Space.s3), GridItem(.flexible(), spacing: DS.Space.s3)],
@@ -487,6 +516,7 @@ struct DiagnosticsSheetView: View {
         sectionCard(title: "交互遥测与抓取幂等摘要", subtitle: "本地统计页面停留、闭环转化、乐观更新可靠性与重复抓取抑制率") {
             if let summary = snap.obsSummary {
                 kvRow("事件与会话", "累计 \(summary.ui_events.total_events) 条事件 · \(summary.ui_events.session_count) 个会话 · \(summary.audio_play_spans.total_spans) 段听力回放", tabular: true)
+                kvRow("输入 / 音频 / 录音", "输入记录 \(summary.input_events_count) · 音频交互 \(summary.audio_events_count) · 口语历史版本 \(summary.speaking_audio_takes_count)", tabular: true)
                 let cap = summary.capture_runs
                 if cap.total_runs > 0 {
                     kvRow("抓取与去重", "总计 \(cap.total_runs) 次 · 有效成功率 \(Self.formatPct(cap.effective_success_rate)) · 去重率 \(Self.formatPct(cap.dedup_hit_rate)) · 原地升级 \(cap.upgrade_count) 次", tabular: true)
@@ -529,10 +559,19 @@ struct DiagnosticsSheetView: View {
 
     private var footerBar: some View {
         HStack(alignment: .center, spacing: DS.Space.s3) {
-            DSTextButton("打开数据目录") { controller.revealDataDirectoryInFinder() }
+            DSTextButton("打开数据目录") {
+                controller.recordClick(controlId: "diagnostics.open_data_dir", surface: "diagnostics_sheet")
+                controller.revealDataDirectoryInFinder()
+            }
             Spacer(minLength: DS.Space.s4)
-            DSSecondaryButton(didCopySummary ? "已复制摘要" : "复制诊断摘要") { copyDiagnosticSummary() }
-            DSPrimaryButton("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+            DSSecondaryButton(didCopySummary ? "已复制摘要" : "复制诊断摘要") {
+                controller.recordClick(controlId: "diagnostics.copy_summary", surface: "diagnostics_sheet")
+                copyDiagnosticSummary()
+            }
+            DSPrimaryButton("关闭") {
+                controller.recordClick(controlId: "diagnostics.close", surface: "diagnostics_sheet")
+                dismiss()
+            }.keyboardShortcut(.cancelAction)
         }
     }
 
@@ -610,17 +649,31 @@ struct DiagnosticsSheetView: View {
         return c >= 1_024 ? String(format: "%.1f KB", Double(c) / 1_024.0) : "\(c) B"
     }
 
-    private static func obsTableMetrics(_ tables: [DatabaseHealthTableStat]) -> (share: Double, summary: String) {
+    private static func obsTableMetrics(_ tables: [DatabaseHealthTableStat]) -> (share: Double, summary: String, breakdown: String) {
         let obsTables = tables.filter { $0.name.hasPrefix("obs_") }
+        let trajectoryTables = obsTables.filter { $0.name != "obs_perf_samples" }
+        let perfTables = obsTables.filter { $0.name == "obs_perf_samples" }
         let totalRows = tables.reduce(Int64(0)) { $0 + $1.row_count }, obsRows = obsTables.reduce(Int64(0)) { $0 + $1.row_count }
+        let trajRows = trajectoryTables.reduce(Int64(0)) { $0 + $1.row_count }
+        let perfRows = perfTables.reduce(Int64(0)) { $0 + $1.row_count }
         let rowRatio = totalRows > 0 ? Double(obsRows) / Double(totalRows) : 0
         let totalBytes = tables.compactMap(\.approx_bytes).reduce(Int64(0), +)
         let obsBytes = obsTables.compactMap(\.approx_bytes).reduce(Int64(0), +)
+        let trajBytes = trajectoryTables.compactMap(\.approx_bytes).reduce(Int64(0), +)
+        let perfBytes = perfTables.compactMap(\.approx_bytes).reduce(Int64(0), +)
         if totalBytes > 0 {
             let byteRatio = Double(obsBytes) / Double(totalBytes)
-            return (byteRatio, "\(formatBytes(obsBytes)) / \(formatBytes(totalBytes)) (\(formatPct(byteRatio))) · 行数 \(obsRows)/\(totalRows) (\(formatPct(rowRatio)))")
+            return (
+                byteRatio,
+                "\(formatBytes(obsBytes)) / \(formatBytes(totalBytes)) (\(formatPct(byteRatio))) · 行数 \(obsRows)/\(totalRows) (\(formatPct(rowRatio)))",
+                "学习轨迹 \(formatBytes(trajBytes)) (\(trajRows) 行) · 性能样本 \(formatBytes(perfBytes)) (\(perfRows) 行)"
+            )
         }
-        return (rowRatio, "行数 \(obsRows)/\(totalRows) (\(formatPct(rowRatio)))")
+        return (
+            rowRatio,
+            "行数 \(obsRows)/\(totalRows) (\(formatPct(rowRatio)))",
+            "学习轨迹 \(trajRows) 行 · 性能样本 \(perfRows) 行"
+        )
     }
 
     private static func buildPlainTextSummary(_ snap: DiagnosticsSnapshot) -> String {

@@ -1184,13 +1184,26 @@ private func handleObsRecordBatch(args: [String]) throws {
     let recorder = ObservabilityRecorder(
         database: db, sessionId: inp.str("session_id") ?? UUID().uuidString.lowercased(),
         flushBatchSize: inp.int("flush_batch_size") ?? 20, flushIntervalSeconds: inp.dbl("flush_interval_sec") ?? 8.0,
-        maxBufferedItems: inp.int("max_buffered_items") ?? 512
+        maxBufferedItems: inp.int("max_buffered_items") ?? 4096
     )
     for ev in inp.dicts("ui_events") {
         recorder.recordUIEvent(.init(
             sessionId: ev.str("session_id") ?? "", ts: ev.str("ts") ?? "", rawEventType: try ev.reqStr("event_type"),
             entityType: ev.str("entity_type"), entityId: ev.str("entity_id"),
-            durationMs: ev.int("duration_ms"), metaJSON: ev.str("meta_json")
+            durationMs: ev.int("duration_ms"), metaJSON: ev.str("meta_json"),
+            source: ev.str("source") ?? "native", surface: ev.str("surface") ?? "",
+            controlId: ev.str("control_id") ?? "", traceId: ev.str("trace_id")
+        ))
+    }
+    for ie in inp.dicts("input_events") {
+        recorder.recordInputEvent(.init(
+            sessionId: ie.str("session_id") ?? "", ts: ie.str("ts") ?? "",
+            source: ie.str("source") ?? "native", surface: ie.str("surface") ?? "",
+            fieldName: ie.str("field_name") ?? "", action: ie.str("action") ?? "submit",
+            entityType: ie.str("entity_type") ?? "", entityId: ie.str("entity_id") ?? "",
+            trigger: ie.str("trigger") ?? "", contentText: ie.str("content_text") ?? "",
+            previousText: ie.str("previous_text"), contentHash: ie.str("content_hash") ?? "",
+            outcome: ie.str("outcome") ?? "", metaJSON: ie.str("meta_json")
         ))
     }
     var acceptedAudio = 0, droppedAudio = 0
@@ -1198,9 +1211,33 @@ private func handleObsRecordBatch(args: [String]) throws {
         let ok = recorder.recordAudioSpan(.init(
             sessionId: sp.str("session_id") ?? "", ts: sp.str("ts") ?? "", logId: try sp.reqInt64("log_id"),
             partIndex: try sp.reqInt("part_index"), startSec: try sp.reqDbl("start_sec"), endSec: try sp.reqDbl("end_sec"),
-            playbackRate: sp.dbl("playback_rate") ?? 1.0, trigger: try sp.reqStr("trigger")
+            playbackRate: sp.dbl("playback_rate") ?? 1.0, trigger: try sp.reqStr("trigger"),
+            skill: sp.str("skill"), entityType: sp.str("entity_type"), entityId: try parseOptionalJSONInt64(sp, key: "entity_id"),
+            speakingTurnId: try parseOptionalJSONInt64(sp, key: "speaking_turn_id"),
+            reviewDrillId: try parseOptionalJSONInt64(sp, key: "review_drill_id"),
+            barSurface: sp.str("bar_surface") ?? "", trackKind: sp.str("track_kind") ?? "",
+            audioTakeId: try parseOptionalJSONInt64(sp, key: "audio_take_id"),
+            audioLocalPath: sp.str("audio_local_path") ?? "", playSessionId: sp.str("play_session_id") ?? "",
+            trackDurationSec: sp.dbl("track_duration_sec"), wallListenedMs: sp.int("wall_listened_ms"),
+            endReason: sp.str("end_reason") ?? "", coverageRatio: sp.dbl("coverage_ratio")
         ))
         if ok { acceptedAudio += 1 } else { droppedAudio += 1 }
+    }
+    for ae in inp.dicts("audio_events") {
+        recorder.recordAudioEvent(.init(
+            sessionId: ae.str("session_id") ?? "", ts: ae.str("ts") ?? "",
+            playSessionId: ae.str("play_session_id") ?? "", source: ae.str("source") ?? "native",
+            skill: ae.str("skill") ?? "", barSurface: ae.str("bar_surface") ?? "",
+            entityType: ae.str("entity_type") ?? "", entityId: try parseOptionalJSONInt64(ae, key: "entity_id") ?? 0,
+            speakingTurnId: try parseOptionalJSONInt64(ae, key: "speaking_turn_id"),
+            reviewDrillId: try parseOptionalJSONInt64(ae, key: "review_drill_id"),
+            trackKind: ae.str("track_kind") ?? "", audioTakeId: try parseOptionalJSONInt64(ae, key: "audio_take_id"),
+            audioLocalPath: ae.str("audio_local_path") ?? "", rawAction: try ae.reqStr("action"),
+            fromSec: ae.dbl("from_sec"), toSec: ae.dbl("to_sec"), deltaSec: ae.dbl("delta_sec"),
+            trackDurationSec: ae.dbl("track_duration_sec"), fromRate: ae.dbl("from_rate"), toRate: ae.dbl("to_rate"),
+            wasPlaying: ae.bool("was_playing"), trigger: ae.str("trigger") ?? "",
+            endReason: ae.str("end_reason") ?? "", metaJSON: ae.str("meta_json")
+        ))
     }
     for r in inp.dicts("capture_runs") {
         let outcome = try parseEnum(trim(try r.reqStr("outcome")).lowercased(), ObsCaptureOutcome.init(rawValue:), label: "outcome")
@@ -1293,16 +1330,22 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Read-only backfill count, clip consolidation count, and first matching log id."),
     .init("obs-audit", category: "observability", mode: "read_only", flags: ["--db <path>", "--limit <n>", "--since <iso>", "--until <iso>", "--session-id <id>"],
           description: "Read-only capture quality audit across obs_capture_runs with SQL-pushed issue filtering."),
-    .init("obs-summary", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--top <n>"],
-          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics (incl. p99, dedup_hit_rate, parse_source), optional review_drills_summary, and optional ux_telemetry."),
-    .init("obs-perf", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability|database|capture|cache|trace>", "--metric <name>", "--live-sample"],
-          description: "Read-only aggregated obs_perf_samples report (min/max/avg/p50/p95/p99/latest) with optional live ielts-cli process sample."),
-    .init("obs-slo", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>"],
-          description: "Read-only SLO budget evaluation, p50/p95/p99 latency highlights, capture dedup/success rates, cache hit rates, recorder drop counters, and SQLite/WAL health."),
+    .init("obs-summary", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso|all>", "--until <iso>", "--session-id <id>", "--top <n>"],
+          description: "Read-only summary of UI events, listening audio replay heat, capture run metrics (default last 30d unless --since all or --session-id), input/audio event counts, optional review_drills_summary, and optional ux_telemetry."),
+    .init("obs-perf", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso|all>", "--until <iso>", "--session-id <id>", "--kind <launch|fluidity|memory|cpu|energy|disk|stability|database|capture|cache|trace>", "--metric <name>", "--live-sample"],
+          description: "Read-only aggregated obs_perf_samples report (default last 30d unless --since all or --session-id) with optional live ielts-cli process sample."),
+    .init("obs-slo", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso|all>", "--until <iso>", "--session-id <id>"],
+          description: "Read-only SLO budget evaluation (default last 30d unless --since all or --session-id), p50/p95/p99 latency highlights, capture dedup/success rates, cache hit rates, recorder drop counters, and SQLite/WAL health."),
     .init("obs-trace", category: "observability", mode: "read_only", flags: ["--db <path>", "--trace-id <id>", "--limit <n>"],
           description: "Read-only chronological trace timeline correlating UI events, perf spans, and capture runs sharing a trace_id."),
-    .init("obs-events", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--trace-id <id>", "--limit <n>"],
-          description: "Read-only drill-down query for obs_ui_events with optional event_type and trace_id filters."),
+    .init("obs-events", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--event-type <type>", "--trace-id <id>", "--source <src>", "--surface <surface>", "--control-id <id>", "--limit <n>"],
+          description: "Read-only drill-down query for obs_ui_events with optional event_type, trace_id, source, surface, and control_id filters."),
+    .init("obs-inputs", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--source <src>", "--surface <surface>", "--field-name <name>", "--action <action>", "--entity-type <type>", "--entity-id <id>", "--limit <n>"],
+          description: "Read-only drill-down query for obs_input_events recording submitted/edited learning content."),
+    .init("obs-audio-events", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--play-session-id <id>", "--skill <skill>", "--bar-surface <surface>", "--entity-type <type>", "--entity-id <id>", "--speaking-turn-id <id>", "--review-drill-id <id>", "--action <action>", "--limit <n>"],
+          description: "Read-only drill-down query for obs_audio_events tracking audio player bar interactions."),
+    .init("speaking-takes", category: "observability", mode: "read_only", flags: ["--db <path>", "--speaking-session-id <id>", "--speaking-turn-id <id>", "--review-drill-id <id>", "--source-kind <kind>", "--active-only", "--limit <n>"],
+          description: "Read-only query of append-only speaking_audio_takes history for captured and submitted speaking recordings."),
     .init("obs-runs", category: "observability", mode: "read_only", flags: ["--db <path>", "--since <iso>", "--until <iso>", "--session-id <id>", "--run-id <id>", "--outcome <outcome>", "--attempt-group-id <id>", "--limit <n>"],
           description: "Read-only drill-down query for obs_capture_runs."),
     .init("obs-sessions", category: "observability", mode: "read_only", flags: ["--db <path>", "--limit <n>"],
@@ -1315,8 +1358,8 @@ private let cliCommandCatalog: [CLICommandSpec] = [
           description: "Audit a capture draft JSON payload; binds real DB-sibling AttachmentStore when --db is provided."),
     .init("obs-record-batch", category: "observability", mode: "read_write", flags: ["--db <path>"], stdin: "required",
           description: "Write a batch of UI events, audio spans, capture runs, and perf samples via ObservabilityRecorder."),
-    .init("obs-prune", category: "observability", mode: "read_write", flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--session-days <n>", "--checkpoint"],
-          description: "Apply retention pruning to obs_* tables (including orphan obs_sessions and bounded incremental_vacuum) and optionally execute PRAGMA wal_checkpoint(PASSIVE)."),
+    .init("obs-prune", category: "observability", mode: "read_write", flags: ["--db <path>", "--ui-days <n>", "--perf-days <n>", "--audio-days <n>", "--capture-days <n>", "--input-days <n>", "--audio-events-days <n>", "--session-days <n>", "--max-ui-rows <n>", "--max-perf-rows <n>", "--max-audio-rows <n>", "--max-capture-rows <n>", "--max-input-rows <n>", "--max-audio-events-rows <n>", "--checkpoint"],
+          description: "Manual opt-in retention pruning for obs_* tables (no-TTL by default: bare obs-prune deletes 0 rows; pass explicit positive day or max-row flags to prune) and optional PRAGMA wal_checkpoint(PASSIVE)."),
     .init("obs-prune-raw-captures", category: "observability", mode: "read_write", flags: ["--db <path>", "--older-than-days <n>", "--keep-latest-clean <n>"],
           description: "Prune payload_json of old clean raw_captures while preserving failed/anomalous/latest clean records."),
     .init("bench", category: "observability", mode: "read_write", flags: ["--db <path>", "--iterations <n>"],
@@ -1459,11 +1502,17 @@ private func handleDbHealth(args: [String]) throws {
     let db = try f.openDB(readOnly: true), report = try db.fetchDatabaseHealth(), rt = db.runtimeMetrics()
     let totalRows = report.tables.reduce(Int64(0)) { $0 + $1.row_count }
     let obsTables = report.tables.filter { $0.name.hasPrefix("obs_") }
+    let trajectoryTables = obsTables.filter { $0.name != "obs_perf_samples" }
+    let perfTables = obsTables.filter { $0.name == "obs_perf_samples" }
     let obsRows = obsTables.reduce(Int64(0)) { $0 + $1.row_count }
+    let trajectoryRows = trajectoryTables.reduce(Int64(0)) { $0 + $1.row_count }
+    let perfRows = perfTables.reduce(Int64(0)) { $0 + $1.row_count }
     let obsRowRatio = totalRows > 0 ? roundScale(Double(obsRows) / Double(totalRows)) : 0.0
     let dbstatAvailable = report.tables.contains { $0.approx_bytes != nil }
     let totalTableBytes: Int64? = dbstatAvailable ? report.tables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
     let obsTableBytes: Int64? = dbstatAvailable ? obsTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
+    let trajectoryBytes: Int64? = dbstatAvailable ? trajectoryTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
+    let perfBytes: Int64? = dbstatAvailable ? perfTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : nil
     let obsBytesRatio = totalTableBytes.map { $0 > 0 ? roundScale(Double(obsTableBytes ?? 0) / Double($0)) : 0.0 }
     let walToDbRatio = report.db_file_bytes > 0 ? roundScale(Double(report.wal_file_bytes) / Double(report.db_file_bytes)) : 0.0
     try writeObj([
@@ -1480,14 +1529,17 @@ private func handleDbHealth(args: [String]) throws {
         "obs_storage": [
             "table_count": j(report.tables.count), "obs_table_count": j(obsTables.count),
             "total_rows": j(totalRows), "obs_rows": j(obsRows), "obs_row_ratio": j(obsRowRatio),
+            "obs_trajectory_rows": j(trajectoryRows), "obs_perf_rows": j(perfRows),
             "dbstat_available": j(dbstatAvailable), "total_table_bytes": jo(totalTableBytes),
-            "obs_table_bytes": jo(obsTableBytes), "obs_bytes_ratio": jo(obsBytesRatio),
+            "obs_table_bytes": jo(obsTableBytes), "obs_trajectory_bytes": jo(trajectoryBytes),
+            "obs_perf_bytes": jo(perfBytes), "obs_bytes_ratio": jo(obsBytesRatio),
+            "no_ttl_enabled": j(true),
         ],
         "obs_row_ratio": j(obsRowRatio), "obs_bytes_ratio": jo(obsBytesRatio),
         "raw_captures_by_status": j(report.raw_captures_by_status),
         "db_busy_retries": j(report.db_busy_retries), "slow_query_count": j(report.slow_query_count),
         "runtime_metrics": j(rt), "wal_within_budget": j(report.wal_file_bytes <= 2_097_152),
-        "obs_within_budget": j(totalRows < 100 || (obsBytesRatio ?? obsRowRatio) <= 0.40),
+        "obs_within_budget": j(true),
     ])
 }
 
@@ -1682,6 +1734,14 @@ private func runCLI() throws {
             return .skill(s)
         } ?? .all
         return (f, hasFlags, inp, nav)
+    }
+
+    func resolveObsSince(_ raw: String?, sessionID: String? = nil) -> String? {
+        if let raw = raw.map(trim), !raw.isEmpty {
+            return raw.lowercased() == "all" ? nil : raw
+        }
+        if let sid = sessionID.map(trim), !sid.isEmpty { return nil }
+        return DatabaseManager.recentWindowSinceISO()
     }
 
     switch subcommand {
@@ -2264,29 +2324,36 @@ private func runCLI() throws {
 
     case "obs-audit":
         let f = try parseFlags(CLIFlags.obsWindowFlags.union(["limit"]))
+        let sinceArg = f.str("since").map(trim).flatMap { $0.lowercased() == "all" ? nil : ($0.isEmpty ? nil : $0) }
         try writeJSON(try f.openDB(readOnly: true).fetchCaptureAuditReport(
-            limit: try f.int("limit", min: 1) ?? 100, sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id")
+            limit: try f.int("limit", min: 1) ?? 100, sinceTS: sinceArg, untilTS: f.str("until"), sessionID: f.str("session-id")
         ))
 
     case "obs-summary":
         let f = try parseFlags(CLIFlags.obsWindowFlags.union(["top"]))
+        let sid = f.str("session-id")
         try writeJSON(try f.openDB(readOnly: true).fetchObservabilitySummary(
-            sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id"), topLimit: try f.int("top", min: 1) ?? 10
+            sinceTS: resolveObsSince(f.str("since"), sessionID: sid), untilTS: f.str("until"),
+            sessionID: sid, topLimit: try f.int("top", min: 1) ?? 10
         ))
 
     case "obs-perf":
         let f = try parseFlags(CLIFlags.obsWindowFlags.union(["kind", "metric"]), bools: ["live-sample"])
         let kind = try f.enumFlag("kind", as: ObsPerfSampleKind.self)
         let live = f.flag("live-sample") ? RuntimePerfSampler.shared.sample(checkpoint: "cli_live_sample") : nil
+        let sid = f.str("session-id")
         let report = try f.openDB(readOnly: true).fetchPerfReport(
-            sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id"),
+            sinceTS: resolveObsSince(f.str("since"), sessionID: sid), untilTS: f.str("until"), sessionID: sid,
             sampleKind: kind, metricName: f.str("metric"), liveSample: live
         )
         try writeObj(["total_samples": j(report.total_samples), "by_category": j(report.by_category), "live_sample": report.live_sample.map(liveSampleJSON) ?? .null])
 
     case "obs-slo":
         let f = try parseFlags(CLIFlags.obsWindowFlags)
-        try writeJSON(try f.openDB(readOnly: true).fetchSLOReport(sinceTS: f.str("since"), untilTS: f.str("until"), sessionID: f.str("session-id")))
+        let sid = f.str("session-id")
+        try writeJSON(try f.openDB(readOnly: true).fetchSLOReport(
+            sinceTS: resolveObsSince(f.str("since"), sessionID: sid), untilTS: f.str("until"), sessionID: sid
+        ))
 
     case "obs-trace":
         let f = try parseFlags(["db", "trace-id", "limit"], positional: true)
@@ -2306,13 +2373,56 @@ private func runCLI() throws {
         try writeJSON(detail)
 
     case "obs-events":
-        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["event-type", "trace-id", "limit"]))
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union(["event-type", "trace-id", "source", "surface", "control-id", "limit"]))
         let limit = try f.int("limit", min: 1) ?? 200
         let events = try f.openDB(readOnly: true).fetchObservabilityEvents(
             since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
-            eventType: f.str("event-type"), traceID: f.str("trace-id"), limit: limit
+            eventType: f.str("event-type"), traceID: f.str("trace-id"),
+            source: f.str("source"), surface: f.str("surface"), controlID: f.str("control-id"), limit: limit
         )
         try writeObj(["count": j(events.count), "limit": j(limit), "events": j(events)])
+
+    case "obs-inputs":
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union([
+            "source", "surface", "field-name", "action", "entity-type", "entity-id", "limit",
+        ]))
+        let limit = try f.int("limit", min: 1) ?? 200
+        let inputs = try f.openDB(readOnly: true).fetchObservabilityInputEvents(
+            since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
+            source: f.str("source"), surface: f.str("surface"), fieldName: f.str("field-name"),
+            action: f.str("action"), entityType: f.str("entity-type"), entityID: f.str("entity-id"), limit: limit
+        )
+        try writeObj(["count": j(inputs.count), "limit": j(limit), "inputs": j(inputs)])
+
+    case "obs-audio-events":
+        let f = try parseFlags(CLIFlags.obsWindowFlags.union([
+            "play-session-id", "skill", "bar-surface", "entity-type", "entity-id",
+            "speaking-turn-id", "review-drill-id", "action", "limit",
+        ]))
+        let limit = try f.int("limit", min: 1) ?? 200
+        let events = try f.openDB(readOnly: true).fetchObservabilityAudioEvents(
+            since: f.str("since"), until: f.str("until"), sessionID: f.str("session-id"),
+            playSessionID: f.str("play-session-id"), skill: f.str("skill"), barSurface: f.str("bar-surface"),
+            entityType: f.str("entity-type"), entityID: try f.int64("entity-id"),
+            speakingTurnID: try f.int64("speaking-turn-id"), reviewDrillID: try f.int64("review-drill-id"),
+            action: f.str("action"), limit: limit
+        )
+        try writeObj(["count": j(events.count), "limit": j(limit), "audio_events": j(events)])
+
+    case "speaking-takes":
+        let f = try parseFlags([
+            "db", "speaking-session-id", "speaking-turn-id", "review-drill-id", "source-kind", "limit",
+        ], bools: ["active-only"])
+        let limit = try f.int("limit", min: 1) ?? 200
+        let takes = try f.openDB(readOnly: true).fetchSpeakingAudioTakes(
+            speakingSessionID: try f.int64("speaking-session-id"),
+            speakingTurnID: try f.int64("speaking-turn-id"),
+            reviewDrillID: try f.int64("review-drill-id"),
+            sourceKind: f.str("source-kind"),
+            activeOnly: f.flag("active-only"),
+            limit: limit
+        )
+        try writeObj(["count": j(takes.count), "limit": j(limit), "takes": j(takes)])
 
     case "obs-runs":
         let f = try parseFlags(CLIFlags.obsWindowFlags.union(["run-id", "outcome", "attempt-group-id", "limit"]))
@@ -2329,22 +2439,40 @@ private func runCLI() throws {
         try writeObj(["count": j(sessions.count), "limit": j(limit), "sessions": j(sessions)])
 
     case "obs-prune":
-        let f = try parseFlags(["db", "ui-days", "perf-days", "audio-days", "capture-days", "session-days"], bools: ["checkpoint"])
-        let uiDays = try f.int("ui-days", min: 0) ?? 30, perfDays = try f.int("perf-days", min: 0) ?? 30
-        let audioDays = try f.int("audio-days", min: 0) ?? 180, captureDays = try f.int("capture-days", min: 0) ?? 180
-        let sessionDays = try f.int("session-days", min: 0) ?? 180
+        let f = try parseFlags([
+            "db", "ui-days", "perf-days", "audio-days", "capture-days", "input-days", "audio-events-days", "session-days",
+            "max-ui-rows", "max-perf-rows", "max-audio-rows", "max-capture-rows", "max-input-rows", "max-audio-events-rows",
+        ], bools: ["checkpoint"])
+        let uiDays = try f.int("ui-days", min: 0), perfDays = try f.int("perf-days", min: 0)
+        let audioDays = try f.int("audio-days", min: 0), captureDays = try f.int("capture-days", min: 0)
+        let inputDays = try f.int("input-days", min: 0), audioEventsDays = try f.int("audio-events-days", min: 0)
+        let sessionDays = try f.int("session-days", min: 0)
+        let maxUIRows = try f.int("max-ui-rows", min: 0), maxPerfRows = try f.int("max-perf-rows", min: 0)
+        let maxAudioRows = try f.int("max-audio-rows", min: 0), maxCaptureRows = try f.int("max-capture-rows", min: 0)
+        let maxInputRows = try f.int("max-input-rows", min: 0), maxAudioEventsRows = try f.int("max-audio-events-rows", min: 0)
         let doCheckpoint = f.flag("checkpoint"), db = try f.openDB()
         let pruned = try db.pruneObservabilityTables(
             uiRetentionDays: uiDays, perfRetentionDays: perfDays, audioRetentionDays: audioDays,
-            captureRetentionDays: captureDays, sessionRetentionDays: sessionDays
+            captureRetentionDays: captureDays, inputRetentionDays: inputDays, audioEventsRetentionDays: audioEventsDays,
+            maxUIEventsRows: maxUIRows, maxPerfSamplesRows: maxPerfRows, maxAudioSpansRows: maxAudioRows,
+            maxCaptureRunsRows: maxCaptureRows, maxInputEventsRows: maxInputRows, maxAudioEventsRows: maxAudioEventsRows,
+            sessionRetentionDays: sessionDays
         )
         let checkpoint = doCheckpoint ? try db.checkpointWALPassive() : nil
         try writeObj([
             "ui_events_deleted": j(pruned.ui_events_deleted), "perf_samples_deleted": j(pruned.perf_samples_deleted),
             "audio_spans_deleted": j(pruned.audio_spans_deleted), "capture_runs_deleted": j(pruned.capture_runs_deleted),
+            "input_events_deleted": j(pruned.input_events_deleted), "audio_events_deleted": j(pruned.audio_events_deleted),
             "sessions_deleted": j(pruned.sessions_deleted), "total_deleted": j(pruned.total_deleted),
             "incremental_vacuum_ran": j(pruned.incremental_vacuum_ran),
-            "retention_days": ["ui": j(uiDays), "perf": j(perfDays), "audio": j(audioDays), "capture": j(captureDays), "sessions": j(sessionDays)],
+            "retention_days": [
+                "ui": jo(uiDays), "perf": jo(perfDays), "audio": jo(audioDays), "capture": jo(captureDays),
+                "inputs": jo(inputDays), "audio_events": jo(audioEventsDays), "sessions": jo(sessionDays),
+            ],
+            "max_rows": [
+                "ui": jo(maxUIRows), "perf": jo(maxPerfRows), "audio": jo(maxAudioRows), "capture": jo(maxCaptureRows),
+                "inputs": jo(maxInputRows), "audio_events": jo(maxAudioEventsRows),
+            ],
             "checkpoint_requested": j(doCheckpoint), "wal_checkpoint": jo(checkpoint),
         ])
 

@@ -76,8 +76,34 @@ EXPECTED_TABLES: dict[str, set[str]] = {
         "session_id", "started_at", "ended_at", "app_version", "build_version",
         "git_sha", "os_version", "schema_version",
     },
-    "obs_ui_events": {"id", "session_id", "ts", "event_type", "entity_type", "entity_id", "duration_ms", "meta_json"},
-    "obs_audio_play_spans": {"id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger"},
+    "obs_ui_events": {
+        "id", "session_id", "ts", "event_type", "entity_type", "entity_id", "duration_ms", "meta_json",
+        "source", "surface", "control_id", "trace_id",
+    },
+    "obs_input_events": {
+        "id", "session_id", "ts", "source", "surface", "field_name", "action",
+        "entity_type", "entity_id", "trigger", "content_text", "previous_text",
+        "content_hash", "outcome", "meta_json",
+    },
+    "obs_audio_play_spans": {
+        "id", "session_id", "ts", "log_id", "part_index", "start_sec", "end_sec", "playback_rate", "trigger",
+        "skill", "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
+        "bar_surface", "track_kind", "audio_take_id", "audio_local_path", "play_session_id",
+        "track_duration_sec", "wall_listened_ms", "end_reason", "coverage_ratio",
+    },
+    "obs_audio_events": {
+        "id", "session_id", "ts", "play_session_id", "source", "skill", "bar_surface",
+        "entity_type", "entity_id", "speaking_turn_id", "review_drill_id",
+        "track_kind", "audio_take_id", "audio_local_path", "action",
+        "from_sec", "to_sec", "delta_sec", "track_duration_sec", "from_rate", "to_rate",
+        "was_playing", "trigger", "end_reason", "meta_json",
+    },
+    "speaking_audio_takes": {
+        "id", "created_at", "obs_session_id", "speaking_session_id", "speaking_turn_id", "review_drill_id",
+        "source_kind", "take_index", "run_id", "is_active", "superseded_by_take_id",
+        "audio_local_path", "audio_url", "audio_sha256", "audio_bytes", "duration_sec",
+        "sample_rate", "channel_count", "transcript", "agy_feedback", "review_status",
+    },
     "obs_capture_runs": {
         "id", "run_id", "session_id", "ts", "source_url", "page_kind", "capture_fingerprint", "outcome",
         "parse_ms", "media_ms", "db_ms", "payload_bytes", "error_code", "error_detail",
@@ -100,7 +126,12 @@ EXPECTED_INDEXES: set[str] = {
     "idx_raw_captures_status_created",
     "idx_obs_sessions_started",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
+    "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
+    "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
+    "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
     "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts", "idx_obs_audio_spans_session",
+    "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
+    "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
     "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
     "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
     "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
@@ -148,9 +179,9 @@ class TestDatabaseInitialization:
         init_db(db_path)
         assert db_path.exists()
         with _open(db_path) as conn:
-            assert len(EXPECTED_TABLES) == 15
+            assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 44
+            assert len(EXPECTED_INDEXES) == 56
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -161,8 +192,8 @@ class TestDatabaseInitialization:
                     assert actual_cols.isdisjoint(DROPPED_LEGACY_COLUMNS[table_name])
             indexes = db_indexes(conn)
             assert indexes == EXPECTED_INDEXES, f"Index mismatch: missing={EXPECTED_INDEXES - indexes}, extra={indexes - EXPECTED_INDEXES}"
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("13.0",)
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
             plan = " | ".join(
                 r[3]
                 for r in conn.execute(
@@ -194,7 +225,7 @@ class TestDatabaseInitialization:
         snap_py = schema_snapshot(fresh_py)
         snap_sw = schema_snapshot(fresh_sw)
         assert snap_py == snap_sw
-        assert snap_py[2] == 1300 and snap_py[3] == "13.0"
+        assert snap_py[2] == 1400 and snap_py[3] == "14.0"
 
     def test_fresh_workspace_enables_wal_journal_mode(self, tmp_path: Path) -> None:
         db_path = tmp_path / "ielts.db"
@@ -232,7 +263,7 @@ class TestDatabaseInitialization:
         assert nested_db.exists()
         with _open(nested_db) as conn:
             settings = dict(conn.execute("SELECT key, value FROM settings;").fetchall())
-            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "13.0"
+            assert settings.get("return_date") == "2027-03-01" and settings.get("schema_version") == "14.0"
 
     def test_init_db_cli_help_db_flag_and_unknown_flag_safety(self, tmp_path: Path) -> None:
         sentinel_env_db = tmp_path / "env_sentinel" / "should_not_exist.db"
@@ -276,8 +307,8 @@ class TestDatabaseInitialization:
         assert cli_target_db.is_file()
         assert not sentinel_env_db.exists()
         with _open(cli_target_db) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("13.0",)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone() == ("14.0",)
 
 
 class TestDatabaseIntegrityConstraints:

@@ -70,9 +70,10 @@ extension DatabaseManager {
         SUM(CASE WHEN type = 'table' AND name IN (
             'settings', 'practice_logs', 'question_items', 'practice_materials', 'raw_captures',
             'writing_submissions', 'speaking_sessions', 'speaking_turns', 'study_clips',
-            'review_drills', 'obs_sessions', 'obs_ui_events', 'obs_audio_play_spans',
-            'obs_capture_runs', 'obs_perf_samples'
-        ) THEN 1 ELSE 0 END) = 15
+            'review_drills', 'obs_sessions', 'obs_ui_events', 'obs_input_events',
+            'obs_audio_play_spans', 'obs_audio_events', 'obs_capture_runs', 'obs_perf_samples',
+            'speaking_audio_takes'
+        ) THEN 1 ELSE 0 END) = 18
         AND SUM(CASE WHEN type = 'index' AND name IN (\(sqlQuotedList(expectedSchemaIndexNames))) THEN 1 ELSE 0 END) = \(expectedSchemaIndexNames.count)
     THEN 1 ELSE 0 END FROM sqlite_master;
     """
@@ -126,6 +127,7 @@ extension DatabaseManager {
             }
             try executeRaw(Self.schemaSQL, on: conn)
             try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+            try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
             try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
             try executeRaw(Self.schemaIndexesSQL, on: conn)
             try seedDefaultSettingsUnlocked(on: conn)
@@ -438,6 +440,138 @@ extension DatabaseManager {
                 try conn.exec("UPDATE speaking_sessions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
             }
         }
+    }
+
+    private func ensureV14SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+        var addedAnyColumn = false
+        let uiV14Columns: [(name: String, def: String)] = [
+            ("source", "TEXT NOT NULL DEFAULT 'native'"),
+            ("surface", "TEXT NOT NULL DEFAULT ''"),
+            ("control_id", "TEXT NOT NULL DEFAULT ''"),
+            ("trace_id", "TEXT"),
+        ]
+        let existingUICols = try tableColumnNamesUnlocked(table: "obs_ui_events", on: conn)
+        for col in uiV14Columns where !existingUICols.contains(col.name) {
+            try executeRaw("ALTER TABLE obs_ui_events ADD COLUMN \(col.name) \(col.def);", on: conn)
+            addedAnyColumn = true
+        }
+
+        let audioSpanV14Columns: [(name: String, def: String)] = [
+            ("skill", "TEXT NOT NULL DEFAULT 'listening'"),
+            ("entity_type", "TEXT NOT NULL DEFAULT 'practice_log'"),
+            ("entity_id", "INTEGER NOT NULL DEFAULT 0"),
+            ("speaking_turn_id", "INTEGER"),
+            ("review_drill_id", "INTEGER"),
+            ("bar_surface", "TEXT NOT NULL DEFAULT ''"),
+            ("track_kind", "TEXT NOT NULL DEFAULT ''"),
+            ("audio_take_id", "INTEGER"),
+            ("audio_local_path", "TEXT NOT NULL DEFAULT ''"),
+            ("play_session_id", "TEXT NOT NULL DEFAULT ''"),
+            ("track_duration_sec", "REAL"),
+            ("wall_listened_ms", "INTEGER"),
+            ("end_reason", "TEXT NOT NULL DEFAULT ''"),
+            ("coverage_ratio", "REAL"),
+        ]
+        let existingAudioSpanCols = try tableColumnNamesUnlocked(table: "obs_audio_play_spans", on: conn)
+        for col in audioSpanV14Columns where !existingAudioSpanCols.contains(col.name) {
+            try executeRaw("ALTER TABLE obs_audio_play_spans ADD COLUMN \(col.name) \(col.def);", on: conn)
+            addedAnyColumn = true
+        }
+
+        guard uv < 1400 || addedAnyColumn else { return }
+
+        // 1. Backfill obs_audio_play_spans skill / entity_type / entity_id to separate speaking vs listening spans.
+        try executeRaw(
+            """
+            UPDATE obs_audio_play_spans
+            SET skill = 'speaking', entity_type = 'speaking_session', entity_id = log_id
+            WHERE trigger LIKE 'speaking:%'
+              AND (skill != 'speaking' OR entity_type != 'speaking_session' OR entity_id = 0);
+            """,
+            on: conn
+        )
+        try executeRaw(
+            """
+            UPDATE obs_audio_play_spans
+            SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
+            WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+            """,
+            on: conn
+        )
+
+        // 2. Backfill obs_ui_events.trace_id from legacy meta_json for indexed trace timeline lookups.
+        var traceBackfills: [(id: Int64, traceId: String)] = []
+        try conn.forEachRow(
+            """
+            SELECT id, meta_json FROM obs_ui_events
+            WHERE trace_id IS NULL AND meta_json IS NOT NULL AND INSTR(meta_json, '"trace_id"') > 0;
+            """,
+            cacheable: false
+        ) { r in
+            guard let data = r.str(1).data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let rawTrace = obj["trace_id"] as? String,
+                  let tid = DataDomainUtil.nonEmpty(rawTrace)
+            else { return }
+            traceBackfills.append((r.i64(0), tid))
+        }
+        if !traceBackfills.isEmpty {
+            try conn.execBatch("UPDATE obs_ui_events SET trace_id = ? WHERE id = ?;", items: traceBackfills, cacheable: false) { stmt, item in
+                bindParams(stmt, item.traceId, item.id)
+            }
+        }
+
+        // 3. Idempotently seed speaking_audio_takes from existing speaking_turns & spoken_retell review_drills.
+        try executeRaw(
+            """
+            INSERT INTO speaking_audio_takes (
+                created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+                source_kind, take_index, run_id, is_active, superseded_by_take_id,
+                audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+                sample_rate, channel_count, transcript, agy_feedback, review_status
+            )
+            SELECT datetime('now', 'localtime'), '', st.session_id, st.id, NULL,
+                   'koolearn_capture', 1, '', 1, NULL,
+                   TRIM(st.user_audio_local_path), st.user_audio_url, '', NULL, st.user_audio_duration_sec,
+                   NULL, NULL, st.user_transcript, '', ''
+            FROM speaking_turns st
+            WHERE TRIM(st.user_audio_local_path) != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaking_audio_takes sat
+                  WHERE sat.speaking_turn_id = st.id
+                    AND sat.review_drill_id IS NULL
+                    AND sat.source_kind = 'koolearn_capture'
+                    AND sat.audio_local_path = TRIM(st.user_audio_local_path)
+              );
+            """,
+            on: conn
+        )
+        try executeRaw(
+            """
+            INSERT INTO speaking_audio_takes (
+                created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+                source_kind, take_index, run_id, is_active, superseded_by_take_id,
+                audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+                sample_rate, channel_count, transcript, agy_feedback, review_status
+            )
+            SELECT datetime('now', 'localtime'), '', rd.speaking_session_id, rd.speaking_turn_id, rd.id,
+                   'drill_submitted', 1, '', 1, NULL,
+                   TRIM(rd.user_audio_local_path), '', '', NULL, rd.user_audio_duration_sec,
+                   NULL, NULL, rd.user_transcript, rd.agy_feedback, rd.review_status
+            FROM review_drills rd
+            WHERE rd.skill = 'speaking'
+              AND rd.speaking_session_id IS NOT NULL
+              AND rd.speaking_turn_id IS NOT NULL
+              AND TRIM(rd.user_audio_local_path) != ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaking_audio_takes sat
+                  WHERE sat.review_drill_id = rd.id
+                    AND sat.source_kind = 'drill_submitted'
+                    AND sat.audio_local_path = TRIM(rd.user_audio_local_path)
+              );
+            """,
+            on: conn
+        )
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {

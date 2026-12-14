@@ -282,58 +282,74 @@ public final class WorkbenchController: ObservableObject {
 
     public var selectedTab: SidebarTab {
         get { _selectedTab }
-        set {
-            let transition = pendingFunnelTransition
-            pendingFunnelTransition = nil
-            guard _selectedTab != newValue else { return }
-            let previousTab = _selectedTab
-            let navStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
-            let now = ProcessInfo.processInfo.systemUptime
-            let elapsedSec = activeTabAccumulatedSec + (activeTabResumedUptime.map { max(0, now - $0) } ?? 0)
-            let prevDurationMs = Int(max(0, elapsedSec * 1000.0).rounded())
-            activeTabAccumulatedSec = 0
-            activeTabResumedUptime = (NSApp?.isActive ?? true) ? now : nil
+        set { selectTab(newValue, trigger: "sidebar_switch") }
+    }
 
-            flushDeferredStore(for: newValue)
-            webController.isPracticeSurfaceVisible = (newValue == .practice)
-            objectWillChange.send()
-            _selectedTab = newValue
-            hangContextBox.withLock { $0.tab = newValue.rawValue }
+    public func selectTab(_ newValue: SidebarTab, trigger: String = "sidebar_switch") {
+        let transition = pendingFunnelTransition
+        pendingFunnelTransition = nil
+        let resolvedTrigger = transition?.trigger ?? (trigger.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "sidebar_switch" : trigger)
+        let isChanged = (_selectedTab != newValue)
+        if resolvedTrigger == "menu_shortcut" {
+            recordClick(
+                controlId: "menu.nav.\(newValue.rawValue)",
+                surface: "app_menu",
+                eventType: .menuAction,
+                entityType: "tab",
+                entityId: newValue.rawValue,
+                meta: ["target_tab": newValue.rawValue, "changed": isChanged ? "1" : "0", "trigger": resolvedTrigger]
+            )
+        }
+        guard isChanged else { return }
+        let previousTab = _selectedTab
+        let navStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let now = ProcessInfo.processInfo.systemUptime
+        let elapsedSec = activeTabAccumulatedSec + (activeTabResumedUptime.map { max(0, now - $0) } ?? 0)
+        let prevDurationMs = Int(max(0, elapsedSec * 1000.0).rounded())
+        activeTabAccumulatedSec = 0
+        activeTabResumedUptime = (NSApp?.isActive ?? true) ? now : nil
 
-            let fromTab = previousTab.rawValue
-            let toTab = newValue.rawValue
-            let prevSegment = previousTab == .review ? reviewStore.selectedSegment.rawValue : nil
-            let fromStage = previousTab.funnelStage
-            let targetStage = transition?.target ?? newValue.funnelStage
-            let funnelTrigger = transition?.trigger ?? "sidebar_switch"
-            let funnelEntityId = transition?.entityId
-            let funnelExtra = transition?.extra
-            let shouldRecordFunnel = transition != nil || (previousTab != .settings && newValue != .settings)
-            let recorder = observabilityRecorder
-            let isBatch = isCaptureBatchMode
-            DispatchQueue.main.async { [weak self] in
-                let navMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- navStartNs) / 1_000_000.0
-                if !isBatch, let recorder {
-                    Task.detached(priority: .utility) {
-                        recorder.recordUIEvent(
-                            type: .tabSwitch, entityType: "tab", entityId: toTab, durationMs: prevDurationMs,
-                            meta: ["from": fromTab, "to": toTab]
+        flushDeferredStore(for: newValue)
+        webController.isPracticeSurfaceVisible = (newValue == .practice)
+        objectWillChange.send()
+        _selectedTab = newValue
+        hangContextBox.withLock { $0.tab = newValue.rawValue }
+
+        let fromTab = previousTab.rawValue
+        let toTab = newValue.rawValue
+        let prevSegment = previousTab == .review ? reviewStore.selectedSegment.rawValue : nil
+        let fromStage = previousTab.funnelStage
+        let targetStage = transition?.target ?? newValue.funnelStage
+        let funnelTrigger = resolvedTrigger
+        let funnelEntityId = transition?.entityId
+        let funnelExtra = transition?.extra
+        let shouldRecordFunnel = transition != nil || (previousTab != .settings && newValue != .settings)
+        let switchSurface = resolvedTrigger == "menu_shortcut" ? "app_menu" : "sidebar"
+        let recorder = observabilityRecorder
+        let isBatch = isCaptureBatchMode
+        DispatchQueue.main.async { [weak self] in
+            let navMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- navStartNs) / 1_000_000.0
+            if !isBatch, let recorder {
+                Task.detached(priority: .utility) {
+                    recorder.recordUIEvent(
+                        type: .tabSwitch, entityType: "tab", entityId: toTab, durationMs: prevDurationMs,
+                        meta: ["from": fromTab, "to": toTab, "trigger": resolvedTrigger],
+                        source: "native", surface: switchSurface, controlId: "tab.\(toTab)"
+                    )
+                    recorder.recordScreenImpression(
+                        screen: fromTab, tab: fromTab, segment: prevSegment,
+                        dwellMs: prevDurationMs, extra: ["to": toTab]
+                    )
+                    if shouldRecordFunnel {
+                        recorder.recordFunnelTransition(
+                            from: fromStage, to: targetStage,
+                            trigger: funnelTrigger, entityId: funnelEntityId, extra: funnelExtra
                         )
-                        recorder.recordScreenImpression(
-                            screen: fromTab, tab: fromTab, segment: prevSegment,
-                            dwellMs: prevDurationMs, extra: ["to": toTab]
-                        )
-                        if shouldRecordFunnel {
-                            recorder.recordFunnelTransition(
-                                from: fromStage, to: targetStage,
-                                trigger: funnelTrigger, entityId: funnelEntityId, extra: funnelExtra
-                            )
-                        }
-                        recorder.recordNavigationLatency(from: fromTab, to: toTab, durationMs: navMs)
                     }
+                    recorder.recordNavigationLatency(from: fromTab, to: toTab, durationMs: navMs)
                 }
-                self?.recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
             }
+            self?.recordRuntimePerfCheckpoint("tab_switch", bypassCooldown: false)
         }
     }
 
@@ -401,7 +417,7 @@ public final class WorkbenchController: ObservableObject {
     private var hasPreparedForTermination = false
     private var hasCompletedTerminationShutdown = false
     private var pendingFunnelTransition: (target: ObsFunnelStage?, trigger: String, entityId: String?, extra: [String: String]?)?
-    private var pendingEarlyWindowFocusEvents: [ObsUIEventDraft] = []
+    private var pendingEarlyUIEvents: [ObsUIEventDraft] = []
     private var pendingEarlyErrorEvents: [(draft: ObsUIEventDraft, recent: ObsRecentErrorEvent)] = []
     private var fallbackRecentErrors: [ObsRecentErrorEvent] = []
     private var activeTabAccumulatedSec: TimeInterval = 0
@@ -576,9 +592,29 @@ public final class WorkbenchController: ObservableObject {
         ObservabilityLifecycleBridge.shared.notifyWillResignActive()
         guard !isCaptureBatchMode else { return }
         recordUI(.windowFocus, entityType: "window", entityId: "main", meta: ["state": "resign_active", "tab": _selectedTab.rawValue])
-        guard let recorder = observabilityRecorder else { return }
-        recordRuntimePerfCheckpoint("app_resign_active", bypassCooldown: false)
-        Task.detached(priority: .utility) { [weak recorder] in _ = await recorder?.flushNow() }
+        let recorder = observabilityRecorder
+        let db = databaseManager
+        let walPath = databasePath + "-wal"
+        if recorder != nil {
+            recordRuntimePerfCheckpoint("app_resign_active", bypassCooldown: false)
+        }
+        Task.detached(priority: .utility) { [weak recorder] in
+            if let recorder { _ = await recorder.flushNow() }
+            guard let db else { return }
+            var st = Darwin.stat()
+            if stat(walPath, &st) == 0, st.st_size > 2_097_152 {
+                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                if let r = try? db.checkpointWALPassive() {
+                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    recorder?.recordWALCheckpoint(result: r, durationMs: ms)
+                    ObsLog.database.info("Resign-active WAL passive checkpoint completed: frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)")
+                }
+            }
+        }
+    }
+
+    public func handleAppDidResignActive() {
+        handleAppWillResignActive()
     }
 
     private func elapsedMs(since startUptime: TimeInterval) -> Double {
@@ -722,27 +758,120 @@ public final class WorkbenchController: ObservableObject {
         Self.appendBounded(Self.makeRecentError(source: source, code: code, message: message, ts: ts), to: &fallbackRecentErrors, limit: 20)
     }
 
+    public func recordClick(
+        controlId: String,
+        surface: String,
+        eventType: ObsUIEventType = .uiClick,
+        entityType: String? = nil,
+        entityId: String? = nil,
+        durationMs: Int? = nil,
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil
+    ) {
+        guard !isCaptureBatchMode else { return }
+        if let recorder = observabilityRecorder {
+            recorder.recordClick(
+                controlId: controlId, surface: surface, source: "native", eventType: eventType,
+                entityType: entityType, entityId: entityId, durationMs: durationMs, trace: trace, meta: meta
+            )
+            return
+        }
+        let merged = ObsCompactJSON.mergingMeta(meta, trace: trace)
+        let draft = ObsUIEventDraft(
+            ts: ObsTimestamp.nowISO8601(), rawEventType: eventType.rawValue,
+            entityType: entityType ?? (surface.isEmpty ? nil : surface),
+            entityId: entityId ?? (controlId.isEmpty ? nil : controlId),
+            durationMs: durationMs,
+            metaJSON: ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(merged)),
+            source: "native", surface: surface, controlId: controlId, traceId: trace?.traceId
+        )
+        Self.appendBounded(draft, to: &pendingEarlyUIEvents, limit: 64)
+    }
+
+    public func recordInput(
+        surface: String,
+        fieldName: String,
+        action: String = "submit",
+        contentText: String,
+        previousText: String? = nil,
+        source: String = "native",
+        entityType: String = "",
+        entityId: String = "",
+        trigger: String = "",
+        outcome: String = "",
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil
+    ) {
+        guard !isCaptureBatchMode else { return }
+        observabilityRecorder?.recordInputEvent(
+            surface: surface, fieldName: fieldName, action: action,
+            contentText: contentText, previousText: previousText, source: source,
+            entityType: entityType, entityId: entityId, trigger: trigger,
+            outcome: outcome, trace: trace, meta: meta
+        )
+    }
+
+    public func recordAudioEvent(
+        action: ObsAudioEventAction,
+        playSessionId: String = "",
+        source: String = "native",
+        skill: String = "",
+        barSurface: String = "",
+        entityType: String = "",
+        entityId: Int64 = 0,
+        speakingTurnId: Int64? = nil,
+        reviewDrillId: Int64? = nil,
+        trackKind: String = "",
+        audioTakeId: Int64? = nil,
+        audioLocalPath: String = "",
+        fromSec: Double? = nil,
+        toSec: Double? = nil,
+        deltaSec: Double? = nil,
+        trackDurationSec: Double? = nil,
+        fromRate: Double? = nil,
+        toRate: Double? = nil,
+        wasPlaying: Bool? = nil,
+        trigger: String = "",
+        endReason: String = "",
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil
+    ) {
+        guard !isCaptureBatchMode else { return }
+        observabilityRecorder?.recordAudioEvent(
+            action: action, playSessionId: playSessionId, source: source, skill: skill,
+            barSurface: barSurface, entityType: entityType, entityId: entityId,
+            speakingTurnId: speakingTurnId, reviewDrillId: reviewDrillId,
+            trackKind: trackKind, audioTakeId: audioTakeId, audioLocalPath: audioLocalPath,
+            fromSec: fromSec, toSec: toSec, deltaSec: deltaSec, trackDurationSec: trackDurationSec,
+            fromRate: fromRate, toRate: toRate, wasPlaying: wasPlaying,
+            trigger: trigger, endReason: endReason, trace: trace, meta: meta
+        )
+    }
+
     private func recordUI(
-        _ type: ObsUIEventType, entityType: String, entityId: String, durationMs: Int? = nil, meta: [String: String]
+        _ type: ObsUIEventType, entityType: String, entityId: String, durationMs: Int? = nil, meta: [String: String],
+        surface: String = "", controlId: String = ""
     ) {
         if let recorder = observabilityRecorder {
             return recorder.recordUIEvent(
-                type: type, entityType: entityType, entityId: entityId, durationMs: durationMs, meta: meta
+                type: type, entityType: entityType, entityId: entityId, durationMs: durationMs,
+                meta: meta, source: "native", surface: surface, controlId: controlId
             )
         }
-        guard !isCaptureBatchMode, type == .windowFocus || type == .uiError else { return }
+        guard !isCaptureBatchMode else { return }
         let nowTS = ObsTimestamp.nowISO8601()
         let draft = ObsUIEventDraft(
             ts: nowTS, rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
-            durationMs: durationMs, metaJSON: ObsCompactJSON.encodeDictionary(meta)
+            durationMs: durationMs, metaJSON: ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(meta)),
+            source: "native", surface: surface, controlId: controlId
         )
-        if type == .windowFocus {
-            Self.appendBounded(draft, to: &pendingEarlyWindowFocusEvents, limit: 16)
-        } else {
+        if type == .uiError {
             let source = meta["source_module"] ?? meta["source"] ?? entityType
             let recent = Self.makeRecentError(source: source, code: meta["code"] ?? entityId, message: meta["message"] ?? entityId, ts: nowTS)
             Self.appendBounded((draft, recent), to: &pendingEarlyErrorEvents, limit: 20)
             Self.appendBounded(recent, to: &fallbackRecentErrors, limit: 20)
+        } else {
+            Self.appendBounded(draft, to: &pendingEarlyUIEvents, limit: 64)
         }
     }
 
@@ -757,7 +886,7 @@ public final class WorkbenchController: ObservableObject {
             observabilityRecorder = nil
             webController.observabilityRecorder = nil
             LocalDictionaryPopoverPresenter.shared.observabilityRecorder = nil
-            pendingEarlyWindowFocusEvents.removeAll(keepingCapacity: false)
+            pendingEarlyUIEvents.removeAll(keepingCapacity: false)
             pendingEarlyErrorEvents.removeAll(keepingCapacity: false)
             return
         }
@@ -791,9 +920,9 @@ public final class WorkbenchController: ObservableObject {
             }
         }
 
-        if !pendingEarlyWindowFocusEvents.isEmpty {
-            let buffered = pendingEarlyWindowFocusEvents
-            pendingEarlyWindowFocusEvents.removeAll(keepingCapacity: false)
+        if !pendingEarlyUIEvents.isEmpty {
+            let buffered = pendingEarlyUIEvents
+            pendingEarlyUIEvents.removeAll(keepingCapacity: false)
             for draft in buffered { recorder.recordUIEvent(draft) }
         }
         if !pendingEarlyErrorEvents.isEmpty {
@@ -885,13 +1014,8 @@ public final class WorkbenchController: ObservableObject {
                 catch { onError("\(label) failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256))") }
             }
             runStep("Startup raw capture prune", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
-                let r = try db.pruneOldCleanRawCaptures()
+                let r = try db.pruneOldCleanRawCaptures(olderThanDays: 14, keepLatestClean: 20)
                 return "pruned=\(r.pruned_count), reclaimed_bytes=\(r.reclaimed_bytes), preserved=\(r.preserved_anomalous_count), kept_clean=\(r.kept_latest_clean_count)"
-            }
-            guard !Task.isCancelled else { return }
-            runStep("Startup observability prune", onSuccess: { ObsLog.observability.info("\($0, privacy: .public)") }, onError: { ObsLog.observability.error("\($0, privacy: .public)") }) {
-                let r = try db.pruneObservabilityTables()
-                return "total_deleted=\(r.total_deleted) (ui=\(r.ui_events_deleted), perf=\(r.perf_samples_deleted), audio=\(r.audio_spans_deleted), runs=\(r.capture_runs_deleted))"
             }
             guard !Task.isCancelled else { return }
             runStep("Startup stale temp attachment sweep", onSuccess: { ObsLog.attachments.info("\($0, privacy: .public)") }, onError: { ObsLog.attachments.error("\($0, privacy: .public)") }) {

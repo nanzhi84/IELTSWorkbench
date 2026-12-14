@@ -5,6 +5,7 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 import os
 import sqlite3
 import sys
@@ -12,8 +13,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = REPO_ROOT / "data" / "ielts.db"
-SCHEMA_VERSION = "13.0"
-USER_VERSION = 1300
+SCHEMA_VERSION = "14.0"
+USER_VERSION = 1400
 MINIMUM_SUPPORTED_USER_VERSION = 1200
 
 TABLE_SCHEMAS: dict[str, str] = {
@@ -201,18 +202,103 @@ TABLE_SCHEMAS: dict[str, str] = {
         entity_type TEXT,
         entity_id   TEXT,
         duration_ms INTEGER,
-        meta_json   TEXT
+        meta_json   TEXT,
+        source      TEXT NOT NULL DEFAULT 'native',
+        surface     TEXT NOT NULL DEFAULT '',
+        control_id  TEXT NOT NULL DEFAULT '',
+        trace_id    TEXT
     )""",
-    "obs_audio_play_spans": """(
+    "obs_input_events": """(
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
         session_id    TEXT NOT NULL,
         ts            TEXT NOT NULL,
-        log_id        INTEGER NOT NULL,
-        part_index    INTEGER NOT NULL,
-        start_sec     REAL NOT NULL,
-        end_sec       REAL NOT NULL,
-        playback_rate REAL NOT NULL DEFAULT 1.0,
-        trigger       TEXT NOT NULL
+        source        TEXT NOT NULL DEFAULT 'native',
+        surface       TEXT NOT NULL DEFAULT '',
+        field_name    TEXT NOT NULL DEFAULT '',
+        action        TEXT NOT NULL DEFAULT 'submit',
+        entity_type   TEXT NOT NULL DEFAULT '',
+        entity_id     TEXT NOT NULL DEFAULT '',
+        trigger       TEXT NOT NULL DEFAULT '',
+        content_text  TEXT NOT NULL DEFAULT '',
+        previous_text TEXT,
+        content_hash  TEXT NOT NULL DEFAULT '',
+        outcome       TEXT NOT NULL DEFAULT '',
+        meta_json     TEXT
+    )""",
+    "obs_audio_play_spans": """(
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id       TEXT NOT NULL,
+        ts               TEXT NOT NULL,
+        log_id           INTEGER NOT NULL,
+        part_index       INTEGER NOT NULL,
+        start_sec        REAL NOT NULL,
+        end_sec          REAL NOT NULL,
+        playback_rate    REAL NOT NULL DEFAULT 1.0,
+        trigger          TEXT NOT NULL,
+        skill            TEXT NOT NULL DEFAULT 'listening',
+        entity_type      TEXT NOT NULL DEFAULT 'practice_log',
+        entity_id        INTEGER NOT NULL DEFAULT 0,
+        speaking_turn_id INTEGER,
+        review_drill_id  INTEGER,
+        bar_surface      TEXT NOT NULL DEFAULT '',
+        track_kind       TEXT NOT NULL DEFAULT '',
+        audio_take_id    INTEGER,
+        audio_local_path TEXT NOT NULL DEFAULT '',
+        play_session_id  TEXT NOT NULL DEFAULT '',
+        track_duration_sec REAL,
+        wall_listened_ms INTEGER,
+        end_reason       TEXT NOT NULL DEFAULT '',
+        coverage_ratio   REAL
+    )""",
+    "obs_audio_events": """(
+        id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+        session_id         TEXT NOT NULL,
+        ts                 TEXT NOT NULL,
+        play_session_id    TEXT NOT NULL DEFAULT '',
+        source             TEXT NOT NULL DEFAULT 'native',
+        skill              TEXT NOT NULL DEFAULT '',
+        bar_surface        TEXT NOT NULL DEFAULT '',
+        entity_type        TEXT NOT NULL DEFAULT '',
+        entity_id          INTEGER NOT NULL DEFAULT 0,
+        speaking_turn_id   INTEGER,
+        review_drill_id    INTEGER,
+        track_kind         TEXT NOT NULL DEFAULT '',
+        audio_take_id      INTEGER,
+        audio_local_path   TEXT NOT NULL DEFAULT '',
+        action             TEXT NOT NULL,
+        from_sec           REAL,
+        to_sec             REAL,
+        delta_sec          REAL,
+        track_duration_sec REAL,
+        from_rate          REAL,
+        to_rate            REAL,
+        was_playing        INTEGER,
+        trigger            TEXT NOT NULL DEFAULT '',
+        end_reason         TEXT NOT NULL DEFAULT '',
+        meta_json          TEXT
+    )""",
+    "speaking_audio_takes": """(
+        id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at            TEXT NOT NULL,
+        obs_session_id        TEXT NOT NULL DEFAULT '',
+        speaking_session_id   INTEGER NOT NULL,
+        speaking_turn_id      INTEGER NOT NULL,
+        review_drill_id       INTEGER,
+        source_kind           TEXT NOT NULL,
+        take_index            INTEGER NOT NULL DEFAULT 1,
+        run_id                TEXT NOT NULL DEFAULT '',
+        is_active             INTEGER NOT NULL DEFAULT 1,
+        superseded_by_take_id INTEGER,
+        audio_local_path      TEXT NOT NULL,
+        audio_url             TEXT NOT NULL DEFAULT '',
+        audio_sha256          TEXT NOT NULL DEFAULT '',
+        audio_bytes           INTEGER,
+        duration_sec          REAL,
+        sample_rate           INTEGER,
+        channel_count         INTEGER,
+        transcript            TEXT NOT NULL DEFAULT '',
+        agy_feedback          TEXT NOT NULL DEFAULT '',
+        review_status         TEXT NOT NULL DEFAULT ''
     )""",
     "obs_capture_runs": """(
         id                  INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -281,9 +367,21 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", False),
     ("idx_obs_ui_events_session_ts", "obs_ui_events(session_id, ts)", False),
     ("idx_obs_ui_events_type_ts", "obs_ui_events(event_type, ts)", False),
+    ("idx_obs_ui_events_trace_id", "obs_ui_events(trace_id) WHERE trace_id IS NOT NULL", False),
+    ("idx_obs_ui_events_surface_ts", "obs_ui_events(surface, ts)", False),
+    ("idx_obs_input_events_ts", "obs_input_events(ts)", False),
+    ("idx_obs_input_events_session_ts", "obs_input_events(session_id, ts)", False),
+    ("idx_obs_input_events_entity_ts", "obs_input_events(entity_type, entity_id, ts)", False),
+    ("idx_obs_input_events_surface_ts", "obs_input_events(surface, ts)", False),
     ("idx_obs_audio_spans_log_part", "obs_audio_play_spans(log_id, part_index)", False),
     ("idx_obs_audio_spans_ts", "obs_audio_play_spans(ts)", False),
     ("idx_obs_audio_spans_session", "obs_audio_play_spans(session_id, ts)", False),
+    ("idx_obs_audio_events_ts", "obs_audio_events(ts)", False),
+    ("idx_obs_audio_events_session_ts", "obs_audio_events(session_id, ts)", False),
+    ("idx_obs_audio_events_entity_ts", "obs_audio_events(entity_type, entity_id, ts)", False),
+    ("idx_speaking_audio_takes_turn", "speaking_audio_takes(speaking_turn_id, take_index)", False),
+    ("idx_speaking_audio_takes_drill", "speaking_audio_takes(review_drill_id, take_index)", False),
+    ("idx_speaking_audio_takes_session", "speaking_audio_takes(speaking_session_id, created_at)", False),
     ("idx_obs_capture_runs_ts", "obs_capture_runs(ts)", False),
     ("idx_obs_capture_runs_outcome_ts", "obs_capture_runs(outcome, ts)", False),
     ("idx_obs_capture_runs_fingerprint", "obs_capture_runs(capture_fingerprint)", False),
@@ -332,6 +430,30 @@ V13_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("canonical_unit_key", "TEXT NOT NULL DEFAULT ''"),
     ("source_entity_id", "TEXT NOT NULL DEFAULT ''"),
     ("attempt_status", "TEXT NOT NULL DEFAULT 'active' CHECK (attempt_status IN ('active','archived'))"),
+)
+
+V14_UI_EVENT_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("source", "TEXT NOT NULL DEFAULT 'native'"),
+    ("surface", "TEXT NOT NULL DEFAULT ''"),
+    ("control_id", "TEXT NOT NULL DEFAULT ''"),
+    ("trace_id", "TEXT"),
+)
+
+V14_AUDIO_SPAN_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("skill", "TEXT NOT NULL DEFAULT 'listening'"),
+    ("entity_type", "TEXT NOT NULL DEFAULT 'practice_log'"),
+    ("entity_id", "INTEGER NOT NULL DEFAULT 0"),
+    ("speaking_turn_id", "INTEGER"),
+    ("review_drill_id", "INTEGER"),
+    ("bar_surface", "TEXT NOT NULL DEFAULT ''"),
+    ("track_kind", "TEXT NOT NULL DEFAULT ''"),
+    ("audio_take_id", "INTEGER"),
+    ("audio_local_path", "TEXT NOT NULL DEFAULT ''"),
+    ("play_session_id", "TEXT NOT NULL DEFAULT ''"),
+    ("track_duration_sec", "REAL"),
+    ("wall_listened_ms", "INTEGER"),
+    ("end_reason", "TEXT NOT NULL DEFAULT ''"),
+    ("coverage_ratio", "REAL"),
 )
 
 
@@ -438,6 +560,108 @@ def _apply_v12_to_v13_column_upgrades(conn: sqlite3.Connection) -> bool:
     return added_any
 
 
+def _apply_v14_upgrades_and_backfills(conn: sqlite3.Connection, tx_uv: int) -> None:
+    added_any = False
+    for table, cols in (
+        ("obs_ui_events", V14_UI_EVENT_COLUMNS),
+        ("obs_audio_play_spans", V14_AUDIO_SPAN_COLUMNS),
+    ):
+        existing_cols = {row[1].lower() for row in conn.execute(f"PRAGMA table_info({table});").fetchall()}
+        if not existing_cols:
+            continue
+        for col_name, col_def in cols:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def};")
+                added_any = True
+
+    if tx_uv >= USER_VERSION and not added_any:
+        return
+
+    conn.execute(
+        """
+        UPDATE obs_audio_play_spans
+        SET skill = 'speaking', entity_type = 'speaking_session', entity_id = log_id
+        WHERE trigger LIKE 'speaking:%'
+          AND (skill != 'speaking' OR entity_type != 'speaking_session' OR entity_id = 0);
+        """
+    )
+    conn.execute(
+        """
+        UPDATE obs_audio_play_spans
+        SET skill = 'listening', entity_type = 'practice_log', entity_id = log_id
+        WHERE trigger NOT LIKE 'speaking:%' AND entity_id = 0;
+        """
+    )
+
+    trace_rows = conn.execute(
+        """
+        SELECT id, meta_json FROM obs_ui_events
+        WHERE trace_id IS NULL AND meta_json IS NOT NULL AND INSTR(meta_json, '"trace_id"') > 0;
+        """
+    ).fetchall()
+    trace_updates: list[tuple[str, int]] = []
+    for row_id, raw_meta in trace_rows:
+        try:
+            obj = json.loads(raw_meta)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            tid = obj.get("trace_id")
+            if isinstance(tid, str) and tid.strip():
+                trace_updates.append((tid.strip(), int(row_id)))
+    if trace_updates:
+        conn.executemany("UPDATE obs_ui_events SET trace_id = ? WHERE id = ?;", trace_updates)
+
+    conn.execute(
+        """
+        INSERT INTO speaking_audio_takes (
+            created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+            source_kind, take_index, run_id, is_active, superseded_by_take_id,
+            audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+            sample_rate, channel_count, transcript, agy_feedback, review_status
+        )
+        SELECT datetime('now', 'localtime'), '', st.session_id, st.id, NULL,
+               'koolearn_capture', 1, '', 1, NULL,
+               TRIM(st.user_audio_local_path), st.user_audio_url, '', NULL, st.user_audio_duration_sec,
+               NULL, NULL, st.user_transcript, '', ''
+        FROM speaking_turns st
+        WHERE TRIM(st.user_audio_local_path) != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM speaking_audio_takes sat
+              WHERE sat.speaking_turn_id = st.id
+                AND sat.review_drill_id IS NULL
+                AND sat.source_kind = 'koolearn_capture'
+                AND sat.audio_local_path = TRIM(st.user_audio_local_path)
+          );
+        """
+    )
+    conn.execute(
+        """
+        INSERT INTO speaking_audio_takes (
+            created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+            source_kind, take_index, run_id, is_active, superseded_by_take_id,
+            audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+            sample_rate, channel_count, transcript, agy_feedback, review_status
+        )
+        SELECT datetime('now', 'localtime'), '', rd.speaking_session_id, rd.speaking_turn_id, rd.id,
+               'drill_submitted', 1, '', 1, NULL,
+               TRIM(rd.user_audio_local_path), '', '', NULL, rd.user_audio_duration_sec,
+               NULL, NULL, rd.user_transcript, rd.agy_feedback, rd.review_status
+        FROM review_drills rd
+        WHERE rd.skill = 'speaking'
+          AND rd.speaking_session_id IS NOT NULL
+          AND rd.speaking_turn_id IS NOT NULL
+          AND TRIM(rd.user_audio_local_path) != ''
+          AND NOT EXISTS (
+              SELECT 1 FROM speaking_audio_takes sat
+              WHERE sat.review_drill_id = rd.id
+                AND sat.source_kind = 'drill_submitted'
+                AND sat.audio_local_path = TRIM(rd.user_audio_local_path)
+          );
+        """
+    )
+
+
 def init_db(db_path: Path | None = None) -> Path:
     target = db_path if db_path is not None else resolve_db_path()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -488,9 +712,10 @@ def init_db(db_path: Path | None = None) -> Path:
             for table, schema_body in TABLE_SCHEMAS.items():
                 conn.execute(f"CREATE TABLE IF NOT EXISTS {table} {schema_body};")
             added_cols = _apply_v12_to_v13_column_upgrades(conn)
-            if (0 < tx_uv < USER_VERSION) or added_cols:
+            if (0 < tx_uv < 1300) or added_cols:
                 _merge_duplicate_speaking_turns(conn)
                 conn.execute("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);")
+            _apply_v14_upgrades_and_backfills(conn, tx_uv)
             conn.execute("DROP INDEX IF EXISTS idx_sturns_session_qkey;")
             for name, on_clause, unique in INDEX_DEFINITIONS:
                 conn.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {on_clause};")

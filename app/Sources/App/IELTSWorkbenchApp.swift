@@ -279,12 +279,12 @@ public struct IELTSWorkbenchApp: App {
         .defaultSize(width: initialSize.width, height: initialSize.height)
         .commands {
             CommandGroup(replacing: .appSettings) {
-                Button("设置…") { controller.selectedTab = .settings }
+                Button("设置…") { controller.selectTab(.settings, trigger: "menu_shortcut") }
                     .keyboardShortcut(",", modifiers: .command)
             }
             CommandMenu("导航") {
                 ForEach(Array(SidebarTab.primaryTabs.enumerated()), id: \.element) { idx, tab in
-                    Button(tab.title) { controller.selectedTab = tab }
+                    Button(tab.title) { controller.selectTab(tab, trigger: "menu_shortcut") }
                         .keyboardShortcut(KeyEquivalent(Character("\(idx + 1)")), modifiers: .command)
                 }
                 Divider()
@@ -292,7 +292,13 @@ public struct IELTSWorkbenchApp: App {
             }
             CommandGroup(after: .windowArrangement) {
                 Divider()
-                Button("诊断信息…") { controller.diagnosticsSheetStore.set(true) }
+                Button("诊断信息…") {
+                    controller.recordClick(
+                        controlId: "diagnostics_open", surface: "app_menu", eventType: .menuAction,
+                        entityType: "sheet", entityId: "diagnostics", meta: ["shortcut": "cmd+opt+d"]
+                    )
+                    controller.diagnosticsSheetStore.set(true)
+                }
                     .keyboardShortcut("d", modifiers: [.command, .option])
             }
         }

@@ -142,7 +142,9 @@ class TestObservabilityArchitectureInvariants:
 class TestUIEventHooks:
     def test_tab_switch_and_window_focus_and_dashboard_closed_loop_hooks_in_controller(self) -> None:
         ctrl_raw, ctrl_code = _read(APP_DIR / "WorkbenchController.swift")
-        tab_block = extract_method_body(ctrl_code, r"\bpublic\s+var\s+selectedTab\s*:\s*SidebarTab\s*\{")
+        tab_prop = extract_method_body(ctrl_code, r"\bpublic\s+var\s+selectedTab\s*:\s*SidebarTab\s*\{")
+        assert "selectTab(" in tab_prop
+        tab_block = extract_method_body(ctrl_code, r"\bpublic\s+func\s+selectTab\s*\([^{]*\{")
         assert ".tabSwitch" in tab_block and "recordRuntimePerfCheckpoint" in tab_block
         assert "durationMs: prevDurationMs" in tab_block
         assert '"prev_duration_ms"' not in ctrl_raw
@@ -453,7 +455,7 @@ class TestGUIRuntimeObservabilitySmoke:
         sess = sessions[0]
         assert sess["session_id"] and sess["started_at"], f"Incomplete obs_sessions start metadata: {sess}"
         assert sess["ended_at"], f"Expected non-empty ended_at after clean GUI termination: {sess}"
-        assert sess["schema_version"] == "13.0", f"Expected schema_version == '13.0', got {sess['schema_version']!r}"
+        assert sess["schema_version"] == "14.0", f"Expected schema_version == '14.0', got {sess['schema_version']!r}"
 
         launch_by_metric = {
             r["metric_name"]: r for r in perf_rows if r["sample_kind"] == "launch"

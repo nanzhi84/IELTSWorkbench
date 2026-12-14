@@ -852,8 +852,8 @@ public final class DatabaseManager: @unchecked Sendable {
         set { runtimeMetricsLock.withLock { busyRetryCallback = newValue } }
     }
 
-    internal static let currentSchemaVersionString = "13.0"
-    internal static let currentUserVersion: Int64 = 1300
+    internal static let currentSchemaVersionString = "14.0"
+    internal static let currentUserVersion: Int64 = 1400
     internal static let minimumSupportedUserVersion: Int64 = 1200
     internal static let maxBusyRetries = 6
     internal static let busyRetryBaseMicros: UInt32 = 2_000
@@ -1199,12 +1199,53 @@ public final class DatabaseManager: @unchecked Sendable {
     );
     CREATE TABLE IF NOT EXISTS obs_ui_events (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
-        event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT, duration_ms INTEGER, meta_json TEXT
+        event_type TEXT NOT NULL, entity_type TEXT, entity_id TEXT, duration_ms INTEGER, meta_json TEXT,
+        source TEXT NOT NULL DEFAULT 'native', surface TEXT NOT NULL DEFAULT '',
+        control_id TEXT NOT NULL DEFAULT '', trace_id TEXT
+    );
+    CREATE TABLE IF NOT EXISTS obs_input_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'native', surface TEXT NOT NULL DEFAULT '',
+        field_name TEXT NOT NULL DEFAULT '', action TEXT NOT NULL DEFAULT 'submit',
+        entity_type TEXT NOT NULL DEFAULT '', entity_id TEXT NOT NULL DEFAULT '',
+        trigger TEXT NOT NULL DEFAULT '', content_text TEXT NOT NULL DEFAULT '',
+        previous_text TEXT, content_hash TEXT NOT NULL DEFAULT '',
+        outcome TEXT NOT NULL DEFAULT '', meta_json TEXT
     );
     CREATE TABLE IF NOT EXISTS obs_audio_play_spans (
         id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
         log_id INTEGER NOT NULL, part_index INTEGER NOT NULL, start_sec REAL NOT NULL, end_sec REAL NOT NULL,
-        playback_rate REAL NOT NULL DEFAULT 1.0, trigger TEXT NOT NULL
+        playback_rate REAL NOT NULL DEFAULT 1.0, trigger TEXT NOT NULL,
+        skill TEXT NOT NULL DEFAULT 'listening', entity_type TEXT NOT NULL DEFAULT 'practice_log',
+        entity_id INTEGER NOT NULL DEFAULT 0, speaking_turn_id INTEGER, review_drill_id INTEGER,
+        bar_surface TEXT NOT NULL DEFAULT '', track_kind TEXT NOT NULL DEFAULT '',
+        audio_take_id INTEGER, audio_local_path TEXT NOT NULL DEFAULT '',
+        play_session_id TEXT NOT NULL DEFAULT '', track_duration_sec REAL,
+        wall_listened_ms INTEGER, end_reason TEXT NOT NULL DEFAULT '', coverage_ratio REAL
+    );
+    CREATE TABLE IF NOT EXISTS obs_audio_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, ts TEXT NOT NULL,
+        play_session_id TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'native',
+        skill TEXT NOT NULL DEFAULT '', bar_surface TEXT NOT NULL DEFAULT '',
+        entity_type TEXT NOT NULL DEFAULT '', entity_id INTEGER NOT NULL DEFAULT 0,
+        speaking_turn_id INTEGER, review_drill_id INTEGER,
+        track_kind TEXT NOT NULL DEFAULT '', audio_take_id INTEGER,
+        audio_local_path TEXT NOT NULL DEFAULT '', action TEXT NOT NULL,
+        from_sec REAL, to_sec REAL, delta_sec REAL, track_duration_sec REAL,
+        from_rate REAL, to_rate REAL, was_playing INTEGER,
+        trigger TEXT NOT NULL DEFAULT '', end_reason TEXT NOT NULL DEFAULT '', meta_json TEXT
+    );
+    CREATE TABLE IF NOT EXISTS speaking_audio_takes (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, created_at TEXT NOT NULL,
+        obs_session_id TEXT NOT NULL DEFAULT '', speaking_session_id INTEGER NOT NULL,
+        speaking_turn_id INTEGER NOT NULL, review_drill_id INTEGER,
+        source_kind TEXT NOT NULL, take_index INTEGER NOT NULL DEFAULT 1,
+        run_id TEXT NOT NULL DEFAULT '', is_active INTEGER NOT NULL DEFAULT 1,
+        superseded_by_take_id INTEGER, audio_local_path TEXT NOT NULL,
+        audio_url TEXT NOT NULL DEFAULT '', audio_sha256 TEXT NOT NULL DEFAULT '',
+        audio_bytes INTEGER, duration_sec REAL, sample_rate INTEGER, channel_count INTEGER,
+        transcript TEXT NOT NULL DEFAULT '', agy_feedback TEXT NOT NULL DEFAULT '',
+        review_status TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS obs_capture_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL UNIQUE, session_id TEXT NOT NULL, ts TEXT NOT NULL,
@@ -1250,9 +1291,21 @@ public final class DatabaseManager: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_ts ON obs_ui_events(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_session_ts ON obs_ui_events(session_id, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_ui_events_type_ts ON obs_ui_events(event_type, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_trace_id ON obs_ui_events(trace_id) WHERE trace_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_obs_ui_events_surface_ts ON obs_ui_events(surface, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_input_events_ts ON obs_input_events(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_input_events_session_ts ON obs_input_events(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_input_events_entity_ts ON obs_input_events(entity_type, entity_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_input_events_surface_ts ON obs_input_events(surface, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_log_part ON obs_audio_play_spans(log_id, part_index);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_ts ON obs_audio_play_spans(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_audio_spans_session ON obs_audio_play_spans(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_events_ts ON obs_audio_events(ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_events_session_ts ON obs_audio_events(session_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_obs_audio_events_entity_ts ON obs_audio_events(entity_type, entity_id, ts);
+    CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_turn ON speaking_audio_takes(speaking_turn_id, take_index);
+    CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_drill ON speaking_audio_takes(review_drill_id, take_index);
+    CREATE INDEX IF NOT EXISTS idx_speaking_audio_takes_session ON speaking_audio_takes(speaking_session_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_ts ON obs_capture_runs(ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_outcome_ts ON obs_capture_runs(outcome, ts);
     CREATE INDEX IF NOT EXISTS idx_obs_capture_runs_fingerprint ON obs_capture_runs(capture_fingerprint);

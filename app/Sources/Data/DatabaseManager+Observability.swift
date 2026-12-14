@@ -157,13 +157,39 @@ public struct ObsSummaryReport: Codable, Hashable, Sendable {
     public let capture_runs: ObsCaptureRunsSummary
     public let review_drills_summary: ObsReviewDrillsSummary?
     public let ux_telemetry: ObsUXTelemetrySummary?
+    public let input_events_count: Int
+    public let audio_events_count: Int
+    public let speaking_audio_takes_count: Int
 
     public init(
         ui_events: ObsUIEventsSummary, audio_play_spans: ObsAudioPlaySummary, capture_runs: ObsCaptureRunsSummary,
-        review_drills_summary: ObsReviewDrillsSummary? = nil, ux_telemetry: ObsUXTelemetrySummary? = nil
+        review_drills_summary: ObsReviewDrillsSummary? = nil, ux_telemetry: ObsUXTelemetrySummary? = nil,
+        input_events_count: Int = 0, audio_events_count: Int = 0, speaking_audio_takes_count: Int = 0
     ) {
         (self.ui_events, self.audio_play_spans, self.capture_runs, self.review_drills_summary, self.ux_telemetry) =
             (ui_events, audio_play_spans, capture_runs, review_drills_summary, ux_telemetry)
+        self.input_events_count = input_events_count
+        self.audio_events_count = audio_events_count
+        self.speaking_audio_takes_count = speaking_audio_takes_count
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ui_events, audio_play_spans, capture_runs, review_drills_summary, ux_telemetry
+        case input_events_count, audio_events_count, speaking_audio_takes_count
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            ui_events: try c.decode(ObsUIEventsSummary.self, forKey: .ui_events),
+            audio_play_spans: try c.decode(ObsAudioPlaySummary.self, forKey: .audio_play_spans),
+            capture_runs: try c.decode(ObsCaptureRunsSummary.self, forKey: .capture_runs),
+            review_drills_summary: try c.decodeIfPresent(ObsReviewDrillsSummary.self, forKey: .review_drills_summary),
+            ux_telemetry: try c.decodeIfPresent(ObsUXTelemetrySummary.self, forKey: .ux_telemetry),
+            input_events_count: try c.def(.input_events_count, 0),
+            audio_events_count: try c.def(.audio_events_count, 0),
+            speaking_audio_takes_count: try c.def(.speaking_audio_takes_count, 0)
+        )
     }
 }
 
@@ -249,6 +275,12 @@ public struct ObsDiagnosticsBundle: Codable, Hashable, Sendable {
 }
 
 extension DatabaseManager {
+    public static let defaultDiagnosticsWindowDays: Int = 30
+
+    public static func recentWindowSinceISO(days: Int = defaultDiagnosticsWindowDays, now: Date = Date()) -> String {
+        ObsTimestamp.formatISO8601(now.addingTimeInterval(-Double(max(1, days)) * 86_400.0))
+    }
+
     private static let prunedRawPayloadTombstone = #"{"pruned":true}"#
 
     private static let obsRegressionPredicateSQL = """
@@ -282,28 +314,78 @@ extension DatabaseManager {
                 try writeBatch(
                     batch.uiEvents,
                     sql: """
-                    INSERT INTO obs_ui_events (session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO obs_ui_events (
+                        session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json,
+                        source, surface, control_id, trace_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
+                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.eventType, $1.entityType,
-                        $1.entityId, $1.durationMs.map(Int64.init),
-                        ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
+                        $1.entityId, $1.durationMs.map(Int64.init), normalizedMeta,
+                        $1.source, $1.surface, $1.controlId, resolvedTrace
+                    )
+                }
+
+                try writeBatch(
+                    batch.inputEvents,
+                    sql: """
+                    INSERT INTO obs_input_events (
+                        session_id, ts, source, surface, field_name, action, entity_type, entity_id,
+                        trigger, content_text, previous_text, content_hash, outcome, meta_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """
+                ) {
+                    let cappedContent = ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
+                    let cappedPrev = $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
+                    let hash = DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+                    bindParams(
+                        $0, $1.sessionId, $1.ts, $1.source, $1.surface, $1.fieldName, $1.action,
+                        $1.entityType, $1.entityId, $1.trigger, cappedContent, cappedPrev, hash,
+                        $1.outcome, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     )
                 }
 
                 try writeBatch(
                     batch.audioSpans.filter(\.isPersistable),
                     sql: """
-                    INSERT INTO obs_audio_play_spans
-                        (session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    INSERT INTO obs_audio_play_spans (
+                        session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                        skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
+                        bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
+                        track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.logId, $1.partIndex,
-                        $1.startSec, $1.endSec, $1.playbackRate, $1.trigger
+                        $1.startSec, $1.endSec, $1.playbackRate, $1.trigger,
+                        $1.skill, $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
+                        $1.barSurface, $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.playSessionId,
+                        $1.trackDurationSec, $1.wallListenedMs.map(Int64.init), $1.endReason, $1.coverageRatio
+                    )
+                }
+
+                try writeBatch(
+                    batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
+                    sql: """
+                    INSERT INTO obs_audio_events (
+                        session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
+                        speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
+                        action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
+                        was_playing, trigger, end_reason, meta_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    """
+                ) {
+                    bindParams(
+                        $0, $1.sessionId, $1.ts, $1.playSessionId, $1.source, $1.skill, $1.barSurface,
+                        $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
+                        $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.action,
+                        $1.fromSec, $1.toSec, $1.deltaSec, $1.trackDurationSec, $1.fromRate, $1.toRate,
+                        $1.wasPlaying.map { Int64($0 ? 1 : 0) }, $1.trigger, $1.endReason,
+                        ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     )
                 }
 
@@ -477,31 +559,54 @@ extension DatabaseManager {
     }
 
     public func pruneObservabilityTables(
-        uiRetentionDays: Int = 30, perfRetentionDays: Int = 30,
-        audioRetentionDays: Int = 180, captureRetentionDays: Int = 180,
-        maxUIEventsRows: Int = 30_000, maxPerfSamplesRows: Int = 30_000,
-        maxAudioSpansRows: Int = 100_000, maxCaptureRunsRows: Int = 50_000,
-        sessionRetentionDays: Int = 180, incrementalVacuumPages: Int = 64,
+        uiRetentionDays: Int? = nil, perfRetentionDays: Int? = nil,
+        audioRetentionDays: Int? = nil, captureRetentionDays: Int? = nil,
+        inputRetentionDays: Int? = nil, audioEventsRetentionDays: Int? = nil,
+        maxUIEventsRows: Int? = nil, maxPerfSamplesRows: Int? = nil,
+        maxAudioSpansRows: Int? = nil, maxCaptureRunsRows: Int? = nil,
+        maxInputEventsRows: Int? = nil, maxAudioEventsRows: Int? = nil,
+        sessionRetentionDays: Int? = nil, incrementalVacuumPages: Int = 64,
         now: Date = Date()
     ) throws -> ObsPruneResult {
-        func cutoffISO(_ days: Int) -> String {
-            ObsTimestamp.formatISO8601(now.addingTimeInterval(-Double(max(0, days)) * 86_400.0))
+        func cutoffISO(for days: Int?) -> String? {
+            guard let days, days > 0 else { return nil }
+            return ObsTimestamp.formatISO8601(now.addingTimeInterval(-Double(days) * 86_400.0))
         }
-        let uiCut = cutoffISO(uiRetentionDays), perfCut = cutoffISO(perfRetentionDays), audioCut = cutoffISO(audioRetentionDays)
-        let capCleanCut = cutoffISO(captureRetentionDays)
-        let capAnomCut = cutoffISO(max(captureRetentionDays * 2, captureRetentionDays > 0 ? 365 : 0))
-        let sessionCut = cutoffISO(sessionRetentionDays)
+        let uiCut = cutoffISO(for: uiRetentionDays)
+        let perfCut = cutoffISO(for: perfRetentionDays)
+        let audioCut = cutoffISO(for: audioRetentionDays)
+        let inputCut = cutoffISO(for: inputRetentionDays)
+        let audioEvCut = cutoffISO(for: audioEventsRetentionDays)
+        let capCleanCut = cutoffISO(for: captureRetentionDays)
+        let capAnomCut: String? = {
+            guard let days = captureRetentionDays, days > 0 else { return nil }
+            return cutoffISO(for: max(days * 2, 365))
+        }()
+        let explicitPositiveDays = [
+            uiRetentionDays, perfRetentionDays, audioRetentionDays, captureRetentionDays,
+            inputRetentionDays, audioEventsRetentionDays,
+        ].compactMap { ($0 ?? 0) > 0 ? $0 : nil }
+        let effectiveSessionDays: Int? = {
+            if let s = sessionRetentionDays { return s > 0 ? s : nil }
+            return explicitPositiveDays.max()
+        }()
+        let sessionCut = cutoffISO(for: effectiveSessionDays)
 
         return try performObservabilityWrite { conn in
-            let counts: (ui: Int, perf: Int, audio: Int, cap: Int, sessions: Int) = try inTransaction(on: conn) {
-                func pruneSimple(_ table: String, cutoff: String, maxRows: Int) throws -> Int {
-                    try conn.exec("DELETE FROM \(table) WHERE ts < ?;", cutoff, cacheable: false)
-                    var deleted = Int(sqlite3_changes(conn.handle))
-                    let total = Int(try conn.queryInt64("SELECT COUNT(*) FROM \(table);", cacheable: false) ?? 0)
-                    let excess = total - max(0, maxRows)
-                    if excess > 0 {
-                        try conn.exec("DELETE FROM \(table) WHERE id IN (SELECT id FROM \(table) ORDER BY ts ASC, id ASC LIMIT ?);", excess, cacheable: false)
+            let counts: (ui: Int, perf: Int, audio: Int, cap: Int, inputs: Int, audioEv: Int, sessions: Int) = try inTransaction(on: conn) {
+                func pruneSimple(_ table: String, cutoff: String?, maxRows: Int?) throws -> Int {
+                    var deleted = 0
+                    if let cutoff {
+                        try conn.exec("DELETE FROM \(table) WHERE ts < ?;", cutoff, cacheable: false)
                         deleted += Int(sqlite3_changes(conn.handle))
+                    }
+                    if let maxRows, maxRows > 0 {
+                        let total = Int(try conn.queryInt64("SELECT COUNT(*) FROM \(table);", cacheable: false) ?? 0)
+                        let excess = total - maxRows
+                        if excess > 0 {
+                            try conn.exec("DELETE FROM \(table) WHERE id IN (SELECT id FROM \(table) ORDER BY ts ASC, id ASC LIMIT ?);", excess, cacheable: false)
+                            deleted += Int(sqlite3_changes(conn.handle))
+                        }
                     }
                     return deleted
                 }
@@ -509,41 +614,53 @@ extension DatabaseManager {
                 let uiDeleted = try pruneSimple("obs_ui_events", cutoff: uiCut, maxRows: maxUIEventsRows)
                 let perfDeleted = try pruneSimple("obs_perf_samples", cutoff: perfCut, maxRows: maxPerfSamplesRows)
                 let audioDeleted = try pruneSimple("obs_audio_play_spans", cutoff: audioCut, maxRows: maxAudioSpansRows)
+                let inputDeleted = try pruneSimple("obs_input_events", cutoff: inputCut, maxRows: maxInputEventsRows)
+                let audioEvDeleted = try pruneSimple("obs_audio_events", cutoff: audioEvCut, maxRows: maxAudioEventsRows)
 
                 let cleanCond = """
                 outcome IN ('saved', 'skipped_duplicate') AND (error_code IS NULL OR TRIM(error_code) = '')
                 AND NOT \(Self.obsAnomalousPredicateSQL) AND NOT \(Self.obsRegressionPredicateSQL)
                 """
-                try conn.exec("DELETE FROM obs_capture_runs WHERE ts < ? AND \(cleanCond);", capCleanCut, cacheable: false)
-                var capDeleted = Int(sqlite3_changes(conn.handle))
-                if captureRetentionDays > 0 {
+                var capDeleted = 0
+                if let capCleanCut {
+                    try conn.exec("DELETE FROM obs_capture_runs WHERE ts < ? AND \(cleanCond);", capCleanCut, cacheable: false)
+                    capDeleted += Int(sqlite3_changes(conn.handle))
+                }
+                if let capAnomCut {
                     try conn.exec("DELETE FROM obs_capture_runs WHERE ts < ? AND NOT (\(cleanCond));", capAnomCut, cacheable: false)
                     capDeleted += Int(sqlite3_changes(conn.handle))
                 }
-                let excessRuns = Int(try conn.queryInt64("SELECT COUNT(*) FROM obs_capture_runs;", cacheable: false) ?? 0) - max(0, maxCaptureRunsRows)
-                if excessRuns > 0 {
-                    try conn.exec(
-                        "DELETE FROM obs_capture_runs WHERE id IN (SELECT id FROM obs_capture_runs ORDER BY CASE WHEN \(cleanCond) THEN 0 ELSE 1 END ASC, ts ASC, id ASC LIMIT ?);",
-                        excessRuns, cacheable: false
-                    )
-                    capDeleted += Int(sqlite3_changes(conn.handle))
+                if let maxCap = maxCaptureRunsRows, maxCap > 0 {
+                    let excessRuns = Int(try conn.queryInt64("SELECT COUNT(*) FROM obs_capture_runs;", cacheable: false) ?? 0) - maxCap
+                    if excessRuns > 0 {
+                        try conn.exec(
+                            "DELETE FROM obs_capture_runs WHERE id IN (SELECT id FROM obs_capture_runs ORDER BY CASE WHEN \(cleanCond) THEN 0 ELSE 1 END ASC, ts ASC, id ASC LIMIT ?);",
+                            excessRuns, cacheable: false
+                        )
+                        capDeleted += Int(sqlite3_changes(conn.handle))
+                    }
                 }
 
-                try conn.exec(
-                    """
-                    DELETE FROM obs_sessions
-                    WHERE started_at < ?
-                      AND NOT EXISTS (SELECT 1 FROM obs_ui_events e WHERE e.session_id = obs_sessions.session_id)
-                      AND NOT EXISTS (SELECT 1 FROM obs_perf_samples p WHERE p.session_id = obs_sessions.session_id)
-                      AND NOT EXISTS (SELECT 1 FROM obs_audio_play_spans a WHERE a.session_id = obs_sessions.session_id)
-                      AND NOT EXISTS (SELECT 1 FROM obs_capture_runs c WHERE c.session_id = obs_sessions.session_id);
-                    """,
-                    sessionCut, cacheable: false
-                )
-                let sessionsDeleted = Int(sqlite3_changes(conn.handle))
-                return (uiDeleted, perfDeleted, audioDeleted, capDeleted, sessionsDeleted)
+                var sessionsDeleted = 0
+                if let sessionCut {
+                    try conn.exec(
+                        """
+                        DELETE FROM obs_sessions
+                        WHERE started_at < ?
+                          AND NOT EXISTS (SELECT 1 FROM obs_ui_events e WHERE e.session_id = obs_sessions.session_id)
+                          AND NOT EXISTS (SELECT 1 FROM obs_input_events ie WHERE ie.session_id = obs_sessions.session_id)
+                          AND NOT EXISTS (SELECT 1 FROM obs_perf_samples p WHERE p.session_id = obs_sessions.session_id)
+                          AND NOT EXISTS (SELECT 1 FROM obs_audio_play_spans a WHERE a.session_id = obs_sessions.session_id)
+                          AND NOT EXISTS (SELECT 1 FROM obs_audio_events ae WHERE ae.session_id = obs_sessions.session_id)
+                          AND NOT EXISTS (SELECT 1 FROM obs_capture_runs c WHERE c.session_id = obs_sessions.session_id);
+                        """,
+                        sessionCut, cacheable: false
+                    )
+                    sessionsDeleted = Int(sqlite3_changes(conn.handle))
+                }
+                return (uiDeleted, perfDeleted, audioDeleted, capDeleted, inputDeleted, audioEvDeleted, sessionsDeleted)
             }
-            let totalDeleted = counts.ui + counts.perf + counts.audio + counts.cap + counts.sessions
+            let totalDeleted = counts.ui + counts.perf + counts.audio + counts.cap + counts.inputs + counts.audioEv + counts.sessions
             var didIncrementalVacuum = false
             if incrementalVacuumPages > 0 {
                 let autoVacuum = (try? conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false)) ?? 0
@@ -558,6 +675,7 @@ extension DatabaseManager {
             return ObsPruneResult(
                 ui_events_deleted: counts.ui, perf_samples_deleted: counts.perf,
                 audio_spans_deleted: counts.audio, capture_runs_deleted: counts.cap,
+                input_events_deleted: counts.inputs, audio_events_deleted: counts.audioEv,
                 sessions_deleted: counts.sessions, total_deleted: totalDeleted,
                 incremental_vacuum_ran: didIncrementalVacuum
             )
@@ -798,10 +916,14 @@ extension DatabaseManager {
             let topClips = try topEntities(defaultType: "clip", predicate: "event_type IN ('clip_open', 'clip_recall')")
 
             var totalSpans = 0, totalPlayed = 0.0
+            let listeningAudioFilter = ObsSQLFilters(
+                since: sinceTS, until: untilTS, sessionID: sessionID,
+                extra: [("skill = ?", "listening")]
+            )
             var triggersByLogPart: [PairKey<Int64, Int>: [String: Int]] = [:]
             try conn.forEachRow(
-                "SELECT log_id, part_index, trigger, COUNT(*) FROM obs_audio_play_spans \(f.whereClause) GROUP BY log_id, part_index, trigger;",
-                f.values, cacheable: false
+                "SELECT log_id, part_index, trigger, COUNT(*) FROM obs_audio_play_spans \(listeningAudioFilter.whereClause) GROUP BY log_id, part_index, trigger;",
+                listeningAudioFilter.values, cacheable: false
             ) { triggersByLogPart[PairKey(a: $0.i64(0), b: $0.i(1)), default: [:]][$0.str(2)] = $0.i(3) }
 
             var logIds = Set<Int64>()
@@ -809,9 +931,9 @@ extension DatabaseManager {
                 """
                 SELECT log_id, part_index, COUNT(*),
                        SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END), AVG(playback_rate)
-                FROM obs_audio_play_spans \(f.whereClause) GROUP BY log_id, part_index
+                FROM obs_audio_play_spans \(listeningAudioFilter.whereClause) GROUP BY log_id, part_index
                 ORDER BY COUNT(*) DESC, SUM(CASE WHEN end_sec > start_sec THEN (end_sec - start_sec) ELSE 0.0 END) DESC, log_id ASC, part_index ASC;
-                """, f.values, cacheable: false
+                """, listeningAudioFilter.values, cacheable: false
             ) { r in
                 let logId = r.i64(0), part = r.i(1), cnt = r.i(2), played = r.dbl(3)
                 totalSpans += cnt
@@ -843,8 +965,8 @@ extension DatabaseManager {
                 if !blocksByLogPart.isEmpty {
                     var rangesByLogPart: [PairKey<Int64, Int>: [(Double, Double)]] = [:]
                     try conn.forEachRow(
-                        "SELECT log_id, part_index, start_sec, end_sec FROM obs_audio_play_spans \(f.whereClause);",
-                        f.values, cacheable: false
+                        "SELECT log_id, part_index, start_sec, end_sec FROM obs_audio_play_spans \(listeningAudioFilter.whereClause);",
+                        listeningAudioFilter.values, cacheable: false
                     ) { r in
                         let key = PairKey(a: r.i64(0), b: r.i(1))
                         if blocksByLogPart[key] != nil { rangesByLogPart[key, default: []].append((r.dbl(2), r.dbl(3))) }
@@ -939,6 +1061,15 @@ extension DatabaseManager {
                 ? try Self.fetchReviewDrillsSummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, on: conn) : nil
             let uxTelemetry = uxKeys.contains { byEventType[$0.rawValue, default: 0] > 0 }
                 ? try Self.fetchUXTelemetrySummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, topLimit: clampedTop, on: conn) : nil
+            let inputEventsCount = Int((try? conn.queryInt64(
+                "SELECT COUNT(*) FROM obs_input_events \(f.whereClause);", f.values, cacheable: false
+            )) ?? 0)
+            let audioEventsCount = Int((try? conn.queryInt64(
+                "SELECT COUNT(*) FROM obs_audio_events \(f.whereClause);", f.values, cacheable: false
+            )) ?? 0)
+            let speakingTakesCount = Int((try? conn.queryInt64(
+                "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
+            )) ?? 0)
 
             return ObsSummaryReport(
                 ui_events: ObsUIEventsSummary(
@@ -962,7 +1093,9 @@ extension DatabaseManager {
                     dedup_hit_rate: totalRuns > 0 ? Self.roundScale(Double(dup) / Double(totalRuns), scale: 10_000) : 0,
                     upgrade_count: oc(.upgraded), by_parse_source: byParseSource, by_outcome: byOutcome
                 ),
-                review_drills_summary: reviewDrillsSummary, ux_telemetry: uxTelemetry
+                review_drills_summary: reviewDrillsSummary, ux_telemetry: uxTelemetry,
+                input_events_count: inputEventsCount, audio_events_count: audioEventsCount,
+                speaking_audio_takes_count: speakingTakesCount
             )
     }
 
@@ -1167,21 +1300,142 @@ extension DatabaseManager {
 
     public func fetchObservabilityEvents(
         since: String? = nil, until: String? = nil, sessionID: String? = nil,
-        eventType: String? = nil, traceID: String? = nil, limit: Int = 200
+        eventType: String? = nil, traceID: String? = nil,
+        source: String? = nil, surface: String? = nil, controlID: String? = nil, limit: Int = 200
     ) throws -> [ObsUIEventRecord] {
         let clampedLimit = max(1, min(limit, 5000)), trimmedTrace = DataDomainUtil.nonEmpty(traceID)
         let f = ObsSQLFilters(since: since, until: until, sessionID: sessionID, extra: [
             ("event_type = ?", eventType),
-            ("meta_json LIKE ?", trimmedTrace.map { "%\"trace_id\":\"\($0)\"%" }),
+            ("trace_id = ?", trimmedTrace),
+            ("source = ?", source),
+            ("surface = ?", surface),
+            ("control_id = ?", controlID),
         ])
         return try performRead { conn in
-            let sql = "SELECT id, session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;"
-            let rows = try conn.queryRows(sql, f.values, clampedLimit, cacheable: false) { r in
-                ObsUIEventRecord(id: r.i64(0), session_id: r.str(1), ts: r.str(2), event_type: r.str(3),
-                                 entity_type: r.optStr(4), entity_id: r.optStr(5), duration_ms: r.optInt(6), meta_json: r.optStr(7))
+            let sql = """
+            SELECT id, session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json,
+                   source, surface, control_id, trace_id
+            FROM obs_ui_events \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;
+            """
+            return try conn.queryRows(sql, f.values, clampedLimit, cacheable: false) { r in
+                ObsUIEventRecord(
+                    id: r.i64(0), session_id: r.str(1), ts: r.str(2), event_type: r.str(3),
+                    entity_type: r.optStr(4), entity_id: r.optStr(5), duration_ms: r.optInt(6), meta_json: r.optStr(7),
+                    source: r.str(8), surface: r.str(9), control_id: r.str(10), trace_id: r.optStr(11)
+                )
             }
-            guard let trimmedTrace else { return rows }
-            return rows.filter { ObsMetaDict($0.meta_json)?.str("trace_id") == trimmedTrace }
+        }
+    }
+
+    public func fetchObservabilityInputEvents(
+        since: String? = nil, until: String? = nil, sessionID: String? = nil,
+        source: String? = nil, surface: String? = nil, fieldName: String? = nil,
+        action: String? = nil, entityType: String? = nil, entityID: String? = nil,
+        limit: Int = 200
+    ) throws -> [ObsInputEventRecord] {
+        let clampedLimit = max(1, min(limit, 5000))
+        let f = ObsSQLFilters(since: since, until: until, sessionID: sessionID, extra: [
+            ("source = ?", source), ("surface = ?", surface), ("field_name = ?", fieldName),
+            ("action = ?", action), ("entity_type = ?", entityType), ("entity_id = ?", entityID),
+        ])
+        return try performRead { conn in
+            let sql = """
+            SELECT id, session_id, ts, source, surface, field_name, action, entity_type, entity_id,
+                   trigger, content_text, previous_text, content_hash, outcome, meta_json
+            FROM obs_input_events \(f.whereClause) ORDER BY ts DESC, id DESC LIMIT ?;
+            """
+            return try conn.queryRows(sql, f.values, clampedLimit, cacheable: false) { r in
+                ObsInputEventRecord(
+                    id: r.i64(0), session_id: r.str(1), ts: r.str(2), source: r.str(3), surface: r.str(4),
+                    field_name: r.str(5), action: r.str(6), entity_type: r.str(7), entity_id: r.str(8),
+                    trigger: r.str(9), content_text: r.str(10), previous_text: r.optStr(11),
+                    content_hash: r.str(12), outcome: r.str(13), meta_json: r.optStr(14)
+                )
+            }
+        }
+    }
+
+    public func fetchObservabilityAudioEvents(
+        since: String? = nil, until: String? = nil, sessionID: String? = nil,
+        playSessionID: String? = nil, skill: String? = nil, barSurface: String? = nil,
+        entityType: String? = nil, entityID: Int64? = nil,
+        speakingTurnID: Int64? = nil, reviewDrillID: Int64? = nil,
+        action: String? = nil, limit: Int = 200
+    ) throws -> [ObsAudioEventRecord] {
+        let clampedLimit = max(1, min(limit, 5000))
+        var clauses: [String] = []
+        var strVals: [String] = []
+        if let v = DataDomainUtil.nonEmpty(since) { clauses.append("ts >= ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(until) { clauses.append("ts <= ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(sessionID) { clauses.append("session_id = ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(playSessionID) { clauses.append("play_session_id = ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(skill) { clauses.append("skill = ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(barSurface) { clauses.append("bar_surface = ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(entityType) { clauses.append("entity_type = ?"); strVals.append(v) }
+        if let v = DataDomainUtil.nonEmpty(action) { clauses.append("action = ?"); strVals.append(v) }
+        var intVals: [Int64] = []
+        if let id = entityID { clauses.append("entity_id = ?"); intVals.append(id) }
+        if let tid = speakingTurnID { clauses.append("speaking_turn_id = ?"); intVals.append(tid) }
+        if let did = reviewDrillID { clauses.append("review_drill_id = ?"); intVals.append(did) }
+        let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+        return try performRead { conn in
+            let sql = """
+            SELECT id, session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
+                   speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
+                   action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
+                   was_playing, trigger, end_reason, meta_json
+            FROM obs_audio_events \(whereSQL) ORDER BY ts DESC, id DESC LIMIT ?;
+            """
+            return try conn.queryRows(sql, strVals, intVals, clampedLimit, cacheable: false) { r in
+                ObsAudioEventRecord(
+                    id: r.i64(0), session_id: r.str(1), ts: r.str(2), play_session_id: r.str(3),
+                    source: r.str(4), skill: r.str(5), bar_surface: r.str(6), entity_type: r.str(7),
+                    entity_id: r.i64(8), speaking_turn_id: r.optI64(9), review_drill_id: r.optI64(10),
+                    track_kind: r.str(11), audio_take_id: r.optI64(12), audio_local_path: r.str(13),
+                    action: r.str(14), from_sec: r.optDbl(15), to_sec: r.optDbl(16), delta_sec: r.optDbl(17),
+                    track_duration_sec: r.optDbl(18), from_rate: r.optDbl(19), to_rate: r.optDbl(20),
+                    was_playing: r.optInt(21).map { $0 != 0 }, trigger: r.str(22), end_reason: r.str(23),
+                    meta_json: r.optStr(24)
+                )
+            }
+        }
+    }
+
+    public func fetchSpeakingAudioTakes(
+        speakingSessionID: Int64? = nil, speakingTurnID: Int64? = nil, reviewDrillID: Int64? = nil,
+        sourceKind: String? = nil, activeOnly: Bool = false, limit: Int = 200
+    ) throws -> [SpeakingAudioTakeRecord] {
+        let clampedLimit = max(1, min(limit, 5000))
+        var clauses: [String] = []
+        var intVals: [Int64] = []
+        var strVals: [String] = []
+        if let sid = speakingSessionID { clauses.append("speaking_session_id = ?"); intVals.append(sid) }
+        if let tid = speakingTurnID { clauses.append("speaking_turn_id = ?"); intVals.append(tid) }
+        if let did = reviewDrillID { clauses.append("review_drill_id = ?"); intVals.append(did) }
+        if let sk = DataDomainUtil.nonEmpty(sourceKind) { clauses.append("source_kind = ?"); strVals.append(sk) }
+        if activeOnly { clauses.append("is_active = 1") }
+        let whereSQL = clauses.isEmpty ? "" : "WHERE " + clauses.joined(separator: " AND ")
+        return try performRead { conn in
+            let sql = """
+            SELECT id, created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+                   source_kind, take_index, run_id, is_active, superseded_by_take_id,
+                   audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+                   sample_rate, channel_count, transcript, agy_feedback, review_status
+            FROM speaking_audio_takes \(whereSQL)
+            ORDER BY speaking_session_id DESC, speaking_turn_id ASC, take_index ASC, id ASC LIMIT ?;
+            """
+            return try conn.queryRows(sql, intVals, strVals, clampedLimit, cacheable: false) { r in
+                SpeakingAudioTakeRecord(
+                    id: r.i64(0), created_at: r.str(1), obs_session_id: r.str(2),
+                    speaking_session_id: r.i64(3), speaking_turn_id: r.i64(4), review_drill_id: r.optI64(5),
+                    source_kind: r.str(6), take_index: r.i(7), run_id: r.str(8),
+                    is_active: r.bool(9), superseded_by_take_id: r.optI64(10),
+                    audio_local_path: r.str(11), audio_url: r.str(12), audio_sha256: r.str(13),
+                    audio_bytes: r.optI64(14), duration_sec: r.optDbl(15),
+                    sample_rate: r.optInt(16), channel_count: r.optInt(17),
+                    transcript: r.str(18), agy_feedback: r.str(19), review_status: r.str(20)
+                )
+            }
         }
     }
 
@@ -1193,16 +1447,16 @@ extension DatabaseManager {
         return try performRead { conn in
             var entries: [ObsTraceEntry] = []
             try conn.forEachRow(
-                "SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
-                pattern, clampedLimit, cacheable: false
+                "SELECT session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json FROM obs_ui_events WHERE trace_id = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
             ) { r in
                 let metaRaw = r.optStr(6)
-                guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
+                let meta = ObsMetaDict(metaRaw)
                 let evType = r.str(2)
                 entries.append(ObsTraceEntry(
-                    source: "ui_event", ts: r.str(1), session_id: r.str(0), span_id: meta.str("span_id"),
-                    parent_span_id: meta.str("parent_span_id"), name: evType, kind: r.optStr(3),
-                    status: meta.str("outcome") ?? (evType == ObsUIEventType.uiError.rawValue ? "error" : "ok"),
+                    source: "ui_event", ts: r.str(1), session_id: r.str(0), span_id: meta?.str("span_id"),
+                    parent_span_id: meta?.str("parent_span_id"), name: evType, kind: r.optStr(3),
+                    status: meta?.str("outcome") ?? (evType == ObsUIEventType.uiError.rawValue ? "error" : "ok"),
                     duration_ms: r.optInt(5).map(Double.init), entity_type: r.optStr(3), entity_id: r.optStr(4), meta_json: metaRaw
                 ))
             }
@@ -1245,7 +1499,7 @@ extension DatabaseManager {
     }
 
     public func fetchDiagnosticsBundle(
-        topLimit: Int = 10, sinceTS: String? = nil, untilTS: String? = nil,
+        topLimit: Int = 10, sinceTS: String? = DatabaseManager.recentWindowSinceISO(), untilTS: String? = nil,
         sessionID: String? = nil, auditLimit: Int = 20, liveSample: RuntimePerfSnapshot? = nil
     ) throws -> ObsDiagnosticsBundle {
         try performRead { conn in
@@ -1265,7 +1519,9 @@ extension DatabaseManager {
         }
     }
 
-    public func fetchSLOReport(sinceTS: String? = nil, untilTS: String? = nil, sessionID: String? = nil) throws -> ObsSLOReport {
+    public func fetchSLOReport(
+        sinceTS: String? = DatabaseManager.recentWindowSinceISO(), untilTS: String? = nil, sessionID: String? = nil
+    ) throws -> ObsSLOReport {
         try fetchDiagnosticsBundle(topLimit: 10, sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID, auditLimit: 20).slo
     }
 
@@ -1319,17 +1575,23 @@ extension DatabaseManager {
 
         let totalRows = health.tables.reduce(Int64(0)) { $0 + $1.row_count }
         let obsTables = health.tables.filter { $0.name.hasPrefix("obs_") }
+        let trajectoryTables = obsTables.filter { $0.name != "obs_perf_samples" }
+        let perfTables = obsTables.filter { $0.name == "obs_perf_samples" }
         let obsRowRatio = totalRows > 0 ? Self.roundScale(Double(obsTables.reduce(Int64(0)) { $0 + $1.row_count }) / Double(totalRows), scale: 10_000) : 0
         let dbstatAvail = health.tables.contains { $0.approx_bytes != nil }
         let totalTableBytes = dbstatAvail ? health.tables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
         let obsTableBytes = dbstatAvail ? obsTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
+        let trajectoryBytes = dbstatAvail ? trajectoryTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
+        let perfBytes = dbstatAvail ? perfTables.reduce(Int64(0)) { $0 + ($1.approx_bytes ?? 0) } : 0
         let obsBytesRatio: Double? = (dbstatAvail && totalTableBytes > 0) ? Self.roundScale(Double(obsTableBytes) / Double(totalTableBytes), scale: 10_000) : nil
-        let effectiveObsShare = obsBytesRatio ?? obsRowRatio
         let walStatus: ObsSLOStatus = (!health.quick_check_ok || health.foreign_key_violations > 0 || health.wal_file_bytes > 4_194_304) ? .critical
-            : ((health.wal_file_bytes > 2_097_152 || (totalRows >= 100 && effectiveObsShare > 0.40) || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+            : ((health.wal_file_bytes > 2_097_152 || health.db_busy_retries > 0 || health.slow_query_count > 0) ? .warning : .healthy)
+        let obsFootprintText = dbstatAvail
+            ? "轨迹 \(fmtBytes(trajectoryBytes)) · 性能 \(fmtBytes(perfBytes))"
+            : "轨迹 \(trajectoryTables.reduce(Int64(0)) { $0 + $1.row_count }) 行 · 性能 \(perfTables.reduce(Int64(0)) { $0 + $1.row_count }) 行"
         addCheck("sqlite_wal_health", "SQLite 与 WAL 健康", walStatus,
-                 "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations) · WAL \(fmtBytes(health.wal_file_bytes)) · obs_* \(fmtPct(effectiveObsShare))",
-                 "quick_check OK · FK 0 · WAL ≤ 2 MB · obs_* ≤ 40%", samples: health.tables.count, value: Double(health.wal_file_bytes))
+                 "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations) · WAL \(fmtBytes(health.wal_file_bytes)) · \(obsFootprintText)",
+                 "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 无 TTL 全量留存", samples: health.tables.count, value: Double(health.wal_file_bytes))
 
         let cap = summary.capture_runs
         if cap.total_runs > 0 {

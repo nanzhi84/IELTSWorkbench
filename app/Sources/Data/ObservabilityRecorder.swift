@@ -31,14 +31,22 @@ public actor ObservabilityRecorder {
     private static let maxRecentErrorEvents = 30, maxRecentSpans = 64, maxRecentSlowOperations = 32
     private static let slowOperationThresholdMs = 50.0, slowFlushThresholdMs = 25.0
     private static let maxBackoffSeconds: TimeInterval = 60.0, baseBackoffSeconds: TimeInterval = 2.0
+    private static let eagerInputFlushBytesThreshold = 64_000
 
     private final class StagingBox: @unchecked Sendable {
         var batch = ObsBatch()
+        var stagedInputBytes = 0
         var totalEnqueuedCount = 0, droppedOverflowCount = 0, backpressureEventsCount = 0
         var peakBufferedCount = 0, droppedShortAudioSpanCount = 0
         var schedulePending = false, immediateFlushPending = false
         var nextRetryAllowedNs: UInt64 = 0
         var recentErrors: [ObsRecentErrorEvent] = [], recentSpans: [ObsCompletedSpan] = [], recentSlowOperations: [ObsCompletedSpan] = []
+
+        func recomputeStagedInputBytes() {
+            stagedInputBytes = batch.inputEvents.reduce(0) { acc, item in
+                acc + item.contentText.utf8.count + (item.previousText?.utf8.count ?? 0)
+            }
+        }
     }
 
     private let stagingLock = UnfairLock(), staging = StagingBox()
@@ -60,7 +68,7 @@ public actor ObservabilityRecorder {
 
     public init(
         database: DatabaseManager, sessionId: String = UUID().uuidString.lowercased(),
-        flushBatchSize: Int = 20, flushIntervalSeconds: TimeInterval = 8.0, maxBufferedItems: Int = 512
+        flushBatchSize: Int = 20, flushIntervalSeconds: TimeInterval = 8.0, maxBufferedItems: Int = 4096
     ) {
         self.database = database
         self.sessionId = DataDomainUtil.trimWS(sessionId).isEmpty ? UUID().uuidString.lowercased() : sessionId
@@ -72,15 +80,28 @@ public actor ObservabilityRecorder {
 
     deinit { delayedFlushTask?.cancel() }
 
+    private static func extractTraceId(explicit: String?, meta: [String: String]?, metaJSON: String?) -> String? {
+        if let explicit = DataDomainUtil.nonEmpty(explicit) { return explicit }
+        if let fromMeta = DataDomainUtil.nonEmpty(meta?["trace_id"]) { return fromMeta }
+        guard let raw = metaJSON, raw.contains("\"trace_id\""),
+              let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let tid = obj["trace_id"] as? String
+        else { return nil }
+        return DataDomainUtil.nonEmpty(tid)
+    }
+
     public nonisolated func recordUIEvent(
         type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
-        durationMs: Int? = nil, meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil
+        durationMs: Int? = nil, meta: [String: String]? = nil, metaJSON: String? = nil, ts: String? = nil,
+        source: String = "native", surface: String = "", controlId: String = "", traceId: String? = nil
     ) {
         let sanitizedMeta = ObsCompactJSON.sanitizeUIEventMetaDictionary(
             ObsSanitizer.sanitizeMetaDictionary(meta), eventType: type.rawValue
         )
         let resolvedMetaJSON = ObsCompactJSON.normalizeUIEventMetaJSON(metaJSON, eventType: type.rawValue)
             ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
+        let resolvedTraceId = Self.extractTraceId(explicit: traceId, meta: sanitizedMeta, metaJSON: resolvedMetaJSON)
         let eventTS = ts ?? ""
         if type == .uiError {
             let msg = sanitizedMeta?["message"] ?? sanitizedMeta?["error"] ?? sanitizedMeta?["detail"] ?? entityId ?? "UI error"
@@ -94,8 +115,130 @@ public actor ObservabilityRecorder {
         recordUIEventInternal(ObsUIEventDraft(
             sessionId: sessionId, ts: eventTS, rawEventType: type.rawValue,
             entityType: entityType, entityId: entityId, durationMs: durationMs,
-            metaJSON: resolvedMetaJSON
+            metaJSON: resolvedMetaJSON, source: source, surface: surface, controlId: controlId, traceId: resolvedTraceId
         ), recordError: false)
+    }
+
+    public nonisolated func recordClick(
+        controlId: String,
+        surface: String,
+        source: String = "native",
+        eventType: ObsUIEventType = .uiClick,
+        entityType: String? = nil,
+        entityId: String? = nil,
+        durationMs: Int? = nil,
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil,
+        ts: String? = nil
+    ) {
+        recordUIEvent(
+            type: eventType,
+            entityType: entityType ?? (surface.isEmpty ? nil : surface),
+            entityId: entityId ?? (controlId.isEmpty ? nil : controlId),
+            durationMs: durationMs,
+            meta: ObsCompactJSON.mergingMeta(meta, trace: trace),
+            ts: ts,
+            source: source,
+            surface: surface,
+            controlId: controlId,
+            traceId: trace?.traceId
+        )
+    }
+
+    public nonisolated func recordInputEvent(
+        surface: String,
+        fieldName: String,
+        action: String = "submit",
+        contentText: String,
+        previousText: String? = nil,
+        source: String = "native",
+        entityType: String = "",
+        entityId: String = "",
+        trigger: String = "",
+        outcome: String = "",
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil,
+        metaJSON: String? = nil,
+        ts: String? = nil
+    ) {
+        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: trace)
+        let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
+        let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
+            ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
+        recordInputEvent(ObsInputEventDraft(
+            sessionId: sessionId, ts: ts ?? "",
+            source: source, surface: surface, fieldName: fieldName, action: action,
+            entityType: entityType, entityId: entityId, trigger: trigger,
+            contentText: contentText, previousText: previousText,
+            outcome: outcome, metaJSON: resolvedMetaJSON
+        ))
+    }
+
+    public nonisolated func recordInputEvent(_ draft: ObsInputEventDraft) {
+        let cappedContent = ObsSanitizer.capLearningContent(draft.contentText, maxLength: ObsSanitizer.maxInputContentLength)
+        let cappedPrev = draft.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
+        let resolvedHash = DataDomainUtil.nonEmpty(draft.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        let itemBytes = cappedContent.utf8.count + (cappedPrev?.utf8.count ?? 0)
+        enqueueStamped(draft, extra: {
+            $0.contentText = cappedContent
+            $0.previousText = cappedPrev
+            $0.contentHash = resolvedHash
+            $0.metaJSON = normalizedMeta
+        }) { box, item in
+            box.batch.inputEvents.append(item)
+            box.stagedInputBytes += itemBytes
+        }
+    }
+
+    public nonisolated func recordAudioEvent(
+        action: ObsAudioEventAction,
+        playSessionId: String = "",
+        source: String = "native",
+        skill: String = "",
+        barSurface: String = "",
+        entityType: String = "",
+        entityId: Int64 = 0,
+        speakingTurnId: Int64? = nil,
+        reviewDrillId: Int64? = nil,
+        trackKind: String = "",
+        audioTakeId: Int64? = nil,
+        audioLocalPath: String = "",
+        fromSec: Double? = nil,
+        toSec: Double? = nil,
+        deltaSec: Double? = nil,
+        trackDurationSec: Double? = nil,
+        fromRate: Double? = nil,
+        toRate: Double? = nil,
+        wasPlaying: Bool? = nil,
+        trigger: String = "",
+        endReason: String = "",
+        trace: ObsTraceContext? = nil,
+        meta: [String: String]? = nil,
+        metaJSON: String? = nil,
+        ts: String? = nil
+    ) {
+        let mergedMeta = ObsCompactJSON.mergingMeta(meta, trace: trace)
+        let sanitizedMeta = ObsSanitizer.sanitizeMetaDictionary(mergedMeta)
+        let resolvedMetaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(metaJSON)
+            ?? ObsCompactJSON.encodeDictionary(sanitizedMeta)
+        recordAudioEvent(ObsAudioEventDraft(
+            sessionId: sessionId, ts: ts ?? "", playSessionId: playSessionId,
+            source: source, skill: skill, barSurface: barSurface,
+            entityType: entityType, entityId: entityId,
+            speakingTurnId: speakingTurnId, reviewDrillId: reviewDrillId,
+            trackKind: trackKind, audioTakeId: audioTakeId, audioLocalPath: audioLocalPath,
+            action: action,
+            fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
+            trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
+            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: resolvedMetaJSON
+        ))
+    }
+
+    public nonisolated func recordAudioEvent(_ draft: ObsAudioEventDraft) {
+        guard !DataDomainUtil.trimWS(draft.action).isEmpty else { return }
+        let normalizedMeta = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
+        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.audioEvents.append($1) }
     }
 
     private nonisolated func enqueueStamped<T: ObsTimestampedDraft>(
@@ -138,7 +281,11 @@ public actor ObservabilityRecorder {
                 ts: draft.ts.isEmpty ? nil : draft.ts
             )
         }
-        enqueueStamped(draft, extra: { $0.metaJSON = normalizedMeta }) { $0.batch.uiEvents.append($1) }
+        let resolvedTraceId = Self.extractTraceId(explicit: draft.traceId, meta: nil, metaJSON: normalizedMeta)
+        enqueueStamped(draft, extra: {
+            $0.metaJSON = normalizedMeta
+            $0.traceId = resolvedTraceId
+        }) { $0.batch.uiEvents.append($1) }
     }
 
     @discardableResult
@@ -277,10 +424,12 @@ public actor ObservabilityRecorder {
 
     public nonisolated func recordUIEvent(
         type: ObsUIEventType, entityType: String? = nil, entityId: String? = nil,
-        durationMs: Int? = nil, trace: ObsTraceContext?, meta: [String: String]? = nil, ts: String? = nil
+        durationMs: Int? = nil, trace: ObsTraceContext?, meta: [String: String]? = nil, ts: String? = nil,
+        source: String = "native", surface: String = "", controlId: String = ""
     ) {
         recordUIEvent(type: type, entityType: entityType, entityId: entityId, durationMs: durationMs,
-                      meta: ObsCompactJSON.mergingMeta(meta, trace: trace), ts: ts)
+                      meta: ObsCompactJSON.mergingMeta(meta, trace: trace), ts: ts,
+                      source: source, surface: surface, controlId: controlId, traceId: trace?.traceId)
     }
 
     public nonisolated func recordScreenImpression(
@@ -561,7 +710,8 @@ public actor ObservabilityRecorder {
             let count = staging.batch.totalCount
             if count > staging.peakBufferedCount { staging.peakBufferedCount = count }
             let inBackoff = staging.nextRetryAllowedNs > nowNs
-            if count >= flushBatchSize && !inBackoff {
+            let shouldFlushImmediately = (count >= flushBatchSize || staging.stagedInputBytes >= Self.eagerInputFlushBytesThreshold) && !inBackoff
+            if shouldFlushImmediately {
                 guard !staging.immediateFlushPending else { return .none }
                 staging.immediateFlushPending = true
                 return .flushImmediately
@@ -590,9 +740,15 @@ public actor ObservabilityRecorder {
             items.removeFirst(drop)
             overflow -= drop
         }
-        trim(&staging.batch.uiEvents)
         trim(&staging.batch.perfSamples)
+        trim(&staging.batch.uiEvents)
         trim(&staging.batch.audioSpans)
+        trim(&staging.batch.audioEvents)
+        let inputCountBefore = staging.batch.inputEvents.count
+        trim(&staging.batch.inputEvents)
+        if staging.batch.inputEvents.count != inputCountBefore {
+            staging.recomputeStagedInputBytes()
+        }
         trim(&staging.batch.captureRuns)
     }
 
@@ -600,6 +756,7 @@ public actor ObservabilityRecorder {
         stagingLock.withLock {
             let drained = staging.batch
             staging.batch = ObsBatch()
+            staging.stagedInputBytes = 0
             staging.schedulePending = false
             staging.immediateFlushPending = false
             return drained
@@ -611,9 +768,12 @@ public actor ObservabilityRecorder {
         let nowNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
         stagingLock.withLock {
             prepend(&staging.batch.uiEvents, failed.uiEvents)
+            prepend(&staging.batch.inputEvents, failed.inputEvents)
             prepend(&staging.batch.audioSpans, failed.audioSpans)
+            prepend(&staging.batch.audioEvents, failed.audioEvents)
             prepend(&staging.batch.captureRuns, failed.captureRuns)
             prepend(&staging.batch.perfSamples, failed.perfSamples)
+            staging.recomputeStagedInputBytes()
             enforceBufferCapLocked()
             if let backoffSeconds, backoffSeconds > 0 {
                 let delayNs = UInt64(backoffSeconds * 1_000_000_000.0)
@@ -700,8 +860,8 @@ public actor ObservabilityRecorder {
                 totalWritten += written
                 totalFlushedCount += written
                 flushCount += 1
-                let remaining = stagingLock.withLock { staging.batch.totalCount }
-                if remaining >= flushBatchSize { continue }
+                let (remaining, remainingInputBytes) = stagingLock.withLock { (staging.batch.totalCount, staging.stagedInputBytes) }
+                if remaining >= flushBatchSize || remainingInputBytes >= Self.eagerInputFlushBytesThreshold { continue }
                 if remaining > 0 { armCoalescedTimerIfNeeded() }
                 return totalWritten
             } catch {

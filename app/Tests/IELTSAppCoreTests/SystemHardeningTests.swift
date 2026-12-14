@@ -63,35 +63,35 @@ final class SystemHardeningTests: XCTestCase {
             XCTAssertTrue(verification.ok, "Backup verification failed: \(verification.errors)")
             XCTAssertTrue(verification.quick_check_ok)
             XCTAssertEqual(verification.foreign_key_violations, 0)
-            XCTAssertEqual(verification.table_count, 15)
+            XCTAssertEqual(verification.table_count, 18)
             XCTAssertTrue(verification.missing_tables.isEmpty)
             XCTAssertTrue(verification.manifest_present)
             XCTAssertTrue(verification.manifest_valid)
         }
 
-        // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1300 auto-backup.
+        // Simulate a v12 database (user_version = 1200) and reopen to trigger pre-v1400 auto-backup.
         try executeRawSQL(at: dbURL.path, sql: "PRAGMA user_version = 1200;")
         let migrated = try DatabaseManager(path: dbURL.path)
 
         let health = try migrated.fetchDatabaseHealth()
-        XCTAssertEqual(health.user_version, 1300)
+        XCTAssertEqual(health.user_version, 1400)
 
         let backupsDir = tempDir.appendingPathComponent("backups", isDirectory: true)
         let backupFiles = try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
-        let preV13Backups = backupFiles.filter {
-            $0.lastPathComponent.hasPrefix("pre-v1300-") && $0.pathExtension == "db"
+        let preV14Backups = backupFiles.filter {
+            $0.lastPathComponent.hasPrefix("pre-v1400-") && $0.pathExtension == "db"
         }
-        XCTAssertEqual(preV13Backups.count, 1, "Expected 1 automatic pre-v1300 backup before migration")
+        XCTAssertEqual(preV14Backups.count, 1, "Expected 1 automatic pre-v1400 backup before migration")
 
-        let preV13BackupPath = preV13Backups[0].path
-        let preV13ManifestPath = DatabaseManager.attachmentsManifestPath(forBackup: preV13BackupPath)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: preV13ManifestPath))
+        let preV14BackupPath = preV14Backups[0].path
+        let preV14ManifestPath = DatabaseManager.attachmentsManifestPath(forBackup: preV14BackupPath)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: preV14ManifestPath))
 
-        let preV13Verification = try DatabaseManager.verifyBackupSnapshot(at: preV13BackupPath)
-        XCTAssertTrue(preV13Verification.ok, "Pre-v1300 auto-backup failed verification: \(preV13Verification.errors)")
-        XCTAssertEqual(preV13Verification.user_version, 1200)
-        XCTAssertTrue(preV13Verification.manifest_present)
-        XCTAssertTrue(preV13Verification.manifest_valid)
+        let preV14Verification = try DatabaseManager.verifyBackupSnapshot(at: preV14BackupPath)
+        XCTAssertTrue(preV14Verification.ok, "Pre-v1400 auto-backup failed verification: \(preV14Verification.errors)")
+        XCTAssertEqual(preV14Verification.user_version, 1200)
+        XCTAssertTrue(preV14Verification.manifest_present)
+        XCTAssertTrue(preV14Verification.manifest_valid)
     }
 
     func testAgyLintValidVsInvalidJSONAndScoreBounds() throws {
@@ -339,5 +339,191 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertTrue(auth.succeededAfterRefresh, "401/403 must refresh WebKit cookies once and succeed")
         XCTAssertEqual(auth.refreshCalls, 1)
         XCTAssertFalse(auth.gateInCooldownAfterSuccess, "Recovered auth refresh must not trip proactive cooldown")
+    }
+
+    func testObsSanitizerPreservesDomainKeysAndRedactsSecretsOnly() {
+        let meta: [String: String] = [
+            "drill_session_id": "ds-101",
+            "speaking_session_id": "ss-202",
+            "play_session_id": "ps-303",
+            "session_id": "sess-404",
+            "user_answer": "renewable energy",
+            "user_input": "mitigate carbon emissions",
+            "user_transcript": "I lived in Shanghai for five years.",
+            "shortcut_key": "cmd+1",
+            "field_key": "q_14_blank",
+            "passage_key": "read:4220",
+            "password": "hunter2",
+            "auth_token": "tok_secret_123",
+            "session_token": "st_secret_456",
+            "session_cookie": "sc_secret_789",
+            "api_key": "ak_secret_000",
+            "xdf_sid": "sid_secret_111",
+            "credit_card": "4111-1111-1111-1111",
+            "sms_code": "839201",
+        ]
+        let sanitized = ObsSanitizer.sanitizeMetaDictionary(meta) ?? [:]
+        for preserved in [
+            "drill_session_id", "speaking_session_id", "play_session_id", "session_id",
+            "user_answer", "user_input", "user_transcript", "shortcut_key", "field_key", "passage_key",
+        ] {
+            XCTAssertEqual(sanitized[preserved], meta[preserved], "Expected \(preserved) to be preserved without redaction")
+        }
+        for redacted in [
+            "password", "auth_token", "session_token", "session_cookie",
+            "api_key", "xdf_sid", "credit_card", "sms_code",
+        ] {
+            XCTAssertEqual(sanitized[redacted], "REDACTED", "Expected \(redacted) to be redacted")
+        }
+        let longEssay = String(repeating: "session=keep user=alice ", count: 50)
+        XCTAssertGreaterThan(longEssay.count, 512)
+        XCTAssertEqual(ObsSanitizer.capLearningContent(longEssay), longEssay, "Learning content >512 chars must not be truncated or redacted")
+    }
+
+    func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {
+        let dbURL = tempDir.appendingPathComponent("obs_eviction_eager.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-evict", flushBatchSize: 100, flushIntervalSeconds: 60.0, maxBufferedItems: 10
+        )
+        for i in 0..<8 {
+            recorder.recordPerfSample(kind: .memory, metricName: "m_\(i)", value: Double(i), unit: "bytes")
+        }
+        recorder.recordClick(controlId: "btn.save", surface: "review_panel")
+        recorder.recordInputEvent(surface: "clips_editor", fieldName: "note", contentText: "important note")
+        recorder.recordAudioEvent(action: .play, playSessionId: "ps-1", skill: "speaking", barSurface: "turn_bar", entityType: "speaking_session", entityId: 7)
+        // Push 3 more perf samples -> cap 10 exceeded; perfSamples must be evicted FIRST!
+        for i in 8..<11 {
+            recorder.recordPerfSample(kind: .memory, metricName: "m_\(i)", value: Double(i), unit: "bytes")
+        }
+        _ = await recorder.flushNow()
+        let uiEvents = try db.fetchObservabilityEvents(sessionID: "sess-evict")
+        let inputEvents = try db.fetchObservabilityInputEvents(sessionID: "sess-evict")
+        let audioEvents = try db.fetchObservabilityAudioEvents(sessionID: "sess-evict")
+        XCTAssertEqual(uiEvents.count, 1, "UI click must survive perf-first eviction")
+        XCTAssertEqual(uiEvents[0].control_id, "btn.save")
+        XCTAssertEqual(uiEvents[0].surface, "review_panel")
+        XCTAssertEqual(inputEvents.count, 1, "Input event must survive perf-first eviction")
+        XCTAssertEqual(inputEvents[0].content_text, "important note")
+        XCTAssertEqual(inputEvents[0].content_hash, ObsSanitizer.sha256Hex("important note"))
+        XCTAssertEqual(audioEvents.count, 1, "Audio event must survive perf-first eviction")
+        XCTAssertEqual(audioEvents[0].action, "play")
+
+        // Verify eager flush when staged input bytes exceed 64 KB even below flushBatchSize
+        let bigRecorder = ObservabilityRecorder(
+            database: db, sessionId: "sess-eager", flushBatchSize: 100, flushIntervalSeconds: 60.0, maxBufferedItems: 4096
+        )
+        let bigChunk = String(repeating: "A", count: 24_000)
+        for idx in 0..<3 {
+            bigRecorder.recordInputEvent(surface: "writing", fieldName: "essay", contentText: "\(idx)-\(bigChunk)")
+        }
+        // Wait up to 2s for eager background flush to land without calling flushNow()
+        let deadline = Date().addingTimeInterval(2.0)
+        var landed = 0
+        while Date() < deadline {
+            landed = (try? db.fetchObservabilityInputEvents(sessionID: "sess-eager").count) ?? 0
+            if landed >= 3 { break }
+            try? await Task.sleep(nanoseconds: 30_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(landed, 3, "Expected >=64KB staged input events to trigger eager flush")
+    }
+
+    func testNoTTLPruneGuardsAndSpeakingAudioTakesAppendOnlyOrphanProtection() throws {
+        let dbURL = tempDir.appendingPathComponent("speaking_takes_no_ttl.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        // Seed old obs rows + speaking session/turn/drill
+        _ = try db.insertObservabilityBatch(ObsBatch(
+            uiEvents: [ObsUIEventDraft(sessionId: "s-old", ts: "2020-01-01T00:00:00.000Z", rawEventType: "ui_click", surface: "test", controlId: "c1")],
+            inputEvents: [ObsInputEventDraft(sessionId: "s-old", ts: "2020-01-01T00:00:01.000Z", surface: "clips", fieldName: "note", contentText: "hello")],
+            audioEvents: [ObsAudioEventDraft(sessionId: "s-old", ts: "2020-01-01T00:00:02.000Z", action: .play)]
+        ))
+
+        // Bare pruneObservabilityTables() and <=0 guards must NEVER delete rows
+        let bare = try db.pruneObservabilityTables()
+        XCTAssertEqual(bare.total_deleted, 0)
+        let zeroGuarded = try db.pruneObservabilityTables(
+            uiRetentionDays: 0, perfRetentionDays: 0, audioRetentionDays: 0, captureRetentionDays: 0,
+            inputRetentionDays: 0, audioEventsRetentionDays: 0,
+            maxUIEventsRows: 0, maxPerfSamplesRows: 0, maxAudioSpansRows: 0, maxCaptureRunsRows: 0,
+            maxInputEventsRows: 0, maxAudioEventsRows: 0, sessionRetentionDays: 0
+        )
+        XCTAssertEqual(zeroGuarded.total_deleted, 0)
+        XCTAssertEqual(try db.fetchObservabilityEvents(sessionID: "s-old").count, 1)
+        XCTAssertEqual(try db.fetchObservabilityInputEvents(sessionID: "s-old").count, 1)
+        XCTAssertEqual(try db.fetchObservabilityAudioEvents(sessionID: "s-old").count, 1)
+
+        // Capture a speaking session with turn user audio -> seeds koolearn_capture take
+        let capAudio = try db.attachmentStore.saveAttachment(data: Data("capture-audio-v1".utf8), kind: .audio, preferredExtension: "mp3")
+        let sid = try db.saveSpeakingCapture(CapturedSpeakingDraft(
+            topicTitle: "Hometown",
+            partScope: "Part 1",
+            practicedDate: "2026-12-13",
+            questions: [
+                CapturedSpeakingQuestionDraft(
+                    part: 1, turnOrder: 1, sourceQuestionKey: "q1", examinerQuestion: "Where are you from?",
+                    userAudioLocalPath: capAudio, userAudioDurationSec: 12.0, userTranscript: "From Suzhou."
+                ),
+            ],
+            captureFingerprint: "koolearn:speaking:takes-test-1",
+            sourceUrl: "https://liuxue.koolearn.com/ielts/speak/result/?id=9901"
+        ))
+        let turns = try db.fetchSpeakingTurns(sessionId: sid)
+        XCTAssertEqual(turns.count, 1)
+        let tid = turns[0].id
+        let capTakes = try db.fetchSpeakingAudioTakes(speakingTurnID: tid, sourceKind: "koolearn_capture")
+        XCTAssertEqual(capTakes.count, 1)
+        XCTAssertEqual(capTakes[0].audio_local_path, capAudio)
+        XCTAssertTrue(capTakes[0].is_active)
+
+        // Sync spoken_retell drill and submit Take 1 then Take 2
+        let synced = try db.syncReviewDrills(target: .speakingSession(sid), drills: [
+            ReviewDrillDraft(
+                skill: .speaking, speakingTurnId: tid, sortOrder: 1,
+                payloadJSON: #"{"schema_version":1,"semantic_points_zh":["提到家乡位置"]}"#,
+                explanation: "Use concrete details."
+            ),
+        ], strict: true)
+        let drillId = synced.drills[0].id
+        let take1Path = try db.attachmentStore.saveAttachment(data: Data("drill-take-1-bytes".utf8), kind: .audio, preferredExtension: "m4a")
+        let take2Path = try db.attachmentStore.saveAttachment(data: Data("drill-take-2-bytes".utf8), kind: .audio, preferredExtension: "m4a")
+
+        _ = try db.submitSpokenReviewDrillRecording(
+            drillID: drillId, audioLocalPath: take1Path, audioDurationSec: 8.5,
+            obsSessionId: "sess-speak", runId: "rec-1", sampleRate: 48_000, channelCount: 1
+        )
+        _ = try db.submitSpokenReviewDrillRecording(
+            drillID: drillId, audioLocalPath: take2Path, audioDurationSec: 11.2,
+            obsSessionId: "sess-speak", runId: "rec-2", sampleRate: 48_000, channelCount: 1
+        )
+        _ = try db.gradeReviewDrills(grades: [
+            ReviewDrillGradeInput(drillId: drillId, passed: true, userTranscript: "Take two fluent answer.", agyFeedback: "Natural phrasing.")
+        ])
+
+        let drillTakes = try db.fetchSpeakingAudioTakes(reviewDrillID: drillId)
+        XCTAssertEqual(drillTakes.count, 2, "Both Take 1 and Take 2 must be preserved append-only")
+        XCTAssertEqual(drillTakes[0].take_index, 1)
+        XCTAssertFalse(drillTakes[0].is_active)
+        XCTAssertEqual(drillTakes[0].superseded_by_take_id, drillTakes[1].id)
+        XCTAssertEqual(drillTakes[0].audio_local_path, take1Path)
+        XCTAssertEqual(drillTakes[1].take_index, 2)
+        XCTAssertTrue(drillTakes[1].is_active)
+        XCTAssertNil(drillTakes[1].superseded_by_take_id)
+        XCTAssertEqual(drillTakes[1].transcript, "Take two fluent answer.")
+        XCTAssertEqual(drillTakes[1].agy_feedback, "Natural phrasing.")
+        XCTAssertEqual(drillTakes[1].review_status, "passed")
+        XCTAssertEqual(try db.fetchLatestSpeakingAudioTakeId(reviewDrillId: drillId), drillTakes[1].id)
+
+        // Backdate both Take 1 and Take 2 files and run orphan attachment prune -> BOTH must survive!
+        let oldDate = Date().addingTimeInterval(-3600)
+        for rel in [take1Path, take2Path, capAudio] {
+            if let url = db.attachmentStore.resolveAbsoluteURL(forRelativePath: rel) {
+                try FileManager.default.setAttributes([.modificationDate: oldDate], ofItemAtPath: url.path)
+            }
+        }
+        let prunedOrphans = try db.pruneOrphanAttachments(minimumAgeSeconds: 60)
+        XCTAssertEqual(prunedOrphans, 0, "Historical speaking_audio_takes must be protected from orphan pruning")
+        XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take1Path))
+        XCTAssertNotNil(db.attachmentStore.existingFileURL(forRelativePath: take2Path))
     }
 }

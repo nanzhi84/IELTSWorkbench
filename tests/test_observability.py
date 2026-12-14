@@ -64,20 +64,26 @@ class TestObservabilitySchema:
 
         with open_conn(db_path) as conn:
             assert {
-                "obs_sessions", "obs_ui_events", "obs_audio_play_spans", "obs_capture_runs", "obs_perf_samples"
+                "obs_sessions", "obs_ui_events", "obs_input_events", "obs_audio_play_spans",
+                "obs_audio_events", "obs_capture_runs", "obs_perf_samples", "speaking_audio_takes",
             }.issubset(db_tables(conn))
             expected_obs_indexes = {
                 "idx_obs_sessions_started",
                 "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
+                "idx_obs_ui_events_trace_id", "idx_obs_ui_events_surface_ts",
+                "idx_obs_input_events_ts", "idx_obs_input_events_session_ts",
+                "idx_obs_input_events_entity_ts", "idx_obs_input_events_surface_ts",
                 "idx_obs_audio_spans_log_part", "idx_obs_audio_spans_ts",
                 "idx_obs_audio_spans_session",
+                "idx_obs_audio_events_ts", "idx_obs_audio_events_session_ts", "idx_obs_audio_events_entity_ts",
+                "idx_speaking_audio_takes_turn", "idx_speaking_audio_takes_drill", "idx_speaking_audio_takes_session",
                 "idx_obs_capture_runs_ts", "idx_obs_capture_runs_outcome_ts", "idx_obs_capture_runs_fingerprint",
                 "idx_obs_capture_runs_raw_capture", "idx_obs_capture_runs_session", "idx_obs_capture_runs_group",
                 "idx_obs_perf_samples_kind_metric_ts", "idx_obs_perf_samples_ts",
             }
             indexes = db_indexes(conn)
             assert expected_obs_indexes.issubset(indexes), f"Missing obs indexes: {expected_obs_indexes - indexes}"
-            assert conn.execute("PRAGMA user_version;").fetchone() == (1300,)
+            assert conn.execute("PRAGMA user_version;").fetchone() == (1400,)
             conn.execute(
                 """
                 INSERT INTO obs_capture_runs (run_id, session_id, ts, source_url, page_kind, outcome)
@@ -114,7 +120,7 @@ class TestObservabilityRecorder:
         ]
         audio_spans = [
             {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.0, "trigger": "seek"},
-            {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.49, "trigger": "play_button"},
+            {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.04, "trigger": "play_button"},
             {"log_id": 1, "part_index": 1, "start_sec": 12.0, "end_sec": 11.0, "trigger": "seek"},
             {"log_id": 1, "part_index": 1, "start_sec": 10.0, "end_sec": 10.5, "playback_rate": 1.0, "trigger": "block_click"},
             {"log_id": 1, "part_index": 1, "start_sec": 20.0, "end_sec": 24.5, "playback_rate": 1.25, "trigger": "replay"},
@@ -947,7 +953,8 @@ class TestObsAuditPushdownAndSubcommands:
         cmd_by_name = {c["name"]: c for c in help_a["commands"]}
         for ro_name in (
             "db-health", "db-verify-backup", "agy-lint", "db-stats", "obs-audit", "obs-summary", "obs-perf",
-            "obs-slo", "obs-trace", "obs-events", "obs-runs", "obs-sessions", "obs-raw-capture",
+            "obs-slo", "obs-trace", "obs-events", "obs-inputs", "obs-audio-events", "speaking-takes",
+            "obs-runs", "obs-sessions", "obs-raw-capture",
             "obs-crash-reports", "obs-audit-draft", "review-drills-inspect",
             "clip-list", "clip-sprint-queue", "clip-resolve-mode", "dashboard-diagnostics", "dashboard-snapshot",
             "practice-logs", "capture-fingerprint-exists", "capture-richness", "backfill-candidates",
@@ -1029,8 +1036,10 @@ class TestObsAuditPushdownAndSubcommands:
         assert health["is_read_only"] is True
         assert health["quick_check_ok"] is True and health["quick_check"]["ok"] is True
         assert health["foreign_key_violations"] == 0 and health["foreign_key_check"]["ok"] is True
-        assert health["user_version"] == 1300 and health["schema_version"] == "13.0"
-        assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 5
+        assert health["user_version"] == 1400 and health["schema_version"] == "14.0"
+        assert health["db_file_bytes"] > 0 and health["obs_storage"]["obs_table_count"] == 7
+        assert health["obs_storage"]["no_ttl_enabled"] is True
+        assert health["obs_within_budget"] is True
         assert health["raw_captures_by_status"].get("failed") == 1
         assert "busy_retry_count" in health["runtime_metrics"]
 
@@ -1964,3 +1973,137 @@ struct BackpressureProbe {{
         assert by_id["recorder_self_health"] == "critical"
         assert d_slo["dropped_overflow_total"] == 5
         assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)
+
+    def test_v14_inputs_audio_events_speaking_takes_trace_index_skill_isolation_and_no_ttl_slo(
+        self, tmp_path: Path
+    ) -> None:
+        db_path = tmp_path / "v14_observability.db"
+        init_db(db_path, timeout=15.0)
+
+        with open_conn(db_path) as conn:
+            log_id = int(conn.execute(
+                "INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score) "
+                "VALUES ('2026-12-10', 'listening', 'Cambridge 19 Test 1', 32, 7.5);"
+            ).lastrowid)
+            conn.execute(
+                "INSERT INTO practice_materials (log_id, part, title, content_blocks_json) VALUES (?, 1, 'P1', ?);",
+                (log_id, json.dumps([{"id": "b1", "label": "Speaker", "text": "Booking line.", "start_sec": 0.0, "end_sec": 30.0}])),
+            )
+            conn.commit()
+
+        long_note = ("Renewable energy policy discussion: session=keep user=alice. " * 14).strip()
+        assert len(long_note) > 600
+        _obs("obs-record-batch", db_path, {
+            "session_id": "sess-v14",
+            "ui_events": [
+                {
+                    "ts": "2026-12-12T10:00:00.000Z", "event_type": "ui_click",
+                    "source": "native", "surface": "review_panel", "control_id": "btn.submit",
+                    "trace_id": "tr_v14_idx", "meta_json": json.dumps({"drill_session_id": "ds-999"}),
+                },
+                {
+                    "ts": "2020-01-01T00:00:00.000Z", "event_type": "ui_click",
+                    "source": "native", "surface": "legacy_panel", "control_id": "btn.old",
+                },
+            ],
+            "input_events": [
+                {
+                    "ts": "2026-12-12T10:01:00.000Z", "source": "native", "surface": "clips_editor",
+                    "field_name": "note", "action": "submit", "entity_type": "study_clip", "entity_id": "12",
+                    "trigger": "save_button", "content_text": long_note, "previous_text": "old note",
+                    "outcome": "saved",
+                },
+            ],
+            "audio_spans": [
+                # Listening span on log_id
+                {
+                    "ts": "2026-12-12T10:02:00.000Z", "log_id": log_id, "part_index": 1,
+                    "start_sec": 2.0, "end_sec": 12.0, "playback_rate": 1.0, "trigger": "play_button",
+                    "skill": "listening", "entity_type": "practice_log", "entity_id": log_id,
+                },
+                # Speaking span sharing the exact same numeric log_id — must NOT collide with listening heat!
+                {
+                    "ts": "2026-12-12T10:03:00.000Z", "log_id": log_id, "part_index": 1,
+                    "start_sec": 0.0, "end_sec": 20.0, "playback_rate": 1.0, "trigger": "speaking:user_answer",
+                    "skill": "speaking", "entity_type": "speaking_session", "entity_id": log_id,
+                    "speaking_turn_id": 5, "bar_surface": "turn_bar", "track_kind": "user_answer",
+                    "play_session_id": "ps-speak-1", "track_duration_sec": 25.0, "wall_listened_ms": 20000,
+                    "end_reason": "pause",
+                },
+            ],
+            "audio_events": [
+                {
+                    "ts": "2026-12-12T10:03:00.000Z", "play_session_id": "ps-speak-1", "source": "native",
+                    "skill": "speaking", "bar_surface": "turn_bar", "entity_type": "speaking_session",
+                    "entity_id": log_id, "speaking_turn_id": 5, "track_kind": "user_answer",
+                    "action": "scrub_commit", "from_sec": 2.0, "to_sec": 9.5, "was_playing": True,
+                },
+            ],
+            "perf_samples": [
+                {"ts": "2026-12-12T10:04:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 150.0, "unit": "ms"},
+                {"ts": "2020-01-01T00:01:00.000Z", "sample_kind": "launch", "metric_name": "tti_ms", "value": 999.0, "unit": "ms"},
+            ],
+        })
+
+        # 1. Indexed trace_id lookup (no full-table scan!)
+        with open_conn(db_path) as conn:
+            plan = " | ".join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT id FROM obs_ui_events WHERE trace_id = 'tr_v14_idx';"
+                ).fetchall()
+            )
+            assert "idx_obs_ui_events_trace_id" in plan, f"Expected idx_obs_ui_events_trace_id, got: {plan}"
+
+        ev_by_trace = _obs("obs-events", db_path, None, "--trace-id", "tr_v14_idx")
+        assert ev_by_trace["count"] == 1
+        assert ev_by_trace["events"][0]["control_id"] == "btn.submit"
+        assert ev_by_trace["events"][0]["surface"] == "review_panel"
+        assert ev_by_trace["events"][0]["trace_id"] == "tr_v14_idx"
+
+        # 2. obs-inputs returns full >600 char text with SHA-256 hash
+        inputs_res = _obs("obs-inputs", db_path, None, "--surface", "clips_editor", "--field-name", "note")
+        assert inputs_res["count"] == 1
+        inp_row = inputs_res["inputs"][0]
+        assert inp_row["content_text"] == long_note
+        assert inp_row["previous_text"] == "old note"
+        assert inp_row["content_hash"] == hashlib.sha256(long_note.encode("utf-8")).hexdigest()
+
+        # 3. obs-audio-events returns speaking bar interaction with computed delta_sec
+        ae_res = _obs("obs-audio-events", db_path, None, "--play-session-id", "ps-speak-1")
+        assert ae_res["count"] == 1
+        assert ae_res["audio_events"][0]["action"] == "scrub_commit"
+        assert ae_res["audio_events"][0]["delta_sec"] == pytest.approx(7.5)
+        assert ae_res["audio_events"][0]["was_playing"] is True
+
+        # 4. Default 30d window excludes 2020 rows; --since all includes them; speaking span isolated from listening summary!
+        recent_summary = _obs("obs-summary", db_path)
+        assert recent_summary["ui_events"]["total_events"] == 1
+        assert recent_summary["input_events_count"] == 1
+        assert recent_summary["audio_events_count"] == 1
+        assert recent_summary["audio_play_spans"]["total_spans"] == 1
+        assert recent_summary["audio_play_spans"]["total_played_sec"] == pytest.approx(10.0)
+        assert recent_summary["audio_play_spans"]["transcript_block_heat"][0]["total_overlap_sec"] == pytest.approx(10.0)
+
+        all_summary = _obs("obs-summary", db_path, None, "--since", "all")
+        assert all_summary["ui_events"]["total_events"] == 2
+        recent_perf = _obs("obs-perf", db_path)
+        assert recent_perf["total_samples"] == 1
+        all_perf = _obs("obs-perf", db_path, None, "--since", "all")
+        assert all_perf["total_samples"] == 2
+
+        # 5. No-TTL SLO: even when obs_* rows dominate DB (>95% of rows), sqlite_wal_health stays healthy!
+        _obs("obs-record-batch", db_path, {
+            "session_id": "sess-bulk",
+            "ui_events": [
+                {"ts": "2026-12-12T11:00:00.000Z", "event_type": "ui_click", "surface": "s", "control_id": f"c{i}"}
+                for i in range(150)
+            ],
+        })
+        slo = _obs("obs-slo", db_path)
+        by_id = {c["id"]: c for c in slo["checks"]}
+        assert by_id["sqlite_wal_health"]["status"] == "healthy", by_id["sqlite_wal_health"]
+        assert "40%" not in by_id["sqlite_wal_health"]["target_summary"]
+
+        # 6. speaking-takes read-only CLI works cleanly
+        takes = _obs("speaking-takes", db_path)
+        assert takes["count"] == 0 and takes["takes"] == []

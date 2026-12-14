@@ -1511,6 +1511,25 @@ extension DatabaseManager {
                 modelAudioDur: ex?.modelAnswerAudioDurationSec
             )
         }
+        let prevAudioByTurnId = Dictionary(uniqueKeysWithValues: existingTurns.map { ($0.id, $0.userAudioLocalPath.trimmed) })
+        let persistedTurns = try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn)
+        for turn in persistedTurns {
+            let localPath = turn.userAudioLocalPath.trimmed
+            guard !localPath.isEmpty else { continue }
+            if prevAudioByTurnId[turn.id] != localPath {
+                _ = try appendSpeakingAudioTakeUnlocked(
+                    speakingSessionId: sessionId,
+                    speakingTurnId: turn.id,
+                    reviewDrillId: nil,
+                    sourceKind: "koolearn_capture",
+                    audioLocalPath: localPath,
+                    audioUrl: turn.userAudioUrl,
+                    durationSec: turn.userAudioDurationSec,
+                    transcript: turn.userTranscript,
+                    on: conn
+                )
+            }
+        }
         return allParts
     }
 

@@ -1958,7 +1958,8 @@ extension DatabaseManager {
         UNION SELECT DISTINCT question_audio_local_path FROM speaking_turns WHERE TRIM(question_audio_local_path) != ''
         UNION SELECT DISTINCT user_audio_local_path FROM speaking_turns WHERE TRIM(user_audio_local_path) != ''
         UNION SELECT DISTINCT model_answer_audio_local_path FROM speaking_turns WHERE TRIM(model_answer_audio_local_path) != ''
-        UNION SELECT DISTINCT user_audio_local_path FROM review_drills WHERE TRIM(user_audio_local_path) != '';
+        UNION SELECT DISTINCT user_audio_local_path FROM review_drills WHERE TRIM(user_audio_local_path) != ''
+        UNION SELECT DISTINCT audio_local_path FROM speaking_audio_takes WHERE TRIM(audio_local_path) != '';
         """
         try conn.forEachRow(directSQL) {
             if let p = DataDomainUtil.nonEmpty($0.str(0)) { referenced.insert(p) }

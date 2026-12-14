@@ -66,12 +66,37 @@ public struct AgyLintReport: Codable, Equatable, Hashable, Sendable {
 }
 
 extension DatabaseManager {
-    internal static let canonicalTableNames: [String] = [
+    internal static let canonicalBaseTableNames: [String] = [
         "settings", "practice_logs", "question_items", "practice_materials", "raw_captures",
         "writing_submissions", "speaking_sessions", "speaking_turns", "study_clips",
         "review_drills", "obs_sessions", "obs_ui_events", "obs_audio_play_spans",
         "obs_capture_runs", "obs_perf_samples",
     ]
+
+    internal static let canonicalV14TableNames: [String] = [
+        "obs_input_events", "obs_audio_events", "speaking_audio_takes",
+    ]
+
+    internal static let canonicalTableNames: [String] = canonicalBaseTableNames + canonicalV14TableNames
+
+    internal static func requiredTableNames(forUserVersion userVersion: Int64) -> [String] {
+        userVersion >= 1400 ? canonicalTableNames : canonicalBaseTableNames
+    }
+
+    private struct AttachmentHashCacheKey: Hashable {
+        let path: String
+        let mtimeSec: Int
+        let mtimeNsec: Int
+        let sizeBytes: Int64
+    }
+
+    private final class AttachmentHashCacheBox: @unchecked Sendable {
+        let lock = UnfairLock()
+        var entries: [AttachmentHashCacheKey: String] = [:]
+        static let maxEntries = 4096
+    }
+
+    private static let attachmentHashCache = AttachmentHashCacheBox()
 
     public static func attachmentsManifestPath(forBackup backupPath: String) -> String {
         backupPath + ".attachments_manifest.json"
@@ -237,7 +262,8 @@ extension DatabaseManager {
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';",
             cacheable: false
         ) { $0.str(0) })) ?? []
-        let missingTables = canonicalTableNames.filter { !tableNames.contains($0) }
+        let expectedTables = requiredTableNames(forUserVersion: userVersion)
+        let missingTables = expectedTables.filter { !tableNames.contains($0) }
         if !missingTables.isEmpty {
             errors.append("Missing canonical tables: \(missingTables.joined(separator: ", ")).")
         }
@@ -366,6 +392,31 @@ extension DatabaseManager {
         return String(decoding: out, as: UTF8.self)
     }
 
+    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) -> String {
+        var st = Darwin.stat()
+        let key: AttachmentHashCacheKey? = (stat(resolvedPath, &st) == 0)
+            ? AttachmentHashCacheKey(
+                path: resolvedPath,
+                mtimeSec: Int(st.st_mtimespec.tv_sec),
+                mtimeNsec: Int(st.st_mtimespec.tv_nsec),
+                sizeBytes: sizeBytes
+            )
+            : nil
+        if let key, let cached = attachmentHashCache.lock.withLock({ attachmentHashCache.entries[key] }) {
+            return cached
+        }
+        let computed = sha256Hex(ofFileAt: url)
+        if let key, !computed.isEmpty {
+            attachmentHashCache.lock.withLock {
+                if attachmentHashCache.entries.count >= AttachmentHashCacheBox.maxEntries {
+                    attachmentHashCache.entries.removeAll(keepingCapacity: true)
+                }
+                attachmentHashCache.entries[key] = computed
+            }
+        }
+        return computed
+    }
+
     private static func buildAttachmentsManifest(
         createdAt: String,
         databasePath: String,
@@ -400,7 +451,7 @@ extension DatabaseManager {
                     : fileURL.lastPathComponent
                 let size = Int64(rv.fileSize ?? 0)
                 let mtime = rv.contentModificationDate.map(ObsTimestamp.formatISO8601) ?? ""
-                let digest = sha256Hex(ofFileAt: fileURL)
+                let digest = cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
                 entries.append(AttachmentManifestEntry(relative_path: relPath, size_bytes: size, mtime_iso: mtime, sha256: digest))
                 totalBytes += size
             }

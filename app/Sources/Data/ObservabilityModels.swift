@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 import os
@@ -21,21 +22,24 @@ public enum ObsLog {
 public enum ObsSanitizer {
     private static let redactedPlaceholder = "REDACTED"
 
+    public static let maxInputContentLength = 32_768
+
     private static let sensitiveExactTokens: Set<String> = [
-        "token", "ticket", "cookie", "auth", "authorization",
-        "sign", "signature", "key", "secret", "password", "passwd", "pwd",
-        "session", "sid", "jsessionid", "phone", "mobile", "email", "mail",
-        "user", "username", "userid", "account", "accountid",
+        "password", "passwd", "pwd", "token", "ticket", "cookie", "authorization",
+        "secret", "sms_code", "verify_code", "captcha", "credit_card", "cvv",
+        "api_key", "access_key", "private_key", "auth_token", "refresh_token",
+        "session_token", "session_cookie", "sid", "jsessionid",
     ]
 
     private static let sensitiveSubstrings: [String] = [
-        "token", "ticket", "cookie", "auth", "signature",
-        "secret", "password", "passwd", "session",
-        "phone", "mobile", "email", "account",
+        "password", "passwd", "token", "ticket", "cookie", "authorization",
+        "secret", "sms_code", "verify_code", "captcha", "credit_card", "cvv",
+        "api_key", "access_key", "private_key", "auth_token", "refresh_token",
+        "session_token", "session_cookie",
     ]
 
     private static let fallbackQuerySecretRegex = DataDomainUtil.rx(
-        #"([?&#][^=&#]*?(?:token|ticket|cookie|auth|sign|signature|key|secret|password|passwd|session|sid|phone|mobile|email|user|account)[^=&#]*)=([^&#]*)"#,
+        #"([?&#][^=&#]*?(?:password|passwd|pwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api_key|access_key|private_key|auth_token|refresh_token|session_token|session_cookie|sid|jsessionid)[^=&#]*)=([^&#]*)"#,
         [.caseInsensitive]
     )
 
@@ -50,7 +54,7 @@ public enum ObsSanitizer {
     )
 
     private static let kvSecretRegex = DataDomainUtil.rx(
-        #"(?i)\b((?:[a-z0-9_.-]*?(?:token|ticket|cookie|authorization|auth|signature|secret|password|passwd|session|phone|mobile|email|account))|(?:api[_-]?key|access[_-]?key|app[_-]?key|sign|sid|user|userid|username))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
+        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
     )
 
     private static let emailRegex = DataDomainUtil.rx(
@@ -61,7 +65,7 @@ public enum ObsSanitizer {
         #"(?<![0-9])1[3-9]\d{9}(?![0-9])"#
     )
 
-    internal static func isSensitiveParameterName(_ rawName: String) -> Bool {
+    public static func isSensitiveParameterName(_ rawName: String) -> Bool {
         let lower = rawName.lowercased()
         guard !lower.isEmpty else { return false }
         if sensitiveExactTokens.contains(lower) { return true }
@@ -184,7 +188,17 @@ public enum ObsSanitizer {
         text.map { sanitizeText($0, maxLength: maxLength) }
     }
 
-    internal static func sanitizeMetaDictionary(_ meta: [String: String]?) -> [String: String]? {
+    public static func capLearningContent(_ text: String, maxLength: Int = maxInputContentLength) -> String {
+        guard maxLength > 0, text.count > maxLength else { return text }
+        return String(text.prefix(maxLength))
+    }
+
+    public static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func sanitizeMetaDictionary(_ meta: [String: String]?) -> [String: String]? {
         guard let meta, !meta.isEmpty else { return meta }
         var out: [String: String]?
         for (k, v) in meta {
@@ -323,6 +337,17 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case screenImpression = "screen_impression", funnelTransition = "funnel_transition"
     case optimisticUpdate = "optimistic_update", edgeState = "edge_state", errorRecovery = "error_recovery"
     case captureDedup = "capture_dedup", spanEvent = "span_event", settingsChange = "settings_change"
+    case uiClick = "ui_click", menuAction = "menu_action"
+    case webClick = "web_click", webRoute = "web_route", webSubmit = "web_submit"
+}
+
+public enum ObsAudioEventAction: String, Codable, CaseIterable, Hashable, Sendable {
+    case play, resume, pause, stop, complete, seek, retry
+    case replayFromEnd = "replay_from_end"
+    case skipBackward = "skip_backward", skipForward = "skip_forward"
+    case scrubStart = "scrub_start", scrubCommit = "scrub_commit", scrubCancel = "scrub_cancel"
+    case markerClick = "marker_click", rateChange = "rate_change"
+    case loadError = "load_error", trackSwitch = "track_switch"
 }
 
 public enum ObsAudioTrigger: String, Codable, CaseIterable, Hashable, Sendable {
@@ -739,30 +764,192 @@ public struct ObsUIEventDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let entityType, entityId: String?
     public let durationMs: Int?
     public var metaJSON: String?
+    public let source, surface, controlId: String
+    public var traceId: String?
 
     public init(
         sessionId: String = "", ts: String = "", rawEventType: String,
-        entityType: String? = nil, entityId: String? = nil, durationMs: Int? = nil, metaJSON: String? = nil
+        entityType: String? = nil, entityId: String? = nil, durationMs: Int? = nil, metaJSON: String? = nil,
+        source: String = "native", surface: String = "", controlId: String = "", traceId: String? = nil
     ) {
         (self.sessionId, self.ts, self.eventType, self.entityType, self.entityId, self.durationMs, self.metaJSON) =
             (sessionId, ts, rawEventType, entityType, entityId, durationMs, metaJSON)
+        self.source = DataDomainUtil.nonEmpty(source) ?? "native"
+        self.surface = surface
+        self.controlId = controlId
+        self.traceId = DataDomainUtil.nonEmpty(traceId)
+    }
+}
+
+public struct ObsInputEventDraft: Hashable, Sendable, ObsTimestampedDraft {
+    public var sessionId, ts: String
+    public let source, surface, fieldName, action: String
+    public let entityType, entityId, trigger: String
+    public var contentText: String
+    public var previousText: String?
+    public var contentHash: String
+    public let outcome: String
+    public var metaJSON: String?
+
+    public init(
+        sessionId: String = "", ts: String = "",
+        source: String = "native", surface: String = "", fieldName: String = "", action: String = "submit",
+        entityType: String = "", entityId: String = "", trigger: String = "",
+        contentText: String = "", previousText: String? = nil, contentHash: String = "",
+        outcome: String = "", metaJSON: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.ts = ts
+        self.source = DataDomainUtil.nonEmpty(source) ?? "native"
+        self.surface = surface
+        self.fieldName = fieldName
+        self.action = DataDomainUtil.nonEmpty(action) ?? "submit"
+        self.entityType = entityType
+        self.entityId = entityId
+        self.trigger = trigger
+        self.contentText = contentText
+        self.previousText = previousText
+        self.contentHash = contentHash
+        self.outcome = outcome
+        self.metaJSON = metaJSON
+    }
+}
+
+public struct ObsAudioEventDraft: Hashable, Sendable, ObsTimestampedDraft {
+    public var sessionId, ts: String
+    public let playSessionId, source, skill, barSurface, entityType: String
+    public let entityId: Int64
+    public let speakingTurnId, reviewDrillId: Int64?
+    public let trackKind: String
+    public let audioTakeId: Int64?
+    public let audioLocalPath, action: String
+    public let fromSec, toSec, deltaSec, trackDurationSec, fromRate, toRate: Double?
+    public let wasPlaying: Bool?
+    public let trigger, endReason: String
+    public var metaJSON: String?
+
+    public init(
+        sessionId: String = "", ts: String = "", playSessionId: String = "",
+        source: String = "native", skill: String = "", barSurface: String = "",
+        entityType: String = "", entityId: Int64 = 0,
+        speakingTurnId: Int64? = nil, reviewDrillId: Int64? = nil,
+        trackKind: String = "", audioTakeId: Int64? = nil, audioLocalPath: String = "",
+        action: ObsAudioEventAction,
+        fromSec: Double? = nil, toSec: Double? = nil, deltaSec: Double? = nil,
+        trackDurationSec: Double? = nil, fromRate: Double? = nil, toRate: Double? = nil,
+        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "", metaJSON: String? = nil
+    ) {
+        self.init(
+            sessionId: sessionId, ts: ts, playSessionId: playSessionId,
+            source: source, skill: skill, barSurface: barSurface,
+            entityType: entityType, entityId: entityId,
+            speakingTurnId: speakingTurnId, reviewDrillId: reviewDrillId,
+            trackKind: trackKind, audioTakeId: audioTakeId, audioLocalPath: audioLocalPath,
+            rawAction: action.rawValue,
+            fromSec: fromSec, toSec: toSec, deltaSec: deltaSec,
+            trackDurationSec: trackDurationSec, fromRate: fromRate, toRate: toRate,
+            wasPlaying: wasPlaying, trigger: trigger, endReason: endReason, metaJSON: metaJSON
+        )
+    }
+
+    public init(
+        sessionId: String = "", ts: String = "", playSessionId: String = "",
+        source: String = "native", skill: String = "", barSurface: String = "",
+        entityType: String = "", entityId: Int64 = 0,
+        speakingTurnId: Int64? = nil, reviewDrillId: Int64? = nil,
+        trackKind: String = "", audioTakeId: Int64? = nil, audioLocalPath: String = "",
+        rawAction: String,
+        fromSec: Double? = nil, toSec: Double? = nil, deltaSec: Double? = nil,
+        trackDurationSec: Double? = nil, fromRate: Double? = nil, toRate: Double? = nil,
+        wasPlaying: Bool? = nil, trigger: String = "", endReason: String = "", metaJSON: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.ts = ts
+        self.playSessionId = playSessionId
+        self.source = DataDomainUtil.nonEmpty(source) ?? "native"
+        self.skill = skill
+        self.barSurface = barSurface
+        self.entityType = entityType
+        self.entityId = entityId
+        self.speakingTurnId = speakingTurnId
+        self.reviewDrillId = reviewDrillId
+        self.trackKind = trackKind
+        self.audioTakeId = audioTakeId
+        self.audioLocalPath = audioLocalPath
+        self.action = rawAction
+        let cleanFrom = fromSec.flatMap { $0.isFinite ? $0 : nil }
+        let cleanTo = toSec.flatMap { $0.isFinite ? $0 : nil }
+        self.fromSec = cleanFrom
+        self.toSec = cleanTo
+        if let deltaSec, deltaSec.isFinite {
+            self.deltaSec = deltaSec
+        } else if let cleanFrom, let cleanTo {
+            self.deltaSec = ((cleanTo - cleanFrom) * 1000.0).rounded() / 1000.0
+        } else {
+            self.deltaSec = nil
+        }
+        self.trackDurationSec = trackDurationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        self.fromRate = fromRate.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        self.toRate = toRate.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        self.wasPlaying = wasPlaying
+        self.trigger = trigger
+        self.endReason = endReason
+        self.metaJSON = metaJSON
     }
 }
 
 public struct ObsAudioPlaySpanDraft: Hashable, Sendable, ObsTimestampedDraft {
-    public static let minimumPersistedDurationSec: Double = 0.5
+    public static let minimumPersistedDurationSec: Double = 0.05
     public var sessionId, ts: String
     public let logId: Int64
     public let partIndex: Int
     public let startSec, endSec, playbackRate: Double
     public let trigger: String
+    public let skill, entityType: String
+    public let entityId: Int64
+    public let speakingTurnId, reviewDrillId: Int64?
+    public let barSurface, trackKind: String
+    public let audioTakeId: Int64?
+    public let audioLocalPath, playSessionId: String
+    public let trackDurationSec: Double?
+    public let wallListenedMs: Int?
+    public let endReason: String
+    public let coverageRatio: Double?
 
     public init(
         sessionId: String = "", ts: String = "", logId: Int64, partIndex: Int,
-        startSec: Double, endSec: Double, playbackRate: Double = 1.0, trigger: String
+        startSec: Double, endSec: Double, playbackRate: Double = 1.0, trigger: String,
+        skill: String? = nil, entityType: String? = nil, entityId: Int64? = nil,
+        speakingTurnId: Int64? = nil, reviewDrillId: Int64? = nil,
+        barSurface: String = "", trackKind: String = "", audioTakeId: Int64? = nil,
+        audioLocalPath: String = "", playSessionId: String = "",
+        trackDurationSec: Double? = nil, wallListenedMs: Int? = nil,
+        endReason: String = "", coverageRatio: Double? = nil
     ) {
         (self.sessionId, self.ts, self.logId, self.partIndex, self.startSec, self.endSec, self.playbackRate, self.trigger) =
             (sessionId, ts, logId, partIndex, startSec, endSec, playbackRate, trigger)
+        let resolvedSkill = DataDomainUtil.nonEmpty(skill) ?? (trigger.hasPrefix("speaking:") ? "speaking" : "listening")
+        self.skill = resolvedSkill
+        self.entityType = DataDomainUtil.nonEmpty(entityType) ?? (resolvedSkill == "speaking" ? "speaking_session" : "practice_log")
+        self.entityId = entityId ?? logId
+        self.speakingTurnId = speakingTurnId
+        self.reviewDrillId = reviewDrillId
+        self.barSurface = barSurface
+        self.trackKind = trackKind
+        self.audioTakeId = audioTakeId
+        self.audioLocalPath = audioLocalPath
+        self.playSessionId = playSessionId
+        let cleanDur = trackDurationSec.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        self.trackDurationSec = cleanDur
+        self.wallListenedMs = wallListenedMs.map { max(0, $0) }
+        self.endReason = endReason
+        if let coverageRatio, coverageRatio.isFinite {
+            self.coverageRatio = min(1.0, max(0.0, coverageRatio))
+        } else if let cleanDur, startSec.isFinite, endSec.isFinite, endSec > startSec {
+            self.coverageRatio = min(1.0, max(0.0, ((endSec - startSec) / cleanDur * 10_000.0).rounded() / 10_000.0))
+        } else {
+            self.coverageRatio = nil
+        }
     }
 
     public var isPersistable: Bool {
@@ -824,18 +1011,24 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
 
 public struct ObsBatch: Sendable {
     public var uiEvents: [ObsUIEventDraft] = []
+    public var inputEvents: [ObsInputEventDraft] = []
     public var audioSpans: [ObsAudioPlaySpanDraft] = []
+    public var audioEvents: [ObsAudioEventDraft] = []
     public var captureRuns: [ObsCaptureRunDraft] = []
     public var perfSamples: [ObsPerfSampleDraft] = []
 
     public init(
-        uiEvents: [ObsUIEventDraft] = [], audioSpans: [ObsAudioPlaySpanDraft] = [],
+        uiEvents: [ObsUIEventDraft] = [], inputEvents: [ObsInputEventDraft] = [],
+        audioSpans: [ObsAudioPlaySpanDraft] = [], audioEvents: [ObsAudioEventDraft] = [],
         captureRuns: [ObsCaptureRunDraft] = [], perfSamples: [ObsPerfSampleDraft] = []
     ) {
-        (self.uiEvents, self.audioSpans, self.captureRuns, self.perfSamples) = (uiEvents, audioSpans, captureRuns, perfSamples)
+        (self.uiEvents, self.inputEvents, self.audioSpans, self.audioEvents, self.captureRuns, self.perfSamples) =
+            (uiEvents, inputEvents, audioSpans, audioEvents, captureRuns, perfSamples)
     }
 
-    public var totalCount: Int { uiEvents.count + audioSpans.count + captureRuns.count + perfSamples.count }
+    public var totalCount: Int {
+        uiEvents.count + inputEvents.count + audioSpans.count + audioEvents.count + captureRuns.count + perfSamples.count
+    }
     public var isEmpty: Bool { totalCount == 0 }
 }
 
@@ -878,6 +1071,67 @@ public struct ObsUIEventRecord: Codable, Identifiable, Hashable, Sendable {
     public let entity_type, entity_id: String?
     public let duration_ms: Int?
     public let meta_json: String?
+    public let source, surface, control_id: String
+    public let trace_id: String?
+
+    public init(
+        id: Int64, session_id: String, ts: String, event_type: String,
+        entity_type: String?, entity_id: String?, duration_ms: Int?, meta_json: String?,
+        source: String = "native", surface: String = "", control_id: String = "", trace_id: String? = nil
+    ) {
+        self.id = id
+        self.session_id = session_id
+        self.ts = ts
+        self.event_type = event_type
+        self.entity_type = entity_type
+        self.entity_id = entity_id
+        self.duration_ms = duration_ms
+        self.meta_json = meta_json
+        self.source = source
+        self.surface = surface
+        self.control_id = control_id
+        self.trace_id = trace_id
+    }
+}
+
+public struct ObsInputEventRecord: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let session_id, ts, source, surface, field_name, action: String
+    public let entity_type, entity_id, trigger, content_text: String
+    public let previous_text: String?
+    public let content_hash, outcome: String
+    public let meta_json: String?
+}
+
+public struct ObsAudioEventRecord: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let session_id, ts, play_session_id, source, skill, bar_surface, entity_type: String
+    public let entity_id: Int64
+    public let speaking_turn_id, review_drill_id: Int64?
+    public let track_kind: String
+    public let audio_take_id: Int64?
+    public let audio_local_path, action: String
+    public let from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate: Double?
+    public let was_playing: Bool?
+    public let trigger, end_reason: String
+    public let meta_json: String?
+}
+
+public struct SpeakingAudioTakeRecord: Codable, Identifiable, Hashable, Sendable {
+    public let id: Int64
+    public let created_at, obs_session_id: String
+    public let speaking_session_id, speaking_turn_id: Int64
+    public let review_drill_id: Int64?
+    public let source_kind: String
+    public let take_index: Int
+    public let run_id: String
+    public let is_active: Bool
+    public let superseded_by_take_id: Int64?
+    public let audio_local_path, audio_url, audio_sha256: String
+    public let audio_bytes: Int64?
+    public let duration_sec: Double?
+    public let sample_rate, channel_count: Int?
+    public let transcript, agy_feedback, review_status: String
 }
 
 public struct ObsSessionRecord: Codable, Identifiable, Hashable, Sendable {
@@ -902,19 +1156,23 @@ public struct RawCapturePruneResult: Codable, Equatable, Hashable, Sendable {
 
 public struct ObsPruneResult: Codable, Equatable, Hashable, Sendable {
     public let ui_events_deleted, perf_samples_deleted, audio_spans_deleted, capture_runs_deleted: Int
+    public let input_events_deleted, audio_events_deleted: Int
     public let sessions_deleted: Int
     public let total_deleted: Int
     public let incremental_vacuum_ran: Bool
 
     public init(
         ui_events_deleted: Int, perf_samples_deleted: Int, audio_spans_deleted: Int,
-        capture_runs_deleted: Int, sessions_deleted: Int = 0, total_deleted: Int,
+        capture_runs_deleted: Int, input_events_deleted: Int = 0, audio_events_deleted: Int = 0,
+        sessions_deleted: Int = 0, total_deleted: Int,
         incremental_vacuum_ran: Bool = false
     ) {
         self.ui_events_deleted = ui_events_deleted
         self.perf_samples_deleted = perf_samples_deleted
         self.audio_spans_deleted = audio_spans_deleted
         self.capture_runs_deleted = capture_runs_deleted
+        self.input_events_deleted = input_events_deleted
+        self.audio_events_deleted = audio_events_deleted
         self.sessions_deleted = sessions_deleted
         self.total_deleted = total_deleted
         self.incremental_vacuum_ran = incremental_vacuum_ran

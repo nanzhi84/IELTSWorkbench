@@ -566,8 +566,49 @@ extension DatabaseManager {
         guard let refreshed = try fetchSpeakingSessionUnlocked(id: sessionId, on: conn) else {
             throw DatabaseError.invalidData("Speaking session \(sessionId) vanished after update.")
         }
+        let refreshedTurns = try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn)
+        for turn in refreshedTurns {
+            let prev = turnsById[turn.id]
+            let newUserPath = turn.userAudioLocalPath.trimmed
+            if !newUserPath.isEmpty && prev?.userAudioLocalPath.trimmed != newUserPath {
+                _ = try appendSpeakingAudioTakeUnlocked(
+                    speakingSessionId: sessionId,
+                    speakingTurnId: turn.id,
+                    reviewDrillId: nil,
+                    sourceKind: "cli_review_update",
+                    audioLocalPath: newUserPath,
+                    audioUrl: turn.userAudioUrl,
+                    durationSec: turn.userAudioDurationSec,
+                    transcript: turn.userTranscript,
+                    on: conn
+                )
+            } else if !newUserPath.isEmpty && !turn.userTranscript.trimmed.isEmpty {
+                try conn.exec(
+                    """
+                    UPDATE speaking_audio_takes
+                    SET transcript = ?
+                    WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND is_active = 1
+                      AND audio_local_path = ? AND TRIM(transcript) = '';
+                    """,
+                    turn.userTranscript, turn.id, newUserPath, cacheable: false
+                )
+            }
+            let newModelPath = turn.modelAnswerAudioLocalPath.trimmed
+            if !newModelPath.isEmpty && prev?.modelAnswerAudioLocalPath.trimmed != newModelPath {
+                _ = try appendSpeakingAudioTakeUnlocked(
+                    speakingSessionId: sessionId,
+                    speakingTurnId: turn.id,
+                    reviewDrillId: nil,
+                    sourceKind: "model_answer_audio",
+                    audioLocalPath: newModelPath,
+                    durationSec: turn.modelAnswerAudioDurationSec,
+                    transcript: turn.modelAnswerText,
+                    on: conn
+                )
+            }
+        }
         return SpeakingReviewUpdateResult(
-            session: refreshed, turns: try fetchSpeakingTurnsUnlocked(sessionId: sessionId, on: conn),
+            session: refreshed, turns: refreshedTurns,
             turnsUpdated: update.turns.count
         )
     }
@@ -943,8 +984,140 @@ extension DatabaseManager {
     }
 
     @discardableResult
+    internal func appendSpeakingAudioTakeUnlocked(
+        speakingSessionId: Int64,
+        speakingTurnId: Int64,
+        reviewDrillId: Int64? = nil,
+        sourceKind: String,
+        audioLocalPath: String,
+        audioUrl: String = "",
+        obsSessionId: String = "",
+        runId: String = "",
+        audioSHA256: String = "",
+        audioBytes: Int64? = nil,
+        durationSec: Double? = nil,
+        sampleRate: Int? = nil,
+        channelCount: Int? = nil,
+        transcript: String = "",
+        agyFeedback: String = "",
+        reviewStatus: String = "",
+        on conn: SQLiteConnection
+    ) throws -> Int64 {
+        guard let cleanPath = DataDomainUtil.nonEmpty(audioLocalPath) else {
+            throw DatabaseError.invalidData("audioLocalPath must not be empty when appending speaking_audio_takes.")
+        }
+        let cleanSource = DataDomainUtil.nonEmpty(sourceKind) ?? "drill_submitted"
+        let cleanDuration = durationSec.flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
+        let resolvedBytes: Int64? = audioBytes ?? attachmentStore.fileSizeBytes(forRelativePath: cleanPath)
+
+        let existingActive: (id: Int64, path: String)?
+        let maxIndex: Int
+        if let reviewDrillId {
+            existingActive = try conn.queryOne(
+                "SELECT id, audio_local_path FROM speaking_audio_takes WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 ORDER BY id DESC LIMIT 1;",
+                reviewDrillId, cleanSource, cacheable: false
+            ) { ($0.i64(0), $0.str(1)) }
+            maxIndex = Int((try conn.queryInt64(
+                "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes WHERE review_drill_id = ? AND source_kind = ?;",
+                reviewDrillId, cleanSource, cacheable: false
+            )) ?? 0)
+        } else {
+            existingActive = try conn.queryOne(
+                "SELECT id, audio_local_path FROM speaking_audio_takes WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 ORDER BY id DESC LIMIT 1;",
+                speakingTurnId, cleanSource, cacheable: false
+            ) { ($0.i64(0), $0.str(1)) }
+            maxIndex = Int((try conn.queryInt64(
+                "SELECT COALESCE(MAX(take_index), 0) FROM speaking_audio_takes WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ?;",
+                speakingTurnId, cleanSource, cacheable: false
+            )) ?? 0)
+        }
+
+        if let active = existingActive, active.path.trimmed == cleanPath {
+            if !transcript.trimmed.isEmpty || !agyFeedback.trimmed.isEmpty || !reviewStatus.trimmed.isEmpty || cleanDuration != nil {
+                try conn.exec(
+                    """
+                    UPDATE speaking_audio_takes
+                    SET duration_sec = COALESCE(?, duration_sec),
+                        transcript = CASE WHEN TRIM(?) != '' THEN ? ELSE transcript END,
+                        agy_feedback = CASE WHEN TRIM(?) != '' THEN ? ELSE agy_feedback END,
+                        review_status = CASE WHEN TRIM(?) != '' THEN ? ELSE review_status END
+                    WHERE id = ?;
+                    """,
+                    cleanDuration, transcript, transcript, agyFeedback, agyFeedback, reviewStatus, reviewStatus, active.id,
+                    cacheable: false
+                )
+            }
+            return active.id
+        }
+
+        let insertSQL = """
+        INSERT INTO speaking_audio_takes (
+            created_at, obs_session_id, speaking_session_id, speaking_turn_id, review_drill_id,
+            source_kind, take_index, run_id, is_active, superseded_by_take_id,
+            audio_local_path, audio_url, audio_sha256, audio_bytes, duration_sec,
+            sample_rate, channel_count, transcript, agy_feedback, review_status
+        ) VALUES (
+            datetime('now', 'localtime'), ?, ?, ?, ?,
+            ?, ?, ?, 1, NULL,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?
+        );
+        """
+        try conn.exec(
+            insertSQL,
+            obsSessionId, speakingSessionId, speakingTurnId, reviewDrillId,
+            cleanSource, maxIndex + 1, runId,
+            cleanPath, audioUrl, audioSHA256, resolvedBytes, cleanDuration,
+            sampleRate.map(Int64.init), channelCount.map(Int64.init), transcript, agyFeedback, reviewStatus,
+            cacheable: false
+        )
+        let newTakeId = sqlite3_last_insert_rowid(conn.handle)
+        if let reviewDrillId {
+            try conn.exec(
+                "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? WHERE review_drill_id = ? AND source_kind = ? AND is_active = 1 AND id != ?;",
+                newTakeId, reviewDrillId, cleanSource, newTakeId, cacheable: false
+            )
+        } else {
+            try conn.exec(
+                "UPDATE speaking_audio_takes SET is_active = 0, superseded_by_take_id = ? WHERE speaking_turn_id = ? AND review_drill_id IS NULL AND source_kind = ? AND is_active = 1 AND id != ?;",
+                newTakeId, speakingTurnId, cleanSource, newTakeId, cacheable: false
+            )
+        }
+        return newTakeId
+    }
+
+    public func fetchLatestSpeakingAudioTakeId(
+        speakingTurnId: Int64? = nil,
+        reviewDrillId: Int64? = nil,
+        sourceKind: String? = nil
+    ) throws -> Int64? {
+        try performRead { conn in
+            var clauses: [String] = []
+            var intVals: [Int64] = []
+            var strVals: [String] = []
+            if let tid = speakingTurnId { clauses.append("speaking_turn_id = ?"); intVals.append(tid) }
+            if let did = reviewDrillId { clauses.append("review_drill_id = ?"); intVals.append(did) }
+            if let sk = DataDomainUtil.nonEmpty(sourceKind) { clauses.append("source_kind = ?"); strVals.append(sk) }
+            guard !clauses.isEmpty else { return nil }
+            let whereSQL = "WHERE " + clauses.joined(separator: " AND ")
+            return try conn.queryInt64(
+                "SELECT id FROM speaking_audio_takes \(whereSQL) ORDER BY is_active DESC, take_index DESC, id DESC LIMIT 1;",
+                intVals, strVals, cacheable: false
+            )
+        }
+    }
+
+    @discardableResult
     public func submitSpokenReviewDrillRecording(
-        drillID: Int64, audioLocalPath: String, audioDurationSec: Double? = nil
+        drillID: Int64,
+        audioLocalPath: String,
+        audioDurationSec: Double? = nil,
+        obsSessionId: String = "",
+        runId: String = "",
+        audioSHA256: String = "",
+        audioBytes: Int64? = nil,
+        sampleRate: Int? = nil,
+        channelCount: Int? = nil
     ) throws -> ReviewDrillRecord {
         guard let cleanPath = DataDomainUtil.nonEmpty(audioLocalPath) else {
             throw DatabaseError.invalidData("audioLocalPath must not be empty.")
@@ -963,6 +1136,24 @@ extension DatabaseManager {
             """
             guard let updated = try conn.queryOne(updateSQL, cleanPath, cleanDuration, drillID, map: readReviewDrillRow) ?? nil else {
                 throw DatabaseError.invalidData("Review drill \(drillID) not found after update.")
+            }
+            if let sid = updated.speakingSessionId, let tid = updated.speakingTurnId {
+                _ = try appendSpeakingAudioTakeUnlocked(
+                    speakingSessionId: sid,
+                    speakingTurnId: tid,
+                    reviewDrillId: updated.id,
+                    sourceKind: "drill_submitted",
+                    audioLocalPath: cleanPath,
+                    obsSessionId: obsSessionId,
+                    runId: runId,
+                    audioSHA256: audioSHA256,
+                    audioBytes: audioBytes,
+                    durationSec: cleanDuration,
+                    sampleRate: sampleRate,
+                    channelCount: channelCount,
+                    reviewStatus: ReviewDrillStatus.submitted.rawValue,
+                    on: conn
+                )
             }
             ObsLog.drills.info(
                 "Submitted spoken_retell recording drill#\(drillID) session=\(updated.speakingSessionId ?? 0) duration=\(cleanDuration ?? 0, format: .fixed(precision: 2))s"
@@ -1021,10 +1212,19 @@ extension DatabaseManager {
             var gradedDrills: [ReviewDrillRecord] = [], affectedSessionIds: [Int64] = [], seenSessionIds = Set<Int64>()
             gradedDrills.reserveCapacity(normalizedGrades.count)
             for item in normalizedGrades {
+                let statusRaw = (item.passed ? ReviewDrillStatus.passed : .retry).rawValue
                 guard let updated = try conn.queryOne(
-                    updateSQL, (item.passed ? ReviewDrillStatus.passed : .retry).rawValue,
+                    updateSQL, statusRaw,
                     item.transcript, item.feedback, item.drillId, map: readReviewDrillRow
                 ) ?? nil else { throw DatabaseError.invalidData("Review drill \(item.drillId) not found after grading.") }
+                try conn.exec(
+                    """
+                    UPDATE speaking_audio_takes
+                    SET transcript = ?, agy_feedback = ?, review_status = ?
+                    WHERE review_drill_id = ? AND is_active = 1;
+                    """,
+                    item.transcript, item.feedback, statusRaw, item.drillId, cacheable: false
+                )
                 gradedDrills.append(updated)
                 if let sid = updated.speakingSessionId, seenSessionIds.insert(sid).inserted { affectedSessionIds.append(sid) }
             }

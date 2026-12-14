@@ -295,8 +295,8 @@ class TestP0BackupVerifyAndMigrationSafety:
         assert v_ok["ok"] is True
         assert v_ok["quick_check_ok"] is True
         assert v_ok["foreign_key_violations"] == 0
-        assert v_ok["user_version"] == 1300
-        assert v_ok["schema_version"] == "13.0"
+        assert v_ok["user_version"] == 1400
+        assert v_ok["schema_version"] == "14.0"
         assert v_ok["manifest_present"] is True and v_ok["manifest_valid"] is True
         assert v_ok["errors"] == []
 
@@ -337,19 +337,19 @@ class TestP0BackupVerifyAndMigrationSafety:
         _create_synthetic_v12_db(v12_db, with_speaking_dups=True)
         create_attachment(v12_db, "audio/user_home.mp3", b"ID3\x03USERAUDIO")
 
-        # Trigger Swift v12 -> v13 migration via read-write CLI
+        # Trigger Swift v12 -> v14 migration via read-write CLI
         run_cli_json(["obs-prune"], db_path=v12_db)
 
-        # Auto-snapshot created in <dbDir>/backups/pre-v1300-*.db with pre-migration v1200 state
+        # Auto-snapshot created in <dbDir>/backups/pre-v1400-*.db with pre-migration v1200 state
         backup_dir = v12_db.parent / "backups"
-        pre_snaps = sorted(backup_dir.glob("pre-v1300-*.db"))
-        assert len(pre_snaps) == 1, f"Expected 1 pre-v1300 backup, found {pre_snaps}"
+        pre_snaps = sorted(backup_dir.glob("pre-v1400-*.db"))
+        assert len(pre_snaps) == 1, f"Expected 1 pre-v1400 backup, found {pre_snaps}"
         v_pre = run_cli_json(["db-verify-backup", "--backup", str(pre_snaps[0])], db_path=v12_db)
         assert v_pre["ok"] is True and v_pre["user_version"] == 1200 and v_pre["manifest_valid"] is True
 
         # Verify Blind Spot #3 merge preserved rich fields & durations from duplicate speaking_turns
         with open_conn(v12_db, row_factory=sqlite3.Row) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1300
+            assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1400
             turns = {
                 r["source_question_key"]: dict(r)
                 for r in conn.execute("SELECT * FROM speaking_turns WHERE session_id = 1;").fetchall()
@@ -373,12 +373,12 @@ class TestP0BackupVerifyAndMigrationSafety:
             idxs = db_indexes(conn)
             assert "idx_sturns_session_qkey" not in idxs and "idx_obs_sessions_started" in idxs
 
-        # Verify Swift rejects unsupported future (uv=1400) & legacy (uv=1100) schemas without mutating DB
-        future_db = tmp_path / "future_v14.db"
+        # Verify Swift rejects unsupported future (uv=1500) & legacy (uv=1100) schemas without mutating DB
+        future_db = tmp_path / "future_v15.db"
         init_db(future_db)
         conn_future = open_conn(future_db)
         try:
-            conn_future.execute("PRAGMA user_version = 1400;")
+            conn_future.execute("PRAGMA user_version = 1500;")
             conn_future.commit()
             conn_future.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         finally:
@@ -404,7 +404,7 @@ var futureRejected = false
 do {{
     _ = try DatabaseManager(path: {json.dumps(str(future_db))})
 }} catch DatabaseError.unsupportedFutureSchema(let found, let supported) {{
-    futureRejected = (found == 1400 && supported == 1300)
+    futureRejected = (found == 1500 && supported == 1400)
 }}
 
 var legacyRejected = false
@@ -414,7 +414,7 @@ do {{
     legacyRejected = (found == 1100 && minimum == 1200)
 }}
 
-precondition(futureRejected, "Expected unsupportedFutureSchema(1400, 1300)")
+precondition(futureRejected, "Expected unsupportedFutureSchema(1500, 1400)")
 precondition(legacyRejected, "Expected unsupportedLegacySchema(1100, 1200)")
 print("OK")
 """
@@ -430,23 +430,27 @@ print("OK")
 
         # First upgrade run on v12 DB must succeed without 'no such column: attempt_status'
         init_db(v12_db)
-        pre_snaps = sorted((v12_db.parent / "backups").glob("pre-v1300-*.db"))
+        pre_snaps = sorted((v12_db.parent / "backups").glob("pre-v1400-*.db"))
         assert len(pre_snaps) == 1
 
-        # Second run must be cleanly idempotent and create no extra pre-v1300 backups
+        # Second run must be cleanly idempotent and create no extra pre-v1400 backups
         init_db(v12_db)
-        assert len(sorted((v12_db.parent / "backups").glob("pre-v1300-*.db"))) == 1
+        assert len(sorted((v12_db.parent / "backups").glob("pre-v1400-*.db"))) == 1
 
         with open_conn(v12_db, row_factory=sqlite3.Row) as conn:
-            assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1300
-            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0] == "13.0"
+            assert conn.execute("PRAGMA user_version;").fetchone()[0] == 1400
+            assert conn.execute("SELECT value FROM settings WHERE key = 'schema_version';").fetchone()[0] == "14.0"
             assert conn.execute("SELECT attempt_status FROM practice_logs;").fetchone()[0] == "active"
             assert conn.execute("SELECT source_test FROM study_clips;").fetchone()[0] == "剑18 Test 1"
             t1 = dict(conn.execute("SELECT * FROM speaking_turns WHERE source_question_key = 'q_home_1';").fetchone())
             assert t1["user_transcript"] == "I grew up in Hangzhou."
             assert t1["model_answer_text"] == "I hail from Hangzhou, a scenic city."
+            # v14 backfill seeded speaking_audio_takes from existing speaking_turns.user_audio_local_path
+            takes = [dict(r) for r in conn.execute("SELECT * FROM speaking_audio_takes;").fetchall()]
+            assert len(takes) == 1 and takes[0]["audio_local_path"] == "attachments/audio/user_home.mp3"
+            assert takes[0]["source_kind"] == "koolearn_capture"
             idxs = db_indexes(conn)
-            assert len(idxs) == 44 and "idx_obs_sessions_started" in idxs and "idx_sturns_session_qkey" not in idxs
+            assert len(idxs) == 56 and "idx_obs_sessions_started" in idxs and "idx_sturns_session_qkey" not in idxs
 
         # Fresh Python & Swift DBs both enable PRAGMA auto_vacuum = 2 (INCREMENTAL)
         fresh_py = tmp_path / "fresh_av_py.db"
@@ -457,8 +461,8 @@ print("OK")
             with open_conn(p) as conn:
                 assert conn.execute("PRAGMA auto_vacuum;").fetchone()[0] == 2
 
-        # Reject legacy (1100) and future (1400) DBs cleanly in init_db.py
-        for bad_uv in (1100, 1400):
+        # Reject legacy (1100) and future (1500) DBs cleanly in init_db.py
+        for bad_uv in (1100, 1500):
             bad_db = tmp_path / f"bad_uv_{bad_uv}.db"
             init_db(bad_db)
             with open_conn(bad_db) as conn:
@@ -613,7 +617,7 @@ class TestP0P1CoreCLIParityLintBatchingAndTilde:
         assert issue["table"] == "schema"
         assert issue["field"] == "user_version"
         assert issue["code"] == "schema_version_outdated"
-        assert "1200" in issue["message"] and "1300" in issue["message"]
+        assert "1200" in issue["message"] and "1400" in issue["message"]
 
         # Read-only agy-lint must leave v12 DB untouched
         with sqlite3.connect(str(v12_db)) as conn:
@@ -851,8 +855,24 @@ struct ObsHardeningProbe {{
             )
             conn.commit()
 
-        pruned = run_cli_json(["obs-prune", "--db", str(db_path)], db_path=db_path)
-        assert pruned["retention_days"] == {"ui": 30, "perf": 30, "audio": 180, "capture": 180, "sessions": 180}
+        # Bare obs-prune has NO TTL by default and deletes 0 rows
+        bare = run_cli_json(["obs-prune", "--db", str(db_path)], db_path=db_path)
+        assert bare["total_deleted"] == 0
+        assert all(v is None for v in bare["retention_days"].values())
+
+        # Zero-day guard must also never wipe rows
+        zero_res = run_cli_json(
+            ["obs-prune", "--db", str(db_path), "--ui-days", "0", "--session-days", "0", "--max-ui-rows", "0"],
+            db_path=db_path,
+        )
+        assert zero_res["total_deleted"] == 0
+
+        # Explicit opt-in retention prunes only unreferenced old sessions and preserves referenced ones
+        pruned = run_cli_json(
+            ["obs-prune", "--db", str(db_path), "--ui-days", "30", "--session-days", "180"],
+            db_path=db_path,
+        )
+        assert pruned["retention_days"]["ui"] == 30 and pruned["retention_days"]["sessions"] == 180
         assert pruned["sessions_deleted"] == 1
         assert pruned["incremental_vacuum_ran"] is True
 
