@@ -1653,8 +1653,6 @@ class TestClipsStage1UIPolishContracts:
 
         for tok in (
             "private func sprintContextChips(for item: SprintQueueItem)",
-            "private var promptingShortcutLegend: some View",
-            "private var revealedShortcutLegend: some View",
             "private func outcomeSummary(for item: SprintQueueItem, transition: RecallTransitionResult)",
             "minHeight: 340, alignment: .topLeading",
             "sprintInlineError",
@@ -1664,6 +1662,8 @@ class TestClipsStage1UIPolishContracts:
             "prefs.matches(.editNote, event: event)",
         ):
             assert tok in sprint_src
+        for forbidden_legend in ("shortcutLegend", "promptingShortcutLegend", "revealedShortcutLegend"):
+            assert forbidden_legend not in sprint_src
 
         for tok in (
             "private struct ClipsEmptyStateView: View",

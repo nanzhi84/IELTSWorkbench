@@ -458,13 +458,6 @@ struct ClipConsolidationSprintView: View {
         }
     }
 
-    private func shortcutLegend(_ parts: [String]) -> some View {
-        Text(parts.joined(separator: " · "))
-            .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
-            .lineLimit(1).truncationMode(.tail)
-            .frame(maxWidth: .infinity, minHeight: DS.Font.lh20, alignment: .leading)
-    }
-
     private func promptingStageBody(item: SprintQueueItem, clip: StudyClip, cache: SprintCardRenderCache) -> some View {
         let isPlaying = speechPlayer.isPlaying(key: "sprint-prompt:\(clip.id)")
         let hasCues = !cache.maskedMeaning.isEmpty || !cache.maskedNote.isEmpty
@@ -539,10 +532,7 @@ struct ClipConsolidationSprintView: View {
                     )
                     .focused($isAnswerFieldFocused)
                 }
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    promptingActionRow(isPlaying: isPlaying, canSpeak: canSpeak, isRevealed: isStageRevealed)
-                    promptingShortcutLegend
-                }
+                promptingActionRow(isPlaying: isPlaying, canSpeak: canSpeak, isRevealed: isStageRevealed)
             }
         }
     }
@@ -646,16 +636,6 @@ struct ClipConsolidationSprintView: View {
             }
             .obsControlId((typing && hasTyped) ? "clips_sprint_check_typing" : "clips_sprint_reveal")
         }
-    }
-
-    private var promptingShortcutLegend: some View {
-        let typing = activeMode.requiresTyping
-        let hintKey = ClipsShortcutText.key(for: .showHint, whileTyping: typing)
-        let replayKey = ClipsShortcutText.key(for: .replayAudio, whileTyping: typing)
-        let revealKey = ClipsShortcutText.key(for: .revealAnswer, whileTyping: typing)
-        return shortcutLegend(typing
-            ? ["\(ClipsShortcutText.key(for: .confirmOrAdvance)) 校验", "\(hintKey) 提示", "\(replayKey) 朗读", "\(revealKey) 揭晓"]
-            : ["\(revealKey) 揭晓", "\(hintKey) 提示", "\(replayKey) 朗读"])
     }
 
     private func outcomeSummary(for item: SprintQueueItem, transition: RecallTransitionResult) -> (icon: ReiconName, text: String, accented: Bool) {
@@ -762,11 +742,8 @@ struct ClipConsolidationSprintView: View {
                     }
                     .padding(.top, DS.Space.s6)
                 }
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    revealedActionRow(hasExistingNote: !trimmedNote.isEmpty, isStageRevealed: isStageRevealed)
-                    revealedShortcutLegend
-                }
-                .padding(.top, DS.Space.s6)
+                revealedActionRow(hasExistingNote: !trimmedNote.isEmpty, isStageRevealed: isStageRevealed)
+                    .padding(.top, DS.Space.s6)
             }
         }
     }
@@ -871,16 +848,6 @@ struct ClipConsolidationSprintView: View {
                 .obsControlId(isLast ? "clips_sprint_finish" : "clips_sprint_next")
             }
         }
-    }
-
-    private var revealedShortcutLegend: some View {
-        let missedKey = ClipsShortcutText.key(for: .recallMissed)
-        let replayKey = ClipsShortcutText.key(for: .replayAudio)
-        let nextLabel = "\(ClipsShortcutText.key(for: .confirmOrAdvance)) \(currentIndex >= queueItems.count - 1 ? "完成" : "下一题")"
-        if !card.hasJudged {
-            return shortcutLegend(["\(missedKey) 没想起", "\(ClipsShortcutText.key(for: .recallPassed)) 记住了", "\(replayKey) 朗读"])
-        }
-        return shortcutLegend(card.passed ? [nextLabel, "\(missedKey) 改判重练", "\(replayKey) 朗读"] : [nextLabel, "\(replayKey) 朗读"])
     }
 
     private var summaryStage: some View {
