@@ -329,29 +329,32 @@ public struct ReviewView: View {
             readingStore.selectedId = id
             partFocusRequests[.reading] = partFocus
         case .writing:
-            writingStore.selectedId = id
-            writingDetailFailedId = nil
-            if writingStore.contains(id) {
-                if let cached = writingDetailCache.getAndPromote(id) {
-                    taskGates["detail-writing"]?.cancel()
-                    loadedWritingSubmission = cached
-                } else if loadedWritingSubmission?.id != id {
-                    loadWritingDetailAsync(for: id)
-                }
-            }
+            selectSubjectiveRecord(
+                id, store: $writingStore, cache: $writingDetailCache, loaded: $loadedWritingSubmission,
+                failedId: $writingDetailFailedId, gateKey: "detail-writing", loadDetail: { loadWritingDetailAsync(for: $0) }
+            )
         case .speaking:
-            speakingStore.selectedId = id
-            speakingDetailFailedId = nil
-            if speakingStore.contains(id) {
-                if let cached = speakingDetailCache.getAndPromote(id) {
-                    taskGates["detail-speaking"]?.cancel()
-                    loadedSpeakingSession = cached
-                } else if loadedSpeakingSession?.id != id {
-                    loadSpeakingDetailAsync(for: id)
-                }
-            }
+            selectSubjectiveRecord(
+                id, store: $speakingStore, cache: $speakingDetailCache, loaded: $loadedSpeakingSession,
+                failedId: $speakingDetailFailedId, gateKey: "detail-speaking", loadDetail: { loadSpeakingDetailAsync(for: $0) }
+            )
         }
         rebuildCachedMenuNodes(for: segment)
+    }
+
+    private func selectSubjectiveRecord<Summary: Identifiable, Detail: Identifiable & Sendable>(
+        _ id: Int64, store: Binding<SegmentRecordStore<Summary>>, cache: Binding<ReviewDetailCache<Detail>>,
+        loaded: Binding<Detail?>, failedId: Binding<Int64?>, gateKey: String, loadDetail: (Int64) -> Void
+    ) where Summary.ID == Int64, Detail.ID == Int64 {
+        store.wrappedValue.selectedId = id
+        failedId.wrappedValue = nil
+        guard store.wrappedValue.contains(id) else { return }
+        if let cached = cache.wrappedValue.getAndPromote(id) {
+            taskGates[gateKey]?.cancel()
+            loaded.wrappedValue = cached
+        } else if loaded.wrappedValue?.id != id {
+            loadDetail(id)
+        }
     }
 
     public var body: some View {
@@ -848,57 +851,55 @@ public struct ReviewView: View {
                 )
             }
             mountedSegment(.writing, in: mounted) { segActive in
-                if let selectedSummary = writingStore.selected {
-                    if writingDetailFailedId == selectedSummary.id {
-                        DSEmptyState("加载作文详情失败", actionTitle: "重试") {
-                            loadWritingDetailAsync(for: selectedSummary.id, forceReload: true)
-                        }
-                    } else if let submission = writingDetailCache[selectedSummary.id] ?? loadedWritingSubmission {
-                        WritingReviewView(
-                            submission: submission, databaseManager: databaseManager,
-                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
-                            observabilityRecorder: observabilityRecorder,
-                            onDataChanged: handleWritingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
-                        )
-                    } else {
-                        DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                } else {
+                subjectiveSegmentContent(
+                    selectedId: writingStore.selected?.id, failedId: writingDetailFailedId,
+                    cache: writingDetailCache, loaded: loadedWritingSubmission, errorTitle: "加载作文详情失败",
+                    onRetry: { loadWritingDetailAsync(for: $0, forceReload: true) }
+                ) { submission in
                     WritingReviewView(
-                        submission: nil, databaseManager: databaseManager,
+                        submission: submission, databaseManager: databaseManager,
                         refreshToken: childRefreshToken, isActive: segActive, rightTabStore: writingRightTabBox.value,
                         observabilityRecorder: observabilityRecorder,
-                        onDataChanged: handleWritingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                        onDataChanged: { handleSubjectiveDataMutated(clearing: $writingDetailCache) },
+                        onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                     )
                 }
             }
             mountedSegment(.speaking, in: mounted) { segActive in
-                if let selectedSummary = speakingStore.selected {
-                    if speakingDetailFailedId == selectedSummary.id {
-                        DSEmptyState("加载口语详情失败", actionTitle: "重试") {
-                            loadSpeakingDetailAsync(for: selectedSummary.id, forceReload: true)
-                        }
-                    } else if let session = speakingDetailCache[selectedSummary.id] ?? loadedSpeakingSession {
-                        SpeakingReviewView(
-                            session: session, databaseManager: databaseManager,
-                            refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
-                            observabilityRecorder: observabilityRecorder,
-                            onDataChanged: handleSpeakingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
-                        )
-                    } else {
-                        DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                } else {
+                subjectiveSegmentContent(
+                    selectedId: speakingStore.selected?.id, failedId: speakingDetailFailedId,
+                    cache: speakingDetailCache, loaded: loadedSpeakingSession, errorTitle: "加载口语详情失败",
+                    onRetry: { loadSpeakingDetailAsync(for: $0, forceReload: true) }
+                ) { session in
                     SpeakingReviewView(
-                        session: nil, databaseManager: databaseManager,
+                        session: session, databaseManager: databaseManager,
                         refreshToken: childRefreshToken, isActive: segActive, rightTabStore: speakingRightTabBox.value,
                         observabilityRecorder: observabilityRecorder,
-                        onDataChanged: handleSpeakingDataMutated, onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
+                        onDataChanged: { handleSubjectiveDataMutated(clearing: $speakingDetailCache) },
+                        onClipSaved: handleClipSaved, onClipRemoved: handleClipRemoved, onShowNotice: onShowNotice
                     )
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private func subjectiveSegmentContent<Detail: Identifiable & Sendable, Content: View>(
+        selectedId: Int64?, failedId: Int64?, cache: ReviewDetailCache<Detail>, loaded: Detail?,
+        errorTitle: String, onRetry: @escaping (Int64) -> Void, @ViewBuilder content: (Detail?) -> Content
+    ) -> some View where Detail.ID == Int64 {
+        if let selectedId {
+            if failedId == selectedId {
+                DSEmptyState(errorTitle, actionTitle: "重试") { onRetry(selectedId) }
+            } else if let detail = cache[selectedId] ?? loaded {
+                content(detail)
+            } else {
+                DSLoadingState().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else {
+            content(nil)
+        }
     }
 
     @ViewBuilder
@@ -999,103 +1000,98 @@ public struct ReviewView: View {
             }
         case .writing:
             startSegmentLoad(.writing, fetch: { try db.fetchWritingSubmissionSummaries() }) {
-                applyLoadedRecords($0, to: &writingStore, segment: .writing)
-                rebuildCachedMenuNodes(for: .writing)
-                writingDetailCache.removeAll()
-                if let selectedId = writingStore.selected?.id {
-                    loadWritingDetailAsync(for: selectedId, forceReload: true)
-                } else {
-                    taskGates["detail-writing"]?.cancel()
-                    loadedWritingSubmission = nil
-                    writingDetailFailedId = nil
-                }
+                finishSubjectiveSegmentReload(
+                    $0, segment: .writing, store: $writingStore, cache: $writingDetailCache,
+                    loaded: $loadedWritingSubmission, failedId: $writingDetailFailedId,
+                    gateKey: "detail-writing", loadDetail: { loadWritingDetailAsync(for: $0, forceReload: true) }
+                )
             }
         case .speaking:
             startSegmentLoad(.speaking, fetch: { try db.fetchSpeakingSessionSummaries() }) {
-                applyLoadedRecords($0, to: &speakingStore, segment: .speaking)
-                rebuildCachedMenuNodes(for: .speaking)
-                speakingDetailCache.removeAll()
-                if let selectedId = speakingStore.selected?.id {
-                    loadSpeakingDetailAsync(for: selectedId, forceReload: true)
-                } else {
-                    taskGates["detail-speaking"]?.cancel()
-                    loadedSpeakingSession = nil
-                    speakingDetailFailedId = nil
-                }
+                finishSubjectiveSegmentReload(
+                    $0, segment: .speaking, store: $speakingStore, cache: $speakingDetailCache,
+                    loaded: $loadedSpeakingSession, failedId: $speakingDetailFailedId,
+                    gateKey: "detail-speaking", loadDetail: { loadSpeakingDetailAsync(for: $0, forceReload: true) }
+                )
             }
         }
     }
 
-    private func handleWritingDataMutated() {
-        writingDetailCache.removeAll()
+    private func finishSubjectiveSegmentReload<Summary: Identifiable, Detail: Identifiable & Sendable>(
+        _ fetched: [Summary], segment: ReviewSegment, store: Binding<SegmentRecordStore<Summary>>,
+        cache: Binding<ReviewDetailCache<Detail>>, loaded: Binding<Detail?>, failedId: Binding<Int64?>,
+        gateKey: String, loadDetail: (Int64) -> Void
+    ) where Summary.ID == Int64, Detail.ID == Int64 {
+        applyLoadedRecords(fetched, to: &store.wrappedValue, segment: segment)
+        rebuildCachedMenuNodes(for: segment)
+        cache.wrappedValue.removeAll()
+        if let selectedId = store.wrappedValue.selected?.id {
+            loadDetail(selectedId)
+        } else {
+            taskGates[gateKey]?.cancel()
+            loaded.wrappedValue = nil
+            failedId.wrappedValue = nil
+        }
+    }
+
+    private func handleSubjectiveDataMutated<Detail: Identifiable & Sendable>(
+        clearing cache: Binding<ReviewDetailCache<Detail>>
+    ) where Detail.ID == Int64 {
+        cache.wrappedValue.removeAll()
         onDataMutated()
     }
 
-    private func handleSpeakingDataMutated() {
-        speakingDetailCache.removeAll()
-        onDataMutated()
+    private func loadSubjectiveDetailAsync<Detail: Identifiable & Sendable>(
+        for targetId: Int64, forceReload: Bool, gate: ReviewTaskGate,
+        cache: Binding<ReviewDetailCache<Detail>>, loaded: Binding<Detail?>, failedId: Binding<Int64?>,
+        errorPrefix: String, isStillSelected: @escaping @MainActor () -> Bool,
+        fetch: @escaping @Sendable () throws -> Detail?
+    ) where Detail.ID == Int64 {
+        if !forceReload, let cached = cache.wrappedValue.getAndPromote(targetId) {
+            gate.cancel()
+            failedId.wrappedValue = nil
+            loaded.wrappedValue = cached
+            return
+        }
+        failedId.wrappedValue = nil
+        gate.run(work: fetch) { result in
+            guard isStillSelected() else { return }
+            switch result {
+            case .success(let detail):
+                if let detail {
+                    failedId.wrappedValue = nil
+                    cache.wrappedValue.insert(detail)
+                    loaded.wrappedValue = detail
+                } else {
+                    cache.wrappedValue.remove(id: targetId)
+                    if loaded.wrappedValue?.id == targetId { loaded.wrappedValue = nil }
+                    failedId.wrappedValue = targetId
+                }
+            case .failure(let error):
+                failedId.wrappedValue = targetId
+                onShowNotice?("\(errorPrefix)：\(error.localizedDescription)", .error)
+            }
+        }
     }
 
     private func loadWritingDetailAsync(for targetId: Int64, forceReload: Bool = false) {
-        if !forceReload, let cached = writingDetailCache.getAndPromote(targetId) {
-            taskGates["detail-writing"]?.cancel()
-            writingDetailFailedId = nil
-            loadedWritingSubmission = cached
-            return
-        }
         let db = databaseManager
-        writingDetailFailedId = nil
-        gate("detail-writing").run(work: {
-            try db.fetchWritingSubmission(id: targetId)
-        }) { result in
-            guard writingStore.selected?.id == targetId else { return }
-            switch result {
-            case .success(let submission):
-                if let submission {
-                    writingDetailFailedId = nil
-                    writingDetailCache.insert(submission)
-                    loadedWritingSubmission = submission
-                } else {
-                    writingDetailCache.remove(id: targetId)
-                    if loadedWritingSubmission?.id == targetId { loadedWritingSubmission = nil }
-                    writingDetailFailedId = targetId
-                }
-            case .failure(let error):
-                writingDetailFailedId = targetId
-                onShowNotice?("加载作文详情失败：\(error.localizedDescription)", .error)
-            }
-        }
+        loadSubjectiveDetailAsync(
+            for: targetId, forceReload: forceReload, gate: gate("detail-writing"),
+            cache: $writingDetailCache, loaded: $loadedWritingSubmission, failedId: $writingDetailFailedId,
+            errorPrefix: "加载作文详情失败", isStillSelected: { writingStore.selected?.id == targetId },
+            fetch: { try db.fetchWritingSubmission(id: targetId) }
+        )
     }
 
     private func loadSpeakingDetailAsync(for targetId: Int64, forceReload: Bool = false) {
-        if !forceReload, let cached = speakingDetailCache.getAndPromote(targetId) {
-            taskGates["detail-speaking"]?.cancel()
-            speakingDetailFailedId = nil
-            loadedSpeakingSession = cached
-            return
-        }
         let db = databaseManager
-        speakingDetailFailedId = nil
-        gate("detail-speaking").run(work: {
-            try db.fetchSpeakingSession(id: targetId)
-        }) { result in
-            guard speakingStore.selected?.id == targetId else { return }
-            switch result {
-            case .success(let session):
-                if let session {
-                    speakingDetailFailedId = nil
-                    speakingDetailCache.insert(session)
-                    loadedSpeakingSession = session
-                } else {
-                    speakingDetailCache.remove(id: targetId)
-                    if loadedSpeakingSession?.id == targetId { loadedSpeakingSession = nil }
-                    speakingDetailFailedId = targetId
-                }
-            case .failure(let error):
-                speakingDetailFailedId = targetId
-                onShowNotice?("加载口语详情失败：\(error.localizedDescription)", .error)
-            }
-        }
+        loadSubjectiveDetailAsync(
+            for: targetId, forceReload: forceReload, gate: gate("detail-speaking"),
+            cache: $speakingDetailCache, loaded: $loadedSpeakingSession, failedId: $speakingDetailFailedId,
+            errorPrefix: "加载口语详情失败", isStillSelected: { speakingStore.selected?.id == targetId },
+            fetch: { try db.fetchSpeakingSession(id: targetId) }
+        )
     }
 
     private func gate(_ key: String) -> ReviewTaskGate {
