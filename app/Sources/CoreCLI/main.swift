@@ -124,7 +124,6 @@ private struct JSONInput {
 private struct CLIExecutionContext {
     var subcommand: String = "<missing>"
     var startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
-    var writableDB: DatabaseManager? = nil
     var failureRecorded: Bool = false
 
     func elapsedMs() -> Int {
@@ -135,7 +134,6 @@ private struct CLIExecutionContext {
     mutating func reset() {
         subcommand = "<missing>"
         startNs = DispatchTime.now().uptimeNanoseconds
-        writableDB = nil
         failureRecorded = false
     }
 }
@@ -183,11 +181,7 @@ private struct CLIFlags {
     func str(_ key: String) -> String? { values[key] }
     func flag(_ key: String) -> Bool { bools.contains(key) }
     func openDB(readOnly: Bool = false, fallbackPath: String? = nil) throws -> DatabaseManager {
-        let db = try DatabaseManager(path: expandOptionalPath(str("db") ?? fallbackPath), readOnly: readOnly)
-        if !readOnly && !db.isReadOnly {
-            cliContext.writableDB = db
-        }
-        return db
+        try DatabaseManager(path: expandOptionalPath(str("db") ?? fallbackPath), readOnly: readOnly)
     }
     func enumFlag<E: RawRepresentable & CaseIterable>(_ key: String, as _: E.Type) throws -> String? where E.RawValue == String {
         guard let raw = values[key] else { return nil }
@@ -928,8 +922,7 @@ private func parseReviewDrillSyncTarget(input: JSONInput, flags: CLIFlags) throw
 
 private func persistCLIObsEvent(
     db: DatabaseManager, type: ObsUIEventType, entityType: String, entityId: String?,
-    durationMs: Int, meta: [String: JSONVal], warningLabel: String,
-    source: String = "native", surface: String = "", controlId: String = ""
+    durationMs: Int, meta: [String: JSONVal], warningLabel: String
 ) {
     guard !db.isReadOnly else { return }
     let metaJSON: String?
@@ -944,8 +937,7 @@ private func persistCLIObsEvent(
     let event = ObsUIEventDraft(
         sessionId: "cli-\(UUID().uuidString.lowercased())", ts: ObsTimestamp.nowISO8601(),
         rawEventType: type.rawValue, entityType: entityType, entityId: entityId,
-        durationMs: max(0, durationMs), metaJSON: metaJSON,
-        source: source, surface: surface, controlId: controlId
+        durationMs: max(0, durationMs), metaJSON: metaJSON
     )
     do { _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [event])) }
     catch {
@@ -970,44 +962,32 @@ private func classifyCLIError(_ error: Error) -> (category: ObsErrorCategory, er
     return (.unknown, String(describing: type(of: error)))
 }
 
-private func recordCLIFailure(
-    db: DatabaseManager?,
+private func logCLIFailure(
     subcommand: String,
     category: ObsErrorCategory,
     errorType: String,
     errorMessage: String,
-    entityType: String = "cli",
-    entityId: String? = nil,
     durationMs: Int,
     targetType: String? = nil,
     recordId: Int64? = nil,
     alignmentErrorCount: Int? = nil
 ) {
-    let safeSubcommand = ObsCLIFailureTelemetry.sanitizeSummary(subcommand, maxLength: 128)
-    let safeErrorType = ObsCLIFailureTelemetry.sanitizeSummary(errorType, maxLength: 128)
-    let safeSummary = ObsCLIFailureTelemetry.sanitizeSummary(errorMessage, maxLength: 512)
+    let safeSubcommand = ObsSanitizer.sanitizeText(subcommand, maxLength: 128)
+    let safeErrorType = ObsSanitizer.sanitizeText(errorType, maxLength: 128)
+    let safeSummary = ObsSanitizer.sanitizeText(errorMessage, maxLength: 512)
     let clampedDurationMs = max(0, durationMs)
-    ObsLog.cli.error(
-        "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
-    )
-    guard let db, !db.isReadOnly else { return }
-    var meta: [String: JSONVal] = [
-        "category": j(category.rawValue),
-        "source": j("cli"),
-        "subcommand": j(safeSubcommand),
-        "error_type": j(safeErrorType),
-        "error_summary": j(safeSummary),
-    ]
     if let targetType, !targetType.isEmpty {
-        meta["target_type"] = j(ObsCLIFailureTelemetry.sanitizeSummary(targetType, maxLength: 128))
+        let safeTargetType = ObsSanitizer.sanitizeText(targetType, maxLength: 128)
+        let recordLabel = recordId.map(String.init) ?? "none"
+        let alignmentCount = max(0, alignmentErrorCount ?? 0)
+        ObsLog.cli.error(
+            "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) target=\(safeTargetType, privacy: .public)#\(recordLabel, privacy: .public) alignment_errors=\(alignmentCount) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
+        )
+    } else {
+        ObsLog.cli.error(
+            "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
+        )
     }
-    if let recordId { meta["record_id"] = j(recordId) }
-    if let alignmentErrorCount { meta["alignment_error_count"] = j(max(0, alignmentErrorCount)) }
-    persistCLIObsEvent(
-        db: db, type: .uiError, entityType: entityType, entityId: entityId ?? safeSubcommand,
-        durationMs: clampedDurationMs, meta: meta, warningLabel: "cli_ui_error",
-        source: "cli", surface: "cli", controlId: safeSubcommand
-    )
 }
 
 private func recordDrillSyncTelemetry(
@@ -1040,7 +1020,6 @@ private func executeStrictDrillOp<T>(
     } catch {
         let endNs = DispatchTime.now().uptimeNanoseconds
         let durationMs = Int((endNs >= startNs ? (endNs - startNs) : 0) / 1_000_000)
-        let targetTable = targetTableName(for: target.targetType)
         var alignmentErrors: [String] = []
         if strict {
             do {
@@ -1053,10 +1032,10 @@ private func executeStrictDrillOp<T>(
             }
             if !alignmentErrors.isEmpty {
                 let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
-                recordCLIFailure(
-                    db: db, subcommand: sourceCommand, category: .validation, errorType: "strict_alignment_failed",
-                    errorMessage: msg, entityType: targetTable, entityId: String(target.recordId),
-                    durationMs: durationMs, targetType: target.targetType, recordId: target.recordId,
+                logCLIFailure(
+                    subcommand: sourceCommand, category: .validation, errorType: "strict_alignment_failed",
+                    errorMessage: msg, durationMs: durationMs,
+                    targetType: target.targetType, recordId: target.recordId,
                     alignmentErrorCount: alignmentErrors.count
                 )
                 cliContext.failureRecorded = true
@@ -1065,10 +1044,10 @@ private func executeStrictDrillOp<T>(
         }
         let msg = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
         let (category, errorType) = classifyCLIError(error)
-        recordCLIFailure(
-            db: db, subcommand: sourceCommand, category: category, errorType: errorType,
-            errorMessage: msg, entityType: targetTable, entityId: String(target.recordId),
-            durationMs: durationMs, targetType: target.targetType, recordId: target.recordId,
+        logCLIFailure(
+            subcommand: sourceCommand, category: category, errorType: errorType,
+            errorMessage: msg, durationMs: durationMs,
+            targetType: target.targetType, recordId: target.recordId,
             alignmentErrorCount: alignmentErrors.count
         )
         cliContext.failureRecorded = true
@@ -2704,16 +2683,11 @@ private func exitWithStderrError(
     alignmentErrorCount: Int? = nil
 ) -> Never {
     if !cliContext.failureRecorded {
-        let entityType = targetType.map(targetTableName(for:)) ?? "cli"
-        let entityId = recordId.map(String.init) ?? cliContext.subcommand
-        recordCLIFailure(
-            db: cliContext.writableDB,
+        logCLIFailure(
             subcommand: cliContext.subcommand,
             category: category,
             errorType: errorType,
             errorMessage: fallback,
-            entityType: entityType,
-            entityId: entityId,
             durationMs: cliContext.elapsedMs(),
             targetType: targetType,
             recordId: recordId,
