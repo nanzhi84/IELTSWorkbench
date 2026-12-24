@@ -48,13 +48,17 @@ public enum ObsSanitizer {
         [.caseInsensitive]
     )
 
+    private static let relativeURLInTextRegex = DataDomainUtil.rx(
+        #"(?:^|(?<=[\s"'(\[{=]))(?:/[^\s"'<>)\]}?#]*|[A-Za-z0-9._~/-]*)[?#][^\s"'<>)\]}]+"#
+    )
+
     private static let bearerTokenRegex = DataDomainUtil.rx(
         #"\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}"#,
         [.caseInsensitive]
     )
 
     private static let kvSecretRegex = DataDomainUtil.rx(
-        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
+        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]&#]+)"#
     )
 
     private static let emailRegex = DataDomainUtil.rx(
@@ -123,17 +127,17 @@ public enum ObsSanitizer {
         }
         if var comps = URLComponents(string: trimmed) {
             var changed = false
-            if comps.user != nil {
+            if let user = comps.user, user != redactedPlaceholder {
                 comps.user = redactedPlaceholder
                 changed = true
             }
-            if comps.password != nil {
+            if let password = comps.password, password != redactedPlaceholder {
                 comps.password = redactedPlaceholder
                 changed = true
             }
             if var items = comps.queryItems, !items.isEmpty {
                 for idx in items.indices {
-                    if isSensitiveParameterName(items[idx].name) {
+                    if isSensitiveParameterName(items[idx].name), items[idx].value != redactedPlaceholder {
                         items[idx].value = redactedPlaceholder
                         changed = true
                     }
@@ -154,22 +158,31 @@ public enum ObsSanitizer {
         return DataDomainUtil.replaceMatches(rx, in: trimmed, with: "$1=\(redactedPlaceholder)")
     }
 
+    private static func sanitizeURLMatches(using regex: NSRegularExpression?, in text: String) -> String {
+        guard let regex else { return text }
+        let matches = DataDomainUtil.matches(regex, in: text)
+        guard !matches.isEmpty else { return text }
+        var mutable = text as NSString
+        var changed = false
+        for match in matches.reversed() {
+            let rawURL = mutable.substring(with: match.range)
+            let cleanURL = sanitizeURL(rawURL)
+            if cleanURL != rawURL {
+                mutable = mutable.replacingCharacters(in: match.range, with: cleanURL) as NSString
+                changed = true
+            }
+        }
+        return changed ? (mutable as String) : text
+    }
+
     public static func sanitizeText(_ text: String, maxLength: Int = 512) -> String {
         guard !text.isEmpty else { return "" }
         var out = text
-        if let urlRx = urlInTextRegex {
-            let matches = DataDomainUtil.matches(urlRx, in: out)
-            if !matches.isEmpty {
-                var mutable = out as NSString
-                for match in matches.reversed() {
-                    let rawURL = mutable.substring(with: match.range)
-                    let cleanURL = sanitizeURL(rawURL)
-                    if cleanURL != rawURL {
-                        mutable = mutable.replacingCharacters(in: match.range, with: cleanURL) as NSString
-                    }
-                }
-                out = mutable as String
-            }
+        if out.contains("://") {
+            out = sanitizeURLMatches(using: urlInTextRegex, in: out)
+        }
+        if out.contains("?") || out.contains("#") {
+            out = sanitizeURLMatches(using: relativeURLInTextRegex, in: out)
         }
         out = DataDomainUtil.replaceMatches(bearerTokenRegex, in: out, with: "$1 \(redactedPlaceholder)")
         out = DataDomainUtil.replaceMatches(kvSecretRegex, in: out, with: "$1$2\(redactedPlaceholder)")
@@ -204,16 +217,99 @@ public enum ObsSanitizer {
         for (k, v) in meta {
             let lower = k.lowercased()
             let replacement: String
-            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") { replacement = sanitizeURL(v) }
+            if isURLMetaKey(lower) { replacement = sanitizeURL(v) }
             else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
-            else if lower.contains("error") || lower.contains("detail") || lower.contains("message") { replacement = sanitizeText(v, maxLength: 512) }
-            else { continue }
+            else { replacement = sanitizeText(v, maxLength: 512) }
             if replacement != v {
                 if out == nil { out = meta }
                 out?[k] = replacement
             }
         }
         return out ?? meta
+    }
+
+    private static func isURLMetaKey(_ lowerKey: String) -> Bool {
+        lowerKey == "url" || lowerKey == "source_url" || lowerKey.hasSuffix("_url")
+    }
+
+    private static func sanitizeJSONDictionary(_ dict: [String: Any]) -> [String: Any] {
+        var out = dict
+        for (k, v) in dict {
+            let lower = k.lowercased()
+            if isURLMetaKey(lower), let str = v as? String {
+                let replacement = sanitizeURL(str)
+                if replacement != str {
+                    out[k] = replacement
+                }
+            } else if isSensitiveParameterName(k) {
+                if (v as? String) != redactedPlaceholder {
+                    out[k] = redactedPlaceholder
+                }
+            } else if let str = v as? String {
+                let replacement = sanitizeText(str, maxLength: 512)
+                if replacement != str {
+                    out[k] = replacement
+                }
+            } else if let nestedDict = v as? [String: Any] {
+                out[k] = sanitizeJSONDictionary(nestedDict)
+            } else if let nestedArray = v as? [Any] {
+                out[k] = sanitizeJSONArray(nestedArray, keyLower: lower)
+            }
+        }
+        return out
+    }
+
+    private static func sanitizeJSONArray(_ array: [Any], keyLower: String) -> [Any] {
+        let treatAsURL = isURLMetaKey(keyLower) || keyLower == "urls" || keyLower.hasSuffix("_urls")
+        return array.map { elem in
+            if let str = elem as? String {
+                return treatAsURL ? sanitizeURL(str) : sanitizeText(str, maxLength: 512)
+            } else if let nestedDict = elem as? [String: Any] {
+                return sanitizeJSONDictionary(nestedDict)
+            } else if let nestedArray = elem as? [Any] {
+                return sanitizeJSONArray(nestedArray, keyLower: keyLower)
+            }
+            return elem
+        }
+    }
+
+    public static func sanitizeMetaJSON(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = DataDomainUtil.trimWS(raw)
+        guard !trimmed.isEmpty, trimmed != "{}" else { return nil }
+        if trimmed.first == "{", trimmed.last == "}",
+           DataDomainUtil.trimWS(String(trimmed.dropFirst().dropLast())).isEmpty
+        {
+            return nil
+        }
+        if let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data)
+        {
+            if let dict = parsed as? [String: Any] {
+                guard !dict.isEmpty else { return nil }
+                let sanitized = sanitizeJSONDictionary(dict)
+                if JSONSerialization.isValidJSONObject(sanitized),
+                   let compact = try? JSONSerialization.data(
+                       withJSONObject: sanitized, options: [.sortedKeys, .withoutEscapingSlashes]
+                   ),
+                   let encoded = String(data: compact, encoding: .utf8)
+                {
+                    return encoded
+                }
+            } else if let array = parsed as? [Any] {
+                let sanitized = sanitizeJSONArray(array, keyLower: "")
+                if JSONSerialization.isValidJSONObject(sanitized),
+                   let compact = try? JSONSerialization.data(
+                       withJSONObject: sanitized, options: [.sortedKeys, .withoutEscapingSlashes]
+                   ),
+                   let encoded = String(data: compact, encoding: .utf8)
+                {
+                    return encoded
+                }
+            }
+        }
+        let fallback = sanitizeText(trimmed, maxLength: 512)
+        return fallback.isEmpty ? nil : fallback
     }
 }
 
@@ -281,11 +377,7 @@ public enum ObsCompactJSON {
     }
 
     public static func normalizeOptionalMetaJSON(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let t = DataDomainUtil.trimWS(raw)
-        guard !t.isEmpty, t != "{}" else { return nil }
-        if t.first == "{", t.last == "}", DataDomainUtil.trimWS(String(t.dropFirst().dropLast())).isEmpty { return nil }
-        return t
+        ObsSanitizer.sanitizeMetaJSON(raw)
     }
 
     public static func redundantUIEventMetaKeys(for eventType: String) -> Set<String> {
@@ -970,7 +1062,7 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let rawCaptureId: Int64?
     public let qualityJSON, anomaliesJSON: String?
     public let richnessBefore, richnessAfter: Int?
-    public let metaJSON: String?
+    public var metaJSON: String?
     public let savedLogID: Int64?
     public let targetTable, attemptGroupID, parseSource: String?
 
@@ -998,7 +1090,7 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let sampleKind, metricName: String
     public let value: Double
     public let unit: String
-    public let metaJSON: String?
+    public var metaJSON: String?
 
     public init(
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,
