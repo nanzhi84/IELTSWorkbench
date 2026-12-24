@@ -1505,7 +1505,7 @@ extension DatabaseManager {
         guard let trimmedTrace = DataDomainUtil.nonEmpty(traceID) else {
             throw DatabaseError.invalidData("trace_id must not be empty.")
         }
-        let clampedLimit = max(1, min(limit, 2000)), pattern = "%\"trace_id\":\"\(trimmedTrace)\"%"
+        let clampedLimit = max(1, min(limit, 2000))
         return try performRead { conn in
             var entries: [ObsTraceEntry] = []
             try conn.forEachRow(
@@ -1523,8 +1523,8 @@ extension DatabaseManager {
                 ))
             }
             try conn.forEachRow(
-                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
-                pattern, clampedLimit, cacheable: false
+                "SELECT session_id, ts, sample_kind, metric_name, value, unit, meta_json FROM obs_perf_samples WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
             ) { r in
                 let metaRaw = r.optStr(6)
                 guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
@@ -1537,8 +1537,8 @@ extension DatabaseManager {
                 ))
             }
             try conn.forEachRow(
-                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json FROM obs_capture_runs WHERE meta_json LIKE ? ORDER BY ts ASC, id ASC LIMIT ?;",
-                pattern, clampedLimit, cacheable: false
+                "SELECT session_id, ts, run_id, page_kind, outcome, parse_ms, media_ms, db_ms, meta_json FROM obs_capture_runs WHERE json_valid(meta_json) AND json_extract(meta_json, '$.trace_id') = ? ORDER BY ts ASC, id ASC LIMIT ?;",
+                trimmedTrace, clampedLimit, cacheable: false
             ) { r in
                 let metaRaw = r.optStr(8)
                 guard let meta = ObsMetaDict(metaRaw), meta.str("trace_id") == trimmedTrace else { return }
