@@ -901,8 +901,14 @@ class TestV5MaterialsGroupsListeningAndMerge:
     def test_media_downloader_host_allowlist_and_magic_byte_validation(self) -> None:
         for url, expected in [
             ("https://chuguo-cos.koocdn.com/ielts/p1.mp3", True),
+            ("https://daxue-oss.koocdn.com/upload/ti/chart.png", True),
             ("https://uploadimg.koolearn.com/chart.png", True),
-            ("https://ielts-12500.cos.ap-beijing.myqcloud.com/a.m4a", True),
+            ("https://cdn.xdf.cn/ielts/p1.mp3", True),
+            ("https://untrusted-bucket.oss-cn-hangzhou.aliyuncs.com/marker.png", False),
+            ("https://untrusted-bucket-99999.cos.ap-shanghai.myqcloud.com/a.m4a", False),
+            ("https://ielts-12500.cos.ap-beijing.myqcloud.com/a.m4a", False),
+            ("https://untrusted.qcloud.com/a.mp3", False),
+            ("https://untrusted.qcloudcdn.com/a.mp3", False),
             ("http://chuguo-cos.koocdn.com/ielts/p1.mp3", False),
             ("https://evil-koocdn.com/ielts/p1.mp3", False),
             ("https://example.com/p1.mp3", False),

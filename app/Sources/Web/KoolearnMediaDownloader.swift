@@ -13,8 +13,11 @@ public enum KoolearnMediaDownloader {
     private static let transientRetryDelayNs: UInt64 = 450_000_000
     private static let allowedHostSuffixes = [
         "koocdn.com", "koolearn.com", "xdf.cn",
-        "myqcloud.com", "qcloud.com", "qcloudcdn.com", "aliyuncs.com",
     ]
+    /// Verified Koolearn-owned cloud storage bucket hostnames (e.g. exact Tencent COS / Alibaba OSS hosts).
+    /// Bare multi-tenant cloud suffixes (`myqcloud.com`, `qcloud.com`, `qcloudcdn.com`, `aliyuncs.com`)
+    /// must not be added to `allowedHostSuffixes`; add verified exact hostnames here if surfaced via `host_not_allowed` logs.
+    private static let allowedCloudStorageHosts: Set<String> = []
     private static let logger = ObsLog.logger(category: "KoolearnMediaDownloader")
     private static let singleFlight = SingleFlightMediaCoordinator()
     private static let observabilityBox = WeakObservabilityBox()
@@ -138,10 +141,18 @@ public enum KoolearnMediaDownloader {
 
     public static func isAllowedMediaURL(_ url: URL) -> Bool { url.scheme?.lowercased() == "https" && isAllowedHost(url.host) }
 
+    private static func isAllowedCloudStorageHost(_ host: String) -> Bool {
+        allowedCloudStorageHosts.contains(host)
+    }
+
     private static func isAllowedHost(_ rawHost: String?) -> Bool {
         guard var host = rawHost?.webLowerTrimmed, !host.isEmpty else { return false }
         while host.hasSuffix(".") { host.removeLast() }
-        return allowedHostSuffixes.contains { host == $0 || host.hasSuffix("." + $0) }
+        guard !host.isEmpty else { return false }
+        if allowedHostSuffixes.contains(where: { host == $0 || host.hasSuffix("." + $0) }) {
+            return true
+        }
+        return isAllowedCloudStorageHost(host)
     }
 
     public static func normalizedDownloadURL(from raw: String, sourceUrl: String = "") -> URL? {
@@ -1266,11 +1277,13 @@ public enum KoolearnMediaDownloader {
         }
     }
 
-    private static func resolveReferer(from sourceUrl: String) -> String {
+    public static func resolveReferer(from sourceUrl: String) -> String {
         let trimmed = sourceUrl.webTrimmed
         guard !trimmed.isEmpty, let url = URL(string: trimmed), url.scheme?.lowercased() == "https",
-              WebSharedJSON.isKoolearnHost(url.host) else { return "https://liuxue.koolearn.com/" }
-        return url.absoluteString
+              let host = url.host?.webLowerTrimmed, !host.isEmpty,
+              WebSharedJSON.isKoolearnHost(host) else { return "https://liuxue.koolearn.com/" }
+        let portSuffix = url.port.flatMap { $0 == 443 ? nil : ":\($0)" } ?? ""
+        return "https://\(host)\(portSuffix)/"
     }
 
     private static func normalizedHTTPSURL(from raw: String, sourceUrl: String = "") -> URL? {
