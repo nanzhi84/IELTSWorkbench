@@ -279,50 +279,107 @@ public struct AttachmentStore: Sendable {
         )
     }
 
-    private func persistStreamedTempFile(
-        tempFileURL: URL, hashPrefix: String, expectedSize: Int64, kind: AttachmentKind,
-        preferredExtension: String?, remoteURLKey: String?, now: Date
-    ) throws -> String {
+    private struct PreparedAttachmentTarget {
+        let relPath: String
+        let targetDir: URL
+        let targetURL: URL
+    }
+
+    private func prepareAttachmentTarget(
+        hashPrefix: String,
+        kind: AttachmentKind,
+        preferredExtension: String?,
+        cleanupOnDirectoryError tempFileURL: URL? = nil,
+        fileManager fm: FileManager = .default
+    ) throws -> PreparedAttachmentTarget {
         let ext = Self.sanitizeExtension(preferredExtension, fallback: kind.defaultExtension)
         let relPath = "attachments/\(kind.subdirectoryName)/\(hashPrefix).\(ext)"
         let targetDir = directoryURL(for: kind)
         let targetURL = targetDir.appendingPathComponent("\(hashPrefix).\(ext)", isDirectory: false)
-        let fm = FileManager.default
-        do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
-        catch {
-            try? fm.removeItem(at: tempFileURL)
+        do {
+            try fm.createDirectory(at: targetDir, withIntermediateDirectories: true)
+        } catch {
+            if let tempFileURL { try? fm.removeItem(at: tempFileURL) }
             ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
         }
+        return PreparedAttachmentTarget(relPath: relPath, targetDir: targetDir, targetURL: targetURL)
+    }
 
-        func touchAndRecordUnlocked() throws {
-            if Darwin.utimes(targetURL.path, nil) != 0 {
-                do {
-                    try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path)
-                } catch {
-                    ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
+    private func touchAndRecordUnlocked(
+        targetURL: URL,
+        relPath: String,
+        remoteURLKey: String?,
+        now: Date,
+        fileManager fm: FileManager = .default
+    ) throws {
+        if Darwin.utimes(targetURL.path, nil) != 0 {
+            do {
+                try fm.setAttributes([.modificationDate: now], ofItemAtPath: targetURL.path)
+            } catch {
+                ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             }
-            if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath, now: now) }
         }
+        if let remoteURLKey {
+            try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath, now: now)
+        }
+    }
 
+    private func commitTempFile(
+        _ tempFileURL: URL,
+        to target: PreparedAttachmentTarget,
+        expectedSize: Int64,
+        remoteURLKey: String?,
+        now: Date,
+        failureAction: String,
+        fileManager fm: FileManager = .default,
+        stageTempFile: (URL) throws -> Void = { _ in },
+        placeFile: (URL, URL, Int64?, FileManager) throws -> Void
+    ) throws -> String {
         do {
+            try stageTempFile(tempFileURL)
             try withMediaIndexLock(createDirectory: true) {
-                if Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
-                    try? fm.removeItem(at: tempFileURL)
-                } else {
-                    try Self.atomicRenameOrReplace(tempFileURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
-                }
-                try touchAndRecordUnlocked()
+                try placeFile(tempFileURL, target.targetURL, expectedSize, fm)
+                try touchAndRecordUnlocked(
+                    targetURL: target.targetURL,
+                    relPath: target.relPath,
+                    remoteURLKey: remoteURLKey,
+                    now: now,
+                    fileManager: fm
+                )
             }
-            invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
-            return relPath
+            invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path, relativePath: target.relPath)
+            return target.relPath
         } catch {
             try? fm.removeItem(at: tempFileURL)
-            ObsLog.attachments.error("Failed committing streamed attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            ObsLog.attachments.error("Failed \(failureAction, privacy: .public) \(target.targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
             throw (error as? AttachmentStoreError)
-                ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
+                ?? AttachmentStoreError.writeFailed(path: target.targetURL.path, underlying: error.localizedDescription)
         }
+    }
+
+    private func persistStreamedTempFile(
+        tempFileURL: URL, hashPrefix: String, expectedSize: Int64, kind: AttachmentKind,
+        preferredExtension: String?, remoteURLKey: String?, now: Date
+    ) throws -> String {
+        let fm = FileManager.default
+        let target = try prepareAttachmentTarget(
+            hashPrefix: hashPrefix,
+            kind: kind,
+            preferredExtension: preferredExtension,
+            cleanupOnDirectoryError: tempFileURL,
+            fileManager: fm
+        )
+        return try commitTempFile(
+            tempFileURL,
+            to: target,
+            expectedSize: expectedSize,
+            remoteURLKey: remoteURLKey,
+            now: now,
+            failureAction: "committing streamed attachment",
+            fileManager: fm,
+            placeFile: Self.atomicRenameOrReplace
+        )
     }
 
     @discardableResult
@@ -392,55 +449,45 @@ public struct AttachmentStore: Sendable {
         hashPrefix: String, expectedSize: Int64, kind: AttachmentKind,
         preferredExtension: String?, remoteURLKey: String?, stageTempFile: (URL) throws -> Void
     ) throws -> String {
-        let ext = Self.sanitizeExtension(preferredExtension, fallback: kind.defaultExtension)
-        let relPath = "attachments/\(kind.subdirectoryName)/\(hashPrefix).\(ext)"
-        let targetDir = directoryURL(for: kind)
-        let targetURL = targetDir.appendingPathComponent("\(hashPrefix).\(ext)", isDirectory: false)
         let fm = FileManager.default
-        do { try fm.createDirectory(at: targetDir, withIntermediateDirectories: true) }
-        catch {
-            ObsLog.attachments.error("Failed creating attachment directory \(targetDir.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw AttachmentStoreError.writeFailed(path: targetDir.path, underlying: error.localizedDescription)
-        }
+        let target = try prepareAttachmentTarget(
+            hashPrefix: hashPrefix,
+            kind: kind,
+            preferredExtension: preferredExtension,
+            fileManager: fm
+        )
+        let now = Date()
 
-        func touchAndRecordUnlocked() throws {
-            if Darwin.utimes(targetURL.path, nil) != 0 {
-                do {
-                    try fm.setAttributes([.modificationDate: Date()], ofItemAtPath: targetURL.path)
-                } catch {
-                    ObsLog.attachments.warning("Failed refreshing mtime for \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                }
-            }
-            if let remoteURLKey { try recordCachedMediaUnlocked(key: remoteURLKey, canonicalRelativePath: relPath) }
-        }
-
-        if Self.statStamp(forPath: targetURL.path)?.size == expectedSize {
+        if Self.statStamp(forPath: target.targetURL.path)?.size == expectedSize {
             let reused = try withMediaIndexLock(createDirectory: true) { () throws -> Bool in
-                guard Self.statStamp(forPath: targetURL.path)?.size == expectedSize else { return false }
-                try touchAndRecordUnlocked()
+                guard Self.statStamp(forPath: target.targetURL.path)?.size == expectedSize else { return false }
+                try touchAndRecordUnlocked(
+                    targetURL: target.targetURL,
+                    relPath: target.relPath,
+                    remoteURLKey: remoteURLKey,
+                    now: now,
+                    fileManager: fm
+                )
                 return true
             }
             if reused {
-                invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
-                return relPath
+                invalidateCachedImageKeys(forAbsolutePath: target.targetURL.path, relativePath: target.relPath)
+                return target.relPath
             }
         }
 
-        let tempURL = targetDir.appendingPathComponent(".\(hashPrefix)-\(UUID().uuidString).tmp", isDirectory: false)
-        do {
-            try stageTempFile(tempURL)
-            try withMediaIndexLock(createDirectory: true) {
-                try Self.moveOrReplace(tempURL, to: targetURL, reuseIfSizeMatches: expectedSize, fileManager: fm)
-                try touchAndRecordUnlocked()
-            }
-            invalidateCachedImageKeys(forAbsolutePath: targetURL.path, relativePath: relPath)
-            return relPath
-        } catch {
-            try? fm.removeItem(at: tempURL)
-            ObsLog.attachments.error("Failed persisting attachment \(targetURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-            throw (error as? AttachmentStoreError)
-                ?? AttachmentStoreError.writeFailed(path: targetURL.path, underlying: error.localizedDescription)
-        }
+        let tempURL = target.targetDir.appendingPathComponent(".\(hashPrefix)-\(UUID().uuidString).tmp", isDirectory: false)
+        return try commitTempFile(
+            tempURL,
+            to: target,
+            expectedSize: expectedSize,
+            remoteURLKey: remoteURLKey,
+            now: now,
+            failureAction: "persisting attachment",
+            fileManager: fm,
+            stageTempFile: stageTempFile,
+            placeFile: Self.moveOrReplace
+        )
     }
 
     private func withMediaIndexLock<T>(createDirectory: Bool = false, shared: Bool = false, _ body: () throws -> T) throws -> T {

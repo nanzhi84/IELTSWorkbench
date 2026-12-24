@@ -329,6 +329,160 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertNil(store.existingFileURL(forRelativePath: orphanRel), "Stale unreferenced orphan must be pruned")
     }
 
+    func testAttachmentStorePayloadReuseStreamedCommitAndErrorCleanup() throws {
+        let fm = FileManager.default
+        let dbURL = tempDir.appendingPathComponent("attachments_commit_helpers.db")
+        let store = AttachmentStore(databasePath: dbURL.path)
+
+        // 1. Payload save + fast-path reuse keeps the same inode, records remote URL, and bumps mutation epoch.
+        let imagePayload = Data("synthetic-chart-image-bytes-for-reuse-test".utf8)
+        let epochBeforeFirstSave = AttachmentStore.currentMutationEpoch
+        let firstRel = try store.saveAttachment(data: imagePayload, kind: .image, preferredExtension: " .PNG ")
+        XCTAssertTrue(firstRel.hasPrefix("attachments/images/"))
+        XCTAssertTrue(firstRel.hasSuffix(".png"))
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeFirstSave)
+
+        let storedImageURL = try XCTUnwrap(store.existingFileURL(forRelativePath: firstRel))
+        let initialInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertNotNil(initialInode)
+
+        let reuseRemoteURL = "https://chuguo-cos.koocdn.com/ielts/reused_chart.png"
+        let epochBeforeReuse = AttachmentStore.currentMutationEpoch
+        let reusedRel = try store.saveAndRecordCachedMedia(
+            data: imagePayload,
+            kind: .image,
+            preferredExtension: "png",
+            remoteURL: reuseRemoteURL
+        )
+        XCTAssertEqual(reusedRel, firstRel)
+        XCTAssertNotEqual(AttachmentStore.currentMutationEpoch, epochBeforeReuse)
+        let reusedInode = (try fm.attributesOfItem(atPath: storedImageURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(reusedInode, initialInode, "Fast-path payload reuse must keep the existing file in place")
+        XCTAssertEqual(store.cachedRelativePath(forRemoteURL: reuseRemoteURL), firstRel)
+
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let leftoverImageTemps = try fm.contentsOfDirectory(at: imagesDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".tmp") }
+        XCTAssertTrue(leftoverImageTemps.isEmpty, "Payload reuse must not leave temporary files behind")
+
+        // 2. Streamed atomic commit with explicit timestamp and matching-size reuse on subsequent commit.
+        let audioPayload = Data("streamed-audio-bytes-for-atomic-commit".utf8)
+        let audioDigest = SHA256.hash(data: audioPayload)
+        let t1 = Date(timeIntervalSince1970: 1_710_000_000)
+        let t2 = Date(timeIntervalSince1970: 1_710_010_000)
+        let remote1 = "https://chuguo-cos.koocdn.com/ielts/stream_commit_1.mp3"
+        let remote2 = "https://chuguo-cos.koocdn.com/ielts/stream_commit_2.mp3"
+
+        let streamTmp1 = try store.prepareStreamingTempFileURL(prefix: "commit1")
+        try audioPayload.write(to: streamTmp1)
+        let streamedRel1 = try store.commitStreamedCachedMedia(
+            tempFileURL: streamTmp1,
+            sha256Digest: audioDigest,
+            byteCount: Int64(audioPayload.count),
+            kind: .audio,
+            preferredExtension: "MP3",
+            remoteURL: remote1,
+            now: t1
+        )
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp1.path))
+        let storedAudioURL = try XCTUnwrap(store.existingFileURL(forRelativePath: streamedRel1))
+        let audioInode1 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote1), t1)
+
+        let streamTmp2 = try store.prepareStreamingTempFileURL(prefix: "commit2")
+        try audioPayload.write(to: streamTmp2)
+        let streamedRel2 = try store.commitStreamedCachedMedia(
+            tempFileURL: streamTmp2,
+            sha256Digest: audioDigest,
+            byteCount: Int64(audioPayload.count),
+            kind: .audio,
+            preferredExtension: "mp3",
+            remoteURL: remote2,
+            now: t2
+        )
+        XCTAssertEqual(streamedRel2, streamedRel1)
+        XCTAssertFalse(fm.fileExists(atPath: streamTmp2.path), "Duplicate streamed temp file must be removed on reuse")
+        let audioInode2 = (try fm.attributesOfItem(atPath: storedAudioURL.path)[.systemFileNumber] as? NSNumber)?.uint64Value
+        XCTAssertEqual(audioInode2, audioInode1, "Matching-size streamed commit must reuse existing target file")
+        XCTAssertEqual(store.cachedRelativePath(forRemoteURL: remote2, now: t2), streamedRel1)
+        XCTAssertEqual(store.cachedMediaLastAccessedAt(forRemoteURL: remote2), t2)
+
+        // 3. Directory creation failure cleans up streamed temp file and wraps in writeFailed.
+        let dirFailBase = tempDir.appendingPathComponent("dir_fail_case", isDirectory: true)
+        let dirFailStore = AttachmentStore(databasePath: dirFailBase.appendingPathComponent("test.db").path)
+        try fm.createDirectory(at: dirFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
+        let blockedAudioDir = dirFailStore.attachmentsDirectoryURL.appendingPathComponent("audio", isDirectory: false)
+        try Data("blocker".utf8).write(to: blockedAudioDir)
+
+        let dirFailTmp = try dirFailStore.prepareStreamingTempFileURL(prefix: "dirfail")
+        try audioPayload.write(to: dirFailTmp)
+        XCTAssertTrue(fm.fileExists(atPath: dirFailTmp.path))
+        do {
+            _ = try dirFailStore.commitStreamedCachedMedia(
+                tempFileURL: dirFailTmp,
+                sha256Digest: audioDigest,
+                byteCount: Int64(audioPayload.count),
+                kind: .audio,
+                preferredExtension: "mp3",
+                now: t1
+            )
+            XCTFail("Expected writeFailed when target directory creation is blocked")
+        } catch AttachmentStoreError.writeFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.writeFailed, got \(error)")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: dirFailTmp.path), "Streamed temp file must be removed when directory creation fails")
+
+        do {
+            _ = try dirFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
+            XCTFail("Expected writeFailed when persistPayload directory creation is blocked")
+        } catch AttachmentStoreError.writeFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.writeFailed, got \(error)")
+        }
+
+        // 4. Locked commit failure cleans up temp files and preserves AttachmentStoreError.lockFailed.
+        let lockFailBase = tempDir.appendingPathComponent("lock_fail_case", isDirectory: true)
+        let lockFailStore = AttachmentStore(databasePath: lockFailBase.appendingPathComponent("test.db").path)
+        try fm.createDirectory(at: lockFailStore.attachmentsDirectoryURL, withIntermediateDirectories: true)
+        let lockBlockerDir = lockFailStore.attachmentsDirectoryURL.appendingPathComponent(".media_url_index.lock", isDirectory: true)
+        try fm.createDirectory(at: lockBlockerDir, withIntermediateDirectories: true)
+
+        let lockFailStreamTmp = try lockFailStore.prepareStreamingTempFileURL(prefix: "lockfail")
+        try audioPayload.write(to: lockFailStreamTmp)
+        do {
+            _ = try lockFailStore.commitStreamedCachedMedia(
+                tempFileURL: lockFailStreamTmp,
+                sha256Digest: audioDigest,
+                byteCount: Int64(audioPayload.count),
+                kind: .audio,
+                preferredExtension: "mp3",
+                now: t1
+            )
+            XCTFail("Expected lockFailed when media index lock path is a directory")
+        } catch AttachmentStoreError.lockFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.lockFailed, got \(error)")
+        }
+        XCTAssertFalse(fm.fileExists(atPath: lockFailStreamTmp.path), "Streamed temp file must be cleaned up on commit failure")
+
+        do {
+            _ = try lockFailStore.saveAttachment(data: audioPayload, kind: .audio, preferredExtension: "mp3")
+            XCTFail("Expected lockFailed when persistPayload cannot acquire media index lock")
+        } catch AttachmentStoreError.lockFailed {
+            // expected
+        } catch {
+            XCTFail("Expected AttachmentStoreError.lockFailed, got \(error)")
+        }
+        let lockFailAudioDir = lockFailStore.attachmentsDirectoryURL.appendingPathComponent("audio", isDirectory: true)
+        let leftoverLockFailTemps = try fm.contentsOfDirectory(at: lockFailAudioDir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasSuffix(".tmp") }
+        XCTAssertTrue(leftoverLockFailTemps.isEmpty, "Staged payload temp file must be cleaned up on commit failure")
+    }
+
     func testKoolearnMediaDownloaderPriorityPromotionAndAuthRefreshBeforeCooldown() async {
         let promo = await KoolearnMediaDownloader.verifySingleFlightPriorityPromotion()
         XCTAssertTrue(promo.promotedBeforeBlockerFinished, "userSave joining proactivePrefetch must promote immediately")
