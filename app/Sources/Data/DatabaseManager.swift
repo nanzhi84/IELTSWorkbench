@@ -1407,12 +1407,6 @@ internal struct SQLiteRow {
         let n = Int(sqlite3_column_bytes(stmt, i))
         return n > 0 ? String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self) : ""
     }
-    @inline(__always) func jsonObj(_ i: Int32) -> String {
-        guard let ptr = sqlite3_column_text(stmt, i) else { return "{}" }
-        let n = Int(sqlite3_column_bytes(stmt, i))
-        if n == 0 || (n == 2 && ptr[0] == 0x7B && ptr[1] == 0x7D) { return "{}" }
-        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
-    }
     @inline(__always) func skill(_ i: Int32) -> Skill? {
         guard let ptr = sqlite3_column_text(stmt, i) else { return nil }
         switch (Int(sqlite3_column_bytes(stmt, i)), ptr[0]) {

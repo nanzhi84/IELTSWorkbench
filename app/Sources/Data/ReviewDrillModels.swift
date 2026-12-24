@@ -43,9 +43,6 @@ public enum ReviewDrillTarget: Codable, Hashable, Sendable {
     public var targetType: String {
         switch self { case .practiceLog: return "practice_log"; case .writingSubmission: return "writing_submission"; case .speakingSession: return "speaking_session" }
     }
-    public var columnName: String {
-        switch self { case .practiceLog: return "log_id"; case .writingSubmission: return "writing_submission_id"; case .speakingSession: return "speaking_session_id" }
-    }
     public static func forSkill(_ skill: ReviewDrillSkill, recordId: Int64) -> ReviewDrillTarget {
         switch skill { case .listening, .reading: return .practiceLog(recordId); case .writing: return .writingSubmission(recordId); case .speaking: return .speakingSession(recordId) }
     }
@@ -568,7 +565,6 @@ public struct ReviewDrillRecord: Codable, Identifiable, Hashable, Sendable {
     public var drillKind: ReviewDrillKind { skill == .speaking ? .spokenRetell : .cloze }
     public var isPassed: Bool { reviewStatus == .passed }
     public var isSubmitted: Bool { reviewStatus == .submitted }
-    public var hasSubmittedAudio: Bool { !userAudioLocalPath.trimmed.isEmpty }
     public var decodedClozePayload: ClozeDrillPayload? { drillKind == .cloze ? ClozeDrillPayload.decode(from: payloadJSON) : nil }
     public var decodedSpokenPayload: SpokenRetellPayload? { drillKind == .spokenRetell ? SpokenRetellPayload.decode(from: payloadJSON) : nil }
 
@@ -794,7 +790,6 @@ public struct ReviewDrillProgressSummary: Codable, Hashable, Sendable {
     public let submittedCount: Int
 
     public var pendingCount: Int { max(0, totalCount - passedCount) }
-    public var hasDrills: Bool { totalCount > 0 }
     public var isRecordPassed: Bool { totalCount > 0 && passedCount == totalCount }
     public var isAwaitingAgyReview: Bool { totalCount > 0 && !isRecordPassed && (passedCount + submittedCount >= totalCount) }
     public var passRate: Double { totalCount > 0 ? ((Double(passedCount) / Double(totalCount)) * 10_000.0).rounded() / 10_000.0 : 0.0 }

@@ -396,10 +396,6 @@ public enum ObsPerfMetricName {
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
 
     public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
-    public static let navigationMetrics = [navSwitchMs, viewRenderMs, scrollHitchMs, hitchMs, optimisticCommitMs, optimisticRollbackMs]
-    public static let captureStageMetrics = [bridgeExtractMs, parseMs, dedupCheckMs, mediaDownloadMs, dbCommitMs, captureTotalMs]
-    public static let databasePerfMetrics = [dbQueryMs, dbTransactionMs, dbCheckpointMs, slowQueryMs]
-    public static let cacheRateMetrics = [preparedStmtHitRate, readCacheHitRate, mediaCacheHitRate]
 }
 
 public enum ObsTraceID {
@@ -612,7 +608,6 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
 
     private struct CacheState {
         var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
-        var extraCaches: [String: CacheCounter] = [:]
     }
 
     private let queryState = OSAllocatedUnfairLock<QueryState>(initialState: QueryState())
@@ -651,20 +646,6 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         recordTimed(durationMs: durationMs, preview: label, isTransaction: true, slowThresholdMs: slowThresholdMs, traceId: traceId)
     }
 
-    public func recordCache(name: String, hit: Bool, eviction: Bool = false) {
-        cacheState.withLock { state in
-            switch name {
-            case "prepared_statement": state.preparedStmtCache.record(hit: hit, eviction: eviction)
-            case "read_cache": state.readCache.record(hit: hit, eviction: eviction)
-            case "media_cache": state.mediaCache.record(hit: hit, eviction: eviction)
-            default:
-                var entry = state.extraCaches[name] ?? CacheCounter()
-                entry.record(hit: hit, eviction: eviction)
-                state.extraCaches[name] = entry
-            }
-        }
-    }
-
     public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
         cacheState.withLock { $0.preparedStmtCache.record(hit: hit, eviction: eviction) }
     }
@@ -683,7 +664,7 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         }
         let cacheSnaps: [ObsCacheTelemetrySnapshot] = cacheState.withLock { state in
             var snaps: [ObsCacheTelemetrySnapshot] = []
-            snaps.reserveCapacity(3 + state.extraCaches.count)
+            snaps.reserveCapacity(3)
             if state.mediaCache.touched {
                 snaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: state.mediaCache.hits, misses: state.mediaCache.misses, evictions: state.mediaCache.evictions))
             }
@@ -692,12 +673,6 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
             }
             if state.readCache.touched {
                 snaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: state.readCache.hits, misses: state.readCache.misses, evictions: state.readCache.evictions))
-            }
-            if !state.extraCaches.isEmpty {
-                for (name, c) in state.extraCaches {
-                    snaps.append(ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions))
-                }
-                snaps.sort { $0.cache_name < $1.cache_name }
             }
             return snaps
         }
@@ -719,7 +694,6 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         }
         cacheState.withLock { state in
             state.preparedStmtCache = CacheCounter(); state.readCache = CacheCounter(); state.mediaCache = CacheCounter()
-            state.extraCaches.removeAll(keepingCapacity: false)
         }
     }
 }

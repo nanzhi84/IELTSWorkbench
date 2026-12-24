@@ -177,10 +177,6 @@ public final class AudioPlaybackTelemetryTracker {
         context?.audioLocalPath = path
     }
 
-    public func updateAudioTakeId(_ takeId: Int64?) {
-        context?.audioTakeId = takeId
-    }
-
     public func notePlaybackProgress(_ positionSec: Double) {
         guard positionSec.isFinite, positionSec >= 0 else { return }
         if positionSec > maxReachedSec {

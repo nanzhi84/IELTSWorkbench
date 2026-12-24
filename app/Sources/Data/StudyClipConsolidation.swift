@@ -278,7 +278,6 @@ public struct ConsolidationSprintQueue: Codable, Hashable, Sendable {
         self.readyUnmasteredCount = readyUnmasteredCount
     }
 
-    public var highPriorityCount: Int { count(for: .high) }
     public func count(for priority: StudyClipPriority) -> Int { items.reduce(into: 0) { if $1.clip.priority == priority { $0 += 1 } } }
 
     private enum CodingKeys: String, CodingKey {

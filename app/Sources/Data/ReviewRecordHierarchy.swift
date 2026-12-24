@@ -520,20 +520,6 @@ public enum ReviewRecordHierarchy {
 
     // MARK: - Group Info & Identity Queries
 
-    public struct ParsedSpeakingIdentity: Equatable, Hashable, Sendable {
-        public let canonicalTestTitle: String?
-        public let partSlots: Set<Int>
-        public let canonicalTestKey: String
-
-        public init(canonicalTestTitle: String?, partSlots: Set<Int>, canonicalTestKey: String = "") {
-            self.canonicalTestTitle = canonicalTestTitle
-            self.partSlots = partSlots
-            self.canonicalTestKey = canonicalTestKey
-        }
-
-        public var isPartialTest: Bool { canonicalTestTitle != nil && !partSlots.isEmpty && partSlots.count < 3 }
-    }
-
     public struct TestGroupInfo: Equatable, Hashable, Sendable {
         public let groupId: String?
         public let groupTitle: String?
@@ -611,19 +597,6 @@ public enum ReviewRecordHierarchy {
                 fallbackTitle: fallback
             ),
             resolved.coveredParts
-        )
-    }
-
-    public static func parseSpeakingIdentity(
-        topicTitle: String, partScope: String = "", coveredParts: Set<Int> = []
-    ) -> ParsedSpeakingIdentity {
-        let resolved = CanonicalTestIdentity.resolveSpeaking(
-            topicTitle: topicTitle, partScope: partScope, coveredParts: coveredParts
-        )
-        return ParsedSpeakingIdentity(
-            canonicalTestTitle: resolved.canonicalTestTitle,
-            partSlots: resolved.coveredParts,
-            canonicalTestKey: resolved.canonicalTestKey
         )
     }
 

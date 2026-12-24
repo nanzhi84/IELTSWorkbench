@@ -91,13 +91,13 @@ struct ReviewVerificationSprintView: View {
         .obsEntityContext(verificationEntityContext)
         .background(DS.Color.canvas)
         .background(
-            VerificationKeyEventMonitor(
+            WindowKeyDownMonitor(
                 isActive: isActive,
-                onKeyDown: { event in
-                    MainActor.assumeIsolated { handleKeyDown(event) }
-                },
                 onKeyUp: { event in
                     MainActor.assumeIsolated { handleKeyUp(event) }
+                },
+                handler: { event in
+                    MainActor.assumeIsolated { handleKeyDown(event) }
                 }
             )
             .frame(width: 0, height: 0)
@@ -646,86 +646,5 @@ struct ReviewVerificationSprintView: View {
             session.finishSpokenRecording(trigger: "space_release")
         }
         return true
-    }
-}
-
-private struct VerificationKeyEventMonitor: NSViewRepresentable {
-    var isActive: Bool
-    var onKeyDown: (NSEvent) -> Bool
-    var onKeyUp: (NSEvent) -> Bool
-    @Environment(\.isIntentRevealActive) private var isSurfaceActive
-
-    @MainActor
-    final class Coordinator {
-        weak var hostView: NSView?
-        var isActive = false
-        var onKeyDown: ((NSEvent) -> Bool)?
-        var onKeyUp: ((NSEvent) -> Bool)?
-        private var monitor: Any?
-
-        func syncMonitorState() {
-            guard isActive else {
-                uninstall()
-                return
-            }
-            guard monitor == nil else { return }
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-                guard Thread.isMainThread else { return event }
-                let handled = MainActor.assumeIsolated {
-                    guard let self, self.isActive, let hostView = self.hostView, !hostView.isHiddenOrHasHiddenAncestor,
-                          let hostWindow = hostView.window, let eventWindow = event.window,
-                          hostWindow === eventWindow, hostWindow.isKeyWindow else { return false }
-                    switch event.type {
-                    case .keyDown:
-                        return self.onKeyDown?(event) ?? false
-                    case .keyUp:
-                        return self.onKeyUp?(event) ?? false
-                    default:
-                        return false
-                    }
-                }
-                return handled ? nil : event
-            }
-        }
-
-        func uninstall() {
-            guard let monitor else { return }
-            self.monitor = nil
-            NSEvent.removeMonitor(monitor)
-        }
-
-        deinit {
-            guard let monitor else { return }
-            let boxed = UncheckedSendableBox(monitor)
-            dsRunOnMain { NSEvent.removeMonitor(boxed.value) }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    private func sync(_ coordinator: Coordinator, hostView: NSView, context: Context) {
-        coordinator.hostView = hostView
-        coordinator.isActive = isActive && isSurfaceActive && context.environment.isIntentRevealActive
-        coordinator.onKeyDown = onKeyDown
-        coordinator.onKeyUp = onKeyUp
-        coordinator.syncMonitorState()
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = DSPassiveNSView()
-        sync(context.coordinator, hostView: view, context: context)
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        sync(context.coordinator, hostView: nsView, context: context)
-    }
-
-    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
-        coordinator.isActive = false
-        coordinator.onKeyDown = nil
-        coordinator.onKeyUp = nil
-        coordinator.hostView = nil
-        coordinator.uninstall()
     }
 }
