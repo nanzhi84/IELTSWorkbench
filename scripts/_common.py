@@ -10,7 +10,6 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 APP_DIR = REPO_ROOT / "app"
-DIST_APP_BUNDLE = REPO_ROOT / "dist" / "IELTSWorkbench.app"
 
 STALE_APP_ENV_KEYS: tuple[str, ...] = (
     "IELTS_CAPTURE_DIR",

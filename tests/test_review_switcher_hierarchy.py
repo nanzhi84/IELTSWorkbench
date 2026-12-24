@@ -168,7 +168,7 @@ class TestObjectiveSwitcherHierarchy:
                 conn, skill="listening", test_name="剑16 Test 1 Part 1", practiced_date="2026-12-02", raw_score=9,
                 total_questions=10,
             )
-            c16_t1_p2_old = _insert_practice_log(
+            _insert_practice_log(
                 conn, skill="listening", test_name="剑16 Test 1 Part 2", practiced_date="2026-12-03", raw_score=7,
                 total_questions=10,
             )
@@ -341,7 +341,7 @@ struct WritingReconcileGuardProbe {
         init_db(db_path)
 
         with open_conn(db_path) as conn:
-            t1_old = _insert_writing_submission(
+            _insert_writing_submission(
                 conn, task_type="task1", test_name="剑16 Test 1 Task 1", practiced_date="2026-12-05", band_overall=5.0,
             )
             t1_new = _insert_writing_submission(

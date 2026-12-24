@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -402,7 +401,7 @@ class TestAutoAssemblyAndDashboardKPI:
         db_path = tmp_path / "full_earlier_assembled_later.db"
         init_db(db_path)
         with _open(db_path) as conn:
-            full_id = _insert_obj(
+            _insert_obj(
                 conn, practiced_date="2026-12-01", skill="reading", test_name="剑16 Test 1",
                 part_specs=[(1, 8, 13), (2, 8, 13), (3, 8, 14)], band_score=6.0
             )
@@ -653,7 +652,7 @@ class TestSubjectivePerTestUnitAssembly:
                 conn, practiced_date="2026-12-08", topic_title="剑16 Test 1",
                 part_scope="full", band=7.0, criteria=(7.0, 7.0, 7.0, 7.0),
             )
-            full_t2_sid = _insert_speaking(
+            _insert_speaking(
                 conn, practiced_date="2026-12-01", topic_title="剑16 Test 2",
                 part_scope="full", band=6.0, criteria=(6.0, 6.0, 6.0, 6.0),
             )

@@ -14,7 +14,6 @@ from typing import Any
 import pytest
 
 from conftest import (
-    APP_SOURCES,
     REPO_ROOT,
     VIEWS_DIR,
     compile_and_run_swift,
@@ -241,29 +240,6 @@ def _valid_listening_drill(qitem_id: int | None = None, sort_order: int = 0) -> 
             },
         },
         "explanation": "说话人先说 Tuesday，随即用 actually 纠正为 Thursday。",
-    }
-    if qitem_id is not None:
-        d["question_item_id"] = qitem_id
-    return d
-
-def _valid_reading_drill(qitem_id: int | None = None, sort_order: int = 0) -> dict[str, Any]:
-    d: dict[str, Any] = {
-        "sort_order": sort_order,
-        "payload": {
-            "schema_version": 1,
-            "template": "Ancient coastal communities depended on {{1}} for {{2}}.",
-            "blanks": [
-                {"index": 1, "answer": "tidal marshes", "accepted_answers": ["tidal marshes"], "cue": "自然湿地名词短语"},
-                {"index": 2, "answer": "sustainable foraging", "accepted_answers": ["sustainable foraging"], "cue": "觅食方式"},
-            ],
-            "stimulus": {
-                "kind": "passage_block",
-                "part": 1,
-                "block_ids": ["p1-a"],
-                "instruction": "阅读段落 A，填入原文原词",
-            },
-        },
-        "explanation": "depended on 对应原文 relied heavily on。",
     }
     if qitem_id is not None:
         d["question_item_id"] = qitem_id

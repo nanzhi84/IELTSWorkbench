@@ -27,29 +27,6 @@ WEBVIEW_SWIFT = APP_SOURCES / "Web" / "KoolearnWebView.swift"
 FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures"
 BRIDGE_HARNESS_JS = FIXTURES_DIR / "capture_regression" / "bridge_harness.js"
 
-LEGACY_V6_STUDY_CLIPS_DDL = """
-DROP TABLE study_clips;
-CREATE TABLE study_clips (
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    selected_text     TEXT NOT NULL,
-    context_sentence  TEXT NOT NULL,
-    highlight_start   INTEGER NOT NULL DEFAULT 0,
-    highlight_end     INTEGER NOT NULL DEFAULT 0,
-    note              TEXT NOT NULL DEFAULT '',
-    meaning           TEXT NOT NULL DEFAULT '',
-    skill             TEXT NOT NULL DEFAULT 'reading'
-                      CHECK (skill IN ('listening','reading','writing','speaking')),
-    source_test       TEXT NOT NULL DEFAULT '',
-    source_url        TEXT NOT NULL DEFAULT '',
-    is_mastered       INTEGER NOT NULL DEFAULT 0,
-    mastered_at       TEXT,
-    recall_streak     INTEGER NOT NULL DEFAULT 0,
-    last_recalled_at  TEXT,
-    created_at        TEXT NOT NULL DEFAULT (datetime('now', 'localtime')),
-    updated_at        TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
-);
-"""
-
 def init_db(db_path: Path, *, check: bool = True, timeout: float = 20.0) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env["IELTS_DB_PATH"] = str(db_path)
