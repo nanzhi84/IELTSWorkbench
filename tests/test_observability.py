@@ -1908,6 +1908,7 @@ struct BackpressureProbe {{
         init_db(empty_db, timeout=15.0)
         empty_slo = _obs("obs-slo", empty_db)
         assert empty_slo["overall_status"] == "healthy"
+        assert len(empty_slo["checks"]) == 12
         assert empty_slo["no_data_count"] >= 4
         assert empty_slo["critical_count"] == 0
 
@@ -1936,6 +1937,7 @@ struct BackpressureProbe {{
         })
         h_slo = _obs("obs-slo", healthy_db)
         assert h_slo["overall_status"] == "healthy"
+        assert len(h_slo["checks"]) == 12
         assert h_slo["critical_count"] == 0 and h_slo["warning_count"] == 0
         assert h_slo["cache_hit_rates"]["read_cache_hit_rate"] == pytest.approx(0.94, abs=1e-4)
         assert len(h_slo["latency_highlights"]) >= 3
@@ -1964,15 +1966,127 @@ struct BackpressureProbe {{
         })
         d_slo = _obs("obs-slo", degraded_db)
         assert d_slo["overall_status"] == "critical"
-        assert d_slo["critical_count"] >= 4
+        assert len(d_slo["checks"]) == 12
+        assert d_slo["critical_count"] >= 5
         by_id = {c["id"]: c["status"] for c in d_slo["checks"]}
         assert by_id["cold_launch_tti"] == "critical"
         assert by_id["main_thread_fluidity"] == "critical"
         assert by_id["capture_regressions"] == "critical"
         assert by_id["optimistic_reliability"] == "critical"
         assert by_id["recorder_self_health"] == "critical"
+        assert by_id["ui_error_rate"] == "critical"
         assert d_slo["dropped_overflow_total"] == 5
         assert d_slo["error_rate"] == pytest.approx(0.5, abs=1e-4)
+
+    def test_new_slo_checks_ui_error_rate_web_health_v14_ingestion_and_dynamic_no_ttl(
+        self, tmp_path: Path
+    ) -> None:
+        # 1. ui_error_rate: warning (>1% and <=5%) vs critical (>5%)
+        warn_err_db = tmp_path / "slo_ui_err_warn.db"
+        init_db(warn_err_db, timeout=15.0)
+        _obs("obs-record-batch", warn_err_db, {
+            "session_id": "sess-err-warn",
+            "ui_events": (
+                [{"event_type": "tab_switch", "entity_type": "tab", "entity_id": f"t{i}"} for i in range(49)]
+                + [{"event_type": "ui_error", "entity_type": "ui", "entity_id": "e1"}]
+            ),
+            "input_events": [
+                {"source": "native", "surface": "clips", "field_name": "note", "action": "submit", "content_text": "ok"},
+            ],
+        })
+        warn_slo = _obs("obs-slo", warn_err_db)
+        warn_by_id = {c["id"]: c["status"] for c in warn_slo["checks"]}
+        assert warn_by_id["ui_error_rate"] == "warning"
+        assert warn_by_id["v14_telemetry_ingestion"] == "healthy"
+        assert warn_slo["overall_status"] == "warning"
+
+        crit_err_db = tmp_path / "slo_ui_err_crit.db"
+        init_db(crit_err_db, timeout=15.0)
+        _obs("obs-record-batch", crit_err_db, {
+            "session_id": "sess-err-crit",
+            "ui_events": (
+                [{"event_type": "tab_switch", "entity_type": "tab", "entity_id": f"t{i}"} for i in range(46)]
+                + [{"event_type": "ui_error", "entity_type": "ui", "entity_id": f"e{i}"} for i in range(4)]
+            ),
+            "input_events": [
+                {"source": "native", "surface": "clips", "field_name": "note", "action": "submit", "content_text": "ok"},
+            ],
+        })
+        crit_slo = _obs("obs-slo", crit_err_db)
+        crit_by_id = {c["id"]: c["status"] for c in crit_slo["checks"]}
+        assert crit_by_id["ui_error_rate"] == "critical"
+        assert crit_slo["overall_status"] == "critical"
+
+        # 2. web_health_failures: healthy (informational) -> warning (1 fail) -> critical (crash or >=3 fails)
+        wh_ok_db = tmp_path / "slo_wh_ok.db"
+        init_db(wh_ok_db, timeout=15.0)
+        _obs("obs-record-batch", wh_ok_db, {
+            "session_id": "sess-wh-ok",
+            "ui_events": [
+                {"event_type": "web_health", "entity_type": "web", "entity_id": "pure_mode",
+                 "meta_json": json.dumps({"status": "ok"})},
+            ],
+        })
+        wh_ok_slo = _obs("obs-slo", wh_ok_db)
+        assert {c["id"]: c["status"] for c in wh_ok_slo["checks"]}["web_health_failures"] == "healthy"
+        assert wh_ok_slo["overall_status"] == "healthy"
+
+        wh_warn_db = tmp_path / "slo_wh_warn.db"
+        init_db(wh_warn_db, timeout=15.0)
+        _obs("obs-record-batch", wh_warn_db, {
+            "session_id": "sess-wh-warn",
+            "ui_events": [
+                {"event_type": "web_health", "entity_type": "web", "entity_id": "navigation_failed",
+                 "meta_json": json.dumps({"error_code": "-1009"})},
+            ],
+        })
+        wh_warn_slo = _obs("obs-slo", wh_warn_db)
+        assert {c["id"]: c["status"] for c in wh_warn_slo["checks"]}["web_health_failures"] == "warning"
+        assert wh_warn_slo["overall_status"] == "warning"
+
+        wh_crash_db = tmp_path / "slo_wh_crash.db"
+        init_db(wh_crash_db, timeout=15.0)
+        _obs("obs-record-batch", wh_crash_db, {
+            "session_id": "sess-wh-crash",
+            "ui_events": [
+                {"event_type": "web_health", "entity_type": "web", "entity_id": "web_content_process_terminated",
+                 "meta_json": json.dumps({"reason": "jetsam"})},
+            ],
+        })
+        wh_crash_slo = _obs("obs-slo", wh_crash_db)
+        assert {c["id"]: c["status"] for c in wh_crash_slo["checks"]}["web_health_failures"] == "critical"
+        assert wh_crash_slo["overall_status"] == "critical"
+
+        # 3. v14_telemetry_ingestion: warning when audio_play_spans > 0 with 0 audio_events
+        v14_warn_db = tmp_path / "slo_v14_warn.db"
+        init_db(v14_warn_db, timeout=15.0)
+        _obs("obs-record-batch", v14_warn_db, {
+            "session_id": "sess-v14-warn",
+            "audio_spans": [
+                {"log_id": 1, "part_index": 1, "start_sec": 0.0, "end_sec": 4.0, "trigger": "play_button"},
+            ],
+        })
+        v14_warn_slo = _obs("obs-slo", v14_warn_db)
+        assert {c["id"]: c["status"] for c in v14_warn_slo["checks"]}["v14_telemetry_ingestion"] == "warning"
+        assert v14_warn_slo["overall_status"] == "warning"
+
+        # 4. Dynamic no_ttl_enabled in db-health and sqlite_wal_health
+        health_default = _obs("db-health", wh_ok_db)
+        assert health_default["no_ttl_enabled"] is True
+        assert health_default["obs_storage"]["no_ttl_enabled"] is True
+        assert health_default["obs_within_budget"] is True
+
+        with open_conn(wh_ok_db) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES ('obs_no_ttl_enabled', '0');"
+            )
+            conn.commit()
+        health_disabled = _obs("db-health", wh_ok_db)
+        assert health_disabled["no_ttl_enabled"] is False
+        assert health_disabled["obs_storage"]["no_ttl_enabled"] is False
+        slo_disabled = _obs("obs-slo", wh_ok_db)
+        wal_check = {c["id"]: c for c in slo_disabled["checks"]}["sqlite_wal_health"]
+        assert "自动 TTL" in wal_check["target_summary"]
 
     def test_v14_inputs_audio_events_speaking_takes_trace_index_skill_isolation_and_no_ttl_slo(
         self, tmp_path: Path

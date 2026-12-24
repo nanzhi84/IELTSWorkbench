@@ -18,6 +18,10 @@ struct DiagnosticsSheetView: View {
         }
     }
 
+    private enum DataSourceMode: String, CaseIterable, Hashable {
+        case memory, sqlite
+    }
+
     private struct DiagnosticsSnapshot: Sendable {
         let capturedAt, sessionId, appVersion, buildVersion, gitSha, osVersion, databasePath: String
         let dbInitError, dbHealthError: String?
@@ -49,6 +53,36 @@ struct DiagnosticsSheetView: View {
     @State private var showTableDetails = false
     @State private var showOnlySlowSpans = false
     @State private var expandedSpanId: String?
+    @State private var spanDataSource: DataSourceMode = .memory
+    @State private var traceLookupQuery = ""
+    @State private var traceTimeline: ObsTraceTimeline?
+    @State private var isLoadingTrace = false
+    @State private var traceLookupError: String?
+    @State private var errorDataSource: DataSourceMode = .memory
+    @State private var persistedErrors: [ObsUIEventRecord] = []
+    @State private var isLoadingPersistedErrors = false
+    @State private var persistedErrorsLoaded = false
+    @State private var persistedErrorsError: String?
+    @State private var showInputEventsDrawer = false
+    @State private var persistedInputEvents: [ObsInputEventRecord] = []
+    @State private var isLoadingInputEvents = false
+    @State private var inputEventsLoaded = false
+    @State private var inputEventsError: String?
+    @State private var showAudioEventsDrawer = false
+    @State private var persistedAudioEvents: [ObsAudioEventRecord] = []
+    @State private var isLoadingAudioEvents = false
+    @State private var audioEventsLoaded = false
+    @State private var audioEventsError: String?
+    @State private var showSpeakingTakesDrawer = false
+    @State private var persistedSpeakingTakes: [SpeakingAudioTakeRecord] = []
+    @State private var isLoadingSpeakingTakes = false
+    @State private var speakingTakesLoaded = false
+    @State private var speakingTakesError: String?
+    @State private var showFailedCaptureRunsDrawer = false
+    @State private var persistedFailedCaptureRuns: [ObsCaptureRunRecord] = []
+    @State private var isLoadingFailedCaptureRuns = false
+    @State private var failedCaptureRunsLoaded = false
+    @State private var failedCaptureRunsError: String?
     @State private var copyFeedbackTask: Task<Void, Never>?
 
     var body: some View {
@@ -243,12 +277,13 @@ struct DiagnosticsSheetView: View {
         }
     }
 
-    private func disclosureToggle(_ title: String, controlId: String, isOpen: Binding<Bool>) -> some View {
+    private func disclosureToggle(_ title: String, controlId: String, isOpen: Binding<Bool>, onToggle: ((Bool) -> Void)? = nil) -> some View {
         DSTextButton(title, icon: isOpen.wrappedValue ? .chevronDown : .chevronRight, muted: true, flushRail: .leading) {
             let nextOpen = !isOpen.wrappedValue
             controller.recordClick(controlId: controlId, surface: "diagnostics_sheet", meta: ["open": nextOpen ? "1" : "0"])
             if reduceMotion { isOpen.wrappedValue.toggle() }
             else { withAnimation(.easeOut(duration: DS.Motion.reveal)) { isOpen.wrappedValue.toggle() } }
+            onToggle?(nextOpen)
         }
     }
 
@@ -386,60 +421,141 @@ struct DiagnosticsSheetView: View {
 
     private func recentSpansSection(_ snap: DiagnosticsSnapshot) -> some View {
         let spans = showOnlySlowSpans ? snap.recentSlowOps : snap.recentSpans
-        return sectionCard(title: "近期链路追踪（Spans）", subtitle: "内存环形缓冲保留最近 64 条完整 Span，点击单条展开 trace_id 与属性明细") {
+        return sectionCard(title: "近期链路追踪（Spans）", subtitle: "支持切换当前会话内存环形缓冲或按 trace_id 查询本地持久化 SQLite 链路（最多 20 条）") {
             HStack(spacing: DS.Space.s2) {
-                DSTextButton("全部 (\(snap.recentSpans.count))", tabular: true, isActive: !showOnlySlowSpans) {
-                    controller.recordClick(controlId: "diagnostics.spans.filter.all", surface: "diagnostics_sheet")
-                    showOnlySlowSpans = false
+                DSTextButton("当前会话内存 (\(snap.recentSpans.count))", tabular: true, isActive: spanDataSource == .memory) {
+                    controller.recordClick(controlId: "diagnostics.spans.source.memory", surface: "diagnostics_sheet")
+                    spanDataSource = .memory
                 }
-                DSTextButton("慢操作/异常 (\(snap.recentSlowOps.count))", tabular: true, isActive: showOnlySlowSpans) {
-                    controller.recordClick(controlId: "diagnostics.spans.filter.slow", surface: "diagnostics_sheet")
-                    showOnlySlowSpans = true
+                DSTextButton("持久化 trace_id 查询", tabular: true, isActive: spanDataSource == .sqlite) {
+                    controller.recordClick(controlId: "diagnostics.spans.source.sqlite", surface: "diagnostics_sheet")
+                    spanDataSource = .sqlite
                 }
                 Spacer(minLength: DS.Space.s2)
             }
-            if spans.isEmpty {
-                emptyNotice(showOnlySlowSpans ? "暂无 ≥50ms 或异常状态的慢操作 Span。" : "当前会话尚未记录链路 Span。")
-            } else {
-                VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    ForEach(Array(spans.prefix(20).enumerated()), id: \.element.span_id) { idx, span in
-                        let isExpanded = expandedSpanId == span.span_id
-                        VStack(alignment: .leading, spacing: DS.Space.s1) {
-                            DSPressableButton(action: {
-                                let nextExpanded = !isExpanded
-                                controller.recordClick(
-                                    controlId: "diagnostics.spans.expand", surface: "diagnostics_sheet",
-                                    entityType: "span", entityId: span.span_id,
-                                    meta: ["expanded": nextExpanded ? "1" : "0", "span_name": span.name]
-                                )
-                                expandedSpanId = nextExpanded ? span.span_id : nil
-                            }) { _ in
-                                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
-                                    Reicon(isExpanded ? .chevronDown : .chevronRight, size: .chevron, color: DS.Color.inkSecondary)
-                                    Text(span.name).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
-                                    Text(span.kind).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
-                                    Spacer(minLength: DS.Space.s2)
-                                    if span.status != ObsSpanStatus.ok.rawValue { Text(span.status).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink) }
-                                    Text(Self.formatMs(span.duration_ms)).font(DS.Font.bodyStrongTabular)
-                                        .foregroundStyle(span.duration_ms >= 50.0 ? DS.Color.accent : DS.Color.ink)
-                                }
-                            }
-                            if isExpanded {
-                                VStack(alignment: .leading, spacing: DS.Space.s1) {
-                                    Text("trace=\(span.trace_id) · span=\(span.span_id)\(span.parent_span_id.map { " · parent=\($0)" } ?? "")")
-                                        .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).textSelection(.enabled)
-                                    if let attrs = span.attributes, !attrs.isEmpty {
-                                        Text(attrs.keys.sorted().map { "\($0)=\(attrs[$0] ?? "")" }.joined(separator: " · "))
-                                            .font(DS.Font.body).foregroundStyle(DS.Color.ink).textSelection(.enabled)
+            if spanDataSource == .memory {
+                HStack(spacing: DS.Space.s2) {
+                    DSTextButton("全部 (\(snap.recentSpans.count))", tabular: true, isActive: !showOnlySlowSpans) {
+                        controller.recordClick(controlId: "diagnostics.spans.filter.all", surface: "diagnostics_sheet")
+                        showOnlySlowSpans = false
+                    }
+                    DSTextButton("慢操作/异常 (\(snap.recentSlowOps.count))", tabular: true, isActive: showOnlySlowSpans) {
+                        controller.recordClick(controlId: "diagnostics.spans.filter.slow", surface: "diagnostics_sheet")
+                        showOnlySlowSpans = true
+                    }
+                    Spacer(minLength: DS.Space.s2)
+                }
+                if spans.isEmpty {
+                    emptyNotice(showOnlySlowSpans ? "暂无 ≥50ms 或异常状态的慢操作 Span。" : "当前会话尚未记录链路 Span，可切换至“持久化 trace_id 查询”检索重启前记录。")
+                } else {
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        ForEach(Array(spans.prefix(20).enumerated()), id: \.element.span_id) { idx, span in
+                            let isExpanded = expandedSpanId == span.span_id
+                            VStack(alignment: .leading, spacing: DS.Space.s1) {
+                                DSPressableButton(action: {
+                                    let nextExpanded = !isExpanded
+                                    controller.recordClick(
+                                        controlId: "diagnostics.spans.expand", surface: "diagnostics_sheet",
+                                        entityType: "span", entityId: span.span_id,
+                                        meta: ["expanded": nextExpanded ? "1" : "0", "span_name": span.name]
+                                    )
+                                    expandedSpanId = nextExpanded ? span.span_id : nil
+                                }) { _ in
+                                    HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                        Reicon(isExpanded ? .chevronDown : .chevronRight, size: .chevron, color: DS.Color.inkSecondary)
+                                        Text(span.name).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
+                                        Text(span.kind).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
+                                        Spacer(minLength: DS.Space.s2)
+                                        if span.status != ObsSpanStatus.ok.rawValue { Text(span.status).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink) }
+                                        Text(Self.formatMs(span.duration_ms)).font(DS.Font.bodyStrongTabular)
+                                            .foregroundStyle(span.duration_ms >= 50.0 ? DS.Color.accent : DS.Color.ink)
                                     }
                                 }
-                                .padding(.leading, DS.Space.s4)
+                                if isExpanded {
+                                    VStack(alignment: .leading, spacing: DS.Space.s1) {
+                                        HStack(spacing: DS.Space.s2) {
+                                            Text("trace=\(span.trace_id) · span=\(span.span_id)\(span.parent_span_id.map { " · parent=\($0)" } ?? "")")
+                                                .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).textSelection(.enabled)
+                                            Spacer(minLength: DS.Space.s2)
+                                            DSTextButton("查持久化链路", muted: true) {
+                                                openPersistedTrace(span.trace_id)
+                                            }
+                                        }
+                                        if let attrs = span.attributes, !attrs.isEmpty {
+                                            Text(attrs.keys.sorted().map { "\($0)=\(attrs[$0] ?? "")" }.joined(separator: " · "))
+                                                .font(DS.Font.body).foregroundStyle(DS.Color.ink).textSelection(.enabled)
+                                        }
+                                    }
+                                    .padding(.leading, DS.Space.s4)
+                                }
+                            }
+                            if idx < min(spans.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                        }
+                    }
+                }
+            } else {
+                persistedTraceLookupContent
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var persistedTraceLookupContent: some View {
+        HStack(spacing: DS.Space.s2) {
+            DSInputField(
+                text: $traceLookupQuery,
+                placeholder: "输入 trace_id（如 tr_…）后按回车查询 SQLite 链路",
+                icon: .searchNormal,
+                size: .regular,
+                showsClearButton: true,
+                onClear: {
+                    traceLookupQuery = ""
+                    traceTimeline = nil
+                    traceLookupError = nil
+                },
+                onSubmit: { Task { await lookupPersistedTrace() } }
+            )
+            DSTextButton(isLoadingTrace ? "查询中…" : "查询", icon: .searchNormal, isDisabled: isLoadingTrace) {
+                controller.recordClick(controlId: "diagnostics.trace.lookup", surface: "diagnostics_sheet")
+                Task { await lookupPersistedTrace() }
+            }
+        }
+        if isLoadingTrace {
+            emptyNotice("正在从本地 SQLite 查询 trace_id 时间线…")
+        } else if let err = traceLookupError {
+            emptyNotice("查询失败：\(err)")
+        } else if let timeline = traceTimeline {
+            if timeline.entries.isEmpty {
+                emptyNotice("未找到 trace_id = \(timeline.trace_id) 对应的持久化记录。")
+            } else {
+                kvRow("时间线摘要", "共 \(timeline.entry_count) 条 · Span \(timeline.span_count) · 错误 \(timeline.error_count)", tabular: true)
+                DS.Color.hairline.frame(height: 1)
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(Array(timeline.entries.prefix(20).enumerated()), id: \.offset) { idx, entry in
+                        VStack(alignment: .leading, spacing: DS.Space.s1) {
+                            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                Text(Self.shortTimestamp(entry.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                Text(entry.source).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                Text(entry.name).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
+                                Spacer(minLength: DS.Space.s2)
+                                if let status = entry.status, !status.isEmpty, status != "ok" {
+                                    Text(status).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent)
+                                }
+                                if let ms = entry.duration_ms {
+                                    Text(Self.formatMs(ms)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.ink)
+                                }
+                            }
+                            if let meta = entry.meta_json, !meta.isEmpty {
+                                Text(ObsSanitizer.sanitizeText(meta, maxLength: 160))
+                                    .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(2).textSelection(.enabled)
                             }
                         }
-                        if idx < min(spans.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                        if idx < min(timeline.entries.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
                     }
                 }
             }
+        } else {
+            emptyNotice("输入任意历史 trace_id 查询重启前的跨表事件、性能 Span 与抓取记录。")
         }
     }
 
@@ -456,7 +572,7 @@ struct DiagnosticsSheetView: View {
                 kvRow("文件体积", "DB \(Self.formatBytes(h.db_file_bytes)) · WAL \(Self.formatBytes(h.wal_file_bytes)) · SHM \(Self.formatBytes(h.shm_file_bytes))", tabular: true)
                 kvRow("obs_* 占比", obsInfo.summary, tabular: true)
                 kvRow("轨迹 / 性能拆分", obsInfo.breakdown, tabular: true)
-                ratioBar(ratio: obsInfo.share, caption: "无 TTL 全量留存（仅统计参考）")
+                ratioBar(ratio: obsInfo.share, caption: h.no_ttl_enabled ? "无 TTL 全量留存（仅统计参考）" : "已启用自动 TTL 留存策略")
                 if !h.tables.isEmpty {
                     disclosureToggle(showTableDetails ? "收起各表行数明细" : "展开全部 \(h.tables.count) 张表行数与体积", controlId: "diagnostics.disclosure.tables", isOpen: $showTableDetails)
                     if showTableDetails {
@@ -528,29 +644,228 @@ struct DiagnosticsSheetView: View {
                     if !ux.funnel_transitions.isEmpty { kvRow("闭环流转", Self.topCountSummary(ux.funnel_transitions), tabular: true) }
                     if !ux.edge_state_counts.isEmpty { kvRow("边缘状态触达", Self.topCountSummary(ux.edge_state_counts), tabular: true) }
                 }
+                DS.Color.hairline.frame(height: 1)
+                v14DrillDownDrawers(summary)
             } else {
                 emptyNotice("暂无事件与抓取汇总数据。")
             }
         }
     }
 
-    private func recentErrorsSection(_ snap: DiagnosticsSnapshot) -> some View {
-        sectionCard(title: "最近错误（最多 20 条）") {
-            if snap.recentErrors.isEmpty {
-                emptyNotice("暂无近期错误，系统运行平稳。")
+    @ViewBuilder
+    private func v14DrillDownDrawers(_ summary: ObsSummaryReport) -> some View {
+        disclosureToggle(
+            showInputEventsDrawer ? "收起近期输入事件（obs_input_events）" : "展开近期输入事件（\(summary.input_events_count) 条，最多显示 20 条）",
+            controlId: "diagnostics.disclosure.input_events", isOpen: $showInputEventsDrawer
+        ) { isOpen in
+            if isOpen && !inputEventsLoaded { Task { await loadInputEvents() } }
+        }
+        if showInputEventsDrawer {
+            if isLoadingInputEvents {
+                emptyNotice("正在从 SQLite 读取输入事件…")
+            } else if let err = inputEventsError {
+                emptyNotice("读取失败：\(err)")
+            } else if persistedInputEvents.isEmpty {
+                emptyNotice("暂无持久化输入事件记录。")
             } else {
                 VStack(alignment: .leading, spacing: DS.Space.s2) {
-                    ForEach(Array(snap.recentErrors.enumerated()), id: \.offset) { idx, err in
+                    ForEach(Array(persistedInputEvents.prefix(20).enumerated()), id: \.element.id) { idx, row in
                         VStack(alignment: .leading, spacing: DS.Space.s1) {
                             HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
-                                Text(Self.shortTimestamp(err.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
-                                Text(err.source).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink)
-                                if let code = err.code, !code.isEmpty { Text(code).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.accent) }
+                                Text(Self.shortTimestamp(row.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                Text("\(row.source)/\(row.surface).\(row.field_name)").font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
+                                Spacer(minLength: DS.Space.s2)
+                                Text(row.outcome.isEmpty ? row.action : "\(row.action)·\(row.outcome)").font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
                             }
-                            Text(err.message).font(DS.Font.body).foregroundStyle(DS.Color.ink)
-                                .lineSpacing(DS.Font.lineSpacingBodyMultiline).textSelection(.enabled)
+                            if !row.content_text.isEmpty {
+                                Text(ObsSanitizer.sanitizeText(row.content_text, maxLength: 140))
+                                    .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(2).textSelection(.enabled)
+                            }
                         }
-                        if idx < snap.recentErrors.count - 1 { DS.Color.hairline.frame(height: 1) }
+                        if idx < min(persistedInputEvents.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                    }
+                }
+                .padding(.leading, DS.Space.s3)
+            }
+        }
+
+        disclosureToggle(
+            showAudioEventsDrawer ? "收起近期音频交互（obs_audio_events）" : "展开近期音频交互（\(summary.audio_events_count) 条，最多显示 20 条）",
+            controlId: "diagnostics.disclosure.audio_events", isOpen: $showAudioEventsDrawer
+        ) { isOpen in
+            if isOpen && !audioEventsLoaded { Task { await loadAudioEvents() } }
+        }
+        if showAudioEventsDrawer {
+            if isLoadingAudioEvents {
+                emptyNotice("正在从 SQLite 读取音频交互…")
+            } else if let err = audioEventsError {
+                emptyNotice("读取失败：\(err)")
+            } else if persistedAudioEvents.isEmpty {
+                emptyNotice("暂无持久化音频交互记录。")
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(Array(persistedAudioEvents.prefix(20).enumerated()), id: \.element.id) { idx, row in
+                        HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                            Text(Self.shortTimestamp(row.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                            Text("\(row.skill)/\(row.action)").font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink).lineLimit(1)
+                            if !row.bar_surface.isEmpty {
+                                Text(ObsSanitizer.sanitizeText(row.bar_surface, maxLength: 48)).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
+                            }
+                            Spacer(minLength: DS.Space.s2)
+                            Text(Self.formatAudioEventDetail(row)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.ink)
+                        }
+                        if idx < min(persistedAudioEvents.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                    }
+                }
+                .padding(.leading, DS.Space.s3)
+            }
+        }
+
+        disclosureToggle(
+            showSpeakingTakesDrawer ? "收起口语历史录音（speaking_audio_takes）" : "展开口语历史录音（\(summary.speaking_audio_takes_count) 条，最多显示 20 条）",
+            controlId: "diagnostics.disclosure.speaking_takes", isOpen: $showSpeakingTakesDrawer
+        ) { isOpen in
+            if isOpen && !speakingTakesLoaded { Task { await loadSpeakingTakes() } }
+        }
+        if showSpeakingTakesDrawer {
+            if isLoadingSpeakingTakes {
+                emptyNotice("正在从 SQLite 读取口语录音版本…")
+            } else if let err = speakingTakesError {
+                emptyNotice("读取失败：\(err)")
+            } else if persistedSpeakingTakes.isEmpty {
+                emptyNotice("暂无口语历史录音记录。")
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(Array(persistedSpeakingTakes.prefix(20).enumerated()), id: \.element.id) { idx, row in
+                        VStack(alignment: .leading, spacing: DS.Space.s1) {
+                            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                Text(row.created_at).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                Text("S\(row.speaking_session_id)·T\(row.speaking_turn_id) #\(row.take_index)").font(DS.Font.bodyStrongTabular).foregroundStyle(DS.Color.ink)
+                                Text(row.source_kind).font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary)
+                                Spacer(minLength: DS.Space.s2)
+                                Text(row.is_active ? "有效" : "历史").font(DS.Font.bodyStrong).foregroundStyle(row.is_active ? DS.Color.accent : DS.Color.inkSecondary)
+                                if let dur = row.duration_sec {
+                                    Text(String(format: "%.1fs", dur)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.ink)
+                                }
+                            }
+                            if !row.transcript.isEmpty {
+                                Text(ObsSanitizer.sanitizeText(row.transcript, maxLength: 140))
+                                    .font(DS.Font.body).foregroundStyle(DS.Color.inkSecondary).lineLimit(2).textSelection(.enabled)
+                            }
+                        }
+                        if idx < min(persistedSpeakingTakes.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                    }
+                }
+                .padding(.leading, DS.Space.s3)
+            }
+        }
+
+        disclosureToggle(
+            showFailedCaptureRunsDrawer ? "收起失败抓取记录（obs_capture_runs）" : "展开失败抓取记录（\(summary.capture_runs.failure_count) 次，最多显示 20 条）",
+            controlId: "diagnostics.disclosure.failed_captures", isOpen: $showFailedCaptureRunsDrawer
+        ) { isOpen in
+            if isOpen && !failedCaptureRunsLoaded { Task { await loadFailedCaptureRuns() } }
+        }
+        if showFailedCaptureRunsDrawer {
+            if isLoadingFailedCaptureRuns {
+                emptyNotice("正在从 SQLite 读取失败抓取记录…")
+            } else if let err = failedCaptureRunsError {
+                emptyNotice("读取失败：\(err)")
+            } else if persistedFailedCaptureRuns.isEmpty {
+                emptyNotice("暂无失败抓取记录。")
+            } else {
+                VStack(alignment: .leading, spacing: DS.Space.s2) {
+                    ForEach(Array(persistedFailedCaptureRuns.prefix(20).enumerated()), id: \.element.id) { idx, run in
+                        VStack(alignment: .leading, spacing: DS.Space.s1) {
+                            HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                Text(Self.shortTimestamp(run.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                Text(run.outcome).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.accent)
+                                Text(run.page_kind).font(DS.Font.body).foregroundStyle(DS.Color.ink)
+                                Spacer(minLength: DS.Space.s2)
+                                if let code = run.error_code, !code.isEmpty {
+                                    Text(ObsSanitizer.sanitizeText(code, maxLength: 64)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                }
+                            }
+                            Text(ObsSanitizer.sanitizeURL(run.source_url))
+                                .font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                            if let detail = run.error_detail, !detail.isEmpty {
+                                Text(ObsSanitizer.sanitizeText(detail, maxLength: 160))
+                                    .font(DS.Font.body).foregroundStyle(DS.Color.ink).lineLimit(2).textSelection(.enabled)
+                            }
+                        }
+                        if idx < min(persistedFailedCaptureRuns.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                    }
+                }
+                .padding(.leading, DS.Space.s3)
+            }
+        }
+    }
+
+    private func recentErrorsSection(_ snap: DiagnosticsSnapshot) -> some View {
+        sectionCard(title: "最近错误（最多 20 条）", subtitle: "支持切换当前会话内存环形缓冲或持久化 SQLite（obs_ui_events.ui_error）") {
+            HStack(spacing: DS.Space.s2) {
+                DSTextButton("当前会话内存 (\(snap.recentErrors.count))", tabular: true, isActive: errorDataSource == .memory) {
+                    controller.recordClick(controlId: "diagnostics.errors.source.memory", surface: "diagnostics_sheet")
+                    errorDataSource = .memory
+                }
+                DSTextButton("持久化 SQLite\(persistedErrorsLoaded ? " (\(persistedErrors.count))" : "")", tabular: true, isActive: errorDataSource == .sqlite) {
+                    controller.recordClick(controlId: "diagnostics.errors.source.sqlite", surface: "diagnostics_sheet")
+                    errorDataSource = .sqlite
+                    if !persistedErrorsLoaded { Task { await loadPersistedErrors() } }
+                }
+                Spacer(minLength: DS.Space.s2)
+            }
+            if errorDataSource == .memory {
+                if snap.recentErrors.isEmpty {
+                    emptyNotice("当前会话暂无内存错误；可切换至“持久化 SQLite”查看重启前的历史 ui_error。")
+                } else {
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        ForEach(Array(snap.recentErrors.enumerated()), id: \.offset) { idx, err in
+                            VStack(alignment: .leading, spacing: DS.Space.s1) {
+                                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                    Text(Self.shortTimestamp(err.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                    Text(err.source).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink)
+                                    if let code = err.code, !code.isEmpty { Text(code).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.accent) }
+                                }
+                                Text(err.message).font(DS.Font.body).foregroundStyle(DS.Color.ink)
+                                    .lineSpacing(DS.Font.lineSpacingBodyMultiline).textSelection(.enabled)
+                            }
+                            if idx < snap.recentErrors.count - 1 { DS.Color.hairline.frame(height: 1) }
+                        }
+                    }
+                }
+            } else {
+                if isLoadingPersistedErrors {
+                    emptyNotice("正在从 SQLite 读取持久化 ui_error 记录…")
+                } else if let err = persistedErrorsError {
+                    emptyNotice("读取持久化错误失败：\(err)")
+                } else if persistedErrors.isEmpty {
+                    emptyNotice("本地 SQLite 暂无 ui_error 记录，系统运行平稳。")
+                } else {
+                    VStack(alignment: .leading, spacing: DS.Space.s2) {
+                        ForEach(Array(persistedErrors.prefix(20).enumerated()), id: \.element.id) { idx, ev in
+                            VStack(alignment: .leading, spacing: DS.Space.s1) {
+                                HStack(alignment: .firstTextBaseline, spacing: DS.Space.s2) {
+                                    Text(Self.shortTimestamp(ev.ts)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary)
+                                    Text(ev.entity_type ?? ev.source).font(DS.Font.bodyStrong).foregroundStyle(DS.Color.ink)
+                                    if let eid = ev.entity_id, !eid.isEmpty {
+                                        Text(ObsSanitizer.sanitizeText(eid, maxLength: 64)).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.accent)
+                                    }
+                                    Spacer(minLength: DS.Space.s2)
+                                    if let tid = ev.trace_id, !tid.isEmpty {
+                                        DSTextButton("trace:\(tid)", tabular: true, muted: true) {
+                                            openPersistedTrace(tid)
+                                        }
+                                    }
+                                }
+                                if let meta = ev.meta_json, !meta.isEmpty {
+                                    Text(ObsSanitizer.sanitizeText(meta, maxLength: 200))
+                                        .font(DS.Font.body).foregroundStyle(DS.Color.ink)
+                                        .lineSpacing(DS.Font.lineSpacingBodyMultiline).textSelection(.enabled)
+                                }
+                            }
+                            if idx < min(persistedErrors.count, 20) - 1 { DS.Color.hairline.frame(height: 1) }
+                        }
                     }
                 }
             }
@@ -606,7 +921,132 @@ struct DiagnosticsSheetView: View {
             recentSpans: recentSpans, recentSlowOps: recentSlowOps, recentErrors: recentErrors,
             keyMonitorStats: keyStats, cacheCounts: cacheCounts
         )
+        persistedErrorsLoaded = false
+        inputEventsLoaded = false
+        audioEventsLoaded = false
+        speakingTakesLoaded = false
+        failedCaptureRunsLoaded = false
         isLoading = false
+        if errorDataSource == .sqlite { await loadPersistedErrors() }
+        if showInputEventsDrawer { await loadInputEvents() }
+        if showAudioEventsDrawer { await loadAudioEvents() }
+        if showSpeakingTakesDrawer { await loadSpeakingTakes() }
+        if showFailedCaptureRunsDrawer { await loadFailedCaptureRuns() }
+    }
+
+    private func openPersistedTrace(_ traceId: String) {
+        traceLookupQuery = traceId
+        spanDataSource = .sqlite
+        selectedTab = .performance
+        Task { await lookupPersistedTrace() }
+    }
+
+    private func lookupPersistedTrace() async {
+        let trimmed = traceLookupQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            traceTimeline = nil
+            traceLookupError = nil
+            return
+        }
+        guard let db = controller.databaseManager else {
+            traceLookupError = "数据库未就绪"
+            return
+        }
+        isLoadingTrace = true
+        traceLookupError = nil
+        let result: (ObsTraceTimeline?, String?) = await Task.detached(priority: .userInitiated) {
+            do { return (try db.fetchTraceTimeline(traceID: trimmed, limit: 20), nil) }
+            catch { return (nil, ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)) }
+        }.value
+        traceTimeline = result.0
+        traceLookupError = result.1
+        isLoadingTrace = false
+    }
+
+    private func loadPersistedErrors() async {
+        guard let db = controller.databaseManager else {
+            persistedErrorsError = "数据库未就绪"
+            return
+        }
+        isLoadingPersistedErrors = true
+        persistedErrorsError = nil
+        let result: ([ObsUIEventRecord], String?) = await Task.detached(priority: .userInitiated) {
+            do { return (try db.fetchObservabilityEvents(eventType: ObsUIEventType.uiError.rawValue, limit: 20), nil) }
+            catch { return ([], ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)) }
+        }.value
+        persistedErrors = result.0
+        persistedErrorsError = result.1
+        persistedErrorsLoaded = true
+        isLoadingPersistedErrors = false
+    }
+
+    private func loadInputEvents() async {
+        guard let db = controller.databaseManager else { inputEventsError = "数据库未就绪"; return }
+        isLoadingInputEvents = true
+        inputEventsError = nil
+        let result: ([ObsInputEventRecord], String?) = await Task.detached(priority: .userInitiated) {
+            do { return (try db.fetchObservabilityInputEvents(limit: 20), nil) }
+            catch { return ([], ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)) }
+        }.value
+        persistedInputEvents = result.0
+        inputEventsError = result.1
+        inputEventsLoaded = true
+        isLoadingInputEvents = false
+    }
+
+    private func loadAudioEvents() async {
+        guard let db = controller.databaseManager else { audioEventsError = "数据库未就绪"; return }
+        isLoadingAudioEvents = true
+        audioEventsError = nil
+        let result: ([ObsAudioEventRecord], String?) = await Task.detached(priority: .userInitiated) {
+            do { return (try db.fetchObservabilityAudioEvents(limit: 20), nil) }
+            catch { return ([], ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)) }
+        }.value
+        persistedAudioEvents = result.0
+        audioEventsError = result.1
+        audioEventsLoaded = true
+        isLoadingAudioEvents = false
+    }
+
+    private func loadSpeakingTakes() async {
+        guard let db = controller.databaseManager else { speakingTakesError = "数据库未就绪"; return }
+        isLoadingSpeakingTakes = true
+        speakingTakesError = nil
+        let result: ([SpeakingAudioTakeRecord], String?) = await Task.detached(priority: .userInitiated) {
+            do { return (try db.fetchSpeakingAudioTakes(limit: 20), nil) }
+            catch { return ([], ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)) }
+        }.value
+        persistedSpeakingTakes = result.0
+        speakingTakesError = result.1
+        speakingTakesLoaded = true
+        isLoadingSpeakingTakes = false
+    }
+
+    private func loadFailedCaptureRuns() async {
+        guard let db = controller.databaseManager else { failedCaptureRunsError = "数据库未就绪"; return }
+        isLoadingFailedCaptureRuns = true
+        failedCaptureRunsError = nil
+        let result: ([ObsCaptureRunRecord], String?) = await Task.detached(priority: .userInitiated) {
+            do {
+                let outcomes = [
+                    ObsCaptureOutcome.incomplete.rawValue,
+                    ObsCaptureOutcome.parseError.rawValue,
+                    ObsCaptureOutcome.mediaFailed.rawValue,
+                ]
+                var merged: [ObsCaptureRunRecord] = []
+                for outcome in outcomes {
+                    merged.append(contentsOf: try db.fetchObservabilityRuns(outcome: outcome, limit: 20))
+                }
+                merged.sort { ($0.ts, $0.id) > ($1.ts, $1.id) }
+                return (Array(merged.prefix(20)), nil)
+            } catch {
+                return ([], ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200))
+            }
+        }.value
+        persistedFailedCaptureRuns = result.0
+        failedCaptureRunsError = result.1
+        failedCaptureRunsLoaded = true
+        isLoadingFailedCaptureRuns = false
     }
 
     private func copyDiagnosticSummary() {
@@ -643,6 +1083,19 @@ struct DiagnosticsSheetView: View {
     }
     private static func formatMs(_ ms: Double) -> String { ms >= 1000.0 ? String(format: "%.2fs", ms / 1000.0) : String(format: "%.1fms", ms) }
     private static func formatPct(_ ratio: Double) -> String { String(format: "%.1f%%", max(0, ratio) * 100.0) }
+    private static func formatAudioEventDetail(_ row: ObsAudioEventRecord) -> String {
+        if let from = row.from_sec, let to = row.to_sec {
+            return String(format: "%.1fs → %.1fs", from, to)
+        }
+        if let fromRate = row.from_rate, let toRate = row.to_rate {
+            return String(format: "%.2fx → %.2fx", fromRate, toRate)
+        }
+        if let delta = row.delta_sec {
+            return String(format: "Δ%.1fs", delta)
+        }
+        return row.trigger.isEmpty ? "—" : ObsSanitizer.sanitizeText(row.trigger, maxLength: 32)
+    }
+
     private static func formatBytes(_ bytes: Int64) -> String {
         let c = max(0, bytes)
         if c >= 1_048_576 { return String(format: "%.2f MB", Double(c) / 1_048_576.0) }
@@ -686,7 +1139,7 @@ struct DiagnosticsSheetView: View {
         ]
         if let err = snap.dbInitError { lines.append("db_init_error: \(ObsSanitizer.sanitizeText(err, maxLength: 256))") }
         if let h = snap.dbHealth {
-            lines.append("schema: \(h.schema_version ?? "unknown") (user_version=\(h.user_version), mode=\(h.journal_mode))")
+            lines.append("schema: \(h.schema_version ?? "unknown") (user_version=\(h.user_version), mode=\(h.journal_mode), no_ttl_enabled=\(h.no_ttl_enabled))")
             lines.append("integrity: quick_check_ok=\(h.quick_check_ok), fk_violations=\(h.foreign_key_violations)")
             lines.append("sizes: db=\(formatBytes(h.db_file_bytes)), wal=\(formatBytes(h.wal_file_bytes)), shm=\(formatBytes(h.shm_file_bytes))")
             lines.append("obs_ratio: \(obsTableMetrics(h.tables).summary)")

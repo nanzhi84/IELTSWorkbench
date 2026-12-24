@@ -1533,13 +1533,14 @@ private func handleDbHealth(args: [String]) throws {
             "dbstat_available": j(dbstatAvailable), "total_table_bytes": jo(totalTableBytes),
             "obs_table_bytes": jo(obsTableBytes), "obs_trajectory_bytes": jo(trajectoryBytes),
             "obs_perf_bytes": jo(perfBytes), "obs_bytes_ratio": jo(obsBytesRatio),
-            "no_ttl_enabled": j(true),
+            "no_ttl_enabled": j(report.no_ttl_enabled),
         ],
+        "no_ttl_enabled": j(report.no_ttl_enabled),
         "obs_row_ratio": j(obsRowRatio), "obs_bytes_ratio": jo(obsBytesRatio),
         "raw_captures_by_status": j(report.raw_captures_by_status),
         "db_busy_retries": j(report.db_busy_retries), "slow_query_count": j(report.slow_query_count),
         "runtime_metrics": j(rt), "wal_within_budget": j(report.wal_file_bytes <= 2_097_152),
-        "obs_within_budget": j(true),
+        "obs_within_budget": j(report.no_ttl_enabled ? true : ((obsBytesRatio ?? obsRowRatio) <= 0.40)),
     ])
 }
 

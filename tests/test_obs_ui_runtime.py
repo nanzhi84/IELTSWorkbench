@@ -629,12 +629,47 @@ struct HangObserverProbe {{
             "RuntimePerfSampler.shared.sample",
             "revealDataDirectoryInFinder()",
             "NSPasteboard.general",
+            "DataSourceMode",
+            "fetchTraceTimeline(traceID:",
+            "fetchObservabilityEvents(",
+            "fetchObservabilityInputEvents(",
+            "fetchObservabilityAudioEvents(",
+            "fetchSpeakingAudioTakes(",
+            "fetchObservabilityRuns(",
+            "Task.detached",
+            "h.no_ttl_enabled",
+            "v14DrillDownDrawers",
+            "lookupPersistedTrace",
         ):
             assert token in diag_code, f"DiagnosticsSheetView missing {token}"
         assert "try? db.fetchSLOReport" not in diag_code
         assert "try? db.fetchObservabilitySummary" not in diag_code
         for label in ('"诊断信息"', '"复制诊断摘要"', '"打开数据目录"', '"概览与 SLO"', '"性能与链路"', '"存储与队列"', '"事件与错误"'):
             assert label in diag_raw, f"DiagnosticsSheetView missing UI label {label}"
+
+        cli_raw, _ = _read(APP_SOURCES / "CoreCLI" / "main.swift")
+        assert '"no_ttl_enabled": j(report.no_ttl_enabled)' in cli_raw
+        assert '"no_ttl_enabled": j(true)' not in cli_raw
+
+        db_obs_raw, _ = _read(APP_SOURCES / "Data" / "DatabaseManager+Observability.swift")
+        for slo_id in ('"ui_error_rate"', '"web_health_failures"', '"v14_telemetry_ingestion"'):
+            assert slo_id in db_obs_raw, f"DatabaseManager+Observability.swift missing SLO check {slo_id}"
+
+        spec_path = REPO_ROOT / "docs" / "reference" / "observability-spec.md"
+        spec_text = spec_path.read_text(encoding="utf-8")
+        for spec_token in (
+            "user_version = 1400",
+            "maxBufferedItems = 4096",
+            "0.05",
+            "obs_input_events",
+            "obs_audio_events",
+            "speaking_audio_takes",
+            "ui_error_rate",
+            "web_health_failures",
+            "v14_telemetry_ingestion",
+            "no_ttl_enabled",
+        ):
+            assert spec_token in spec_text, f"observability-spec.md missing v14 token {spec_token}"
 
         app_raw, app_code = _read(APP_DIR / "IELTSWorkbenchApp.swift")
         assert '"诊断信息…"' in app_raw

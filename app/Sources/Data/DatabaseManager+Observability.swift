@@ -1514,9 +1514,55 @@ extension DatabaseManager {
             let audit = try fetchCaptureAuditReportUnlocked(
                 limit: auditLimit, sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID, on: conn
             )
-            let slo = Self.evaluateSLOReport(perf: perf, summary: summary, audit: audit, health: health)
+            let webHealthStats = summary.ui_events.by_event_type[ObsUIEventType.webHealth.rawValue, default: 0] > 0
+                ? try Self.fetchWebHealthStatsUnlocked(sinceTS: sinceTS, untilTS: untilTS, sessionID: sessionID, on: conn)
+                : WebHealthSLOStats(totalCount: 0, failureCount: 0, processCrashCount: 0)
+            let slo = Self.evaluateSLOReport(
+                perf: perf, summary: summary, audit: audit, health: health, webHealth: webHealthStats
+            )
             return ObsDiagnosticsBundle(health: health, summary: summary, perf: perf, audit: audit, slo: slo)
         }
+    }
+
+    private struct WebHealthSLOStats {
+        let totalCount: Int
+        let failureCount: Int
+        let processCrashCount: Int
+    }
+
+    private static func isWebHealthFailure(entityType: String, entityId: String, meta: ObsMetaDict?) -> Bool {
+        let et = entityType.lowercased(), eid = entityId.lowercased()
+        if et == "pure_mode" { return false }
+        let status = (meta?.str("status") ?? "").lowercased()
+        if status == "error" || status == "failed" || status == "failure" { return true }
+        if meta?.str("eval_error", "error_detail", "error_code") != nil { return true }
+        if status == "ok" { return false }
+        let failureTokens = ["failed", "fail", "terminated", "missing", "rejected", "error", "timeout", "crash", "blocked"]
+        return failureTokens.contains { eid.contains($0) }
+    }
+
+    private static func fetchWebHealthStatsUnlocked(
+        sinceTS: String?, untilTS: String?, sessionID: String?, on conn: SQLiteConnection
+    ) throws -> WebHealthSLOStats {
+        let f = ObsSQLFilters(since: sinceTS, until: untilTS, sessionID: sessionID, extra: [
+            ("event_type = ?", ObsUIEventType.webHealth.rawValue),
+        ])
+        var total = 0, failures = 0, crashes = 0
+        try conn.forEachRow(
+            "SELECT entity_type, entity_id, meta_json FROM obs_ui_events \(f.whereClause);",
+            f.values, cacheable: false
+        ) { r in
+            total += 1
+            let et = r.optStr(0) ?? "", eid = r.optStr(1) ?? ""
+            let meta = ObsMetaDict(r.optStr(2))
+            if eid.lowercased().contains("process_terminated") {
+                failures += 1
+                crashes += 1
+            } else if isWebHealthFailure(entityType: et, entityId: eid, meta: meta) {
+                failures += 1
+            }
+        }
+        return WebHealthSLOStats(totalCount: total, failureCount: failures, processCrashCount: crashes)
     }
 
     public func fetchSLOReport(
@@ -1526,7 +1572,9 @@ extension DatabaseManager {
     }
 
     private static func evaluateSLOReport(
-        perf: ObsPerfReport, summary: ObsSummaryReport, audit: ObsCaptureAuditReport, health: DatabaseHealthReport
+        perf: ObsPerfReport, summary: ObsSummaryReport, audit: ObsCaptureAuditReport,
+        health: DatabaseHealthReport,
+        webHealth: WebHealthSLOStats = WebHealthSLOStats(totalCount: 0, failureCount: 0, processCrashCount: 0)
     ) -> ObsSLOReport {
 
         var metricLookup: [String: ObsPerfMetricAggregate] = [:]
@@ -1589,9 +1637,12 @@ extension DatabaseManager {
         let obsFootprintText = dbstatAvail
             ? "轨迹 \(fmtBytes(trajectoryBytes)) · 性能 \(fmtBytes(perfBytes))"
             : "轨迹 \(trajectoryTables.reduce(Int64(0)) { $0 + $1.row_count }) 行 · 性能 \(perfTables.reduce(Int64(0)) { $0 + $1.row_count }) 行"
+        let walTarget = health.no_ttl_enabled
+            ? "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 无 TTL 全量留存"
+            : "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 自动 TTL 留存"
         addCheck("sqlite_wal_health", "SQLite 与 WAL 健康", walStatus,
                  "完整性 \(health.quick_check_ok ? "OK" : "异常") · FK \(health.foreign_key_violations) · WAL \(fmtBytes(health.wal_file_bytes)) · \(obsFootprintText)",
-                 "quick_check OK · FK 0 · WAL ≤ 2 MB（异常 > 4 MB）· 无 TTL 全量留存", samples: health.tables.count, value: Double(health.wal_file_bytes))
+                 walTarget, samples: health.tables.count, value: Double(health.wal_file_bytes))
 
         let cap = summary.capture_runs
         if cap.total_runs > 0 {
@@ -1646,6 +1697,54 @@ extension DatabaseManager {
                     + (metricLookup["stability/\(ObsPerfMetricName.obsFailedFlush)"]?.count ?? 0),
                  value: Double(droppedTotal + failedTotal))
 
+        let uiErrCount = summary.ui_events.by_event_type[ObsUIEventType.uiError.rawValue, default: 0]
+        let errorRate = summary.ui_events.total_events > 0 ? Self.roundScale(Double(uiErrCount) / Double(summary.ui_events.total_events), scale: 10_000) : 0
+        if summary.ui_events.total_events > 0 {
+            let errStatus: ObsSLOStatus = errorRate > 0.05 ? .critical : (errorRate > 0.01 ? .warning : .healthy)
+            addCheck("ui_error_rate", "UI 错误率", errStatus,
+                     "错误率 \(fmtPct(errorRate)) (\(uiErrCount)/\(summary.ui_events.total_events))",
+                     "错误率 ≤ 1.0%（严重 > 5.0%）",
+                     samples: summary.ui_events.total_events, value: errorRate)
+        } else {
+            addCheck("ui_error_rate", "UI 错误率", .noData, "暂无 UI 事件样本", "错误率 ≤ 1.0%（严重 > 5.0%）")
+        }
+
+        if webHealth.totalCount > 0 {
+            let webStatus: ObsSLOStatus = (webHealth.processCrashCount > 0 || webHealth.failureCount >= 3) ? .critical
+                : (webHealth.failureCount >= 1 ? .warning : .healthy)
+            let crashSuffix = webHealth.processCrashCount > 0 ? "（进程终止 \(webHealth.processCrashCount) 次）" : ""
+            addCheck("web_health_failures", "WebView 运行健康", webStatus,
+                     "失败 \(webHealth.failureCount) 次 / 共 \(webHealth.totalCount) 次\(crashSuffix)",
+                     "失败 0 次（严重 ≥ 3 次或进程终止）",
+                     samples: webHealth.totalCount, value: Double(webHealth.failureCount))
+        } else {
+            addCheck("web_health_failures", "WebView 运行健康", .noData, "暂无 WebView 健康事件", "失败 0 次（严重 ≥ 3 次或进程终止）")
+        }
+
+        let v14RequiredTables = ["obs_input_events", "obs_audio_events", "speaking_audio_takes"]
+        let presentTableNames = Set(health.tables.map(\.name))
+        let missingV14Tables = v14RequiredTables.filter { !presentTableNames.contains($0) }
+        let v14Total = summary.input_events_count + summary.audio_events_count + summary.speaking_audio_takes_count
+        let audioEventsGap = summary.audio_play_spans.total_spans > 0 && summary.audio_events_count == 0
+        let activeUIGap = summary.ui_events.total_events >= 20 && v14Total == 0
+        if !missingV14Tables.isEmpty {
+            addCheck("v14_telemetry_ingestion", "v14 轨迹表写入健康", .critical,
+                     "缺失表：\(missingV14Tables.joined(separator: ", "))",
+                     "v14 轨迹表就绪且活跃会话有正常写入", samples: 0, value: 0)
+        } else if audioEventsGap || activeUIGap {
+            let reason = audioEventsGap ? "存在音频回放但 obs_audio_events 为 0" : "活跃 UI 事件 ≥ 20 但 v14 轨迹为 0"
+            addCheck("v14_telemetry_ingestion", "v14 轨迹表写入健康", .warning,
+                     "输入 \(summary.input_events_count) · 音频事件 \(summary.audio_events_count) · 口语版本 \(summary.speaking_audio_takes_count)（\(reason)）",
+                     "v14 轨迹表就绪且活跃会话有正常写入", samples: v14Total, value: Double(v14Total))
+        } else if v14Total > 0 {
+            addCheck("v14_telemetry_ingestion", "v14 轨迹表写入健康", .healthy,
+                     "输入 \(summary.input_events_count) · 音频事件 \(summary.audio_events_count) · 口语版本 \(summary.speaking_audio_takes_count)",
+                     "v14 轨迹表就绪且活跃会话有正常写入", samples: v14Total, value: Double(v14Total))
+        } else {
+            addCheck("v14_telemetry_ingestion", "v14 轨迹表写入健康", .noData,
+                     "暂无 v14 轨迹写入样本", "v14 轨迹表就绪且活跃会话有正常写入")
+        }
+
         let priorityMetrics = [
             ObsPerfMetricName.ttiMs, ObsPerfMetricName.warmResumeMs, ObsPerfMetricName.navSwitchMs,
             ObsPerfMetricName.viewRenderMs, ObsPerfMetricName.renderMs, ObsPerfMetricName.hangMs,
@@ -1663,8 +1762,6 @@ extension DatabaseManager {
             let key = liveCache.cache_name.hasSuffix("_hit_rate") ? liveCache.cache_name : "\(liveCache.cache_name)_hit_rate"
             if cacheHitRates[key] == nil { cacheHitRates[key] = liveCache.hit_rate }
         }
-        let uiErrCount = summary.ui_events.by_event_type[ObsUIEventType.uiError.rawValue, default: 0]
-        let errorRate = summary.ui_events.total_events > 0 ? Self.roundScale(Double(uiErrCount) / Double(summary.ui_events.total_events), scale: 10_000) : 0
         let healthy = checks.filter { $0.status == .healthy }.count, warning = checks.filter { $0.status == .warning }.count
         let critical = checks.filter { $0.status == .critical }.count, noData = checks.filter { $0.status == .noData }.count
         let overall: ObsSLOStatus = critical > 0 ? .critical : (warning > 0 ? .warning : (healthy > 0 ? .healthy : .noData))
@@ -1748,6 +1845,14 @@ extension DatabaseManager {
         if tableNames.contains("raw_captures") {
             try conn.forEachRow("SELECT status, COUNT(*) FROM raw_captures GROUP BY status;", cacheable: false) { rawByStatus[$0.str(0)] = $0.i(1) }
         }
+        let noTTLSetting = (try? conn.queryOne(
+            "SELECT value FROM settings WHERE key = 'obs_no_ttl_enabled' LIMIT 1;", cacheable: false
+        ) { $0.str(0) })?.trimmed.lowercased()
+        let noTTLEnabled: Bool = switch noTTLSetting {
+        case "0", "false", "off", "no": false
+        case "1", "true", "on", "yes": true
+        default: userVersion >= 1400
+        }
         return DatabaseHealthReport(
             database_path: databasePath, is_read_only: isReadOnly, journal_mode: journalMode,
             user_version: userVersion, schema_version: schemaVersion, page_size: pageSize,
@@ -1755,7 +1860,8 @@ extension DatabaseManager {
             wal_file_bytes: walBytes, shm_file_bytes: shmBytes, quick_check_ok: quickCheckOK,
             quick_check_messages: quickCheckMsgs, foreign_key_violations: fkViolations,
             tables: tableStats, raw_captures_by_status: rawByStatus,
-            db_busy_retries: rt.busy_retry_count, slow_query_count: rt.slow_query_count
+            db_busy_retries: rt.busy_retry_count, slow_query_count: rt.slow_query_count,
+            no_ttl_enabled: noTTLEnabled
         )
     }
 

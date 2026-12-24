@@ -1217,4 +1217,5 @@ public struct DatabaseHealthReport: Codable, Hashable, Sendable {
     public let tables: [DatabaseHealthTableStat]
     public let raw_captures_by_status: [String: Int]
     public let db_busy_retries, slow_query_count: Int64
+    public let no_ttl_enabled: Bool
 }
