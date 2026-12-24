@@ -300,7 +300,7 @@ extension DatabaseManager {
     """
 
     @discardableResult
-    public func insertObservabilityBatch(_ batch: ObsBatch) throws -> Int {
+    public func insertObservabilityBatch(_ batch: ObsBatch, alreadyNormalized: Bool = false) throws -> Int {
         guard !batch.isEmpty else { return 0 }
         return try performObservabilityWrite { conn in
             try inTransaction(on: conn) {
@@ -320,8 +320,12 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
-                    let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
-                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
+                    let normalizedMeta = alreadyNormalized
+                        ? $1.metaJSON
+                        : ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
+                    let resolvedTrace = alreadyNormalized
+                        ? $1.traceId
+                        : (DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id"))
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.eventType, $1.entityType,
                         $1.entityId, $1.durationMs.map(Int64.init), normalizedMeta,
@@ -338,18 +342,25 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
-                    let cappedContent = ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
-                    let cappedPrev = $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
-                    let hash = DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+                    let cappedContent = alreadyNormalized
+                        ? $1.contentText
+                        : ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
+                    let cappedPrev = alreadyNormalized
+                        ? $1.previousText
+                        : $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
+                    let hash = alreadyNormalized
+                        ? $1.contentHash
+                        : (DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent))
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.source, $1.surface, $1.fieldName, $1.action,
                         $1.entityType, $1.entityId, $1.trigger, cappedContent, cappedPrev, hash,
-                        $1.outcome, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.outcome, normalizedMeta
                     )
                 }
 
                 try writeBatch(
-                    batch.audioSpans.filter(\.isPersistable),
+                    alreadyNormalized ? batch.audioSpans : batch.audioSpans.filter(\.isPersistable),
                     sql: """
                     INSERT INTO obs_audio_play_spans (
                         session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
@@ -369,7 +380,7 @@ extension DatabaseManager {
                 }
 
                 try writeBatch(
-                    batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
+                    alreadyNormalized ? batch.audioEvents : batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
                     sql: """
                     INSERT INTO obs_audio_events (
                         session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
@@ -379,13 +390,14 @@ extension DatabaseManager {
                     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.playSessionId, $1.source, $1.skill, $1.barSurface,
                         $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
                         $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.action,
                         $1.fromSec, $1.toSec, $1.deltaSec, $1.trackDurationSec, $1.fromRate, $1.toRate,
                         $1.wasPlaying.map { Int64($0 ? 1 : 0) }, $1.trigger, $1.endReason,
-                        ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        normalizedMeta
                     )
                 }
 
@@ -416,28 +428,30 @@ extension DatabaseManager {
                         parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source);
                     """
                 ) { stmt, r in
-                    let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
-                    let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let cleanURL = alreadyNormalized ? r.sourceUrl : ObsSanitizer.sanitizeURL(r.sourceUrl)
+                    let cleanDetail = alreadyNormalized ? r.errorDetail : ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                    let normalizedMeta = alreadyNormalized ? r.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON)
                     bindParams(
                         stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
                         r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
                         r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
                         r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
-                        ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
+                        normalizedMeta,
                         r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
                     )
                 }
 
                 try writeBatch(
-                    batch.perfSamples.filter(\.value.isFinite),
+                    alreadyNormalized ? batch.perfSamples : batch.perfSamples.filter(\.value.isFinite),
                     sql: """
                     INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
                     VALUES (?, ?, ?, ?, ?, ?, ?);
                     """
                 ) {
+                    let normalizedMeta = alreadyNormalized ? $1.metaJSON : ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
                     bindParams(
                         $0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName,
-                        $1.value, $1.unit, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
+                        $1.value, $1.unit, normalizedMeta
                     )
                 }
                 return written
@@ -663,9 +677,29 @@ extension DatabaseManager {
             let totalDeleted = counts.ui + counts.perf + counts.audio + counts.cap + counts.inputs + counts.audioEv + counts.sessions
             var didIncrementalVacuum = false
             if incrementalVacuumPages > 0 {
-                let autoVacuum = (try? conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false)) ?? 0
+                let autoVacuum: Int64
+                do {
+                    autoVacuum = try conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false) ?? 0
+                } catch {
+                    autoVacuum = 0
+                    recordNonFatalDatabaseError(
+                        code: "obs_prune_auto_vacuum_probe_failed",
+                        context: "Observability prune PRAGMA auto_vacuum probe failed",
+                        error: error
+                    )
+                }
                 if autoVacuum == 2 {
-                    let freelist = (try? conn.queryInt64("PRAGMA freelist_count;", cacheable: false)) ?? 0
+                    let freelist: Int64
+                    do {
+                        freelist = try conn.queryInt64("PRAGMA freelist_count;", cacheable: false) ?? 0
+                    } catch {
+                        freelist = 0
+                        recordNonFatalDatabaseError(
+                            code: "obs_prune_freelist_probe_failed",
+                            context: "Observability prune PRAGMA freelist_count probe failed",
+                            error: error
+                        )
+                    }
                     if totalDeleted > 0 || freelist > 0 {
                         try executeRaw("PRAGMA incremental_vacuum(\(incrementalVacuumPages));", on: conn)
                         didIncrementalVacuum = true
@@ -679,18 +713,6 @@ extension DatabaseManager {
                 sessions_deleted: counts.sessions, total_deleted: totalDeleted,
                 incremental_vacuum_ran: didIncrementalVacuum
             )
-        }
-    }
-
-    @discardableResult
-    public func runIncrementalVacuum(pages: Int = 64) throws -> Bool {
-        if isReadOnly { throw DatabaseError.readOnlyDatabase }
-        let clampedPages = max(1, min(pages, 4096))
-        return try performObservabilityWrite { conn in
-            let autoVacuum = (try? conn.queryInt64("PRAGMA auto_vacuum;", cacheable: false)) ?? 0
-            guard autoVacuum == 2 else { return false }
-            try executeRaw("PRAGMA incremental_vacuum(\(clampedPages));", on: conn)
-            return true
         }
     }
 
@@ -850,7 +872,17 @@ extension DatabaseManager {
                 ))
             );
             """
-        let duplicateActiveCanonical = Int((try? conn.queryInt64(dupActiveCanonicalSQL, cacheable: false)) ?? 0)
+        let duplicateActiveCanonical: Int
+        do {
+            duplicateActiveCanonical = Int(try conn.queryInt64(dupActiveCanonicalSQL, cacheable: false) ?? 0)
+        } catch {
+            duplicateActiveCanonical = 0
+            recordNonFatalDatabaseError(
+                code: "obs_audit_canonical_count_failed",
+                context: "Capture audit duplicate active canonical count query failed",
+                error: error
+            )
+        }
         return ObsCaptureAuditReport(
             total_runs_scanned: totalScanned, issue_count: totalIssues,
             parse_error_count: counts[ObsCaptureOutcome.parseError.rawValue, default: 0],
@@ -1061,15 +1093,45 @@ extension DatabaseManager {
                 ? try Self.fetchReviewDrillsSummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, on: conn) : nil
             let uxTelemetry = uxKeys.contains { byEventType[$0.rawValue, default: 0] > 0 }
                 ? try Self.fetchUXTelemetrySummaryUnlocked(andPrefix: f.andPrefix, filterVals: f.values, topLimit: clampedTop, on: conn) : nil
-            let inputEventsCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM obs_input_events \(f.whereClause);", f.values, cacheable: false
-            )) ?? 0)
-            let audioEventsCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM obs_audio_events \(f.whereClause);", f.values, cacheable: false
-            )) ?? 0)
-            let speakingTakesCount = Int((try? conn.queryInt64(
-                "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
-            )) ?? 0)
+            let inputEventsCount: Int
+            do {
+                inputEventsCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM obs_input_events \(f.whereClause);", f.values, cacheable: false
+                ) ?? 0)
+            } catch {
+                inputEventsCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_input_events_count_failed",
+                    context: "Observability summary obs_input_events count query failed",
+                    error: error
+                )
+            }
+            let audioEventsCount: Int
+            do {
+                audioEventsCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM obs_audio_events \(f.whereClause);", f.values, cacheable: false
+                ) ?? 0)
+            } catch {
+                audioEventsCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_audio_events_count_failed",
+                    context: "Observability summary obs_audio_events count query failed",
+                    error: error
+                )
+            }
+            let speakingTakesCount: Int
+            do {
+                speakingTakesCount = Int(try conn.queryInt64(
+                    "SELECT COUNT(*) FROM speaking_audio_takes;", cacheable: false
+                ) ?? 0)
+            } catch {
+                speakingTakesCount = 0
+                recordNonFatalDatabaseError(
+                    code: "obs_summary_speaking_takes_count_failed",
+                    context: "Observability summary speaking_audio_takes count query failed",
+                    error: error
+                )
+            }
 
             return ObsSummaryReport(
                 ui_events: ObsUIEventsSummary(
@@ -1722,22 +1784,45 @@ extension DatabaseManager {
         let pageSize = try conn.queryInt64("PRAGMA page_size;", cacheable: false) ?? 0
         let pageCount = try conn.queryInt64("PRAGMA page_count;", cacheable: false) ?? 0
         let freelistCount = try conn.queryInt64("PRAGMA freelist_count;", cacheable: false) ?? 0
-        let schemaVersion = try? conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+        let schemaVersion: String?
+        do {
+            schemaVersion = try conn.queryOne("SELECT value FROM settings WHERE key = 'schema_version' LIMIT 1;", cacheable: false) { $0.str(0) }
+        } catch {
+            schemaVersion = nil
+            recordNonFatalDatabaseError(
+                code: "db_health_schema_version_failed",
+                context: "Database health schema_version query failed",
+                error: error
+            )
+        }
         let quickCheckMsgs = try conn.queryRows("PRAGMA quick_check;", cacheable: false) { $0.str(0) }
         let quickCheckOK = quickCheckMsgs.count == 1 && quickCheckMsgs[0].lowercased() == "ok"
         var fkViolations = 0
         try conn.forEachRow("PRAGMA foreign_key_check;", cacheable: false) { _ in fkViolations += 1 }
         var approxBytes: [String: Int64] = [:]
-        _ = try? conn.forEachRow(
-            """
-            SELECT m.tbl_name, SUM(d.pgsize)
-            FROM dbstat d
-            JOIN sqlite_master m ON m.name = d.name AND m.type IN ('table', 'index')
-            WHERE m.tbl_name NOT LIKE 'sqlite_%'
-            GROUP BY m.tbl_name;
-            """,
-            cacheable: false
-        ) { approxBytes[$0.str(0)] = $0.i64(1) }
+        do {
+            try conn.forEachRow(
+                """
+                SELECT m.tbl_name, SUM(d.pgsize)
+                FROM dbstat d
+                JOIN sqlite_master m ON m.name = d.name AND m.type IN ('table', 'index')
+                WHERE m.tbl_name NOT LIKE 'sqlite_%'
+                GROUP BY m.tbl_name;
+                """,
+                cacheable: false
+            ) { approxBytes[$0.str(0)] = $0.i64(1) }
+        } catch {
+            let lowerDesc = error.localizedDescription.lowercased()
+            if lowerDesc.contains("no such table: dbstat") || lowerDesc.contains("no such module: dbstat") {
+                ObsLog.database.info("SQLite dbstat virtual table unavailable; skipping per-table byte size breakdown.")
+            } else {
+                recordNonFatalDatabaseError(
+                    code: "db_health_dbstat_failed",
+                    context: "Database health dbstat query failed",
+                    error: error
+                )
+            }
+        }
         let tableNames = try conn.queryRows("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC;", cacheable: false) { $0.str(0) }
         let tableStats = try tableNames.map { name -> DatabaseHealthTableStat in
             let escaped = name.replacingOccurrences(of: "\"", with: "\"\"")

@@ -129,6 +129,7 @@ EXPECTED_INDEXES: set[str] = {
     "idx_sturns_user_audio_match_key", "idx_sturns_user_audio_local_path",
     "idx_question_items_log_qnum", "idx_qitems_log_part_qnum", "idx_qitems_wrong_or_guessed_cover",
     "idx_clips_mastered_date", "idx_clips_mastered_priority_date", "idx_clips_skill_source",
+    "idx_clips_loop_summary_cover",
     "idx_raw_captures_status_created",
     "idx_obs_sessions_started",
     "idx_obs_ui_events_ts", "idx_obs_ui_events_session_ts", "idx_obs_ui_events_type_ts",
@@ -187,7 +188,7 @@ class TestDatabaseInitialization:
         with _open(db_path) as conn:
             assert len(EXPECTED_TABLES) == 18
             assert len(EXPECTED_TABLES["review_drills"]) == 15
-            assert len(EXPECTED_INDEXES) == 66
+            assert len(EXPECTED_INDEXES) == 67
             assert db_tables(conn) == set(EXPECTED_TABLES.keys())
             assert {"plans", "plan_tasks"}.isdisjoint(db_tables(conn))
             for table_name, expected_cols in EXPECTED_TABLES.items():
@@ -210,6 +211,27 @@ class TestDatabaseInitialization:
                 ).fetchall()
             )
             assert "COVERING INDEX idx_qitems_wrong_or_guessed_cover" in plan, f"Unexpected plan: {plan}"
+            clip_plan = " | ".join(
+                r[3]
+                for r in conn.execute(
+                    "EXPLAIN QUERY PLAN "
+                    "SELECT COUNT(*), "
+                    "COALESCE(SUM(CASE WHEN is_mastered != 0 THEN 1 ELSE 0 END), 0), "
+                    "COALESCE(SUM(CASE WHEN is_mastered = 0 THEN 1 ELSE 0 END), 0), "
+                    "COALESCE(SUM(CASE WHEN is_mastered != 0 THEN CASE WHEN anchor IS NOT NULL AND substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END "
+                    "WHEN recall_streak <= 0 THEN 1 "
+                    "WHEN recall_streak = 1 THEN CASE WHEN anchor IS NULL OR substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END "
+                    "ELSE CASE WHEN anchor IS NULL OR substr(anchor, 1, 10) <= ? THEN 1 ELSE 0 END END), 0), "
+                    "COALESCE(SUM(CASE WHEN is_mastered = 0 AND recall_streak <= 0 THEN 0 WHEN anchor IS NULL THEN 0 "
+                    "WHEN (length(anchor) = 19 AND datetime(anchor) = anchor AND anchor >= '0001') "
+                    "OR (length(anchor) = 10 AND date(anchor) = anchor AND anchor >= '0001') THEN 0 ELSE 1 END), 0) "
+                    "FROM (SELECT is_mastered, recall_streak, "
+                    "CASE WHEN is_mastered != 0 THEN COALESCE(last_recalled_at, mastered_at, updated_at) "
+                    "ELSE COALESCE(last_recalled_at, updated_at) END AS anchor FROM study_clips);",
+                    ("2026-11-19", "2026-12-08", "2026-12-03"),
+                ).fetchall()
+            )
+            assert "COVERING INDEX idx_clips_loop_summary_cover" in clip_plan, f"Unexpected clip summary plan: {clip_plan}"
 
     def test_fresh_init_python_and_swift_produce_identical_v12_schema_parity(self, tmp_path: Path) -> None:
         fresh_py = tmp_path / "v12_fresh_py.db"

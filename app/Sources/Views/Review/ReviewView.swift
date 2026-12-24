@@ -74,40 +74,16 @@ private final class ReviewDwellTracker {
     private weak var recorder: ObservabilityRecorder?
     private var currentRecord: ActiveReviewRecord?
     private var currentSegment: ReviewSegment?
-    private var accumulatedActiveSec: TimeInterval = 0
-    private var activeResumeUptime: TimeInterval?
-    private var accumulatedSegmentSec: TimeInterval = 0
-    private var segmentResumeUptime: TimeInterval?
+    private var recordClock = ActiveUptimeClock()
+    private var segmentClock = ActiveUptimeClock()
     private var pendingNav: (from: String, to: String, startNs: UInt64)?
     private var reportedEmptySegments: Set<ReviewSegment> = []
-    private var isAppActive = true
-    private var isWindowVisible = true
-    private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
-    private var isForegroundCounting: Bool { isAppActive && isWindowVisible }
-
-    deinit {
-        let box = tokenBox
-        dsRunOnMain { MainActor.assumeIsolated { Self.unregister(box) } }
-    }
-
-    private static func unregister(_ box: UncheckedSendableBox<UInt64?>) {
-        guard let token = box.value else { return }
-        box.value = nil
-        ObservabilityLifecycleBridge.shared.unregister(token)
-    }
+    private let foregroundObserver = ForegroundDwellObserver()
 
     func attach(recorder: ObservabilityRecorder?) {
         self.recorder = recorder
-        isAppActive = NSApp?.isActive ?? true
-        let activeWindow = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp?.windows.first(where: { $0.canBecomeMain })
-        let liveVisible = !(NSApp?.isHidden ?? false) && !(activeWindow?.isMiniaturized ?? false)
-        isWindowVisible = ObservabilityLifecycleBridge.shared.isWindowVisible && liveVisible
-        syncClock()
-        guard tokenBox.value == nil else { return }
-        tokenBox.value = ObservabilityLifecycleBridge.shared.register(
-            onResignActive: { [weak self] in self?.pauseForAppResign() },
-            onBecomeActive: { [weak self] in self?.resumeForAppActive() },
-            onVisibilityChanged: { [weak self] in self?.setWindowVisibility(isVisible: $0) },
+        foregroundObserver.attach(
+            onForegroundChanged: { [weak self] in self?.syncClock() },
             onTerminate: { [weak self] in
                 self?.closeCurrentSegment(reason: "app_terminate")
                 self?.closeCurrent(reason: "app_terminate")
@@ -120,7 +96,7 @@ private final class ReviewDwellTracker {
         closeCurrent(reason: "view_disappear")
         pendingNav = nil
         reportedEmptySegments.removeAll(keepingCapacity: false)
-        Self.unregister(tokenBox)
+        foregroundObserver.detach()
     }
 
     func sync(
@@ -137,8 +113,7 @@ private final class ReviewDwellTracker {
         closeCurrent(reason: reason)
         guard let next = effective else { return }
         currentRecord = next
-        accumulatedActiveSec = 0
-        activeResumeUptime = isForegroundCounting ? ProcessInfo.processInfo.systemUptime : nil
+        recordClock.reset(isCounting: foregroundObserver.isForegroundActive)
         recorder?.recordUIEvent(
             type: .testOpen, entityType: next.entityType, entityId: next.entityId,
             meta: ["skill": next.segment.rawValue, "reason": reason]
@@ -154,8 +129,7 @@ private final class ReviewDwellTracker {
         closeCurrentSegment(reason: reason)
         guard let next = effective else { return }
         currentSegment = next
-        accumulatedSegmentSec = 0
-        segmentResumeUptime = isForegroundCounting ? ProcessInfo.processInfo.systemUptime : nil
+        segmentClock.reset(isCounting: foregroundObserver.isForegroundActive)
         recorder?.recordScreenImpression(
             screen: "review.\(next.rawValue)", tab: "review", segment: next.rawValue,
             extra: ["phase": "enter", "reason": reason]
@@ -186,41 +160,17 @@ private final class ReviewDwellTracker {
         )
     }
 
-    func pauseForAppResign() { setForeground(appActive: false) }
-    func resumeForAppActive() { setForeground(appActive: true) }
-    func setWindowVisibility(isVisible: Bool) { setForeground(windowVisible: isVisible) }
-
-    private func setForeground(appActive: Bool? = nil, windowVisible: Bool? = nil) {
-        if let appActive { isAppActive = appActive }
-        if let windowVisible { isWindowVisible = windowVisible }
-        syncClock()
-    }
-
     private func syncClock() {
         let now = ProcessInfo.processInfo.systemUptime
-        if currentRecord != nil && isForegroundCounting {
-            if activeResumeUptime == nil { activeResumeUptime = now }
-        } else if let started = activeResumeUptime {
-            accumulatedActiveSec += max(0, now - started)
-            activeResumeUptime = nil
-        }
-        if currentSegment != nil && isForegroundCounting {
-            if segmentResumeUptime == nil { segmentResumeUptime = now }
-        } else if let started = segmentResumeUptime {
-            accumulatedSegmentSec += max(0, now - started)
-            segmentResumeUptime = nil
-        }
+        let isForegroundCounting = foregroundObserver.isForegroundActive
+        recordClock.sync(isCounting: currentRecord != nil && isForegroundCounting, now: now)
+        segmentClock.sync(isCounting: currentSegment != nil && isForegroundCounting, now: now)
     }
 
     private func closeCurrentSegment(reason: String) {
         guard let active = currentSegment else { return }
-        if let started = segmentResumeUptime {
-            accumulatedSegmentSec += max(0, ProcessInfo.processInfo.systemUptime - started)
-            segmentResumeUptime = nil
-        }
-        let durationMs = Int(max(0, accumulatedSegmentSec * 1000.0).rounded())
+        let durationMs = segmentClock.finishDurationMs()
         currentSegment = nil
-        accumulatedSegmentSec = 0
         recorder?.recordScreenImpression(
             screen: "review.\(active.rawValue)", tab: "review", segment: active.rawValue,
             dwellMs: durationMs, extra: ["phase": "leave", "reason": reason]
@@ -229,13 +179,8 @@ private final class ReviewDwellTracker {
 
     func closeCurrent(reason: String) {
         guard let active = currentRecord else { return }
-        if let started = activeResumeUptime {
-            accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
-            activeResumeUptime = nil
-        }
-        let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
+        let durationMs = recordClock.finishDurationMs()
         currentRecord = nil
-        accumulatedActiveSec = 0
         recorder?.recordUIEvent(
             type: .testLeave, entityType: active.entityType, entityId: active.entityId, durationMs: durationMs,
             meta: ["skill": active.segment.rawValue, "reason": reason]

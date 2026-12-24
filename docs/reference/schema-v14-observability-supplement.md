@@ -6,9 +6,9 @@
 
 ---
 
-## 1. Schema v14.0 基线变更（18 张表 / 56 条显式索引）
+## 1. Schema v14.0 基线变更与 v15.0 抓取去重索引增补（18 张表 / 67 条显式索引）
 
-全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 **56 条显式索引**（净增 12 条）。支持从 `user_version >= 1200`（v12 / v13）幂等平滑升级至 `1400`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
+全库由 v13.0 的 15 张表扩展为 **18 张表**（11 张业务与轨迹主表 + 7 张 `obs_*` 观测表），显式索引由 v13.0 的 44 条增至 v14.0 的 57 条，并在 Schema v15.0（`PRAGMA user_version = 1500`，`settings.schema_version = '15.0'`）中为抓取去重键（`normalized_fingerprint`、`authoritative_record_key`、`content_digest`、`user_audio_match_key`）再增 10 条部分索引至 **67 条显式索引**。支持从 `user_version >= 1200`（v12 / v13 / v14）幂等平滑升级至 `1500`，迁移前自动在 `backups/` 生成 WAL 安全单文件快照。
 
 ### 1.1 新增 3 张表（15 → 18）
 

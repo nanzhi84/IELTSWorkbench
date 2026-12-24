@@ -48,13 +48,17 @@ public enum ObsSanitizer {
         [.caseInsensitive]
     )
 
+    private static let relativeURLInTextRegex = DataDomainUtil.rx(
+        #"(?:^|(?<=[\s"'(\[{=]))(?:/[^\s"'<>)\]}?#]*|[A-Za-z0-9._~/-]*)[?#][^\s"'<>)\]}]+"#
+    )
+
     private static let bearerTokenRegex = DataDomainUtil.rx(
         #"\b(Bearer)\s+[A-Za-z0-9._~+/=-]{6,}"#,
         [.caseInsensitive]
     )
 
     private static let kvSecretRegex = DataDomainUtil.rx(
-        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]]+)"#
+        #"(?i)\b((?:[a-z0-9_.-]*?(?:password|passwd|token|ticket|cookie|authorization|secret|sms_code|verify_code|captcha|credit_card|cvv|api[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|refresh[_-]?token|session[_-]?token|session[_-]?cookie))|(?:pwd|sid|jsessionid))\s*([:=])\s*("[^"]*"|'[^']*'|[^\s,;}\]&#]+)"#
     )
 
     private static let emailRegex = DataDomainUtil.rx(
@@ -123,17 +127,17 @@ public enum ObsSanitizer {
         }
         if var comps = URLComponents(string: trimmed) {
             var changed = false
-            if comps.user != nil {
+            if let user = comps.user, user != redactedPlaceholder {
                 comps.user = redactedPlaceholder
                 changed = true
             }
-            if comps.password != nil {
+            if let password = comps.password, password != redactedPlaceholder {
                 comps.password = redactedPlaceholder
                 changed = true
             }
             if var items = comps.queryItems, !items.isEmpty {
                 for idx in items.indices {
-                    if isSensitiveParameterName(items[idx].name) {
+                    if isSensitiveParameterName(items[idx].name), items[idx].value != redactedPlaceholder {
                         items[idx].value = redactedPlaceholder
                         changed = true
                     }
@@ -154,22 +158,31 @@ public enum ObsSanitizer {
         return DataDomainUtil.replaceMatches(rx, in: trimmed, with: "$1=\(redactedPlaceholder)")
     }
 
+    private static func sanitizeURLMatches(using regex: NSRegularExpression?, in text: String) -> String {
+        guard let regex else { return text }
+        let matches = DataDomainUtil.matches(regex, in: text)
+        guard !matches.isEmpty else { return text }
+        var mutable = text as NSString
+        var changed = false
+        for match in matches.reversed() {
+            let rawURL = mutable.substring(with: match.range)
+            let cleanURL = sanitizeURL(rawURL)
+            if cleanURL != rawURL {
+                mutable = mutable.replacingCharacters(in: match.range, with: cleanURL) as NSString
+                changed = true
+            }
+        }
+        return changed ? (mutable as String) : text
+    }
+
     public static func sanitizeText(_ text: String, maxLength: Int = 512) -> String {
         guard !text.isEmpty else { return "" }
         var out = text
-        if let urlRx = urlInTextRegex {
-            let matches = DataDomainUtil.matches(urlRx, in: out)
-            if !matches.isEmpty {
-                var mutable = out as NSString
-                for match in matches.reversed() {
-                    let rawURL = mutable.substring(with: match.range)
-                    let cleanURL = sanitizeURL(rawURL)
-                    if cleanURL != rawURL {
-                        mutable = mutable.replacingCharacters(in: match.range, with: cleanURL) as NSString
-                    }
-                }
-                out = mutable as String
-            }
+        if out.contains("://") {
+            out = sanitizeURLMatches(using: urlInTextRegex, in: out)
+        }
+        if out.contains("?") || out.contains("#") {
+            out = sanitizeURLMatches(using: relativeURLInTextRegex, in: out)
         }
         out = DataDomainUtil.replaceMatches(bearerTokenRegex, in: out, with: "$1 \(redactedPlaceholder)")
         out = DataDomainUtil.replaceMatches(kvSecretRegex, in: out, with: "$1$2\(redactedPlaceholder)")
@@ -198,22 +211,145 @@ public enum ObsSanitizer {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
+    private static let callStackMaxLength = 8192
+
+    private static let fastPathSensitiveMarkers: [String] = [
+        "pass", "pwd", "token", "ticket", "cookie", "auth", "secret",
+        "sms_code", "verify_code", "captcha", "credit_card", "cvv",
+        "api_key", "api-key", "apikey",
+        "access_key", "access-key", "accesskey",
+        "private_key", "private-key", "privatekey",
+        "sid", "jsessionid", "bearer",
+    ]
+
+    private static func maxTextLength(forMetaKeyLower lowerKey: String) -> Int {
+        lowerKey == "call_stack_tree" ? callStackMaxLength : 512
+    }
+
+    private static func canUseCleanMetaJSONFastPath(_ trimmed: String) -> Bool {
+        let utf8 = trimmed.utf8
+        guard utf8.count <= 512, utf8.first == 0x7B, utf8.last == 0x7D else { return false }
+        var consecutiveDigits = 0
+        for b in utf8 {
+            if b == 0x40 || b == 0x3F || b == 0x23 || b == 0x5C || b == 0x0A || b == 0x0D {
+                return false
+            }
+            if b >= 0x30 && b <= 0x39 {
+                consecutiveDigits += 1
+                if consecutiveDigits >= 11 { return false }
+            } else {
+                consecutiveDigits = 0
+            }
+        }
+        let lower = trimmed.lowercased()
+        for marker in fastPathSensitiveMarkers where lower.contains(marker) {
+            return false
+        }
+        return true
+    }
+
     public static func sanitizeMetaDictionary(_ meta: [String: String]?) -> [String: String]? {
         guard let meta, !meta.isEmpty else { return meta }
         var out: [String: String]?
         for (k, v) in meta {
             let lower = k.lowercased()
             let replacement: String
-            if lower == "url" || lower == "source_url" || lower.hasSuffix("_url") { replacement = sanitizeURL(v) }
+            if isURLMetaKey(lower) { replacement = sanitizeURL(v) }
             else if isSensitiveParameterName(k) { replacement = redactedPlaceholder }
-            else if lower.contains("error") || lower.contains("detail") || lower.contains("message") { replacement = sanitizeText(v, maxLength: 512) }
-            else { continue }
+            else { replacement = sanitizeText(v, maxLength: maxTextLength(forMetaKeyLower: lower)) }
             if replacement != v {
                 if out == nil { out = meta }
                 out?[k] = replacement
             }
         }
         return out ?? meta
+    }
+
+    private static func isURLMetaKey(_ lowerKey: String) -> Bool {
+        lowerKey == "url" || lowerKey == "source_url" || lowerKey.hasSuffix("_url")
+    }
+
+    private static func sanitizeJSONDictionary(_ dict: [String: Any]) -> [String: Any] {
+        var out = dict
+        for (k, v) in dict {
+            let lower = k.lowercased()
+            if isURLMetaKey(lower), let str = v as? String {
+                let replacement = sanitizeURL(str)
+                if replacement != str {
+                    out[k] = replacement
+                }
+            } else if isSensitiveParameterName(k) {
+                if (v as? String) != redactedPlaceholder {
+                    out[k] = redactedPlaceholder
+                }
+            } else if let str = v as? String {
+                let replacement = sanitizeText(str, maxLength: maxTextLength(forMetaKeyLower: lower))
+                if replacement != str {
+                    out[k] = replacement
+                }
+            } else if let nestedDict = v as? [String: Any] {
+                out[k] = sanitizeJSONDictionary(nestedDict)
+            } else if let nestedArray = v as? [Any] {
+                out[k] = sanitizeJSONArray(nestedArray, keyLower: lower)
+            }
+        }
+        return out
+    }
+
+    private static func sanitizeJSONArray(_ array: [Any], keyLower: String) -> [Any] {
+        let treatAsURL = isURLMetaKey(keyLower) || keyLower == "urls" || keyLower.hasSuffix("_urls")
+        return array.map { elem in
+            if let str = elem as? String {
+                return treatAsURL ? sanitizeURL(str) : sanitizeText(str, maxLength: 512)
+            } else if let nestedDict = elem as? [String: Any] {
+                return sanitizeJSONDictionary(nestedDict)
+            } else if let nestedArray = elem as? [Any] {
+                return sanitizeJSONArray(nestedArray, keyLower: keyLower)
+            }
+            return elem
+        }
+    }
+
+    public static func sanitizeMetaJSON(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = DataDomainUtil.trimWS(raw)
+        guard !trimmed.isEmpty, trimmed != "{}" else { return nil }
+        if trimmed.first == "{", trimmed.last == "}",
+           DataDomainUtil.trimWS(String(trimmed.dropFirst().dropLast())).isEmpty
+        {
+            return nil
+        }
+        if canUseCleanMetaJSONFastPath(trimmed) {
+            return trimmed
+        }
+        if let data = trimmed.data(using: .utf8),
+           let parsed = try? JSONSerialization.jsonObject(with: data)
+        {
+            if let dict = parsed as? [String: Any] {
+                guard !dict.isEmpty else { return nil }
+                let sanitized = sanitizeJSONDictionary(dict)
+                if JSONSerialization.isValidJSONObject(sanitized),
+                   let compact = try? JSONSerialization.data(
+                       withJSONObject: sanitized, options: [.sortedKeys, .withoutEscapingSlashes]
+                   ),
+                   let encoded = String(data: compact, encoding: .utf8)
+                {
+                    return encoded
+                }
+            } else if let array = parsed as? [Any] {
+                let sanitized = sanitizeJSONArray(array, keyLower: "")
+                if JSONSerialization.isValidJSONObject(sanitized),
+                   let compact = try? JSONSerialization.data(
+                       withJSONObject: sanitized, options: [.sortedKeys, .withoutEscapingSlashes]
+                   ),
+                   let encoded = String(data: compact, encoding: .utf8)
+                {
+                    return encoded
+                }
+            }
+        }
+        let fallback = sanitizeText(trimmed, maxLength: 512)
+        return fallback.isEmpty ? nil : fallback
     }
 }
 
@@ -252,15 +388,21 @@ public enum ObsTimestamp {
 }
 
 public enum ObsCompactJSON {
-    private static let lock = UnfairLock()
-    private static let compactEncoder: JSONEncoder = {
-        let e = JSONEncoder()
-        e.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return e
-    }()
+    private static let threadEncoderKey = "io.github.nanzhi84.IELTSWorkbench.ObsCompactJSON.encoder"
+
+    private static func threadLocalEncoder() -> JSONEncoder {
+        let dict = Thread.current.threadDictionary
+        if let existing = dict[threadEncoderKey] as? JSONEncoder {
+            return existing
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        dict[threadEncoderKey] = encoder
+        return encoder
+    }
 
     public static func encode<T: Encodable>(_ value: T) -> String? {
-        lock.withLock { try? compactEncoder.encode(value) }.flatMap { String(data: $0, encoding: .utf8) }
+        (try? threadLocalEncoder().encode(value)).flatMap { String(data: $0, encoding: .utf8) }
     }
 
     public static func encodeDictionary(_ dict: [String: String]?) -> String? {
@@ -281,11 +423,7 @@ public enum ObsCompactJSON {
     }
 
     public static func normalizeOptionalMetaJSON(_ raw: String?) -> String? {
-        guard let raw else { return nil }
-        let t = DataDomainUtil.trimWS(raw)
-        guard !t.isEmpty, t != "{}" else { return nil }
-        if t.first == "{", t.last == "}", DataDomainUtil.trimWS(String(t.dropFirst().dropLast())).isEmpty { return nil }
-        return t
+        ObsSanitizer.sanitizeMetaJSON(raw)
     }
 
     public static func redundantUIEventMetaKeys(for eventType: String) -> Set<String> {
@@ -397,10 +535,6 @@ public enum ObsPerfMetricName {
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
 
     public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
-    public static let navigationMetrics = [navSwitchMs, viewRenderMs, scrollHitchMs, hitchMs, optimisticCommitMs, optimisticRollbackMs]
-    public static let captureStageMetrics = [bridgeExtractMs, parseMs, dedupCheckMs, mediaDownloadMs, dbCommitMs, captureTotalMs]
-    public static let databasePerfMetrics = [dbQueryMs, dbTransactionMs, dbCheckpointMs, slowQueryMs]
-    public static let cacheRateMetrics = [preparedStmtHitRate, readCacheHitRate, mediaCacheHitRate]
 }
 
 public enum ObsTraceID {
@@ -595,6 +729,9 @@ public struct ObsQueryAndCacheSnapshot: Codable, Equatable, Hashable, Sendable {
 public final class ObsQueryRuntimeTracker: @unchecked Sendable {
     public static let shared = ObsQueryRuntimeTracker()
 
+    private static let shardCount = 8
+    private static let shardMask = shardCount - 1
+
     private struct CacheCounter {
         var hits: Int64 = 0, misses: Int64 = 0, evictions: Int64 = 0
         var touched = false
@@ -603,33 +740,63 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
             if hit { hits += 1 } else { misses += 1 }
             if eviction { evictions += 1 }
         }
+        @inline(__always) mutating func merge(_ other: CacheCounter) {
+            guard other.touched else { return }
+            touched = true
+            hits += other.hits
+            misses += other.misses
+            evictions += other.evictions
+        }
     }
 
-    private let queryLock = UnfairLock(), cacheLock = UnfairLock(), maxSlowQueries: Int
-    private var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
-    private var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
-    private var slowQueries: [ObsSlowQueryRecord] = []
-    private var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
-    private var extraCaches: [String: CacheCounter] = [:]
+    private struct ShardState {
+        var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
+        var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
+        var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
 
-    public init(maxSlowQueries: Int = 32) { self.maxSlowQueries = max(4, min(maxSlowQueries, 256)) }
+        mutating func reset() {
+            totalQueries = 0; totalQueryMs = 0; slowQueryCount = 0; maxQueryMs = 0
+            totalTransactions = 0; slowTransactionCount = 0; maxTransactionMs = 0
+            preparedStmtCache = CacheCounter(); readCache = CacheCounter(); mediaCache = CacheCounter()
+        }
+    }
+
+    @inline(__always)
+    private static func currentShardIndex() -> Int {
+        var x = UInt64(UInt(bitPattern: pthread_self()))
+        x ^= x >> 16
+        x &*= 0x9E37_79B9_7F4A_7C15
+        x ^= x >> 32
+        return Int(x & UInt64(shardMask))
+    }
+
+    private let shards: [OSAllocatedUnfairLock<ShardState>]
+    private let coldLock = OSAllocatedUnfairLock<[ObsSlowQueryRecord]>(initialState: [])
+    private let maxSlowQueries: Int
+
+    public init(maxSlowQueries: Int = 32) {
+        self.shards = (0..<Self.shardCount).map { _ in OSAllocatedUnfairLock<ShardState>(initialState: ShardState()) }
+        self.maxSlowQueries = max(4, min(maxSlowQueries, 256))
+    }
 
     private func recordTimed(durationMs: Double, preview: String, isTransaction: Bool, slowThresholdMs: Double, traceId: String?) {
         guard durationMs.isFinite, durationMs >= 0 else { return }
-        let record = durationMs >= slowThresholdMs
-            ? ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: preview, is_transaction: isTransaction, trace_id: traceId) : nil
-        queryLock.withLock {
+        let isSlow = durationMs >= slowThresholdMs
+        shards[Self.currentShardIndex()].withLock { shard in
             if isTransaction {
-                totalTransactions += 1
-                if durationMs > maxTransactionMs { maxTransactionMs = durationMs }
-                if record != nil { slowTransactionCount += 1 }
+                shard.totalTransactions += 1
+                if durationMs > shard.maxTransactionMs { shard.maxTransactionMs = durationMs }
+                if isSlow { shard.slowTransactionCount += 1 }
             } else {
-                totalQueries += 1
-                totalQueryMs += durationMs
-                if durationMs > maxQueryMs { maxQueryMs = durationMs }
-                if record != nil { slowQueryCount += 1 }
+                shard.totalQueries += 1
+                shard.totalQueryMs += durationMs
+                if durationMs > shard.maxQueryMs { shard.maxQueryMs = durationMs }
+                if isSlow { shard.slowQueryCount += 1 }
             }
-            if let record {
+        }
+        if isSlow {
+            let record = ObsSlowQueryRecord(duration_ms: durationMs, sql_preview: preview, is_transaction: isTransaction, trace_id: traceId)
+            coldLock.withLock { slowQueries in
                 slowQueries.append(record)
                 if slowQueries.count > maxSlowQueries { slowQueries.removeFirst(slowQueries.count - maxSlowQueries) }
             }
@@ -644,76 +811,65 @@ public final class ObsQueryRuntimeTracker: @unchecked Sendable {
         recordTimed(durationMs: durationMs, preview: label, isTransaction: true, slowThresholdMs: slowThresholdMs, traceId: traceId)
     }
 
-    public func recordCache(name: String, hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock {
-            switch name {
-            case "prepared_statement": preparedStmtCache.record(hit: hit, eviction: eviction)
-            case "read_cache": readCache.record(hit: hit, eviction: eviction)
-            case "media_cache": mediaCache.record(hit: hit, eviction: eviction)
-            default:
-                var entry = extraCaches[name] ?? CacheCounter()
-                entry.record(hit: hit, eviction: eviction)
-                extraCaches[name] = entry
-            }
-        }
-    }
-
     public func recordPreparedStatement(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { preparedStmtCache.record(hit: hit, eviction: eviction) }
+        shards[Self.currentShardIndex()].withLock { $0.preparedStmtCache.record(hit: hit, eviction: eviction) }
     }
 
     public func recordReadCache(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { readCache.record(hit: hit, eviction: eviction) }
+        shards[Self.currentShardIndex()].withLock { $0.readCache.record(hit: hit, eviction: eviction) }
     }
 
     public func recordMediaCache(hit: Bool, eviction: Bool = false) {
-        cacheLock.withLock { mediaCache.record(hit: hit, eviction: eviction) }
+        shards[Self.currentShardIndex()].withLock { $0.mediaCache.record(hit: hit, eviction: eviction) }
     }
 
     public func snapshot() -> ObsQueryAndCacheSnapshot {
-        let q = queryLock.withLock {
-            (totalQueries, totalQueryMs, slowQueryCount, maxQueryMs, totalTransactions, slowTransactionCount, maxTransactionMs, slowQueries)
+        var totalQueries: Int64 = 0, totalQueryMs: Double = 0, slowQueryCount: Int64 = 0, maxQueryMs: Double = 0
+        var totalTransactions: Int64 = 0, slowTransactionCount: Int64 = 0, maxTransactionMs: Double = 0
+        var preparedStmtCache = CacheCounter(), readCache = CacheCounter(), mediaCache = CacheCounter()
+
+        for shardLock in shards {
+            let shard = shardLock.withLock { $0 }
+            totalQueries += shard.totalQueries
+            totalQueryMs += shard.totalQueryMs
+            slowQueryCount += shard.slowQueryCount
+            if shard.maxQueryMs > maxQueryMs { maxQueryMs = shard.maxQueryMs }
+            totalTransactions += shard.totalTransactions
+            slowTransactionCount += shard.slowTransactionCount
+            if shard.maxTransactionMs > maxTransactionMs { maxTransactionMs = shard.maxTransactionMs }
+            preparedStmtCache.merge(shard.preparedStmtCache)
+            readCache.merge(shard.readCache)
+            mediaCache.merge(shard.mediaCache)
         }
-        let cacheSnaps: [ObsCacheTelemetrySnapshot] = cacheLock.withLock {
-            var snaps: [ObsCacheTelemetrySnapshot] = []
-            snaps.reserveCapacity(3 + extraCaches.count)
-            if mediaCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: mediaCache.hits, misses: mediaCache.misses, evictions: mediaCache.evictions))
-            }
-            if preparedStmtCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "prepared_statement", hits: preparedStmtCache.hits, misses: preparedStmtCache.misses, evictions: preparedStmtCache.evictions))
-            }
-            if readCache.touched {
-                snaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: readCache.hits, misses: readCache.misses, evictions: readCache.evictions))
-            }
-            if !extraCaches.isEmpty {
-                for (name, c) in extraCaches {
-                    snaps.append(ObsCacheTelemetrySnapshot(cache_name: name, hits: c.hits, misses: c.misses, evictions: c.evictions))
-                }
-                snaps.sort { $0.cache_name < $1.cache_name }
-            }
-            return snaps
+        let slowSnapshot = coldLock.withLock { $0 }
+
+        var cacheSnaps: [ObsCacheTelemetrySnapshot] = []
+        cacheSnaps.reserveCapacity(3)
+        if mediaCache.touched {
+            cacheSnaps.append(ObsCacheTelemetrySnapshot(cache_name: "media_cache", hits: mediaCache.hits, misses: mediaCache.misses, evictions: mediaCache.evictions))
         }
-        let avgMs = q.0 > 0 ? ((q.1 / Double(q.0)) * 1000.0).rounded() / 1000.0 : 0
+        if preparedStmtCache.touched {
+            cacheSnaps.append(ObsCacheTelemetrySnapshot(cache_name: "prepared_statement", hits: preparedStmtCache.hits, misses: preparedStmtCache.misses, evictions: preparedStmtCache.evictions))
+        }
+        if readCache.touched {
+            cacheSnaps.append(ObsCacheTelemetrySnapshot(cache_name: "read_cache", hits: readCache.hits, misses: readCache.misses, evictions: readCache.evictions))
+        }
+
+        let avgMs = totalQueries > 0 ? ((totalQueryMs / Double(totalQueries)) * 1000.0).rounded() / 1000.0 : 0
         return ObsQueryAndCacheSnapshot(
-            total_queries: q.0, slow_query_count: q.2,
-            max_query_ms: (q.3 * 1000.0).rounded() / 1000.0, avg_query_ms: avgMs,
-            total_transactions: q.4, slow_transaction_count: q.5,
-            max_transaction_ms: (q.6 * 1000.0).rounded() / 1000.0,
-            caches: cacheSnaps, recent_slow_queries: Array(q.7.reversed())
+            total_queries: totalQueries, slow_query_count: slowQueryCount,
+            max_query_ms: (maxQueryMs * 1000.0).rounded() / 1000.0, avg_query_ms: avgMs,
+            total_transactions: totalTransactions, slow_transaction_count: slowTransactionCount,
+            max_transaction_ms: (maxTransactionMs * 1000.0).rounded() / 1000.0,
+            caches: cacheSnaps, recent_slow_queries: Array(slowSnapshot.reversed())
         )
     }
 
     public func reset() {
-        queryLock.withLock {
-            totalQueries = 0; totalQueryMs = 0; slowQueryCount = 0; maxQueryMs = 0
-            totalTransactions = 0; slowTransactionCount = 0; maxTransactionMs = 0
-            slowQueries.removeAll(keepingCapacity: false)
+        for shardLock in shards {
+            shardLock.withLock { $0.reset() }
         }
-        cacheLock.withLock {
-            preparedStmtCache = CacheCounter(); readCache = CacheCounter(); mediaCache = CacheCounter()
-            extraCaches.removeAll(keepingCapacity: false)
-        }
+        coldLock.withLock { $0.removeAll(keepingCapacity: false) }
     }
 }
 
@@ -970,7 +1126,7 @@ public struct ObsCaptureRunDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let rawCaptureId: Int64?
     public let qualityJSON, anomaliesJSON: String?
     public let richnessBefore, richnessAfter: Int?
-    public let metaJSON: String?
+    public var metaJSON: String?
     public let savedLogID: Int64?
     public let targetTable, attemptGroupID, parseSource: String?
 
@@ -998,7 +1154,7 @@ public struct ObsPerfSampleDraft: Hashable, Sendable, ObsTimestampedDraft {
     public let sampleKind, metricName: String
     public let value: Double
     public let unit: String
-    public let metaJSON: String?
+    public var metaJSON: String?
 
     public init(
         sessionId: String = "", ts: String = "", sampleKind: ObsPerfSampleKind,

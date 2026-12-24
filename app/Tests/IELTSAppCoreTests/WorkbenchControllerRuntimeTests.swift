@@ -132,6 +132,7 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
         XCTAssertNotNil(controller.observabilityRecorder)
         XCTAssertNotNil(controller.databaseManager?.onSlowQuery, "DatabaseManager slow-query hook must be wired")
         XCTAssertNotNil(controller.databaseManager?.onBusyRetry, "DatabaseManager busy-retry hook must be wired")
+        XCTAssertNotNil(controller.databaseManager?.onDatabaseError, "DatabaseManager database-error hook must be wired")
     }
 
     @MainActor
@@ -420,6 +421,32 @@ final class WorkbenchControllerRuntimeTests: XCTestCase {
             allEvents.contains { $0.event_type == "tab_switch" && $0.entity_id == "review" && $0.surface == "app_menu" },
             "selectTab(..., trigger: 'menu_shortcut') must attribute tab_switch surface to app_menu"
         )
+    }
+
+    @MainActor
+    func testResignActiveWALCheckpointFailureLogsAndRecordsRecentError() async throws {
+        let dbURL = tempDir.appendingPathComponent("resign_wal_fail.db")
+        let controller = WorkbenchController(environment: makeCleanEnvironment(dbPath: dbURL.path))
+        defer { controller.shutdownForTermination() }
+
+        let ready = await waitUntil { !controller.isDatabaseLoading && controller.databaseManager != nil }
+        XCTAssertTrue(ready)
+        let db = try XCTUnwrap(controller.databaseManager)
+        let recorder = try XCTUnwrap(controller.observabilityRecorder)
+
+        // Close database handles so checkpointWALPassive() fails deterministically, and grow -wal past the 2 MiB threshold.
+        db.close()
+        let walURL = URL(fileURLWithPath: dbURL.path + "-wal")
+        try Data(repeating: 0, count: 2_200_000).write(to: walURL)
+
+        controller.handleAppWillResignActive()
+
+        let recorded = await waitUntil {
+            recorder.recentErrorEvents(limit: 20).contains {
+                $0.source == "database" && $0.code == "wal_checkpoint_failed"
+            }
+        }
+        XCTAssertTrue(recorded, "Failed resign-active WAL checkpoint must record wal_checkpoint_failed on ObservabilityRecorder")
     }
 }
 

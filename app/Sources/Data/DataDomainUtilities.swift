@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 public enum DataDomainUtil {
     @inline(__always)
@@ -159,23 +160,6 @@ public enum DataDomainUtil {
     }
 
     @inline(__always)
-    static func containsUTF8Bytes(_ haystack: UnsafeBufferPointer<UInt8>, _ needle: [UInt8]) -> Bool {
-        let nLen = needle.count, hLen = haystack.count
-        guard nLen > 0, nLen <= hLen, let hBase = haystack.baseAddress else { return false }
-        let first = needle[0], limit = hLen - nLen
-        var i = 0
-        while i <= limit {
-            if hBase[i] == first {
-                var j = 1
-                while j < nLen && hBase[i + j] == needle[j] { j += 1 }
-                if j == nLen { return true }
-            }
-            i += 1
-        }
-        return false
-    }
-
-    @inline(__always)
     static func matchASCIIWord(_ buf: UnsafeBufferPointer<UInt8>, at pos: Int, lower: StaticString) -> Bool {
         let len = lower.utf8CodeUnitCount
         guard pos >= 0, pos + len <= buf.count else { return false }
@@ -198,25 +182,6 @@ public enum DataDomainUtil {
     }
 
     @inline(__always)
-    static func parse1To2Digits(_ buf: UnsafeBufferPointer<UInt8>, index i: inout Int) -> Int? {
-        let end = buf.count
-        var zeros = 0
-        while i < end && buf[i] == 0x30 {
-            zeros += 1
-            i += 1
-        }
-        var digits = 0
-        var value = 0
-        while i < end && digits < 2 && isASCIIDigit(buf[i]) {
-            value = value * 10 + Int(buf[i] - 0x30)
-            i += 1
-            digits += 1
-        }
-        if i < end && isASCIIDigit(buf[i]) { return nil }
-        return digits == 0 ? (zeros > 0 ? 0 : nil) : value
-    }
-
-    @inline(__always)
     static func hasDigitAfterC(_ text: String) -> Bool {
         var prevC = false
         for b in text.utf8 {
@@ -226,71 +191,28 @@ public enum DataDomainUtil {
         return false
     }
 
-    struct CompactCTMatch {
-        let book: Int, test: Int, bookRange: Range<Int>, testRange: Range<Int>, task: WritingTaskType?, part: Int?
-    }
-
-    @inline(__always)
-    static func parseCompactCT(_ buf: UnsafeBufferPointer<UInt8>, from start: Int) -> CompactCTMatch? {
-        let n = buf.count
-        var i = start
-        @inline(__always) func skipSeps() { while i < n && (buf[i] == 0x2D || buf[i] == 0x5F || buf[i] == 0x20) { i += 1 } }
-        guard i < n && (buf[i] | 0x20) == 0x63 else { return nil }
-        i += 1
-        let bStart = i
-        guard let book = parse1To2Digits(buf, index: &i) else { return nil }
-        let bRange = bStart..<i
-        skipSeps()
-        guard i < n && (buf[i] | 0x20) == 0x74 else { return nil }
-        i += 1
-        let tStart = i
-        guard let test = parse1To2Digits(buf, index: &i) else { return nil }
-        let tRange = tStart..<i
-        if i == n { return CompactCTMatch(book: book, test: test, bookRange: bRange, testRange: tRange, task: nil, part: nil) }
-        skipSeps()
-        guard i < n else { return nil }
-        let lo = buf[i] | 0x20
-        guard lo == 0x74 || lo == 0x70 else { return nil }
-        let isTask = (lo == 0x74)
-        if matchASCIIWord(buf, at: i, lower: isTask ? "task" : "part") {
-            i += 4
-            while i < n && buf[i] == 0x20 { i += 1 }
-        } else { i += 1 }
-        guard i + 1 == n, buf[i] >= 0x31 && buf[i] <= (isTask ? 0x32 : 0x34) else { return nil }
-        return CompactCTMatch(
-            book: book, test: test, bookRange: bRange, testRange: tRange,
-            task: isTask ? (buf[i] == 0x31 ? .task1 : .task2) : nil,
-            part: isTask ? nil : Int(buf[i] - 0x30)
-        )
-    }
-
-    @inline(__always)
-    static func skipLeadingJianBookPrefix(_ buf: UnsafeBufferPointer<UInt8>) -> Int? {
-        let n = buf.count
-        guard n >= 5 && buf[0] == 0xE5 && buf[1] == 0x89 && buf[2] == 0x91 else { return 0 }
-        var i = 3
-        while i < n && isASCIIDigit(buf[i]) { i += 1 }
-        guard i > 3, i < n, buf[i] == 0x20 else { return nil }
-        return i + 1
-    }
-
     static func rx(_ pattern: String, _ options: NSRegularExpression.Options = []) -> NSRegularExpression? {
         try? NSRegularExpression(pattern: pattern, options: options)
     }
 
     final class BoundedCache<Key: Hashable, Value>: @unchecked Sendable {
-        private let lock = UnfairLock()
+        private struct State {
+            var storage: [Key: Value] = [:]
+            var order: [Key] = []
+        }
+
         private let capacity: Int
-        private var storage: [Key: Value] = [:]
-        private var order: [Key] = []
+        private let lock: OSAllocatedUnfairLock<State>
 
         init(capacity: Int) {
             self.capacity = max(16, capacity)
-            storage.reserveCapacity(self.capacity)
-            order.reserveCapacity(self.capacity)
+            var state = State()
+            state.storage.reserveCapacity(self.capacity)
+            state.order.reserveCapacity(self.capacity)
+            self.lock = OSAllocatedUnfairLock(uncheckedState: state)
         }
 
-        @inline(__always) func get(_ key: Key) -> Value? { lock.withLock { storage.isEmpty ? nil : storage[key] } }
+        @inline(__always) func get(_ key: Key) -> Value? { lock.withLockUnchecked { $0.storage.isEmpty ? nil : $0.storage[key] } }
 
         @inline(__always)
         func getOrInsert(_ key: Key, compute: () -> Value) -> Value {
@@ -301,23 +223,23 @@ public enum DataDomainUtil {
         }
 
         func set(_ key: Key, _ value: Value) {
-            lock.withLock {
-                if storage[key] == nil {
-                    if storage.count >= capacity, !order.isEmpty {
+            lock.withLockUnchecked { state in
+                if state.storage[key] == nil {
+                    if state.storage.count >= capacity, !state.order.isEmpty {
                         let evict = max(1, capacity / 8)
-                        for old in order.prefix(evict) { storage.removeValue(forKey: old) }
-                        order.removeFirst(min(evict, order.count))
+                        for old in state.order.prefix(evict) { state.storage.removeValue(forKey: old) }
+                        state.order.removeFirst(min(evict, state.order.count))
                     }
-                    order.append(key)
+                    state.order.append(key)
                 }
-                storage[key] = value
+                state.storage[key] = value
             }
         }
 
         func removeAll(keepingCapacity: Bool = true) {
-            lock.withLock {
-                storage.removeAll(keepingCapacity: keepingCapacity)
-                order.removeAll(keepingCapacity: keepingCapacity)
+            lock.withLockUnchecked { state in
+                state.storage.removeAll(keepingCapacity: keepingCapacity)
+                state.order.removeAll(keepingCapacity: keepingCapacity)
             }
         }
     }
@@ -357,14 +279,6 @@ public enum DataDomainUtil {
 
     static func firstCapture(_ regex: NSRegularExpression?, in text: String, group: Int = 1) -> String? {
         firstMatch(regex, in: text).flatMap { capture($0, group, in: text) }
-    }
-
-    static func firstIntCapture(_ regex: NSRegularExpression?, in text: String) -> Int? {
-        guard let m = firstMatch(regex, in: text) else { return nil }
-        for idx in 1..<m.numberOfRanges {
-            if let raw = capture(m, idx, in: text), let v = Int(raw) { return v }
-        }
-        return nil
     }
 
     static func replaceMatches(_ regex: NSRegularExpression?, in text: String, with template: String) -> String {

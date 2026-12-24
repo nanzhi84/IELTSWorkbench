@@ -1274,7 +1274,6 @@ public struct CaptureSheetView: View {
     ) -> URL? {
         if let local = localPath.dsNonEmpty, !isRemoteURLString(local) {
             if let url = attachmentStore.existingFileURL(forRelativePath: local) { return url }
-            if FileManager.default.fileExists(atPath: local) { return URL(fileURLWithPath: local) }
         }
         guard let remote = remoteURL.dsNonEmpty else { return nil }
         let normalized = KoolearnMediaDownloader.normalizedDownloadURL(from: remote, sourceUrl: sourceUrl)?.absoluteString ?? remote
