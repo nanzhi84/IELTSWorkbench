@@ -357,14 +357,13 @@ public actor ObservabilityRecorder {
         let valid = drafts.filter(\.value.isFinite)
         guard !valid.isEmpty else { return }
         let now = ObsTimestamp.nowISO8601()
-        enqueue {
-            $0.batch.perfSamples.append(contentsOf: valid.map { draft in
-                var item = draft
-                item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
-                self.stampSessionAndTS(&item, now: now)
-                return item
-            })
+        let normalized = valid.map { draft -> ObsPerfSampleDraft in
+            var item = draft
+            item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
+            self.stampSessionAndTS(&item, now: now)
+            return item
         }
+        enqueue { $0.batch.perfSamples.append(contentsOf: normalized) }
     }
 
     public nonisolated func recordRecentError(source: String, code: String? = nil, message: String, ts: String? = nil) {
