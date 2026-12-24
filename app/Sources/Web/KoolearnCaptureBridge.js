@@ -4609,7 +4609,6 @@
 
   const hasCssHighlightApi = () => Boolean(typeof CSS !== "undefined" && CSS?.highlights && typeof window?.Highlight === "function");
 
-  const NORMALIZED_TEXT_MAP_ATTR_FILTER = ["style", "class", "hidden", "aria-hidden", "data-ielts-wb-clutter"];
   let normalizedTextMapCache = null;
 
   function invalidateNormalizedTextMapCache() {
@@ -4686,8 +4685,10 @@
   }
 
   function getNormalizedTextMap() {
-    const body = doc()?.body;
-    if (typeof MutationObserver !== "function" || !body) {
+    const d = doc();
+    const body = d?.body;
+    const root = d?.documentElement || body;
+    if (typeof MutationObserver !== "function" || !body || !root) {
       if (normalizedTextMapCache) invalidateNormalizedTextMapCache();
       return buildNormalizedTextMap();
     }
@@ -4703,7 +4704,7 @@
       const childCount = kids?.length || 0;
       const firstChild = childCount ? kids[0] : null;
       const lastChild = childCount ? kids[childCount - 1] : null;
-      if (!hasPending && cached.body === body && cached.childCount === childCount &&
+      if (!hasPending && cached.root === root && cached.body === body && cached.childCount === childCount &&
         cached.firstChild === firstChild && cached.lastChild === lastChild) {
         return cached.map;
       }
@@ -4712,13 +4713,16 @@
     const map = buildNormalizedTextMap();
     const obs = tryRun(() => {
       const o = new MutationObserver(() => { invalidateNormalizedTextMapCache(); });
-      o.observe(body, {
+      const opts = {
         childList: true,
         characterData: true,
         attributes: true,
-        attributeFilter: NORMALIZED_TEXT_MAP_ATTR_FILTER,
         subtree: true,
-      });
+      };
+      o.observe(root, opts);
+      if (root !== body && (typeof root.contains !== "function" || !root.contains(body))) {
+        o.observe(body, opts);
+      }
       return o;
     }, null);
     if (obs) {
@@ -4726,6 +4730,7 @@
       const childCount = kids?.length || 0;
       normalizedTextMapCache = {
         map,
+        root,
         body,
         childCount,
         firstChild: childCount ? kids[0] : null,

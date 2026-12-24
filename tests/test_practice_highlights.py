@@ -166,13 +166,23 @@ class Element extends Node {
       this.setAttribute(k, v);
     }
     this.classList = {
-      add: (c) => this._classes.add(c),
-      remove: (c) => this._classes.delete(c),
+      add: (c) => {
+        this._classes.add(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
+      },
+      remove: (c) => {
+        this._classes.delete(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
+      },
       contains: (c) => this._classes.has(c),
       toggle: (c, force) => {
         const on = force === true ? true : force === false ? false : !this._classes.has(c);
         if (on) this._classes.add(c);
         else this._classes.delete(c);
+        this.attributes.class = this.className;
+        recordMutation("attributes", this, { attributeName: "class" });
         return on;
       },
     };
@@ -655,14 +665,31 @@ vm.createContext(sandbox);
 vm.runInContext(bridgeCode, sandbox, { filename: "KoolearnCaptureBridge.js" });
 
 function resolveNodeRef(ref) {
+  if (ref === "HTML" || ref === "DOCUMENT_ELEMENT") return documentElement;
+  if (ref === "HEAD") return headElement;
   if (ref === "BODY") return bodyElement;
   if (typeof ref === "string" && namedNodes.has(ref)) return namedNodes.get(ref);
   if (Array.isArray(ref)) {
-    let cur = ref[0] === "BODY" ? bodyElement : namedNodes.get(ref[0]);
+    let cur =
+      ref[0] === "HTML" || ref[0] === "DOCUMENT_ELEMENT"
+        ? documentElement
+        : ref[0] === "HEAD"
+        ? headElement
+        : ref[0] === "BODY"
+        ? bodyElement
+        : namedNodes.get(ref[0]);
     for (let i = 1; i < ref.length; i += 1) cur = cur.childNodes[ref[i]];
     return cur;
   }
   throw new Error("Unknown node ref: " + JSON.stringify(ref));
+}
+
+function applyComputedStylesMap(stylesMap) {
+  if (!stylesMap || typeof stylesMap !== "object") return;
+  for (const [ref, styles] of Object.entries(stylesMap)) {
+    const target = resolveNodeRef(ref);
+    Object.assign(target.computedStyle, styles);
+  }
 }
 
 function getActiveCssHighlightTexts() {
@@ -764,16 +791,24 @@ for (const step of config.steps || []) {
   } else if (step.op === "setAttr") {
     const el = resolveNodeRef(step.ref);
     if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
+    applyComputedStylesMap(step.computedStyles);
     el.setAttribute(step.attr, step.value);
   } else if (step.op === "removeAttr") {
     const el = resolveNodeRef(step.ref);
     if (step.computedStyle) Object.assign(el.computedStyle, step.computedStyle);
+    applyComputedStylesMap(step.computedStyles);
     el.removeAttribute(step.attr);
+  } else if (step.op === "toggleClass") {
+    const el = resolveNodeRef(step.ref);
+    applyComputedStylesMap(step.computedStyles);
+    el.classList.toggle(step.className, step.force);
   } else if (step.op === "setText") {
     const node = resolveNodeRef(step.ref);
+    applyComputedStylesMap(step.computedStyles);
     node.textContent = step.value;
   } else if (step.op === "appendChild") {
     const parent = resolveNodeRef(step.parent || "BODY");
+    applyComputedStylesMap(step.computedStyles);
     parent.appendChild(buildNodeFromSpec(step.node));
   } else if (step.op === "removeChild") {
     const node = resolveNodeRef(step.ref);
@@ -1455,4 +1490,186 @@ class TestNormalizedTextMapCachingAndStyleScoping:
             steps=[],
         )
         assert out["computedStyleCalls"] == 2
+
+    def test_cache_invalidates_on_pure_mode_root_attrs_collapsible_and_head_style_updates(self) -> None:
+        # Verifies that getNormalizedTextMap's one-shot MutationObserver observes
+        # document.documentElement without a narrow attributeFilter, so:
+        # 1) Pure Mode `.ielts-wb-pure` toggles on <html>,
+        # 2) `data-*` attribute mutations,
+        # 3) `aria-expanded` attribute mutations,
+        # 4) `<details open>` attribute mutations, and
+        # 5) `<head><style>` insertions and textContent updates
+        # all invalidate the cached text map (both synchronously via takeRecords()
+        # and asynchronously via observer flush) and preserve exact highlight/selection offsets.
+        body = [
+            {
+                "tag": "div",
+                "ref": "pure_banner",
+                "computedStyle": {"display": "none"},
+                "children": ["Pure Mode banner text"],
+            },
+            {
+                "tag": "div",
+                "ref": "data_panel",
+                "attrs": {"data-state": "closed"},
+                "computedStyle": {"display": "none"},
+                "children": ["Data panel text"],
+            },
+            {
+                "tag": "button",
+                "ref": "accordion_btn",
+                "attrs": {"aria-expanded": "false"},
+                "children": ["Toggle"],
+            },
+            {
+                "tag": "div",
+                "ref": "accordion_panel",
+                "computedStyle": {"display": "none"},
+                "children": ["Accordion body text"],
+            },
+            {
+                "tag": "details",
+                "ref": "details_el",
+                "children": [
+                    {"tag": "summary", "ref": "details_sum", "children": ["Hint"]},
+                    {
+                        "tag": "p",
+                        "ref": "details_body",
+                        "computedStyle": {"display": "none"},
+                        "children": ["Collapsible details text"],
+                    },
+                ],
+            },
+            {
+                "tag": "p",
+                "ref": "styled_para",
+                "computedStyle": {"display": "block"},
+                "children": ["Dynamic head-styled paragraph"],
+            },
+            {
+                "tag": "p",
+                "ref": "passage",
+                "children": ["Glaciers retreat rapidly in warmer decades."],
+            },
+        ]
+
+        r = _run_dom_scenario(
+            body=body,
+            pure_mode=True,
+            enable_mutation_observer=True,
+            steps=[
+                # Warm the cache and highlight a phrase in the passage.
+                {"op": "resetComputedStyleCalls"},
+                _sel(["passage", 0], 0, ["passage", 0], 16),
+                {"op": "highlight", "name": "hl_initial"},
+                {"op": "getComputedStyleCalls", "name": "c_initial"},
+                # 1) Toggle Pure Mode off on <html> (synchronously, without flushing observers):
+                # pure_banner becomes visible; cache must invalidate via takeRecords() and
+                # re-render / extract offsets accurately.
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "toggleClass",
+                    "ref": "HTML",
+                    "className": "ielts-wb-pure",
+                    "force": False,
+                    "computedStyles": {"pure_banner": {"display": "block"}},
+                },
+                _sel(["pure_banner", 0], 0, ["pure_banner", 0], 16),
+                {"op": "highlight", "name": "hl_after_pure_toggle"},
+                {"op": "getComputedStyleCalls", "name": "c_after_pure_toggle"},
+                # 2) data-* attribute mutation on data_panel (with flush):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "data_panel",
+                    "attr": "data-state",
+                    "value": "open",
+                    "computedStyles": {"data_panel": {"display": "block"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["data_panel", 0], 0, ["data_panel", 0], 15),
+                {"op": "highlight", "name": "hl_after_data_attr"},
+                {"op": "getComputedStyleCalls", "name": "c_after_data_attr"},
+                # 3) aria-expanded attribute mutation (synchronous takeRecords):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "accordion_btn",
+                    "attr": "aria-expanded",
+                    "value": "true",
+                    "computedStyles": {"accordion_panel": {"display": "block"}},
+                },
+                _sel(["accordion_panel", 0], 0, ["accordion_panel", 0], 19),
+                {"op": "highlight", "name": "hl_after_aria_expanded"},
+                {"op": "getComputedStyleCalls", "name": "c_after_aria_expanded"},
+                # 4) <details open> attribute mutation:
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setAttr",
+                    "ref": "details_el",
+                    "attr": "open",
+                    "value": "",
+                    "computedStyles": {"details_body": {"display": "block"}},
+                },
+                {"op": "flushMutations"},
+                _sel(["details_body", 0], 0, ["details_body", 0], 24),
+                {"op": "highlight", "name": "hl_after_details_open"},
+                {"op": "getComputedStyleCalls", "name": "c_after_details_open"},
+                # 5a) <head><style> insertion hiding styled_para:
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "appendChild",
+                    "parent": "HEAD",
+                    "node": {"tag": "style", "ref": "dyn_style", "children": ["#styled { display: none; }"]},
+                    "computedStyles": {"styled_para": {"display": "none"}},
+                },
+                {"op": "flushMutations"},
+                {"op": "renderHighlights", "name": "render_after_head_style_add"},
+                {"op": "getComputedStyleCalls", "name": "c_after_head_style_add"},
+                # 5b) <head><style> textContent update restoring styled_para (synchronous):
+                {"op": "resetComputedStyleCalls"},
+                {
+                    "op": "setText",
+                    "ref": "dyn_style",
+                    "value": "#styled { display: block; }",
+                    "computedStyles": {"styled_para": {"display": "block"}},
+                },
+                _sel(["styled_para", 0], 0, ["styled_para", 0], 19),
+                {"op": "highlight", "name": "hl_after_head_style_edit"},
+                {"op": "getComputedStyleCalls", "name": "c_after_head_style_edit"},
+            ],
+        )["results"]
+
+        assert r["c_initial"]["calls"] > 0
+        assert _texts(r["hl_initial"]) == ["Glaciers retreat"]
+
+        # 1) Pure Mode toggle on <html> invalidated cache and mapped newly visible banner + kept highlight intact.
+        assert r["c_after_pure_toggle"]["calls"] > 0
+        assert r["hl_after_pure_toggle"]["res"]["ok"] is True
+        assert set(_texts(r["hl_after_pure_toggle"])) == {"Glaciers retreat", "Pure Mode banner"}
+
+        # 2) data-* mutation invalidated cache and mapped newly visible data_panel.
+        assert r["c_after_data_attr"]["calls"] > 0
+        assert r["hl_after_data_attr"]["res"]["ok"] is True
+        assert "Data panel text" in _texts(r["hl_after_data_attr"])
+
+        # 3) aria-expanded mutation invalidated cache and mapped newly visible accordion_panel.
+        assert r["c_after_aria_expanded"]["calls"] > 0
+        assert r["hl_after_aria_expanded"]["res"]["ok"] is True
+        assert "Accordion body text" in _texts(r["hl_after_aria_expanded"])
+
+        # 4) <details open> mutation invalidated cache and mapped newly visible details_body.
+        assert r["c_after_details_open"]["calls"] > 0
+        assert r["hl_after_details_open"]["res"]["ok"] is True
+        assert "Collapsible details text" in _texts(r["hl_after_details_open"])
+
+        # 5a) <head><style> insertion invalidated cache and re-resolved highlights cleanly.
+        assert r["c_after_head_style_add"]["calls"] > 0
+        assert "Glaciers retreat" in _texts(r["render_after_head_style_add"])
+
+        # 5b) <head><style> textContent update invalidated cache and mapped restored styled_para.
+        assert r["c_after_head_style_edit"]["calls"] > 0
+        assert r["hl_after_head_style_edit"]["res"]["ok"] is True
+        assert "Dynamic head-styled" in _texts(r["hl_after_head_style_edit"])
+        assert "Glaciers retreat" in _texts(r["hl_after_head_style_edit"])
 
