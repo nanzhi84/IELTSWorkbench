@@ -173,27 +173,12 @@ private final class ReviewVerificationSessionTracker {
     private var passedCount = 0
     private var attempts = 0
     private var isRetest = false
-    private var accumulatedActiveSec: TimeInterval = 0
-    private var activeResumeUptime: TimeInterval?
-    private var isAppActive = true
-    private var isWindowVisible = true
-    private var isTabActive = true
+    private var clock = ActiveUptimeClock()
+    private let observer = ForegroundDwellObserver(tracksTabActivity: true)
     private var onBackgrounded: (() -> Void)?
     private var onTerminateCallback: (() -> Void)?
-    private let tokenBox = UncheckedSendableBox<UInt64?>(nil)
 
-    private var isCounting: Bool { activeSessionId != nil && isAppActive && isWindowVisible && isTabActive }
-
-    deinit {
-        let box = tokenBox
-        dsRunOnMain { MainActor.assumeIsolated { Self.unregister(box) } }
-    }
-
-    private static func unregister(_ box: UncheckedSendableBox<UInt64?>) {
-        guard let token = box.value else { return }
-        box.value = nil
-        ObservabilityLifecycleBridge.shared.unregister(token)
-    }
+    private var isCounting: Bool { activeSessionId != nil && observer.isForegroundActive }
 
     func attach(
         recorder: ObservabilityRecorder?,
@@ -202,27 +187,15 @@ private final class ReviewVerificationSessionTracker {
         onTerminate: @escaping () -> Void
     ) {
         self.recorder = recorder
-        self.isTabActive = isTabActive
         self.onBackgrounded = onBackgrounded
         self.onTerminateCallback = onTerminate
-        isAppActive = NSApp?.isActive ?? true
-        let activeWindow = NSApp?.keyWindow ?? NSApp?.mainWindow ?? NSApp?.windows.first(where: { $0.canBecomeMain })
-        let liveVisible = !(NSApp?.isHidden ?? false) && !(activeWindow?.isMiniaturized ?? false)
-        isWindowVisible = ObservabilityLifecycleBridge.shared.isWindowVisible && liveVisible
-        syncClock()
-        guard tokenBox.value == nil else { return }
-        tokenBox.value = ObservabilityLifecycleBridge.shared.register(
-            onResignActive: { [weak self] in
-                self?.setForeground(appActive: false)
-                self?.onBackgrounded?()
+        observer.attach(
+            isTabActive: isTabActive,
+            onForegroundChanged: { [weak self] in
+                guard let self else { return }
+                self.clock.sync(isCounting: self.isCounting)
             },
-            onBecomeActive: { [weak self] in
-                self?.setForeground(appActive: true)
-            },
-            onVisibilityChanged: { [weak self] visible in
-                self?.setForeground(windowVisible: visible)
-                if !visible { self?.onBackgrounded?() }
-            },
+            onBackgrounded: { [weak self] in self?.onBackgrounded?() },
             onTerminate: { [weak self] in
                 self?.onTerminateCallback?()
                 _ = self?.end(outcome: .abandoned, exitReason: "app_terminate")
@@ -234,11 +207,11 @@ private final class ReviewVerificationSessionTracker {
         _ = end(outcome: .abandoned, exitReason: exitReason)
         onBackgrounded = nil
         onTerminateCallback = nil
-        Self.unregister(tokenBox)
+        observer.detach()
     }
 
     func setTabActive(_ active: Bool) {
-        setForeground(tabActive: active)
+        observer.setTabActive(active)
     }
 
     func start(
@@ -246,7 +219,7 @@ private final class ReviewVerificationSessionTracker {
         totalCount: Int, isRetest: Bool, isTabActive: Bool
     ) {
         self.recorder = recorder
-        self.isTabActive = isTabActive
+        observer.setTabActive(isTabActive, notify: false)
         if activeSessionId != nil { _ = end(outcome: .abandoned, exitReason: "restart") }
         let sessionId = UUID().uuidString.lowercased()
         activeSessionId = sessionId
@@ -256,8 +229,7 @@ private final class ReviewVerificationSessionTracker {
         self.passedCount = 0
         self.attempts = 0
         self.isRetest = isRetest
-        self.accumulatedActiveSec = 0
-        self.activeResumeUptime = isCounting ? ProcessInfo.processInfo.systemUptime : nil
+        clock.reset(isCounting: isCounting)
         emitSessionEvent(outcome: "started", sessionId: sessionId, durationMs: nil, allPassed: false, exitReason: "")
     }
 
@@ -270,10 +242,8 @@ private final class ReviewVerificationSessionTracker {
     @discardableResult
     func end(outcome: EndOutcome, exitReason: String) -> Int? {
         guard let sessionId = activeSessionId else { return nil }
-        flushActiveClock()
-        let durationMs = Int(max(0, accumulatedActiveSec * 1000.0).rounded())
+        let durationMs = clock.finishDurationMs()
         activeSessionId = nil
-        accumulatedActiveSec = 0
         emitSessionEvent(
             outcome: outcome.rawValue, sessionId: sessionId, durationMs: durationMs,
             allPassed: outcome == .passed, exitReason: exitReason
@@ -295,29 +265,6 @@ private final class ReviewVerificationSessionTracker {
                 "is_retest": isRetest ? "1" : "0", "exit_reason": exitReason,
             ]
         )
-    }
-
-    private func setForeground(appActive: Bool? = nil, windowVisible: Bool? = nil, tabActive: Bool? = nil) {
-        if let appActive { isAppActive = appActive }
-        if let windowVisible { isWindowVisible = windowVisible }
-        if let tabActive { isTabActive = tabActive }
-        syncClock()
-    }
-
-    private func flushActiveClock() {
-        guard let started = activeResumeUptime else { return }
-        accumulatedActiveSec += max(0, ProcessInfo.processInfo.systemUptime - started)
-        activeResumeUptime = nil
-    }
-
-    private func syncClock() {
-        if isCounting {
-            if activeResumeUptime == nil {
-                activeResumeUptime = ProcessInfo.processInfo.systemUptime
-            }
-        } else {
-            flushActiveClock()
-        }
     }
 }
 

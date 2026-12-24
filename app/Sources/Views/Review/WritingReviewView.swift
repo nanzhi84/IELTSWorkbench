@@ -421,13 +421,7 @@ struct WritingReviewView: View {
         guard let trimmed = rawPath.dsNonEmpty else { return nil }
         let lower = trimmed.lowercased()
         guard !lower.hasPrefix("http://"), !lower.hasPrefix("https://") else { return nil }
-        if let url = databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed) { return url.standardizedFileURL.path }
-        let expanded = (trimmed as NSString).expandingTildeInPath
-        let dbDir = URL(fileURLWithPath: databaseManager.databasePath).deletingLastPathComponent()
-        let candidates = expanded.hasPrefix("/") ? [expanded] : [
-            expanded, dbDir.deletingLastPathComponent().appendingPathComponent(expanded).path, dbDir.appendingPathComponent(expanded).path,
-        ]
-        return candidates.first { FileManager.default.fileExists(atPath: $0) }.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+        return databaseManager.attachmentStore.existingFileURL(forRelativePath: trimmed)?.standardizedFileURL.path
     }
 }
 

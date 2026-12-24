@@ -117,7 +117,13 @@ struct Runner {{
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "https://api.geetest.com/get.php"), isMainFrame: false, isUserInitiatedLink: false) == .allow)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "about:blank"), isMainFrame: true, isUserInitiatedLink: false) == .allow)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "data:text/html,hi"), isMainFrame: false, isUserInitiatedLink: false) == .allow)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "data:text/html,hi"), isMainFrame: false, isUserInitiatedLink: true) == .allow)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "data:text/html,phish"), isMainFrame: true, isUserInitiatedLink: true) == .cancel)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "data:text/html,MARKER_MAINFRAME_DATA"), isMainFrame: true, isUserInitiatedLink: false) == .cancel)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000"), isMainFrame: false, isUserInitiatedLink: false) == .allow)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000"), isMainFrame: false, isUserInitiatedLink: true) == .allow)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000"), isMainFrame: true, isUserInitiatedLink: false) == .cancel)
+        precondition(KoolearnWebController.navigationDecision(for: URL(string: "blob:https://liuxue.koolearn.com/00000000-0000-0000-0000-000000000000"), isMainFrame: true, isUserInitiatedLink: true) == .cancel)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "https://example.com/article"), isMainFrame: true, isUserInitiatedLink: true) == .openExternally)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "https://example.com/redirect"), isMainFrame: true, isUserInitiatedLink: false) == .cancel)
         precondition(KoolearnWebController.navigationDecision(for: URL(string: "http://example.com/insecure"), isMainFrame: true, isUserInitiatedLink: true) == .cancel)
@@ -378,7 +384,7 @@ for (const noisyUrl of [
   x._emitLoad();
 }
 
-// 4. Uint8Array & ArrayBuffer request bodies are decoded in XHR send
+// 4. Uint8Array & ArrayBuffer request bodies (including multibyte UTF-8) are decoded in XHR send
 const enc = new TextEncoder();
 const binPayload = enc.encode(JSON.stringify({ questionId: 4192, status: 1, content: "This is a full binary-encoded formal essay submission." }));
 const xhrBin = new win.XMLHttpRequest();
@@ -390,9 +396,21 @@ xhrBin.responseURL = "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssa
 xhrBin.send(binPayload);
 xhrBin._emitLoad();
 
+const abBytes = enc.encode(JSON.stringify({ questionId: 4193, status: 1, content: "雅思写作正式提交 — café 🌍" }));
+const abPayload = abBytes.buffer.slice(abBytes.byteOffset, abBytes.byteOffset + abBytes.byteLength);
+const xhrAb = new win.XMLHttpRequest();
+xhrAb.open("POST", "/chuguoapi/ielts/writeModelEssay/saveUserNote?fmt=ab");
+xhrAb.responseType = "json";
+xhrAb.response = { status: 0, data: true };
+xhrAb.status = 200;
+xhrAb.responseURL = "https://liuxue.koolearn.com/chuguoapi/ielts/writeModelEssay/saveUserNote?fmt=ab";
+xhrAb.send(abPayload);
+xhrAb._emitLoad();
+
 const cached = win.__ieltsWorkbenchBridge.getCachedResponses();
 const resEntry = cached.find((e) => e.url.includes("getTestResultInfoByResultId"));
-const binEntry = cached.find((e) => e.url.includes("saveUserNote"));
+const binEntry = cached.find((e) => e.url.endsWith("saveUserNote"));
+const abEntry = cached.find((e) => e.url.includes("saveUserNote?fmt=ab"));
 const cycEntry = cached.find((e) => e.url.includes("getQuestionByCode"));
 const wordbookCached = cached.filter((e) => /userwordbook|\/dict\/|\/dictionary\//i.test(e.url));
 
@@ -402,6 +420,8 @@ process.stdout.write(JSON.stringify({
   wordbookCachedCount: wordbookCached.length,
   binReqStatus: binEntry?.request_body?.status ?? null,
   binReqContent: binEntry?.request_body?.content ?? null,
+  abReqStatus: abEntry?.request_body?.status ?? null,
+  abReqContent: abEntry?.request_body?.content ?? null,
 }));
 """
         res = _run_node_bridge_probe(probe)
@@ -410,6 +430,8 @@ process.stdout.write(JSON.stringify({
         assert res["wordbookCachedCount"] == 0, "userWordBook / dict endpoints must not enter ring buffer"
         assert res["binReqStatus"] == 1
         assert "binary-encoded formal essay" in (res["binReqContent"] or "")
+        assert res["abReqStatus"] == 1
+        assert res["abReqContent"] == "雅思写作正式提交 — café 🌍"
 
     def test_writing_tab_my_blank_html_and_speaking_my_record_burst_dedup_and_spa_auth_reemit(self) -> None:
         # 1. Writing ?tab=my with blank HTML content ("<p><br></p>") or null list must NOT trigger writing_result

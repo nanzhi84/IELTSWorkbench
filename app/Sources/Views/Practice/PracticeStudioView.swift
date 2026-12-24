@@ -593,7 +593,6 @@ public struct PracticeStudioView: View {
             let isRemote = lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("//")
             if !isRemote {
                 if let store = attachmentStore, store.existingFileURL(forRelativePath: local) != nil { return true }
-                if FileManager.default.fileExists(atPath: local) { return true }
             }
         }
         return hasDownloadableRemoteURL(remoteURL, sourceUrl: sourceUrl)

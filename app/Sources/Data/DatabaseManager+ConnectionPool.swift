@@ -306,37 +306,40 @@ extension DatabaseManager {
                         externalChanged = hadProbeConn
                     }
                 }
-                var shouldInvalidateDedup = false
-                cacheLock.withLock {
+                let isCommitted = committed
+                let didMutateValue = didMutate
+                let didExternalChange = externalChanged
+                let shouldInvalidateDedup: Bool = cacheLock.withLock {
                     adjustInFlightLocked(isObservability: isObservability, domains: domains, delta: -1)
-                    guard committed else { return }
-                    if externalChanged {
+                    guard isCommitted else { return false }
+                    if didExternalChange {
                         externalChangeEpoch &+= 1
                     }
                     if isObservability {
-                        if externalChanged {
+                        if didExternalChange {
                             invalidateAllCacheLocked()
-                            shouldInvalidateDedup = true
                             attachmentWriteEpoch &+= 1
+                            return true
                         }
-                    } else if didMutate {
-                        let effectiveDomains: CacheDomain = externalChanged ? .all : domains
+                    } else if didMutateValue {
+                        let effectiveDomains: CacheDomain = didExternalChange ? .all : domains
                         mutationEpoch &+= 1
                         domainEpochs.bump(effectiveDomains)
-                        if externalChanged {
+                        if didExternalChange {
                             studyClipDedupResetEpoch &+= 1
-                            shouldInvalidateDedup = true
                         }
-                        if invalidateAttachments || externalChanged {
+                        if invalidateAttachments || didExternalChange {
                             attachmentWriteEpoch &+= 1
                             readCache.persistedCaptureRichness = [:]
                         }
                         readCache.clear(effectiveDomains)
-                    } else if externalChanged {
+                        return didExternalChange
+                    } else if didExternalChange {
                         invalidateAllCacheLocked()
-                        shouldInvalidateDedup = true
                         attachmentWriteEpoch &+= 1
+                        return true
                     }
+                    return false
                 }
                 if shouldInvalidateDedup { invalidateStudyClipDedupCacheUnlocked() }
             }
@@ -558,7 +561,7 @@ extension DatabaseManager {
         domains: CacheDomain, _ read: (ReadCache, UInt64) -> T
     ) -> (value: T?, epochs: DomainEpochs, dbAttachEpoch: UInt64, canCache: Bool) {
         _ = refreshExternalDataVersionIfNeeded()
-        return cacheLock.withLock {
+        return cacheLock.withLockUnchecked {
             let blocked = domainInFlight.hasAny(in: domains)
             return (blocked ? nil : read(readCache, attachmentWriteEpoch), domainEpochs, attachmentWriteEpoch, !blocked)
         }
@@ -582,7 +585,7 @@ extension DatabaseManager {
         extraGuard: () -> Bool = { true }, _ store: (inout ReadCache) -> Void
     ) -> Bool {
         if refreshExternalDataVersionIfNeeded() { return false }
-        return cacheLock.withLock {
+        return cacheLock.withLockUnchecked {
             guard !domainInFlight.hasAny(in: domains)
                 && domainEpochs.matches(readEpochs, for: domains) && extraGuard() else { return false }
             store(&readCache)
