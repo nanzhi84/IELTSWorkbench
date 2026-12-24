@@ -4,6 +4,37 @@ import IELTSData
 import IELTSViews
 import SwiftUI
 
+public enum DiagnosticsRuntimeFormatter {
+    public static func formatBytes(_ bytes: Int64) -> String {
+        let c = max(0, bytes)
+        if c >= 1_048_576 { return String(format: "%.2f MB", Double(c) / 1_048_576.0) }
+        return c >= 1_024 ? String(format: "%.1f KB", Double(c) / 1_024.0) : "\(c) B"
+    }
+
+    public static func formatWebKitChildFootprint(_ perf: RuntimePerfSnapshot) -> String {
+        switch perf.child_probe_status {
+        case .failed:
+            if let failed = perf.child_probe_failed_count, failed > 0 {
+                return "采样失败（\(failed) 项探测错误）"
+            }
+            return "采样失败（子进程探测错误）"
+        case .partial:
+            if let bytes = perf.webkit_phys_footprint_bytes {
+                if let failed = perf.child_probe_failed_count, failed > 0 {
+                    return "\(formatBytes(Int64(bytes)))（部分采样，\(failed) 项失败）"
+                }
+                return "\(formatBytes(Int64(bytes)))（部分采样）"
+            }
+            if let failed = perf.child_probe_failed_count, failed > 0 {
+                return "部分采样失败（\(failed) 项失败）"
+            }
+            return "部分采样失败（未获完整数据）"
+        case .ok, nil:
+            return perf.webkit_phys_footprint_bytes.map { formatBytes(Int64($0)) } ?? "0 B（未加载 Web）"
+        }
+    }
+}
+
 struct DiagnosticsSheetView: View {
     private enum ConsoleTab: String, CaseIterable, Identifiable, Hashable {
         case overview, performance, storage, events
@@ -294,13 +325,20 @@ struct DiagnosticsSheetView: View {
 
     private func liveRuntimeSection(_ snap: DiagnosticsSnapshot) -> some View {
         let p = snap.livePerf
-        let cpuDesc = p.active_cpu_pct.map { String(format: "%.1f%%", $0) } ?? "首采基准"
-        let wakeDesc = p.idle_wakeups_per_s.map { String(format: "%.1f /s", $0) } ?? "首采基准"
+        let memDesc: String = if p.isVMProbeFailed && p.isRusageProbeFailed {
+            "采样失败（内存探测错误）"
+        } else {
+            "\(Self.formatBytes(Int64(p.phys_footprint_bytes))) · 峰值 \(Self.formatBytes(Int64(p.peak_footprint_bytes))) · 压缩 \(p.isVMProbeFailed ? "采样失败" : Self.formatBytes(Int64(p.compressed_bytes)))"
+        }
+        let cpuDesc = p.isRusageProbeFailed ? "采样失败" : (p.active_cpu_pct.map { String(format: "%.1f%%", $0) } ?? "首采基准")
+        let wakeDesc = p.isRusageProbeFailed ? "采样失败" : (p.idle_wakeups_per_s.map { String(format: "%.1f /s", $0) } ?? "首采基准")
+        let threadDesc = p.isThreadProbeFailed ? "线程采样失败" : "\(p.thread_count) 线程"
+        let diskDesc = p.isRusageProbeFailed ? "写盘 采样失败" : "写盘 \(Self.formatBytes(Int64(max(p.logical_writes_bytes, p.diskio_bytes_written))))"
         return sectionCard(title: "实时进程资源", subtitle: "按需采样的单次快照（无后台空闲轮询定时器）") {
-            kvRow("物理 / 峰值内存", "\(Self.formatBytes(Int64(p.phys_footprint_bytes))) · 峰值 \(Self.formatBytes(Int64(p.peak_footprint_bytes))) · 压缩 \(Self.formatBytes(Int64(p.compressed_bytes)))", tabular: true)
-            kvRow("WebKit 子进程", p.webkit_phys_footprint_bytes.map { Self.formatBytes(Int64($0)) } ?? "0 B（未加载 Web）", tabular: true)
-            kvRow("活跃 CPU / 线程", "\(cpuDesc) · \(p.thread_count) 线程 · 空闲唤醒 \(wakeDesc)", tabular: true)
-            kvRow("热状态 / 累计写盘", "\(p.thermal_state_label) (档位 \(p.thermal_state)) · 写盘 \(Self.formatBytes(Int64(max(p.logical_writes_bytes, p.diskio_bytes_written))))", tabular: true)
+            kvRow("物理 / 峰值内存", memDesc, tabular: true)
+            kvRow("WebKit 子进程", DiagnosticsRuntimeFormatter.formatWebKitChildFootprint(p), tabular: true)
+            kvRow("活跃 CPU / 线程", "\(cpuDesc) · \(threadDesc) · 空闲唤醒 \(wakeDesc)", tabular: true)
+            kvRow("热状态 / 累计写盘", "\(p.thermal_state_label) (档位 \(p.thermal_state)) · \(diskDesc)", tabular: true)
         }
     }
 

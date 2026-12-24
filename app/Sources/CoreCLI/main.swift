@@ -1561,6 +1561,11 @@ private func liveSampleJSON(_ s: RuntimePerfSnapshot) -> JSONVal {
     if let v = s.webkit_phys_footprint_bytes { obj["webkit_phys_footprint_bytes"] = j(v) }
     if let v = s.active_cpu_pct { obj["active_cpu_pct"] = j(v) }
     if let v = s.idle_wakeups_per_s { obj["idle_wakeups_per_s"] = j(v) }
+    if let v = s.vm_probe_failed { obj["vm_probe_failed"] = j(v) }
+    if let v = s.rusage_probe_failed { obj["rusage_probe_failed"] = j(v) }
+    if let v = s.thread_probe_failed { obj["thread_probe_failed"] = j(v) }
+    if let v = s.child_probe_status { obj["child_probe_status"] = j(v.rawValue) }
+    if let v = s.child_probe_failed_count { obj["child_probe_failed_count"] = j(v) }
     return .object(obj)
 }
 

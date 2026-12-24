@@ -6,6 +6,12 @@ import os
 @_silgen_name("proc_listchildpids")
 private func darwinProcListChildPids(_ ppid: pid_t, _ buffer: UnsafeMutableRawPointer?, _ buffersize: Int32) -> Int32
 
+public enum RuntimeChildProbeStatus: String, Codable, Equatable, Hashable, Sendable {
+    case ok
+    case partial
+    case failed
+}
+
 public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     public let timestamp, checkpoint, thermal_state_label: String
     public let phys_footprint_bytes, compressed_bytes, resident_size_bytes, peak_footprint_bytes: UInt64
@@ -15,13 +21,21 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
     public let thread_count, thermal_state: Int
     public let user_time_ms, system_time_ms: Double
     public let active_cpu_pct, idle_wakeups_per_s: Double?
+    public let vm_probe_failed, rusage_probe_failed, thread_probe_failed: Bool?
+    public let child_probe_status: RuntimeChildProbeStatus?
+    public let child_probe_failed_count: Int?
     private let emitCompressedBytes, emitThermalState: Bool
+
+    public var isVMProbeFailed: Bool { vm_probe_failed == true }
+    public var isRusageProbeFailed: Bool { rusage_probe_failed == true }
+    public var isThreadProbeFailed: Bool { thread_probe_failed == true }
 
     private enum CodingKeys: String, CodingKey {
         case timestamp, checkpoint, thermal_state_label, phys_footprint_bytes, compressed_bytes
         case resident_size_bytes, peak_footprint_bytes, logical_writes_bytes, diskio_bytes_written
         case disk_writes_delta_bytes, webkit_phys_footprint_bytes, pkg_idle_wakeups, interrupt_wakeups
         case thread_count, thermal_state, user_time_ms, system_time_ms, active_cpu_pct, idle_wakeups_per_s
+        case vm_probe_failed, rusage_probe_failed, thread_probe_failed, child_probe_status, child_probe_failed_count
     }
 
     public init(
@@ -31,7 +45,9 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
         pkg_idle_wakeups: UInt64, interrupt_wakeups: UInt64, thread_count: Int, thermal_state: Int,
         user_time_ms: Double, system_time_ms: Double, active_cpu_pct: Double?, idle_wakeups_per_s: Double?,
         disk_writes_delta_bytes: UInt64? = nil, webkit_phys_footprint_bytes: UInt64? = nil,
-        emitCompressedBytes: Bool? = nil, emitThermalState: Bool? = nil
+        emitCompressedBytes: Bool? = nil, emitThermalState: Bool? = nil,
+        vm_probe_failed: Bool? = nil, rusage_probe_failed: Bool? = nil, thread_probe_failed: Bool? = nil,
+        child_probe_status: RuntimeChildProbeStatus? = nil, child_probe_failed_count: Int? = nil
     ) {
         (self.timestamp, self.checkpoint, self.thermal_state_label) = (timestamp, checkpoint, thermal_state_label)
         (self.phys_footprint_bytes, self.compressed_bytes, self.resident_size_bytes, self.peak_footprint_bytes) =
@@ -42,6 +58,9 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
             (pkg_idle_wakeups, interrupt_wakeups, thread_count, thermal_state)
         (self.user_time_ms, self.system_time_ms, self.active_cpu_pct, self.idle_wakeups_per_s) =
             (user_time_ms, system_time_ms, active_cpu_pct, idle_wakeups_per_s)
+        (self.vm_probe_failed, self.rusage_probe_failed, self.thread_probe_failed) =
+            (vm_probe_failed, rusage_probe_failed, thread_probe_failed)
+        (self.child_probe_status, self.child_probe_failed_count) = (child_probe_status, child_probe_failed_count)
         self.emitCompressedBytes = emitCompressedBytes ?? (compressed_bytes > 0)
         self.emitThermalState = emitThermalState ?? (thermal_state > 0)
     }
@@ -67,7 +86,12 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
             idle_wakeups_per_s: try c.decodeIfPresent(Double.self, forKey: .idle_wakeups_per_s),
             disk_writes_delta_bytes: try c.decodeIfPresent(UInt64.self, forKey: .disk_writes_delta_bytes),
             webkit_phys_footprint_bytes: try c.decodeIfPresent(UInt64.self, forKey: .webkit_phys_footprint_bytes),
-            emitCompressedBytes: compressed > 0, emitThermalState: thermal > 0
+            emitCompressedBytes: compressed > 0, emitThermalState: thermal > 0,
+            vm_probe_failed: try c.decodeIfPresent(Bool.self, forKey: .vm_probe_failed),
+            rusage_probe_failed: try c.decodeIfPresent(Bool.self, forKey: .rusage_probe_failed),
+            thread_probe_failed: try c.decodeIfPresent(Bool.self, forKey: .thread_probe_failed),
+            child_probe_status: try c.decodeIfPresent(RuntimeChildProbeStatus.self, forKey: .child_probe_status),
+            child_probe_failed_count: try c.decodeIfPresent(Int.self, forKey: .child_probe_failed_count)
         )
     }
 
@@ -81,12 +105,17 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
             && lhs.thread_count == rhs.thread_count && lhs.thermal_state == rhs.thermal_state
             && lhs.user_time_ms == rhs.user_time_ms && lhs.system_time_ms == rhs.system_time_ms
             && lhs.active_cpu_pct == rhs.active_cpu_pct && lhs.idle_wakeups_per_s == rhs.idle_wakeups_per_s
+            && lhs.vm_probe_failed == rhs.vm_probe_failed && lhs.rusage_probe_failed == rhs.rusage_probe_failed
+            && lhs.thread_probe_failed == rhs.thread_probe_failed && lhs.child_probe_status == rhs.child_probe_status
+            && lhs.child_probe_failed_count == rhs.child_probe_failed_count
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(timestamp); hasher.combine(checkpoint); hasher.combine(phys_footprint_bytes)
         hasher.combine(compressed_bytes); hasher.combine(peak_footprint_bytes); hasher.combine(disk_writes_delta_bytes)
         hasher.combine(webkit_phys_footprint_bytes); hasher.combine(thread_count); hasher.combine(thermal_state)
+        hasher.combine(vm_probe_failed); hasher.combine(rusage_probe_failed); hasher.combine(thread_probe_failed)
+        hasher.combine(child_probe_status); hasher.combine(child_probe_failed_count)
     }
 
     public func toPerfSampleDrafts(sessionId: String = "") -> [ObsPerfSampleDraft] {
@@ -95,20 +124,31 @@ public struct RuntimePerfSnapshot: Codable, Equatable, Hashable, Sendable {
         func draft(_ kind: ObsPerfSampleKind, _ metric: String, _ value: Double, _ unit: String, _ meta: String? = nil) -> ObsPerfSampleDraft {
             ObsPerfSampleDraft(sessionId: sessionId, ts: timestamp, sampleKind: kind, metricName: metric, value: value, unit: unit, metaJSON: meta)
         }
-        var out = [
-            draft(.memory, ObsPerfMetricName.physFootprintBytes, Double(phys_footprint_bytes), "bytes"),
-            draft(.memory, ObsPerfMetricName.peakFootprintBytes, Double(peak_footprint_bytes), "bytes"),
-            draft(.cpu, ObsPerfMetricName.threadCount, Double(thread_count), "count"),
-            draft(.disk, ObsPerfMetricName.diskWritesBytes, Double(max(logical_writes_bytes, diskio_bytes_written)), "bytes", diskMeta),
-        ]
-        if compressed_bytes > 0 || emitCompressedBytes { out.append(draft(.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes")) }
-        if let child = webkit_phys_footprint_bytes, child > 0 { out.append(draft(.memory, ObsPerfMetricName.webkitPhysFootprintBytes, Double(child), "bytes")) }
+        var out: [ObsPerfSampleDraft] = []
+        if !(isVMProbeFailed && isRusageProbeFailed) {
+            out.append(draft(.memory, ObsPerfMetricName.physFootprintBytes, Double(phys_footprint_bytes), "bytes"))
+            out.append(draft(.memory, ObsPerfMetricName.peakFootprintBytes, Double(peak_footprint_bytes), "bytes"))
+        }
+        if !isThreadProbeFailed {
+            out.append(draft(.cpu, ObsPerfMetricName.threadCount, Double(thread_count), "count"))
+        }
+        if !isRusageProbeFailed {
+            out.append(draft(.disk, ObsPerfMetricName.diskWritesBytes, Double(max(logical_writes_bytes, diskio_bytes_written)), "bytes", diskMeta))
+        }
+        if !isVMProbeFailed && (compressed_bytes > 0 || emitCompressedBytes) {
+            out.append(draft(.memory, ObsPerfMetricName.compressedBytes, Double(compressed_bytes), "bytes"))
+        }
+        if child_probe_status != .failed, let child = webkit_phys_footprint_bytes, child > 0 {
+            out.append(draft(.memory, ObsPerfMetricName.webkitPhysFootprintBytes, Double(child), "bytes"))
+        }
         if thermal_state > 0 || emitThermalState {
             out.append(draft(.energy, ObsPerfMetricName.thermalState, Double(thermal_state), "level", ObsCompactJSON.encodeDictionary(["label": thermal_state_label])))
         }
-        if let delta = disk_writes_delta_bytes { out.append(draft(.disk, ObsPerfMetricName.diskWritesDeltaBytes, Double(delta), "bytes")) }
-        if let active_cpu_pct { out.append(draft(.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct")) }
-        if let idle_wakeups_per_s { out.append(draft(.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s")) }
+        if !isRusageProbeFailed {
+            if let delta = disk_writes_delta_bytes { out.append(draft(.disk, ObsPerfMetricName.diskWritesDeltaBytes, Double(delta), "bytes")) }
+            if let active_cpu_pct { out.append(draft(.cpu, ObsPerfMetricName.activeCpuPct, active_cpu_pct, "pct")) }
+            if let idle_wakeups_per_s { out.append(draft(.energy, ObsPerfMetricName.idleWakeupsPerS, idle_wakeups_per_s, "wakeups_per_s")) }
+        }
         return out
     }
 }
@@ -208,9 +248,74 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         var previousDBStorageByPath: [String: PreviousDBStorage] = [:]
     }
 
+    public struct ChildProcessFootprintProbeResult: Equatable, Sendable {
+        public let footprintBytes: UInt64?
+        public let status: RuntimeChildProbeStatus
+        public let scannedCount: Int
+        public let failedCount: Int
+
+        public init(footprintBytes: UInt64?, status: RuntimeChildProbeStatus, scannedCount: Int, failedCount: Int) {
+            self.footprintBytes = footprintBytes
+            self.status = status
+            self.scannedCount = scannedCount
+            self.failedCount = failedCount
+        }
+    }
+
+    public struct ProbeReadings: Sendable {
+        public let nowWallNs: UInt64
+        public let vmOk: Bool
+        public let vmPhys: UInt64
+        public let compressed: UInt64
+        public let residentSize: UInt64
+        public let rusageOk: Bool
+        public let userTimeNs: UInt64
+        public let systemTimeNs: UInt64
+        public let pkgIdleWakeups: UInt64
+        public let interruptWakeups: UInt64
+        public let logicalWrites: UInt64
+        public let diskioWrites: UInt64
+        public let rusagePhysFootprint: UInt64
+        public let lifetimeMaxPhysFootprint: UInt64
+        public let threadCount: Int?
+        public let thermalLevel: Int
+        public let thermalLabel: String
+        public let childProbe: ChildProcessFootprintProbeResult
+
+        public init(
+            nowWallNs: UInt64,
+            vmOk: Bool, vmPhys: UInt64, compressed: UInt64, residentSize: UInt64,
+            rusageOk: Bool, userTimeNs: UInt64, systemTimeNs: UInt64,
+            pkgIdleWakeups: UInt64, interruptWakeups: UInt64,
+            logicalWrites: UInt64, diskioWrites: UInt64,
+            rusagePhysFootprint: UInt64, lifetimeMaxPhysFootprint: UInt64,
+            threadCount: Int?, thermalLevel: Int, thermalLabel: String,
+            childProbe: ChildProcessFootprintProbeResult
+        ) {
+            self.nowWallNs = nowWallNs
+            self.vmOk = vmOk
+            self.vmPhys = vmPhys
+            self.compressed = compressed
+            self.residentSize = residentSize
+            self.rusageOk = rusageOk
+            self.userTimeNs = userTimeNs
+            self.systemTimeNs = systemTimeNs
+            self.pkgIdleWakeups = pkgIdleWakeups
+            self.interruptWakeups = interruptWakeups
+            self.logicalWrites = logicalWrites
+            self.diskioWrites = diskioWrites
+            self.rusagePhysFootprint = rusagePhysFootprint
+            self.lifetimeMaxPhysFootprint = lifetimeMaxPhysFootprint
+            self.threadCount = threadCount
+            self.thermalLevel = thermalLevel
+            self.thermalLabel = thermalLabel
+            self.childProbe = childProbe
+        }
+    }
+
     private let stateLock = OSAllocatedUnfairLock<State>(initialState: State())
 
-    private init() {}
+    public init() {}
 
     public static func monotonicUptimeNanoseconds() -> UInt64 { ticksToNanoseconds(mach_continuous_time()) }
 
@@ -236,53 +341,110 @@ public final class RuntimePerfSampler: @unchecked Sendable {
 
         var vmInfo = task_vm_info_data_t()
         var vmCount = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.stride / MemoryLayout<integer_t>.stride)
-        let vmOk = withUnsafeMutablePointer(to: &vmInfo) {
+        let vmKr: kern_return_t = withUnsafeMutablePointer(to: &vmInfo) {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(vmCount)) {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &vmCount)
             }
-        } == KERN_SUCCESS
-        let vmPhys = vmOk ? UInt64(vmInfo.phys_footprint) : 0
-        let compressed = vmOk ? UInt64(vmInfo.compressed) : 0
+        }
+        let vmOk = (vmKr == KERN_SUCCESS)
+        if !vmOk {
+            ObsLog.performance.warning("RuntimePerfSampler task_info(TASK_VM_INFO) failed: kern_return=\(vmKr, privacy: .public)")
+        }
 
         var rusage = rusage_info_v4()
-        let rusageOk = withUnsafeMutablePointer(to: &rusage) {
+        let rusageRc: Int32 = withUnsafeMutablePointer(to: &rusage) {
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                 proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
             }
-        } == 0
-        let userTimeNs = rusageOk ? Self.ticksToNanoseconds(rusage.ri_user_time) : 0
-        let systemTimeNs = rusageOk ? Self.ticksToNanoseconds(rusage.ri_system_time) : 0
-        let pkgIdleWakeups = rusageOk ? rusage.ri_pkg_idle_wkups : 0
-        let interruptWakeups = rusageOk ? rusage.ri_interrupt_wkups : 0
-        let logicalWrites = rusageOk ? rusage.ri_logical_writes : 0
-        let diskioWrites = rusageOk ? rusage.ri_diskio_byteswritten : 0
-        let currentDiskWrites = max(logicalWrites, diskioWrites)
-        let finalPhys = (vmPhys > 0 || !rusageOk) ? vmPhys : rusage.ri_phys_footprint
+        }
+        let rusageOk = (rusageRc == 0)
+        if !rusageOk {
+            let err = errno
+            ObsLog.performance.warning("RuntimePerfSampler proc_pid_rusage(RUSAGE_INFO_V4) failed: rc=\(rusageRc, privacy: .public) errno=\(err, privacy: .public)")
+        }
 
-        let childFootprint = Self.sampleChildProcessFootprintBytes()
+        let childProbe = Self.sampleChildProcessFootprint()
+        let threadCount = Self.currentThreadCount()
         let (thermalLevel, thermalLabel) = Self.currentThermalState()
+
+        let readings = ProbeReadings(
+            nowWallNs: nowWallNs,
+            vmOk: vmOk,
+            vmPhys: vmOk ? UInt64(vmInfo.phys_footprint) : 0,
+            compressed: vmOk ? UInt64(vmInfo.compressed) : 0,
+            residentSize: vmOk ? UInt64(vmInfo.resident_size) : 0,
+            rusageOk: rusageOk,
+            userTimeNs: rusageOk ? Self.ticksToNanoseconds(rusage.ri_user_time) : 0,
+            systemTimeNs: rusageOk ? Self.ticksToNanoseconds(rusage.ri_system_time) : 0,
+            pkgIdleWakeups: rusageOk ? rusage.ri_pkg_idle_wkups : 0,
+            interruptWakeups: rusageOk ? rusage.ri_interrupt_wkups : 0,
+            logicalWrites: rusageOk ? rusage.ri_logical_writes : 0,
+            diskioWrites: rusageOk ? rusage.ri_diskio_byteswritten : 0,
+            rusagePhysFootprint: rusageOk ? rusage.ri_phys_footprint : 0,
+            lifetimeMaxPhysFootprint: rusageOk ? rusage.ri_lifetime_max_phys_footprint : 0,
+            threadCount: threadCount,
+            thermalLevel: thermalLevel,
+            thermalLabel: thermalLabel,
+            childProbe: childProbe
+        )
+        return sample(checkpoint: checkpoint, timestamp: ts, readings: readings)
+    }
+
+    public func sample(checkpoint: String, timestamp: String = ObsTimestamp.nowISO8601(), readings: ProbeReadings) -> RuntimePerfSnapshot {
+        let vmOk = readings.vmOk
+        let rusageOk = readings.rusageOk
+        let vmPhys = vmOk ? readings.vmPhys : 0
+        let compressed = vmOk ? readings.compressed : 0
+        let userTimeNs = rusageOk ? readings.userTimeNs : 0
+        let systemTimeNs = rusageOk ? readings.systemTimeNs : 0
+        let pkgIdleWakeups = rusageOk ? readings.pkgIdleWakeups : 0
+        let interruptWakeups = rusageOk ? readings.interruptWakeups : 0
+        let logicalWrites = rusageOk ? readings.logicalWrites : 0
+        let diskioWrites = rusageOk ? readings.diskioWrites : 0
+        let currentDiskWrites = max(logicalWrites, diskioWrites)
+        let finalPhys = (vmPhys > 0 || !rusageOk) ? vmPhys : readings.rusagePhysFootprint
         let totalCpuNs = userTimeNs &+ systemTimeNs
         let totalWakeups = pkgIdleWakeups &+ interruptWakeups
+        let thermalLevel = readings.thermalLevel
 
         let deltaState: (cpuPct: Double?, wakeupsPerSec: Double?, diskDelta: UInt64?, emitCompressed: Bool, emitThermal: Bool) =
             stateLock.withLock { state in
+                let prev = state.previousSample
                 defer {
-                    state.previousSample = PreviousSample(
-                        wallNs: nowWallNs, cpuTimeNs: totalCpuNs, totalWakeups: totalWakeups,
-                        diskWritesBytes: currentDiskWrites, compressedBytes: compressed, thermalState: thermalLevel
-                    )
+                    if rusageOk {
+                        state.previousSample = PreviousSample(
+                            wallNs: readings.nowWallNs,
+                            cpuTimeNs: totalCpuNs,
+                            totalWakeups: totalWakeups,
+                            diskWritesBytes: currentDiskWrites,
+                            compressedBytes: vmOk ? compressed : (prev?.compressedBytes ?? 0),
+                            thermalState: thermalLevel
+                        )
+                    } else if let prev {
+                        state.previousSample = PreviousSample(
+                            wallNs: prev.wallNs,
+                            cpuTimeNs: prev.cpuTimeNs,
+                            totalWakeups: prev.totalWakeups,
+                            diskWritesBytes: prev.diskWritesBytes,
+                            compressedBytes: vmOk ? compressed : prev.compressedBytes,
+                            thermalState: thermalLevel
+                        )
+                    }
                 }
-                guard let prev = state.previousSample else {
-                    return (nil, nil, nil, compressed > 0, thermalLevel > 0)
+                guard let prev else {
+                    return (nil, nil, nil, vmOk && compressed > 0, thermalLevel > 0)
                 }
-                let emitComp = compressed > 0 || compressed != prev.compressedBytes
+                let emitComp = vmOk && (compressed > 0 || compressed != prev.compressedBytes)
                 let emitTherm = thermalLevel > 0 || thermalLevel != prev.thermalState
+                guard rusageOk else {
+                    return (nil, nil, nil, emitComp, emitTherm)
+                }
                 let diskDelta: UInt64? = currentDiskWrites >= prev.diskWritesBytes
                     ? (currentDiskWrites - prev.diskWritesBytes) : nil
-                guard nowWallNs > prev.wallNs else {
+                guard readings.nowWallNs > prev.wallNs else {
                     return (nil, nil, diskDelta, emitComp, emitTherm)
                 }
-                let elapsedNs = nowWallNs - prev.wallNs
+                let elapsedNs = readings.nowWallNs - prev.wallNs
                 guard elapsedNs >= 1_000_000 else {
                     return (nil, nil, diskDelta, emitComp, emitTherm)
                 }
@@ -297,52 +459,144 @@ public final class RuntimePerfSampler: @unchecked Sendable {
                 )
             }
 
+        let threadOk = (readings.threadCount != nil)
+        let childProbe = readings.childProbe
         return RuntimePerfSnapshot(
-            timestamp: ts, checkpoint: checkpoint, thermal_state_label: thermalLabel,
+            timestamp: timestamp, checkpoint: checkpoint, thermal_state_label: readings.thermalLabel,
             phys_footprint_bytes: finalPhys, compressed_bytes: compressed,
-            resident_size_bytes: vmOk ? UInt64(vmInfo.resident_size) : 0,
-            peak_footprint_bytes: rusageOk ? max(rusage.ri_lifetime_max_phys_footprint, finalPhys) : vmPhys,
+            resident_size_bytes: vmOk ? readings.residentSize : 0,
+            peak_footprint_bytes: rusageOk ? max(readings.lifetimeMaxPhysFootprint, finalPhys) : vmPhys,
             logical_writes_bytes: logicalWrites,
             diskio_bytes_written: diskioWrites,
             pkg_idle_wakeups: pkgIdleWakeups, interrupt_wakeups: interruptWakeups,
-            thread_count: Self.currentThreadCount(), thermal_state: thermalLevel,
+            thread_count: readings.threadCount ?? 0, thermal_state: thermalLevel,
             user_time_ms: Double(userTimeNs) / 1_000_000.0, system_time_ms: Double(systemTimeNs) / 1_000_000.0,
             active_cpu_pct: deltaState.cpuPct, idle_wakeups_per_s: deltaState.wakeupsPerSec,
             disk_writes_delta_bytes: deltaState.diskDelta,
-            webkit_phys_footprint_bytes: childFootprint > 0 ? childFootprint : nil,
+            webkit_phys_footprint_bytes: childProbe.footprintBytes,
             emitCompressedBytes: deltaState.emitCompressed,
-            emitThermalState: deltaState.emitThermal
+            emitThermalState: deltaState.emitThermal,
+            vm_probe_failed: vmOk ? nil : true,
+            rusage_probe_failed: rusageOk ? nil : true,
+            thread_probe_failed: threadOk ? nil : true,
+            child_probe_status: childProbe.status == .ok ? nil : childProbe.status,
+            child_probe_failed_count: childProbe.failedCount > 0 ? childProbe.failedCount : nil
         )
     }
 
     internal static func sampleChildProcessFootprintBytes(parentPid: pid_t = getpid()) -> UInt64 {
-        let estimated = darwinProcListChildPids(parentPid, nil, 0)
-        guard estimated > 0 else { return 0 }
-        let capacity = min(max(Int(estimated), 16), 256)
-        var pids = [pid_t](repeating: 0, count: capacity)
-        let bufferBytes = Int32(capacity * MemoryLayout<pid_t>.stride)
-        let count = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
-            guard let base = buf.baseAddress else { return 0 }
-            return darwinProcListChildPids(parentPid, base, bufferBytes)
-        }
-        guard count > 0 else { return 0 }
-        let limit = min(Int(count), capacity)
-        var totalFootprint: UInt64 = 0
-        for idx in 0..<limit {
-            let childPid = pids[idx]
-            guard childPid > 0, childPid != parentPid else { continue }
+        sampleChildProcessFootprint(parentPid: parentPid).footprintBytes ?? 0
+    }
+
+    public static func sampleChildProcessFootprint(
+        parentPid: pid_t = getpid(),
+        initialMinCapacity: Int = 16,
+        maxCapacity: Int = 4096,
+        listChildPids: (_ ppid: pid_t, _ buffer: UnsafeMutablePointer<pid_t>?, _ capacity: Int) -> Int32 = { ppid, buf, cap in
+            darwinProcListChildPids(ppid, buf.map { UnsafeMutableRawPointer($0) }, Int32(cap * MemoryLayout<pid_t>.stride))
+        },
+        readChildRusage: (_ pid: pid_t) -> Result<UInt64, Int32> = { childPid in
             var childRusage = rusage_info_v4()
             let rc = withUnsafeMutablePointer(to: &childRusage) {
                 $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
                     proc_pid_rusage(childPid, RUSAGE_INFO_V4, $0)
                 }
             }
-            if rc == 0 {
-                let (sum, overflow) = totalFootprint.addingReportingOverflow(childRusage.ri_phys_footprint)
+            return rc == 0 ? .success(childRusage.ri_phys_footprint) : .failure(errno)
+        }
+    ) -> ChildProcessFootprintProbeResult {
+        let estimated = listChildPids(parentPid, nil, 0)
+        if estimated < 0 {
+            let err = errno
+            ObsLog.performance.warning(
+                "RuntimePerfSampler proc_listchildpids estimate failed: parent_pid=\(parentPid, privacy: .public) rc=\(estimated, privacy: .public) errno=\(err, privacy: .public)"
+            )
+            return ChildProcessFootprintProbeResult(footprintBytes: nil, status: .failed, scannedCount: 0, failedCount: 1)
+        }
+        guard estimated > 0 else {
+            return ChildProcessFootprintProbeResult(footprintBytes: nil, status: .ok, scannedCount: 0, failedCount: 0)
+        }
+
+        let resolvedMin = max(1, initialMinCapacity)
+        let resolvedMax = max(resolvedMin, maxCapacity)
+        var capacity = min(max(Int(estimated) + 16, resolvedMin), resolvedMax)
+        var pids: [pid_t] = []
+        var count: Int32 = 0
+        var isTruncated = false
+
+        for _ in 0..<6 {
+            pids = [pid_t](repeating: 0, count: capacity)
+            count = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+                guard let base = buf.baseAddress else { return -1 }
+                return listChildPids(parentPid, base, capacity)
+            }
+            if count < 0 {
+                let err = errno
+                ObsLog.performance.warning(
+                    "RuntimePerfSampler proc_listchildpids failed: parent_pid=\(parentPid, privacy: .public) rc=\(count, privacy: .public) errno=\(err, privacy: .public)"
+                )
+                return ChildProcessFootprintProbeResult(footprintBytes: nil, status: .failed, scannedCount: 0, failedCount: 1)
+            }
+            if Int(count) < capacity {
+                isTruncated = false
+                break
+            }
+            if capacity >= resolvedMax {
+                isTruncated = true
+                break
+            }
+            capacity = min(capacity * 2, resolvedMax)
+        }
+
+        guard count > 0 else {
+            return ChildProcessFootprintProbeResult(footprintBytes: nil, status: .ok, scannedCount: 0, failedCount: 0)
+        }
+
+        let limit = min(Int(count), pids.count)
+        var totalFootprint: UInt64 = 0
+        var scannedCount = 0
+        var succeededCount = 0
+        var failedCount = 0
+        var lastErrno: Int32 = 0
+
+        for idx in 0..<limit {
+            let childPid = pids[idx]
+            guard childPid > 0, childPid != parentPid else { continue }
+            scannedCount += 1
+            switch readChildRusage(childPid) {
+            case .success(let footprint):
+                succeededCount += 1
+                let (sum, overflow) = totalFootprint.addingReportingOverflow(footprint)
                 totalFootprint = overflow ? UInt64.max : sum
+            case .failure(let err):
+                if err == ESRCH { continue }
+                failedCount += 1
+                lastErrno = err
             }
         }
-        return totalFootprint
+
+        if failedCount > 0 || isTruncated {
+            ObsLog.performance.warning(
+                "RuntimePerfSampler child footprint probe incomplete: parent_pid=\(parentPid, privacy: .public) scanned=\(scannedCount, privacy: .public) succeeded=\(succeededCount, privacy: .public) failed=\(failedCount, privacy: .public) truncated=\(isTruncated, privacy: .public) last_errno=\(lastErrno, privacy: .public)"
+            )
+        }
+        if failedCount > 0 && succeededCount == 0 {
+            return ChildProcessFootprintProbeResult(footprintBytes: nil, status: .failed, scannedCount: scannedCount, failedCount: failedCount)
+        }
+        if failedCount > 0 || isTruncated {
+            return ChildProcessFootprintProbeResult(
+                footprintBytes: totalFootprint > 0 ? totalFootprint : nil,
+                status: .partial,
+                scannedCount: scannedCount,
+                failedCount: failedCount
+            )
+        }
+        return ChildProcessFootprintProbeResult(
+            footprintBytes: totalFootprint > 0 ? totalFootprint : nil,
+            status: .ok,
+            scannedCount: scannedCount,
+            failedCount: 0
+        )
     }
 
     internal static func ticksToNanoseconds(_ ticks: UInt64) -> UInt64 {
@@ -354,10 +608,14 @@ public final class RuntimePerfSampler: @unchecked Sendable {
         return approx.isFinite && approx >= 0 ? UInt64(approx) : ticks
     }
 
-    private static func currentThreadCount() -> Int {
+    private static func currentThreadCount() -> Int? {
         var threadList: thread_act_array_t?
         var count: mach_msg_type_number_t = 0
-        guard task_threads(mach_task_self_, &threadList, &count) == KERN_SUCCESS, let list = threadList else { return 0 }
+        let kr = task_threads(mach_task_self_, &threadList, &count)
+        guard kr == KERN_SUCCESS, let list = threadList else {
+            ObsLog.performance.warning("RuntimePerfSampler task_threads failed: kern_return=\(kr, privacy: .public)")
+            return nil
+        }
         let total = Int(count)
         for i in 0..<total { mach_port_deallocate(mach_task_self_, list[i]) }
         vm_deallocate(

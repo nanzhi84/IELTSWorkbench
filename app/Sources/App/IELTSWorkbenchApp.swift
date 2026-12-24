@@ -4,21 +4,102 @@ import IELTSViews
 import MetricKit
 import SwiftUI
 
-final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
-    private static let maxPendingDrafts = 64
+public final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @unchecked Sendable {
+    public static let maxPendingDrafts = 64
+    public static let maxPendingErrors = 32
     private static let maxCallStackBytes = 8192
+
+    public struct PendingError: Equatable, Sendable {
+        public let source: String
+        public let code: String?
+        public let message: String
+        public let ts: String
+
+        public init(source: String, code: String?, message: String, ts: String) {
+            self.source = source
+            self.code = code
+            self.message = message
+            self.ts = ts
+        }
+    }
+
+    public struct HistogramBucketSample: Equatable, Sendable {
+        public let startMs: Double
+        public let endMs: Double
+        public let count: Int
+
+        public init(startMs: Double, endMs: Double, count: Int) {
+            self.startMs = startMs
+            self.endMs = endMs
+            self.count = count
+        }
+    }
+
+    public struct HistogramSummary: Equatable, Sendable {
+        public let p50Ms: Double
+        public let p95Ms: Double
+        public let weightedMeanMs: Double
+        public let maxMs: Double
+        public let totalCount: Int
+
+        public init(p50Ms: Double, p95Ms: Double, weightedMeanMs: Double, maxMs: Double, totalCount: Int) {
+            self.p50Ms = p50Ms
+            self.p95Ms = p95Ms
+            self.weightedMeanMs = weightedMeanMs
+            self.maxMs = maxMs
+            self.totalCount = totalCount
+        }
+    }
+
     private let lock = NSLock()
     private weak var recorder: ObservabilityRecorder?
     private var pendingDrafts: [ObsPerfSampleDraft] = []
+    private var pendingErrors: [PendingError] = []
+    private var evictedPendingDraftCount = 0
+    private var evictedPendingErrorCount = 0
 
-    func attachRecorder(_ recorder: ObservabilityRecorder?) {
-        let flushed: [ObsPerfSampleDraft] = lock.withLock {
+    public override init() {
+        super.init()
+    }
+
+    public func attachRecorder(_ recorder: ObservabilityRecorder?) {
+        let flushed: (drafts: [ObsPerfSampleDraft], errors: [PendingError], droppedDrafts: Int, droppedErrors: Int) = lock.withLock {
             self.recorder = recorder
-            guard recorder != nil, !pendingDrafts.isEmpty else { return [] }
-            defer { pendingDrafts.removeAll(keepingCapacity: false) }
-            return pendingDrafts
+            guard recorder != nil else { return ([], [], 0, 0) }
+            let drafts = pendingDrafts
+            let errors = pendingErrors
+            let droppedDrafts = evictedPendingDraftCount
+            let droppedErrors = evictedPendingErrorCount
+            pendingDrafts.removeAll(keepingCapacity: false)
+            pendingErrors.removeAll(keepingCapacity: false)
+            evictedPendingDraftCount = 0
+            evictedPendingErrorCount = 0
+            return (drafts, errors, droppedDrafts, droppedErrors)
         }
-        if let recorder, !flushed.isEmpty { recorder.recordPerfSamples(flushed) }
+        guard let recorder else { return }
+        var toDeliver = flushed.drafts
+        if flushed.droppedDrafts > 0 {
+            var dropMeta: [String: String] = [
+                "source": "metrickit",
+                "payload_type": "subscriber_queue",
+                "dropped_drafts": "\(flushed.droppedDrafts)",
+            ]
+            if flushed.droppedErrors > 0 {
+                dropMeta["dropped_errors"] = "\(flushed.droppedErrors)"
+            }
+            toDeliver.append(makeSample(
+                ObsTimestamp.nowISO8601(),
+                .stability,
+                ObsPerfMetricName.metrickitPendingDraftsDropped,
+                Double(flushed.droppedDrafts),
+                "count",
+                ObsCompactJSON.encodeDictionary(dropMeta)
+            ))
+        }
+        if !toDeliver.isEmpty { recorder.recordPerfSamples(toDeliver) }
+        for err in flushed.errors {
+            recorder.recordRecentError(source: err.source, code: err.code, message: err.message, ts: err.ts)
+        }
     }
 
     private func makeSample(
@@ -36,7 +117,94 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
         return ObsSanitizer.sanitizeText(raw + suffix, maxLength: Self.maxCallStackBytes + 64)
     }
 
-    func didReceive(_ payloads: [MXMetricPayload]) {
+    private static func extractHistogramBuckets(_ histogram: MXHistogram<UnitDuration>) -> [HistogramBucketSample] {
+        var out: [HistogramBucketSample] = []
+        let enumerator = histogram.bucketEnumerator
+        while let bucket = enumerator.nextObject() as? MXHistogramBucket<UnitDuration> {
+            let count = bucket.bucketCount
+            guard count > 0 else { continue }
+            let startMs = bucket.bucketStart.converted(to: .milliseconds).value
+            let endMs = bucket.bucketEnd.converted(to: .milliseconds).value
+            guard startMs.isFinite, endMs.isFinite else { continue }
+            out.append(HistogramBucketSample(startMs: max(0, startMs), endMs: max(0, endMs), count: count))
+        }
+        return out
+    }
+
+    public static func summarizeHistogramBuckets(_ buckets: [HistogramBucketSample]) -> HistogramSummary? {
+        let valid = buckets
+            .filter { $0.count > 0 && $0.startMs.isFinite && $0.endMs.isFinite }
+            .sorted { ($0.startMs, $0.endMs) < ($1.startMs, $1.endMs) }
+        guard !valid.isEmpty else { return nil }
+        var totalCount = 0
+        var weightedSum = 0.0
+        var maxMs = 0.0
+        for bucket in valid {
+            let lo = max(0, bucket.startMs)
+            let hi = max(lo, bucket.endMs)
+            let mid = (lo + hi) * 0.5
+            totalCount += bucket.count
+            weightedSum += mid * Double(bucket.count)
+            if hi > maxMs { maxMs = hi }
+        }
+        guard totalCount > 0 else { return nil }
+
+        func percentile(_ p: Double) -> Double {
+            let target = max(1, Int(ceil(Double(totalCount) * p)))
+            var cumulative = 0
+            for bucket in valid {
+                cumulative += bucket.count
+                if cumulative >= target {
+                    let lo = max(0, bucket.startMs)
+                    let hi = max(lo, bucket.endMs)
+                    return (lo + hi) * 0.5
+                }
+            }
+            return maxMs
+        }
+
+        func roundMs(_ value: Double) -> Double { (value * 1000.0).rounded() / 1000.0 }
+        return HistogramSummary(
+            p50Ms: roundMs(percentile(0.50)),
+            p95Ms: roundMs(percentile(0.95)),
+            weightedMeanMs: roundMs(weightedSum / Double(totalCount)),
+            maxMs: roundMs(maxMs),
+            totalCount: totalCount
+        )
+    }
+
+    public func buildLaunchAndResponsivenessDrafts(
+        beginDate: Date,
+        endDate: Date,
+        timeToFirstDraw: [HistogramBucketSample] = [],
+        resumeTime: [HistogramBucketSample] = [],
+        extendedLaunch: [HistogramBucketSample] = [],
+        hangTime: [HistogramBucketSample] = []
+    ) -> [ObsPerfSampleDraft] {
+        let end = ObsTimestamp.formatISO8601(endDate)
+        var drafts: [ObsPerfSampleDraft] = []
+        let specs: [(ObsPerfSampleKind, String, String, [HistogramBucketSample])] = [
+            (.launch, ObsPerfMetricName.metrickitLaunchFirstDrawMs, "time_to_first_draw", timeToFirstDraw),
+            (.launch, ObsPerfMetricName.metrickitLaunchResumeMs, "application_resume_time", resumeTime),
+            (.launch, ObsPerfMetricName.metrickitExtendedLaunchMs, "extended_launch", extendedLaunch),
+            (.fluidity, ObsPerfMetricName.metrickitHangTimeMs, "application_hang_time", hangTime),
+        ]
+        for (kind, metricName, histogramName, buckets) in specs {
+            guard let summary = Self.summarizeHistogramBuckets(buckets) else { continue }
+            let histMeta = makeMeta("metric", beginDate, end, [
+                "histogram_metric": histogramName,
+                "p50_ms": String(format: "%.3f", summary.p50Ms),
+                "p95_ms": String(format: "%.3f", summary.p95Ms),
+                "mean_ms": String(format: "%.3f", summary.weightedMeanMs),
+                "max_ms": String(format: "%.3f", summary.maxMs),
+                "sample_count": "\(summary.totalCount)",
+            ])
+            drafts.append(makeSample(end, kind, metricName, summary.p50Ms, "ms", histMeta))
+        }
+        return drafts
+    }
+
+    public func didReceive(_ payloads: [MXMetricPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
         for payload in payloads {
@@ -51,6 +219,17 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                  payload.diskIOMetrics?.cumulativeLogicalWrites.converted(to: .bytes).value, "bytes"),
             ]
             for (k, n, v, u) in samples { if let v { drafts.append(makeSample(end, k, n, v, u, meta)) } }
+            let launchMetrics = payload.applicationLaunchMetrics
+            let responsivenessMetrics = payload.applicationResponsivenessMetrics
+            let histogramDrafts = buildLaunchAndResponsivenessDrafts(
+                beginDate: payload.timeStampBegin,
+                endDate: payload.timeStampEnd,
+                timeToFirstDraw: launchMetrics.map { Self.extractHistogramBuckets($0.histogrammedTimeToFirstDraw) } ?? [],
+                resumeTime: launchMetrics.map { Self.extractHistogramBuckets($0.histogrammedApplicationResumeTime) } ?? [],
+                extendedLaunch: launchMetrics.map { Self.extractHistogramBuckets($0.histogrammedExtendedLaunch) } ?? [],
+                hangTime: responsivenessMetrics.map { Self.extractHistogramBuckets($0.histogrammedApplicationHangTime) } ?? []
+            )
+            drafts.append(contentsOf: histogramDrafts)
             if let fg = payload.applicationExitMetrics?.foregroundExitData {
                 let abnormal = fg.cumulativeAbnormalExitCount + fg.cumulativeBadAccessExitCount + fg.cumulativeAppWatchdogExitCount
                 let exitMeta = makeMeta("metric", payload.timeStampBegin, end, [
@@ -66,10 +245,10 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
         enqueueOrDeliver(drafts)
     }
 
-    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+    public func didReceive(_ payloads: [MXDiagnosticPayload]) {
         guard !payloads.isEmpty else { return }
         var drafts: [ObsPerfSampleDraft] = []
-        let activeRecorder = lock.withLock { recorder }
+        var errors: [PendingError] = []
         for payload in payloads {
             let end = ObsTimestamp.formatISO8601(payload.timeStampEnd)
             let crashes = payload.crashDiagnostics ?? []
@@ -109,7 +288,12 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 let recorded = appendDiagnostic("crash", "metrickit_crash_diagnostic", .stability, 1, "count", crash.callStackTree, extra)
                 let msg = recorded["termination_reason"] ?? "MetricKit crash (signal=\(recorded["signal"] ?? "?"), exc=\(recorded["exception_type"] ?? "?"))"
                 ObsLog.performance.error("MetricKit crash diagnostic received: \(msg, privacy: .public)")
-                activeRecorder?.recordRecentError(source: "metrickit_crash", code: recorded["signal"] ?? recorded["exception_type"], message: msg, ts: end)
+                errors.append(PendingError(
+                    source: "metrickit_crash",
+                    code: recorded["signal"] ?? recorded["exception_type"],
+                    message: msg,
+                    ts: end
+                ))
             }
             for hang in hangs {
                 let ms = hang.hangDuration.converted(to: .milliseconds).value
@@ -123,7 +307,7 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
                 _ = appendDiagnostic("disk_write_exception", "metrickit_disk_exception_bytes", .stability, diskExc.totalWritesCaused.converted(to: .bytes).value, "bytes", diskExc.callStackTree)
             }
         }
-        enqueueOrDeliver(drafts)
+        enqueueOrDeliver(drafts, errors: errors)
     }
 
     private func makeMeta(_ type: String, _ beginDate: Date, _ end: String, _ extra: [String: String] = [:]) -> String? {
@@ -132,15 +316,47 @@ final class WorkbenchMetricKitSubscriber: NSObject, MXMetricManagerSubscriber, @
         ].merging(extra) { _, new in new })
     }
 
-    private func enqueueOrDeliver(_ drafts: [ObsPerfSampleDraft]) {
-        guard !drafts.isEmpty else { return }
-        let active: ObservabilityRecorder? = lock.withLock {
-            if let recorder { return recorder }
-            pendingDrafts.append(contentsOf: drafts)
-            if pendingDrafts.count > Self.maxPendingDrafts { pendingDrafts.removeFirst(pendingDrafts.count - Self.maxPendingDrafts) }
-            return nil
+    public func enqueueOrDeliver(_ drafts: [ObsPerfSampleDraft], errors: [PendingError] = []) {
+        guard !drafts.isEmpty || !errors.isEmpty else { return }
+        let outcome: (active: ObservabilityRecorder?, evictedDrafts: Int, totalEvictedDrafts: Int, evictedErrors: Int, totalEvictedErrors: Int) = lock.withLock {
+            if let recorder { return (recorder, 0, 0, 0, 0) }
+            var droppedDrafts = 0
+            if !drafts.isEmpty {
+                pendingDrafts.append(contentsOf: drafts)
+                if pendingDrafts.count > Self.maxPendingDrafts {
+                    droppedDrafts = pendingDrafts.count - Self.maxPendingDrafts
+                    pendingDrafts.removeFirst(droppedDrafts)
+                    evictedPendingDraftCount += droppedDrafts
+                }
+            }
+            var droppedErrors = 0
+            if !errors.isEmpty {
+                pendingErrors.append(contentsOf: errors)
+                if pendingErrors.count > Self.maxPendingErrors {
+                    droppedErrors = pendingErrors.count - Self.maxPendingErrors
+                    pendingErrors.removeFirst(droppedErrors)
+                    evictedPendingErrorCount += droppedErrors
+                }
+            }
+            return (nil, droppedDrafts, evictedPendingDraftCount, droppedErrors, evictedPendingErrorCount)
         }
-        active?.recordPerfSamples(drafts)
+        if let active = outcome.active {
+            if !drafts.isEmpty { active.recordPerfSamples(drafts) }
+            for err in errors {
+                active.recordRecentError(source: err.source, code: err.code, message: err.message, ts: err.ts)
+            }
+        } else {
+            if outcome.evictedDrafts > 0 {
+                ObsLog.performance.warning(
+                    "MetricKit pending draft queue evicted \(outcome.evictedDrafts, privacy: .public) drafts (total_evicted=\(outcome.totalEvictedDrafts, privacy: .public), cap=\(Self.maxPendingDrafts, privacy: .public))"
+                )
+            }
+            if outcome.evictedErrors > 0 {
+                ObsLog.performance.warning(
+                    "MetricKit pending error queue evicted \(outcome.evictedErrors, privacy: .public) errors (total_evicted=\(outcome.totalEvictedErrors, privacy: .public), cap=\(Self.maxPendingErrors, privacy: .public))"
+                )
+            }
+        }
     }
 }
 
