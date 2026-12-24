@@ -475,7 +475,7 @@ public enum ObsUIEventType: String, Codable, CaseIterable, Hashable, Sendable {
     case drillSync = "drill_sync", drillGrade = "drill_grade"
     case screenImpression = "screen_impression", funnelTransition = "funnel_transition"
     case optimisticUpdate = "optimistic_update", edgeState = "edge_state", errorRecovery = "error_recovery"
-    case captureDedup = "capture_dedup", spanEvent = "span_event", settingsChange = "settings_change"
+    case captureDedup = "capture_dedup", settingsChange = "settings_change"
     case uiClick = "ui_click", menuAction = "menu_action"
     case webClick = "web_click", webRoute = "web_route", webSubmit = "web_submit"
 }
@@ -530,12 +530,10 @@ public enum ObsPerfMetricName {
     public static let dedupCheckMs = "dedup_check_ms", dbCommitMs = "db_commit_ms", captureTotalMs = "capture_total_ms"
     public static let captureDupSuppressedCount = "capture_dup_suppressed_count", captureUpgradeCount = "capture_upgrade_count"
     public static let obsDroppedOverflow = "obs_dropped_overflow", obsFailedFlush = "obs_failed_flush"
-    public static let obsFlushMs = "obs_flush_ms", obsQueueDepth = "obs_queue_depth", obsBackpressureCount = "obs_backpressure_count"
+    public static let obsFlushMs = "obs_flush_ms", obsBackpressureCount = "obs_backpressure_count"
     public static let spanDurationMs = "span_duration_ms", renderMs = "render_ms"
     public static let audioLoadMs = "audio_load_ms", imageLoadMs = "image_load_ms", purgeReclaimedBytes = "purge_reclaimed_bytes"
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
-
-    public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
 }
 
 public enum ObsTraceID {
@@ -594,7 +592,6 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
     case navigation
     case viewRender = "view_render"
     case dbQuery = "db_query"
-    case dbTransaction = "db_transaction"
     case captureStage = "capture_stage"
     case media, audio, drill
     case optimisticUpdate = "optimistic_update"
@@ -604,7 +601,7 @@ public enum ObsSpanKind: String, Codable, CaseIterable, Hashable, Sendable {
         switch self {
         case .uiAction, .navigation, .viewRender, .audio, .optimisticUpdate:
             return .fluidity
-        case .dbQuery, .dbTransaction:
+        case .dbQuery:
             return .database
         case .captureStage, .media:
             return .capture
@@ -653,7 +650,7 @@ public enum ObsEdgeStateKind: String, Codable, CaseIterable, Hashable, Sendable 
 }
 
 public enum ObsErrorCategory: String, Codable, CaseIterable, Hashable, Sendable {
-    case database, capture, network, auth, media, audio, permission, validation, render, storage, unknown
+    case database, capture, network, auth, media, audio, permission, validation, storage, unknown
     case optimisticRollback = "optimistic_rollback"
 }
 
@@ -684,7 +681,7 @@ public enum ObsCaptureStage: String, Codable, CaseIterable, Hashable, Sendable {
 
 public enum ObsDedupOutcome: String, Codable, CaseIterable, Hashable, Sendable {
     case newRecord = "new_record", skippedDuplicate = "skipped_duplicate", upgradedInPlace = "upgraded_in_place"
-    case rejectedLowerQuality = "rejected_lower_quality", retakeDistinct = "retake_distinct"
+    case rejectedLowerQuality = "rejected_lower_quality"
 }
 
 public struct ObsSlowQueryRecord: Codable, Equatable, Hashable, Sendable {
