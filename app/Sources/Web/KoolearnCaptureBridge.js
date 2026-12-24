@@ -1901,6 +1901,7 @@
         autoCaptureFailureEmittedKeys.clear(); reportedMediaUrls.clear();
         safeRun(() => {
           loginRoute = freshLoginRoute();
+          invalidateLoginOverlayCache();
           unsubscribeObserver(containerObserverEntries, "login_containers");
           enforceCacheHeapBudget(syncStickyMetaKey(after));
           scheduleHighlightRestoreForCurrentPage();
@@ -1972,6 +1973,8 @@
         flushPendingAutoCaptureBeforeLeave(); clearSelectionSnapshot(); clearTimer("loginDomDebounce");
         stopLoginHydrationObserver(); unsubscribeObserver(containerObserverEntries, "login_containers");
         stopFlaggedSub("loginPortal", "login_portal", (id) => unsubscribeObserver(bodyPortalSubscribers, id));
+        unsubscribeObserver(bodyPortalSubscribers, "activity_login_overlay");
+        invalidateLoginOverlayCache();
       });
       window.addEventListener?.("beforeunload", () => {
         safeRun(() => flushPendingActivityAndQueue("beforeunload"), "activity_beforeunload_flush");
@@ -2264,8 +2267,8 @@
             }
           }
         }
-        if (flags.open) { loginRoute.dxPortalOpen = true; armLoginWatch(); }
-        if (flags.close) { loginRoute.dxPortalOpen = false; scheduleDebouncedLoginDomCheck("dxlogin_closed"); }
+        if (flags.open) { loginRoute.dxPortalOpen = true; invalidateLoginOverlayCache(); armLoginWatch(); }
+        if (flags.close) { loginRoute.dxPortalOpen = false; invalidateLoginOverlayCache(); scheduleDebouncedLoginDomCheck("dxlogin_closed"); }
         else if (flags.auth) scheduleDebouncedLoginDomCheck("portal_auth_mutation");
       }, (id, cb) => subscribeObserver(bodyPortalSubscribers, id, cb), (id) => unsubscribeObserver(bodyPortalSubscribers, id));
     }
@@ -2282,6 +2285,7 @@
         const hasRel = (nodes, isAdd) => Array.from(nodes || []).some((n) => {
           if (isDxLoginElement(n)) {
             loginRoute.dxPortalOpen = isAdd;
+            invalidateLoginOverlayCache();
             if (isAdd) { loginObserverCapMs = LOGIN_OBSERVER_MODAL_CAP_MS; armLoginHydrationStopTimer(); }
             return true;
           }
@@ -5198,10 +5202,51 @@
     return ACTIVITY_BLOCKED_PATH_RE.test(pathname);
   }
 
+  const LOGIN_OVERLAY_SELECTOR = '.dxlogin-root, [class*="dxlogin"]';
+  const LOGIN_OVERLAY_CACHE_TTL_MS = 500;
+  const loginOverlayCache = { present: false, nodes: [], dirty: true, checkedAt: 0 };
+
+  function invalidateLoginOverlayCache() {
+    loginOverlayCache.dirty = true;
+  }
+
+  function isLoginOverlayPortalObserverActive() {
+    return Boolean(
+      typeof MutationObserver === "function" &&
+      sharedMutationObserver &&
+      bodyPortalSubscribers.has("activity_login_overlay") &&
+      doc()?.body
+    );
+  }
+
   function isLoginOverlayPresent() {
     if (loginRoute.dxPortalOpen) return true;
-    const nodes = safeQueryAll('.dxlogin-root, [class*="dxlogin"]');
-    return nodes.some((n) => isConnectedEl(n) && !isElementHiddenBySite(n));
+    const now = tryRun(() => Date.now(), 0);
+    if (!loginOverlayCache.dirty) {
+      const observerActive = isLoginOverlayPortalObserverActive();
+      const ttlFresh = loginOverlayCache.checkedAt > 0 && now >= loginOverlayCache.checkedAt && (now - loginOverlayCache.checkedAt) < LOGIN_OVERLAY_CACHE_TTL_MS;
+      if (loginOverlayCache.nodes.length > 0) {
+        const connected = loginOverlayCache.nodes.filter(isConnectedEl);
+        loginOverlayCache.nodes = connected;
+        if (connected.length > 0) {
+          const visible = connected.some((n) => !isElementHiddenBySite(n));
+          loginOverlayCache.present = visible;
+          if (visible || observerActive || ttlFresh) return visible;
+        } else {
+          loginOverlayCache.present = false;
+          if (observerActive || ttlFresh) return false;
+        }
+      } else if (observerActive || ttlFresh) {
+        return loginOverlayCache.present;
+      }
+    }
+    const nodes = safeQueryAll(LOGIN_OVERLAY_SELECTOR).filter(isConnectedEl);
+    const visible = nodes.some((n) => !isElementHiddenBySite(n));
+    loginOverlayCache.nodes = nodes;
+    loginOverlayCache.present = visible;
+    loginOverlayCache.dirty = false;
+    loginOverlayCache.checkedAt = now;
+    return visible;
   }
 
   function isActivityBlockedNow(rawUrl) {
@@ -5460,10 +5505,10 @@
     pendingInputTimers.delete(stateKey);
   }
 
-  function commitShortInputElement(el, trigger, explicitHref) {
+  function commitShortInputElement(el, trigger, explicitHref, opts) {
     if (!hasPracticeActivityHandler() || !isShortInputElement(el)) return false;
     const href = explicitHref || safeHref();
-    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return false;
+    if ((!opts?.skipBlockedCheck && isActivityBlockedNow(href)) || isSensitiveElement(el)) return false;
     const passageKey = canonicalPageIdentity(href) || "";
     const fieldKey = resolveFieldKey(el, passageKey);
     const stateKey = `${passageKey}::${fieldKey}`;
@@ -5485,10 +5530,10 @@
     );
   }
 
-  function scheduleShortInputDebounce(el) {
+  function scheduleShortInputDebounce(el, opts) {
     if (!hasPracticeActivityHandler() || !isShortInputElement(el)) return;
     const href = safeHref();
-    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return;
+    if ((!opts?.skipBlockedCheck && isActivityBlockedNow(href)) || isSensitiveElement(el)) return;
     const passageKey = canonicalPageIdentity(href) || "";
     const fieldKey = resolveFieldKey(el, passageKey);
     const stateKey = `${passageKey}::${fieldKey}`;
@@ -5521,7 +5566,7 @@
   function emitDraftSnapshotFromText(rawEssayText, opts) {
     if (!hasPracticeActivityHandler()) return false;
     const href = opts?.href || safeHref();
-    if (isActivityBlockedNow(href)) return false;
+    if (!opts?.skipBlockedCheck && isActivityBlockedNow(href)) return false;
     const essayText = String(rawEssayText || "").trim().slice(0, ACTIVITY_MAX_ESSAY_CHARS);
     if (!essayText) return false;
     const draftKey = canonicalPageIdentity(href) || canonicalRouteUrl(href) || "writing";
@@ -5555,7 +5600,7 @@
   function captureDraftFromElement(el, trigger, opts) {
     if (!hasPracticeActivityHandler() || !isEl(el)) return false;
     const href = opts?.href || safeHref();
-    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return false;
+    if ((!opts?.skipBlockedCheck && isActivityBlockedNow(href)) || isSensitiveElement(el)) return false;
     const essayText = readEssayTextFromElement(el);
     if (!essayText) return false;
     return emitDraftSnapshotFromText(essayText, {
@@ -5564,13 +5609,14 @@
       trigger,
       enforcePauseThresholds: Boolean(opts?.enforcePauseThresholds),
       immediate: Boolean(opts?.immediate),
+      skipBlockedCheck: true,
     });
   }
 
-  function scheduleDraftPauseSnapshot(el) {
+  function scheduleDraftPauseSnapshot(el, opts) {
     if (!hasPracticeActivityHandler() || !isEl(el)) return;
     const href = safeHref();
-    if (isActivityBlockedNow(href) || isSensitiveElement(el)) return;
+    if ((!opts?.skipBlockedCheck && isActivityBlockedNow(href)) || isSensitiveElement(el)) return;
     activeDraftEl = el;
     activeDraftHref = href;
     setTimer("activityDraftPause", ACTIVITY_DRAFT_PAUSE_MS, () => {
@@ -5724,10 +5770,10 @@
     if (essayHost) {
       if (essayHost !== target && isSensitiveElement(essayHost)) return;
       if (composingElements?.has(essayHost)) return;
-      scheduleDraftPauseSnapshot(essayHost);
+      scheduleDraftPauseSnapshot(essayHost, { skipBlockedCheck: true });
       return;
     }
-    if (isShortInputElement(target)) scheduleShortInputDebounce(target);
+    if (isShortInputElement(target)) scheduleShortInputDebounce(target, { skipBlockedCheck: true });
   }
 
   function onActivityChange(evt) {
@@ -5750,7 +5796,7 @@
       );
       return;
     }
-    if (isShortInputElement(target)) commitShortInputElement(target, "change");
+    if (isShortInputElement(target)) commitShortInputElement(target, "change", undefined, { skipBlockedCheck: true });
   }
 
   function onActivityBlur(evt) {
@@ -5762,10 +5808,10 @@
       if (essayHost !== target && isSensitiveElement(essayHost)) return;
       clearTimer("activityDraftPause");
       if (activeDraftEl === essayHost) { activeDraftEl = null; activeDraftHref = ""; }
-      captureDraftFromElement(essayHost, "blur");
+      captureDraftFromElement(essayHost, "blur", { skipBlockedCheck: true });
       return;
     }
-    if (isShortInputElement(target)) commitShortInputElement(target, "blur");
+    if (isShortInputElement(target)) commitShortInputElement(target, "blur", undefined, { skipBlockedCheck: true });
   }
 
   function onActivityCompositionStart(evt) {
@@ -5793,7 +5839,7 @@
     const essayHost = findEssayHostElement(target);
     if (essayHost) {
       composingElements?.delete(essayHost);
-      if (!isActivityBlockedNow() && !isSensitiveElement(essayHost)) scheduleDraftPauseSnapshot(essayHost);
+      if (!isActivityBlockedNow() && !isSensitiveElement(essayHost)) scheduleDraftPauseSnapshot(essayHost, { skipBlockedCheck: true });
       return;
     }
     if (isShortInputElement(target)) commitShortInputElement(target, "compositionend");
@@ -6097,6 +6143,7 @@
       flushPendingInputsAndDraftForLeave(prevHref || lastActivityHref, "route_leave");
     }
     lastActivityHref = sanitizedNext;
+    invalidateLoginOverlayCache();
     if (!hasPracticeActivityHandler()) return;
     if (isActivityBlockedNow(rawNext)) {
       flushActivityQueue();
@@ -6127,6 +6174,16 @@
         for (const evType of ACTIVITY_MEDIA_EVENTS) {
           d.addEventListener(evType, (evt) => safeRun(() => onActivityMediaEvent(evt), "activity_media"), { capture: true, passive: true });
         }
+      }
+      if (hasPracticeActivityHandler()) {
+        subscribeObserver(bodyPortalSubscribers, "activity_login_overlay", invalidateLoginOverlayCache);
+        if (typeof d?.addEventListener === "function") {
+          d.addEventListener("DOMContentLoaded", () => {
+            invalidateLoginOverlayCache();
+            syncSharedMutationObserver();
+          }, { once: true });
+        }
+        isLoginOverlayPresent();
       }
     }, undefined, "activity_install");
   }

@@ -233,6 +233,222 @@ class TestActivitySecurityDenyList:
         assert [ev["kind"] for ev in events] == ["web_click", "web_input_commit"]
         assert events[1]["payload"]["value"] == "polar"
 
+    def test_dxlogin_overlay_cache_eliminates_per_event_qsa_scans_and_handles_css_hide_and_ttl(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+function runScenario({ withMutationObserver }) {
+  const href = "https://liuxue.koolearn.com/ielts/write/answer/?id=7001&taskType=2";
+  let nowMs = 1796700000000;
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length === 0 ? [nowMs] : args)); }
+    static now() { return nowMs; }
+  }
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const activityPosts = [];
+  const dxloginQsaCalls = [];
+  let mountedDxNodes = [];
+  const observerInstances = [];
+
+  const bodyEl = {
+    nodeType: 1, tagName: "BODY", isConnected: true, children: [], parentElement: null,
+    getAttribute: () => null,
+  };
+  const textareaEl = {
+    nodeType: 1, tagName: "TEXTAREA", id: "essayEditor", className: "style_editor__a1",
+    value: "Initial essay sentence for writing practice.", isConnected: true, parentElement: bodyEl,
+    getAttribute: (k) => (k === "id" ? "essayEditor" : k === "class" ? "style_editor__a1" : null),
+  };
+  const inputEl = {
+    nodeType: 1, tagName: "INPUT", type: "text", id: "titleNum1", className: "style_input__a1",
+    value: "glacier", isConnected: true, parentElement: bodyEl,
+    getAttribute: (k) => (k === "type" ? "text" : k === "id" ? "titleNum1" : k === "class" ? "style_input__a1" : null),
+  };
+  const btnEl = {
+    nodeType: 1, tagName: "BUTTON", id: "nextBtn", className: "style_btn__a1",
+    textContent: "Next", isConnected: true, parentElement: bodyEl,
+    getAttribute: (k) => (k === "id" ? "nextBtn" : k === "class" ? "style_btn__a1" : null),
+  };
+
+  const doc = {
+    URL: href, readyState: "complete", title: "IELTS Writing Task 2",
+    body: bodyEl, documentElement: { nodeType: 1, tagName: "HTML", isConnected: true },
+    querySelectorAll(sel) {
+      if (String(sel || "").includes("dxlogin")) {
+        dxloginQsaCalls.push(sel);
+        return mountedDxNodes.slice();
+      }
+      return [];
+    },
+    querySelector: () => null,
+    addEventListener(type, fn) { (docListeners.get(type) || docListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+  };
+
+  class MockMutationObserver {
+    constructor(cb) { this.cb = cb; this.targets = []; observerInstances.push(this); }
+    observe(target, opts) { this.targets.push({ target, opts }); }
+    disconnect() { this.targets = []; }
+  }
+
+  const win = {
+    location: { href },
+    fetch: async () => ({ url: href, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+    XMLHttpRequest: function XHR() {},
+    history: { pushState() {}, replaceState() {} },
+    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => activityPosts.push(m) } } },
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+    dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
+    getComputedStyle(el) { return { display: el?.style?.display || "block", visibility: el?.style?.visibility || "visible", opacity: "1" }; },
+    document: doc,
+  };
+  win.XMLHttpRequest.prototype.open = function() {};
+  win.XMLHttpRequest.prototype.send = function() {};
+  win.self = win; win.top = win;
+
+  const ctxObj = {
+    window: win, document: doc, Date: FakeDate, URL, URLSearchParams, TextEncoder,
+    setTimeout: () => 1, clearTimeout: () => {}, console,
+  };
+  if (withMutationObserver) {
+    ctxObj.MutationObserver = MockMutationObserver;
+    win.MutationObserver = MockMutationObserver;
+  }
+  const ctx = vm.createContext(ctxObj);
+  vm.runInContext(bridgeSrc, ctx);
+
+  const countEvents = () => {
+    win.__ieltsWorkbenchBridge?.flushPracticeActivity?.();
+    return activityPosts.reduce((acc, m) => acc + (m?.events?.length || 0), 0);
+  };
+
+  const installScans = dxloginQsaCalls.length;
+  dxloginQsaCalls.length = 0;
+
+  // 10 repeated keystrokes across textarea + input and 5 clicks (spaced >150ms for click coalescing).
+  for (let i = 0; i < 10; i += 1) {
+    nowMs += 20;
+    textareaEl.value = `Essay text iteration ${i} with enough words.`;
+    win.dispatchEvent({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
+    inputEl.value = `word_${i}`;
+    win.dispatchEvent({ type: "input", target: inputEl, isTrusted: true, isComposing: false });
+  }
+  win.dispatchEvent({ type: "change", target: inputEl, isTrusted: true });
+  win.dispatchEvent({ type: "blur", target: textareaEl, isTrusted: true });
+  for (let i = 0; i < 5; i += 1) {
+    nowMs += 200;
+    win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  }
+  const hotpathScans = dxloginQsaCalls.length;
+  const eventsBeforeOverlay = countEvents();
+
+  // Mount .dxlogin-root
+  const dxNode = {
+    nodeType: 1, tagName: "DIV", isConnected: true, className: "dxlogin-root", id: "",
+    parentElement: bodyEl, style: { display: "block" }, hidden: false,
+    getAttribute: (k) => (k === "class" ? "dxlogin-root" : null),
+  };
+  mountedDxNodes = [dxNode];
+  if (withMutationObserver) {
+    for (const obs of observerInstances) {
+      if (obs.targets.some((t) => t.target === bodyEl)) {
+        obs.cb([{ type: "childList", target: bodyEl, addedNodes: [dxNode], removedNodes: [] }]);
+      }
+    }
+  } else {
+    nowMs += 600;
+  }
+
+  dxloginQsaCalls.length = 0;
+  nowMs += 200;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const scansWhileOverlayMounted = dxloginQsaCalls.length;
+  const eventsDuringOverlay = countEvents() - eventsBeforeOverlay;
+
+  // Hide .dxlogin-root via CSS only (no DOM mutation) -> must unblock immediately with 0 QSA scans.
+  dxNode.style.display = "none";
+  dxloginQsaCalls.length = 0;
+  nowMs += 200;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const scansOnCssHide = dxloginQsaCalls.length;
+  const eventsAfterCssHide = countEvents() - eventsBeforeOverlay - eventsDuringOverlay;
+
+  // Unmount .dxlogin-root
+  dxNode.isConnected = false;
+  mountedDxNodes = [];
+  if (withMutationObserver) {
+    for (const obs of observerInstances) {
+      if (obs.targets.some((t) => t.target === bodyEl)) {
+        obs.cb([{ type: "childList", target: bodyEl, addedNodes: [], removedNodes: [dxNode] }]);
+      }
+    }
+  } else {
+    nowMs += 600;
+  }
+  dxloginQsaCalls.length = 0;
+  nowMs += 200;
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const firstPostUnmountScans = dxloginQsaCalls.length;
+  dxloginQsaCalls.length = 0;
+  nowMs += 200;
+  win.dispatchEvent({ type: "input", target: textareaEl, isTrusted: true, isComposing: false });
+  win.dispatchEvent({ type: "click", target: btnEl, isTrusted: true, composedPath: () => [btnEl] });
+  const steadyPostUnmountScans = dxloginQsaCalls.length;
+
+  const stats = win.__ieltsWorkbenchDomObserver?.getStats?.() || null;
+  return {
+    installScans,
+    hotpathScans,
+    eventsBeforeOverlay,
+    scansWhileOverlayMounted,
+    eventsDuringOverlay,
+    scansOnCssHide,
+    eventsAfterCssHide,
+    firstPostUnmountScans,
+    steadyPostUnmountScans,
+    stats,
+  };
+}
+
+process.stdout.write(JSON.stringify({
+  withObserver: runScenario({ withMutationObserver: true }),
+  withoutObserver: runScenario({ withMutationObserver: false }),
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+
+        with_obs = out["withObserver"]
+        assert with_obs["installScans"] == 1
+        assert with_obs["hotpathScans"] == 0, f"Per-event .dxlogin QSA scan regressed: {with_obs}"
+        assert with_obs["eventsBeforeOverlay"] >= 6
+        assert with_obs["scansWhileOverlayMounted"] == 1
+        assert with_obs["eventsDuringOverlay"] == 0
+        assert with_obs["scansOnCssHide"] == 0
+        assert with_obs["eventsAfterCssHide"] == 1
+        assert with_obs["firstPostUnmountScans"] == 1
+        assert with_obs["steadyPostUnmountScans"] == 0
+        assert with_obs["stats"]["bodySubtreeSubscribers"] == 0
+        assert with_obs["stats"]["bodyPortalSubscribers"] == 1
+
+        without_obs = out["withoutObserver"]
+        assert without_obs["installScans"] == 1
+        # Without MutationObserver, 10*20ms + 5*200ms = 1200ms spans at most 2 TTL refreshes (500ms each), far below 27 events.
+        assert without_obs["hotpathScans"] <= 3
+        assert without_obs["scansWhileOverlayMounted"] == 1
+        assert without_obs["eventsDuringOverlay"] == 0
+        assert without_obs["scansOnCssHide"] == 0
+        assert without_obs["eventsAfterCssHide"] == 1
+        assert without_obs["steadyPostUnmountScans"] == 0
+
     def test_sensitive_ancestors_types_attributes_and_getter_trap_never_read_secrets(self) -> None:
         html = (
             "<html><body>"
