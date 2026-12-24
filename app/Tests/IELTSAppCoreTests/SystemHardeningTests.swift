@@ -1207,6 +1207,52 @@ final class SystemHardeningTests: XCTestCase {
         }
     }
 
+    func testAttachmentStoreCachedRootPrefixPreservesConfinementBeforeDirectoryCreation() throws {
+        defer { AttachmentStore.purgeAllMemoryCaches() }
+        let fm = FileManager.default
+        let realParent = tempDir.appendingPathComponent("real_parent", isDirectory: true)
+        try fm.createDirectory(at: realParent, withIntermediateDirectories: true)
+        let symlinkParent = tempDir.appendingPathComponent("symlink_parent", isDirectory: true)
+        try fm.createSymbolicLink(at: symlinkParent, withDestinationURL: realParent)
+
+        // Initialize store BEFORE attachmentsDirectoryURL exists on disk, via a symlinked ancestor.
+        let deferredDBURL = symlinkParent
+            .appendingPathComponent("deferred_workspace", isDirectory: true)
+            .appendingPathComponent("test.db")
+        let store = AttachmentStore(databasePath: deferredDBURL.path)
+        XCTAssertFalse(fm.fileExists(atPath: store.attachmentsDirectoryURL.path))
+        XCTAssertNil(store.existingFileURL(forRelativePath: "attachments/images/missing.png"))
+
+        let pngData = try XCTUnwrap(
+            Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8L8AAAAASUVORK5CYII=")
+        )
+        let validRel = try store.saveAttachment(data: pngData, kind: .image, preferredExtension: "png")
+        let validAbsURL = try XCTUnwrap(store.existingFileURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.resolveAbsoluteURL(forRelativePath: validRel))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: "data/\(validRel)"))
+        XCTAssertNotNil(store.existingFileURL(forRelativePath: validAbsURL.path))
+        XCTAssertEqual(store.fileSizeBytes(forRelativePath: validRel), Int64(pngData.count))
+
+        // Verify symlink escape and traversal paths remain strictly blocked with cached root prefix.
+        let outsideFile = realParent.appendingPathComponent("outside_deferred.png")
+        try pngData.write(to: outsideFile)
+        let imagesDir = store.attachmentsDirectoryURL.appendingPathComponent("images", isDirectory: true)
+        let escapingLink = imagesDir.appendingPathComponent("escape_deferred.png")
+        try fm.createSymbolicLink(atPath: escapingLink.path, withDestinationPath: outsideFile.path)
+
+        for blocked in [
+            outsideFile.path,
+            "../outside_deferred.png",
+            "attachments/images/escape_deferred.png",
+            escapingLink.path,
+            store.attachmentsDirectoryURL.path,
+        ] {
+            XCTAssertNil(store.resolveAbsoluteURL(forRelativePath: blocked), "resolveAbsoluteURL must reject: \(blocked)")
+            XCTAssertNil(store.existingFileURL(forRelativePath: blocked), "existingFileURL must reject: \(blocked)")
+            XCTAssertNil(store.fileSizeBytes(forRelativePath: blocked), "fileSizeBytes must reject: \(blocked)")
+        }
+    }
+
     func testWebCaptureStripsInjectedImageLocalPathsAndMediaDownloaderRejectsUnconfinedPaths() async throws {
         let dbURL = tempDir.appendingPathComponent("web_confinement_test.db")
         let store = AttachmentStore(databasePath: dbURL.path)

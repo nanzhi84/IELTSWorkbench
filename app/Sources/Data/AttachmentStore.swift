@@ -164,6 +164,7 @@ public struct AttachmentStore: Sendable {
     public let databasePath: String
     private let baseDirectoryURL: URL
     public let attachmentsDirectoryURL: URL
+    private let resolvedAttachmentsRootPrefix: String
     public let tempDirectoryURL: URL
     private let mediaIndexURL: URL
     private let mediaIndexLockURL: URL
@@ -198,6 +199,7 @@ public struct AttachmentStore: Sendable {
         }
         self.baseDirectoryURL = attachDir.deletingLastPathComponent()
         self.attachmentsDirectoryURL = attachDir
+        self.resolvedAttachmentsRootPrefix = Self.canonicalResolvedPath(attachDir)
         self.tempDirectoryURL = attachDir.appendingPathComponent(".tmp", isDirectory: true)
         self.mediaIndexURL = attachDir.appendingPathComponent("media_url_index.json", isDirectory: false)
         self.mediaIndexLockURL = attachDir.appendingPathComponent(".media_url_index.lock", isDirectory: false)
@@ -771,7 +773,7 @@ public struct AttachmentStore: Sendable {
             return ([], true)
         }
         guard !index.isEmpty else { return ([], false) }
-        let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
+        let rootPrefix = resolvedRootPrefix ?? resolvedAttachmentsRootPrefix
         let paths = Set(index.values.compactMap { entry -> String? in
             guard let r = resolveCanonical(for: entry.path, resolvedRootPrefix: rootPrefix),
                   let canonical = r.canonicalRelative,
@@ -999,7 +1001,7 @@ public struct AttachmentStore: Sendable {
                 candidate = baseDirectoryURL.appendingPathComponent(stripped).standardizedFileURL
             }
         }
-        let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
+        let rootPrefix = resolvedRootPrefix ?? resolvedAttachmentsRootPrefix
         let candidatePath = Self.canonicalResolvedPath(candidate)
         let requiredPrefix = rootPrefix == "/" ? "/" : (rootPrefix + "/")
         guard candidatePath.hasPrefix(requiredPrefix) else { return nil }
@@ -1034,7 +1036,7 @@ public struct AttachmentStore: Sendable {
         shouldContinue: () -> Bool = { true }
     ) -> Int {
         guard shouldContinue() else { return 0 }
-        let rootPrefix = Self.canonicalResolvedPath(attachmentsDirectoryURL)
+        let rootPrefix = resolvedAttachmentsRootPrefix
         var canonicalExplicitPaths = Set<String>()
         for raw in referencedPaths {
             if let c = resolveCanonical(for: raw, resolvedRootPrefix: rootPrefix)?.canonicalRelative {
