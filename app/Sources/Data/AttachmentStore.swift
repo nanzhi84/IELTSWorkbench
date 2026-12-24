@@ -47,7 +47,41 @@ public struct DecodedAttachmentBitmap: @unchecked Sendable {
 #endif
 
 public struct AttachmentStore: Sendable {
-    private static let mediaIndexLock = NSLock()
+    private final class ReadWriteLock: @unchecked Sendable {
+        private let lock: UnsafeMutablePointer<pthread_rwlock_t>
+
+        init() {
+            lock = UnsafeMutablePointer<pthread_rwlock_t>.allocate(capacity: 1)
+            let rc = pthread_rwlock_init(lock, nil)
+            precondition(rc == 0, "pthread_rwlock_init failed with errno=\(rc)")
+        }
+
+        deinit {
+            _ = pthread_rwlock_destroy(lock)
+            lock.deallocate()
+        }
+
+        func withReadLock<T>(_ body: () throws -> T) rethrows -> T {
+            let rc = pthread_rwlock_rdlock(lock)
+            precondition(rc == 0, "pthread_rwlock_rdlock failed with errno=\(rc)")
+            defer {
+                _ = pthread_rwlock_unlock(lock)
+            }
+            return try body()
+        }
+
+        func withWriteLock<T>(_ body: () throws -> T) rethrows -> T {
+            let rc = pthread_rwlock_wrlock(lock)
+            precondition(rc == 0, "pthread_rwlock_wrlock failed with errno=\(rc)")
+            defer {
+                _ = pthread_rwlock_unlock(lock)
+            }
+            return try body()
+        }
+    }
+
+    private static let mediaIndexLock = ReadWriteLock()
+    private static let mediaIndexCacheLock = NSLock()
     private static let imageKeyLock = NSLock()
     private static let extensionTrimSet = CharacterSet(charactersIn: ". \t\n\r")
     private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
@@ -487,7 +521,7 @@ public struct AttachmentStore: Sendable {
     }
 
     private func withMediaIndexLock<T>(createDirectory: Bool = false, shared: Bool = false, _ body: () throws -> T) throws -> T {
-        try Self.mediaIndexLock.withLock {
+        func execute() throws -> T {
             if createDirectory {
                 do {
                     try FileManager.default.createDirectory(at: attachmentsDirectoryURL, withIntermediateDirectories: true)
@@ -519,6 +553,11 @@ public struct AttachmentStore: Sendable {
                 throw AttachmentStoreError.lockFailed(path: mediaIndexLockURL.path, errno: flockErr)
             }
             return try body()
+        }
+        if shared {
+            return try Self.mediaIndexLock.withReadLock { try execute() }
+        } else {
+            return try Self.mediaIndexLock.withWriteLock { try execute() }
         }
     }
 
@@ -720,7 +759,7 @@ public struct AttachmentStore: Sendable {
         try saveMediaIndexUnlocked(index)
     }
 
-    private func protectedRelativePathsUnlocked() -> (paths: Set<String>, indexCorrupted: Bool) {
+    private func protectedRelativePathsUnlocked(resolvedRootPrefix: String? = nil) -> (paths: Set<String>, indexCorrupted: Bool) {
         let index: [String: MediaIndexEntry]
         switch loadMediaIndexUnlocked(isExclusive: false) {
         case .loaded(let loaded):
@@ -731,7 +770,7 @@ public struct AttachmentStore: Sendable {
             return ([], true)
         }
         guard !index.isEmpty else { return ([], false) }
-        let rootPrefix = Self.canonicalResolvedPath(attachmentsDirectoryURL)
+        let rootPrefix = resolvedRootPrefix ?? Self.canonicalResolvedPath(attachmentsDirectoryURL)
         let paths = Set(index.values.compactMap { entry -> String? in
             guard let r = resolveCanonical(for: entry.path, resolvedRootPrefix: rootPrefix),
                   let canonical = r.canonicalRelative,
@@ -757,13 +796,16 @@ public struct AttachmentStore: Sendable {
     }
 
     private static func storeCachedMediaIndex(_ index: [String: MediaIndexEntry], stamp: MediaIndexStatStamp, path: String) {
-        if mediaIndexCache.count >= 32 { mediaIndexCache.removeAll(keepingCapacity: true) }
-        mediaIndexCache[path] = (stamp, index)
+        mediaIndexCacheLock.withLock {
+            if mediaIndexCache.count >= 32 { mediaIndexCache.removeAll(keepingCapacity: true) }
+            mediaIndexCache[path] = (stamp, index)
+        }
     }
 
     private func backupCorruptMediaIndexUnlocked(stamp: MediaIndexStatStamp, isExclusive: Bool, reason: String) -> String? {
         let path = mediaIndexURL.path
-        if let existing = Self.backedUpCorruptStamps[path], existing.stamp == stamp,
+        let existingBackup = Self.mediaIndexCacheLock.withLock { Self.backedUpCorruptStamps[path] }
+        if let existing = existingBackup, existing.stamp == stamp,
            FileManager.default.fileExists(atPath: existing.backupPath)
         {
             if isExclusive {
@@ -788,8 +830,10 @@ public struct AttachmentStore: Sendable {
             } else {
                 try fm.copyItem(at: mediaIndexURL, to: backupURL)
             }
-            if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
-            Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
+            Self.mediaIndexCacheLock.withLock {
+                if Self.backedUpCorruptStamps.count >= 32 { Self.backedUpCorruptStamps.removeAll(keepingCapacity: true) }
+                Self.backedUpCorruptStamps[path] = (stamp, backupURL.path)
+            }
             ObsLog.attachments.error("Corrupted media_url_index.json at \(path, privacy: .public) (\(reason, privacy: .public)); backed up to \(backupURL.path, privacy: .public)")
             return backupURL.path
         } catch {
@@ -803,7 +847,7 @@ public struct AttachmentStore: Sendable {
         var st = Darwin.stat()
         if stat(path, &st) != 0 {
             let err = errno
-            Self.mediaIndexCache.removeValue(forKey: path)
+            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
             if err == ENOENT { return .missing }
             let reason = "stat failed with errno=\(err) (\(String(cString: strerror(err))))"
             ObsLog.attachments.error("Failed stat on media_url_index.json at \(path, privacy: .public): \(reason, privacy: .public)")
@@ -813,20 +857,24 @@ public struct AttachmentStore: Sendable {
             dev: st.st_dev, ino: UInt64(st.st_ino),
             mtimeSec: st.st_mtimespec.tv_sec, mtimeNsec: st.st_mtimespec.tv_nsec, size: Int64(st.st_size)
         )
-        if let cached = Self.mediaIndexCache[path], cached.stamp == stamp {
-            return .loaded(cached.index)
+        let cachedIndex: [String: MediaIndexEntry]? = Self.mediaIndexCacheLock.withLock {
+            guard let cached = Self.mediaIndexCache[path], cached.stamp == stamp else { return nil }
+            return cached.index
+        }
+        if let cachedIndex {
+            return .loaded(cachedIndex)
         }
         let data: Data
         do {
             data = try Data(contentsOf: mediaIndexURL)
         } catch {
-            Self.mediaIndexCache.removeValue(forKey: path)
+            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
             let reason = "read failed: \(error.localizedDescription)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
         }
         guard !data.isEmpty else {
-            Self.mediaIndexCache.removeValue(forKey: path)
+            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
             let reason = "empty file (0 bytes)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
@@ -836,7 +884,7 @@ public struct AttachmentStore: Sendable {
             Self.storeCachedMediaIndex(decoded, stamp: stamp, path: path)
             return .loaded(decoded)
         } catch {
-            Self.mediaIndexCache.removeValue(forKey: path)
+            Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
             let reason = "JSON decode failed: \(error.localizedDescription)"
             let backup = backupCorruptMediaIndexUnlocked(stamp: stamp, isExclusive: isExclusive, reason: reason)
             return .corrupted(reason: reason, backupPath: backup)
@@ -851,8 +899,11 @@ public struct AttachmentStore: Sendable {
             try LenientJSON.sortedEncoder.encode(index).write(to: tempURL, options: [.atomic])
             try Self.moveOrReplace(tempURL, to: mediaIndexURL, fileManager: fm)
             let path = mediaIndexURL.path
-            if let stamp = Self.statStamp(forPath: path) { Self.storeCachedMediaIndex(index, stamp: stamp, path: path) }
-            else { Self.mediaIndexCache.removeValue(forKey: path) }
+            if let stamp = Self.statStamp(forPath: path) {
+                Self.storeCachedMediaIndex(index, stamp: stamp, path: path)
+            } else {
+                Self.mediaIndexCacheLock.withLock { _ = Self.mediaIndexCache.removeValue(forKey: path) }
+            }
         } catch {
             try? fm.removeItem(at: tempURL)
             ObsLog.attachments.error("Failed saving media_url_index.json at \(mediaIndexURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -1057,7 +1108,9 @@ public struct AttachmentStore: Sendable {
                 }
             } else {
                 do {
-                    let protected = try withMediaIndexLock(shared: true) { protectedRelativePathsUnlocked() }
+                    let protected = try withMediaIndexLock(shared: true) {
+                        protectedRelativePathsUnlocked(resolvedRootPrefix: rootPrefix)
+                    }
                     if protected.indexCorrupted {
                         ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
                         return 0
@@ -1077,10 +1130,10 @@ public struct AttachmentStore: Sendable {
         let keySet: Set<URLResourceKey> = [.isRegularFileKey, .contentModificationDateKey]
         let keys = Array(keySet)
         let staleTempAge = max(minimumAgeSeconds, 3600)
-        var deletedCount = 0
 
+        var candidates: [(fileURL: URL, relativePath: String)] = []
         for kind in AttachmentKind.allCases {
-            guard shouldContinue() else { return deletedCount }
+            guard shouldContinue() else { return 0 }
             let dir = directoryURL(for: kind)
             let files: [URL]
             do {
@@ -1102,31 +1155,59 @@ public struct AttachmentStore: Sendable {
                 if canonicalReferenced.contains(rel) { continue }
                 if minimumAgeSeconds > 0, let mtime = rv?.contentModificationDate,
                    now.timeIntervalSince(mtime) < minimumAgeSeconds { continue }
+                candidates.append((fileURL: fileURL, relativePath: rel))
+            }
+        }
+
+        var deletedCount = 0
+        if !candidates.isEmpty {
+            let chunkSize = 64
+            let nowEpoch = now.timeIntervalSince1970
+            var offset = 0
+            while offset < candidates.count {
                 guard shouldContinue() else { return deletedCount }
-                let didDelete: Bool
+                let end = min(offset + chunkSize, candidates.count)
+                let chunk = candidates[offset..<end]
+                offset = end
+
+                var chunkDeleted: [(absPath: String, relativePath: String)] = []
+                var aborted = false
                 do {
-                    didDelete = try withMediaIndexLock(createDirectory: true) { () -> Bool in
-                        let currentProtected = protectedRelativePathsUnlocked()
-                        if currentProtected.indexCorrupted || currentProtected.paths.contains(rel) { return false }
-                        if let st = Self.statStamp(forPath: fileURL.path) {
-                            let age = now.timeIntervalSince1970 - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
-                            if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) { return false }
+                    try withMediaIndexLock(createDirectory: true, shared: false) {
+                        let currentProtected = protectedRelativePathsUnlocked(resolvedRootPrefix: rootPrefix)
+                        if currentProtected.indexCorrupted {
+                            ObsLog.attachments.error("Aborting orphan attachment prune because media_url_index.json is corrupted.")
+                            aborted = true
+                            return
                         }
-                        do {
-                            try fm.removeItem(at: fileURL)
-                            return true
-                        } catch {
-                            ObsLog.attachments.warning("Failed deleting orphan attachment \(fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
-                            return false
+                        for candidate in chunk {
+                            guard shouldContinue() else {
+                                aborted = true
+                                return
+                            }
+                            if currentProtected.paths.contains(candidate.relativePath) { continue }
+                            if let st = Self.statStamp(forPath: candidate.fileURL.path) {
+                                let age = nowEpoch - (TimeInterval(st.mtimeSec) + TimeInterval(st.mtimeNsec) / 1_000_000_000.0)
+                                if minimumAgeSeconds > 0 ? (age < minimumAgeSeconds) : (age < 0) { continue }
+                            }
+                            do {
+                                try fm.removeItem(at: candidate.fileURL)
+                                chunkDeleted.append((absPath: candidate.fileURL.path, relativePath: candidate.relativePath))
+                            } catch {
+                                ObsLog.attachments.warning("Failed deleting orphan attachment \(candidate.fileURL.path, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                            }
                         }
                     }
                 } catch {
-                    ObsLog.attachments.error("Skipped deleting orphan \(fileURL.path, privacy: .public) due to lock failure: \(error.localizedDescription, privacy: .public)")
-                    didDelete = false
+                    ObsLog.attachments.error("Skipped deleting orphan chunk due to lock failure: \(error.localizedDescription, privacy: .public)")
                 }
-                if didDelete {
+
+                for deleted in chunkDeleted {
                     deletedCount += 1
-                    invalidateCachedImageKeys(forAbsolutePath: fileURL.path, relativePath: rel)
+                    invalidateCachedImageKeys(forAbsolutePath: deleted.absPath, relativePath: deleted.relativePath)
+                }
+                if aborted {
+                    return deletedCount
                 }
             }
         }
@@ -1159,7 +1240,7 @@ public struct AttachmentStore: Sendable {
             relativeVersionCache.removeAll(keepingCapacity: false)
             #endif
         }
-        mediaIndexLock.withLock {
+        mediaIndexCacheLock.withLock {
             mediaIndexCache.removeAll(keepingCapacity: false)
             backedUpCorruptStamps.removeAll(keepingCapacity: false)
         }
