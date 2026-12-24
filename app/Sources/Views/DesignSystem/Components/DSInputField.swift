@@ -119,8 +119,8 @@ public struct DSInputField: View {
         }
         .padding(.horizontal, regular ? DS.Space.s3 : DS.Space.s4)
         .frame(height: regular ? DS.Space.listRowMinHeight : DS.Space.s12)
-        .background(shape.fill((isHovered && !focused) ? DS.Color.fillSelected : DS.Color.fillHover))
-        .overlay(shape.strokeBorder(borderColor, lineWidth: (focused && showsFocusRing) ? 1.5 : 1.0))
+        .background { shape.fill((isHovered && !focused) ? DS.Color.fillSelected : DS.Color.fillHover) }
+        .overlay { shape.strokeBorder(borderColor, lineWidth: (focused && showsFocusRing) ? 1.5 : 1.0) }
         .dsTrackHover($isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
         .onChange(of: effectiveFocused) { wasFocused, nowFocused in

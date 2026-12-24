@@ -102,7 +102,7 @@ struct ClipsMultilineNoteEditor: View {
                     if isInteractionEnabled && !isFocused { isFocused = true }
                 }
         }
-        .overlay(shape.strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false))
+        .overlay { shape.strokeBorder(borderColor, lineWidth: 1).allowsHitTesting(false) }
         .dsTrackHover($isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isHovered)
         .animation(DS.Motion.hoverAnimation(reduceMotion: reduceMotion), value: isFocused)
