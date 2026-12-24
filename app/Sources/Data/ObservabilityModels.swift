@@ -11,6 +11,7 @@ public enum ObsLog {
     public static let web = logger(category: "Web"), lifecycle = logger(category: "Lifecycle")
     public static let drills = logger(category: "ReviewDrills"), audioRecorder = logger(category: "LocalAudioRecorder")
     public static let trace = logger(category: "Trace"), cache = logger(category: "Cache")
+    public static let cli = logger(category: "CLI")
 
     public static func logger(category: String) -> Logger { Logger(subsystem: subsystem, category: category) }
     public static func debug(_ message: String, category: String = "General") { logger(category: category).debug("\(message, privacy: .public)") }
@@ -1217,4 +1218,136 @@ public struct DatabaseHealthReport: Codable, Hashable, Sendable {
     public let tables: [DatabaseHealthTableStat]
     public let raw_captures_by_status: [String: Int]
     public let db_busy_retries, slow_query_count: Int64
+}
+
+public enum ObsCLIFailureTelemetry {
+    public static func sanitizeSummary(_ message: String, maxLength: Int = 512) -> String {
+        ObsSanitizer.sanitizeText(message, maxLength: maxLength)
+    }
+
+    public static func makeFailureMetadata(
+        subcommand: String,
+        category: ObsErrorCategory,
+        errorType: String,
+        errorMessage: String,
+        targetType: String? = nil,
+        recordId: Int64? = nil,
+        alignmentErrorCount: Int? = nil
+    ) -> [String: Any] {
+        var meta: [String: Any] = [
+            "category": category.rawValue,
+            "source": "cli",
+            "subcommand": sanitizeSummary(subcommand, maxLength: 128),
+            "error_type": sanitizeSummary(errorType, maxLength: 128),
+            "error_summary": sanitizeSummary(errorMessage, maxLength: 512),
+        ]
+        if let targetType, !targetType.isEmpty {
+            meta["target_type"] = sanitizeSummary(targetType, maxLength: 128)
+        }
+        if let recordId {
+            meta["record_id"] = recordId
+        }
+        if let alignmentErrorCount {
+            meta["alignment_error_count"] = max(0, alignmentErrorCount)
+        }
+        return meta
+    }
+
+    public static func encodeFailureMetadata(_ meta: [String: Any]) -> String? {
+        guard JSONSerialization.isValidJSONObject(meta) else {
+            ObsLog.cli.warning("Failed to encode CLI failure metadata: invalid JSON object")
+            return nil
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: meta, options: [.sortedKeys, .withoutEscapingSlashes])
+            return String(data: data, encoding: .utf8)
+        } catch {
+            let safeErr = sanitizeSummary(error.localizedDescription, maxLength: 256)
+            ObsLog.cli.warning("Failed to encode CLI failure metadata: \(safeErr, privacy: .public)")
+            return nil
+        }
+    }
+
+    public static func makeFailureEventDraft(
+        subcommand: String,
+        category: ObsErrorCategory,
+        errorType: String,
+        errorMessage: String,
+        entityType: String? = nil,
+        entityId: String? = nil,
+        durationMs: Int = 0,
+        targetType: String? = nil,
+        recordId: Int64? = nil,
+        alignmentErrorCount: Int? = nil
+    ) -> ObsUIEventDraft {
+        let safeSubcommand = sanitizeSummary(subcommand, maxLength: 128)
+        let meta = makeFailureMetadata(
+            subcommand: safeSubcommand,
+            category: category,
+            errorType: errorType,
+            errorMessage: errorMessage,
+            targetType: targetType,
+            recordId: recordId,
+            alignmentErrorCount: alignmentErrorCount
+        )
+        let metaJSON = encodeFailureMetadata(meta)
+        return ObsUIEventDraft(
+            sessionId: "cli-\(UUID().uuidString.lowercased())",
+            ts: ObsTimestamp.nowISO8601(),
+            rawEventType: ObsUIEventType.uiError.rawValue,
+            entityType: entityType ?? "cli",
+            entityId: entityId ?? safeSubcommand,
+            durationMs: max(0, durationMs),
+            metaJSON: metaJSON,
+            source: "cli",
+            surface: "cli",
+            controlId: safeSubcommand
+        )
+    }
+
+    @discardableResult
+    public static func recordFailure(
+        db: DatabaseManager?,
+        subcommand: String,
+        category: ObsErrorCategory,
+        errorType: String,
+        errorMessage: String,
+        entityType: String? = nil,
+        entityId: String? = nil,
+        durationMs: Int = 0,
+        targetType: String? = nil,
+        recordId: Int64? = nil,
+        alignmentErrorCount: Int? = nil
+    ) -> Bool {
+        let safeSubcommand = sanitizeSummary(subcommand, maxLength: 128)
+        let safeErrorType = sanitizeSummary(errorType, maxLength: 128)
+        let safeSummary = sanitizeSummary(errorMessage, maxLength: 512)
+        let clampedDurationMs = max(0, durationMs)
+        ObsLog.cli.error(
+            "CLI command=\(safeSubcommand, privacy: .public) failed category=\(category.rawValue, privacy: .public) error_type=\(safeErrorType, privacy: .public) duration_ms=\(clampedDurationMs) detail=\(safeSummary, privacy: .public)"
+        )
+        guard let db, !db.isReadOnly else { return false }
+        let draft = makeFailureEventDraft(
+            subcommand: safeSubcommand,
+            category: category,
+            errorType: safeErrorType,
+            errorMessage: safeSummary,
+            entityType: entityType,
+            entityId: entityId,
+            durationMs: clampedDurationMs,
+            targetType: targetType,
+            recordId: recordId,
+            alignmentErrorCount: alignmentErrorCount
+        )
+        do {
+            _ = try db.insertObservabilityBatch(ObsBatch(uiEvents: [draft]))
+            return true
+        } catch {
+            let safeWriteErr = sanitizeSummary(error.localizedDescription, maxLength: 256)
+            ObsLog.cli.warning(
+                "Failed to persist CLI ui_error telemetry for command=\(safeSubcommand, privacy: .public): \(safeWriteErr, privacy: .public)"
+            )
+            return false
+        }
+    }
 }
