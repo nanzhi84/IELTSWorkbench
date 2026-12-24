@@ -23,14 +23,7 @@ internal struct DesktopMenuLevelView: View {
     let onRowClick: (DesktopMenuRowModel) -> Void
 
     var body: some View {
-        let listBody = VStack(alignment: .leading, spacing: DesktopMenuLevelModel.groupGap) {
-            ForEach(Array(state.model.groups.enumerated()), id: \.offset) { _, rows in
-                VStack(alignment: .leading, spacing: 0) { ForEach(rows, content: rowView(for:)) }
-            }
-        }
-        .padding(DesktopMenuLevelModel.outerPadding)
-
-        Group { if state.model.isScrollable { ScrollView(.vertical) { listBody } } else { listBody } }
+        listContent
             .frame(width: state.model.width, height: state.model.panelHeight, alignment: .topLeading)
             .floatingSurface(cornerRadius: DS.Radius.r12)
             .opacity(state.isVisible ? 1 : 0)
@@ -41,30 +34,112 @@ internal struct DesktopMenuLevelView: View {
             .background(Color.clear)
     }
 
+    @ViewBuilder
+    private var listContent: some View {
+        if state.model.isScrollable {
+            ScrollView(.vertical) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(state.model.flatRows) { row in
+                        rowView(for: row)
+                            .padding(.top, row.hasLeadingGroupGap ? DesktopMenuLevelModel.groupGap : 0)
+                    }
+                }
+                .padding(DesktopMenuLevelModel.outerPadding)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: DesktopMenuLevelModel.groupGap) {
+                ForEach(Array(state.model.groups.enumerated()), id: \.offset) { _, rows in
+                    VStack(alignment: .leading, spacing: 0) { ForEach(rows, content: rowView(for:)) }
+                }
+            }
+            .padding(DesktopMenuLevelModel.outerPadding)
+        }
+    }
+
     private func rowView(for row: DesktopMenuRowModel) -> some View {
         let isHighlighted = state.highlightedRowId == row.id || state.expandedSubmenuRowId == row.id
+        return DesktopMenuRowView(
+            id: row.id,
+            title: row.title,
+            trailingText: row.trailingText,
+            isChecked: row.isChecked,
+            isDisabled: row.isDisabled,
+            hasSubmenu: row.hasSubmenu,
+            needsCheckGutter: state.model.needsCheckGutter,
+            isHighlighted: isHighlighted,
+            onActivate: { onRowClick(row) }
+        )
+        .equatable()
+    }
+}
+
+public struct DesktopMenuRowView: View, Equatable {
+    public let id: String
+    public let title: String
+    public let trailingText: String?
+    public let isChecked: Bool
+    public let isDisabled: Bool
+    public let hasSubmenu: Bool
+    public let needsCheckGutter: Bool
+    public let isHighlighted: Bool
+    private let onActivate: () -> Void
+
+    public init(
+        id: String,
+        title: String,
+        trailingText: String? = nil,
+        isChecked: Bool = false,
+        isDisabled: Bool = false,
+        hasSubmenu: Bool = false,
+        needsCheckGutter: Bool = false,
+        isHighlighted: Bool = false,
+        onActivate: @escaping () -> Void = {}
+    ) {
+        self.id = id
+        self.title = title
+        self.trailingText = trailingText
+        self.isChecked = isChecked
+        self.isDisabled = isDisabled
+        self.hasSubmenu = hasSubmenu
+        self.needsCheckGutter = needsCheckGutter
+        self.isHighlighted = isHighlighted
+        self.onActivate = onActivate
+    }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id
+            && lhs.title == rhs.title
+            && lhs.trailingText == rhs.trailingText
+            && lhs.isChecked == rhs.isChecked
+            && lhs.isDisabled == rhs.isDisabled
+            && lhs.hasSubmenu == rhs.hasSubmenu
+            && lhs.needsCheckGutter == rhs.needsCheckGutter
+            && lhs.isHighlighted == rhs.isHighlighted
+    }
+
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: DS.Radius.r8, style: .continuous)
-        return Button { if !row.isDisabled { onRowClick(row) } } label: {
+        Button { if !isDisabled { onActivate() } } label: {
             HStack(spacing: 0) {
-                if state.model.needsCheckGutter {
-                    Group { if row.isChecked { Reicon(.check, size: .inline, color: DS.Color.ink) } else { Color.clear } }
+                if needsCheckGutter {
+                    Group { if isChecked { Reicon(.check, size: .inline, color: DS.Color.ink) } else { Color.clear } }
                         .frame(width: DesktopMenuLevelModel.checkGutterWidth, height: DS.Font.lh20).padding(.trailing, DS.Space.s1)
                 }
-                Text(row.title).font(DS.Font.body).foregroundStyle(DS.Color.ink).lineLimit(1).truncationMode(.tail)
+                Text(title).font(DS.Font.body).foregroundStyle(DS.Color.ink).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: DS.Space.s3)
-                if let trailing = row.trailingText, !trailing.isEmpty {
+                if let trailing = trailingText, !trailing.isEmpty {
                     Text(trailing).font(DS.Font.bodyTabular).foregroundStyle(DS.Color.inkSecondary).lineLimit(1)
-                        .padding(.trailing, row.hasSubmenu ? DS.Space.s1 : 0)
+                        .padding(.trailing, hasSubmenu ? DS.Space.s1 : 0)
                 }
-                if row.hasSubmenu { Reicon(.chevronRight, size: .chevron, color: isHighlighted ? DS.Color.ink : DS.Color.inkSecondary) }
+                if hasSubmenu { Reicon(.chevronRight, size: .chevron, color: isHighlighted ? DS.Color.ink : DS.Color.inkSecondary) }
             }
-            .padding(.leading, DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: state.model.needsCheckGutter))
+            .padding(.leading, DesktopMenuLevelModel.rowLeadingPadding(hasCheckGutter: needsCheckGutter))
             .padding(.trailing, DesktopMenuLevelModel.rowHorizontalPadding)
             .frame(height: DesktopMenuLevelModel.rowHeight).frame(maxWidth: .infinity, alignment: .leading)
-            .background(shape.fill(isHighlighted && !row.isDisabled ? DS.Color.fillSelected : .clear))
-            .contentShape(shape).opacity(row.isDisabled ? DS.Color.disabledOpacity : 1)
+            .background(shape.fill(isHighlighted && !isDisabled ? DS.Color.fillSelected : .clear))
+            .contentShape(shape).opacity(isDisabled ? DS.Color.disabledOpacity : 1)
         }
-        .buttonStyle(.plain).disabled(row.isDisabled)
-        .accessibilityLabel(row.title).accessibilityAddTraits(row.isChecked ? .isSelected : [])
+        .buttonStyle(.plain).disabled(isDisabled)
+        .accessibilityLabel(title).accessibilityAddTraits(isChecked ? .isSelected : [])
     }
 }
