@@ -3,12 +3,19 @@ import Combine
 import IELTSData
 import SwiftUI
 
-struct AudioPartSegment: Identifiable, Hashable, Equatable, Sendable {
-    var id: Int { part }
-    let part: Int
-    let title: String
-    var startSec: Double? = nil
-    var localAudioURL: URL? = nil
+public struct AudioPartSegment: Identifiable, Hashable, Equatable, Sendable {
+    public var id: Int { part }
+    public let part: Int
+    public let title: String
+    public var startSec: Double?
+    public var localAudioURL: URL?
+
+    public init(part: Int, title: String, startSec: Double? = nil, localAudioURL: URL? = nil) {
+        self.part = part
+        self.title = title
+        self.startSec = startSec
+        self.localAudioURL = localAudioURL
+    }
 }
 
 struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
@@ -26,14 +33,14 @@ struct AudioQuestionMarker: Identifiable, Equatable, Sendable {
 }
 
 @MainActor
-final class ListeningAudioController: ObservableObject {
-    nonisolated static let supportedRates: [Float] = [0.75, 1.0, 1.25, 1.5]
+public final class ListeningAudioController: ObservableObject {
+    public nonisolated static let supportedRates: [Float] = [0.75, 1.0, 1.25, 1.5]
     private let allowedRates: [Float]
     private let rateDefaultsKey: String
     private let missingFileErrorMessage: String?
 
     private let engine = LocalAudioPlaybackEngine()
-    let telemetryTracker = AudioPlaybackTelemetryTracker()
+    public let telemetryTracker = AudioPlaybackTelemetryTracker()
 
     var timeState: AudioPlaybackTimeState { engine.timeState }
     var wholeSecondState: AudioPlaybackWholeSecondState { engine.wholeSecondState }
@@ -47,13 +54,13 @@ final class ListeningAudioController: ObservableObject {
     var onAudioLoaded: ((_ loadMs: Double, _ url: URL) -> Void)?
     var onAudioRetry: ((_ previousError: String) -> Void)?
 
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var isPlaying = false
-    @Published private(set) var isReady = false
-    @Published private(set) var isLoading = false
-    @Published private(set) var loadErrorMessage: String?
-    @Published private(set) var activePart = 1
-    @Published private(set) var loadedURL: URL?
+    @Published public private(set) var duration: Double = 0
+    @Published public private(set) var isPlaying = false
+    @Published public private(set) var isReady = false
+    @Published public private(set) var isLoading = false
+    @Published public private(set) var loadErrorMessage: String?
+    @Published public private(set) var activePart = 1
+    @Published public private(set) var loadedURL: URL?
     @Published public var playbackRate: Float {
         didSet {
             let normalized = LocalAudioPlaybackEngine.closestRate(playbackRate, in: allowedRates)
@@ -111,7 +118,7 @@ final class ListeningAudioController: ObservableObject {
     private var pendingSeekAfterReady: (seconds: Double, autoPlay: Bool?, trigger: String, emitSeekEvent: Bool)?
     private var pendingPlayAfterReady = false
 
-    init(
+    public init(
         supportedRates: [Float] = ListeningAudioController.supportedRates,
         rateDefaultsKey: String = "ielts.review.listeningPlaybackRate",
         missingFileError: String? = nil
@@ -137,11 +144,52 @@ final class ListeningAudioController: ObservableObject {
         segment.localAudioURL ?? configuredParts.compactMap(\.localAudioURL).first
     }
 
-    func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
+    private func makeListeningTrackContext(
+        logId: Int64,
+        part: Int,
+        targetURL: URL?,
+        trackDurationSec: Double? = nil
+    ) -> AudioTrackContext {
+        AudioTrackContext(
+            skill: "listening",
+            entityType: "practice_log",
+            entityId: logId,
+            legacyLogId: logId,
+            partIndex: part,
+            barSurface: "listening_main_bar",
+            trackKind: "listening_part",
+            audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
+            trackDurationSec: trackDurationSec
+        )
+    }
+
+    private func syncPartSwitchContextAndLoad(
+        part: Int,
+        targetURL: URL?,
+        currentPositionSec: Double,
+        wasPlaying: Bool,
+        emitTrackSwitch: Bool,
+        trigger: String
+    ) {
+        if !isCustomTrackContext, let logId = activeLogId {
+            let nextCtx = makeListeningTrackContext(logId: logId, part: part, targetURL: targetURL)
+            telemetryTracker.setContext(
+                nextCtx,
+                currentPositionSec: currentPositionSec,
+                wasPlaying: wasPlaying,
+                endReason: "part_switch",
+                emitTrackSwitch: emitTrackSwitch,
+                trigger: trigger
+            )
+        }
+        load(localURL: targetURL, part: part)
+    }
+
+    public func attachObservabilityRecorder(_ recorder: ObservabilityRecorder?) {
         telemetryTracker.attachRecorder(recorder)
     }
 
-    func setTrackContext(
+    public func setTrackContext(
         _ context: AudioTrackContext?,
         endReason: String = "track_switch",
         emitTrackSwitch: Bool = false,
@@ -160,7 +208,7 @@ final class ListeningAudioController: ObservableObject {
         )
     }
 
-    func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
+    public func configure(parts: [AudioPartSegment], initialPart: Int? = nil, logId: Int64? = nil) {
         isCustomTrackContext = false
         let previousLogId = activeLogId
         activeLogId = logId
@@ -174,15 +222,10 @@ final class ListeningAudioController: ObservableObject {
         let targetURL = targetAudioURL(for: chosen)
         if let logId {
             let switchedLog = previousLogId != nil && previousLogId != logId
-            let ctx = AudioTrackContext(
-                skill: "listening",
-                entityType: "practice_log",
-                entityId: logId,
-                legacyLogId: logId,
-                partIndex: chosen.part,
-                barSurface: "listening_main_bar",
-                trackKind: "listening_part",
-                audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
+            let ctx = makeListeningTrackContext(
+                logId: logId,
+                part: chosen.part,
+                targetURL: targetURL,
                 trackDurationSec: (loadedURL == targetURL ? duration.positiveFiniteDuration : nil)
             )
             telemetryTracker.setContext(
@@ -293,7 +336,7 @@ final class ListeningAudioController: ObservableObject {
         resetPlaybackState(loadedURL: loadedURL, errorMessage: errorMessage)
     }
 
-    func selectPart(_ part: Int, autoPlay: Bool = false, trigger: String = "tab") {
+    public func selectPart(_ part: Int, autoPlay: Bool = false, trigger: String = "tab") {
         let fromPos = resolvedPlaybackPositionSeconds()
         let wasPlaying = isPlaying
         let previousPart = activePart
@@ -309,28 +352,14 @@ final class ListeningAudioController: ObservableObject {
         let targetURL = targetAudioURL(for: segment)
         let isSameFile = targetURL != nil && targetURL == loadedURL && player != nil && loadErrorMessage == nil
         if !isSameFile {
-            if !isCustomTrackContext, let logId = activeLogId {
-                let nextCtx = AudioTrackContext(
-                    skill: "listening",
-                    entityType: "practice_log",
-                    entityId: logId,
-                    legacyLogId: logId,
-                    partIndex: part,
-                    barSurface: "listening_main_bar",
-                    trackKind: "listening_part",
-                    audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
-                    trackDurationSec: nil
-                )
-                telemetryTracker.setContext(
-                    nextCtx,
-                    currentPositionSec: fromPos,
-                    wasPlaying: wasPlaying,
-                    endReason: "part_switch",
-                    emitTrackSwitch: previousPart != part,
-                    trigger: trigger
-                )
-            }
-            load(localURL: targetURL, part: part)
+            syncPartSwitchContextAndLoad(
+                part: part,
+                targetURL: targetURL,
+                currentPositionSec: fromPos,
+                wasPlaying: wasPlaying,
+                emitTrackSwitch: previousPart != part,
+                trigger: trigger
+            )
         } else {
             telemetryTracker.updatePartIndex(part)
         }
@@ -496,7 +525,7 @@ final class ListeningAudioController: ObservableObject {
         seek(to: target, autoPlay: nil, trigger: actionRaw, emitSeekEvent: false)
     }
 
-    func playFrom(
+    public func playFrom(
         part: Int,
         seconds: Double,
         leadIn: Double = 3.0,
@@ -509,28 +538,14 @@ final class ListeningAudioController: ObservableObject {
         let previousPart = activePart
         if let segment = configuredParts.first(where: { $0.part == part }),
            let targetURL = targetAudioURL(for: segment), targetURL != loadedURL || loadErrorMessage != nil {
-            if !isCustomTrackContext, let logId = activeLogId {
-                let nextCtx = AudioTrackContext(
-                    skill: "listening",
-                    entityType: "practice_log",
-                    entityId: logId,
-                    legacyLogId: logId,
-                    partIndex: part,
-                    barSurface: "listening_main_bar",
-                    trackKind: "listening_part",
-                    audioLocalPath: AudioTrackContext.normalizedAudioPath(from: targetURL),
-                    trackDurationSec: nil
-                )
-                telemetryTracker.setContext(
-                    nextCtx,
-                    currentPositionSec: fromPos,
-                    wasPlaying: wasPlaying,
-                    endReason: "part_switch",
-                    emitTrackSwitch: previousPart != part,
-                    trigger: trigger
-                )
-            }
-            load(localURL: targetURL, part: part)
+            syncPartSwitchContextAndLoad(
+                part: part,
+                targetURL: targetURL,
+                currentPositionSec: fromPos,
+                wasPlaying: wasPlaying,
+                emitTrackSwitch: previousPart != part,
+                trigger: trigger
+            )
         } else {
             activePart = part
             telemetryTracker.updatePartIndex(part)
@@ -579,7 +594,7 @@ final class ListeningAudioController: ObservableObject {
         load(localURL: targetURL, part: activePart)
     }
 
-    func cleanup(endReason: String = "view_disappear", emitStopIfPlaying: Bool = true) {
+    public func cleanup(endReason: String = "view_disappear", emitStopIfPlaying: Bool = true) {
         let pos = resolvedPlaybackPositionSeconds()
         let wasPlaying = isPlaying
         teardownPlayer(endReason: endReason, emitStopIfPlaying: emitStopIfPlaying && wasPlaying)
