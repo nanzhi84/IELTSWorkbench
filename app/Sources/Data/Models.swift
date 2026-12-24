@@ -1802,6 +1802,24 @@ public enum DateFormatting {
         return era * 146_097 + (yoe * 365 + yoe / 4 - yoe / 100 + doy) - 719_468
     }
 
+    @inline(__always) internal static func ymdFromCivilDays(_ daysSinceEpoch: Int) -> (year: Int, month: Int, day: Int) {
+        let z = daysSinceEpoch + 719_468
+        let era = (z >= 0 ? z : z - 146_096) / 146_097
+        let doe = z - era * 146_097
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365
+        let y = yoe + era * 400
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+        let mp = (5 * doy + 2) / 153
+        let d = doy - (153 * mp + 2) / 5 + 1
+        let m = mp + (mp < 10 ? 3 : -9)
+        return (y + (m <= 2 ? 1 : 0), m, d)
+    }
+
+    @inline(__always) internal static func formatCivilDayYMD(_ daysSinceEpoch: Int) -> String {
+        let ymd = ymdFromCivilDays(daysSinceEpoch)
+        return formatYMD(year: ymd.year, month: ymd.month, day: ymd.day)
+    }
+
     private static func parseSplitYMD(_ value: String) -> (year: Int, month: Int, day: Int)? {
         let parts = value.trimmed.split(separator: "-")
         guard parts.count >= 3, let y = Int(parts[0]), let m = Int(parts[1]), let d = Int(parts[2].prefix(2)) else { return nil }

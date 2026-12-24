@@ -362,6 +362,7 @@ INDEX_DEFINITIONS: tuple[tuple[str, str, bool], ...] = (
     ("idx_clips_mastered_date", "study_clips(is_mastered, created_at DESC, id DESC)", False),
     ("idx_clips_mastered_priority_date", "study_clips(is_mastered, priority DESC, created_at DESC, id DESC)", False),
     ("idx_clips_skill_source", "study_clips(skill, source_test)", False),
+    ("idx_clips_loop_summary_cover", "study_clips(is_mastered, recall_streak, last_recalled_at, mastered_at, updated_at)", False),
     ("idx_raw_captures_status_created", "raw_captures(status, created_at DESC, id DESC)", False),
     ("idx_obs_sessions_started", "obs_sessions(started_at DESC)", False),
     ("idx_obs_ui_events_ts", "obs_ui_events(ts)", False),
