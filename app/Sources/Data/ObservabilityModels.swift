@@ -392,6 +392,7 @@ public enum ObsPerfMetricName {
     public static let captureDupSuppressedCount = "capture_dup_suppressed_count", captureUpgradeCount = "capture_upgrade_count"
     public static let obsDroppedOverflow = "obs_dropped_overflow", obsFailedFlush = "obs_failed_flush"
     public static let obsFlushMs = "obs_flush_ms", obsQueueDepth = "obs_queue_depth", obsBackpressureCount = "obs_backpressure_count"
+    public static let obsDeadLetterDropped = "obs_dead_letter_dropped"
     public static let spanDurationMs = "span_duration_ms", renderMs = "render_ms"
     public static let audioLoadMs = "audio_load_ms", imageLoadMs = "image_load_ms", purgeReclaimedBytes = "purge_reclaimed_bytes"
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
@@ -1030,6 +1031,39 @@ public struct ObsBatch: Sendable {
         uiEvents.count + inputEvents.count + audioSpans.count + audioEvents.count + captureRuns.count + perfSamples.count
     }
     public var isEmpty: Bool { totalCount == 0 }
+}
+
+public struct ObsQuarantinedRow: Equatable, Hashable, Sendable {
+    public let table: String
+    public let rowIndex: Int
+    public let sqliteCode: Int32?
+    public let reason: String
+
+    public init(table: String, rowIndex: Int, sqliteCode: Int32?, reason: String) {
+        self.table = table
+        self.rowIndex = rowIndex
+        self.sqliteCode = sqliteCode
+        self.reason = reason
+    }
+}
+
+public struct ObsBatchInsertResult: Equatable, Hashable, Sendable {
+    public let writtenCount: Int
+    public let quarantinedCount: Int
+    public let quarantinedRows: [ObsQuarantinedRow]
+    public let usedFallback: Bool
+
+    public init(
+        writtenCount: Int,
+        quarantinedCount: Int = 0,
+        quarantinedRows: [ObsQuarantinedRow] = [],
+        usedFallback: Bool = false
+    ) {
+        self.writtenCount = writtenCount
+        self.quarantinedCount = quarantinedCount
+        self.quarantinedRows = quarantinedRows
+        self.usedFallback = usedFallback
+    }
 }
 
 public struct ObsCaptureRunRecord: Codable, Identifiable, Hashable, Sendable {

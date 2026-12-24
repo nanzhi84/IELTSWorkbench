@@ -264,6 +264,7 @@ public final class WorkbenchController: ObservableObject {
         let dbPath: String
         let isBatch: Bool
         let endState: LockedBox<Bool>
+        let perfCollectedState: LockedBox<Bool>
     }
 
     private struct EnvReader {
@@ -404,6 +405,7 @@ public final class WorkbenchController: ObservableObject {
     private var memoryPressureSource: DispatchSourceMemoryPressure?
     private let hangContextBox: LockedBox<(tab: String, segment: String)>
     private let sessionEndState = LockedBox<Bool>(false)
+    private let terminationPerfCollectedState = LockedBox<Bool>(false)
     private let terminationSnapshotBox = LockedBox<TerminationSnapshot?>(nil)
 
     private let launchSignposter = ObsSignposter(category: "Launch")
@@ -637,7 +639,8 @@ public final class WorkbenchController: ObservableObject {
     private func makeTerminationSnapshot() -> TerminationSnapshot {
         TerminationSnapshot(
             recorder: observabilityRecorder, db: databaseManager, dbPath: databasePath,
-            isBatch: isCaptureBatchMode, endState: sessionEndState
+            isBatch: isCaptureBatchMode, endState: sessionEndState,
+            perfCollectedState: terminationPerfCollectedState
         )
     }
 
@@ -682,10 +685,17 @@ public final class WorkbenchController: ObservableObject {
         if let snap = terminationSnapshotBox.load() { state = snap }
         else { state = await MainActor.run { self.makeTerminationSnapshot() } }
         guard !state.isBatch, let recorder = state.recorder else { return }
-        await recorder.recordSelfHealthIfNeeded()
-        recorder.recordPerfSamples(
-            Self.collectRuntimePerfDrafts(checkpoint: "app_terminate", sessionId: recorder.sessionId, databasePath: state.dbPath)
-        )
+        let shouldCollectPerf = state.perfCollectedState.withLock { collected -> Bool in
+            guard !collected else { return false }
+            collected = true
+            return true
+        }
+        if shouldCollectPerf {
+            recorder.recordPerfSamples(
+                Self.collectRuntimePerfDrafts(checkpoint: "app_terminate", sessionId: recorder.sessionId, databasePath: state.dbPath)
+            )
+        }
+        recorder.recordSelfHealthIfNeeded()
         _ = await recorder.flushNow()
         if let db = state.db {
             Self.claimAndRecordSessionEnd(db: db, sessionId: recorder.sessionId, endState: state.endState, label: "Failed to record obs_sessions end")

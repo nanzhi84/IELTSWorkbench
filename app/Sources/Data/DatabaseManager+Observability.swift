@@ -299,149 +299,235 @@ extension DatabaseManager {
      OR \(obsRegressionPredicateSQL))
     """
 
+    internal static func isRowLevelConstraintOrDataError(_ error: Error) -> Bool {
+        switch error {
+        case DatabaseError.invalidData:
+            return true
+        case DatabaseError.executionFailed(_, _, let code), DatabaseError.prepareFailed(_, _, let code):
+            let primary = code & 0xFF
+            return primary == SQLITE_CONSTRAINT
+                || primary == SQLITE_MISMATCH
+                || primary == SQLITE_TOOBIG
+                || primary == SQLITE_RANGE
+        default:
+            return false
+        }
+    }
+
     @discardableResult
     public func insertObservabilityBatch(_ batch: ObsBatch) throws -> Int {
-        guard !batch.isEmpty else { return 0 }
+        try insertObservabilityBatchDetailed(batch).writtenCount
+    }
+
+    @discardableResult
+    public func insertObservabilityBatchDetailed(_ batch: ObsBatch) throws -> ObsBatchInsertResult {
+        guard !batch.isEmpty else { return ObsBatchInsertResult(writtenCount: 0) }
         return try performObservabilityWrite { conn in
-            try inTransaction(on: conn) {
-                var written = 0
-                func writeBatch<T>(_ items: [T], sql: String, bind: (OpaquePointer, T) -> Void) throws {
-                    guard !items.isEmpty else { return }
-                    try conn.execBatch(sql, items: items, bind: bind)
-                    written += items.count
-                }
+            let validAudioSpans = batch.audioSpans.filter(\.isPersistable)
+            let validAudioEvents = batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty }
+            let validPerfSamples = batch.perfSamples.filter(\.value.isFinite)
 
-                try writeBatch(
-                    batch.uiEvents,
-                    sql: """
-                    INSERT INTO obs_ui_events (
-                        session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json,
-                        source, surface, control_id, trace_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """
-                ) {
-                    let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON($1.metaJSON, eventType: $1.eventType)
-                    let resolvedTrace = DataDomainUtil.nonEmpty($1.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
-                    bindParams(
-                        $0, $1.sessionId, $1.ts, $1.eventType, $1.entityType,
-                        $1.entityId, $1.durationMs.map(Int64.init), normalizedMeta,
-                        $1.source, $1.surface, $1.controlId, resolvedTrace
-                    )
-                }
-
-                try writeBatch(
-                    batch.inputEvents,
-                    sql: """
-                    INSERT INTO obs_input_events (
-                        session_id, ts, source, surface, field_name, action, entity_type, entity_id,
-                        trigger, content_text, previous_text, content_hash, outcome, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """
-                ) {
-                    let cappedContent = ObsSanitizer.capLearningContent($1.contentText, maxLength: ObsSanitizer.maxInputContentLength)
-                    let cappedPrev = $1.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
-                    let hash = DataDomainUtil.nonEmpty($1.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
-                    bindParams(
-                        $0, $1.sessionId, $1.ts, $1.source, $1.surface, $1.fieldName, $1.action,
-                        $1.entityType, $1.entityId, $1.trigger, cappedContent, cappedPrev, hash,
-                        $1.outcome, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
-                    )
-                }
-
-                try writeBatch(
-                    batch.audioSpans.filter(\.isPersistable),
-                    sql: """
-                    INSERT INTO obs_audio_play_spans (
-                        session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
-                        skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
-                        bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
-                        track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """
-                ) {
-                    bindParams(
-                        $0, $1.sessionId, $1.ts, $1.logId, $1.partIndex,
-                        $1.startSec, $1.endSec, $1.playbackRate, $1.trigger,
-                        $1.skill, $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
-                        $1.barSurface, $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.playSessionId,
-                        $1.trackDurationSec, $1.wallListenedMs.map(Int64.init), $1.endReason, $1.coverageRatio
-                    )
-                }
-
-                try writeBatch(
-                    batch.audioEvents.filter { !DataDomainUtil.trimWS($0.action).isEmpty },
-                    sql: """
-                    INSERT INTO obs_audio_events (
-                        session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
-                        speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
-                        action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
-                        was_playing, trigger, end_reason, meta_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-                    """
-                ) {
-                    bindParams(
-                        $0, $1.sessionId, $1.ts, $1.playSessionId, $1.source, $1.skill, $1.barSurface,
-                        $1.entityType, $1.entityId, $1.speakingTurnId, $1.reviewDrillId,
-                        $1.trackKind, $1.audioTakeId, $1.audioLocalPath, $1.action,
-                        $1.fromSec, $1.toSec, $1.deltaSec, $1.trackDurationSec, $1.fromRate, $1.toRate,
-                        $1.wasPlaying.map { Int64($0 ? 1 : 0) }, $1.trigger, $1.endReason,
-                        ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
-                    )
-                }
-
-                try writeBatch(
-                    batch.captureRuns,
-                    sql: """
-                    INSERT INTO obs_capture_runs (
-                        run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
-                        parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
-                        quality_json, anomalies_json, richness_before, richness_after, meta_json,
-                        saved_log_id, target_table, attempt_group_id, parse_source
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(run_id) DO UPDATE SET
-                        ts = excluded.ts,
-                        capture_fingerprint = COALESCE(excluded.capture_fingerprint, obs_capture_runs.capture_fingerprint),
-                        outcome = excluded.outcome,
-                        parse_ms = excluded.parse_ms, media_ms = excluded.media_ms, db_ms = excluded.db_ms,
-                        payload_bytes = excluded.payload_bytes, error_code = excluded.error_code, error_detail = excluded.error_detail,
-                        raw_capture_id = COALESCE(excluded.raw_capture_id, obs_capture_runs.raw_capture_id),
-                        quality_json = COALESCE(excluded.quality_json, obs_capture_runs.quality_json),
-                        anomalies_json = COALESCE(excluded.anomalies_json, obs_capture_runs.anomalies_json),
-                        richness_before = COALESCE(excluded.richness_before, obs_capture_runs.richness_before),
-                        richness_after = COALESCE(excluded.richness_after, obs_capture_runs.richness_after),
-                        meta_json = COALESCE(excluded.meta_json, obs_capture_runs.meta_json),
-                        saved_log_id = COALESCE(excluded.saved_log_id, obs_capture_runs.saved_log_id),
-                        target_table = COALESCE(excluded.target_table, obs_capture_runs.target_table),
-                        attempt_group_id = COALESCE(excluded.attempt_group_id, obs_capture_runs.attempt_group_id),
-                        parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source);
-                    """
-                ) { stmt, r in
-                    let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
-                    let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
-                    bindParams(
-                        stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
-                        r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
-                        r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
-                        r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
-                        ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
-                        r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
-                    )
-                }
-
-                try writeBatch(
-                    batch.perfSamples.filter(\.value.isFinite),
-                    sql: """
-                    INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
-                    VALUES (?, ?, ?, ?, ?, ?, ?);
-                    """
-                ) {
-                    bindParams(
-                        $0, $1.sessionId, $1.ts, $1.sampleKind, $1.metricName,
-                        $1.value, $1.unit, ObsCompactJSON.normalizeOptionalMetaJSON($1.metaJSON)
-                    )
-                }
-                return written
+            let uiEventsSQL = """
+            INSERT INTO obs_ui_events (
+                session_id, ts, event_type, entity_type, entity_id, duration_ms, meta_json,
+                source, surface, control_id, trace_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            let bindUIEvent: (OpaquePointer, ObsUIEventDraft) -> Void = { stmt, ev in
+                let normalizedMeta = ObsCompactJSON.normalizeUIEventMetaJSON(ev.metaJSON, eventType: ev.eventType)
+                let resolvedTrace = DataDomainUtil.nonEmpty(ev.traceId) ?? ObsMetaDict(normalizedMeta)?.str("trace_id")
+                bindParams(
+                    stmt, ev.sessionId, ev.ts, ev.eventType, ev.entityType,
+                    ev.entityId, ev.durationMs.map(Int64.init), normalizedMeta,
+                    ev.source, ev.surface, ev.controlId, resolvedTrace
+                )
             }
+
+            let inputEventsSQL = """
+            INSERT INTO obs_input_events (
+                session_id, ts, source, surface, field_name, action, entity_type, entity_id,
+                trigger, content_text, previous_text, content_hash, outcome, meta_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            let bindInputEvent: (OpaquePointer, ObsInputEventDraft) -> Void = { stmt, ev in
+                let cappedContent = ObsSanitizer.capLearningContent(ev.contentText, maxLength: ObsSanitizer.maxInputContentLength)
+                let cappedPrev = ev.previousText.map { ObsSanitizer.capLearningContent($0, maxLength: ObsSanitizer.maxInputContentLength) }
+                let hash = DataDomainUtil.nonEmpty(ev.contentHash) ?? ObsSanitizer.sha256Hex(cappedContent)
+                bindParams(
+                    stmt, ev.sessionId, ev.ts, ev.source, ev.surface, ev.fieldName, ev.action,
+                    ev.entityType, ev.entityId, ev.trigger, cappedContent, cappedPrev, hash,
+                    ev.outcome, ObsCompactJSON.normalizeOptionalMetaJSON(ev.metaJSON)
+                )
+            }
+
+            let audioSpansSQL = """
+            INSERT INTO obs_audio_play_spans (
+                session_id, ts, log_id, part_index, start_sec, end_sec, playback_rate, trigger,
+                skill, entity_type, entity_id, speaking_turn_id, review_drill_id,
+                bar_surface, track_kind, audio_take_id, audio_local_path, play_session_id,
+                track_duration_sec, wall_listened_ms, end_reason, coverage_ratio
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            let bindAudioSpan: (OpaquePointer, ObsAudioPlaySpanDraft) -> Void = { stmt, span in
+                bindParams(
+                    stmt, span.sessionId, span.ts, span.logId, span.partIndex,
+                    span.startSec, span.endSec, span.playbackRate, span.trigger,
+                    span.skill, span.entityType, span.entityId, span.speakingTurnId, span.reviewDrillId,
+                    span.barSurface, span.trackKind, span.audioTakeId, span.audioLocalPath, span.playSessionId,
+                    span.trackDurationSec, span.wallListenedMs.map(Int64.init), span.endReason, span.coverageRatio
+                )
+            }
+
+            let audioEventsSQL = """
+            INSERT INTO obs_audio_events (
+                session_id, ts, play_session_id, source, skill, bar_surface, entity_type, entity_id,
+                speaking_turn_id, review_drill_id, track_kind, audio_take_id, audio_local_path,
+                action, from_sec, to_sec, delta_sec, track_duration_sec, from_rate, to_rate,
+                was_playing, trigger, end_reason, meta_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """
+            let bindAudioEvent: (OpaquePointer, ObsAudioEventDraft) -> Void = { stmt, ev in
+                bindParams(
+                    stmt, ev.sessionId, ev.ts, ev.playSessionId, ev.source, ev.skill, ev.barSurface,
+                    ev.entityType, ev.entityId, ev.speakingTurnId, ev.reviewDrillId,
+                    ev.trackKind, ev.audioTakeId, ev.audioLocalPath, ev.action,
+                    ev.fromSec, ev.toSec, ev.deltaSec, ev.trackDurationSec, ev.fromRate, ev.toRate,
+                    ev.wasPlaying.map { Int64($0 ? 1 : 0) }, ev.trigger, ev.endReason,
+                    ObsCompactJSON.normalizeOptionalMetaJSON(ev.metaJSON)
+                )
+            }
+
+            let captureRunsSQL = """
+            INSERT INTO obs_capture_runs (
+                run_id, session_id, ts, source_url, page_kind, capture_fingerprint, outcome,
+                parse_ms, media_ms, db_ms, payload_bytes, error_code, error_detail, raw_capture_id,
+                quality_json, anomalies_json, richness_before, richness_after, meta_json,
+                saved_log_id, target_table, attempt_group_id, parse_source
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+                ts = excluded.ts,
+                capture_fingerprint = COALESCE(excluded.capture_fingerprint, obs_capture_runs.capture_fingerprint),
+                outcome = excluded.outcome,
+                parse_ms = excluded.parse_ms, media_ms = excluded.media_ms, db_ms = excluded.db_ms,
+                payload_bytes = excluded.payload_bytes, error_code = excluded.error_code, error_detail = excluded.error_detail,
+                raw_capture_id = COALESCE(excluded.raw_capture_id, obs_capture_runs.raw_capture_id),
+                quality_json = COALESCE(excluded.quality_json, obs_capture_runs.quality_json),
+                anomalies_json = COALESCE(excluded.anomalies_json, obs_capture_runs.anomalies_json),
+                richness_before = COALESCE(excluded.richness_before, obs_capture_runs.richness_before),
+                richness_after = COALESCE(excluded.richness_after, obs_capture_runs.richness_after),
+                meta_json = COALESCE(excluded.meta_json, obs_capture_runs.meta_json),
+                saved_log_id = COALESCE(excluded.saved_log_id, obs_capture_runs.saved_log_id),
+                target_table = COALESCE(excluded.target_table, obs_capture_runs.target_table),
+                attempt_group_id = COALESCE(excluded.attempt_group_id, obs_capture_runs.attempt_group_id),
+                parse_source = COALESCE(excluded.parse_source, obs_capture_runs.parse_source);
+            """
+            let bindCaptureRun: (OpaquePointer, ObsCaptureRunDraft) -> Void = { stmt, r in
+                let cleanURL = ObsSanitizer.sanitizeURL(r.sourceUrl)
+                let cleanDetail = ObsSanitizer.sanitizeOptionalText(r.errorDetail, maxLength: 512)
+                bindParams(
+                    stmt, r.runId, r.sessionId, r.ts, cleanURL, r.pageKind, r.captureFingerprint,
+                    r.outcome, r.parseMs.isFinite ? r.parseMs : 0, r.mediaMs.isFinite ? r.mediaMs : 0,
+                    r.dbMs.isFinite ? r.dbMs : 0, r.payloadBytes, r.errorCode, cleanDetail,
+                    r.rawCaptureId, r.qualityJSON, r.anomaliesJSON, r.richnessBefore, r.richnessAfter,
+                    ObsCompactJSON.normalizeOptionalMetaJSON(r.metaJSON),
+                    r.savedLogID, r.targetTable, r.attemptGroupID, r.parseSource
+                )
+            }
+
+            let perfSamplesSQL = """
+            INSERT INTO obs_perf_samples (session_id, ts, sample_kind, metric_name, value, unit, meta_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+            """
+            let bindPerfSample: (OpaquePointer, ObsPerfSampleDraft) -> Void = { stmt, s in
+                bindParams(
+                    stmt, s.sessionId, s.ts, s.sampleKind, s.metricName,
+                    s.value, s.unit, ObsCompactJSON.normalizeOptionalMetaJSON(s.metaJSON)
+                )
+            }
+
+            // Fast single-transaction path for healthy batches (zero per-row savepoint overhead).
+            do {
+                let written = try inTransaction(on: conn) {
+                    var count = 0
+                    func writeFast<T>(_ items: [T], sql: String, bind: (OpaquePointer, T) -> Void) throws {
+                        guard !items.isEmpty else { return }
+                        try conn.execBatch(sql, items: items, bind: bind)
+                        count += items.count
+                    }
+                    try writeFast(batch.uiEvents, sql: uiEventsSQL, bind: bindUIEvent)
+                    try writeFast(batch.inputEvents, sql: inputEventsSQL, bind: bindInputEvent)
+                    try writeFast(validAudioSpans, sql: audioSpansSQL, bind: bindAudioSpan)
+                    try writeFast(validAudioEvents, sql: audioEventsSQL, bind: bindAudioEvent)
+                    try writeFast(batch.captureRuns, sql: captureRunsSQL, bind: bindCaptureRun)
+                    try writeFast(validPerfSamples, sql: perfSamplesSQL, bind: bindPerfSample)
+                    return count
+                }
+                return ObsBatchInsertResult(writtenCount: written, quarantinedCount: 0, quarantinedRows: [], usedFallback: false)
+            } catch {
+                guard Self.isRowLevelConstraintOrDataError(error) else { throw error }
+            }
+
+            // Fallback path: isolate per-table transactions and per-row savepoints for constraint/data errors.
+            var totalWritten = 0
+            var quarantined: [ObsQuarantinedRow] = []
+
+            func writeTableWithQuarantine<T>(
+                table: String, _ items: [T], sql: String, bind: (OpaquePointer, T) -> Void
+            ) throws {
+                guard !items.isEmpty else { return }
+                do {
+                    try inTransaction(on: conn) {
+                        try conn.execBatch(sql, items: items, bind: bind)
+                    }
+                    totalWritten += items.count
+                    return
+                } catch {
+                    guard Self.isRowLevelConstraintOrDataError(error) else { throw error }
+                }
+
+                try inTransaction(on: conn) {
+                    try conn.withStatement(sql) { stmt in
+                        for (idx, item) in items.enumerated() {
+                            try executeRaw("SAVEPOINT obs_row_sp;", on: conn)
+                            do {
+                                sqlite3_reset(stmt)
+                                sqlite3_clear_bindings(stmt)
+                                bind(stmt, item)
+                                try conn.stepDone(stmt, sql: sql)
+                                try executeRaw("RELEASE SAVEPOINT obs_row_sp;", on: conn)
+                                totalWritten += 1
+                            } catch {
+                                sqlite3_reset(stmt)
+                                sqlite3_clear_bindings(stmt)
+                                try? executeRaw("ROLLBACK TO SAVEPOINT obs_row_sp; RELEASE SAVEPOINT obs_row_sp;", on: conn)
+                                guard Self.isRowLevelConstraintOrDataError(error) else { throw error }
+                                let sanitizedReason = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                                let sqliteCode = (error as? DatabaseError)?.sqliteExtendedCode
+                                quarantined.append(ObsQuarantinedRow(
+                                    table: table, rowIndex: idx, sqliteCode: sqliteCode, reason: sanitizedReason
+                                ))
+                                ObsLog.observability.error(
+                                    "Quarantined malformed observability row (table=\(table, privacy: .public), index=\(idx), sqlite=\(sqliteCode ?? 0)): \(sanitizedReason, privacy: .public)"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            try writeTableWithQuarantine(table: "obs_ui_events", batch.uiEvents, sql: uiEventsSQL, bind: bindUIEvent)
+            try writeTableWithQuarantine(table: "obs_input_events", batch.inputEvents, sql: inputEventsSQL, bind: bindInputEvent)
+            try writeTableWithQuarantine(table: "obs_audio_play_spans", validAudioSpans, sql: audioSpansSQL, bind: bindAudioSpan)
+            try writeTableWithQuarantine(table: "obs_audio_events", validAudioEvents, sql: audioEventsSQL, bind: bindAudioEvent)
+            try writeTableWithQuarantine(table: "obs_capture_runs", batch.captureRuns, sql: captureRunsSQL, bind: bindCaptureRun)
+            try writeTableWithQuarantine(table: "obs_perf_samples", validPerfSamples, sql: perfSamplesSQL, bind: bindPerfSample)
+
+            return ObsBatchInsertResult(
+                writtenCount: totalWritten,
+                quarantinedCount: quarantined.count,
+                quarantinedRows: quarantined,
+                usedFallback: true
+            )
         }
     }
 

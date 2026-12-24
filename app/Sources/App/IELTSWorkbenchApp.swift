@@ -152,6 +152,7 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
     private var isMetricKitRegistered = false
     private var isTerminatingWithReply = false
     private var hasRepliedToTermination = false
+    private var terminationTimeoutWorkItem: DispatchWorkItem?
 
     func attachController(_ controller: WorkbenchController) {
         self.controller = controller
@@ -225,6 +226,8 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
         let completeTermination: @MainActor () -> Void = { [weak self] in
             guard let self, !self.hasRepliedToTermination else { return }
             self.hasRepliedToTermination = true
+            self.terminationTimeoutWorkItem?.cancel()
+            self.terminationTimeoutWorkItem = nil
             sender.reply(toApplicationShouldTerminate: true)
         }
         let deliverCompletionOnRunLoop: @Sendable () -> Void = {
@@ -238,9 +241,16 @@ final class WorkbenchAppDelegate: NSObject, NSApplicationDelegate {
             if let controller { await controller.collectTerminationPerfSamplesAndFlush() }
             deliverCompletionOnRunLoop()
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) {
-            MainActor.assumeIsolated { completeTermination() }
+        let timeoutItem = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, !self.hasRepliedToTermination else { return }
+                ObsLog.observability.error("Async termination flush exceeded 500ms budget; handing off to synchronous shutdownForTermination().")
+                completeTermination()
+            }
         }
+        terminationTimeoutWorkItem?.cancel()
+        terminationTimeoutWorkItem = timeoutItem
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500), execute: timeoutItem)
         return .terminateLater
     }
 
