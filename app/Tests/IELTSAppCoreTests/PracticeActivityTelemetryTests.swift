@@ -667,4 +667,249 @@ final class PracticeActivityTelemetryTests: XCTestCase {
         XCTAssertEqual(spans[1].trigger, "web:ended")
         XCTAssertEqual(spans[1].endReason, "ended")
     }
+
+    @MainActor
+    func testTraceIDValidationAndPropagationAcrossPracticeActivityAndAutoCapture() async throws {
+        let (controller, db, recorder, _) = try makeControllerAndDB(name: "trace_propagation")
+        let routeTraceId = "tr_0123456789abcdef"
+
+        XCTAssertEqual(KoolearnWebController.validatedTraceID(from: routeTraceId), routeTraceId)
+        XCTAssertEqual(KoolearnWebController.validatedTraceID(from: "TR_0123456789ABCDEF"), routeTraceId)
+        XCTAssertNil(KoolearnWebController.validatedTraceID(from: "bad-trace"))
+        XCTAssertNil(KoolearnWebController.validatedTraceID(from: "tr_12345"))
+        XCTAssertNil(KoolearnWebController.validatedTraceID(from: "tr_0123456789abcdeg"))
+        XCTAssertNil(KoolearnWebController.validatedTraceID(from: ""))
+        XCTAssertNil(KoolearnWebController.validatedTraceID(from: nil))
+
+        let fallbackResolved = KoolearnWebController.resolveTraceID(from: "malformed")
+        XCTAssertNotNil(KoolearnWebController.validatedTraceID(from: fallbackResolved))
+
+        var clickEvent = makeEvent(
+            tsMs: 1_796_700_400_001,
+            kind: "web_click",
+            routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+            skill: "reading",
+            entityId: "4220",
+            target: ["tag": "button", "id": "trace_btn"]
+        )
+        clickEvent["trace_id"] = routeTraceId
+
+        var routeEvent = makeEvent(
+            tsMs: 1_796_700_400_002,
+            kind: "web_route",
+            routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+            skill: "reading",
+            entityId: "4220",
+            payload: ["next_url": "https://liuxue.koolearn.com/ielts/read/result/?id=4220", "trigger": "pushState"]
+        )
+        routeEvent["trace_id"] = routeTraceId
+
+        var inputEvent = makeEvent(
+            tsMs: 1_796_700_400_003,
+            kind: "web_input_commit",
+            routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+            skill: "reading",
+            entityId: "4220",
+            payload: ["field_key": "q1", "value": "bridge", "trigger": "blur"]
+        )
+        inputEvent["trace_id"] = routeTraceId
+
+        var audioEvent = makeEvent(
+            tsMs: 1_796_700_400_004,
+            kind: "web_audio",
+            routeURL: "https://liuxue.koolearn.com/ielts/listen/answer/?id=4220",
+            skill: "listening",
+            entityId: "4220",
+            payload: ["action": "play", "start_sec": 0.0, "end_sec": 0.0, "src_hash": "aud_trace_1"]
+        )
+        audioEvent["trace_id"] = routeTraceId
+
+        let legacyClickNoTrace = makeEvent(
+            tsMs: 1_796_700_400_005,
+            kind: "web_click",
+            routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4221",
+            skill: "reading",
+            entityId: "4221",
+            target: ["tag": "button", "id": "legacy_btn"]
+        )
+
+        controller.receivePracticeActivityMessage(makeEnvelope(events: [
+            clickEvent, routeEvent, inputEvent, audioEvent, legacyClickNoTrace,
+        ]))
+
+        // Auto-capture with matching bridge_telemetry.trace_id links as child span under the same trace_id.
+        let invalidJSONDict: [String: Any] = [
+            "source_fingerprint": "fp_trace_link",
+            "bridge_telemetry": ["trace_id": routeTraceId, "attempt_group_id": "ag_trace_1"],
+            "payload": ["bad": Double.nan],
+        ]
+        controller.receiveAutoCaptureMessage(invalidJSONDict)
+
+        // Auto-capture with malformed trace_id falls back to a freshly generated root trace_id.
+        let badTraceAutoCapture: [String: Any] = [
+            "source_fingerprint": "fp_bad_trace",
+            "bridge_telemetry": ["trace_id": "not-a-valid-trace"],
+            "payload": ["bad": Double.nan],
+        ]
+        controller.receiveAutoCaptureMessage(badTraceAutoCapture)
+
+        _ = await recorder.flushNow()
+
+        let tracedUIEvents = try db.fetchObservabilityEvents(traceID: routeTraceId, source: "koolearn_web", limit: 20)
+        XCTAssertEqual(Set(tracedUIEvents.map(\.event_type)), Set(["web_click", "web_route"]))
+
+        let allClicks = try db.fetchObservabilityEvents(eventType: "web_click", source: "koolearn_web", limit: 20)
+        let legacyClick = try XCTUnwrap(allClicks.first(where: { $0.control_id == "legacy_btn" }))
+        XCTAssertNotNil(KoolearnWebController.validatedTraceID(from: legacyClick.trace_id))
+        XCTAssertNotEqual(legacyClick.trace_id, routeTraceId)
+
+        let commits = try db.fetchObservabilityInputEvents(source: "koolearn_web", fieldName: "web_input_commit", limit: 10)
+        XCTAssertEqual(decodeMetaDict(commits.first?.meta_json)["trace_id"] as? String, routeTraceId)
+
+        let audios = try db.fetchObservabilityAudioEvents(barSurface: "koolearn_web_audio", limit: 10)
+        XCTAssertEqual(decodeMetaDict(audios.first?.meta_json)["trace_id"] as? String, routeTraceId)
+
+        let autoCaptureSpans = recorder.recentSpans(limit: 20).filter { $0.name == "auto_capture" }
+        let linkedSpan = try XCTUnwrap(autoCaptureSpans.first(where: { $0.trace_id == routeTraceId }))
+        XCTAssertNotNil(linkedSpan.parent_span_id)
+        XCTAssertFalse(linkedSpan.parent_span_id?.isEmpty ?? true)
+
+        let fallbackSpan = try XCTUnwrap(autoCaptureSpans.first(where: { $0.trace_id != routeTraceId }))
+        XCTAssertNotNil(KoolearnWebController.validatedTraceID(from: fallbackSpan.trace_id))
+        XCTAssertNil(fallbackSpan.parent_span_id)
+    }
+
+    @MainActor
+    func testBridgeErrorIngestionPersistsWebHealthAndRecentErrors() async throws {
+        let (controller, db, recorder, _) = try makeControllerAndDB(name: "bridge_error_ingest")
+        let routeTraceId = "tr_fedcba9876543210"
+
+        var bridgeErrorEvent = makeEvent(
+            tsMs: 1_796_700_500_001,
+            kind: "bridge_error",
+            routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+            skill: "reading",
+            entityId: "4220",
+            isTrusted: false,
+            payload: [
+                "stage": "ipc_practice_activity",
+                "error_name": "TypeError",
+                "message": "postMessage failed token=SUPER_SECRET_123",
+                "js_errors": 2,
+                "total_js_errors": 4,
+                "dropped_overflow": 3,
+                "post_failures": 2,
+                "requeued_chunks": 1,
+                "dropped_retry_exhausted": 5,
+            ]
+        )
+        bridgeErrorEvent["trace_id"] = routeTraceId
+
+        controller.receivePracticeActivityMessage(makeEnvelope(events: [bridgeErrorEvent]))
+        _ = await recorder.flushNow()
+
+        let healthEvents = try db.fetchObservabilityEvents(eventType: "web_health", traceID: routeTraceId, limit: 20)
+        let errRow = try XCTUnwrap(healthEvents.first(where: { $0.entity_type == "bridge_error" }))
+        XCTAssertEqual(errRow.entity_id, "ipc_practice_activity")
+        XCTAssertEqual(errRow.trace_id, routeTraceId)
+        let meta = decodeMetaDict(errRow.meta_json)
+        XCTAssertEqual(meta["stage"] as? String, "ipc_practice_activity")
+        XCTAssertEqual(meta["dropped_overflow"] as? String, "3")
+        XCTAssertEqual(meta["post_failures"] as? String, "2")
+        XCTAssertEqual(meta["requeued_chunks"] as? String, "1")
+        XCTAssertEqual(meta["dropped_retry_exhausted"] as? String, "5")
+        XCTAssertFalse((errRow.meta_json ?? "").contains("SUPER_SECRET_123"))
+
+        let recentErrors = recorder.recentErrorEvents(limit: 10)
+        let recent = try XCTUnwrap(recentErrors.first(where: { $0.source == "web:bridge_error" }))
+        XCTAssertEqual(recent.code, "bridge_error.ipc_practice_activity")
+        XCTAssertFalse(recent.message.contains("SUPER_SECRET_123"))
+    }
+
+    @MainActor
+    func testMalformedPayloadsAndBatchTruncationEmitWebHealthTelemetryAcrossChannels() async throws {
+        let (controller, db, recorder, _) = try makeControllerAndDB(name: "discard_telemetry")
+        let practiceOrigin = WebScriptMessageOrigin(isMainFrame: true, scheme: "https", host: "liuxue.koolearn.com")
+
+        // 1) selection, quickSaveSelection, quickHighlight malformed payloads.
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchSelection", body: "not-a-dict", origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchSelection", body: ["selected_text": ""], origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchQuickSaveSelection", body: 12345, origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchQuickSaveSelection", body: ["selected_text": "   "], origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchQuickHighlight", body: "not-a-dict", origin: practiceOrigin))
+
+        // 2) mediaDiscovered & loginState decode failures / missing urls.
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchMediaDiscovered", body: 999, origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchMediaDiscovered", body: ["urls": []], origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchLoginState", body: 999, origin: practiceOrigin))
+
+        // 3) practiceActivity envelope errors + batch truncation + per-event discard paths.
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchPracticeActivity", body: 999, origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchPracticeActivity", body: makeEnvelope(schemaVersion: 2, events: []), origin: practiceOrigin))
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchPracticeActivity", body: makeEnvelope(events: []), origin: practiceOrigin))
+
+        let oversized: [[String: Any]] = (1...35).map { idx in
+            makeEvent(
+                tsMs: 1_796_700_600_000 + idx,
+                kind: "web_click",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220",
+                skill: "reading",
+                target: ["tag": "button", "id": "b_\(idx)"]
+            )
+        }
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchPracticeActivity", body: makeEnvelope(events: oversized), origin: practiceOrigin))
+
+        let perEventDiscards: [[String: Any]] = [
+            makeEvent(tsMs: 1_796_700_601_001, kind: "", routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220", skill: "reading"),
+            makeEvent(tsMs: 1_796_700_601_002, kind: "web_click", routeURL: "https://liuxue.koolearn.com/login", skill: "reading"),
+            makeEvent(
+                tsMs: 1_796_700_601_003, kind: "web_route",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220", skill: "reading",
+                payload: ["next_url": "https://liuxue.koolearn.com/pay/checkout"]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_601_004, kind: "web_audio",
+                routeURL: "https://liuxue.koolearn.com/ielts/listen/answer/?id=4220", skill: "listening",
+                payload: ["action": "unsupported_action"]
+            ),
+            makeEvent(
+                tsMs: 1_796_700_601_005, kind: "mystery_event_kind",
+                routeURL: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220", skill: "reading"
+            ),
+        ]
+        XCTAssertTrue(controller.handleScriptMessage(name: "ieltsWorkbenchPracticeActivity", body: makeEnvelope(events: perEventDiscards), origin: practiceOrigin))
+
+        _ = await recorder.flushNow()
+
+        let healthRows = try db.fetchObservabilityEvents(eventType: "web_health", limit: 100)
+        let pairs: Set<String> = Set(healthRows.compactMap { row -> String? in
+            guard row.entity_type == "bridge_ipc" else { return nil }
+            let meta = decodeMetaDict(row.meta_json)
+            guard let ch = meta["channel"] as? String, let reason = meta["drop_reason"] as? String else { return nil }
+            return "\(ch)|\(reason)"
+        })
+
+        let expectedPairs: [String] = [
+            "ieltsWorkbenchSelection|malformed_payload",
+            "ieltsWorkbenchSelection|invalid_selection_draft",
+            "ieltsWorkbenchQuickSaveSelection|malformed_payload",
+            "ieltsWorkbenchQuickSaveSelection|invalid_selection_draft",
+            "ieltsWorkbenchQuickHighlight|malformed_payload",
+            "ieltsWorkbenchMediaDiscovered|decode_failed",
+            "ieltsWorkbenchMediaDiscovered|missing_or_empty_urls",
+            "ieltsWorkbenchLoginState|decode_failed",
+            "ieltsWorkbenchPracticeActivity|decode_failed",
+            "ieltsWorkbenchPracticeActivity|schema_version_mismatch",
+            "ieltsWorkbenchPracticeActivity|invalid_or_empty_events",
+            "ieltsWorkbenchPracticeActivity|batch_truncated",
+            "ieltsWorkbenchPracticeActivity|missing_kind",
+            "ieltsWorkbenchPracticeActivity|disallowed_url",
+            "ieltsWorkbenchPracticeActivity|disallowed_next_url",
+            "ieltsWorkbenchPracticeActivity|unmapped_audio_action",
+            "ieltsWorkbenchPracticeActivity|unknown_kind",
+        ]
+        for expected in expectedPairs {
+            XCTAssertTrue(pairs.contains(expected), "Missing web_health discard telemetry for \(expected); got \(pairs)")
+        }
+    }
 }

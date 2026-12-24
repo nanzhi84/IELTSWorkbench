@@ -145,12 +145,37 @@
     for (const [re, rep] of ERROR_REDACTION_RULES) out = out.replace(re, rep);
     return out.slice(0, maxLen);
   };
+  const BRIDGE_ERROR_EMIT_WINDOW_MS = 5000, BRIDGE_ERROR_MAX_PER_WINDOW = 5;
   const recentBridgeErrors = [];
   const bridgeDiagnostics = { js_errors: 0, trimmed_excerpt: 0, evicted_result_api: 0, total_js_errors: 0, total_trimmed_excerpt: 0, total_evicted_result_api: 0 };
+  const activityDropStats = {
+    overflow: 0, handler_missing: 0, retry_exhausted: 0, post_failures: 0, requeued_chunks: 0,
+    total_overflow: 0, total_handler_missing: 0, total_retry_exhausted: 0, total_post_failures: 0,
+  };
+  let bridgeActivityReady = false;
+  let hasUnflushedBridgeErrors = false;
+  let pendingDropTelemetryDirty = false;
+  let isFlushingActivityQueue = false;
+  let isEmittingBridgeError = false;
+  let bridgeErrorEmitWindowStart = 0;
+  let bridgeErrorEmitWindowCount = 0;
+  let bridgeErrorSuppressedCount = 0;
   const bumpDiag = (k) => { bridgeDiagnostics[k] += 1; bridgeDiagnostics[`total_${k}`] += 1; };
+  const bumpActivityDrop = (k, n = 1) => {
+    const delta = Number(n) > 0 ? Number(n) : 0;
+    if (!delta) return;
+    activityDropStats[k] += delta;
+    if (`total_${k}` in activityDropStats) activityDropStats[`total_${k}`] += delta;
+    pendingDropTelemetryDirty = true;
+  };
   const resetRouteBridgeDiagnostics = () => {
     bridgeDiagnostics.js_errors = bridgeDiagnostics.trimmed_excerpt = bridgeDiagnostics.evicted_result_api = 0;
+    activityDropStats.overflow = activityDropStats.handler_missing = activityDropStats.retry_exhausted = 0;
+    activityDropStats.post_failures = activityDropStats.requeued_chunks = 0;
     recentBridgeErrors.length = 0;
+    hasUnflushedBridgeErrors = false;
+    pendingDropTelemetryDirty = false;
+    bridgeErrorSuppressedCount = 0;
   };
   const recordTrimmedExcerpt = () => bumpDiag("trimmed_excerpt");
   const recordEvictedResultApi = () => bumpDiag("evicted_result_api");
@@ -168,11 +193,27 @@
   const recordBridgeError = (stage, err) => {
     bumpDiag("js_errors");
     const errFirst = err === undefined && (stage instanceof Error || (isObj(stage) && ("message" in stage || "stack" in stage)));
-    recentBridgeErrors.push(extractErrorInfo(errFirst ? "unknown" : stage, errFirst ? stage : err));
+    const info = extractErrorInfo(errFirst ? "unknown" : stage, errFirst ? stage : err);
+    recentBridgeErrors.push(info);
     if (recentBridgeErrors.length > MAX_RECENT_BRIDGE_ERRORS) recentBridgeErrors.splice(0, recentBridgeErrors.length - MAX_RECENT_BRIDGE_ERRORS);
+    hasUnflushedBridgeErrors = true;
+    if (bridgeActivityReady && info.stage !== "ipc_practice_activity" && !isFlushingActivityQueue && !isEmittingBridgeError) {
+      streamBridgeErrorEvent(info, { immediate: true });
+    }
   };
   const snapshotRecentErrors = () => recentBridgeErrors.map(({ stage, name, msg }) => ({ stage, name, msg }));
-  const snapshotBridgeDiagnostics = () => ({ ...bridgeDiagnostics });
+  const snapshotBridgeDiagnostics = () => ({
+    ...bridgeDiagnostics,
+    dropped_overflow: activityDropStats.overflow,
+    dropped_handler_missing: activityDropStats.handler_missing,
+    dropped_retry_exhausted: activityDropStats.retry_exhausted,
+    post_failures: activityDropStats.post_failures,
+    requeued_chunks: activityDropStats.requeued_chunks,
+    total_dropped_overflow: activityDropStats.total_overflow,
+    total_dropped_handler_missing: activityDropStats.total_handler_missing,
+    total_dropped_retry_exhausted: activityDropStats.total_retry_exhausted,
+    total_post_failures: activityDropStats.total_post_failures,
+  });
   const tryRun = (fn, fallback, stage) => { try { return fn(); } catch (err) { if (stage) recordBridgeError(stage, err); return fallback; } };
   const safeRun = (fn, stage) => { try { fn(); } catch (err) { recordBridgeError(stage || "safe_run", err); } };
   const safeHref = () => tryRun(() => String(window.location?.href || ""), "") || tryRun(() => String(doc()?.URL || ""), "");
@@ -335,6 +376,22 @@
   const roundMs = (raw) => { const v = Number(raw); return Number.isFinite(v) && v > 0 ? Math.round(v * 100) / 100 : 0; };
   let attemptGroupCounter = 0, globalErrorWindowStart = 0, globalErrorWindowCount = 0, lastGlobalErrorSig = "";
   const nextAttemptGroupId = () => `ag_${tryRun(() => Date.now(), 0).toString(36)}_${(attemptGroupCounter += 1)}_${Math.floor(Math.random() * 0x1000000).toString(36).padStart(5, "0")}`;
+  const nextTraceId = () => {
+    let hex = "";
+    try {
+      const c = typeof crypto !== "undefined" ? crypto : window?.crypto;
+      if (c && typeof c.getRandomValues === "function") {
+        const buf = new Uint8Array(8);
+        c.getRandomValues(buf);
+        for (let i = 0; i < buf.length; i += 1) hex += buf[i].toString(16).padStart(2, "0");
+      }
+    } catch (_) {}
+    if (hex.length !== 16) {
+      hex = "";
+      for (let i = 0; i < 8; i += 1) hex += Math.floor(Math.random() * 256).toString(16).padStart(2, "0");
+    }
+    return `tr_${hex}`;
+  };
   const isBridgeRelatedGlobalError = (filename, message, stack) =>
     BRIDGE_ERROR_FILE_RE.test(String(filename || "")) || BRIDGE_ERROR_SYM_RE.test(`${String(message || "")}\n${String(stack || "")}`);
   const sampleGlobalError = (stage, errLike, filename, fallbackMsg) => tryRun(() => {
@@ -356,7 +413,7 @@
   let nextSequence = 0, passageEnteredSeq = 0, passageEnteredPerfTime = 0, lastPassageKey = null, lastObservedHref = "";
 
   const freshRoute = (enteredSeq = 0, triggerSource = "unknown") => ({
-    enteredSeq, enteredPerfMs: safePerfNow(), attemptGroupId: nextAttemptGroupId(),
+    enteredSeq, enteredPerfMs: safePerfNow(), attemptGroupId: nextAttemptGroupId(), traceId: nextTraceId(),
     ready: false, writingSubmit: false, speakingSubmit: false, accepted: false, dispatchedFp: "", triggerSource,
   });
   let route = freshRoute(), resultDomObserverPendingReadyHandler = null, isAttemptingAutoCapture = false;
@@ -391,6 +448,7 @@
     if (alias) { dispatchedTierByAlias.delete(alias); lastDispatchedCoverageByAlias.delete(alias); }
   };
   const makeBaseTelemetry = (trigger, extra) => ({
+    trace_id: route.traceId,
     attempt_group_id: route.attemptGroupId,
     trigger_source: String(trigger || route.triggerSource || "unknown"),
     route_to_dispatch_ms: roundMs(safePerfNow() - route.enteredPerfMs),
@@ -1896,7 +1954,9 @@
       if (routeChanged) {
         clearTimers("autoCapture", "mediaDiscovery", "loginDomDebounce");
         pendingVis.hlRestore = pendingVis.loginDom = false;
-        stopResultDomObserver(true); resetRouteBridgeDiagnostics();
+        stopResultDomObserver(true);
+        safeRun(() => flushRouteDiagnosticsAndActivity(before), "route_leave_diagnostics_flush");
+        resetRouteBridgeDiagnostics();
         route = freshRoute(nextSequence, effectiveTrigger);
         autoCaptureFailureEmittedKeys.clear(); reportedMediaUrls.clear();
         safeRun(() => {
@@ -5107,6 +5167,7 @@
   const ACTIVITY_MAX_EVENTS_PER_POST = 32;
   const ACTIVITY_MAX_POST_BYTES = 64 * 1024;
   const ACTIVITY_MAX_QUEUE_LEN = 128;
+  const ACTIVITY_MAX_CHUNK_RETRIES = 2;
   const ACTIVITY_CLICK_COALESCE_MS = 150;
   const ACTIVITY_INPUT_DEBOUNCE_MS = 1500;
   const ACTIVITY_DRAFT_PAUSE_MS = 4000;
@@ -5147,6 +5208,7 @@
   ];
 
   const activityQueue = [];
+  const activityEventRetryCount = typeof WeakMap === "function" ? new WeakMap() : null;
   const lastCommittedInputByKey = new Map();
   const pendingInputTimers = new Map();
   const draftStateByKey = new Map();
@@ -5158,6 +5220,7 @@
   let lastClickAtMs = 0;
   let activeDraftEl = null;
   let activeDraftHref = "";
+  bridgeActivityReady = true;
 
   const hasPracticeActivityHandler = () => Boolean(getMessageHandler("ieltsWorkbenchPracticeActivity"));
 
@@ -5307,9 +5370,11 @@
 
   function buildActivityEvent(kind, targetEl, payload, opts) {
     const href = opts?.href || safeHref();
+    const traceId = opts?.traceId !== undefined ? String(opts.traceId || "") : String(route?.traceId || "");
     return {
       ts_ms: tryRun(() => Date.now(), 0),
       kind: String(kind || ""),
+      trace_id: traceId,
       route_url: sanitizeActivityUrl(href),
       passage_key: canonicalPageIdentity(href) || "",
       skill: resolveActivitySkill(href),
@@ -5319,6 +5384,89 @@
       target: describeActivityTarget(targetEl, opts?.targetOpts),
       payload: isPlainObj(payload) ? payload : {},
     };
+  }
+
+  function hasPendingDropCounts() {
+    return (
+      activityDropStats.overflow > 0 ||
+      activityDropStats.handler_missing > 0 ||
+      activityDropStats.retry_exhausted > 0 ||
+      activityDropStats.post_failures > 0 ||
+      activityDropStats.requeued_chunks > 0
+    );
+  }
+
+  function buildBridgeErrorEvent(info, opts) {
+    const fallbackErr = recentBridgeErrors.length ? recentBridgeErrors[recentBridgeErrors.length - 1] : null;
+    const resolvedStage = sanitizeErrorText(info?.stage || fallbackErr?.stage || (hasPendingDropCounts() ? "activity_queue" : "unknown"), 48) || "unknown";
+    const resolvedName = sanitizeErrorText(info?.name || fallbackErr?.name || "BridgeDiagnostic", 48) || "Error";
+    const resolvedMsg = sanitizeErrorText(info?.msg || fallbackErr?.msg || "", 160);
+    return buildActivityEvent(
+      "bridge_error",
+      null,
+      {
+        stage: resolvedStage,
+        error_name: resolvedName,
+        message: resolvedMsg,
+        js_errors: bridgeDiagnostics.js_errors,
+        total_js_errors: bridgeDiagnostics.total_js_errors,
+        dropped_overflow: activityDropStats.overflow,
+        dropped_handler_missing: activityDropStats.handler_missing,
+        dropped_retry_exhausted: activityDropStats.retry_exhausted,
+        post_failures: activityDropStats.post_failures,
+        requeued_chunks: activityDropStats.requeued_chunks,
+        suppressed_errors: bridgeErrorSuppressedCount,
+        recent_errors: snapshotRecentErrors(),
+      },
+      { href: opts?.href || safeHref(), traceId: opts?.traceId, isTrusted: false }
+    );
+  }
+
+  function allowBridgeErrorEmission(force = false) {
+    if (force) return true;
+    const now = tryRun(() => Date.now(), 0);
+    if (!bridgeErrorEmitWindowStart || now - bridgeErrorEmitWindowStart >= BRIDGE_ERROR_EMIT_WINDOW_MS) {
+      bridgeErrorEmitWindowStart = now;
+      bridgeErrorEmitWindowCount = 0;
+    }
+    if (bridgeErrorEmitWindowCount >= BRIDGE_ERROR_MAX_PER_WINDOW) {
+      bridgeErrorSuppressedCount += 1;
+      return false;
+    }
+    bridgeErrorEmitWindowCount += 1;
+    return true;
+  }
+
+  function streamBridgeErrorEvent(info, opts) {
+    if (isEmittingBridgeError) return false;
+    const href = opts?.href || safeHref();
+    if (!hasPracticeActivityHandler() || isActivityBlockedNow(href)) return false;
+    if (!allowBridgeErrorEmission(Boolean(opts?.force))) return false;
+    isEmittingBridgeError = true;
+    try {
+      const ev = buildBridgeErrorEvent(info, { href, traceId: opts?.traceId });
+      return enqueueActivityEvent(ev, Boolean(opts?.immediate));
+    } catch (_) {
+      return false;
+    } finally {
+      isEmittingBridgeError = false;
+    }
+  }
+
+  function flushRouteDiagnosticsAndActivity(leavingHref) {
+    const href = leavingHref || safeHref();
+    if (!hasPracticeActivityHandler() || isActivityBlockedNow(href)) return 0;
+    if ((hasUnflushedBridgeErrors || pendingDropTelemetryDirty) && !activityQueue.some((ev) => ev?.kind === "bridge_error")) {
+      if (allowBridgeErrorEmission(true)) {
+        const ev = buildBridgeErrorEvent(null, { href, traceId: route?.traceId });
+        if (activityQueue.length >= ACTIVITY_MAX_QUEUE_LEN) {
+          activityQueue.shift();
+          bumpActivityDrop("overflow", 1);
+        }
+        activityQueue.push(ev);
+      }
+    }
+    return flushActivityQueue();
   }
 
   function utf8ByteLength(str) {
@@ -5348,51 +5496,128 @@
         copy.payload[key] = copy.payload[key].slice(0, nextLen);
       }
     }
+    if (activityEventRetryCount && activityEventRetryCount.has(event)) {
+      activityEventRetryCount.set(copy, activityEventRetryCount.get(event));
+    }
     return copy;
   }
 
   function flushActivityQueue() {
     clearTimer("activityFlush");
-    if (!activityQueue.length) return 0;
+    if (isFlushingActivityQueue) return 0;
+    if (!activityQueue.length && !(pendingDropTelemetryDirty && hasPendingDropCounts())) return 0;
     const handler = getMessageHandler("ieltsWorkbenchPracticeActivity");
     if (!handler) {
-      activityQueue.length = 0;
+      if (activityQueue.length) {
+        bumpActivityDrop("handler_missing", activityQueue.length);
+        activityQueue.length = 0;
+      }
       return 0;
     }
-    const items = activityQueue.splice(0, activityQueue.length);
+    isFlushingActivityQueue = true;
     let sentPosts = 0;
-    let chunk = [];
-    const postChunk = () => {
-      if (!chunk.length) return;
-      const envelope = { schema_version: ACTIVITY_SCHEMA_VERSION, events: chunk };
-      chunk = [];
-      try {
-        handler.postMessage(envelope);
-        sentPosts += 1;
-      } catch (err) {
-        recordBridgeError("ipc_practice_activity", err);
+    const failedRequeue = [];
+    let postedBridgeError = false;
+    try {
+      const items = activityQueue.splice(0, activityQueue.length);
+      if (pendingDropTelemetryDirty && hasPendingDropCounts() && !isActivityBlockedNow(safeHref())) {
+        const existingErr = items.find((ev) => ev?.kind === "bridge_error" && isPlainObj(ev.payload));
+        if (existingErr) {
+          existingErr.payload = {
+            ...existingErr.payload,
+            js_errors: bridgeDiagnostics.js_errors,
+            total_js_errors: bridgeDiagnostics.total_js_errors,
+            dropped_overflow: activityDropStats.overflow,
+            dropped_handler_missing: activityDropStats.handler_missing,
+            dropped_retry_exhausted: activityDropStats.retry_exhausted,
+            post_failures: activityDropStats.post_failures,
+            requeued_chunks: activityDropStats.requeued_chunks,
+            suppressed_errors: bridgeErrorSuppressedCount,
+          };
+        } else if (allowBridgeErrorEmission(false)) {
+          const maxRetry = items.reduce((m, ev) => Math.max(m, activityEventRetryCount?.get(ev) || 0), 0);
+          const synthErr = buildBridgeErrorEvent(null, { href: safeHref(), traceId: route?.traceId });
+          if (maxRetry > 0) activityEventRetryCount?.set(synthErr, maxRetry);
+          items.push(synthErr);
+        }
       }
-    };
-    const baseOverhead = utf8ByteLength(`{"schema_version":${ACTIVITY_SCHEMA_VERSION},"events":[]}`);
-    let chunkBytes = baseOverhead;
-    for (const rawEv of items) {
-      const ev = fitSingleActivityEventToBudget(rawEv);
-      const evBytes = utf8ByteLength(JSON.stringify(ev)) + 1;
-      if (chunk.length > 0 && (chunk.length >= ACTIVITY_MAX_EVENTS_PER_POST || chunkBytes + evBytes > ACTIVITY_MAX_POST_BYTES)) {
-        postChunk();
-        chunkBytes = baseOverhead;
+      if (!items.length) return 0;
+      let chunk = [];
+      const postChunk = () => {
+        if (!chunk.length) return;
+        const postedChunk = chunk;
+        const envelope = { schema_version: ACTIVITY_SCHEMA_VERSION, events: postedChunk };
+        chunk = [];
+        try {
+          handler.postMessage(envelope);
+          sentPosts += 1;
+          if (postedChunk.some((ev) => ev?.kind === "bridge_error")) postedBridgeError = true;
+        } catch (err) {
+          bumpActivityDrop("post_failures", 1);
+          recordBridgeError("ipc_practice_activity", err);
+          const requeueable = [];
+          for (const ev of postedChunk) {
+            const nextRetry = (activityEventRetryCount?.get(ev) || 0) + 1;
+            if (nextRetry <= ACTIVITY_MAX_CHUNK_RETRIES) {
+              activityEventRetryCount?.set(ev, nextRetry);
+              requeueable.push(ev);
+            } else {
+              bumpActivityDrop("retry_exhausted", 1);
+            }
+          }
+          if (requeueable.length) {
+            activityDropStats.requeued_chunks += 1;
+            failedRequeue.push(...requeueable);
+          }
+        }
+      };
+      const baseOverhead = utf8ByteLength(`{"schema_version":${ACTIVITY_SCHEMA_VERSION},"events":[]}`);
+      let chunkBytes = baseOverhead;
+      for (const rawEv of items) {
+        const ev = fitSingleActivityEventToBudget(rawEv);
+        const evBytes = utf8ByteLength(JSON.stringify(ev)) + 1;
+        if (chunk.length > 0 && (chunk.length >= ACTIVITY_MAX_EVENTS_PER_POST || chunkBytes + evBytes > ACTIVITY_MAX_POST_BYTES)) {
+          postChunk();
+          chunkBytes = baseOverhead;
+        }
+        chunk.push(ev);
+        chunkBytes += evBytes;
       }
-      chunk.push(ev);
-      chunkBytes += evBytes;
+      postChunk();
+      if (failedRequeue.length) {
+        const combined = failedRequeue.concat(activityQueue.splice(0, activityQueue.length));
+        if (combined.length > ACTIVITY_MAX_QUEUE_LEN) {
+          const evicted = combined.length - ACTIVITY_MAX_QUEUE_LEN;
+          combined.splice(0, evicted);
+          bumpActivityDrop("overflow", evicted);
+        }
+        activityQueue.push(...combined);
+        if (!hasTimer("activityFlush")) {
+          setTimer("activityFlush", ACTIVITY_FLUSH_INTERVAL_MS, flushActivityQueue);
+        }
+      } else if (sentPosts > 0 && postedBridgeError) {
+        hasUnflushedBridgeErrors = false;
+        pendingDropTelemetryDirty = false;
+        bridgeErrorSuppressedCount = 0;
+      }
+    } finally {
+      isFlushingActivityQueue = false;
     }
-    postChunk();
     return sentPosts;
   }
 
   function enqueueActivityEvent(event, immediate = false) {
-    if (!event || !hasPracticeActivityHandler()) return false;
-    if (activityQueue.length >= ACTIVITY_MAX_QUEUE_LEN) activityQueue.shift();
+    if (!event) return false;
+    if (!hasPracticeActivityHandler()) {
+      bumpActivityDrop("handler_missing", 1);
+      return false;
+    }
+    if (activityQueue.length >= ACTIVITY_MAX_QUEUE_LEN) {
+      activityQueue.shift();
+      bumpActivityDrop("overflow", 1);
+    }
     activityQueue.push(event);
+    if (isFlushingActivityQueue) return true;
     if (immediate || activityQueue.length >= ACTIVITY_FLUSH_BATCH_SIZE) {
       flushActivityQueue();
     } else if (!hasTimer("activityFlush")) {
@@ -5604,7 +5829,7 @@
   }
 
   function flushPendingActivityAndQueue(trigger) {
-    if (!hasPracticeActivityHandler()) return 0;
+    if (!hasPracticeActivityHandler()) return flushActivityQueue();
     flushPendingInputsAndDraftForLeave(safeHref(), trigger);
     return flushActivityQueue();
   }

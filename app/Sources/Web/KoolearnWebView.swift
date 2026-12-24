@@ -235,6 +235,10 @@ public final class KoolearnWebController: ObservableObject {
         try? NSRegularExpression(pattern: #""source_fingerprint"\s*:\s*("(?:[^"\\]|\\.)*")"#)
     private static let explicitAttemptGroupRegex =
         try? NSRegularExpression(pattern: #""attempt_group_id"\s*:\s*("(?:[^"\\]|\\.)*")"#)
+    private static let explicitTraceIDRegex =
+        try? NSRegularExpression(pattern: #""trace_id"\s*:\s*("(?:[^"\\]|\\.)*")"#)
+    private static let bridgeDiscardRateLimitWindowSec: TimeInterval = 5.0
+    private static let bridgeDiscardRateLimitMaxPerWindow = 10
     private static let cachedCaptureBridgeSource: String? = loadCaptureBridgeSourceFromDisk()
     private static let lateCaptureBridgeScript: String? = cachedCaptureBridgeSource.map { $0 + "\n;\"ok\";" }
     private static let cachedCaptureBridgeUserScript: WKUserScript? = cachedCaptureBridgeSource.map {
@@ -307,6 +311,7 @@ public final class KoolearnWebController: ObservableObject {
         generation: UInt64, runId: String, sourceUrl: String, fingerprint: String, payloadBytes: Int, triggerSource: String,
         attemptGroupID: String?, traceSpan: ObsActiveSpan?
     )
+    private var bridgeDiscardTelemetryWindow: [String: (windowStart: Date, count: Int, suppressed: Int)] = [:]
 
     private struct RecentAutoCaptureReceipt {
         let canonicalKey, canonicalCompositeKey, authoritativeKey, fingerprint, routeKey, sourceEntityId, contentDigest: String
@@ -1848,17 +1853,63 @@ public final class KoolearnWebController: ObservableObject {
         switch name {
         case ScriptMessageName.autoCapture: handleAutoCaptureMessage(body)
         case ScriptMessageName.selection:
-            activeSelectionClip = (isPureModeEnabled && !(body is NSNull))
-                ? (body as? [String: Any]).flatMap(parseSelectionClipDraft(from:)) : nil
+            if !isPureModeEnabled || (body is NSNull) {
+                activeSelectionClip = nil
+            } else if let dict = body as? [String: Any] {
+                if let draft = parseSelectionClipDraft(from: dict) {
+                    activeSelectionClip = draft
+                } else {
+                    activeSelectionClip = nil
+                    recordBridgeDiscardTelemetry(
+                        channel: ScriptMessageName.selection,
+                        reason: "invalid_selection_draft",
+                        detail: "Selection payload missing non-empty selected_text",
+                        url: origin.url
+                    )
+                }
+            } else {
+                activeSelectionClip = nil
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.selection,
+                    reason: "malformed_payload",
+                    detail: "Selection payload is not a dictionary (\(type(of: body)))",
+                    url: origin.url
+                )
+            }
         case ScriptMessageName.quickSaveSelection:
             guard isPureModeEnabled else { return true }
-            emitQuickSaveSelection((body as? [String: Any]).flatMap(parseSelectionClipDraft(from:)))
+            guard let dict = body as? [String: Any] else {
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.quickSaveSelection,
+                    reason: "malformed_payload",
+                    detail: "Quick-save selection payload is not a dictionary (\(type(of: body)))",
+                    url: origin.url
+                )
+                return true
+            }
+            guard let draft = parseSelectionClipDraft(from: dict) else {
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.quickSaveSelection,
+                    reason: "invalid_selection_draft",
+                    detail: "Quick-save selection payload missing non-empty selected_text",
+                    url: origin.url
+                )
+                return true
+            }
+            emitQuickSaveSelection(draft)
         case ScriptMessageName.quickHighlight:
             guard isPureModeEnabled else { return true }
             let priorDraft = activeSelectionClip
             activeSelectionClip = nil
             if let dict = body as? [String: Any] {
                 applyHighlightActionResult(dict, requestedAction: nil, fallbackDraft: priorDraft, trigger: "web_shortcut")
+            } else {
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.quickHighlight,
+                    reason: "malformed_payload",
+                    detail: "Quick-highlight payload is not a dictionary (\(type(of: body)))",
+                    url: origin.url
+                )
             }
         case ScriptMessageName.mediaDiscovered: handleMediaDiscoveredMessage(body)
         case ScriptMessageName.loginState: handleLoginStateMessage(body)
@@ -1953,19 +2004,93 @@ public final class KoolearnWebController: ObservableObject {
         return ObsCompactJSON.encodeDictionary(ObsSanitizer.sanitizeMetaDictionary(meta))
     }
 
+    nonisolated public static func validatedTraceID(from raw: Any?) -> String? {
+        guard let str = (raw as? String)?.webTrimmed, str.count == 19 else { return nil }
+        let lowered = str.lowercased()
+        guard lowered.hasPrefix("tr_") else { return nil }
+        let hex = lowered.dropFirst(3)
+        guard hex.count == 16,
+              hex.allSatisfy({ ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f") })
+        else { return nil }
+        return lowered
+    }
+
+    nonisolated public static func resolveTraceID(from raw: Any?, fallback: String? = nil) -> String {
+        if let valid = validatedTraceID(from: raw) { return valid }
+        if let fb = validatedTraceID(from: fallback) { return fb }
+        return ObsTraceID.newTraceId()
+    }
+
     private func handlePracticeActivityMessage(_ body: Any) {
-        guard let recorder = observabilityRecorder,
-              let envelope = WebSharedJSON.decodeDict(from: body),
-              WebSharedJSON.intValue(envelope["schema_version"]) == 1,
-              let rawEvents = envelope["events"] as? [[String: Any]], !rawEvents.isEmpty
-        else { return }
+        guard let recorder = observabilityRecorder else { return }
+        guard let envelope = WebSharedJSON.decodeDict(from: body) else {
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.practiceActivity,
+                reason: "decode_failed",
+                detail: "Practice activity envelope could not be decoded as a dictionary"
+            )
+            return
+        }
+        guard WebSharedJSON.intValue(envelope["schema_version"]) == 1 else {
+            let rawVersion = ObsSanitizer.sanitizeText(String(describing: envelope["schema_version"] ?? "nil"), maxLength: 32)
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.practiceActivity,
+                reason: "schema_version_mismatch",
+                detail: "Unsupported practice activity schema_version: \(rawVersion)",
+                extra: ["schema_version": rawVersion]
+            )
+            return
+        }
+        guard let rawEvents = envelope["events"] as? [[String: Any]], !rawEvents.isEmpty else {
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.practiceActivity,
+                reason: "invalid_or_empty_events",
+                detail: "Practice activity envelope missing non-empty events array"
+            )
+            return
+        }
+
+        let batchFallbackTraceId = Self.resolveTraceID(from: envelope["trace_id"])
+        if rawEvents.count > Self.maxPracticeActivityBatchSize {
+            let droppedCount = rawEvents.count - Self.maxPracticeActivityBatchSize
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.practiceActivity,
+                reason: "batch_truncated",
+                detail: "Truncated practice activity batch from \(rawEvents.count) to \(Self.maxPracticeActivityBatchSize) events",
+                traceId: batchFallbackTraceId,
+                extra: [
+                    "received_count": "\(rawEvents.count)",
+                    "max_batch_size": "\(Self.maxPracticeActivityBatchSize)",
+                    "dropped_count": "\(droppedCount)",
+                ]
+            )
+        }
 
         let fallbackURL = (webView?.url ?? currentURL)?.absoluteString ?? ""
         for event in rawEvents.prefix(Self.maxPracticeActivityBatchSize) {
+            let eventTraceId = Self.resolveTraceID(from: event["trace_id"], fallback: batchFallbackTraceId)
+            let eventTrace = ObsTraceContext(traceId: eventTraceId)
             let kind = (event["kind"] as? String)?.webLowerTrimmed ?? ""
-            guard !kind.isEmpty else { continue }
+            guard !kind.isEmpty else {
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.practiceActivity,
+                    reason: "missing_kind",
+                    detail: "Practice activity event missing kind",
+                    traceId: eventTraceId
+                )
+                continue
+            }
             let rawRouteURL = ((event["route_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackURL
-            guard Self.isAllowedPracticeActivityURL(rawRouteURL) else { continue }
+            guard Self.isAllowedPracticeActivityURL(rawRouteURL) else {
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.practiceActivity,
+                    reason: "disallowed_url",
+                    detail: "Practice activity event dropped for disallowed route URL",
+                    traceId: eventTraceId,
+                    extra: ["kind": ObsSanitizer.sanitizeText(kind, maxLength: 48)]
+                )
+                continue
+            }
 
             let safeRouteURL = ObsSanitizer.sanitizeURL(rawRouteURL)
             let skill = Self.normalizedActivitySkill((event["skill"] as? String) ?? "")
@@ -2016,13 +2141,23 @@ public final class KoolearnWebController: ObservableObject {
                     eventType: .webClick,
                     entityType: entityType,
                     entityId: resolvedEntityId,
+                    trace: eventTrace,
                     meta: meta,
                     ts: ts
                 )
 
             case "web_route":
                 let rawNext = ((payload["next_url"] as? String)?.webTrimmed).flatMap { $0.isEmpty ? nil : $0 } ?? rawRouteURL
-                guard Self.isAllowedPracticeActivityURL(rawNext) else { continue }
+                guard Self.isAllowedPracticeActivityURL(rawNext) else {
+                    recordBridgeDiscardTelemetry(
+                        channel: ScriptMessageName.practiceActivity,
+                        reason: "disallowed_next_url",
+                        detail: "web_route event dropped for disallowed next_url",
+                        traceId: eventTraceId,
+                        extra: ["kind": kind]
+                    )
+                    continue
+                }
                 let safeNext = ObsSanitizer.sanitizeURL(rawNext)
                 meta["next_url"] = safeNext
                 if let rawPrev = (payload["prev_url"] as? String)?.webTrimmed,
@@ -2036,11 +2171,12 @@ public final class KoolearnWebController: ObservableObject {
                     type: .webRoute,
                     entityType: entityType,
                     entityId: resolvedEntityId ?? safeNext,
-                    meta: meta,
+                    meta: ObsCompactJSON.mergingMeta(meta, trace: eventTrace),
                     ts: ts,
                     source: "koolearn_web",
                     surface: surface,
-                    controlId: "route_change"
+                    controlId: "route_change",
+                    traceId: eventTraceId
                 )
 
             case "web_input_commit":
@@ -2063,7 +2199,7 @@ public final class KoolearnWebController: ObservableObject {
                     previousText: prevValue,
                     contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
                     outcome: "committed",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                    metaJSON: Self.sanitizedActivityMetaJSON(ObsCompactJSON.mergingMeta(meta, trace: eventTrace) ?? meta)
                 ))
 
             case "web_option_select":
@@ -2086,7 +2222,7 @@ public final class KoolearnWebController: ObservableObject {
                     previousText: nil,
                     contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(value),
                     outcome: "selected",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                    metaJSON: Self.sanitizedActivityMetaJSON(ObsCompactJSON.mergingMeta(meta, trace: eventTrace) ?? meta)
                 ))
 
             case "web_draft_snapshot":
@@ -2114,7 +2250,7 @@ public final class KoolearnWebController: ObservableObject {
                     previousText: nil,
                     contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(essayText),
                     outcome: "captured",
-                    metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                    metaJSON: Self.sanitizedActivityMetaJSON(ObsCompactJSON.mergingMeta(meta, trace: eventTrace) ?? meta)
                 ))
 
             case "web_submit":
@@ -2140,15 +2276,17 @@ public final class KoolearnWebController: ObservableObject {
                 }
 
                 let submitEntityId = resolvedEntityId ?? (!questionCode.isEmpty ? questionCode : endpoint)
+                let tracedMeta = ObsCompactJSON.mergingMeta(meta, trace: eventTrace)
                 recorder.recordUIEvent(
                     type: .webSubmit,
                     entityType: entityType,
                     entityId: submitEntityId,
-                    meta: meta,
+                    meta: tracedMeta,
                     ts: ts,
                     source: "koolearn_web",
                     surface: surface,
-                    controlId: endpoint
+                    controlId: endpoint,
+                    traceId: eventTraceId
                 )
 
                 if !rawEssay.isEmpty || !rawAnswer.isEmpty {
@@ -2173,13 +2311,22 @@ public final class KoolearnWebController: ObservableObject {
                         previousText: nil,
                         contentHash: !jsHash.isEmpty ? jsHash : ObsSanitizer.sha256Hex(contentText),
                         outcome: outcome,
-                        metaJSON: Self.sanitizedActivityMetaJSON(meta)
+                        metaJSON: Self.sanitizedActivityMetaJSON(tracedMeta ?? meta)
                     ))
                 }
 
             case "web_audio":
                 let rawAction = (payload["action"] as? String)?.webLowerTrimmed ?? ""
-                guard let mappedAction = Self.mapWebAudioAction(rawAction) else { continue }
+                guard let mappedAction = Self.mapWebAudioAction(rawAction) else {
+                    recordBridgeDiscardTelemetry(
+                        channel: ScriptMessageName.practiceActivity,
+                        reason: "unmapped_audio_action",
+                        detail: "web_audio event dropped for unmapped action: \(ObsSanitizer.sanitizeText(rawAction, maxLength: 48))",
+                        traceId: eventTraceId,
+                        extra: ["kind": kind, "raw_action": ObsSanitizer.sanitizeText(rawAction, maxLength: 48)]
+                    )
+                    continue
+                }
                 let startSec = WebSharedJSON.doubleValue(payload["start_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
                 let endSec = WebSharedJSON.doubleValue(payload["end_sec"]).flatMap { ($0.isFinite && $0 >= 0) ? $0 : nil }
                 let durationSec = WebSharedJSON.doubleValue(payload["duration_sec"]).flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
@@ -2205,6 +2352,7 @@ public final class KoolearnWebController: ObservableObject {
                     toRate: rate,
                     trigger: rawAction,
                     endReason: endReason,
+                    trace: eventTrace,
                     meta: meta,
                     ts: ts
                 )
@@ -2228,7 +2376,56 @@ public final class KoolearnWebController: ObservableObject {
                     ))
                 }
 
+            case "bridge_error":
+                let rawStage = (payload["stage"] as? String)?.webTrimmed ?? "unknown"
+                let stage = ObsSanitizer.sanitizeText(rawStage.isEmpty ? "unknown" : rawStage, maxLength: 48)
+                let rawErrorName = (payload["error_name"] as? String)?.webTrimmed ?? "Error"
+                let errorName = ObsSanitizer.sanitizeText(rawErrorName.isEmpty ? "Error" : rawErrorName, maxLength: 48)
+                let message = ObsSanitizer.sanitizeText((payload["message"] as? String)?.webTrimmed ?? "", maxLength: 200)
+                let rateKey = "bridge_error|\(stage)"
+                guard let priorSuppressed = consumeBridgeTelemetryBudget(forKey: rateKey) else { continue }
+                var errorMeta: [String: String] = [
+                    "event": "bridge_error",
+                    "channel": ScriptMessageName.practiceActivity,
+                    "stage": stage,
+                    "error_name": errorName,
+                    "route_url": safeRouteURL,
+                    "trace_id": eventTraceId,
+                ]
+                if !message.isEmpty { errorMeta["message"] = message }
+                if priorSuppressed > 0 { errorMeta["suppressed_count"] = "\(priorSuppressed)" }
+                for key in [
+                    "js_errors", "total_js_errors", "dropped_overflow", "dropped_handler_missing",
+                    "dropped_retry_exhausted", "post_failures", "requeued_chunks", "suppressed_errors",
+                ] {
+                    if let val = WebSharedJSON.intValue(payload[key]), val > 0 {
+                        errorMeta[key] = "\(val)"
+                    }
+                }
+                let summaryMsg = message.isEmpty
+                    ? "Bridge error at stage \(stage) (\(errorName))"
+                    : "[\(stage)] \(errorName): \(message)"
+                Self.logger.warning(
+                    "Web bridge error (stage=\(stage, privacy: .public), trace_id=\(eventTraceId, privacy: .public)): \(summaryMsg, privacy: .public)"
+                )
+                recordWebHealthEvent(
+                    entityType: "bridge_error",
+                    entityId: stage,
+                    url: URL(string: rawRouteURL),
+                    meta: errorMeta,
+                    recentErrorCode: "bridge_error.\(stage)",
+                    recentErrorMessage: summaryMsg,
+                    traceId: eventTraceId
+                )
+
             default:
+                recordBridgeDiscardTelemetry(
+                    channel: ScriptMessageName.practiceActivity,
+                    reason: "unknown_kind",
+                    detail: "Practice activity event dropped for unknown kind: \(ObsSanitizer.sanitizeText(kind, maxLength: 64))",
+                    traceId: eventTraceId,
+                    extra: ["kind": ObsSanitizer.sanitizeText(kind, maxLength: 64)]
+                )
                 continue
             }
         }
@@ -2274,9 +2471,59 @@ public final class KoolearnWebController: ObservableObject {
         recorder.recordUIEvent(type: .practiceNav, entityType: "practice_route", entityId: entityId, meta: meta)
     }
 
+    private func consumeBridgeTelemetryBudget(forKey key: String) -> Int? {
+        let now = Date()
+        var state = bridgeDiscardTelemetryWindow[key] ?? (windowStart: now, count: 0, suppressed: 0)
+        if now.timeIntervalSince(state.windowStart) >= Self.bridgeDiscardRateLimitWindowSec {
+            state = (windowStart: now, count: 0, suppressed: 0)
+        }
+        if state.count >= Self.bridgeDiscardRateLimitMaxPerWindow {
+            state.suppressed += 1
+            bridgeDiscardTelemetryWindow[key] = state
+            return nil
+        }
+        let priorSuppressed = state.suppressed
+        state.count += 1
+        state.suppressed = 0
+        bridgeDiscardTelemetryWindow[key] = state
+        if bridgeDiscardTelemetryWindow.count > 64 {
+            bridgeDiscardTelemetryWindow = bridgeDiscardTelemetryWindow.filter {
+                now.timeIntervalSince($0.value.windowStart) < Self.bridgeDiscardRateLimitWindowSec
+            }
+        }
+        return priorSuppressed
+    }
+
+    private func recordBridgeDiscardTelemetry(
+        channel: String, reason: String, detail: String,
+        url: URL? = nil, traceId: String? = nil, extra: [String: String] = [:]
+    ) {
+        let safeChannel = ObsSanitizer.sanitizeText(channel, maxLength: 64)
+        let safeReason = ObsSanitizer.sanitizeText(reason, maxLength: 64)
+        guard let priorSuppressed = consumeBridgeTelemetryBudget(forKey: "\(safeChannel)|\(safeReason)") else { return }
+        let safeDetail = ObsSanitizer.sanitizeText(detail, maxLength: 180)
+        Self.logger.warning(
+            "Web bridge discard (channel=\(safeChannel, privacy: .public), reason=\(safeReason, privacy: .public)): \(safeDetail, privacy: .public)"
+        )
+        var meta = extra
+        meta["event"] = "bridge_discard"
+        meta["channel"] = safeChannel
+        meta["drop_reason"] = safeReason
+        if !safeDetail.isEmpty { meta["detail"] = safeDetail }
+        if priorSuppressed > 0 { meta["suppressed_count"] = "\(priorSuppressed)" }
+        recordWebHealthEvent(
+            entityType: "bridge_ipc",
+            entityId: safeReason,
+            url: url,
+            meta: meta,
+            traceId: traceId
+        )
+    }
+
     private func recordWebHealthEvent(
         entityType: String, entityId: String, url: URL? = nil, meta: [String: String] = [:],
-        recentErrorCode: String? = nil, recentErrorMessage: String? = nil
+        recentErrorCode: String? = nil, recentErrorMessage: String? = nil,
+        traceId: String? = nil
     ) {
         guard let recorder = observabilityRecorder else { return }
         var payload = meta
@@ -2288,7 +2535,10 @@ public final class KoolearnWebController: ObservableObject {
         if let resolvedURL, payload["url"] == nil {
             payload["url"] = ObsSanitizer.sanitizeURL(resolvedURL.absoluteString)
         }
-        recorder.recordUIEvent(type: .webHealth, entityType: entityType, entityId: entityId, meta: payload)
+        if let traceId, !traceId.isEmpty && payload["trace_id"] == nil {
+            payload["trace_id"] = traceId
+        }
+        recorder.recordUIEvent(type: .webHealth, entityType: entityType, entityId: entityId, meta: payload, traceId: traceId)
         if let recentErrorMessage, !recentErrorMessage.isEmpty {
             recorder.recordRecentError(
                 source: "web:\(entityType)", code: recentErrorCode ?? entityId, message: recentErrorMessage
@@ -2531,6 +2781,22 @@ public final class KoolearnWebController: ObservableObject {
         return raw.isEmpty ? nil : ObsSanitizer.sanitizeText(raw, maxLength: 96)
     }
 
+    private static func extractExplicitTraceID(from jsonString: String) -> String? {
+        let raw = extractQuotedJSONString(using: explicitTraceIDRegex, from: jsonString, maxPrefix: 1024)
+        return validatedTraceID(from: raw)
+    }
+
+    private static func extractIncomingAutoCaptureTraceID(from body: Any) -> String? {
+        if let str = body as? String {
+            return extractExplicitTraceID(from: str)
+        }
+        if let dict = body as? [String: Any] {
+            let fromTelemetry = (dict["bridge_telemetry"] as? [String: Any])?["trace_id"]
+            return validatedTraceID(from: fromTelemetry) ?? validatedTraceID(from: dict["trace_id"])
+        }
+        return nil
+    }
+
     private func handleAutoCaptureFailure(_ event: AutoCaptureFailureEvent) {
         let resolvedURL = URL(string: event.url) ?? currentURL
         let routeKey = Self.canonicalPrefetchRouteKey(for: resolvedURL)
@@ -2575,11 +2841,18 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func decodeAutoCaptureBody(
-        _ body: Any, runId: String, sourceUrl: String
+        _ body: Any, runId: String, sourceUrl: String, traceId: String? = nil
     ) -> (data: Data, fingerprint: String, attemptGroupID: String?)? {
         func fail(_ code: String, _ detail: String, fp: String = "", attemptGroupID: String? = nil, raw: String? = nil) -> (Data, String, String?)? {
             let anomalies = ObsCompactJSON.encode([CaptureQualityAnomaly(code: code, severity: "error", message: detail)])
             let resolvedGroup = resolveAttemptGroupID(explicit: attemptGroupID, for: URL(string: sourceUrl) ?? currentURL)
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.autoCapture,
+                reason: code,
+                detail: detail,
+                url: URL(string: sourceUrl) ?? currentURL,
+                traceId: traceId
+            )
             recordFailureRun(
                 runId: runId, sourceUrl: sourceUrl, fp: fp, outcome: .parseError,
                 code: code, detail: detail, anomaliesJSON: anomalies, metaJSON: nil,
@@ -2617,12 +2890,14 @@ public final class KoolearnWebController: ObservableObject {
         if let failureEvent = parseAutoCaptureFailureEvent(from: body) { return handleAutoCaptureFailure(failureEvent) }
         let runId = UUID().uuidString.lowercased()
         let fallbackSourceUrl = currentURL?.absoluteString ?? ""
-        let traceSpan = observabilityRecorder?.startTrace(
-            name: "auto_capture", kind: .captureStage, attributes: ["trigger": "auto_capture", "run_id": runId],
+        let parentTrace = Self.extractIncomingAutoCaptureTraceID(from: body).map { ObsTraceContext(traceId: $0) }
+        let traceSpan = observabilityRecorder?.startSpan(
+            name: "auto_capture", kind: .captureStage, parent: parentTrace,
+            attributes: ["trigger": "auto_capture", "run_id": runId],
             persistPerfSample: false
         )
         guard let (payloadData, explicitFingerprint, explicitAttemptGroupID) = decodeAutoCaptureBody(
-            body, runId: runId, sourceUrl: fallbackSourceUrl
+            body, runId: runId, sourceUrl: fallbackSourceUrl, traceId: traceSpan?.context.traceId
         ) else {
             _ = traceSpan?.end(status: .error, attributes: ["error_code": "ipc_decode_failed"])
             return
@@ -2939,8 +3214,22 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func handleMediaDiscoveredMessage(_ body: Any) {
-        guard let dict = WebSharedJSON.decodeDict(from: body),
-              let rawItems = dict["urls"] as? [[String: Any]], !rawItems.isEmpty else { return }
+        guard let dict = WebSharedJSON.decodeDict(from: body) else {
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.mediaDiscovered,
+                reason: "decode_failed",
+                detail: "Media discovered payload could not be decoded as a dictionary"
+            )
+            return
+        }
+        guard let rawItems = dict["urls"] as? [[String: Any]], !rawItems.isEmpty else {
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.mediaDiscovered,
+                reason: "missing_or_empty_urls",
+                detail: "Media discovered payload missing non-empty urls array"
+            )
+            return
+        }
         let sourceUrl = (dict["source_url"] as? String) ?? currentURL?.absoluteString ?? ""
         let items: [(url: String, kind: AttachmentKind)] = rawItems.compactMap { item in
             guard let url = item["url"] as? String, !url.webTrimmed.isEmpty else { return nil }
@@ -3133,7 +3422,14 @@ public final class KoolearnWebController: ObservableObject {
     }
 
     private func handleLoginStateMessage(_ body: Any) {
-        guard let dict = WebSharedJSON.decodeDict(from: body) else { return }
+        guard let dict = WebSharedJSON.decodeDict(from: body) else {
+            recordBridgeDiscardTelemetry(
+                channel: ScriptMessageName.loginState,
+                reason: "decode_failed",
+                detail: "Login state payload could not be decoded as a dictionary"
+            )
+            return
+        }
         let confidence = KoolearnLoginSignalConfidence(rawValue: (dict["confidence"] as? String) ?? "") ?? .none
         let source = dict["source"] as? String
         let reason = dict["reason"] as? String

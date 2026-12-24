@@ -909,3 +909,268 @@ class TestActivityBatchingFlushAndZeroRegression:
         # Activity captured both the click and the result fetch
         kinds = [e["kind"] for e in _all_events(with_activity)]
         assert "web_click" in kinds and "web_submit" in kinds
+
+
+class TestBridgeTraceCorrelationAndErrorTelemetry:
+    def test_route_scoped_trace_id_shared_across_activity_and_auto_capture_and_rotates(self) -> None:
+        import re
+
+        trace_re = re.compile(r"^tr_[0-9a-f]{16}$")
+        html = (
+            "<html><head><title>剑18 Test 1 阅读解析</title></head><body>"
+            '<h1>剑18 Test 1</h1><button id="qBtn" class="style_btn__1a">Review Q1</button>'
+            "</body></html>"
+        )
+        out = _run_activity(
+            page_url="https://liuxue.koolearn.com/ielts/read/result/?testResultId=7742",
+            html=html,
+            enable_activity=True,
+            enable_auto_capture=True,
+            actions=[
+                {"type": "click", "selector": "#qBtn"},
+                {
+                    "type": "fetch",
+                    "url": "/chuguoapi/ielts/question/getQuestionData?paperId=281",
+                    "responseBody": {"code": 0, "data": {"paperId": 281, "paperName": "剑18 Test 1"}},
+                },
+                {
+                    "type": "xhr",
+                    "url": "/chuguoapi/ielts/study/getTestResultInfoByResultId?testResultId=7742",
+                    "responseBody": {"code": 0, "data": {"testResultId": 7742, "paperName": "剑18 Test 1", "correctCount": 31}},
+                },
+                {"type": "advance", "ms": 1200},
+                {
+                    "type": "pushState",
+                    "url": "https://liuxue.koolearn.com/ielts/read/result/?testResultId=7743",
+                },
+                {"type": "click", "selector": "#qBtn"},
+                {"type": "advance", "ms": 2000},
+            ],
+        )
+        assert out["uncaughtErrors"] == []
+        assert len(out["autoCaptureCaptures"]) >= 1
+        cap_trace = out["autoCaptureCaptures"][0]["message"]["bridge_telemetry"].get("trace_id", "")
+        assert trace_re.match(cap_trace), f"Invalid capture trace_id: {cap_trace!r}"
+
+        clicks = _events_of_kind(out, "web_click")
+        assert len(clicks) == 2
+        assert clicks[0]["trace_id"] == cap_trace
+        assert trace_re.match(clicks[1]["trace_id"]), f"Invalid rotated trace_id: {clicks[1]['trace_id']!r}"
+        assert clicks[1]["trace_id"] != cap_trace
+
+    def test_bridge_error_flushes_before_route_reset_with_redaction_and_old_trace_id(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+const posts = [];
+const winListeners = new Map();
+let curHref = "https://liuxue.koolearn.com/ielts/read/answer/?id=4220";
+const win = {
+  location: { get href() { return curHref; }, set href(v) { curHref = v; } },
+  fetch: async () => ({ url: curHref, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+  XMLHttpRequest: function XHR() {},
+  history: {
+    pushState(_s, _t, u) { curHref = new URL(u, curHref).href; },
+    replaceState(_s, _t, u) { curHref = new URL(u, curHref).href; },
+  },
+  webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: (m) => posts.push(JSON.parse(JSON.stringify(m))) } } },
+  addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+  removeEventListener() {},
+  dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
+  document: { URL: curHref, readyState: "complete", title: "", querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+};
+win.XMLHttpRequest.prototype.open = function() {};
+win.XMLHttpRequest.prototype.send = function() {};
+win.self = win;
+win.top = win;
+const ctx = vm.createContext({
+  window: win, document: win.document, URL, URLSearchParams, TextEncoder, setTimeout, clearTimeout, console,
+});
+vm.runInContext(bridgeSrc, ctx);
+
+const traceBefore = win.__ieltsWorkbenchBridge.capture().bridge_telemetry.trace_id;
+// Trigger a bridge-related global error carrying a secret token.
+win.dispatchEvent({
+  type: "error",
+  filename: "KoolearnCaptureBridge.js",
+  message: "wrappedFetch failed token=SECRET_BRIDGE_TOK_99",
+  error: new Error("wrappedFetch failed token=SECRET_BRIDGE_TOK_99"),
+});
+// Transition route: must flush pending errors before resetRouteBridgeDiagnostics clears them.
+win.history.pushState({}, "", "/ielts/read/answer/?id=4221");
+const capAfter = win.__ieltsWorkbenchBridge.capture();
+process.stdout.write(JSON.stringify({
+  traceBefore,
+  traceAfter: capAfter.bridge_telemetry.trace_id,
+  recentAfter: capAfter.bridge_telemetry.recent_errors,
+  posts,
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+        assert out["traceBefore"].startswith("tr_") and len(out["traceBefore"]) == 19
+        assert out["traceAfter"].startswith("tr_") and len(out["traceAfter"]) == 19
+        assert out["traceBefore"] != out["traceAfter"]
+        assert out["recentAfter"] == []
+
+        all_evs = [ev for p in out["posts"] for ev in p.get("events", [])]
+        bridge_errs = [ev for ev in all_evs if ev.get("kind") == "bridge_error"]
+        assert len(bridge_errs) >= 1
+        assert bridge_errs[0]["trace_id"] == out["traceBefore"]
+        assert "SECRET_BRIDGE_TOK_99" not in json.dumps(bridge_errs)
+
+    def test_postmessage_retry_cap_queue_overflow_and_missing_handler_drop_counters(self) -> None:
+        node_bin = shutil.which("node")
+        assert node_bin is not None
+        probe = r"""
+const fs = require("fs");
+const vm = require("vm");
+const bridgeSrc = fs.readFileSync(process.argv[1], "utf8");
+
+function makeEnv(postMessageImpl) {
+  const timers = new Map();
+  let nextTid = 1;
+  let nowMs = 1796700000000;
+  const winListeners = new Map();
+  let curHref = "https://liuxue.koolearn.com/ielts/read/answer/?id=4220";
+  const makeBtn = (id) => ({
+    nodeType: 1, tagName: "BUTTON", id, className: "style_btn__abc",
+    textContent: id, isConnected: true, parentElement: null,
+    getAttribute: () => null, closest: function() { return this; },
+  });
+  const win = {
+    location: { get href() { return curHref; } },
+    fetch: async () => ({ url: curHref, status: 200, headers: { get: () => "application/json" }, clone: () => ({ text: async () => "{}" }) }),
+    XMLHttpRequest: function XHR() {},
+    history: { pushState() {}, replaceState() {} },
+    webkit: { messageHandlers: { ieltsWorkbenchPracticeActivity: { postMessage: postMessageImpl } } },
+    addEventListener(type, fn) { (winListeners.get(type) || winListeners.set(type, []).get(type)).push(fn); },
+    removeEventListener() {},
+    dispatchEvent(evt) { for (const fn of winListeners.get(evt.type) || []) fn(evt); },
+    document: { URL: curHref, readyState: "complete", title: "", querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+  };
+  win.XMLHttpRequest.prototype.open = function() {};
+  win.XMLHttpRequest.prototype.send = function() {};
+  win.self = win;
+  win.top = win;
+  const FakeDate = class extends Date { static now() { return nowMs; } };
+  const ctx = vm.createContext({
+    window: win, document: win.document, URL, URLSearchParams, TextEncoder, Date: FakeDate, console,
+    setTimeout(fn, delay) { const id = nextTid++; timers.set(id, { fn, due: nowMs + (delay || 0) }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+  });
+  vm.runInContext(bridgeSrc, ctx);
+  const click = (id) => { nowMs += 200; win.dispatchEvent({ type: "click", target: makeBtn(id), isTrusted: true }); };
+  const advance = (ms) => {
+    const target = nowMs + ms;
+    for (let guard = 0; guard < 100; guard += 1) {
+      let earliest = null;
+      for (const [id, t] of timers.entries()) {
+        if (t.due <= target && (!earliest || t.due < earliest.due)) earliest = { id, ...t };
+      }
+      if (!earliest) break;
+      timers.delete(earliest.id);
+      nowMs = earliest.due;
+      earliest.fn();
+    }
+    nowMs = target;
+  };
+  return { win, click, advance, activeTimerCount: () => timers.size };
+}
+
+// Case A: transient failure twice, then succeeds on retry #2 -> chunk delivered + drop stats reported.
+let attemptsA = 0;
+const deliveredA = [];
+const envA = makeEnv((msg) => {
+  attemptsA += 1;
+  if (attemptsA <= 2) throw new Error("transient_ipc_err");
+  deliveredA.push(JSON.parse(JSON.stringify(msg)));
+});
+envA.click("btn_a1");
+envA.advance(1600); // attempt 1 fails -> requeued (retry 1)
+envA.advance(1600); // attempt 2 fails -> requeued (retry 2)
+envA.advance(1600); // attempt 3 succeeds!
+
+// Case B: permanent failure -> stops after ACTIVITY_MAX_CHUNK_RETRIES (2 retries = 3 attempts), no infinite loop.
+let attemptsB = 0;
+const envB = makeEnv(() => { attemptsB += 1; throw new Error("permanent_ipc_err"); });
+envB.click("btn_b1");
+envB.advance(1600); // attempt 1
+envB.advance(1600); // attempt 2
+envB.advance(1600); // attempt 3 -> retry_exhausted!
+envB.advance(10000); // should NOT trigger any further attempts!
+const diagB = envB.win.__ieltsWorkbenchBridge.capture().bridge_telemetry.diagnostics;
+
+// Case C: overflow past 128 events while flush is in flight and postMessage fails, then recover -> dropped_overflow > 0 reported.
+let failC = true;
+let injectedBurstC = false;
+const deliveredC = [];
+let envC;
+envC = makeEnv((msg) => {
+  if (failC) {
+    if (!injectedBurstC) {
+      injectedBurstC = true;
+      for (let i = 0; i < 135; i += 1) envC.click(`btn_c_${i}`);
+    }
+    throw new Error("ipc_down");
+  }
+  deliveredC.push(JSON.parse(JSON.stringify(msg)));
+});
+envC.click("btn_c_seed");
+envC.advance(1600);
+const diagCOverflow = envC.win.__ieltsWorkbenchBridge.capture().bridge_telemetry.diagnostics;
+failC = false;
+envC.win.__ieltsWorkbenchBridge.flushPracticeActivity();
+
+// Case D: missing handler retains handler_missing drop counter.
+const envD = makeEnv(() => {});
+envD.click("btn_d1");
+envD.click("btn_d2");
+delete envD.win.webkit.messageHandlers.ieltsWorkbenchPracticeActivity;
+envD.win.__ieltsWorkbenchBridge.flushPracticeActivity();
+const diagD = envD.win.__ieltsWorkbenchBridge.capture().bridge_telemetry.diagnostics;
+
+process.stdout.write(JSON.stringify({
+  attemptsA,
+  deliveredA,
+  attemptsB,
+  activeTimersB: envB.activeTimerCount(),
+  diagB,
+  diagCOverflow,
+  deliveredC,
+  diagD,
+}));
+"""
+        res = subprocess.run([node_bin, "-e", probe, str(BRIDGE_JS)], capture_output=True, text=True, timeout=15.0)
+        assert res.returncode == 0, res.stderr
+        out = json.loads(res.stdout)
+
+        # Case A assertions
+        assert out["attemptsA"] == 3
+        evs_a = [ev for m in out["deliveredA"] for ev in m["events"]]
+        assert any(ev["kind"] == "web_click" and ev["target"]["id"] == "btn_a1" for ev in evs_a)
+        err_a = [ev for ev in evs_a if ev["kind"] == "bridge_error"]
+        assert len(err_a) >= 1
+        assert err_a[0]["payload"]["post_failures"] >= 2
+        assert err_a[0]["payload"]["requeued_chunks"] >= 2
+
+        # Case B assertions (bounded retry, zero infinite loop)
+        assert out["attemptsB"] == 3
+        assert out["activeTimersB"] == 0
+        assert out["diagB"]["dropped_retry_exhausted"] >= 1
+        assert out["diagB"]["post_failures"] == 3
+
+        # Case C assertions (overflow past 128 bounded & reported)
+        assert out["diagCOverflow"]["dropped_overflow"] > 0
+        evs_c = [ev for m in out["deliveredC"] for ev in m["events"]]
+        err_c = [ev for ev in evs_c if ev["kind"] == "bridge_error"]
+        assert any(ev["payload"]["dropped_overflow"] > 0 for ev in err_c)
+
+        # Case D assertions (missing handler retains drop count)
+        assert out["diagD"]["dropped_handler_missing"] >= 2
+
