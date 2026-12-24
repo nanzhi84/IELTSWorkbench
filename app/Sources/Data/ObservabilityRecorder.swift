@@ -640,6 +640,281 @@ public actor ObservabilityRecorder {
         recordPerfSample(kind: .disk, metricName: "db_wal_bytes", value: Double(result.wal_bytes_after), unit: "bytes")
     }
 
+    public nonisolated func recordBackupSnapshot(
+        result: DatabaseBackupSnapshotResult,
+        durationMs: Double,
+        busyRetries: Int = 0,
+        busyWaitMs: Double = 0,
+        skippedAttachments: Int = 0
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let safeBusyRetries = max(0, busyRetries)
+        let safeBusyWaitMs = busyWaitMs.isFinite && busyWaitMs >= 0 ? Self.roundMs(busyWaitMs) : 0
+        let safeSkipped = max(0, skippedAttachments)
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbBackupMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: [
+                "ok": "1",
+                "backup_size_bytes": "\(max(0, result.backup_size_bytes))",
+                "attachment_count": "\(max(0, result.attachment_count))",
+                "attachment_total_bytes": "\(max(0, result.attachment_total_bytes))",
+                "pruned_count": "\(result.pruned_old_backups.count)",
+                "busy_retries": "\(safeBusyRetries)",
+                "busy_wait_ms": String(format: "%.3f", safeBusyWaitMs),
+                "skipped_attachments": "\(safeSkipped)",
+            ]
+        )
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.dbBackupBytes,
+            value: Double(max(0, result.backup_size_bytes)),
+            unit: "bytes",
+            meta: [
+                "attachment_count": "\(max(0, result.attachment_count))",
+                "attachment_total_bytes": "\(max(0, result.attachment_total_bytes))",
+            ]
+        )
+    }
+
+    public nonisolated func recordBackupSnapshotFailure(
+        durationMs: Double,
+        busyRetries: Int = 0,
+        busyWaitMs: Double = 0,
+        errorMessage: String
+    ) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+        let safeBusyRetries = max(0, busyRetries)
+        let safeBusyWaitMs = busyWaitMs.isFinite && busyWaitMs >= 0 ? Self.roundMs(busyWaitMs) : 0
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbBackupMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: [
+                "ok": "0",
+                "busy_retries": "\(safeBusyRetries)",
+                "busy_wait_ms": String(format: "%.3f", safeBusyWaitMs),
+                "error": sanitized,
+            ]
+        )
+        recordRecentError(source: "database", code: "backup_failed", message: sanitized)
+    }
+
+    public nonisolated func recordBackupVerification(result: DatabaseBackupVerificationResult, durationMs: Double) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        var meta: [String: String] = [
+            "ok": result.ok ? "1" : "0",
+            "quick_check_ok": result.quick_check_ok ? "1" : "0",
+            "fk_violations": "\(max(0, result.foreign_key_violations))",
+            "user_version": "\(result.user_version)",
+            "table_count": "\(max(0, result.table_count))",
+            "missing_tables": "\(result.missing_tables.count)",
+            "manifest_present": result.manifest_present ? "1" : "0",
+            "manifest_valid": result.manifest_valid ? "1" : "0",
+            "skipped_attachments": "\(max(0, result.skipped_attachment_count ?? 0))",
+            "manifest_errors": "\(max(0, result.manifest_error_count ?? 0))",
+            "error_count": "\(result.errors.count)",
+        ]
+        if !result.ok, let firstError = result.errors.first {
+            let sanitized = ObsSanitizer.sanitizeText(firstError, maxLength: 256)
+            meta["error"] = sanitized
+            recordRecentError(source: "database", code: "backup_verify_failed", message: sanitized)
+        }
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbBackupVerifyMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: meta
+        )
+    }
+
+    public nonisolated func recordBackupVerificationFailure(durationMs: Double, errorMessage: String) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbBackupVerifyMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: ["ok": "0", "error": sanitized]
+        )
+        recordRecentError(source: "database", code: "backup_verify_failed", message: sanitized)
+    }
+
+    public nonisolated func recordAgyLint(report: AgyLintReport, durationMs: Double) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let totalRowsScanned = report.rows_scanned.values.reduce(0, +)
+        var meta: [String: String] = [
+            "ok": report.ok ? "1" : "0",
+            "error_count": "\(max(0, report.error_count))",
+            "warning_count": "\(max(0, report.warning_count))",
+            "issue_count": "\(report.issues.count)",
+            "tables_checked": "\(report.checked_tables.count)",
+            "rows_scanned": "\(max(0, totalRowsScanned))",
+        ]
+        if !report.ok, let firstIssue = report.issues.first {
+            let sanitized = ObsSanitizer.sanitizeText("\(firstIssue.table).\(firstIssue.field): \(firstIssue.message)", maxLength: 256)
+            meta["error"] = sanitized
+            recordRecentError(source: "database", code: "agy_lint_failed", message: sanitized)
+        }
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbAgyLintMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: meta
+        )
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbAgyLintIssues,
+            value: Double(report.issues.count),
+            unit: "count",
+            meta: [
+                "ok": report.ok ? "1" : "0",
+                "error_count": "\(max(0, report.error_count))",
+                "warning_count": "\(max(0, report.warning_count))",
+            ]
+        )
+    }
+
+    public nonisolated func recordAgyLintFailure(durationMs: Double, errorMessage: String) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbAgyLintMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: ["ok": "0", "error": sanitized]
+        )
+        recordRecentError(source: "database", code: "agy_lint_failed", message: sanitized)
+    }
+
+    public nonisolated func recordSchemaMigration(_ summary: DatabaseSchemaMigrationSummary) {
+        guard summary.duration_ms.isFinite, summary.duration_ms >= 0 else { return }
+        var meta: [String: String] = [
+            "from_version": "\(summary.from_version)",
+            "to_version": "\(summary.to_version)",
+            "ok": summary.ok ? "1" : "0",
+            "pre_backup_created": summary.pre_backup_created ? "1" : "0",
+            "v13_archived_practice_logs": "\(max(0, summary.v13_archived_practice_logs))",
+            "v13_archived_writing_submissions": "\(max(0, summary.v13_archived_writing_submissions))",
+            "v13_archived_speaking_sessions": "\(max(0, summary.v13_archived_speaking_sessions))",
+            "v13_merged_speaking_turns": "\(max(0, summary.v13_merged_speaking_turns))",
+            "v14_backfilled_audio_spans": "\(max(0, summary.v14_backfilled_audio_spans))",
+            "v14_backfilled_ui_traces": "\(max(0, summary.v14_backfilled_ui_traces))",
+            "v14_seeded_audio_takes": "\(max(0, summary.v14_seeded_audio_takes))",
+        ]
+        if let err = summary.error_message, !err.isEmpty {
+            let sanitized = ObsSanitizer.sanitizeText(err, maxLength: 256)
+            meta["error"] = sanitized
+            recordRecentError(source: "database", code: "schema_migration_failed", message: sanitized)
+        }
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.dbMigrationMs,
+            value: Self.roundMs(summary.duration_ms),
+            unit: "ms",
+            meta: meta
+        )
+    }
+
+    public nonisolated func recordRawCapturePrune(result: RawCapturePruneResult, durationMs: Double) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.rawCapturePruneMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: [
+                "ok": "1",
+                "pruned_count": "\(max(0, result.pruned_count))",
+                "reclaimed_bytes": "\(max(0, result.reclaimed_bytes))",
+                "preserved_anomalous_count": "\(max(0, result.preserved_anomalous_count))",
+                "kept_latest_clean_count": "\(max(0, result.kept_latest_clean_count))",
+            ]
+        )
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.rawCapturePruneReclaimedBytes,
+            value: Double(max(0, result.reclaimed_bytes)),
+            unit: "bytes",
+            meta: ["pruned_count": "\(max(0, result.pruned_count))"]
+        )
+    }
+
+    public nonisolated func recordRawCapturePruneFailure(durationMs: Double, errorMessage: String) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+        recordPerfSample(
+            kind: .database,
+            metricName: ObsPerfMetricName.rawCapturePruneMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: ["ok": "0", "error": sanitized]
+        )
+        recordRecentError(source: "database", code: "raw_capture_prune_failed", message: sanitized)
+    }
+
+    public nonisolated func recordStaleTempSweep(removedCount: Int, durationMs: Double) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.staleTempSweepMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: ["ok": "1", "removed_count": "\(max(0, removedCount))"]
+        )
+    }
+
+    public nonisolated func recordStaleTempSweepFailure(durationMs: Double, errorMessage: String) {
+        guard durationMs.isFinite, durationMs >= 0 else { return }
+        let sanitized = ObsSanitizer.sanitizeText(errorMessage, maxLength: 256)
+        recordPerfSample(
+            kind: .disk,
+            metricName: ObsPerfMetricName.staleTempSweepMs,
+            value: Self.roundMs(durationMs),
+            unit: "ms",
+            meta: ["ok": "0", "error": sanitized]
+        )
+        recordRecentError(source: "attachments", code: "stale_temp_sweep_failed", message: sanitized)
+    }
+
+    public nonisolated func recordMaintenanceEvent(_ event: DatabaseMaintenanceEvent) {
+        switch event {
+        case .backupSnapshot(let result, let durationMs, let busyRetries, let busyWaitMs, let skippedAttachments):
+            recordBackupSnapshot(
+                result: result,
+                durationMs: durationMs,
+                busyRetries: busyRetries,
+                busyWaitMs: busyWaitMs,
+                skippedAttachments: skippedAttachments
+            )
+        case .backupSnapshotFailure(let durationMs, let busyRetries, let busyWaitMs, let errorMessage):
+            recordBackupSnapshotFailure(
+                durationMs: durationMs,
+                busyRetries: busyRetries,
+                busyWaitMs: busyWaitMs,
+                errorMessage: errorMessage
+            )
+        case .backupVerification(let result, let durationMs):
+            recordBackupVerification(result: result, durationMs: durationMs)
+        case .backupVerificationFailure(let durationMs, let errorMessage):
+            recordBackupVerificationFailure(durationMs: durationMs, errorMessage: errorMessage)
+        case .agyLint(let report, let durationMs):
+            recordAgyLint(report: report, durationMs: durationMs)
+        case .agyLintFailure(let durationMs, let errorMessage):
+            recordAgyLintFailure(durationMs: durationMs, errorMessage: errorMessage)
+        case .schemaMigration(let summary):
+            recordSchemaMigration(summary)
+        }
+    }
+
     private static let selfHealthMetricNames: Set<String> = [
         ObsPerfMetricName.obsDroppedOverflow,
         ObsPerfMetricName.obsBackpressureCount,

@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 import SQLite3
 import XCTest
-import IELTSData
+@testable import IELTSData
 import IELTSWeb
 
 final class SystemHardeningTests: XCTestCase {
@@ -1995,5 +1995,354 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertFalse(vals.isEmpty)
         XCTAssertTrue(vals.allSatisfy { !$0 }, "metaProvider must run off the main thread, got: \(vals)")
         XCTAssertGreaterThanOrEqual(observer.fluidityStats().hang_count, 1)
+    }
+
+    private func fetchPerfSampleRows(
+        at dbPath: String,
+        sessionId: String
+    ) -> [(kind: String, metric: String, value: Double, unit: String, meta: [String: String])] {
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbPath, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let sql = "SELECT sample_kind, metric_name, value, unit, COALESCE(meta_json, '') FROM obs_perf_samples WHERE session_id = ? ORDER BY id ASC;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+        var rows: [(kind: String, metric: String, value: Double, unit: String, meta: [String: String])] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+            let metric = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+            let val = sqlite3_column_double(stmt, 2)
+            let unit = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
+            let rawMeta = sqlite3_column_text(stmt, 4).map { String(cString: $0) } ?? ""
+            var metaDict: [String: String] = [:]
+            if let data = rawMeta.data(using: .utf8),
+               let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                for (k, v) in parsed {
+                    metaDict[k] = "\(v)"
+                }
+            }
+            rows.append((kind, metric, val, unit, metaDict))
+        }
+        return rows
+    }
+
+    func testBackupVerifyAndAgyLintPersistPerfSamplesAndMetadata() async throws {
+        let dbURL = tempDir.appendingPathComponent("maintenance_telemetry_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-maint-telemetry"
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: sessionId,
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+
+        _ = try db.attachmentStore.saveAttachment(
+            data: Data("attachment-payload-for-telemetry".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+
+        let snap = try db.createBackupSnapshot(prefix: "telemetry-snap", keepCount: 5)
+        XCTAssertNotNil(snap.duration_ms)
+        XCTAssertEqual(snap.busy_retries, 0)
+        XCTAssertEqual(snap.skipped_attachment_count, 0)
+        XCTAssertEqual(snap.manifest_error_count, 0)
+
+        let verify = try db.verifyBackupSnapshot(at: snap.backup_path)
+        XCTAssertTrue(verify.ok)
+        XCTAssertNotNil(verify.duration_ms)
+        XCTAssertEqual(verify.skipped_attachment_count, 0)
+        XCTAssertEqual(verify.manifest_error_count, 0)
+
+        let lint = try db.runAgyLint()
+        XCTAssertTrue(lint.ok)
+        XCTAssertNotNil(lint.duration_ms)
+
+        _ = await recorder.flushNow()
+
+        let rows = fetchPerfSampleRows(at: dbURL.path, sessionId: sessionId)
+        let backupMs = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbBackupMs })
+        XCTAssertEqual(backupMs.kind, ObsPerfSampleKind.database.rawValue)
+        XCTAssertEqual(backupMs.unit, "ms")
+        XCTAssertEqual(backupMs.meta["ok"], "1")
+        XCTAssertEqual(backupMs.meta["attachment_count"], "1")
+        XCTAssertEqual(backupMs.meta["busy_retries"], "0")
+        XCTAssertEqual(backupMs.meta["skipped_attachments"], "0")
+
+        let backupBytes = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbBackupBytes })
+        XCTAssertEqual(backupBytes.kind, ObsPerfSampleKind.disk.rawValue)
+        XCTAssertEqual(backupBytes.unit, "bytes")
+        XCTAssertEqual(backupBytes.value, Double(snap.backup_size_bytes))
+
+        let verifyMs = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbBackupVerifyMs })
+        XCTAssertEqual(verifyMs.kind, ObsPerfSampleKind.database.rawValue)
+        XCTAssertEqual(verifyMs.meta["ok"], "1")
+        XCTAssertEqual(verifyMs.meta["manifest_valid"], "1")
+
+        let lintMs = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbAgyLintMs })
+        XCTAssertEqual(lintMs.kind, ObsPerfSampleKind.database.rawValue)
+        XCTAssertEqual(lintMs.meta["ok"], "1")
+        XCTAssertEqual(lintMs.meta["tables_checked"], "7")
+
+        let lintIssues = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbAgyLintIssues })
+        XCTAssertEqual(lintIssues.unit, "count")
+        XCTAssertEqual(lintIssues.value, 0)
+    }
+
+    func testRunOnlineSQLiteBackupBusyRetriesRecordContentionMetrics() async throws {
+        let dbURL = tempDir.appendingPathComponent("backup_busy_retry_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-backup-busy"
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: sessionId,
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+
+        let destPath = tempDir.appendingPathComponent("busy_dest.db").path
+        var simulatedSteps = [SQLITE_BUSY, SQLITE_LOCKED, SQLITE_BUSY]
+        var recordedSleeps = 0
+
+        let stats: DatabaseManager.OnlineSQLiteBackupStats = try db.performRead { conn in
+            try DatabaseManager.runOnlineSQLiteBackup(
+                from: conn.handle,
+                toPath: destPath,
+                onBusyRetry: { rc, attempt, context in
+                    db.recordBusyRetry(rc: rc, attempt: attempt, context: context)
+                },
+                stepBackup: { backup, pages in
+                    if !simulatedSteps.isEmpty {
+                        return simulatedSteps.removeFirst()
+                    }
+                    return sqlite3_backup_step(backup, pages)
+                },
+                sleepMicros: { _ in
+                    recordedSleeps += 1
+                    usleep(100)
+                }
+            )
+        }
+
+        XCTAssertEqual(stats.busyRetries, 3)
+        XCTAssertEqual(recordedSleeps, 3)
+        XCTAssertGreaterThanOrEqual(stats.busyWaitMs, 0)
+        XCTAssertGreaterThanOrEqual(db.runtimeMetrics().busy_retry_count, 3)
+
+        _ = await recorder.flushNow()
+        let rows = fetchPerfSampleRows(at: dbURL.path, sessionId: sessionId)
+        let busyRows = rows.filter { $0.metric == ObsPerfMetricName.dbBusyRetries }
+        XCTAssertEqual(busyRows.count, 3)
+        XCTAssertEqual(busyRows[0].meta["rc"], "\(SQLITE_BUSY)")
+        XCTAssertEqual(busyRows[0].meta["op"], "sqlite3_backup_step")
+        XCTAssertEqual(busyRows[1].meta["rc"], "\(SQLITE_LOCKED)")
+        XCTAssertEqual(busyRows[2].meta["attempt"], "3")
+    }
+
+    func testBuildAttachmentsManifestHandlesUnreadableFilesAndVerifyRejectsInvalidDigests() throws {
+        let dbURL = tempDir.appendingPathComponent("manifest_hardening_test.db")
+        let db = try DatabaseManager(path: dbURL.path)
+
+        let goodRelPath = try db.attachmentStore.saveAttachment(
+            data: Data("good-attachment-content".utf8),
+            kind: .audio,
+            preferredExtension: "mp3"
+        )
+        XCTAssertFalse(goodRelPath.isEmpty)
+
+        // Create an unreadable file in the attachments directory.
+        let unreadableURL = db.attachmentStore.attachmentsDirectoryURL.appendingPathComponent("unreadable_audio.mp3")
+        try Data("secret-unreadable-bytes".utf8).write(to: unreadableURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadableURL.path)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadableURL.path)
+        }
+
+        // Verify sha256Hex throws on unreadable file instead of returning empty string.
+        XCTAssertThrowsError(try DatabaseManager.sha256Hex(ofFileAt: unreadableURL))
+
+        final class ErrorCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [(code: String, message: String)] = []
+            func append(_ code: String, _ message: String) {
+                lock.lock(); items.append((code, message)); lock.unlock()
+            }
+            func all() -> [(code: String, message: String)] {
+                lock.lock(); defer { lock.unlock() }; return items
+            }
+        }
+        let collector = ErrorCollector()
+        db.onDatabaseError = { code, message in
+            collector.append(code, message)
+        }
+
+        let snap = try db.createBackupSnapshot(prefix: "unreadable-test", keepCount: 5)
+        XCTAssertEqual(snap.attachment_count, 1, "Only the readable attachment must be included")
+        XCTAssertEqual(snap.skipped_attachment_count, 1, "Unreadable attachment must be counted as skipped")
+        XCTAssertEqual(snap.manifest_error_count, 1)
+
+        let recordedErrors = collector.all()
+        XCTAssertTrue(
+            recordedErrors.contains { $0.code == "attachment_manifest_hash_failed" || $0.code == "attachment_manifest_stat_failed" },
+            "Expected onDatabaseError to fire for unreadable attachment, got: \(recordedErrors)"
+        )
+
+        let manifestData = try Data(contentsOf: URL(fileURLWithPath: snap.manifest_path))
+        let decodedManifest = try JSONDecoder().decode(AttachmentBackupManifest.self, from: manifestData)
+        XCTAssertEqual(decodedManifest.skipped_file_count, 1)
+        XCTAssertEqual(decodedManifest.entries.count, 1)
+        XCTAssertTrue(decodedManifest.entries.allSatisfy { DatabaseManager.isValidSHA256Hex($0.sha256) })
+
+        // Verification must reject a manifest with skipped unreadable attachments.
+        let skippedVerify = try DatabaseManager.verifyBackupSnapshot(at: snap.backup_path)
+        XCTAssertFalse(skippedVerify.manifest_valid)
+        XCTAssertFalse(skippedVerify.ok)
+        XCTAssertEqual(skippedVerify.skipped_attachment_count, 1)
+        XCTAssertGreaterThanOrEqual(skippedVerify.manifest_error_count ?? 0, 1)
+
+        // Now test empty and truncated SHA-256 digests in the manifest.
+        for badDigest in ["", "deadbeef", String(repeating: "A", count: 64), String(repeating: "g", count: 64)] {
+            let tampered = AttachmentBackupManifest(
+                created_at: decodedManifest.created_at,
+                database_path: decodedManifest.database_path,
+                backup_path: decodedManifest.backup_path,
+                attachments_root: decodedManifest.attachments_root,
+                file_count: 1,
+                total_bytes: decodedManifest.entries[0].size_bytes,
+                entries: [
+                    AttachmentManifestEntry(
+                        relative_path: decodedManifest.entries[0].relative_path,
+                        size_bytes: decodedManifest.entries[0].size_bytes,
+                        mtime_iso: decodedManifest.entries[0].mtime_iso,
+                        sha256: badDigest
+                    )
+                ],
+                skipped_file_count: 0,
+                skipped_files: nil
+            )
+            let tamperedData = try JSONEncoder().encode(tampered)
+            try tamperedData.write(to: URL(fileURLWithPath: snap.manifest_path), options: [.atomic])
+
+            let badVerify = try DatabaseManager.verifyBackupSnapshot(at: snap.backup_path)
+            XCTAssertFalse(badVerify.manifest_valid, "Digest '\(badDigest)' must fail manifest_valid")
+            XCTAssertFalse(badVerify.ok, "Digest '\(badDigest)' must fail verification ok")
+            XCTAssertGreaterThanOrEqual(badVerify.manifest_error_count ?? 0, 1)
+        }
+    }
+
+    func testV12ToV14MigrationBuffersAndFlushesSummaryOnRecorderAttach() async throws {
+        let dbURL = tempDir.appendingPathComponent("v12_migration_telemetry.db")
+        do {
+            _ = try DatabaseManager(path: dbURL.path)
+        }
+
+        // Seed duplicate active rows (v13 archiving) and v14 backfill candidates, then downgrade user_version to 1200.
+        try executeRawSQL(
+            at: dbURL.path,
+            sql: """
+            DROP INDEX IF EXISTS idx_logs_active_canonical;
+            DROP INDEX IF EXISTS idx_writing_active_canonical;
+            DROP INDEX IF EXISTS idx_speaking_active_canonical;
+            DROP INDEX IF EXISTS idx_sturns_session_qkey_uniq;
+
+            INSERT INTO practice_logs (practiced_date, skill, test_name, raw_score, band_score, attempt_status)
+            VALUES ('2026-11-01', 'listening', '剑18 Test 1', 30, 7.0, 'active'),
+                   ('2026-11-02', 'listening', '剑18 Test 1', 32, 7.5, 'active');
+
+            INSERT INTO writing_submissions (practiced_date, task_type, test_name, prompt_text, essay_text, word_count, attempt_status)
+            VALUES ('2026-11-01', 'task2', '剑18 Test 1 Task 2', 'Prompt', 'Short essay', 2, 'active'),
+                   ('2026-11-02', 'task2', '剑18 Test 1 Task 2', 'Prompt', 'Longer essay body text', 4, 'active');
+
+            INSERT INTO speaking_sessions (practiced_date, topic_title, part_scope, status, attempt_status)
+            VALUES ('2026-11-01', 'Hometown', 'part1', 'recorded', 'active'),
+                   ('2026-11-02', 'Hometown', 'part1', 'graded', 'active');
+
+            INSERT INTO speaking_turns (session_id, part, turn_order, source_question_key, examiner_question, user_audio_local_path, user_transcript)
+            VALUES (2, 1, 1, 'q1', 'Where are you from?', 'attachments/audio/turn1.m4a', 'I am from Nanjing.');
+
+            INSERT INTO obs_audio_play_spans (session_id, ts, log_id, part_index, start_sec, end_sec, trigger, skill, entity_type, entity_id)
+            VALUES ('legacy-sess', '2026-11-01T00:00:00.000Z', 2, 1, 0, 10, 'speaking:play', 'listening', 'practice_log', 0);
+
+            INSERT INTO obs_ui_events (session_id, ts, event_type, meta_json, trace_id)
+            VALUES ('legacy-sess', '2026-11-01T00:00:00.000Z', 'tab_switch', '{"trace_id":"tr_legacy_mig_1"}', NULL);
+
+            PRAGMA user_version = 1200;
+            """
+        )
+
+        // Reopen DB: migration runs BEFORE ObservabilityRecorder attaches, so summary must be buffered.
+        let migratedDB = try DatabaseManager(path: dbURL.path)
+        XCTAssertEqual(try migratedDB.fetchDatabaseHealth().user_version, 1400)
+
+        let sessionId = "sess-v12-to-v14-mig"
+        let recorder = ObservabilityRecorder(
+            database: migratedDB,
+            sessionId: sessionId,
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+        _ = await recorder.flushNow()
+
+        let rows = fetchPerfSampleRows(at: dbURL.path, sessionId: sessionId)
+        let migSample = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.dbMigrationMs })
+        XCTAssertEqual(migSample.kind, ObsPerfSampleKind.database.rawValue)
+        XCTAssertEqual(migSample.unit, "ms")
+        XCTAssertEqual(migSample.meta["from_version"], "1200")
+        XCTAssertEqual(migSample.meta["to_version"], "1400")
+        XCTAssertEqual(migSample.meta["ok"], "1")
+        XCTAssertEqual(migSample.meta["pre_backup_created"], "1")
+        XCTAssertEqual(migSample.meta["v13_archived_practice_logs"], "1")
+        XCTAssertEqual(migSample.meta["v13_archived_writing_submissions"], "1")
+        XCTAssertEqual(migSample.meta["v13_archived_speaking_sessions"], "1")
+        XCTAssertEqual(migSample.meta["v14_backfilled_audio_spans"], "1")
+        XCTAssertEqual(migSample.meta["v14_backfilled_ui_traces"], "1")
+        XCTAssertEqual(migSample.meta["v14_seeded_audio_takes"], "1")
+    }
+
+    func testObservabilityRecorderRawCapturePruneAndStaleTempSweepTelemetry() async throws {
+        let dbURL = tempDir.appendingPathComponent("raw_prune_telemetry.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-raw-prune"
+        let recorder = ObservabilityRecorder(
+            database: db,
+            sessionId: sessionId,
+            flushBatchSize: 100,
+            flushIntervalSeconds: 60.0
+        )
+
+        let pruneResult = RawCapturePruneResult(
+            pruned_count: 4,
+            reclaimed_bytes: 8192,
+            preserved_anomalous_count: 1,
+            kept_latest_clean_count: 20
+        )
+        recorder.recordRawCapturePrune(result: pruneResult, durationMs: 12.345)
+        recorder.recordRawCapturePruneFailure(durationMs: 3.5, errorMessage: "database locked for user@example.com")
+        recorder.recordStaleTempSweep(removedCount: 2, durationMs: 1.25)
+        _ = await recorder.flushNow()
+
+        let rows = fetchPerfSampleRows(at: dbURL.path, sessionId: sessionId)
+        let pruneOk = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.rawCapturePruneMs && $0.meta["ok"] == "1" })
+        XCTAssertEqual(pruneOk.value, 12.345, accuracy: 0.001)
+        XCTAssertEqual(pruneOk.meta["pruned_count"], "4")
+        XCTAssertEqual(pruneOk.meta["reclaimed_bytes"], "8192")
+
+        let reclaimed = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.rawCapturePruneReclaimedBytes })
+        XCTAssertEqual(reclaimed.kind, ObsPerfSampleKind.disk.rawValue)
+        XCTAssertEqual(reclaimed.value, 8192)
+
+        let pruneFail = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.rawCapturePruneMs && $0.meta["ok"] == "0" })
+        XCTAssertTrue(pruneFail.meta["error"]?.contains("[REDACTED_EMAIL]") == true)
+        XCTAssertFalse(pruneFail.meta["error"]?.contains("user@example.com") == true)
+
+        let sweep = try XCTUnwrap(rows.first { $0.metric == ObsPerfMetricName.staleTempSweepMs })
+        XCTAssertEqual(sweep.meta["removed_count"], "2")
+
+        let recentErrors = recorder.recentErrorEvents(limit: 10)
+        XCTAssertTrue(recentErrors.contains { $0.code == "raw_capture_prune_failed" })
     }
 }

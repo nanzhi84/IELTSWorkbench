@@ -19,6 +19,30 @@ public struct AttachmentBackupManifest: Codable, Equatable, Hashable, Sendable {
     public let file_count: Int
     public let total_bytes: Int64
     public let entries: [AttachmentManifestEntry]
+    public let skipped_file_count: Int?
+    public let skipped_files: [String]?
+
+    public init(
+        created_at: String,
+        database_path: String,
+        backup_path: String,
+        attachments_root: String,
+        file_count: Int,
+        total_bytes: Int64,
+        entries: [AttachmentManifestEntry],
+        skipped_file_count: Int? = nil,
+        skipped_files: [String]? = nil
+    ) {
+        self.created_at = created_at
+        self.database_path = database_path
+        self.backup_path = backup_path
+        self.attachments_root = attachments_root
+        self.file_count = file_count
+        self.total_bytes = total_bytes
+        self.entries = entries
+        self.skipped_file_count = skipped_file_count
+        self.skipped_files = skipped_files
+    }
 }
 
 public struct DatabaseBackupSnapshotResult: Codable, Equatable, Hashable, Sendable {
@@ -30,6 +54,41 @@ public struct DatabaseBackupSnapshotResult: Codable, Equatable, Hashable, Sendab
     public let attachment_total_bytes: Int64
     public let pruned_old_backups: [String]
     public let created_at: String
+    public let duration_ms: Double?
+    public let busy_retries: Int?
+    public let busy_wait_ms: Double?
+    public let skipped_attachment_count: Int?
+    public let manifest_error_count: Int?
+
+    public init(
+        source_database_path: String,
+        backup_path: String,
+        manifest_path: String,
+        backup_size_bytes: Int64,
+        attachment_count: Int,
+        attachment_total_bytes: Int64,
+        pruned_old_backups: [String],
+        created_at: String,
+        duration_ms: Double? = nil,
+        busy_retries: Int? = nil,
+        busy_wait_ms: Double? = nil,
+        skipped_attachment_count: Int? = nil,
+        manifest_error_count: Int? = nil
+    ) {
+        self.source_database_path = source_database_path
+        self.backup_path = backup_path
+        self.manifest_path = manifest_path
+        self.backup_size_bytes = backup_size_bytes
+        self.attachment_count = attachment_count
+        self.attachment_total_bytes = attachment_total_bytes
+        self.pruned_old_backups = pruned_old_backups
+        self.created_at = created_at
+        self.duration_ms = duration_ms
+        self.busy_retries = busy_retries
+        self.busy_wait_ms = busy_wait_ms
+        self.skipped_attachment_count = skipped_attachment_count
+        self.manifest_error_count = manifest_error_count
+    }
 }
 
 public struct DatabaseBackupVerificationResult: Codable, Equatable, Hashable, Sendable {
@@ -45,6 +104,43 @@ public struct DatabaseBackupVerificationResult: Codable, Equatable, Hashable, Se
     public let manifest_present: Bool
     public let manifest_valid: Bool
     public let errors: [String]
+    public let duration_ms: Double?
+    public let skipped_attachment_count: Int?
+    public let manifest_error_count: Int?
+
+    public init(
+        backup_path: String,
+        ok: Bool,
+        quick_check_ok: Bool,
+        quick_check_messages: [String],
+        foreign_key_violations: Int,
+        user_version: Int64,
+        schema_version: String?,
+        table_count: Int,
+        missing_tables: [String],
+        manifest_present: Bool,
+        manifest_valid: Bool,
+        errors: [String],
+        duration_ms: Double? = nil,
+        skipped_attachment_count: Int? = nil,
+        manifest_error_count: Int? = nil
+    ) {
+        self.backup_path = backup_path
+        self.ok = ok
+        self.quick_check_ok = quick_check_ok
+        self.quick_check_messages = quick_check_messages
+        self.foreign_key_violations = foreign_key_violations
+        self.user_version = user_version
+        self.schema_version = schema_version
+        self.table_count = table_count
+        self.missing_tables = missing_tables
+        self.manifest_present = manifest_present
+        self.manifest_valid = manifest_valid
+        self.errors = errors
+        self.duration_ms = duration_ms
+        self.skipped_attachment_count = skipped_attachment_count
+        self.manifest_error_count = manifest_error_count
+    }
 }
 
 public struct AgyLintIssue: Codable, Equatable, Hashable, Sendable {
@@ -64,6 +160,27 @@ public struct AgyLintReport: Codable, Equatable, Hashable, Sendable {
     public let checked_tables: [String]
     public let rows_scanned: [String: Int]
     public let issues: [AgyLintIssue]
+    public let duration_ms: Double?
+
+    public init(
+        database_path: String,
+        ok: Bool,
+        error_count: Int,
+        warning_count: Int,
+        checked_tables: [String],
+        rows_scanned: [String: Int],
+        issues: [AgyLintIssue],
+        duration_ms: Double? = nil
+    ) {
+        self.database_path = database_path
+        self.ok = ok
+        self.error_count = error_count
+        self.warning_count = warning_count
+        self.checked_tables = checked_tables
+        self.rows_scanned = rows_scanned
+        self.issues = issues
+        self.duration_ms = duration_ms
+    }
 }
 
 extension DatabaseManager {
@@ -111,94 +228,162 @@ extension DatabaseManager {
         }
     }
 
+    internal struct OnlineSQLiteBackupStats: Equatable, Sendable {
+        let busyRetries: Int
+        let busyWaitMs: Double
+    }
+
+    public static func isValidSHA256Hex(_ value: String) -> Bool {
+        let utf8 = value.utf8
+        guard utf8.count == 64 else { return false }
+        for b in utf8 {
+            let isDigit = b >= 0x30 && b <= 0x39
+            let isLowerHex = b >= 0x61 && b <= 0x66
+            if !isDigit && !isLowerHex { return false }
+        }
+        return true
+    }
+
     internal func createBackupSnapshotUnlocked(
         from srcConn: SQLiteConnection,
         toDirectory: String? = nil,
         prefix: String = "ielts-backup",
         keepCount: Int = 7
     ) throws -> DatabaseBackupSnapshotResult {
-        let fm = FileManager.default
-        let cleanPrefix = Self.sanitizeBackupPrefix(prefix)
-        let dbParentURL = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
-        let backupDirURL: URL = {
-            if let custom = DataDomainUtil.nonEmpty(toDirectory) {
-                return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        var observedBusyRetries = 0
+        var backupStats = OnlineSQLiteBackupStats(busyRetries: 0, busyWaitMs: 0)
+
+        do {
+            let fm = FileManager.default
+            let cleanPrefix = Self.sanitizeBackupPrefix(prefix)
+            let dbParentURL = URL(fileURLWithPath: databasePath).standardizedFileURL.deletingLastPathComponent()
+            let backupDirURL: URL = {
+                if let custom = DataDomainUtil.nonEmpty(toDirectory) {
+                    return URL(fileURLWithPath: (custom as NSString).expandingTildeInPath, isDirectory: true).standardizedFileURL
+                }
+                return dbParentURL.appendingPathComponent("backups", isDirectory: true)
+            }()
+            try fm.createDirectory(at: backupDirURL, withIntermediateDirectories: true)
+
+            let now = Date()
+            let createdAtISO = ObsTimestamp.formatISO8601(now)
+            let tsTag = Self.backupFilenameTimestamp(for: now)
+            var finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag).db", isDirectory: false)
+            var suffixIdx = 1
+            while fm.fileExists(atPath: finalURL.path) {
+                finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag)-\(suffixIdx).db", isDirectory: false)
+                suffixIdx += 1
             }
-            return dbParentURL.appendingPathComponent("backups", isDirectory: true)
-        }()
-        try fm.createDirectory(at: backupDirURL, withIntermediateDirectories: true)
 
-        let now = Date()
-        let createdAtISO = ObsTimestamp.formatISO8601(now)
-        let tsTag = Self.backupFilenameTimestamp(for: now)
-        var finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag).db", isDirectory: false)
-        var suffixIdx = 1
-        while fm.fileExists(atPath: finalURL.path) {
-            finalURL = backupDirURL.appendingPathComponent("\(cleanPrefix)-\(tsTag)-\(suffixIdx).db", isDirectory: false)
-            suffixIdx += 1
-        }
+            let tmpURL = backupDirURL.appendingPathComponent(".\(finalURL.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp", isDirectory: false)
+            defer {
+                try? fm.removeItem(at: tmpURL)
+                try? fm.removeItem(atPath: tmpURL.path + "-wal")
+                try? fm.removeItem(atPath: tmpURL.path + "-shm")
+            }
 
-        let tmpURL = backupDirURL.appendingPathComponent(".\(finalURL.lastPathComponent).\(getpid()).\(UUID().uuidString.prefix(8)).tmp", isDirectory: false)
-        defer {
-            try? fm.removeItem(at: tmpURL)
-            try? fm.removeItem(atPath: tmpURL.path + "-wal")
-            try? fm.removeItem(atPath: tmpURL.path + "-shm")
-        }
+            backupStats = try Self.runOnlineSQLiteBackup(from: srcConn.handle, toPath: tmpURL.path) { rc, attempt, context in
+                observedBusyRetries = attempt
+                self.recordBusyRetry(rc: rc, attempt: attempt, context: context)
+            }
+            if rename(tmpURL.path, finalURL.path) != 0 {
+                let err = errno
+                throw DatabaseError.backupFailed(
+                    path: finalURL.path,
+                    message: "Atomic rename into backup path failed (errno=\(err): \(String(cString: strerror(err))))."
+                )
+            }
 
-        try Self.runOnlineSQLiteBackup(from: srcConn.handle, toPath: tmpURL.path)
-        if rename(tmpURL.path, finalURL.path) != 0 {
-            let err = errno
-            throw DatabaseError.backupFailed(
-                path: finalURL.path,
-                message: "Atomic rename into backup path failed (errno=\(err): \(String(cString: strerror(err))))."
+            let manifest = Self.buildAttachmentsManifest(
+                createdAt: createdAtISO,
+                databasePath: databasePath,
+                backupPath: finalURL.path,
+                dbParentURL: dbParentURL,
+                attachmentsRootURL: attachmentStore.attachmentsDirectoryURL
+            ) { code, message in
+                self.notifyDatabaseErrorCallback(code: code, message: message)
+            }
+            let manifestPath = Self.attachmentsManifestPath(forBackup: finalURL.path)
+            let manifestTmpPath = manifestPath + ".\(getpid()).tmp"
+            defer { try? fm.removeItem(atPath: manifestTmpPath) }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+            let manifestData = try encoder.encode(manifest)
+            try manifestData.write(to: URL(fileURLWithPath: manifestTmpPath), options: [.atomic])
+            if rename(manifestTmpPath, manifestPath) != 0 {
+                let err = errno
+                throw DatabaseError.backupFailed(
+                    path: manifestPath,
+                    message: "Atomic rename for attachments manifest failed (errno=\(err): \(String(cString: strerror(err))))."
+                )
+            }
+
+            var backupStat = Darwin.stat()
+            let backupBytes: Int64 = stat(finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
+            let pruned = Self.pruneOldBackups(in: backupDirURL, prefix: cleanPrefix, keepCount: keepCount) { code, message in
+                self.notifyDatabaseErrorCallback(code: code, message: message)
+            }
+
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            let roundedMs = (elapsedMs * 1000.0).rounded() / 1000.0
+            let skippedCount = manifest.skipped_file_count ?? 0
+            let result = DatabaseBackupSnapshotResult(
+                source_database_path: databasePath,
+                backup_path: finalURL.path,
+                manifest_path: manifestPath,
+                backup_size_bytes: backupBytes,
+                attachment_count: manifest.file_count,
+                attachment_total_bytes: manifest.total_bytes,
+                pruned_old_backups: pruned,
+                created_at: createdAtISO,
+                duration_ms: roundedMs,
+                busy_retries: backupStats.busyRetries,
+                busy_wait_ms: backupStats.busyWaitMs,
+                skipped_attachment_count: skippedCount,
+                manifest_error_count: skippedCount
             )
+            emitMaintenanceEvent(.backupSnapshot(
+                result: result,
+                durationMs: elapsedMs,
+                busyRetries: backupStats.busyRetries,
+                busyWaitMs: backupStats.busyWaitMs,
+                skippedAttachments: skippedCount
+            ))
+            return result
+        } catch {
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            emitMaintenanceEvent(.backupSnapshotFailure(
+                durationMs: elapsedMs,
+                busyRetries: max(observedBusyRetries, backupStats.busyRetries),
+                busyWaitMs: backupStats.busyWaitMs,
+                errorMessage: error.localizedDescription
+            ))
+            throw error
         }
-
-        let manifest = Self.buildAttachmentsManifest(
-            createdAt: createdAtISO,
-            databasePath: databasePath,
-            backupPath: finalURL.path,
-            dbParentURL: dbParentURL,
-            attachmentsRootURL: attachmentStore.attachmentsDirectoryURL
-        )
-        let manifestPath = Self.attachmentsManifestPath(forBackup: finalURL.path)
-        let manifestTmpPath = manifestPath + ".\(getpid()).tmp"
-        defer { try? fm.removeItem(atPath: manifestTmpPath) }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let manifestData = try encoder.encode(manifest)
-        try manifestData.write(to: URL(fileURLWithPath: manifestTmpPath), options: [.atomic])
-        if rename(manifestTmpPath, manifestPath) != 0 {
-            let err = errno
-            throw DatabaseError.backupFailed(
-                path: manifestPath,
-                message: "Atomic rename for attachments manifest failed (errno=\(err): \(String(cString: strerror(err))))."
-            )
-        }
-
-        var backupStat = Darwin.stat()
-        let backupBytes: Int64 = stat(finalURL.path, &backupStat) == 0 ? Int64(backupStat.st_size) : 0
-        let pruned = Self.pruneOldBackups(in: backupDirURL, prefix: cleanPrefix, keepCount: keepCount) { code, message in
-            self.notifyDatabaseErrorCallback(code: code, message: message)
-        }
-
-        return DatabaseBackupSnapshotResult(
-            source_database_path: databasePath,
-            backup_path: finalURL.path,
-            manifest_path: manifestPath,
-            backup_size_bytes: backupBytes,
-            attachment_count: manifest.file_count,
-            attachment_total_bytes: manifest.total_bytes,
-            pruned_old_backups: pruned,
-            created_at: createdAtISO
-        )
     }
 
     public func verifyBackupSnapshot(at backupPath: String) throws -> DatabaseBackupVerificationResult {
-        try Self.verifyBackupSnapshot(at: backupPath)
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        do {
+            let result = try Self.verifyBackupSnapshot(at: backupPath)
+            let elapsedMs = result.duration_ms ?? (Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0)
+            emitMaintenanceEvent(.backupVerification(result: result, durationMs: elapsedMs))
+            return result
+        } catch {
+            let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            emitMaintenanceEvent(.backupVerificationFailure(durationMs: elapsedMs, errorMessage: error.localizedDescription))
+            throw error
+        }
     }
 
     public static func verifyBackupSnapshot(at backupPath: String) throws -> DatabaseBackupVerificationResult {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        func elapsedRoundedMs() -> Double {
+            let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+            return (ms * 1000.0).rounded() / 1000.0
+        }
+
         let expanded = (backupPath.trimmed as NSString).expandingTildeInPath
         let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
         var st = Darwin.stat()
@@ -224,7 +409,8 @@ extension DatabaseManager {
                 backup_path: stdPath, ok: false, quick_check_ok: false, quick_check_messages: [msg],
                 foreign_key_violations: 0, user_version: 0, schema_version: nil,
                 table_count: 0, missing_tables: canonicalTableNames,
-                manifest_present: false, manifest_valid: false, errors: ["Failed to open backup SQLite file: \(msg)"]
+                manifest_present: false, manifest_valid: false, errors: ["Failed to open backup SQLite file: \(msg)"],
+                duration_ms: elapsedRoundedMs(), skipped_attachment_count: 0, manifest_error_count: 0
             )
         }
 
@@ -304,16 +490,35 @@ extension DatabaseManager {
         let manifestPath = attachmentsManifestPath(forBackup: stdPath)
         let manifestPresent = FileManager.default.fileExists(atPath: manifestPath)
         var manifestValid = false
+        var skippedAttachmentCount = 0
+        var manifestErrorCount = 0
         if manifestPresent {
             do {
                 let data = try Data(contentsOf: URL(fileURLWithPath: manifestPath))
                 let decoded = try JSONDecoder().decode(AttachmentBackupManifest.self, from: data)
                 if decoded.file_count != decoded.entries.count {
+                    manifestErrorCount += 1
                     errors.append("Attachments manifest file_count (\(decoded.file_count)) does not match entries count (\(decoded.entries.count)).")
-                } else {
-                    manifestValid = true
                 }
+                if let skipped = decoded.skipped_file_count, skipped > 0 {
+                    skippedAttachmentCount = skipped
+                    manifestErrorCount += skipped
+                    errors.append("Attachments manifest recorded \(skipped) skipped unreadable attachment(s).")
+                }
+                var invalidChecksumPaths: [String] = []
+                for entry in decoded.entries where !isValidSHA256Hex(entry.sha256) {
+                    invalidChecksumPaths.append(ObsSanitizer.sanitizeText(entry.relative_path, maxLength: 120))
+                }
+                if !invalidChecksumPaths.isEmpty {
+                    manifestErrorCount += invalidChecksumPaths.count
+                    let sample = invalidChecksumPaths.prefix(5).joined(separator: ", ")
+                    errors.append(
+                        "Attachments manifest contains \(invalidChecksumPaths.count) entry/entries with invalid SHA-256 digest: \(sample)."
+                    )
+                }
+                manifestValid = (manifestErrorCount == 0)
             } catch {
+                manifestErrorCount += 1
                 errors.append("Attachments manifest is invalid JSON: \(error.localizedDescription)")
             }
         }
@@ -334,7 +539,10 @@ extension DatabaseManager {
             missing_tables: missingTables,
             manifest_present: manifestPresent,
             manifest_valid: manifestValid,
-            errors: errors
+            errors: errors,
+            duration_ms: elapsedRoundedMs(),
+            skipped_attachment_count: skippedAttachmentCount,
+            manifest_error_count: manifestErrorCount
         )
     }
 
@@ -357,7 +565,13 @@ extension DatabaseManager {
         )
     }
 
-    private static func runOnlineSQLiteBackup(from srcHandle: OpaquePointer, toPath destPath: String) throws {
+    internal static func runOnlineSQLiteBackup(
+        from srcHandle: OpaquePointer,
+        toPath destPath: String,
+        onBusyRetry: ((_ rc: Int32, _ attempt: Int, _ context: String) -> Void)? = nil,
+        stepBackup: ((OpaquePointer, Int32) -> Int32) = sqlite3_backup_step,
+        sleepMicros: ((UInt32) -> Void) = { _ = usleep($0) }
+    ) throws -> OnlineSQLiteBackupStats {
         var destHandle: OpaquePointer?
         let openRC = sqlite3_open_v2(destPath, &destHandle, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil)
         guard openRC == SQLITE_OK, let dst = destHandle else {
@@ -375,13 +589,17 @@ extension DatabaseManager {
 
         var stepRC: Int32 = SQLITE_OK
         var busyRetries = 0
+        var busyWaitNs: UInt64 = 0
         while true {
-            stepRC = sqlite3_backup_step(backup, 128)
+            stepRC = stepBackup(backup, 128)
             if stepRC == SQLITE_DONE { break }
             if stepRC == SQLITE_OK { continue }
             if (stepRC == SQLITE_BUSY || stepRC == SQLITE_LOCKED) && busyRetries < 500 {
                 busyRetries += 1
-                usleep(2_000)
+                onBusyRetry?(stepRC, busyRetries, "sqlite3_backup_step")
+                let waitStartNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                sleepMicros(2_000)
+                busyWaitNs &+= RuntimePerfSampler.monotonicUptimeNanoseconds() &- waitStartNs
                 continue
             }
             break
@@ -399,17 +617,22 @@ extension DatabaseManager {
         if jmRC != SQLITE_OK {
             throw DatabaseError.backupFailed(path: destPath, message: "Failed finalizing backup journal_mode=DELETE (rc=\(jmRC)).")
         }
+        let busyWaitMs = ((Double(busyWaitNs) / 1_000_000.0) * 1000.0).rounded() / 1000.0
+        return OnlineSQLiteBackupStats(busyRetries: busyRetries, busyWaitMs: busyWaitMs)
     }
 
-    private static func sha256Hex(ofFileAt url: URL) -> String {
-        guard let fh = try? FileHandle(forReadingFrom: url) else { return "" }
+    internal static func sha256Hex(ofFileAt url: URL) throws -> String {
+        let fh = try FileHandle(forReadingFrom: url)
         defer { try? fh.close() }
         var hasher = SHA256()
-        while autoreleasepool(invoking: {
-            guard let chunk = try? fh.read(upToCount: 65_536), !chunk.isEmpty else { return false }
-            hasher.update(data: chunk)
-            return true
-        }) {}
+        while true {
+            let hasMore: Bool = try autoreleasepool {
+                guard let chunk = try fh.read(upToCount: 65_536), !chunk.isEmpty else { return false }
+                hasher.update(data: chunk)
+                return true
+            }
+            if !hasMore { break }
+        }
         let digest = hasher.finalize()
         let hex: [UInt8] = Array("0123456789abcdef".utf8)
         var out = [UInt8]()
@@ -421,7 +644,7 @@ extension DatabaseManager {
         return String(decoding: out, as: UTF8.self)
     }
 
-    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) -> String {
+    private static func cachedSHA256Hex(ofFileAt url: URL, resolvedPath: String, sizeBytes: Int64) throws -> String {
         var st = Darwin.stat()
         let key: AttachmentHashCacheKey? = (stat(resolvedPath, &st) == 0)
             ? AttachmentHashCacheKey(
@@ -431,11 +654,14 @@ extension DatabaseManager {
                 sizeBytes: sizeBytes
             )
             : nil
-        if let key, let cached = attachmentHashCache.withLock({ $0[key] }) {
+        if let key, let cached = attachmentHashCache.withLock({ $0[key] }), isValidSHA256Hex(cached) {
             return cached
         }
-        let computed = sha256Hex(ofFileAt: url)
-        if let key, !computed.isEmpty {
+        let computed = try sha256Hex(ofFileAt: url)
+        guard isValidSHA256Hex(computed) else {
+            throw DatabaseError.backupFailed(path: resolvedPath, message: "Computed malformed SHA-256 digest.")
+        }
+        if let key {
             attachmentHashCache.withLock { entries in
                 if entries.count >= attachmentHashCacheMaxEntries {
                     entries.removeAll(keepingCapacity: true)
@@ -446,44 +672,81 @@ extension DatabaseManager {
         return computed
     }
 
-    private static func buildAttachmentsManifest(
+    internal static func buildAttachmentsManifest(
         createdAt: String,
         databasePath: String,
         backupPath: String,
         dbParentURL: URL,
-        attachmentsRootURL: URL
+        attachmentsRootURL: URL,
+        onError: ((_ code: String, _ message: String) -> Void)? = nil
     ) -> AttachmentBackupManifest {
         let fm = FileManager.default
         var entries: [AttachmentManifestEntry] = []
         var totalBytes: Int64 = 0
+        var skippedCount = 0
+        var skippedFiles: [String] = []
         let basePrefix = dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path.hasSuffix("/")
             ? dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path
             : dbParentURL.resolvingSymlinksInPath().standardizedFileURL.path + "/"
 
+        func recordSkipped(relPath: String, code: String, error: Error) {
+            skippedCount += 1
+            let sanitizedRel = ObsSanitizer.sanitizeText(relPath, maxLength: 160)
+            if skippedFiles.count < 20 { skippedFiles.append(sanitizedRel) }
+            let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 200)
+            let msg = ObsSanitizer.sanitizeText(
+                "Attachment manifest skipped '\(sanitizedRel)' (\(code)): \(detail)",
+                maxLength: 256
+            )
+            ObsLog.database.error("\(msg, privacy: .public)")
+            onError?(code, msg)
+        }
+
         var isDir: ObjCBool = false
+        var enumErrors: [(relPath: String, error: Error)] = []
         if fm.fileExists(atPath: attachmentsRootURL.path, isDirectory: &isDir), isDir.boolValue,
            let enumerator = fm.enumerator(
                at: attachmentsRootURL,
                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-               options: [.skipsHiddenFiles]
+               options: [.skipsHiddenFiles],
+               errorHandler: { url, error in
+                   let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+                   let rel = resolved.hasPrefix(basePrefix) ? String(resolved.dropFirst(basePrefix.count)) : url.lastPathComponent
+                   enumErrors.append((rel, error))
+                   return true
+               }
            )
         {
             for case let fileURL as URL in enumerator {
                 let name = fileURL.lastPathComponent
                 if name.hasPrefix(".") || name.hasSuffix(".tmp") { continue }
-                guard let rv = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                      rv.isRegularFile == true
-                else { continue }
                 let resolvedPath = fileURL.resolvingSymlinksInPath().standardizedFileURL.path
                 let relPath = resolvedPath.hasPrefix(basePrefix)
                     ? String(resolvedPath.dropFirst(basePrefix.count))
                     : fileURL.lastPathComponent
+                let rv: URLResourceValues
+                do {
+                    rv = try fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+                } catch {
+                    recordSkipped(relPath: relPath, code: "attachment_manifest_stat_failed", error: error)
+                    continue
+                }
+                guard rv.isRegularFile == true else { continue }
                 let size = Int64(rv.fileSize ?? 0)
                 let mtime = rv.contentModificationDate.map(ObsTimestamp.formatISO8601) ?? ""
-                let digest = cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
+                let digest: String
+                do {
+                    digest = try cachedSHA256Hex(ofFileAt: fileURL, resolvedPath: resolvedPath, sizeBytes: size)
+                } catch {
+                    recordSkipped(relPath: relPath, code: "attachment_manifest_hash_failed", error: error)
+                    continue
+                }
                 entries.append(AttachmentManifestEntry(relative_path: relPath, size_bytes: size, mtime_iso: mtime, sha256: digest))
                 totalBytes += size
             }
+        }
+        for item in enumErrors {
+            recordSkipped(relPath: item.relPath, code: "attachment_manifest_enum_failed", error: item.error)
         }
         entries.sort { $0.relative_path < $1.relative_path }
         return AttachmentBackupManifest(
@@ -493,7 +756,9 @@ extension DatabaseManager {
             attachments_root: attachmentsRootURL.path,
             file_count: entries.count,
             total_bytes: totalBytes,
-            entries: entries
+            entries: entries,
+            skipped_file_count: skippedCount,
+            skipped_files: skippedFiles.isEmpty ? nil : skippedFiles
         )
     }
 
@@ -570,12 +835,21 @@ extension DatabaseManager {
     // MARK: - Read-Only AGY Data Integrity Linter (Blind Spot #1)
 
     public func runAgyLint() throws -> AgyLintReport {
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        func elapsedMs() -> Double {
+            Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+        }
+        func elapsedRoundedMs() -> Double {
+            (elapsedMs() * 1000.0).rounded() / 1000.0
+        }
+
         let checkedTables = [
             "practice_logs", "question_items", "writing_submissions",
             "speaking_sessions", "speaking_turns", "review_drills", "study_clips",
         ]
 
-        return try performRead { conn in
+        do {
+            let report: AgyLintReport = try performRead { conn in
             var issues: [AgyLintIssue] = []
             var rowsScanned: [String: Int] = Dictionary(uniqueKeysWithValues: checkedTables.map { ($0, 0) })
 
@@ -639,7 +913,8 @@ extension DatabaseManager {
                     warning_count: 0,
                     checked_tables: checkedTables,
                     rows_scanned: rowsScanned,
-                    issues: issues
+                    issues: issues,
+                    duration_ms: elapsedRoundedMs()
                 )
             }
             if userVersion > Self.currentUserVersion {
@@ -657,7 +932,8 @@ extension DatabaseManager {
                     warning_count: 0,
                     checked_tables: checkedTables,
                     rows_scanned: rowsScanned,
-                    issues: issues
+                    issues: issues,
+                    duration_ms: elapsedRoundedMs()
                 )
             }
 
@@ -1007,8 +1283,16 @@ extension DatabaseManager {
                 warning_count: warningCount,
                 checked_tables: checkedTables,
                 rows_scanned: rowsScanned,
-                issues: issues
+                issues: issues,
+                duration_ms: elapsedRoundedMs()
             )
+        }
+            let ms = report.duration_ms ?? elapsedMs()
+            emitMaintenanceEvent(.agyLint(report: report, durationMs: ms))
+            return report
+        } catch {
+            emitMaintenanceEvent(.agyLintFailure(durationMs: elapsedMs(), errorMessage: error.localizedDescription))
+            throw error
         }
     }
 }

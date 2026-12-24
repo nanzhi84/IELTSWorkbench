@@ -991,26 +991,49 @@ public final class WorkbenchController: ObservableObject {
         hasScheduledRawCapturePrune = true
         let recorder = observabilityRecorder
         replaceTask(.rawPrune, with: Task.detached(priority: .utility) {
-            func runStep(_ label: String, onSuccess: (String) -> Void, onError: (String) -> Void, _ work: () throws -> String) {
-                do { onSuccess("\(label) completed: \(try work())") }
-                catch { onError("\(label) failed: \(ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256))") }
-            }
-            runStep("Startup raw capture prune", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
-                let r = try db.pruneOldCleanRawCaptures(olderThanDays: 14, keepLatestClean: 20)
-                return "pruned=\(r.pruned_count), reclaimed_bytes=\(r.reclaimed_bytes), preserved=\(r.preserved_anomalous_count), kept_clean=\(r.kept_latest_clean_count)"
-            }
-            guard !Task.isCancelled else { return }
-            runStep("Startup stale temp attachment sweep", onSuccess: { ObsLog.attachments.info("\($0, privacy: .public)") }, onError: { ObsLog.attachments.error("\($0, privacy: .public)") }) {
-                let removed = db.attachmentStore.sweepStaleTempFiles()
-                return "removed=\(removed)"
-            }
-            guard !Task.isCancelled else { return }
-            runStep("Startup WAL passive checkpoint", onSuccess: { ObsLog.database.info("\($0, privacy: .public)") }, onError: { ObsLog.database.error("\($0, privacy: .public)") }) {
+            do {
                 let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
-                let r = try db.checkpointWALPassive()
+                do {
+                    let r = try db.pruneOldCleanRawCaptures(olderThanDays: 14, keepLatestClean: 20)
+                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    recorder?.recordRawCapturePrune(result: r, durationMs: ms)
+                    ObsLog.database.info(
+                        "Startup raw capture prune completed: pruned=\(r.pruned_count), reclaimed_bytes=\(r.reclaimed_bytes), preserved=\(r.preserved_anomalous_count), kept_clean=\(r.kept_latest_clean_count)"
+                    )
+                } catch {
+                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                    ObsLog.database.error("Startup raw capture prune failed: \(detail, privacy: .public)")
+                    recorder?.recordRawCapturePruneFailure(durationMs: ms, errorMessage: "Startup raw capture prune failed: \(detail)")
+                }
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                let removed = db.attachmentStore.sweepStaleTempFiles()
                 let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
-                recorder?.recordWALCheckpoint(result: r, durationMs: ms)
-                return "busy=\(r.busy), frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)"
+                recorder?.recordStaleTempSweep(removedCount: removed, durationMs: ms)
+                ObsLog.attachments.info("Startup stale temp attachment sweep completed: removed=\(removed)")
+            }
+            guard !Task.isCancelled else { return }
+            do {
+                let t0 = RuntimePerfSampler.monotonicUptimeNanoseconds()
+                do {
+                    let r = try db.checkpointWALPassive()
+                    let ms = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- t0) / 1_000_000.0
+                    recorder?.recordWALCheckpoint(result: r, durationMs: ms)
+                    ObsLog.database.info(
+                        "Startup WAL passive checkpoint completed: busy=\(r.busy), frames=\(r.checkpointed_frames)/\(r.log_frames), wal_bytes=\(r.wal_bytes_before)->\(r.wal_bytes_after)"
+                    )
+                } catch {
+                    let detail = ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                    ObsLog.database.error("Startup WAL passive checkpoint failed: \(detail, privacy: .public)")
+                    recorder?.recordRecentError(
+                        source: "database",
+                        code: "wal_checkpoint_failed",
+                        message: "Startup WAL passive checkpoint failed: \(detail)"
+                    )
+                }
             }
         })
     }

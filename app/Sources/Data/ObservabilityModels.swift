@@ -523,6 +523,10 @@ public enum ObsPerfMetricName {
     public static let diskWritesDeltaBytes = "disk_writes_delta_bytes", webkitPhysFootprintBytes = "webkit_phys_footprint_bytes"
     public static let slowQueryMs = "slow_query_ms", dbBusyRetries = "db_busy_retries"
     public static let dbQueryMs = "db_query_ms", dbTransactionMs = "db_transaction_ms", dbCheckpointMs = "db_checkpoint_ms"
+    public static let dbBackupMs = "db_backup_ms", dbBackupBytes = "db_backup_bytes", dbBackupVerifyMs = "db_backup_verify_ms"
+    public static let dbAgyLintMs = "db_agy_lint_ms", dbAgyLintIssues = "db_agy_lint_issues", dbMigrationMs = "db_migration_ms"
+    public static let rawCapturePruneMs = "raw_capture_prune_ms", rawCapturePruneReclaimedBytes = "raw_capture_prune_reclaimed_bytes"
+    public static let staleTempSweepMs = "stale_temp_sweep_ms"
     public static let dbWalGrowthBytes = "db_wal_growth_bytes", dbFileGrowthBytes = "db_file_growth_bytes"
     public static let preparedStmtHitRate = "prepared_stmt_hit_rate", readCacheHitRate = "read_cache_hit_rate"
     public static let mediaCacheHitRate = "media_cache_hit_rate"
@@ -536,6 +540,73 @@ public enum ObsPerfMetricName {
     public static let drillEvalMs = "drill_eval_ms", recordingStartMs = "recording_start_ms", recordingStopMs = "recording_stop_ms"
 
     public static let reviewDrillMetrics = [drillEvalMs, recordingStartMs, recordingStopMs]
+}
+
+public struct DatabaseSchemaMigrationSummary: Codable, Equatable, Hashable, Sendable {
+    public let from_version: Int64
+    public let to_version: Int64
+    public let duration_ms: Double
+    public let ok: Bool
+    public let pre_backup_created: Bool
+    public let v13_archived_practice_logs: Int
+    public let v13_archived_writing_submissions: Int
+    public let v13_archived_speaking_sessions: Int
+    public let v13_merged_speaking_turns: Int
+    public let v14_backfilled_audio_spans: Int
+    public let v14_backfilled_ui_traces: Int
+    public let v14_seeded_audio_takes: Int
+    public let error_message: String?
+
+    public init(
+        from_version: Int64,
+        to_version: Int64,
+        duration_ms: Double,
+        ok: Bool,
+        pre_backup_created: Bool = false,
+        v13_archived_practice_logs: Int = 0,
+        v13_archived_writing_submissions: Int = 0,
+        v13_archived_speaking_sessions: Int = 0,
+        v13_merged_speaking_turns: Int = 0,
+        v14_backfilled_audio_spans: Int = 0,
+        v14_backfilled_ui_traces: Int = 0,
+        v14_seeded_audio_takes: Int = 0,
+        error_message: String? = nil
+    ) {
+        self.from_version = from_version
+        self.to_version = to_version
+        self.duration_ms = duration_ms.isFinite ? max(0, (duration_ms * 1000.0).rounded() / 1000.0) : 0
+        self.ok = ok
+        self.pre_backup_created = pre_backup_created
+        self.v13_archived_practice_logs = max(0, v13_archived_practice_logs)
+        self.v13_archived_writing_submissions = max(0, v13_archived_writing_submissions)
+        self.v13_archived_speaking_sessions = max(0, v13_archived_speaking_sessions)
+        self.v13_merged_speaking_turns = max(0, v13_merged_speaking_turns)
+        self.v14_backfilled_audio_spans = max(0, v14_backfilled_audio_spans)
+        self.v14_backfilled_ui_traces = max(0, v14_backfilled_ui_traces)
+        self.v14_seeded_audio_takes = max(0, v14_seeded_audio_takes)
+        self.error_message = error_message
+    }
+}
+
+public enum DatabaseMaintenanceEvent: Sendable {
+    case backupSnapshot(
+        result: DatabaseBackupSnapshotResult,
+        durationMs: Double,
+        busyRetries: Int,
+        busyWaitMs: Double,
+        skippedAttachments: Int
+    )
+    case backupSnapshotFailure(
+        durationMs: Double,
+        busyRetries: Int,
+        busyWaitMs: Double,
+        errorMessage: String
+    )
+    case backupVerification(result: DatabaseBackupVerificationResult, durationMs: Double)
+    case backupVerificationFailure(durationMs: Double, errorMessage: String)
+    case agyLint(report: AgyLintReport, durationMs: Double)
+    case agyLintFailure(durationMs: Double, errorMessage: String)
+    case schemaMigration(DatabaseSchemaMigrationSummary)
 }
 
 public enum ObsTraceID {

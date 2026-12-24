@@ -134,6 +134,19 @@ extension DatabaseManager {
         try ensureSchemaUnlocked(on: closedConn)
     }
 
+    private struct V13MigrationCounts {
+        var archivedPracticeLogs = 0
+        var archivedWritingSubmissions = 0
+        var archivedSpeakingSessions = 0
+        var mergedSpeakingTurns = 0
+    }
+
+    private struct V14MigrationCounts {
+        var backfilledAudioSpans = 0
+        var backfilledUITraces = 0
+        var seededAudioTakes = 0
+    }
+
     internal func ensureSchemaUnlocked(
         on conn: SQLiteConnection, knownUserVersion: Int64? = nil, knownSchemaReady: Bool? = nil
     ) throws {
@@ -162,39 +175,91 @@ extension DatabaseManager {
             if ready { return }
         }
 
-        if !isInMemoryDatabase && uv > 0 && uv < Self.currentUserVersion {
-            let snap = try createBackupSnapshotUnlocked(
-                from: conn,
-                toDirectory: nil,
-                prefix: "pre-v\(Self.currentUserVersion)",
-                keepCount: 7
-            )
-            ObsLog.database.info(
-                "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(snap.backup_path, privacy: .public)"
-            )
-        }
+        let startNs = RuntimePerfSampler.monotonicUptimeNanoseconds()
+        let shouldRecordSummary = uv > 0
+        var preBackupCreated = false
+        var v13Counts = V13MigrationCounts()
+        var v14Counts = V14MigrationCounts()
 
-        try inTransaction(on: conn) {
-            guard let txUV = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
-                throw DatabaseError.invalidData("PRAGMA user_version returned no rows inside migration transaction.")
+        do {
+            if !isInMemoryDatabase && uv > 0 && uv < Self.currentUserVersion {
+                let snap = try createBackupSnapshotUnlocked(
+                    from: conn,
+                    toDirectory: nil,
+                    prefix: "pre-v\(Self.currentUserVersion)",
+                    keepCount: 7
+                )
+                preBackupCreated = true
+                ObsLog.database.info(
+                    "Created pre-migration snapshot before v\(uv)->v\(Self.currentUserVersion) upgrade: \(snap.backup_path, privacy: .public)"
+                )
             }
-            if txUV > Self.currentUserVersion {
-                throw DatabaseError.unsupportedFutureSchema(found: txUV, supported: Self.currentUserVersion)
+
+            try inTransaction(on: conn) {
+                guard let txUV = try conn.queryInt64("PRAGMA user_version;", cacheable: false) else {
+                    throw DatabaseError.invalidData("PRAGMA user_version returned no rows inside migration transaction.")
+                }
+                if txUV > Self.currentUserVersion {
+                    throw DatabaseError.unsupportedFutureSchema(found: txUV, supported: Self.currentUserVersion)
+                }
+                if txUV > 0 && txUV < Self.minimumSupportedUserVersion {
+                    throw DatabaseError.unsupportedLegacySchema(found: txUV, minimum: Self.minimumSupportedUserVersion)
+                }
+                try executeRaw(Self.schemaSQL, on: conn)
+                v13Counts = try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+                v14Counts = try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
+                try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
+                try executeRaw(Self.schemaIndexesSQL, on: conn)
+                try seedDefaultSettingsUnlocked(on: conn)
+                try executeRaw("PRAGMA user_version = \(Self.currentUserVersion);", on: conn)
             }
-            if txUV > 0 && txUV < Self.minimumSupportedUserVersion {
-                throw DatabaseError.unsupportedLegacySchema(found: txUV, minimum: Self.minimumSupportedUserVersion)
+            try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
+            conn.clearStatementCache()
+            invalidateStudyClipDedupCacheUnlocked()
+
+            if shouldRecordSummary {
+                let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+                let summary = DatabaseSchemaMigrationSummary(
+                    from_version: uv,
+                    to_version: Self.currentUserVersion,
+                    duration_ms: elapsedMs,
+                    ok: true,
+                    pre_backup_created: preBackupCreated,
+                    v13_archived_practice_logs: v13Counts.archivedPracticeLogs,
+                    v13_archived_writing_submissions: v13Counts.archivedWritingSubmissions,
+                    v13_archived_speaking_sessions: v13Counts.archivedSpeakingSessions,
+                    v13_merged_speaking_turns: v13Counts.mergedSpeakingTurns,
+                    v14_backfilled_audio_spans: v14Counts.backfilledAudioSpans,
+                    v14_backfilled_ui_traces: v14Counts.backfilledUITraces,
+                    v14_seeded_audio_takes: v14Counts.seededAudioTakes
+                )
+                ObsLog.database.info(
+                    "Schema migration v\(uv)->v\(Self.currentUserVersion) completed in \(String(format: "%.2f", summary.duration_ms), privacy: .public)ms (archived logs=\(summary.v13_archived_practice_logs), writing=\(summary.v13_archived_writing_submissions), speaking=\(summary.v13_archived_speaking_sessions), merged_turns=\(summary.v13_merged_speaking_turns); v14 spans=\(summary.v14_backfilled_audio_spans), traces=\(summary.v14_backfilled_ui_traces), takes=\(summary.v14_seeded_audio_takes))"
+                )
+                recordSchemaMigrationSummary(summary)
             }
-            try executeRaw(Self.schemaSQL, on: conn)
-            try ensureV13SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
-            try ensureV14SchemaMigrationUnlocked(currentUserVersion: txUV, on: conn)
-            try executeRaw("DROP INDEX IF EXISTS idx_sturns_session_qkey;", on: conn)
-            try executeRaw(Self.schemaIndexesSQL, on: conn)
-            try seedDefaultSettingsUnlocked(on: conn)
-            try executeRaw("PRAGMA user_version = \(Self.currentUserVersion);", on: conn)
+        } catch {
+            if shouldRecordSummary {
+                let elapsedMs = Double(RuntimePerfSampler.monotonicUptimeNanoseconds() &- startNs) / 1_000_000.0
+                let summary = DatabaseSchemaMigrationSummary(
+                    from_version: uv,
+                    to_version: Self.currentUserVersion,
+                    duration_ms: elapsedMs,
+                    ok: false,
+                    pre_backup_created: preBackupCreated,
+                    v13_archived_practice_logs: v13Counts.archivedPracticeLogs,
+                    v13_archived_writing_submissions: v13Counts.archivedWritingSubmissions,
+                    v13_archived_speaking_sessions: v13Counts.archivedSpeakingSessions,
+                    v13_merged_speaking_turns: v13Counts.mergedSpeakingTurns,
+                    v14_backfilled_audio_spans: v14Counts.backfilledAudioSpans,
+                    v14_backfilled_ui_traces: v14Counts.backfilledUITraces,
+                    v14_seeded_audio_takes: v14Counts.seededAudioTakes,
+                    error_message: ObsSanitizer.sanitizeText(error.localizedDescription, maxLength: 256)
+                )
+                recordSchemaMigrationSummary(summary)
+            }
+            throw error
         }
-        try executeRaw("PRAGMA foreign_keys = ON;", on: conn)
-        conn.clearStatementCache()
-        invalidateStudyClipDedupCacheUnlocked()
     }
 
     private func tableColumnNamesUnlocked(table: String, on conn: SQLiteConnection) throws -> Set<String> {
@@ -214,7 +279,8 @@ extension DatabaseManager {
         return parts
     }
 
-    private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+    private func ensureV13SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws -> V13MigrationCounts {
+        var counts = V13MigrationCounts()
         var addedAnyColumn = false
         let v13Columns: [(name: String, def: String)] = [
             ("canonical_test_key", "TEXT NOT NULL DEFAULT ''"),
@@ -238,7 +304,7 @@ extension DatabaseManager {
             );
             """, cacheable: false
         ) ?? 0) == 1
-        guard uv < 1300 || addedAnyColumn || !hasUniqueIndexes else { return }
+        guard uv < 1300 || addedAnyColumn || !hasUniqueIndexes else { return counts }
 
         // Normalize any legacy untrimmed source_test values so idx_clips_skill_source hits cleanly without TRIM()
         try executeRaw("UPDATE study_clips SET source_test = TRIM(source_test) WHERE source_test != TRIM(source_test);", on: conn)
@@ -314,6 +380,7 @@ extension DatabaseManager {
                 if mDur == nil, let d = dup.modelDuration { mDur = d }
                 try conn.exec("UPDATE review_drills SET speaking_turn_id = ? WHERE speaking_turn_id = ?;", keeper.id, dup.id)
                 try conn.exec("DELETE FROM speaking_turns WHERE id = ?;", dup.id)
+                counts.mergedSpeakingTurns += 1
             }
             try conn.exec(
                 """
@@ -389,6 +456,7 @@ extension DatabaseManager {
             }
             for dup in sorted.dropFirst() {
                 try conn.exec("UPDATE practice_logs SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+                counts.archivedPracticeLogs += 1
             }
         }
 
@@ -441,6 +509,7 @@ extension DatabaseManager {
             }
             for dup in sorted.dropFirst() {
                 try conn.exec("UPDATE writing_submissions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+                counts.archivedWritingSubmissions += 1
             }
         }
 
@@ -497,11 +566,14 @@ extension DatabaseManager {
             }
             for dup in sorted.dropFirst() {
                 try conn.exec("UPDATE speaking_sessions SET attempt_status = 'archived' WHERE id = ?;", dup.id)
+                counts.archivedSpeakingSessions += 1
             }
         }
+        return counts
     }
 
-    private func ensureV14SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws {
+    private func ensureV14SchemaMigrationUnlocked(currentUserVersion uv: Int64, on conn: SQLiteConnection) throws -> V14MigrationCounts {
+        var counts = V14MigrationCounts()
         var addedAnyColumn = false
         let uiV14Columns: [(name: String, def: String)] = [
             ("source", "TEXT NOT NULL DEFAULT 'native'"),
@@ -537,7 +609,7 @@ extension DatabaseManager {
             addedAnyColumn = true
         }
 
-        guard uv < 1400 || addedAnyColumn else { return }
+        guard uv < 1400 || addedAnyColumn else { return counts }
 
         // 1. Backfill obs_audio_play_spans skill / entity_type / entity_id to separate speaking vs listening spans.
         try executeRaw(
@@ -549,6 +621,7 @@ extension DatabaseManager {
             """,
             on: conn
         )
+        counts.backfilledAudioSpans += Int(sqlite3_changes(conn.handle))
         try executeRaw(
             """
             UPDATE obs_audio_play_spans
@@ -557,6 +630,7 @@ extension DatabaseManager {
             """,
             on: conn
         )
+        counts.backfilledAudioSpans += Int(sqlite3_changes(conn.handle))
 
         // 2. Backfill obs_ui_events.trace_id from legacy meta_json for indexed trace timeline lookups.
         var traceBackfills: [(id: Int64, traceId: String)] = []
@@ -578,6 +652,7 @@ extension DatabaseManager {
             try conn.execBatch("UPDATE obs_ui_events SET trace_id = ? WHERE id = ?;", items: traceBackfills, cacheable: false) { stmt, item in
                 bindParams(stmt, item.traceId, item.id)
             }
+            counts.backfilledUITraces += traceBackfills.count
         }
 
         // 3. Idempotently seed speaking_audio_takes from existing speaking_turns & spoken_retell review_drills.
@@ -605,6 +680,7 @@ extension DatabaseManager {
             """,
             on: conn
         )
+        counts.seededAudioTakes += Int(sqlite3_changes(conn.handle))
         try executeRaw(
             """
             INSERT INTO speaking_audio_takes (
@@ -631,6 +707,8 @@ extension DatabaseManager {
             """,
             on: conn
         )
+        counts.seededAudioTakes += Int(sqlite3_changes(conn.handle))
+        return counts
     }
 
     private func seedDefaultSettingsUnlocked(on conn: SQLiteConnection) throws {

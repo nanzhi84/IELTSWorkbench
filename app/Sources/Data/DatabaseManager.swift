@@ -856,6 +856,8 @@ public final class DatabaseManager: @unchecked Sendable {
         var slowQueryCallback: (@Sendable (_ elapsedMs: Double, _ sql: String) -> Void)?
         var busyRetryCallback: (@Sendable (_ rc: Int32, _ attempt: Int, _ context: String) -> Void)?
         var databaseErrorCallback: (@Sendable (_ code: String, _ message: String) -> Void)?
+        var maintenanceEventCallback: (@Sendable (_ event: DatabaseMaintenanceEvent) -> Void)?
+        var pendingMigrationSummaries: [DatabaseSchemaMigrationSummary] = []
     }
 
     private let runtimeMetricsLock = OSAllocatedUnfairLock<RuntimeMetricsState>(initialState: RuntimeMetricsState())
@@ -873,6 +875,11 @@ public final class DatabaseManager: @unchecked Sendable {
     public var onDatabaseError: (@Sendable (_ code: String, _ message: String) -> Void)? {
         get { runtimeMetricsLock.withLock { $0.databaseErrorCallback } }
         set { runtimeMetricsLock.withLock { $0.databaseErrorCallback = newValue } }
+    }
+
+    public var onMaintenanceEvent: (@Sendable (_ event: DatabaseMaintenanceEvent) -> Void)? {
+        get { runtimeMetricsLock.withLock { $0.maintenanceEventCallback } }
+        set { runtimeMetricsLock.withLock { $0.maintenanceEventCallback = newValue } }
     }
 
     internal static let currentSchemaVersionString = "14.0"
@@ -913,6 +920,7 @@ public final class DatabaseManager: @unchecked Sendable {
             onSlowQuery = nil
             onBusyRetry = nil
             onDatabaseError = nil
+            onMaintenanceEvent = nil
             return
         }
         onSlowQuery = { [weak recorder] elapsedMs, sql in
@@ -924,6 +932,36 @@ public final class DatabaseManager: @unchecked Sendable {
         onDatabaseError = { [weak recorder] code, message in
             recorder?.recordRecentError(source: "database", code: code, message: message)
         }
+        let bufferedMigrations: [DatabaseSchemaMigrationSummary] = runtimeMetricsLock.withLock { state in
+            state.maintenanceEventCallback = { [weak recorder] event in
+                recorder?.recordMaintenanceEvent(event)
+            }
+            let drained = state.pendingMigrationSummaries
+            state.pendingMigrationSummaries.removeAll(keepingCapacity: false)
+            return drained
+        }
+        for summary in bufferedMigrations {
+            recorder.recordSchemaMigration(summary)
+        }
+    }
+
+    internal func emitMaintenanceEvent(_ event: DatabaseMaintenanceEvent) {
+        let cb = runtimeMetricsLock.withLock { $0.maintenanceEventCallback }
+        cb?(event)
+    }
+
+    internal func recordSchemaMigrationSummary(_ summary: DatabaseSchemaMigrationSummary) {
+        let cb: (@Sendable (DatabaseMaintenanceEvent) -> Void)? = runtimeMetricsLock.withLock { state in
+            if let existing = state.maintenanceEventCallback {
+                return existing
+            }
+            state.pendingMigrationSummaries.append(summary)
+            if state.pendingMigrationSummaries.count > 16 {
+                state.pendingMigrationSummaries.removeFirst(state.pendingMigrationSummaries.count - 16)
+            }
+            return nil
+        }
+        cb?(.schemaMigration(summary))
     }
 
     internal func notifyDatabaseErrorCallback(code: String, message: String) {
