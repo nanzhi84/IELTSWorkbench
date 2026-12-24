@@ -17,7 +17,6 @@ from conftest import (
     compile_and_run_swift,
     db_indexes,
     db_tables,
-    extract_brace_block,
     extract_method_body,
     init_db,
     open_conn,

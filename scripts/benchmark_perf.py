@@ -31,10 +31,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from _common import (
     APP_DIR,
     REPO_ROOT,
-    STALE_APP_ENV_KEYS,
-    WINDOW_PROBE_SWIFT,
     StaleBinaryError,
-    check_binary_freshness,
     collect_git_metadata,
     compile_window_probe,
     resolve_workbench_binaries,
@@ -54,9 +51,6 @@ HIGHER_IS_BETTER = "higher_is_better"
 REGRESSION_EXIT_CODE = 2
 RUSAGE_INFO_V4 = 4
 PROC_PIDTASKINFO = 4
-
-_STALE_APP_ENV_KEYS: tuple[str, ...] = STALE_APP_ENV_KEYS
-_NATIVE_WINDOW_PROBE_SWIFT = WINDOW_PROBE_SWIFT
 
 def _mb(n_bytes: float, ndigits: int = 2) -> float:
     return round(n_bytes / (1024**2), ndigits)

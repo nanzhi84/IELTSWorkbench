@@ -18,8 +18,6 @@ from conftest import (
 )
 from test_design_system_lint import strip_swift_comments_and_strings
 
-_extract_brace_block = extract_brace_block
-
 SYNC_FORBIDDEN_DB_MUTATIONS: tuple[str, ...] = (
     "updateStudyClipNote",
     "toggleStudyClipMastered",

@@ -25,8 +25,6 @@ if str(_SCRIPTS_DIR) not in sys.path:
 
 from _common import (
     REPO_ROOT,
-    STALE_APP_ENV_KEYS,
-    WINDOW_PROBE_SWIFT,
     StaleBinaryError,
     check_binary_freshness,
     collect_git_metadata,
@@ -64,9 +62,6 @@ ERR_WINDOW_NOT_FOUND = "window_not_found"
 ERR_SCREENCAPTURE_FAILED = "screencapture_failed"
 ERR_BLANK_FRAME = "blank_frame"
 DEFAULT_MIN_PIXEL_STDDEV = 1.5
-
-_STALE_ENV_KEYS: tuple[str, ...] = STALE_APP_ENV_KEYS
-_WINDOW_PROBE_SWIFT = WINDOW_PROBE_SWIFT
 
 _LIVE_SCENE_ENV: dict[str, dict[str, str]] = {
     "dashboard": {"IELTS_INITIAL_TAB": "dashboard"},

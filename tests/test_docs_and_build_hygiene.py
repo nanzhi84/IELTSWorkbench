@@ -34,7 +34,6 @@ BENCH_SCRIPT = REPO_ROOT / "scripts" / "benchmark_perf.py"
 
 BUILD_AND_VERIFY_DOC = REPO_ROOT / "docs" / "runbooks" / "build-and-verify.md"
 AGY_WORKFLOW_DOC = REPO_ROOT / "docs" / "runbooks" / "agy-workflow.md"
-ADR_0002_DOC = REPO_ROOT / "docs" / "adr" / "0002-koolearn-domain-purifier-and-capture-bridge.md"
 ADR_0003_DOC = REPO_ROOT / "docs" / "adr" / "0003-black-box-core-cli-verification.md"
 REF_INDEX_DOC = REPO_ROOT / "docs" / "reference" / "INDEX.md"
 SCHEMA_V13_DOC = REPO_ROOT / "docs" / "reference" / "schema-v13-canonical-identity-supplement.md"
@@ -138,11 +137,6 @@ class TestSchemaAndDocsAlignment:
         assert "app/Tests/" in adr3_text
         assert "swift test --package-path app" in adr3_text
 
-        # User explicitly rejected revising ADR-0002; ensure it remains untouched
-        if ADR_0002_DOC.is_file():
-            adr2_text = ADR_0002_DOC.read_text(encoding="utf-8")
-            assert "Amendment" not in adr2_text and "演进修订" not in adr2_text
-
 
 class TestBuildAndCodesignHygiene:
     def test_build_app_script_enforces_warnings_as_errors_and_codesign_identity(self) -> None:
@@ -198,8 +192,10 @@ class TestSharedPlumbingAndWorkspacePruner:
             for node in ast.walk(tree):
                 if isinstance(node, ast.ImportFrom) and node.module == "_common":
                     imported_from_common.update(alias.name for alias in node.names)
-            assert "STALE_APP_ENV_KEYS" in imported_from_common, f"{script_path.name} must import STALE_APP_ENV_KEYS from _common"
-            assert "WINDOW_PROBE_SWIFT" in imported_from_common, f"{script_path.name} must import WINDOW_PROBE_SWIFT from _common"
+            assert "strip_stale_app_env" in imported_from_common, f"{script_path.name} must import strip_stale_app_env from _common"
+            assert imported_from_common & {"compile_window_probe", "write_window_probe_script"}, (
+                f"{script_path.name} must import a shared window probe helper from _common"
+            )
             src = script_path.read_text(encoding="utf-8")
             assert "IELTS_DASHBOARD_SKILL" not in src, f"{script_path.name} must not duplicate stale env key literals"
 

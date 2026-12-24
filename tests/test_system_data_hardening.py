@@ -7,14 +7,12 @@ import re
 import sqlite3
 import subprocess
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from conftest import (
     APP_SOURCES,
     CLI_BIN,
-    REPO_ROOT,
     compile_and_run_swift,
     create_attachment,
     db_indexes,

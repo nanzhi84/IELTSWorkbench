@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from conftest import APP_SOURCES, VIEWS_DIR, compile_and_run_swift, extract_method_body

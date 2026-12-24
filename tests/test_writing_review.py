@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from conftest import APP_SOURCES, REPO_ROOT, VIEWS_DIR, init_db, open_conn, run_cli_json, run_cli_raw, table_columns
+from conftest import APP_SOURCES, REPO_ROOT, VIEWS_DIR, init_db, open_conn, run_cli_json, run_cli_raw
 
 SAMPLE_ESSAY = (
     "The share of commuters using public transit in Harbor City is rising very fast. "
@@ -21,45 +21,6 @@ SAMPLE_ESSAY = (
     "They all showed mostly fast speed before 2005 and mostly slow speed after 2010. "
     "Better transit helps citizens save money and spend more evenings with their families."
 )
-
-SAMPLE_LEGACY_FEEDBACK_MD = """## 总体诊断（Overall 5.0）
-
-本次合成样本用时 17 分钟、字数 156 词（满足 ≥150 词底线），准确看出了两张折线图的核心反向联动。但全文存在四个硬伤：**整篇未分段**、**缺失图二全部数据**、**全篇时态混乱与拼写失误**、以及**结尾主观脑补**。
-
-## 四项评分与核心扣分点
-
-- **TA（5.0）**：未改写题干作引言，缺少独立 Overview 段；将具体年份误写为年代 `2000s` / `2010s`。
-- **CC（5.0）**：全文 156 词挤在同一自然段内；使用口语衔接词 `Basically` 以及不自然指代 `The curve of it`、`They all`。
-- **LR（5.0）**：出现 3 处明显拼错（`proprotion` → `proportion`、`fo` → `of`、`publc` → `public`）；误用 `repeatedly`。
-- **GRA（5.0）**：历史时间段误用现在时（`is rising`、`makes`、`has`、`helps`）；出现 `risen`、`turned slowly` 等错误。
-
-## 逐句纠错与 Band 7+ 升档改写
-
-- **P1**："The share of commuters using public transit in Harbor City is rising very fast." → "The two line graphs illustrate the proportion of commuters using three public transit modes and the average daily commute time in Harbor City between 1990 and 2020."（开篇应改写题干并用一般现在时引出图表主题）
-- **P1**："The subway share and light rail share climbed repeatedly with subway share reaching 80% in 2000s and light rail share reaching 65% in 2010s." → "Usage of both the subway and light rail rose steadily throughout the period, reaching 80% in 2000 and 65% in 2010 respectively."（改掉误用 `repeatedly`，修正年代为精准年份）
-- **P1**："then increased to highest proprotion about 55% in 2020." → "before climbing to a peak of approximately 55% by 2020."（修正拼写 `proprotion` → `proportion`，补全冠词并升档）
-- **P1**："Before 2005, the subway share risen most quickly which makes the share fo it move from third to first." → "Before 2005, subway adoption experienced the sharpest surge, climbing from 12% in 1990 to 72% in 2005 and overtaking both other modes from third place to first."（修复 `risen` 与 `makes`，修正拼写 `fo` → `of`）
-- **P1**："the average daily commute time per worker decreased repeatedly." → "Meanwhile, average daily commute time fell steeply from 62 minutes in 1990 to 38 minutes in 2005."（用具体起止数据替换空泛描述）
-- **P1**："The curve of it before 2005 dropped most quickly and turned slowly after 2010, which has clear link with the share of commuters using publc transit." → "The decline then slowed considerably, plateauing at around 34 minutes between 2010 and 2015 before edging down to roughly 31 minutes in 2020."（修正 `turned slowly` 词性错误与 `publc` 拼写错误）
-- **P1**："They all showed mostly fast speed before 2005 and mostly slow speed after 2010." → "Overall, both charts experienced their most rapid shifts in the first fifteen years before stabilising considerably after 2010."（修正生硬搭配）
-- **P1**："Better transit helps citizens save money and spend more evenings with their families." → "Overall, the dramatic rise in public transit usage coincided with a substantial reduction in daily commuting times."（Task 1 严禁图外脑补）
-
-## Band 7.0 示范重构（标准四段式，184 词）
-
-**Paragraph 1（改写引言）**：The two line graphs compare the proportion of commuters using three public transit modes and the average number of minutes spent commuting per day in Harbor City from 1990 to 2020.
-
-**Paragraph 2（Overview 核心概览）**：Overall, usage of all three transit modes grew markedly over the three decades, with subway and light rail networks recording the strongest gains. Over the same period, daily commute time dropped sharply, with the fastest shifts in both charts occurring prior to 2005.
-
-**Paragraph 3（图一：三类公交对比）**：In 1990, express buses were the most common option at 35%, followed by light rail at 20%, whereas only 12% of commuters rode the subway. Subway adoption then surged dramatically, overtaking the other two options to hit 72% in 2005 and 80% by 2015. Light rail rose steadily from 20% to 50% in 2005 and reached 65% in 2010. By contrast, express bus ridership climbed to 52% in 2005, dipped slightly to roughly 46% in 2010, and ended at approximately 55% in 2020.
-
-**Paragraph 4（图二：通勤时长变化）**：Meanwhile, average daily commute time fell steeply from 62 minutes in 1990 to 38 minutes in 2005. The decline then slowed considerably, remaining stable at around 34 minutes between 2010 and 2015 before edging down to roughly 31 minutes in 2020.
-
-## 下次 Task 1 提分硬规矩（立即可涨 1.0–1.5 分）
-
-- **强制四段式**：引言（1句改写）+ Overview（2句无数据总趋势）+ 主体一（图一极值与对比）+ 主体二（图二关键节点与平台期）。
-- **每张图至少报 4–5 个锚点数据**：起点、拐点/交点、平台期、终点缺一不可。
-- **时态锁死+末 2 分钟查拼写**：起止年份均在过去时全程用一般过去时，交卷前专查低级拼写失误。
-"""
 
 
 def _build_valid_review_payload() -> dict[str, Any]:

@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +28,6 @@ def run_speaking_timeline(config: dict[str, Any]) -> dict[str, Any]:
     out["autoCaptures"] = out["autoCaptureMessages"]
     out["mediaDiscovered"] = out["mediaDiscoveredMessages"]
     return out
-
-
-def local_ymd_from_ms(epoch_ms: int) -> str:
-    return datetime.fromtimestamp(epoch_ms / 1000.0).strftime("%Y-%m-%d")
 
 
 def _reported_urls(result: dict[str, Any]) -> set[str]:
@@ -1373,7 +1368,6 @@ struct SpeakingCrossFingerprintDedupHarness {{
             run_timeout=30.0,
         ).strip()
         assert out.startswith("OK:"), out
-        session1_id = out.split(":", 1)[1]
 
         conn = open_conn(db_path)
         try:
