@@ -926,6 +926,61 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(landed, 3, "Expected >=64KB staged input events to trigger eager flush")
     }
 
+    func testObservabilityRecorderSelfHealthMetricsSurviveFullBufferOverflow() async throws {
+        let dbURL = tempDir.appendingPathComponent("obs_self_health_full_buf.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        for round in 0..<5 {
+            let sessionId = "sess-self-health-full-\(round)"
+            let recorder = ObservabilityRecorder(
+                database: db, sessionId: sessionId, flushBatchSize: 50, flushIntervalSeconds: 60.0, maxBufferedItems: 50
+            )
+            for i in 0..<65 {
+                recorder.recordClick(controlId: "btn.\(i)", surface: "stress")
+            }
+            _ = await recorder.flushNow()
+
+            let stats = await recorder.stats()
+            let events = try db.fetchObservabilityEvents(sessionID: sessionId)
+            XCTAssertGreaterThan(stats.dropped_overflow_count, 0, "Round \(round): expected overflow drops > 0")
+            XCTAssertGreaterThan(stats.backpressure_events_count, 0, "Round \(round): expected backpressure > 0")
+            XCTAssertLessThanOrEqual(stats.peak_buffered_count, 50, "Round \(round): peak_buffered_count must remain <= maxBufferedItems")
+            XCTAssertEqual(
+                events.count + stats.dropped_overflow_count,
+                65,
+                "Round \(round): self-health synthesis must not self-evict or inflate dropped_overflow_count"
+            )
+
+            var handle: OpaquePointer?
+            XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+            defer { if let handle { sqlite3_close_v2(handle) } }
+            var stmt: OpaquePointer?
+            let sql = "SELECT sample_kind, metric_name, SUM(value) FROM obs_perf_samples WHERE session_id = ? GROUP BY sample_kind, metric_name;"
+            XCTAssertEqual(sqlite3_prepare_v2(handle, sql, -1, &stmt, nil), SQLITE_OK)
+            defer { if let stmt { sqlite3_finalize(stmt) } }
+            let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+            var stabilityMetrics: [String: Double] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                let kind = sqlite3_column_text(stmt, 0).map { String(cString: $0) } ?? ""
+                let name = sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? ""
+                let val = sqlite3_column_double(stmt, 2)
+                if kind == ObsPerfSampleKind.stability.rawValue {
+                    stabilityMetrics[name] = val
+                }
+            }
+            XCTAssertEqual(
+                stabilityMetrics[ObsPerfMetricName.obsDroppedOverflow],
+                Double(stats.dropped_overflow_count),
+                "Round \(round): obs_dropped_overflow must be persisted and match dropped_overflow_count"
+            )
+            XCTAssertEqual(
+                stabilityMetrics[ObsPerfMetricName.obsBackpressureCount],
+                Double(stats.backpressure_events_count),
+                "Round \(round): obs_backpressure_count must be persisted and match backpressure_events_count"
+            )
+        }
+    }
+
     func testNoTTLPruneGuardsAndSpeakingAudioTakesAppendOnlyOrphanProtection() throws {
         let dbURL = tempDir.appendingPathComponent("speaking_takes_no_ttl.db")
         let db = try DatabaseManager(path: dbURL.path)

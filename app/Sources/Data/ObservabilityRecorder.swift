@@ -640,8 +640,29 @@ public actor ObservabilityRecorder {
         recordPerfSample(kind: .disk, metricName: "db_wal_bytes", value: Double(result.wal_bytes_after), unit: "bytes")
     }
 
-    public func recordSelfHealthIfNeeded() {
-        let (curOverflow, curBackpressure) = stagingLock.withLock { ($0.droppedOverflowCount, $0.backpressureEventsCount) }
+    private static let selfHealthMetricNames: Set<String> = [
+        ObsPerfMetricName.obsDroppedOverflow,
+        ObsPerfMetricName.obsBackpressureCount,
+        ObsPerfMetricName.obsFailedFlush,
+        ObsPerfMetricName.obsFlushMs,
+    ]
+
+    private static func isSelfHealthSample(_ sample: ObsPerfSampleDraft) -> Bool {
+        sample.sampleKind == ObsPerfSampleKind.stability.rawValue
+            && selfHealthMetricNames.contains(sample.metricName)
+    }
+
+    private static func selfHealthSampleCount(in perfSamples: [ObsPerfSampleDraft]) -> Int {
+        perfSamples.reduce(into: 0) { count, item in
+            if isSelfHealthSample(item) { count += 1 }
+        }
+    }
+
+    private func appendSelfHealthSamples(
+        into perfSamples: inout [ObsPerfSampleDraft],
+        curOverflow: Int,
+        curBackpressure: Int
+    ) {
         let curFailedFlush = failedFlushCount
         let dOver = max(0, curOverflow - lastReportedDroppedOverflow)
         let dFail = max(0, curFailedFlush - lastReportedFailedFlush)
@@ -653,26 +674,65 @@ public actor ObservabilityRecorder {
         if dBack > 0 { lastReportedBackpressure = curBackpressure }
         if slowFlush != nil { pendingSlowFlushMs = nil }
         let now = ObsTimestamp.nowISO8601()
-        stagingLock.withLock { box in
-            let staging = box
-            func upsert(_ metric: String, delta: Int, key: String, total: Int) {
-                var combined = Double(delta)
-                if let idx = staging.batch.perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric }) {
-                    combined += staging.batch.perfSamples[idx].value
-                    staging.batch.perfSamples.remove(at: idx)
+        func upsert(_ metric: String, delta: Int, key: String, total: Int) {
+            var combined = Double(delta)
+            if let idx = perfSamples.firstIndex(where: { $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == metric }) {
+                combined += perfSamples[idx].value
+                perfSamples.remove(at: idx)
+            }
+            perfSamples.append(ObsPerfSampleDraft(
+                sessionId: sessionId, ts: now, sampleKind: .stability, metricName: metric,
+                value: combined, unit: "count", metaJSON: ObsCompactJSON.encodeDictionary([key: "\(total)"])
+            ))
+        }
+        if dOver > 0 { upsert(ObsPerfMetricName.obsDroppedOverflow, delta: dOver, key: "total_dropped", total: curOverflow) }
+        if dFail > 0 { upsert(ObsPerfMetricName.obsFailedFlush, delta: dFail, key: "total_failed", total: curFailedFlush) }
+        if dBack > 0 { upsert(ObsPerfMetricName.obsBackpressureCount, delta: dBack, key: "total_backpressure", total: curBackpressure) }
+        if let flushMs = slowFlush {
+            var maxFlushMs = flushMs
+            if let idx = perfSamples.firstIndex(where: {
+                $0.sampleKind == ObsPerfSampleKind.stability.rawValue && $0.metricName == ObsPerfMetricName.obsFlushMs
+            }) {
+                maxFlushMs = max(maxFlushMs, perfSamples[idx].value)
+                perfSamples.remove(at: idx)
+            }
+            perfSamples.append(ObsPerfSampleDraft(
+                sessionId: sessionId, ts: now, sampleKind: .stability,
+                metricName: ObsPerfMetricName.obsFlushMs, value: maxFlushMs, unit: "ms"
+            ))
+        }
+    }
+
+    public func recordSelfHealthIfNeeded() {
+        let (curOverflow, curBackpressure) = stagingLock.withLock { ($0.droppedOverflowCount, $0.backpressureEventsCount) }
+        var synthesized: [ObsPerfSampleDraft] = []
+        appendSelfHealthSamples(into: &synthesized, curOverflow: curOverflow, curBackpressure: curBackpressure)
+        let samples = synthesized
+        guard !samples.isEmpty else { return }
+        stagingLock.withLock { staging in
+            for sample in samples {
+                if let idx = staging.batch.perfSamples.firstIndex(where: {
+                    $0.sampleKind == sample.sampleKind && $0.metricName == sample.metricName
+                }) {
+                    var merged = sample
+                    if sample.metricName == ObsPerfMetricName.obsFlushMs {
+                        merged = ObsPerfSampleDraft(
+                            sessionId: sample.sessionId, ts: sample.ts, sampleKind: .stability,
+                            metricName: sample.metricName, value: max(sample.value, staging.batch.perfSamples[idx].value),
+                            unit: sample.unit, metaJSON: sample.metaJSON
+                        )
+                    } else {
+                        merged = ObsPerfSampleDraft(
+                            sessionId: sample.sessionId, ts: sample.ts, sampleKind: .stability,
+                            metricName: sample.metricName, value: sample.value + staging.batch.perfSamples[idx].value,
+                            unit: sample.unit, metaJSON: sample.metaJSON
+                        )
+                    }
+                    staging.batch.perfSamples[idx] = merged
+                } else {
+                    staging.batch.perfSamples.append(sample)
                 }
-                staging.batch.perfSamples.append(ObsPerfSampleDraft(
-                    sessionId: sessionId, ts: now, sampleKind: .stability, metricName: metric,
-                    value: combined, unit: "count", metaJSON: ObsCompactJSON.encodeDictionary([key: "\(total)"])
-                ))
             }
-            if dOver > 0 { upsert(ObsPerfMetricName.obsDroppedOverflow, delta: dOver, key: "total_dropped", total: curOverflow) }
-            if dFail > 0 { upsert(ObsPerfMetricName.obsFailedFlush, delta: dFail, key: "total_failed", total: curFailedFlush) }
-            if dBack > 0 { upsert(ObsPerfMetricName.obsBackpressureCount, delta: dBack, key: "total_backpressure", total: curBackpressure) }
-            if let flushMs = slowFlush {
-                staging.batch.perfSamples.append(ObsPerfSampleDraft(sessionId: sessionId, ts: now, sampleKind: .stability, metricName: ObsPerfMetricName.obsFlushMs, value: flushMs, unit: "ms"))
-            }
-            enforceBufferCapLocked(staging)
         }
     }
 
@@ -732,7 +792,8 @@ public actor ObservabilityRecorder {
             staging.totalEnqueuedCount += added
             enforceBufferCapLocked(staging)
             let count = staging.batch.totalCount
-            if count > staging.peakBufferedCount { staging.peakBufferedCount = count }
+            let userBufferedCount = count - Self.selfHealthSampleCount(in: staging.batch.perfSamples)
+            if userBufferedCount > staging.peakBufferedCount { staging.peakBufferedCount = userBufferedCount }
             let inBackoff = staging.nextRetryAllowedNs > nowNs
             let shouldFlushImmediately = (count >= flushBatchSize || staging.stagedInputBytes >= Self.eagerInputFlushBytesThreshold) && !inBackoff
             if shouldFlushImmediately {
@@ -754,17 +815,29 @@ public actor ObservabilityRecorder {
     }
 
     private nonisolated func enforceBufferCapLocked(_ staging: StagingBox) {
-        var overflow = staging.batch.totalCount - maxBufferedItems
+        let protectedSelfHealthCount = Self.selfHealthSampleCount(in: staging.batch.perfSamples)
+        var overflow = (staging.batch.totalCount - protectedSelfHealthCount) - maxBufferedItems
         guard overflow > 0 else { return }
         staging.droppedOverflowCount += overflow
         staging.backpressureEventsCount += 1
+        if !staging.batch.perfSamples.isEmpty {
+            var kept: [ObsPerfSampleDraft] = []
+            kept.reserveCapacity(staging.batch.perfSamples.count)
+            for item in staging.batch.perfSamples {
+                if overflow > 0 && !Self.isSelfHealthSample(item) {
+                    overflow -= 1
+                } else {
+                    kept.append(item)
+                }
+            }
+            staging.batch.perfSamples = kept
+        }
         func trim<T>(_ items: inout [T]) {
             guard overflow > 0, !items.isEmpty else { return }
             let drop = min(overflow, items.count)
             items.removeFirst(drop)
             overflow -= drop
         }
-        trim(&staging.batch.perfSamples)
         trim(&staging.batch.uiEvents)
         trim(&staging.batch.audioSpans)
         trim(&staging.batch.audioEvents)
@@ -845,6 +918,20 @@ public actor ObservabilityRecorder {
         return min(Self.maxBackoffSeconds, Self.baseBackoffSeconds * pow(2.0, exponent))
     }
 
+    private func drainStagingBatchWithSelfHealth() -> ObsBatch {
+        let (rawDrained, curOverflow, curBackpressure) = stagingLock.withLock { staging -> (ObsBatch, Int, Int) in
+            let batch = staging.batch
+            staging.batch = ObsBatch()
+            staging.stagedInputBytes = 0
+            staging.schedulePending = false
+            staging.immediateFlushPending = false
+            return (batch, staging.droppedOverflowCount, staging.backpressureEventsCount)
+        }
+        var drained = rawDrained
+        appendSelfHealthSamples(into: &drained.perfSamples, curOverflow: curOverflow, curBackpressure: curBackpressure)
+        return drained
+    }
+
     private func performFlush(waitForInFlight: Bool) async -> Int {
         while isFlushing {
             guard waitForInFlight else { return 0 }
@@ -863,8 +950,7 @@ public actor ObservabilityRecorder {
         cancelDelayedFlushTask()
         var totalWritten = 0
         while true {
-            recordSelfHealthIfNeeded()
-            let batch = drainStagingBatch()
+            let batch = drainStagingBatchWithSelfHealth()
             guard !batch.isEmpty else { return totalWritten }
             do {
                 let db = self.database
