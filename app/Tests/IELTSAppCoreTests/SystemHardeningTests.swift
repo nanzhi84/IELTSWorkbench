@@ -601,6 +601,179 @@ final class SystemHardeningTests: XCTestCase {
         XCTAssertEqual(ObsSanitizer.capLearningContent(longEssay), longEssay, "Learning content >512 chars must not be truncated or redacted")
     }
 
+    func testObsSanitizerDefaultRedactsUnmatchedKeysAndRelativeURLQueries() {
+        let meta: [String: String] = [
+            "endpoint": "https://example.invalid/api?token=DUMMY_MARKER_TOKEN&id=4220",
+            "relative_endpoint": "/api/submit?xdf_sid=DUMMY_MARKER_SID&id=4220&tab=passage2#access_token=DUMMY_FRAG&section=1",
+            "note": "Bearer DUMMY_MARKER_BEARER",
+            "label": "user@example.invalid",
+            "field_key": "contact 13812345678 q_14_blank",
+            "passage_key": "read:4220",
+            "question_code": "W_8801",
+            "biz_status": "ERR_NET",
+        ]
+        let sanitized = ObsSanitizer.sanitizeMetaDictionary(meta) ?? [:]
+
+        let endpoint = sanitized["endpoint"] ?? ""
+        XCTAssertFalse(endpoint.contains("DUMMY_MARKER_TOKEN"), "Absolute URL query secret in endpoint must be redacted")
+        XCTAssertTrue(endpoint.contains("token=REDACTED"))
+        XCTAssertTrue(endpoint.contains("id=4220"), "Non-secret query parameter must be preserved")
+
+        let relEndpoint = sanitized["relative_endpoint"] ?? ""
+        XCTAssertFalse(relEndpoint.contains("DUMMY_MARKER_SID"), "Relative URL query secret must be redacted")
+        XCTAssertFalse(relEndpoint.contains("DUMMY_FRAG"), "Relative URL fragment secret must be redacted")
+        XCTAssertTrue(relEndpoint.contains("xdf_sid=REDACTED"))
+        XCTAssertTrue(relEndpoint.contains("id=4220"), "Non-secret relative query param id must be preserved")
+        XCTAssertTrue(relEndpoint.contains("tab=passage2"), "Non-secret relative query param tab must be preserved")
+        XCTAssertTrue(relEndpoint.contains("section=1"), "Non-secret fragment param must be preserved")
+
+        XCTAssertEqual(sanitized["note"], "Bearer REDACTED")
+        XCTAssertEqual(sanitized["label"], "[REDACTED_EMAIL]")
+        XCTAssertEqual(sanitized["field_key"], "contact [REDACTED_PHONE] q_14_blank")
+
+        // Benign unmatched domain keys must remain intact.
+        XCTAssertEqual(sanitized["passage_key"], "read:4220")
+        XCTAssertEqual(sanitized["question_code"], "W_8801")
+        XCTAssertEqual(sanitized["biz_status"], "ERR_NET")
+    }
+
+    func testObsSanitizerMetaJSONAndRecorderDraftOverloadsRedactSecrets() async throws {
+        // 1. Direct sanitizeMetaJSON verification (nested objects, arrays, sensitive keys, empty objects, idempotency).
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON(nil))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON(""))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON("{}"))
+        XCTAssertNil(ObsSanitizer.sanitizeMetaJSON("  {   }  "))
+
+        let rawNestedJSON = """
+        {
+            "endpoint": "/api/submit?token=DUMMY_MARKER_TOKEN&id=4220",
+            "note": "Bearer DUMMY_MARKER_BEARER",
+            "label": "user@example.invalid",
+            "auth_token": "DUMMY_SECRET_KEY_VALUE",
+            "nested": {
+                "field_key": "phone 13812345678",
+                "items": ["https://example.invalid/x?secret=DUMMY_ARR_SECRET&keep=1", "ok"]
+            },
+            "passage_key": "read:4220",
+            "count": 3
+        }
+        """
+        let cleanJSON = try XCTUnwrap(ObsSanitizer.sanitizeMetaJSON(rawNestedJSON))
+        for secret in ["DUMMY_MARKER_TOKEN", "DUMMY_MARKER_BEARER", "user@example.invalid", "DUMMY_SECRET_KEY_VALUE", "13812345678", "DUMMY_ARR_SECRET"] {
+            XCTAssertFalse(cleanJSON.contains(secret), "Secret \(secret) must not appear in sanitized metaJSON: \(cleanJSON)")
+        }
+        XCTAssertTrue(cleanJSON.contains("id=4220"))
+        XCTAssertTrue(cleanJSON.contains("keep=1"))
+        XCTAssertTrue(cleanJSON.contains("read:4220"))
+        XCTAssertEqual(ObsSanitizer.sanitizeMetaJSON(cleanJSON), cleanJSON, "sanitizeMetaJSON must be idempotent")
+
+        // 2. End-to-end verification across ObservabilityRecorder draft overloads persisted to SQLite.
+        let dbURL = tempDir.appendingPathComponent("obs_raw_meta_json_sanitize.db")
+        let db = try DatabaseManager(path: dbURL.path)
+        let sessionId = "sess-raw-meta-json"
+        let recorder = ObservabilityRecorder(
+            database: db, sessionId: sessionId, flushBatchSize: 100, flushIntervalSeconds: 60.0
+        )
+
+        let rawDraftMeta = #"{"endpoint":"https://example.invalid/api?token=DUMMY_MARKER_TOKEN&id=4220","note":"Bearer DUMMY_MARKER_BEARER","label":"user@example.invalid","field_key":"13812345678","passage_key":"read:4220"}"#
+        let longEssay = "Academic essay discussing privacy and emails like student@example.com. "
+            + String(repeating: "Furthermore, clean energy policy matters. ", count: 16)
+        XCTAssertGreaterThan(longEssay.count, 512)
+
+        recorder.recordUIEvent(ObsUIEventDraft(
+            sessionId: sessionId,
+            rawEventType: ObsUIEventType.webSubmit.rawValue,
+            entityType: "koolearn_reading",
+            entityId: "4220",
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordInputEvent(ObsInputEventDraft(
+            sessionId: sessionId,
+            source: "koolearn_web",
+            surface: "koolearn.writing",
+            fieldName: "web_draft_snapshot",
+            action: "draft_snapshot",
+            entityType: "koolearn_writing",
+            entityId: "8801",
+            contentText: longEssay,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordAudioEvent(ObsAudioEventDraft(
+            sessionId: sessionId,
+            playSessionId: "ps-raw-1",
+            action: .play,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordCaptureRun(ObsCaptureRunDraft(
+            sessionId: sessionId,
+            sourceUrl: "https://liuxue.koolearn.com/ielts/read/answer/?id=4220&token=DUMMY_CAPTURE_TOKEN",
+            pageKind: "reading_result",
+            outcome: .saved,
+            metaJSON: rawDraftMeta
+        ))
+        recorder.recordPerfSample(ObsPerfSampleDraft(
+            sessionId: sessionId,
+            sampleKind: .trace,
+            metricName: ObsPerfMetricName.spanDurationMs,
+            value: 14.5,
+            unit: "ms",
+            metaJSON: rawDraftMeta
+        ))
+
+        _ = await recorder.flushNow()
+
+        func assertRedactedMetaJSON(_ metaJSON: String?, label: String) {
+            let meta = metaJSON ?? ""
+            XCTAssertFalse(meta.isEmpty, "\(label) meta_json must be non-empty")
+            for secret in ["DUMMY_MARKER_TOKEN", "DUMMY_MARKER_BEARER", "user@example.invalid", "13812345678"] {
+                XCTAssertFalse(meta.contains(secret), "\(label) leaked \(secret): \(meta)")
+            }
+            XCTAssertTrue(meta.contains("token=REDACTED"), "\(label) expected redacted URL token: \(meta)")
+            XCTAssertTrue(meta.contains("id=4220"), "\(label) expected preserved non-secret query param: \(meta)")
+            XCTAssertTrue(meta.contains("Bearer REDACTED"), "\(label) expected redacted Bearer token: \(meta)")
+            XCTAssertTrue(meta.contains("[REDACTED_EMAIL]"), "\(label) expected redacted email: \(meta)")
+            XCTAssertTrue(meta.contains("[REDACTED_PHONE]"), "\(label) expected redacted phone: \(meta)")
+            XCTAssertTrue(meta.contains("read:4220"), "\(label) expected preserved benign domain key: \(meta)")
+        }
+
+        let uiRows = try db.fetchObservabilityEvents(sessionID: sessionId)
+        XCTAssertEqual(uiRows.count, 1)
+        assertRedactedMetaJSON(uiRows[0].meta_json, label: "obs_ui_events")
+
+        let inputRows = try db.fetchObservabilityInputEvents(sessionID: sessionId)
+        XCTAssertEqual(inputRows.count, 1)
+        assertRedactedMetaJSON(inputRows[0].meta_json, label: "obs_input_events")
+        XCTAssertEqual(inputRows[0].content_text, longEssay, "Learning contentText >512 chars must remain untouched")
+
+        let audioRows = try db.fetchObservabilityAudioEvents(sessionID: sessionId)
+        XCTAssertEqual(audioRows.count, 1)
+        assertRedactedMetaJSON(audioRows[0].meta_json, label: "obs_audio_events")
+
+        let captureRows = try db.fetchObservabilityRuns(sessionID: sessionId)
+        XCTAssertEqual(captureRows.count, 1)
+        XCTAssertFalse(captureRows[0].source_url.contains("DUMMY_CAPTURE_TOKEN"))
+        assertRedactedMetaJSON(captureRows[0].meta_json, label: "obs_capture_runs")
+
+        // Query obs_perf_samples meta_json directly via SQLite3.
+        var handle: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(dbURL.path, &handle, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        defer { if let handle { sqlite3_close_v2(handle) } }
+        var stmt: OpaquePointer?
+        let perfSQL = "SELECT meta_json FROM obs_perf_samples WHERE session_id = ?;"
+        XCTAssertEqual(sqlite3_prepare_v2(handle, perfSQL, -1, &stmt, nil), SQLITE_OK)
+        defer { if let stmt { sqlite3_finalize(stmt) } }
+        let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        sqlite3_bind_text(stmt, 1, sessionId, -1, sqliteTransient)
+        var perfMetas: [String] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            if let ptr = sqlite3_column_text(stmt, 0) {
+                perfMetas.append(String(cString: ptr))
+            }
+        }
+        XCTAssertEqual(perfMetas.count, 1)
+        assertRedactedMetaJSON(perfMetas.first, label: "obs_perf_samples")
+    }
+
     func testObservabilityRecorderPerfFirstEvictionAndEagerInputFlush() async throws {
         let dbURL = tempDir.appendingPathComponent("obs_eviction_eager.db")
         let db = try DatabaseManager(path: dbURL.path)

@@ -359,7 +359,7 @@ public actor ObservabilityRecorder {
         let now = ObsTimestamp.nowISO8601()
         let normalized = valid.map { draft -> ObsPerfSampleDraft in
             var item = draft
-            item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(item.metaJSON)
+            item.metaJSON = ObsCompactJSON.normalizeOptionalMetaJSON(draft.metaJSON)
             self.stampSessionAndTS(&item, now: now)
             return item
         }
